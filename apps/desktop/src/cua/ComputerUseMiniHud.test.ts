@@ -761,22 +761,53 @@ describe("ComputerUseMiniHud window lifecycle, non-focus-stealing, and IPC", () 
         },
       }),
     });
+    // Host reports approved Calculator app + real desktop target_<hex> cursor
+    socket.onmessage?.({
+      data: JSON.stringify({
+        type: "thread_event",
+        subId: "cua-hud-thread:t-1",
+        threadId: "t-1",
+        line: {
+          type: "request.opened",
+          requestId: "cua_allow_calc",
+          runId: "run-1",
+          itemId: null,
+          kind: "approval",
+          computerUseApp: { app: "Calculator" },
+          summary: "Allow GOAT to use Calculator",
+        },
+      }),
+    });
+    socket.onmessage?.({
+      data: JSON.stringify({
+        type: "thread_event",
+        subId: "cua-hud-thread:t-1",
+        threadId: "t-1",
+        line: { type: "request.resolved", requestId: "cua_allow_calc", outcome: "accept" },
+      }),
+    });
     socket.onmessage?.({
       data: JSON.stringify({
         type: "agent_cursor",
         subId: "cua-hud-thread:t-1",
         threadId: "t-1",
         snapshot: {
-          identity: { environmentId: "local", runId: "run-1", turnId: "turn-1", targetId: "app:Calculator", generation: 1, sequence: 1 },
+          identity: {
+            environmentId: "local",
+            runId: "run-1",
+            turnId: "turn-1",
+            targetId: "target_0123456789abcdef0123456789abcdef",
+            generation: 1,
+            sequence: 1,
+          },
           phase: "acting",
-          label: "Calculator · Clicking 123 + 456",
         },
       }),
     });
     await flushMicrotasks();
 
     assert.equal(hud.isVisible(), true);
-    const win = fake.windows[0]!;
+    const win = fake.windows.at(-1)!;
     assert.equal(win.showInactiveCount, 1);
     assert.equal(win.focusCount, 0);
 

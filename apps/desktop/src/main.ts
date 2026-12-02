@@ -1475,7 +1475,9 @@ if (!app.requestSingleInstanceLock()) {
           if (liveAppWindows().length > 0) {
             pickTrayAction({ kind: 'stop-all-computer-use' });
           } else {
-            void cuaHostFeed.stopAll('Stopped from desktop tray');
+            void cuaHostFeed.stopAll('Stopped from desktop tray').then((ok) => {
+              if (!ok) pickTrayAction({ kind: 'stop-all-computer-use' });
+            });
           }
         },
         openApp: activateTrayWindow, newThread: () => pickTrayAction({ kind: 'new-thread' }), quit: () => app.quit() },

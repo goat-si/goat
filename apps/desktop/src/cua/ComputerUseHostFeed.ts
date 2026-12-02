@@ -577,8 +577,10 @@ export class ComputerUseHostFeed {
           pausedAtMs: stoppedAtMs,
         };
       }
-    } else if (this.pauseHold === null) {
-      // External emergency stop (physical Esc or tray Stop): clear cached cursors/tools and hide HUD.
+    } else {
+      // External emergency stop (physical Esc or tray Stop): ALWAYS clear any HUD pause hold and
+      // cached cursors/tools so the HUD hides immediately even if it was previously paused.
+      this.pauseHold = null;
       this.trayHint = null;
       for (const thread of this.threads.values()) {
         thread.cursors.clear();
@@ -648,6 +650,7 @@ export class ComputerUseHostFeed {
         runningTools: new Map(),
         openRequests: new Map(),
         knownApps: [],
+        knownBrowserTabIds: new Set(),
         appsQueried: false,
       };
       this.threads.set(threadId, state);
@@ -695,16 +698,14 @@ export class ComputerUseHostFeed {
       if (!current) return;
       const cuApps = asRecord(value.computerUseApps);
       const list = Array.isArray(cuApps?.apps) ? cuApps.apps : [];
-      let added = false;
-      for (const entry of list) {
-        const rec = asRecord(entry);
-        const app = sanitizeDesktopAppName(typeof rec?.app === "string" ? rec.app : undefined);
-        if (app) {
-          this.recordKnownApp(current, app);
-          added = true;
-        }
-      }
-      if (added) {
+      // Only backfill from list_computer_use_apps when the thread has a single unambiguous
+      // always-allowed app (and no request.opened already gave us a more specific app). Multiple
+      // alphabetically sorted grants do not identify which app is currently active.
+      if (current.knownApps.length > 0 || list.length !== 1) return;
+      const rec = asRecord(list[0]);
+      const app = sanitizeDesktopAppName(typeof rec?.app === "string" ? rec.app : undefined);
+      if (app) {
+        this.recordKnownApp(current, app);
         this.emitState();
       }
     });
@@ -726,9 +727,11 @@ export class ComputerUseHostFeed {
       return;
     }
 
-    const targetKind: MiniHudTargetKind = isBrowserTabTargetId(targetId) ? "browser" : "desktop";
+    const targetKind: MiniHudTargetKind = isBrowserTabTargetId(targetId, thread.knownBrowserTabIds)
+      ? "browser"
+      : "desktop";
     const cardTitle = this.cards.get(frame.threadId)?.title ?? "";
-    const knownApp = thread.knownApps.at(-1);
+    const knownApp = targetKind === "desktop" ? thread.knownApps.at(-1) : undefined;
     const parsedLabel = parseCursorLabel(
       typeof snapshot.label === "string" ? snapshot.label : undefined,
       targetId,
@@ -737,7 +740,14 @@ export class ComputerUseHostFeed {
       cardTitle,
       knownApp,
     );
-    const targetTabId = targetKind === "browser" ? extractTabIdFromTargetId(targetId) : undefined;
+    const targetTabId =
+      targetKind === "browser" ? extractTabIdFromTargetId(targetId, thread.knownBrowserTabIds) : undefined;
+    const prevCursor = thread.cursors.get(targetId);
+    const nowMs = this.now();
+    const pausedAtMs =
+      mappedPhase === "paused"
+        ? (prevCursor?.phase === "paused" && prevCursor.pausedAtMs !== undefined ? prevCursor.pausedAtMs : nowMs)
+        : undefined;
     thread.cursors.set(targetId, {
       targetId,
       targetKind,
@@ -747,7 +757,8 @@ export class ComputerUseHostFeed {
       ...(targetTabId !== undefined ? { targetTabId } : {}),
       actionSummary: parsedLabel.actionSummary,
       hasExplicitLabel: parsedLabel.hasExplicitLabel,
-      updatedAtMs: this.now(),
+      ...(pausedAtMs !== undefined ? { pausedAtMs } : {}),
+      updatedAtMs: nowMs,
     });
     if (targetKind === "desktop" && !parsedLabel.targetAppName) {
       this.maybeQueryThreadApps(frame.threadId, thread);
@@ -769,7 +780,9 @@ export class ComputerUseHostFeed {
     );
     if (!tool) return;
     thread.runningTools.set(tool.itemId, tool);
-    if (tool.targetKind === "desktop" && !tool.targetAppName) {
+    // Only backfill desktop app grants for explicitly desktop tools (not redacted input:null
+    // screen_run cells, which may target browser tabs); desktop agent_cursor handles those.
+    if (tool.targetKind === "desktop" && !tool.targetAppName && item.input != null) {
       this.maybeQueryThreadApps(frame.threadId, thread);
     }
     this.emitState();
@@ -805,12 +818,14 @@ export class ComputerUseHostFeed {
 
     if (line.type === "request.opened" && typeof line.requestId === "string") {
       const summary = typeof line.summary === "string" ? cleanSingleLine(line.summary, 60) : undefined;
+      const openedAtMs = this.now();
       if (isScreenResumeRequestOpened(line)) {
         thread.openRequests.set(line.requestId, {
           requestId: line.requestId,
           isScreenResume: true,
           targetKind: "desktop",
           ...(summary !== undefined ? { summary } : {}),
+          openedAtMs,
         });
         this.emitState();
         return;
@@ -826,6 +841,7 @@ export class ComputerUseHostFeed {
           targetKind: "desktop",
           appName,
           ...(summary !== undefined ? { summary } : {}),
+          openedAtMs,
         });
         this.emitState();
         return;
@@ -835,13 +851,17 @@ export class ComputerUseHostFeed {
       const target = asRecord(handoff?.target);
       if (line.kind === "handoff" && target && (target.kind === "browser" || target.kind === "desktop")) {
         const handoffTitle = typeof handoff?.title === "string" ? cleanSingleLine(handoff.title, 60) : summary;
-        const tabId = typeof target.tabId === "string" ? target.tabId : undefined;
+        const tabId = typeof target.tabId === "string" ? target.tabId.trim() || undefined : undefined;
+        if (target.kind === "browser" && tabId) {
+          thread.knownBrowserTabIds.add(tabId);
+        }
         thread.openRequests.set(line.requestId, {
           requestId: line.requestId,
           isScreenResume: false,
           targetKind: target.kind,
           ...(tabId !== undefined ? { tabId } : {}),
           ...(handoffTitle !== undefined ? { summary: handoffTitle } : {}),
+          openedAtMs,
         });
         this.emitState();
       }

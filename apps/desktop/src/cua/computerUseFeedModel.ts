@@ -54,6 +54,7 @@ export interface TrackedCursor {
   readonly targetTabId?: string;
   readonly actionSummary: string;
   readonly hasExplicitLabel: boolean;
+  readonly pausedAtMs?: number;
   readonly updatedAtMs: number;
 }
 
@@ -73,6 +74,7 @@ export interface TrackedRequest {
   readonly appName?: string;
   readonly tabId?: string;
   readonly summary?: string;
+  readonly openedAtMs: number;
 }
 
 export interface ThreadCuaState {
@@ -81,14 +83,29 @@ export interface ThreadCuaState {
   readonly openRequests: Map<string, TrackedRequest>;
   /** Most recently seen approved/requested desktop app names for this thread (newest last). */
   readonly knownApps: string[];
+  /** Browser tab IDs observed via structured handoff requests for this thread. */
+  readonly knownBrowserTabIds: Set<string>;
   appsQueried: boolean;
 }
 
-/** Returns true when a targetId belongs to a browser tab / page surface rather than a desktop app. */
-export function isBrowserTabTargetId(targetId: string | null | undefined): boolean {
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+const OPAQUE_DESKTOP_TARGET_PATTERN = /^(?:target_[0-9a-f]+|window:\d+)$/iu;
+
+/**
+ * Returns true when a targetId belongs to a browser tab / page surface rather than a desktop app.
+ * Real host browser tab cursors use bare UUIDs (`AutomationPorts.ts:241`, `tabs.rs:198`), whereas
+ * desktop cursors use `target_<hex>` (`child.rs:1390`) or `window:<id>` (`engine.rs:883`).
+ */
+export function isBrowserTabTargetId(
+  targetId: string | null | undefined,
+  knownBrowserTabIds?: ReadonlySet<string>,
+): boolean {
   if (typeof targetId !== "string") return false;
-  const normalized = targetId.trim().toLowerCase();
-  if (normalized.length === 0) return false;
+  const trimmed = targetId.trim();
+  if (trimmed.length === 0) return false;
+  if (knownBrowserTabIds?.has(trimmed)) return true;
+  if (UUID_PATTERN.test(trimmed)) return true;
+  const normalized = trimmed.toLowerCase();
   return (
     normalized === "tab" ||
     normalized.startsWith("tab:") ||
@@ -180,26 +197,35 @@ function extractScreenRunSource(input: unknown): string | null {
   return null;
 }
 
+/**
+ * Extracts a structured desktop app name ONLY from explicit `app:<Name>` or `desktop:<Name>` ids.
+ * Never derives an app name from opaque host ids (`target_<hex>`, `window:<id>`, numeric ids, UUIDs).
+ */
 export function extractAppFromTargetId(targetId: string): string | undefined {
   const trimmed = targetId.trim();
-  if (!trimmed) return undefined;
+  if (!trimmed || OPAQUE_DESKTOP_TARGET_PATTERN.test(trimmed) || isBrowserTabTargetId(trimmed)) {
+    return undefined;
+  }
   const colonIdx = trimmed.indexOf(":");
   if (colonIdx > 0 && colonIdx < trimmed.length - 1) {
     const prefix = trimmed.slice(0, colonIdx).toLowerCase();
     const rest = trimmed.slice(colonIdx + 1).trim();
-    if (prefix === "app" || prefix === "window" || prefix === "desktop") {
+    if (prefix === "app" || prefix === "desktop") {
       const head = rest.split(/[#:/]/u)[0]?.trim();
+      if (!head || /^\d+$/u.test(head)) return undefined;
       return sanitizeDesktopAppName(head);
     }
-  }
-  if (!isBrowserTabTargetId(trimmed) && !/^[0-9a-f-]{16,}$/iu.test(trimmed)) {
-    return sanitizeDesktopAppName(trimmed);
   }
   return undefined;
 }
 
-export function extractTabIdFromTargetId(targetId: string): string | undefined {
+export function extractTabIdFromTargetId(
+  targetId: string,
+  knownBrowserTabIds?: ReadonlySet<string>,
+): string | undefined {
   const trimmed = targetId.trim();
+  if (!trimmed) return undefined;
+  if (knownBrowserTabIds?.has(trimmed) || UUID_PATTERN.test(trimmed)) return trimmed;
   const match = /^(?:tab|browser|page|webview)[:_-](.+)$/iu.exec(trimmed);
   return match?.[1]?.trim() || undefined;
 }
@@ -227,8 +253,10 @@ export function parseCursorLabel(
           : targetKind === "browser"
             ? "Controlling tab"
             : "Controlling app";
+  // Structured app identity from request.opened.computerUseApp or unambiguous list_computer_use_apps
+  // ALWAYS wins over any targetId prefix; opaque target_* / window:* ids never become app names.
   const fromTargetId = targetKind === "desktop" ? extractAppFromTargetId(targetId) : undefined;
-  const resolvedDesktopApp = targetKind === "desktop" ? (fromTargetId ?? knownAppName) : undefined;
+  const resolvedDesktopApp = targetKind === "desktop" ? (knownAppName ?? fromTargetId) : undefined;
   const label = typeof rawLabel === "string" ? cleanSingleLine(rawLabel, 96) : "";
   if (!label) {
     return {
@@ -237,7 +265,7 @@ export function parseCursorLabel(
         (cleanSingleLine(fallbackTitle, 32) || (targetKind === "browser" ? "Browser" : "Computer Use")),
       actionSummary: defaultAction,
       ...(resolvedDesktopApp !== undefined ? { targetAppName: resolvedDesktopApp } : {}),
-      hasExplicitLabel: fromTargetId !== undefined,
+      hasExplicitLabel: knownAppName !== undefined || fromTargetId !== undefined,
     };
   }
 
@@ -247,7 +275,7 @@ export function parseCursorLabel(
     const first = parts[0] ?? "";
     const rest = parts.slice(1).join(" · ");
     if (/^waiting for you$/iu.test(first)) {
-      const resolvedApp = sanitizeDesktopAppName(rest) ?? resolvedDesktopApp;
+      const resolvedApp = knownAppName ?? sanitizeDesktopAppName(rest) ?? fromTargetId;
       return {
         targetLabel: cleanSingleLine(rest, 32),
         actionSummary: "Waiting for you",
@@ -256,7 +284,7 @@ export function parseCursorLabel(
       };
     }
     const resolvedApp =
-      targetKind === "desktop" ? (sanitizeDesktopAppName(first) ?? resolvedDesktopApp) : undefined;
+      targetKind === "desktop" ? (knownAppName ?? sanitizeDesktopAppName(first) ?? fromTargetId) : undefined;
     return {
       targetLabel: cleanSingleLine(first, 32),
       actionSummary: cleanSingleLine(rest, 60),
@@ -271,7 +299,7 @@ export function parseCursorLabel(
       (cleanSingleLine(fallbackTitle, 32) || (targetKind === "browser" ? "Browser" : "Computer Use")),
     actionSummary: cleanSingleLine(stripped || defaultAction, 60),
     ...(resolvedDesktopApp !== undefined ? { targetAppName: resolvedDesktopApp } : {}),
-    hasExplicitLabel: fromTargetId !== undefined,
+    hasExplicitLabel: knownAppName !== undefined || fromTargetId !== undefined,
   };
 }
 
@@ -315,10 +343,11 @@ export function classifyDynamicTool(
     const targetsBrowser = source !== null && /\bscreen\.tab\b/iu.test(source);
     if (source !== null && !targetsDesktop && !targetsBrowser) return null;
     // The host redacts goat_screen_run input to null on live TurnItem frames (turn_item.rs:483-505);
-    // treat redacted screen_run items as active CUA (refining target when agent_cursor arrives).
+    // treat redacted screen_run items as active CUA without guessing a desktop app name until an
+    // explicit desktop agent_cursor or request.opened.computerUseApp identifies the target.
     targetKind = targetsBrowser && !targetsDesktop ? "browser" : "desktop";
-    if (targetKind === "desktop") {
-      const appMatch = source ? /\bscreen\.app\(\s*["']([^"']+)["']/u.exec(source) : null;
+    if (targetsDesktop && source) {
+      const appMatch = /\bscreen\.app\(\s*["']([^"']+)["']/u.exec(source);
       explicitApp = sanitizeDesktopAppName(appMatch?.[1]) ?? knownAppName;
     }
     const titleStr = typeof inputRec?.title === "string" ? inputRec.title.trim() : "";
@@ -403,6 +432,7 @@ interface CandidateTarget {
   readonly threadId?: string;
   readonly targetAppName?: string;
   readonly targetTabId?: string;
+  readonly pausedAtMs?: number;
   readonly canResume: boolean;
 }
 
@@ -486,20 +516,21 @@ export function deriveMiniHudState(input: DeriveMiniHudStateInput): MiniHudState
         const fallbackApp = findThreadAppName(thread);
         candidates.push({
           priority: 4,
-          updatedAtMs: input.nowMs,
+          updatedAtMs: req.openedAtMs,
           phase: "paused",
           targetKind: "desktop",
           targetLabel: fallbackApp ?? (cleanSingleLine(card?.title ?? "", 32) || "Computer Use"),
           actionSummary: req.summary || SCREEN_RESUME_SUMMARY,
           threadId,
           ...(fallbackApp !== undefined ? { targetAppName: fallbackApp } : {}),
+          pausedAtMs: req.openedAtMs,
           canResume: true,
         });
       } else if (req.appName) {
         activeThreadIds.add(threadId);
         candidates.push({
           priority: 4,
-          updatedAtMs: input.nowMs,
+          updatedAtMs: req.openedAtMs,
           phase: "needs_you",
           targetKind: "desktop",
           targetLabel: req.appName,
@@ -513,7 +544,7 @@ export function deriveMiniHudState(input: DeriveMiniHudStateInput): MiniHudState
         const fallbackApp = req.targetKind === "desktop" ? findThreadAppName(thread) : undefined;
         candidates.push({
           priority: 4,
-          updatedAtMs: input.nowMs,
+          updatedAtMs: req.openedAtMs,
           phase: "needs_you",
           targetKind: req.targetKind,
           targetLabel:
@@ -546,6 +577,7 @@ export function deriveMiniHudState(input: DeriveMiniHudStateInput): MiniHudState
         threadId,
         ...(cursor.targetAppName !== undefined ? { targetAppName: cursor.targetAppName } : {}),
         ...(cursor.targetTabId !== undefined ? { targetTabId: cursor.targetTabId } : {}),
+        ...(cursor.pausedAtMs !== undefined ? { pausedAtMs: cursor.pausedAtMs } : {}),
         canResume: cursor.phase === "paused",
       });
     }
@@ -577,7 +609,7 @@ export function deriveMiniHudState(input: DeriveMiniHudStateInput): MiniHudState
       targetLabel: best.targetLabel,
       actionSummary: best.actionSummary,
       startedAtMs,
-      ...(best.phase === "paused" ? { pausedAtMs: input.nowMs } : {}),
+      ...(best.phase === "paused" ? { pausedAtMs: best.pausedAtMs ?? best.updatedAtMs } : {}),
       activeCount: Math.max(activeThreadIds.size, input.trayHint?.threadCount ?? 0),
       ...(best.threadId !== undefined ? { threadId: best.threadId } : {}),
       ...(best.targetAppName !== undefined ? { targetAppName: best.targetAppName } : {}),

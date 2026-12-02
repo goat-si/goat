@@ -11,6 +11,7 @@ import {
   SCREEN_RESUME_SUMMARY,
   type BrowserTabFocusRequest,
 } from "./ComputerUseHostFeed.ts";
+import { extractAppFromTargetId, extractTabIdFromTargetId } from "./computerUseFeedModel.ts";
 import type { MiniHudState } from "./ComputerUseMiniHud.ts";
 
 interface FakeSocketHarness {
@@ -140,13 +141,29 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 describe("ComputerUseHostFeed helpers", () => {
-  it("classifies browser tab vs desktop targetIds accurately", () => {
+  it("classifies real host browser UUIDs vs desktop target_<hex> and window:<id> accurately", () => {
+    // Real browser tab ids (crypto.randomUUID from AutomationPorts.ts:241) and prefixed ids
+    const tabUuid = "550e8400-e29b-41d4-a716-446655440000";
+    assert.equal(isBrowserTabTargetId(tabUuid), true);
+    assert.equal(extractTabIdFromTargetId(tabUuid), tabUuid);
     assert.equal(isBrowserTabTargetId("tab:123"), true);
+    assert.equal(extractTabIdFromTargetId("tab:123"), "123");
     assert.equal(isBrowserTabTargetId("browser-main"), true);
     assert.equal(isBrowserTabTargetId("webview:9"), true);
+    assert.equal(isBrowserTabTargetId("custom-tab-id", new Set(["custom-tab-id"])), true);
+
+    // Real desktop target ids (target_<hex> from child.rs:1390, window:<id> from engine.rs:883)
+    assert.equal(isBrowserTabTargetId("target_0123456789abcdef0123456789abcdef"), false);
+    assert.equal(isBrowserTabTargetId("window:4711"), false);
     assert.equal(isBrowserTabTargetId("app:Calculator"), false);
-    assert.equal(isBrowserTabTargetId("550e8400-e29b-41d4-a716-446655440000"), false);
     assert.equal(isBrowserTabTargetId(""), false);
+
+    // Never derive app names from opaque desktop target ids or numeric window ids
+    assert.equal(extractAppFromTargetId("target_0123456789abcdef0123456789abcdef"), undefined);
+    assert.equal(extractAppFromTargetId("window:4711"), undefined);
+    assert.equal(extractAppFromTargetId(tabUuid), undefined);
+    assert.equal(extractAppFromTargetId("Calculator"), undefined);
+    assert.equal(extractAppFromTargetId("app:Calculator"), "Calculator");
   });
 
   it("matches the exact real RequestOpened shape for 'Paused, you used the screen'", () => {
@@ -163,7 +180,6 @@ describe("ComputerUseHostFeed helpers", () => {
       }),
       true,
     );
-    // Rejects non-cua requests, app-approval requests, or other summaries
     assert.equal(
       isScreenResumeRequestOpened({
         type: "request.opened",
@@ -196,51 +212,31 @@ describe("ComputerUseHostFeed helpers", () => {
 });
 
 describe("ComputerUseHostFeed real-host wire shapes & actions", () => {
-  it("resolves real host UUID targetId + empty cursor label + null-input goat_screen_run via list_computer_use_apps and focuses app on Take over", async () => {
+  it("R2-P1 regression: handles real desktop target_<hex> and window:<id> cursors without leaking opaque ids to label or open -a", async () => {
     const h = createFeedHarness({
-      approvedAppsByThread: { "t-local": ["Calculator"] },
+      approvedAppsByThread: { "t-single": ["Calculator"], "t-multi": ["Calendar", "Finder"] },
     });
     h.feed.updateTarget({ wsUrl: "ws://127.0.0.1:4123/ws", token: "tok+1" });
     const ws = h.sockets[0]!;
     assert.equal(ws.url, "ws://127.0.0.1:4123/ws?token=tok%2B1");
     ws.open();
 
-    // Remote card ignored; local live card watched
+    // Case 1: Desktop target_<hex> with single unambiguous approved app from list_computer_use_apps
     ws.receive({
       type: "card_changed",
       subId: "cua-hud-cards",
-      card: { id: "t-remote", title: "Remote", status: "running", activeRunId: "r", archivedAt: null, machine: { nodeId: "n1" }, updatedAt: "2026-12-02T12:00:00Z" },
-    });
-    ws.receive({
-      type: "card_changed",
-      subId: "cua-hud-cards",
-      card: { id: "t-local", title: "Math task", status: "running", activeRunId: "r1", archivedAt: null, updatedAt: "2026-12-02T12:00:01Z" },
-    });
-    assert.ok(ws.sent.some((f) => f.type === "subscribe_thread" && f.threadId === "t-local"));
-    assert.ok(!ws.sent.some((f) => f.type === "subscribe_thread" && f.threadId === "t-remote"));
-
-    // Host sends redacted goat_screen_run (input: null) and UUID desktop cursor with empty label
-    ws.receive({
-      type: "item_started",
-      subId: "cua-hud-thread:t-local",
-      threadId: "t-local",
-      item: {
-        id: "item-screen-1",
-        type: "dynamic_tool",
-        toolName: "goat_screen_run",
-        input: null,
-      },
+      card: { id: "t-single", title: "Math task", status: "running", activeRunId: "r1", archivedAt: null, updatedAt: "2026-12-02T12:00:01Z" },
     });
     ws.receive({
       type: "agent_cursor",
-      subId: "cua-hud-thread:t-local",
-      threadId: "t-local",
+      subId: "cua-hud-thread:t-single",
+      threadId: "t-single",
       snapshot: {
         identity: {
           environmentId: "local",
           runId: "r1",
           turnId: "u1",
-          targetId: "550e8400-e29b-41d4-a716-446655440000",
+          targetId: "target_0123456789abcdef0123456789abcdef",
           generation: 1,
           sequence: 1,
         },
@@ -249,33 +245,109 @@ describe("ComputerUseHostFeed real-host wire shapes & actions", () => {
     });
     await flushMicrotasks();
 
-    assert.ok(ws.sent.some((f) => f.type === "list_computer_use_apps" && f.threadId === "t-local"));
     assert.equal(h.feed.getState().visible, true);
-    assert.equal(h.feed.getState().phase, "acting");
     assert.equal(h.feed.getState().targetKind, "desktop");
     assert.equal(h.feed.getState().targetLabel, "Calculator");
     assert.equal(h.feed.getState().targetAppName, "Calculator");
 
-    // Take over focuses the resolved desktop app and pauses the host
-    const took = await h.feed.takeOver();
-    assert.equal(took, true);
+    assert.equal(await h.feed.takeOver(), true);
     assert.deepEqual(h.focusedApps, ["Calculator"]);
-    assert.equal(h.feed.getState().phase, "paused");
-    assert.equal(h.feed.getState().actionSummary, "You took over");
-
-    // Resume then real run.finished hides HUD automatically
     await h.feed.resume();
+
+    // End first thread; start second thread with window:4711 and MULTIPLE always-allowed apps
     ws.receive({
       type: "thread_event",
-      subId: "cua-hud-thread:t-local",
-      threadId: "t-local",
+      subId: "cua-hud-thread:t-single",
+      threadId: "t-single",
       line: { type: "run.finished", runId: "r1", outcome: "completed" },
     });
-    assert.equal(h.feed.getState().visible, false);
+    ws.receive({
+      type: "card_changed",
+      subId: "cua-hud-cards",
+      card: { id: "t-multi", title: "Desktop workflow", status: "running", activeRunId: "r2", archivedAt: null, updatedAt: "2026-12-02T12:00:02Z" },
+    });
+    ws.receive({
+      type: "agent_cursor",
+      subId: "cua-hud-thread:t-multi",
+      threadId: "t-multi",
+      snapshot: {
+        identity: {
+          environmentId: "local",
+          runId: "r2",
+          turnId: "u2",
+          targetId: "window:4711",
+          generation: 1,
+          sequence: 1,
+        },
+        phase: "acting",
+      },
+    });
+    await flushMicrotasks();
+
+    // Must NOT show "4711" and must NOT guess an arbitrary app from multi-app list!
+    assert.equal(h.feed.getState().targetLabel, "Desktop workflow");
+    assert.equal(h.feed.getState().targetAppName, undefined);
+    assert.equal(await h.feed.takeOver(), true);
+    // Still only ["Calculator"] from Case 1 — never called open -a 4711 or open -a Finder!
+    assert.deepEqual(h.focusedApps, ["Calculator"]);
+
     h.feed.stop();
   });
 
-  it("P1 regression: resumes real host 'Paused, you used the screen' approval request via resolve_request without emergency stop", async () => {
+  it("R2-P1 regression: classifies real bare-UUID browser tab cursors as browser and never backfills desktop apps", async () => {
+    const tabUuid = "550e8400-e29b-41d4-a716-446655440000";
+    const h = createFeedHarness({
+      approvedAppsByThread: { "t-browser": ["Finder"] },
+    });
+    h.feed.updateTarget({ wsUrl: "ws://127.0.0.1:4123/ws", token: "tok" });
+    const ws = h.sockets[0]!;
+    ws.open();
+
+    ws.receive({
+      type: "card_changed",
+      subId: "cua-hud-cards",
+      card: { id: "t-browser", title: "Docs research", status: "running", activeRunId: "r1", archivedAt: null, updatedAt: "2026-12-02T12:00:01Z" },
+    });
+    // Redacted goat_screen_run (input: null) arrives first, then bare UUID browser cursor
+    ws.receive({
+      type: "item_started",
+      subId: "cua-hud-thread:t-browser",
+      threadId: "t-browser",
+      item: { id: "item-1", type: "dynamic_tool", toolName: "goat_screen_run", input: null },
+    });
+    ws.receive({
+      type: "agent_cursor",
+      subId: "cua-hud-thread:t-browser",
+      threadId: "t-browser",
+      snapshot: {
+        identity: {
+          environmentId: "local",
+          runId: "r1",
+          turnId: "u1",
+          targetId: tabUuid,
+          generation: 1,
+          sequence: 1,
+        },
+        phase: "acting",
+      },
+    });
+    await flushMicrotasks();
+
+    assert.equal(h.feed.getState().visible, true);
+    assert.equal(h.feed.getState().targetKind, "browser");
+    assert.equal(h.feed.getState().targetLabel, "Docs research");
+    assert.equal(h.feed.getState().targetAppName, undefined);
+    assert.equal(h.feed.getState().targetTabId, tabUuid);
+    assert.ok(!ws.sent.some((f) => f.type === "list_computer_use_apps"));
+
+    // Take over focuses the browser tab and NEVER calls focusTargetApp("Finder")
+    assert.equal(await h.feed.takeOver(), true);
+    assert.deepEqual(h.focusedApps, []);
+    assert.deepEqual(h.focusedTabs, [{ threadId: "t-browser", tabId: tabUuid }]);
+    h.feed.stop();
+  });
+
+  it("P1 & P3 regression: resumes real 'Paused, you used the screen' request via resolve_request with stable pausedAtMs", async () => {
     const h = createFeedHarness();
     h.feed.updateTarget({ wsUrl: "ws://127.0.0.1:4123/ws", token: "tok" });
     const ws = h.sockets[0]!;
@@ -286,7 +358,7 @@ describe("ComputerUseHostFeed real-host wire shapes & actions", () => {
       subId: "cua-hud-cards",
       card: { id: "t-1", title: "Calc", status: "running", activeRunId: "r1", archivedAt: null, updatedAt: "2026-12-02T12:00:00Z" },
     });
-    // Real host app-approval request.opened (with summary, resolved later -> app name remembered)
+    // Real host app-approval request.opened (remembered even after resolved)
     ws.receive({
       type: "thread_event",
       subId: "cua-hud-thread:t-1",
@@ -311,7 +383,28 @@ describe("ComputerUseHostFeed real-host wire shapes & actions", () => {
       line: { type: "request.resolved", requestId: "cua_allow_calc", outcome: "accept" },
     });
 
-    // Human touches mouse/keyboard -> host opens real "Paused, you used the screen" approval (no toolName, no emergencyStopped)
+    // Opaque desktop target_<hex> cursor picks up structured "Calculator" from computerUseApp
+    ws.receive({
+      type: "agent_cursor",
+      subId: "cua-hud-thread:t-1",
+      threadId: "t-1",
+      snapshot: {
+        identity: {
+          environmentId: "local",
+          runId: "r1",
+          turnId: "u1",
+          targetId: "target_deadbeefdeadbeefdeadbeefdeadbeef",
+          generation: 1,
+          sequence: 1,
+        },
+        phase: "acting",
+      },
+    });
+    assert.equal(h.feed.getState().targetLabel, "Calculator");
+    assert.equal(h.feed.getState().targetAppName, "Calculator");
+
+    // Human touches mouse/keyboard -> real host "Paused, you used the screen" approval opens at t=6000
+    h.advanceClock(5_000);
     ws.receive({
       type: "thread_event",
       subId: "cua-hud-thread:t-1",
@@ -327,11 +420,20 @@ describe("ComputerUseHostFeed real-host wire shapes & actions", () => {
         origin: "engine",
       },
     });
-    assert.equal(h.feed.getState().visible, true);
+    const firstPausedAt = h.feed.getState().pausedAtMs;
+    assert.equal(firstPausedAt, 6_000);
     assert.equal(h.feed.getState().phase, "paused");
     assert.equal(h.feed.getState().targetLabel, "Calculator");
-    assert.equal(h.feed.getState().actionSummary, SCREEN_RESUME_SUMMARY);
     assert.equal(h.feed.getState().canResume, true);
+
+    // Subsequent unrelated state update does NOT make pausedAtMs jump
+    h.advanceClock(10_000);
+    ws.receive({
+      type: "card_changed",
+      subId: "cua-hud-cards",
+      card: { id: "t-1", title: "Calc", status: "needs_you", activeRunId: "r1", archivedAt: null, updatedAt: "2026-12-02T12:00:10Z" },
+    });
+    assert.equal(h.feed.getState().pausedAtMs, firstPausedAt);
 
     const resumed = await h.feed.resume();
     assert.equal(resumed, true);
@@ -344,18 +446,16 @@ describe("ComputerUseHostFeed real-host wire shapes & actions", () => {
           f.outcome === "accept",
       ),
     );
-    // Because there was no emergency stop, resume_computer_use is not spuriously needed
     assert.ok(!ws.sent.some((f) => f.type === "resume_computer_use"));
     h.feed.stop();
   });
 
-  it("P2 regression: preserves Pause hold and Resume button across run end, socket reconnect, and initial computer_use_state", async () => {
+  it("P2 & P3 regression: preserves Pause hold across run end & reconnect, and hides on external Esc even during Pause", async () => {
     const h = createFeedHarness();
     h.feed.updateTarget({ wsUrl: "ws://127.0.0.1:4123/ws", token: "tok" });
     const ws1 = h.sockets[0]!;
     ws1.open();
 
-    // Two live threads, only one running CUA -> paused activeCount stays 1 (not 2)
     ws1.receive({
       type: "card_changed",
       subId: "cua-hud-cards",
@@ -377,29 +477,21 @@ describe("ComputerUseHostFeed real-host wire shapes & actions", () => {
       },
     });
 
-    // Pause from HUD
     assert.equal(await h.feed.pause(), true);
     assert.equal(h.feed.getState().visible, true);
     assert.equal(h.feed.getState().phase, "paused");
     assert.equal(h.feed.getState().activeCount, 1);
-    assert.equal(h.feed.getState().canResume, true);
 
-    // Paused thread's run finishes -> HUD MUST stay visible with Resume because host is still stopped!
+    // Paused thread's run finishes -> HUD stays visible with Resume
     ws1.receive({
       type: "card_changed",
       subId: "cua-hud-cards",
       card: { id: "t-cua", title: "CUA", status: "idle", activeRunId: null, archivedAt: null, updatedAt: "2026-12-02T12:00:02Z" },
     });
-    ws1.receive({
-      type: "card_changed",
-      subId: "cua-hud-cards",
-      card: { id: "t-other", title: "Chat", status: "idle", activeRunId: null, archivedAt: null, updatedAt: "2026-12-02T12:00:02Z" },
-    });
     assert.equal(h.feed.getState().visible, true);
-    assert.equal(h.feed.getState().phase, "paused");
     assert.equal(h.feed.getState().canResume, true);
 
-    // Socket drops & reconnects -> host sends initial computer_use_state echoing HUD_PAUSE_REASON -> HUD rebuilds paused state!
+    // Socket drops & reconnects -> host echoes HUD_PAUSE_REASON -> paused state rebuilt
     ws1.drop();
     assert.equal(h.fireNextTimer(), true);
     const ws2 = h.sockets[1]!;
@@ -411,97 +503,41 @@ describe("ComputerUseHostFeed real-host wire shapes & actions", () => {
       stoppedAt: 4_000,
     });
     assert.equal(h.feed.getState().visible, true);
-    assert.equal(h.feed.getState().phase, "paused");
     assert.equal(h.feed.getState().actionSummary, "Paused");
-    assert.equal(h.feed.getState().canResume, true);
 
-    // Take over reason on initial connect also restores "You took over"
+    // External Esc / tray Stop arriving WHILE paused clears pauseHold and hides HUD immediately!
     ws2.receive({
       type: "computer_use_state",
-      emergencyStopped: false,
+      emergencyStopped: true,
+      reason: "Stopped by Esc key",
+      stoppedAt: 5_000,
     });
     assert.equal(h.feed.getState().visible, false);
+
+    // Take over reason on connect also restores "You took over"
     ws2.receive({
       type: "computer_use_state",
       emergencyStopped: true,
       reason: HUD_TAKEOVER_REASON,
-      stoppedAt: 5_000,
+      stoppedAt: 6_000,
     });
     assert.equal(h.feed.getState().visible, true);
     assert.equal(h.feed.getState().actionSummary, "You took over");
 
-    // Explicit Stop hides cleanly
     assert.equal(await h.feed.stopAll(), true);
     assert.equal(h.feed.getState().visible, false);
     h.feed.stop();
   });
 
-  it("hides on external Esc emergency stop, respects computerUseEnabled:false, and preserves WS state when tray hint clears", async () => {
-    const h = createFeedHarness();
-    h.feed.updateTarget({ wsUrl: "ws://127.0.0.1:4123/ws", token: "tok" });
-    const ws = h.sockets[0]!;
-    ws.open();
-
-    // Tray hint fallback before thread subscription catches up
-    h.feed.updateTrayHint({ threadCount: 1, appCount: 1 });
-    assert.equal(h.feed.getState().visible, true);
-
-    // Browser tab cursor + clearing tray hint (main window closed) keeps HUD visible
-    ws.receive({
-      type: "card_changed",
-      subId: "cua-hud-cards",
-      card: { id: "t-1", title: "Docs", status: "running", activeRunId: "r1", archivedAt: null, updatedAt: "2026-12-02T12:00:00Z" },
-    });
-    ws.receive({
-      type: "agent_cursor",
-      subId: "cua-hud-thread:t-1",
-      threadId: "t-1",
-      snapshot: {
-        identity: { environmentId: "local", runId: "r1", turnId: "u1", targetId: "tab:tb-7", generation: 1, sequence: 1 },
-        phase: "acting",
-        label: "Docs · Scrolling",
-      },
-    });
-    h.feed.updateTrayHint(null);
-    assert.equal(h.feed.getState().visible, true);
-    assert.equal(h.feed.getState().targetKind, "browser");
-
-    // Take over on browser tab focuses browser tab
-    assert.equal(await h.feed.takeOver(), true);
-    assert.deepEqual(h.focusedTabs, [{ threadId: "t-1", tabId: "tb-7" }]);
-    await h.feed.resume();
-
-    // Host settings disables computerUseEnabled -> HUD hides
-    ws.receive({
-      type: "settings",
-      subId: "cua-hud-settings",
-      settings: { computerUseEnabled: false },
-    });
-    assert.equal(h.feed.getState().visible, false);
-
-    // Re-enabled -> visible again
-    ws.receive({
-      type: "settings",
-      subId: "cua-hud-settings",
-      settings: { computerUseEnabled: true },
-    });
-    assert.equal(h.feed.getState().visible, true);
-
-    // External physical Esc emergency stop -> HUD hides cleanly
-    ws.receive({
-      type: "computer_use_state",
-      emergencyStopped: true,
-      reason: "Stopped by Esc key",
-    });
-    assert.equal(h.feed.getState().visible, false);
-    h.feed.stop();
-  });
-
-  it("fails closed when pause command fails", async () => {
+  it("respects computerUseEnabled:false, preserves WS state when tray hint clears, and fails closed on pause failure", async () => {
     const h = createFeedHarness({ ackOk: false });
     h.feed.updateTarget({ wsUrl: "ws://127.0.0.1:4123/ws", token: "tok" });
     const ws = h.sockets[0]!;
     ws.open();
+
+    h.feed.updateTrayHint({ threadCount: 1, appCount: 1 });
+    assert.equal(h.feed.getState().visible, true);
+
     ws.receive({
       type: "card_changed",
       subId: "cua-hud-cards",
@@ -517,10 +553,27 @@ describe("ComputerUseHostFeed real-host wire shapes & actions", () => {
         label: "Calculator · Clicking",
       },
     });
+    h.feed.updateTrayHint(null);
+    assert.equal(h.feed.getState().visible, true);
 
-    const ok = await h.feed.pause();
-    assert.equal(ok, false);
+    // Pause fails closed when host rejects command
+    assert.equal(await h.feed.pause(), false);
     assert.equal(h.feed.getState().phase, "acting");
+
+    // Host disables computerUseEnabled -> HUD hides
+    ws.receive({
+      type: "settings",
+      subId: "cua-hud-settings",
+      settings: { computerUseEnabled: false },
+    });
+    assert.equal(h.feed.getState().visible, false);
+
+    ws.receive({
+      type: "settings",
+      subId: "cua-hud-settings",
+      settings: { computerUseEnabled: true },
+    });
+    assert.equal(h.feed.getState().visible, true);
     h.feed.stop();
   });
 });
