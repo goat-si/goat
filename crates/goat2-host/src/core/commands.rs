@@ -380,14 +380,49 @@ fn box_record_command_receipt<'a>(
     })
 }
 
+/// Returns `true` when a persisted `ForkThread` `Ok(thread_id)` receipt must fall through to
+/// `fork::coordinator::fork_thread` instead of short-circuiting:
+/// - the target card is absent while a saved `worktree-launch/<id>.json` still exists (crash or
+///   deletion before card creation must restore the card and snapshot from the saved launch), or
+/// - this is a worktree fork whose workspace preparation is not yet `Ready` (retry must still
+///   verify the saved launch file exists and fail closed if it is missing).
+fn fork_replay_needs_recovery(host: &Host, has_worktree: bool, target_id: &ThreadId) -> bool {
+    let card = match host.inner.store.card_checked(target_id) {
+        Ok(card) => card,
+        Err(_) => return true,
+    };
+    match card {
+        None => match crate::worktree::wiring::load_launch(&host.inner.opts.data_dir, target_id) {
+            Ok(Some(_)) | Err(_) => true,
+            Ok(None) => false,
+        },
+        Some(card) => {
+            if !has_worktree {
+                return false;
+            }
+            card.workspace.as_ref().is_none_or(|ws| {
+                ws.preparation.is_some()
+                    && ws.preparation != Some(goat2_contracts::WorktreePreparation::Ready)
+            })
+        }
+    }
+}
+
 #[inline(never)]
 fn box_find_command_receipt<'a>(
     host: &'a Host,
     key: &'a str,
     args: &'a Value,
     best_effort: bool,
+    fork_worktree: Option<bool>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Box<CommandReply>>> + Send + 'a>> {
-    Box::pin(find_command_receipt(host, key, args, best_effort))
+    Box::pin(find_command_receipt(
+        host,
+        key,
+        args,
+        best_effort,
+        fork_worktree,
+    ))
 }
 
 async fn find_command_receipt(
@@ -395,6 +430,7 @@ async fn find_command_receipt(
     key: &str,
     args: &Value,
     best_effort: bool,
+    fork_worktree: Option<bool>,
 ) -> Option<Box<CommandReply>> {
     if host.inner.dedupe.lock().expect("dedupe").get(key).is_some() {
         return None;
@@ -417,6 +453,20 @@ async fn find_command_receipt(
             "clientRequestId was already used with different arguments",
         )))),
         Ok(Some(super::command_receipts::Found::Replay(reply))) => {
+            if let Some(has_worktree) = fork_worktree
+                && let Ok(val) = reply.as_ref()
+                && let Some(target_id) = val.thread_id.clone()
+            {
+                let check_host = host.clone();
+                let needs_recovery = tokio::task::spawn_blocking(move || {
+                    fork_replay_needs_recovery(&check_host, has_worktree, &target_id)
+                })
+                .await
+                .unwrap_or(true);
+                if needs_recovery {
+                    return None;
+                }
+            }
             host.inner.dedupe.lock().expect("dedupe").insert(
                 key.to_owned(),
                 DedupeEntry {
@@ -1283,8 +1333,13 @@ async fn handle_merge_back_inner(
     // Stop must remain usable even if the durable key store is unavailable (fall back to memory
     // DedupeCache instead of disabling the Stop button).
     let receipt_best_effort = matches!(frame, Command::StopThread { .. });
+    let fork_worktree = match &frame {
+        Command::ForkThread { worktree, .. } => Some(worktree.is_some()),
+        _ => None,
+    };
     if durable
-        && let Some(reply) = box_find_command_receipt(host, &key, &args, receipt_best_effort).await
+        && let Some(reply) =
+            box_find_command_receipt(host, &key, &args, receipt_best_effort, fork_worktree).await
     {
         return *reply;
     }
