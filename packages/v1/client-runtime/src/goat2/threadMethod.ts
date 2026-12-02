@@ -18,6 +18,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import type { ThreadHistoryLoadEarlierResult } from "../state/threadHistoryController.ts";
 import type { FrameOf, HostFrame } from "./frames.ts";
+import { wireThread } from "./remoteThreadIdentity.ts";
 import {
   getGoat2ProviderCapabilities,
   getGoat2ProviderHandoff,
@@ -223,6 +224,12 @@ const unregisterActiveController = (wire: Goat2Wire, threadId: string, controlle
 const MIN_PAGE_LIMIT = 1;
 const MAX_PAGE_LIMIT = 256;
 
+const pageForThread = (frame: FrameOf<HostFrame, "page">, id: string) => {
+  const target = wireThread(id);
+  if (frame.threadId !== target.threadId || frame.machine?.nodeId !== target.machine?.nodeId) return null;
+  return { ...frame, threadId: id };
+};
+
 const clampPageLimit = (limit: number | undefined): number => {
   const value = limit === undefined || !Number.isFinite(limit) ? DEFAULT_THREAD_PAGE_LIMIT : Math.floor(limit);
   return Math.max(MIN_PAGE_LIMIT, Math.min(MAX_PAGE_LIMIT, value));
@@ -288,12 +295,14 @@ export function readGoat2ThreadPage(
   const rawBefore = options.before ?? firstSeq ?? 1;
   const before = Number.isFinite(rawBefore) && rawBefore >= 1 ? Math.floor(rawBefore) : 1;
   const limit = clampPageLimit(options.limit);
-  return wire.read({ type: "read_page", threadId: state.threadId, before, limit }).pipe(
+  return wire.read({ type: "read_page", ...wireThread(state.threadId, wire), before, limit }).pipe(
     Effect.flatMap((frame) => {
       if (frame.type !== "page") {
         return Effect.fail(new Goat2WireError({ message: `Expected page frame, received ${frame.type}` }));
       }
-      const nextState = applyThreadPage(state, frame);
+      const page = pageForThread(frame, state.threadId);
+      if (!page) return Effect.fail(new Goat2WireError({ message: "Page belongs to another thread or machine" }));
+      const nextState = applyThreadPage(state, page);
       return Effect.succeed({
         state: nextState,
         projection: projectGoat2Thread(nextState),
@@ -332,18 +341,20 @@ export function loadEarlierGoat2ThreadHistory(
     const before = state.oldestSeq;
     const limit = Math.max(MIN_PAGE_LIMIT, Math.min(clampPageLimit(input.limit ?? DEFAULT_THREAD_PAGE_LIMIT), remaining));
 
-    return wire.read({ type: "read_page", threadId: input.threadId, before, limit }).pipe(
+    return wire.read({ type: "read_page", ...wireThread(input.threadId, wire), before, limit }).pipe(
       Effect.map((frame): ThreadHistoryLoadEarlierResult => {
         controller.endPageLoad(token.loadId);
         if (controller.isClosed()) return { _tag: "noop" };
         if (frame.type !== "page") {
           return { _tag: "error", message: `Expected page frame, received ${frame.type}` };
         }
+        const page = pageForThread(frame, input.threadId);
+        if (!page) return { _tag: "error", message: "Page belongs to another thread or machine." };
         const prevOldestSeq = state.oldestSeq;
         if (frame.hasMore && (frame.lines.length === 0 || (prevOldestSeq !== null && frame.lines.every((l) => l.seq >= prevOldestSeq)))) {
           return { _tag: "error", message: "History did not advance." };
         }
-        return controller.applyLoadedPage(token.generation, frame)
+        return controller.applyLoadedPage(token.generation, page)
           ? { _tag: "loaded" }
           : { _tag: "noop" };
       }),
@@ -375,6 +386,7 @@ export function subscribeGoat2Thread(
       Effect.gen(function* () {
         const hello = yield* wire.hello;
         const envId = hello.environmentId;
+        const target = wireThread(input.threadId, wire);
         const cursorStore = options?.cursorStore ?? defaultThreadCursorStore;
         const batchMs = Math.max(0, options?.textAppendBatchMs ?? TEXT_APPEND_BATCH_MS);
         const loadCursorHook = options?.loadCursor ?? defaultThreadCursorPersistence?.loadCursor;
@@ -662,7 +674,7 @@ export function subscribeGoat2Thread(
         const backfillPage = (before: number, fatalIfEmpty: boolean): Effect.Effect<void, unknown> =>
           wire.read({
             type: "read_page",
-            threadId: input.threadId,
+            ...target,
             before,
             limit: DEFAULT_THREAD_PAGE_LIMIT,
           }).pipe(
@@ -677,7 +689,9 @@ export function subscribeGoat2Thread(
                     )
                   : Effect.void;
               }
-              state = applyThreadPage(state, page);
+              const scopedPage = pageForThread(page, input.threadId);
+              if (!scopedPage) return Effect.fail(new Goat2WireError({ message: "Page belongs to another thread or machine" }));
+              state = applyThreadPage(state, scopedPage);
               return Effect.void;
             }),
             Effect.catch((error): Effect.Effect<void, unknown> => {
@@ -703,11 +717,14 @@ export function subscribeGoat2Thread(
             }),
           );
 
-        const processFrame = (frame: HostFrame): Effect.Effect<void, unknown> =>
+        const processFrame = (incoming: HostFrame): Effect.Effect<void, unknown> =>
           Effect.gen(function* () {
             if (closed) return;
-            if ("machine" in frame && frame.machine !== undefined) return;
-            if ("threadId" in frame && frame.threadId !== input.threadId) return;
+            if ("threadId" in incoming) {
+              const machine = "machine" in incoming ? incoming.machine : undefined;
+              if (incoming.threadId !== target.threadId || machine?.nodeId !== target.machine?.nodeId) return;
+            }
+            const frame = "threadId" in incoming ? { ...incoming, threadId: input.threadId } as HostFrame : incoming;
 
             switch (frame.type) {
               case "thread_reset": {
@@ -946,7 +963,7 @@ export function subscribeGoat2Thread(
         const upstream = wire
           .subscribe({
             type: "subscribe_thread",
-            threadId: input.threadId,
+            ...target,
             after: subscribeAfter,
             acceptBatches: true,
             ...(input.acceptBoundedSnapshot === true ? { compactWindow: true } : {}),

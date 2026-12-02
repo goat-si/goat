@@ -33,6 +33,7 @@ import {
 } from "./shellMethod.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 import { getGoat2ThreadFollowUpMode } from "./threadRegistry.ts";
+import { wireThread } from "./remoteThreadIdentity.ts";
 
 const at = "2026-11-01T00:00:00Z";
 const hostWithSnapshot = () => makeHostDouble({ subscriptions: {
@@ -628,12 +629,13 @@ describe("GOAT 2 shell stream", () => {
           const remoteAdded = yield* Queue.take(q);
 
           yield* Fiber.interrupt(fiber);
-          return { sub, initial, resetItems, remoteFolderAdded, remoteAdded };
+          return { sub, initial, resetItems, remoteFolderAdded, remoteAdded, target: wireThread(encodeRemoteMachineThreadId("remote-1", "shared-id"), wire) };
         }),
       ).pipe(Effect.timeout("10 seconds")),
     );
 
     const remoteSharedId = encodeRemoteMachineThreadId("remote-1", "shared-id");
+    expect(outcome.target).toEqual({ threadId: "shared-id", machine: remoteMachine });
     const remoteThread1Id = encodeRemoteMachineThreadId("remote-1", "remote-thread-1");
     const remoteThread2Id = encodeRemoteMachineThreadId("remote-1", "remote-thread-2");
     expect(decodeRemoteMachineThreadId(remoteThread2Id)).toEqual({
@@ -677,7 +679,6 @@ describe("GOAT 2 shell stream", () => {
     expect(persistedCursors.at(-1)).toEqual({
       epoch: "ep-hub",
       cardSeq: 11,
-      remotes: [{ nodeId: "remote-1", epoch: "ep-r1", cardSeq: 5 }],
     });
   });
 
@@ -743,6 +744,7 @@ describe("GOAT 2 shell stream", () => {
         ).pipe(Effect.timeout("10 seconds")),
       );
       expect(savedCursors.get("env-cold-shell")).toEqual({ epoch: "ep-cold", cardSeq: 2 });
+      expect(host1.sent.find((frame) => frame.type === "subscribe_cards")).toMatchObject({ includeRemote: true });
       expect(savedBaselines.get("env-cold-shell")?.cursor).toEqual({ epoch: "ep-cold", cardSeq: 2 });
       expect(savedBaselines.get("env-cold-shell")?.realProjects).toBeUndefined();
 
