@@ -2062,8 +2062,10 @@ return { ok: true, upd };
         "returned notifications must be redacted: {value}"
     );
 
-    // Cap at 32 notifications sets `"notifications"` in `truncated`.
+    // Cap at 32 notifications sets `"notifications"` in `truncated`, while the echoed fallback
+    // tail stays bounded (<= 8 entries) so it never crowds out `value`.
     host.provider_update_delay_ms.store(0, Ordering::SeqCst);
+    host.code_cell_notifications.lock().unwrap().clear();
     let cap_script = r#"
 for (let i = 0; i < 40; i++) {
   goat.notify("step " + i);
@@ -2071,23 +2073,76 @@ for (let i = 0; i < 40; i++) {
 return "done";
 "#;
     let SurfaceResult::Ok { value: v_cap, .. } = svc
-        .call(&breaker, grant, "code.run", json!({ "code": cap_script }))
+        .call(
+            &breaker,
+            grant.clone(),
+            "code.run",
+            json!({ "code": cap_script }),
+        )
         .await
     else {
         panic!("cap cell failed");
     };
     assert_eq!(v_cap["status"], "completed", "{v_cap}");
     assert_eq!(
-        v_cap["notifications"].as_array().unwrap().len(),
+        host.code_cell_notifications.lock().unwrap().len(),
         32,
-        "{v_cap}"
+        "host must receive exactly 32 notifications before capping"
     );
+    let echoed = v_cap["notifications"].as_array().unwrap();
+    assert_eq!(echoed.len(), 8, "echoed tail must cap at 8: {v_cap}");
+    assert_eq!(echoed.first().unwrap(), "step 24", "{v_cap}");
+    assert_eq!(echoed.last().unwrap(), "step 31", "{v_cap}");
     let truncated = v_cap["truncated"]
         .as_array()
         .expect("truncated array present");
     assert!(
         truncated.iter().any(|v| v == "notifications"),
         "expected 'notifications' in truncated flags: {v_cap}"
+    );
+
+    // Regression (P1-1): a secret crossing the 1024-byte display boundary must be redacted in full
+    // BEFORE host truncation so no unredacted prefix leaks; >8 KiB messages are dropped intact.
+    host.code_cell_notifications.lock().unwrap().clear();
+    let boundary_script = r#"
+goat.notify("a".repeat(1000) + " ghp_1234567890abcdef1234567890abcdef1234");
+goat.notify("b".repeat(9000));
+return "ok";
+"#;
+    let SurfaceResult::Ok { value: v_bound, .. } = svc
+        .call(
+            &breaker,
+            grant,
+            "code.run",
+            json!({ "code": boundary_script }),
+        )
+        .await
+    else {
+        panic!("boundary cell failed");
+    };
+    assert_eq!(v_bound["status"], "completed", "{v_bound}");
+    let bound_notes = host.code_cell_notifications.lock().unwrap().clone();
+    assert_eq!(
+        bound_notes.len(),
+        1,
+        "only the <=8KiB notification should be delivered; >8KiB dropped intact: {bound_notes:?}"
+    );
+    let delivered_msg = &bound_notes[0].2;
+    assert!(
+        delivered_msg.len() <= 1024,
+        "host must truncate after redaction to <=1024 B: len={}",
+        delivered_msg.len()
+    );
+    assert!(
+        !delivered_msg.contains("ghp_"),
+        "secret prefix crossing 1024 B boundary must NEVER leak unredacted: {delivered_msg:?}"
+    );
+    let bound_trunc = v_bound["truncated"]
+        .as_array()
+        .expect("oversized 9KiB notify must flag notifications truncation");
+    assert!(
+        bound_trunc.iter().any(|v| v == "notifications"),
+        "{v_bound}"
     );
 }
 

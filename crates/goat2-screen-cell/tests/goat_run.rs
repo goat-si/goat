@@ -1151,12 +1151,13 @@ fn goat_notify_streams_immediately_validates_truncates_and_bounds_at_32() {
         "{out}"
     );
 
-    // 3. Messages > 1024 UTF-8 bytes are truncated on valid char boundaries with "...".
+    // 3. Messages up to 8 KiB pass through intact (never sliced before host redaction);
+    //    messages > 8 KiB are dropped intact with notificationsTruncated: true.
     p.code_cell(
-        "notify-trunc",
+        "notify-wire-cap",
         r#"
         goat.notify('a'.repeat(1200));
-        goat.notify('😀'.repeat(300));
+        goat.notify('b'.repeat(9000));
         return 'ok';
         "#,
         false,
@@ -1165,23 +1166,41 @@ fn goat_notify_streams_immediately_validates_truncates_and_bounds_at_32() {
     let t1 = p.next();
     assert_eq!(t1["t"], "notify", "{t1}");
     assert_eq!(t1["seq"], 1, "{t1}");
-    let m1 = t1["message"].as_str().unwrap();
-    assert_eq!(m1.len(), 1024);
-    assert!(m1.ends_with("..."));
-
-    let t2 = p.next();
-    assert_eq!(t2["t"], "notify", "{t2}");
-    assert_eq!(t2["seq"], 2, "{t2}");
-    let m2 = t2["message"].as_str().unwrap();
-    assert!(m2.len() <= 1024);
-    assert!(m2.ends_with("..."));
-    assert!(m2.starts_with("😀"));
+    assert_eq!(t1["message"].as_str().unwrap().len(), 1200);
 
     let out = p.next();
+    assert_eq!(
+        out["t"], "result",
+        "oversized >8KiB notify must be dropped intact: {out}"
+    );
     assert_eq!(out["status"], "completed", "{out}");
-    assert!(out.get("notificationsTruncated").is_none(), "{out}");
+    assert_eq!(out["notificationsTruncated"], true, "{out}");
 
-    // 4. Per-cell cap of 32 notifications silently drops excess and sets notificationsTruncated: true.
+    // 4. Screen mode cells reject goat.notify with code_mode_only and emit zero frames.
+    p.send(json!({
+        "t": "cell",
+        "mode": "screen",
+        "runId": "run",
+        "turnId": "turn",
+        "cellId": "notify-screen-rejected",
+        "code": "try { goat.notify('nope'); return 'unexpected'; } catch (e) { return [e.code, e.reason, e.nothingSent]; }",
+        "reset": false,
+        "limits": {},
+        "deadlineMs": deadline(5000),
+    }));
+    let out = p.next();
+    assert_eq!(
+        out["t"], "result",
+        "screen mode notify must not emit a frame: {out}"
+    );
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(
+        out["value"],
+        json!(["invalid_argument", "code_mode_only", true]),
+        "{out}"
+    );
+
+    // 5. Per-cell cap of 32 notifications silently drops excess and sets notificationsTruncated: true.
     p.code_cell(
         "notify-cap-count",
         r#"
@@ -1205,28 +1224,28 @@ fn goat_notify_streams_immediately_validates_truncates_and_bounds_at_32() {
     assert_eq!(out["value"], 35, "{out}");
     assert_eq!(out["notificationsTruncated"], true, "{out}");
 
-    // 5. Per-cell 16 KiB total byte cap drops excess and sets notificationsTruncated: true.
+    // 6. Per-cell 64 KiB total wire byte cap drops excess and sets notificationsTruncated: true.
     p.code_cell(
         "notify-cap-bytes",
         r#"
-        const chunk = 'z'.repeat(1024);
-        for (let i = 0; i < 17; i++) {
+        const chunk = 'z'.repeat(8192);
+        for (let i = 0; i < 9; i++) {
           goat.notify(chunk);
         }
-        return 17;
+        return 9;
         "#,
         false,
         json!({}),
     );
-    for seq in 1..=16u64 {
+    for seq in 1..=8u64 {
         let frame = p.next();
         assert_eq!(frame["t"], "notify", "seq {seq}: {frame}");
         assert_eq!(frame["seq"], seq, "{frame}");
-        assert_eq!(frame["message"].as_str().unwrap().len(), 1024);
+        assert_eq!(frame["message"].as_str().unwrap().len(), 8192);
     }
     let out = p.next();
-    assert_eq!(out["t"], "result", "17th 1KiB notify was emitted: {out}");
+    assert_eq!(out["t"], "result", "9th 8KiB notify was emitted: {out}");
     assert_eq!(out["status"], "completed", "{out}");
-    assert_eq!(out["value"], 17, "{out}");
+    assert_eq!(out["value"], 9, "{out}");
     assert_eq!(out["notificationsTruncated"], true, "{out}");
 }

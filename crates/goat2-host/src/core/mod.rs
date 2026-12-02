@@ -2251,6 +2251,7 @@ impl Host {
             .expect("publish order")
             .remove(id);
         self.revoke_tokens(id);
+        self.inner.cell_journals.purge_thread_kv(id.as_str());
         self.inner.project_scripts.forget_thread(id);
         self.inner.forge.forget_thread_prs(id);
         self.notify_secret_request(id);

@@ -29,8 +29,10 @@ const MAX_GOAT_TASKS_PER_CELL: usize = 4;
 const KV_MAX_KEY_BYTES: usize = 128;
 const KV_MAX_VALUE_BYTES: usize = 16 * 1024;
 const MAX_NOTIFY_PER_CELL: u32 = 32;
-const MAX_NOTIFY_MESSAGE_BYTES: usize = 1024;
-const MAX_NOTIFY_TOTAL_BYTES: usize = 16 * 1024;
+// Never slice notify messages in the child before the host redacts secrets; drop oversized
+// messages intact above this wire cap and let the host redact-then-truncate to 1024 bytes.
+const MAX_NOTIFY_WIRE_BYTES: usize = 8 * 1024;
+const MAX_NOTIFY_WIRE_TOTAL_BYTES: usize = 64 * 1024;
 const PRELUDE: &str = include_str!("prelude.js");
 const GOAT_PRELUDE: &str = include_str!("goat_prelude.js");
 const NOTES: &str = include_str!("notes.js");
@@ -650,6 +652,7 @@ struct Bridge {
     run: String,
     turn: String,
     cell: String,
+    mode: CellMode,
     deadline_ms: u64,
     next_id: u64,
     count: usize,
@@ -828,20 +831,6 @@ fn is_valid_kv_key(key: &str) -> bool {
     !key.is_empty() && key.len() <= KV_MAX_KEY_BYTES && !key.bytes().any(|b| b <= 0x1f || b == 0x7f)
 }
 
-fn truncate_notify_message(message: &str) -> String {
-    if message.len() <= MAX_NOTIFY_MESSAGE_BYTES {
-        return message.to_owned();
-    }
-    let mut end = MAX_NOTIFY_MESSAGE_BYTES - 3;
-    while end > 0 && !message.is_char_boundary(end) {
-        end -= 1;
-    }
-    let mut out = String::with_capacity(end + 3);
-    out.push_str(&message[..end]);
-    out.push_str("...");
-    out
-}
-
 struct Engine {
     dispatch: Option<Persistent<Function<'static>>>,
     receipt: Option<Persistent<Function<'static>>>,
@@ -951,6 +940,7 @@ impl Engine {
             run: String::new(),
             turn: String::new(),
             cell: String::new(),
+            mode: CellMode::Screen,
             deadline_ms: 0,
             next_id,
             count: 0,
@@ -1097,20 +1087,27 @@ impl Engine {
                 if b.aborted.get() {
                     return Err(throw_json_error(&ctx, r#"{"code":"aborted","reason":"aborted","message":"Cell aborted by host.","retryable":false,"effectStarted":false}"#));
                 }
-                let truncated = truncate_notify_message(&message);
-                if b.notify_count >= MAX_NOTIFY_PER_CELL || truncated.len() > MAX_NOTIFY_TOTAL_BYTES.saturating_sub(b.notify_bytes) {
+                if b.mode != CellMode::Code {
+                    return Err(throw_json_error(&ctx, r#"{"code":"invalid_argument","reason":"code_mode_only","message":"goat.notify is only available in Code Mode cells.","retryable":false,"effectStarted":false}"#));
+                }
+                // Never truncate before host redaction: drop oversized messages intact so a
+                // secret crossing the 1024-byte display boundary can never be split and leaked.
+                if message.len() > MAX_NOTIFY_WIRE_BYTES
+                    || b.notify_count >= MAX_NOTIFY_PER_CELL
+                    || message.len() > MAX_NOTIFY_WIRE_TOTAL_BYTES.saturating_sub(b.notify_bytes)
+                {
                     b.notifications_truncated = true;
                     return Ok(());
                 }
                 b.notify_count += 1;
-                b.notify_bytes += truncated.len();
+                b.notify_bytes += message.len();
                 let frame = json!({
                     "t": "notify",
                     "runId": b.run,
                     "turnId": b.turn,
                     "cellId": b.cell,
                     "seq": b.notify_count,
-                    "message": truncated,
+                    "message": message,
                 });
                 if send(&frame).is_err() {
                     b.output_failed = true;
@@ -1470,6 +1467,7 @@ fn evaluate(
         b.run = frame["runId"].as_str().unwrap_or("").into();
         b.turn = frame["turnId"].as_str().unwrap_or("").into();
         b.cell = id.into();
+        b.mode = CellMode::parse(frame.get("mode")).unwrap_or(CellMode::Screen);
         b.deadline_ms = frame["deadlineMs"]
             .as_u64()
             .unwrap_or(0)
@@ -2380,7 +2378,7 @@ mod tests {
     }
 
     #[test]
-    fn kv_key_validation_and_notify_truncation_enforce_utf8_bounds() {
+    fn kv_key_validation_enforces_utf8_bounds() {
         assert!(is_valid_kv_key("a"));
         assert!(is_valid_kv_key(&"k".repeat(KV_MAX_KEY_BYTES)));
         assert!(is_valid_kv_key(&"é".repeat(KV_MAX_KEY_BYTES / 2)));
@@ -2391,20 +2389,6 @@ mod tests {
         assert!(!is_valid_kv_key("bad\nkey"));
         assert!(!is_valid_kv_key("bad\x1fkey"));
         assert!(!is_valid_kv_key("bad\x7fkey"));
-
-        let exact = "x".repeat(MAX_NOTIFY_MESSAGE_BYTES);
-        assert_eq!(truncate_notify_message(&exact), exact);
-
-        let over_ascii = "x".repeat(MAX_NOTIFY_MESSAGE_BYTES + 10);
-        let trunc_ascii = truncate_notify_message(&over_ascii);
-        assert_eq!(trunc_ascii.len(), MAX_NOTIFY_MESSAGE_BYTES);
-        assert!(trunc_ascii.ends_with("..."));
-
-        let over_utf8 = "😀".repeat(300); // 1200 UTF-8 bytes
-        let trunc_utf8 = truncate_notify_message(&over_utf8);
-        assert!(trunc_utf8.len() <= MAX_NOTIFY_MESSAGE_BYTES);
-        assert!(trunc_utf8.ends_with("..."));
-        assert!(trunc_utf8.starts_with("😀"));
     }
 
     struct SharedBufferWriter {

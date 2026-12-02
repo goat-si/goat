@@ -57,9 +57,9 @@ macro_rules! macos_seatbelt_base {
   (subpath \"/usr/lib\")\n\
   (subpath \"/System/Library/Frameworks\")\n\
   (subpath \"/System/Library/PrivateFrameworks\")\n\
-  (subpath \"/System/Library/Dyld\")\n\
+  (subpath \"/System/Library/dyld\")\n\
   (subpath \"/System/Volumes/Preboot/Cryptexes/OS/usr/lib\")\n\
-  (subpath \"/System/Volumes/Preboot/Cryptexes/OS/System/Library/Dyld\"))\n\
+  (subpath \"/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld\"))\n\
 (allow file-read-metadata\n\
   (literal \"/\")\n\
   (literal \"/usr\")\n\
@@ -70,9 +70,9 @@ macro_rules! macos_seatbelt_base {
   (subpath \"/usr/lib\")\n\
   (subpath \"/System/Library/Frameworks\")\n\
   (subpath \"/System/Library/PrivateFrameworks\")\n\
-  (subpath \"/System/Library/Dyld\")\n\
+  (subpath \"/System/Library/dyld\")\n\
   (subpath \"/System/Volumes/Preboot/Cryptexes/OS/usr/lib\")\n\
-  (subpath \"/System/Volumes/Preboot/Cryptexes/OS/System/Library/Dyld\"))\n\
+  (subpath \"/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld\"))\n\
 (allow file-write-data (literal \"/dev/null\"))\n"
     };
 }
@@ -736,6 +736,11 @@ mod tests {
             assert!(profile.contains("(deny network*)"));
             assert!(profile.contains("(deny process-exec)"));
             assert!(profile.contains("(deny process-fork)"));
+            assert!(profile.contains("(subpath \"/System/Library/dyld\")"));
+            assert!(
+                !profile.contains("/System/Library/Dyld"),
+                "Seatbelt paths are case-sensitive; dyld must be lowercase"
+            );
             for forbidden in [
                 "/Users",
                 "/home",

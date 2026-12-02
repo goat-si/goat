@@ -62,11 +62,16 @@ fn isolation_probe_child() {
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_isolation_restricts_reads_network_and_fork() {
+    let probe_file =
+        std::env::temp_dir().join(format!("goat2-seatbelt-probe-{}.txt", std::process::id()));
+    std::fs::write(&probe_file, "secret-probe-data").unwrap();
     let output = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "macos_isolation_probe_child", "--nocapture"])
         .env("GOAT2_TEST_ISOLATION_PROBE", "yes")
+        .env("GOAT2_TEST_PROBE_FILE", &probe_file)
         .output()
         .unwrap();
+    let _ = std::fs::remove_file(&probe_file);
     assert!(
         output.status.success(),
         "probe failed: {} {}",
@@ -81,6 +86,9 @@ fn macos_isolation_probe_child() {
     if std::env::var_os("GOAT2_TEST_ISOLATION_PROBE").is_none() {
         return;
     }
+    // Capture probe paths before `isolation::apply()` clears the process environment.
+    let probe_file = std::env::var_os("GOAT2_TEST_PROBE_FILE").expect("probe file env");
+    let home_ssh = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".ssh"));
     isolation::apply().unwrap();
     assert!(std::env::vars_os().next().is_none());
     // Free fd 0 so open() reaches Seatbelt's read-deny check rather than hitting RLIMIT_NOFILE.
@@ -89,6 +97,34 @@ fn macos_isolation_probe_child() {
         std::fs::File::open("/etc/passwd")
             .unwrap_err()
             .raw_os_error(),
+        Some(libc::EPERM)
+    );
+    assert_eq!(
+        std::fs::File::open(&probe_file).unwrap_err().raw_os_error(),
+        Some(libc::EPERM)
+    );
+    if let Some(ssh_dir) = home_ssh {
+        let err = std::fs::metadata(&ssh_dir).unwrap_err();
+        assert_eq!(
+            err.raw_os_error(),
+            Some(libc::EPERM),
+            "expected EPERM reading ~/.ssh metadata, got {err:?}"
+        );
+    }
+    // Verify `kern.proc.all` sysctl is blocked by the allowlisted sysctl-read policy.
+    let mut len: libc::size_t = 0;
+    let rc = unsafe {
+        libc::sysctlbyname(
+            c"kern.proc.all".as_ptr(),
+            std::ptr::null_mut(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    assert_eq!(rc, -1);
+    assert_eq!(
+        std::io::Error::last_os_error().raw_os_error(),
         Some(libc::EPERM)
     );
     let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };

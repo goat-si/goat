@@ -905,11 +905,12 @@ impl ScreenChild {
                                 });
                             }
                             Some("notify")
-                                if mode == super::goat_port::CellMode::Code
-                                    && frame["runId"] == run_id
-                                    && frame["turnId"] == turn_id =>
+                                if frame["runId"] == run_id && frame["turnId"] == turn_id =>
                             {
-                                if let Some(ctx) = code_ctx.as_ref() {
+                                // Ignore notify frames in Screen mode instead of crashing the child.
+                                if mode == super::goat_port::CellMode::Code
+                                    && let Some(ctx) = code_ctx.as_ref()
+                                {
                                     let raw_msg = frame["message"].as_str().map_or("", str::trim);
                                     if raw_msg.is_empty() {
                                         continue;

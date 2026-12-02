@@ -4,9 +4,6 @@
 
 const KV_MAX_KEY_BYTES = 128;
 const KV_MAX_VALUE_BYTES = 16 * 1024;
-const MAX_NOTIFY_PER_CELL = 32;
-const MAX_NOTIFY_MESSAGE_BYTES = 1024;
-const MAX_NOTIFY_TOTAL_BYTES = 16 * 1024;
 
 const __goatForbiddenPaths = new Set([
   'surface.call',
