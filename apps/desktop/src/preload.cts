@@ -45,6 +45,7 @@ import type {
   MacSnapShotIpcResult,
   MacSnapShotOptions,
 } from "./snapShot/index.ts";
+import type { DesktopPasskeyStateSnapshot } from "./passkeys/types.ts";
 
 interface Goat2Build {
   readonly commit: string;
@@ -566,6 +567,47 @@ function isDesktopSnapShotEventPayload(value: unknown): value is DesktopSnapShot
   return false;
 }
 
+function isDesktopPasskeyStatePayload(value: unknown): value is DesktopPasskeyStateSnapshot {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const root = value as Record<string, unknown>;
+  const status = root["status"];
+  if (typeof status !== "object" || status === null || Array.isArray(status)) return false;
+  const s = status as Record<string, unknown>;
+  if (
+    typeof s["available"] !== "boolean" ||
+    (s["platform"] !== "mac_os" &&
+      s["platform"] !== "windows" &&
+      s["platform"] !== "linux" &&
+      s["platform"] !== "unsupported") ||
+    typeof s["supportsAssertion"] !== "boolean" ||
+    typeof s["supportsRegistration"] !== "boolean" ||
+    typeof s["requiresUserPresence"] !== "boolean" ||
+    (s["unavailableReason"] !== null && typeof s["unavailableReason"] !== "string")
+  ) {
+    return false;
+  }
+  const activePrompt = root["activePrompt"];
+  if (activePrompt === null) return true;
+  if (typeof activePrompt !== "object" || Array.isArray(activePrompt)) return false;
+  const p = activePrompt as Record<string, unknown>;
+  return (
+    typeof p["requestId"] === "string" &&
+    (p["operation"] === "assert" || p["operation"] === "register") &&
+    typeof p["rpId"] === "string" &&
+    typeof p["origin"] === "string" &&
+    (p["phase"] === "pending_presence" ||
+      p["phase"] === "blocked_origin" ||
+      p["phase"] === "cancelled" ||
+      p["phase"] === "timed_out" ||
+      p["phase"] === "unavailable" ||
+      p["phase"] === "completed") &&
+    typeof p["requiresUserPresence"] === "boolean" &&
+    typeof p["startedAt"] === "string" &&
+    (p["settledAt"] === null || typeof p["settledAt"] === "string") &&
+    (p["detail"] === null || typeof p["detail"] === "string")
+  );
+}
+
 const trustedDesktopApi = Object.freeze({
   openPermissionGuide: (pane: string, target?: PermissionGuideTargetInput): Promise<boolean> => {
     if (pane !== "accessibility" && pane !== "screen-recording") return Promise.resolve(false);
@@ -705,6 +747,27 @@ const trustedDesktopApi = Object.freeze({
       ipcRenderer.removeListener("goat2:update-state", wrappedListener);
     };
   },
+  passkeys: Object.freeze({
+    getStatus: (): Promise<DesktopPasskeyStateSnapshot> =>
+      ipcRenderer.invoke("goat2:passkey-get-status"),
+    cancel: (requestId?: string): Promise<{ readonly cancelled: boolean }> =>
+      requestId === undefined
+        ? ipcRenderer.invoke("goat2:passkey-cancel")
+        : ipcRenderer.invoke("goat2:passkey-cancel", { requestId }),
+    onState: (listener: (state: DesktopPasskeyStateSnapshot) => void): (() => void) => {
+      const wrappedListener = (_event: Electron.IpcRendererEvent, payload: unknown) => {
+        if (!isDesktopPasskeyStatePayload(payload)) return;
+        listener(payload);
+      };
+      ipcRenderer.on("goat2:passkey-state", wrappedListener);
+      let unsubscribed = false;
+      return () => {
+        if (unsubscribed) return;
+        unsubscribed = true;
+        ipcRenderer.removeListener("goat2:passkey-state", wrappedListener);
+      };
+    },
+  }),
 });
 
 contextBridge.exposeInMainWorld(

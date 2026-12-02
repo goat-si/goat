@@ -30,11 +30,17 @@ fn fresh_boundary_accepts_large_history_but_recovery_stays_bounded() {
     store
         .create_thread(Some(id.clone()), created("a", "/w"))
         .unwrap();
+    let early = store.recovery_boundary(&id).unwrap();
     store
         .append(&id, (0..513).map(|_| renamed("b")).collect())
         .unwrap();
     let boundary = store.recovery_boundary(&id).unwrap();
-    assert!(store.recovery_scan(&id, &boundary).is_err());
+    // Window > 512 records fails closed.
+    assert!(store.recovery_scan(&id, &early).is_err());
+    // Window within 512 records succeeds even on an uncompacted > 512 history.
+    let (upper, lines) = store.recovery_scan(&id, &boundary).unwrap();
+    assert_eq!(upper, boundary);
+    assert!(lines.is_empty());
     store
         .append_recovery_checked(&id, &boundary, vec![renamed("c")])
         .unwrap();
@@ -490,5 +496,165 @@ fn recovery_scan_rejects_oversized_no_newline_zst_segment() {
     assert!(
         matches!(err, StoreError::CorruptLog { .. }),
         "expected CorruptLog for oversized no-newline zstd payload, got {err:?}"
+    );
+}
+
+#[test]
+fn recovery_scan_handles_large_uncompacted_history_within_window_bounds() {
+    use goat2_thread_store::StoreError;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let id = tid("t");
+    store
+        .create_thread(Some(id.clone()), created("init", "/w"))
+        .unwrap();
+    let very_old = store.recovery_boundary(&id).unwrap();
+
+    // Write > 512 records without compaction (no .jsonl.zst segments).
+    store
+        .append(&id, (0..589).map(|_| renamed("older")).collect())
+        .unwrap();
+    let recent_lower = store.recovery_boundary(&id).unwrap();
+    store
+        .append(
+            &id,
+            (0..11).map(|i| renamed(&format!("recent-{i}"))).collect(),
+        )
+        .unwrap();
+
+    let zst_count = std::fs::read_dir(dir.path().join("threads/t"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.ends_with(".jsonl.zst"))
+        })
+        .count();
+    assert_eq!(
+        zst_count, 0,
+        "expected uncompacted log with 0 .jsonl.zst segments"
+    );
+
+    let total_seq = store.card(&id).unwrap().unwrap().applied_seq;
+    assert_eq!(total_seq, 601);
+
+    // Recent window (11 records <= 512) succeeds on uncompacted > 512 log.
+    let (upper, lines) = store.recovery_scan(&id, &recent_lower).unwrap();
+    assert_eq!(upper.seq, total_seq);
+    assert_eq!(lines.len(), 11);
+    for (idx, raw) in lines.iter().enumerate() {
+        let value: serde_json::Value = serde_json::from_slice(raw).unwrap();
+        assert_eq!(
+            value["seq"].as_u64(),
+            Some(recent_lower.seq + idx as u64 + 1)
+        );
+    }
+
+    // Empty window at head also succeeds.
+    let (head_upper, head_lines) = store.recovery_scan(&id, &upper).unwrap();
+    assert_eq!(head_upper, upper);
+    assert!(head_lines.is_empty());
+
+    // Window > 512 records still fails closed.
+    let err = store.recovery_scan(&id, &very_old).unwrap_err();
+    assert!(
+        matches!(err, StoreError::CorruptLog { .. }),
+        "expected CorruptLog when uncompacted window exceeds 512 records, got {err:?}"
+    );
+}
+
+#[test]
+fn recovery_scan_rejects_oversized_decompressed_zst_segment_and_extra_lines() {
+    use goat2_thread_store::{Store, StoreError, StoreOptions};
+    use std::io::Write;
+
+    let dir = tempfile::tempdir().unwrap();
+    let opts = StoreOptions {
+        compact_bytes: 1,
+        ..Default::default()
+    };
+    let (store, _) = Store::open(dir.path(), opts).unwrap();
+    let id = tid("t");
+    store
+        .create_thread(Some(id.clone()), created("init", "/w"))
+        .unwrap();
+
+    // Append 265 rename events before a full_run so they compact into a single .jsonl.zst
+    // segment, with `recent_lower` near the end of that segment.
+    store
+        .append(&id, (0..265).map(|_| renamed("pad")).collect())
+        .unwrap();
+    let recent_lower = store.recovery_boundary(&id).unwrap();
+    store
+        .append(&id, full_run("r1", "i1", "tail-payload"))
+        .unwrap();
+
+    let seg_path = std::fs::read_dir(dir.path().join("threads/t"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .find(|p| p.to_str().is_some_and(|s| s.ends_with(".jsonl.zst")))
+        .expect("expected compacted .jsonl.zst segment");
+
+    // Read the legitimate segment lines so we preserve valid seqs/schema for lines > recent_lower.
+    let orig_lines: Vec<String> = {
+        let f = std::fs::File::open(&seg_path).unwrap();
+        let dec = zstd::stream::read::Decoder::new(f).unwrap();
+        std::io::BufRead::lines(std::io::BufReader::new(dec))
+            .map(|l| l.unwrap())
+            .collect()
+    };
+    assert!(orig_lines.len() >= 266);
+
+    // 1) Craft a zstd bomb whose individual lines are each ~512 KiB (< 16 MiB per-line limit)
+    //    and fall at or before `recent_lower` (so retained_bytes stays tiny), while total
+    //    decompressed segment size exceeds 128 MiB.
+    {
+        let file = std::fs::File::create(&seg_path).unwrap();
+        let mut enc = zstd::stream::write::Encoder::new(file, 3).unwrap();
+        enc.include_checksum(true).unwrap();
+        let big_title = "a".repeat(512 * 1024);
+        for (idx, orig) in orig_lines.iter().enumerate() {
+            let seq = (idx + 1) as u64;
+            if seq >= 2 && seq <= recent_lower.seq {
+                let mut val: serde_json::Value = serde_json::from_str(orig).unwrap();
+                val["title"] = serde_json::Value::String(big_title.clone());
+                serde_json::to_writer(&mut enc, &val).unwrap();
+                enc.write_all(b"\n").unwrap();
+            } else {
+                enc.write_all(orig.as_bytes()).unwrap();
+                enc.write_all(b"\n").unwrap();
+            }
+        }
+        enc.finish().unwrap();
+    }
+
+    let err = store.recovery_scan(&id, &recent_lower).unwrap_err();
+    assert!(
+        matches!(err, StoreError::CorruptLog { .. }),
+        "expected CorruptLog for >128 MiB decompressed zstd segment, got {err:?}"
+    );
+
+    // 2) Craft a segment with an extra trailing line beyond `seg.last`.
+    {
+        let file = std::fs::File::create(&seg_path).unwrap();
+        let mut enc = zstd::stream::write::Encoder::new(file, 3).unwrap();
+        enc.include_checksum(true).unwrap();
+        for orig in &orig_lines {
+            enc.write_all(orig.as_bytes()).unwrap();
+            enc.write_all(b"\n").unwrap();
+        }
+        enc.write_all(orig_lines.last().unwrap().as_bytes())
+            .unwrap();
+        enc.write_all(b"\n").unwrap();
+        enc.finish().unwrap();
+    }
+
+    let err = store.recovery_scan(&id, &recent_lower).unwrap_err();
+    assert!(
+        matches!(err, StoreError::CorruptLog { .. }),
+        "expected CorruptLog for extra trailing line in .jsonl.zst segment, got {err:?}"
     );
 }

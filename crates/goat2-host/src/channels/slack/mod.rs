@@ -13,6 +13,7 @@ mod tests;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use goat2_contracts::{
@@ -33,6 +34,75 @@ use self::config_store::{PersistedSlackConnection, SlackConfigStore, SlackConfig
 use self::dedup::{DedupMatchKind, DedupOutcome, SlackDedupError, SlackDedupStore};
 use self::lease::{LeaseError, SlackLeaseBackend, SlackLeaseCoordinator};
 use self::outbox::{OutboxEnqueueOutcome, OutboxEnqueueRequest, OutboxError, SlackOutboxLedger};
+
+pub(super) const SQLITE_BUSY_TIMEOUT_MS: u64 = 5000;
+pub(super) const SQLITE_WAL_AUTOCHECKPOINT_PAGES: u32 = 1000;
+pub(super) const SQLITE_INCREMENTAL_VACUUM_PAGES: u32 = 256;
+pub(super) const SLACK_MAINTENANCE_WRITE_INTERVAL: u64 = 128;
+const AUTO_VACUUM_MIGRATION_MAX_BYTES: i64 = 256 * 1024 * 1024;
+
+fn configure_auto_vacuum(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+    let page_count: i64 = conn.pragma_query_value(None, "page_count", |r| r.get(0))?;
+    let current: i64 = conn.pragma_query_value(None, "auto_vacuum", |r| r.get(0))?;
+    if current == 2 {
+        return Ok(());
+    }
+    if page_count == 0 {
+        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        return Ok(());
+    }
+    let page_size: i64 = conn.pragma_query_value(None, "page_size", |r| r.get(0))?;
+    let db_bytes = page_count.saturating_mul(page_size);
+    if db_bytes <= AUTO_VACUUM_MIGRATION_MAX_BYTES {
+        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        let _ = conn.execute_batch("VACUUM;");
+    }
+    Ok(())
+}
+
+pub(super) fn configure_sqlite_connection(
+    conn: &rusqlite::Connection,
+    wal: bool,
+) -> rusqlite::Result<()> {
+    conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
+    // Must be configured before journal_mode=WAL or table creation on a brand-new DB.
+    configure_auto_vacuum(conn)?;
+    if wal {
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "wal_autocheckpoint", SQLITE_WAL_AUTOCHECKPOINT_PAGES)?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+    }
+    Ok(())
+}
+
+pub(super) fn maintain_sqlite(conn: &rusqlite::Connection, vacuum_pages: u32, truncate: bool) {
+    // PRAGMA incremental_vacuum(N) yields one row per freed page; step through all rows so
+    // up to N pages are reclaimed rather than stopping after 1 page.
+    if let Ok(mut stmt) = conn.prepare(&format!("PRAGMA incremental_vacuum({vacuum_pages});"))
+        && let Ok(mut rows) = stmt.query([])
+    {
+        while let Ok(Some(_)) = rows.next() {}
+    }
+    let passive: rusqlite::Result<(i64, i64, i64)> =
+        conn.query_row("PRAGMA wal_checkpoint(PASSIVE);", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        });
+    let can_truncate = match passive {
+        Ok((busy, log, checkpointed)) => truncate || (busy == 0 && log > 0 && checkpointed == log),
+        Err(_) => false,
+    };
+    if can_truncate {
+        let _ = conn.busy_timeout(Duration::ZERO);
+        let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        });
+        let _ = conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS));
+    }
+}
 
 /// Secret store key for a Slack connection's App-Level Token (`xapp-...`).
 pub fn app_token_secret_name(connection_id: &str) -> String {
@@ -405,6 +475,12 @@ impl SlackChannelManager {
 
     pub fn auth(&self) -> &Arc<SlackAuthGuard> {
         &self.auth
+    }
+
+    /// Best-effort SQLite hygiene on the shared Slack `state.sqlite` database: bounded
+    /// incremental vacuum + non-blocking WAL checkpoint. Never stalls event ingestion or leases.
+    pub fn maintain_sqlite(&self, truncate: bool) {
+        self.dedup.maintain(truncate);
     }
 
     /// Issues a one-time DM link code (`link <CODE>`) for `(connection_id, goat_account_id)`

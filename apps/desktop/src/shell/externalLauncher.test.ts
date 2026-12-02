@@ -130,6 +130,9 @@ describe("externalLauncher helpers", () => {
       GOAT2_FORGE_HELPER_ENTRY: "/app/forge-helper/dist/main.js",
       GOAT2_FORGE_HELPER_NODE: "/Applications/GOAT 2 (Dev).app/Contents/MacOS/GOAT 2 (Dev)",
       GOAT2_FORGE_HELPER_RUN_AS_NODE: "1",
+      GOAT2_PASSKEY_BRIDGE_SOCKET: "/tmp/passkey-bridge/pk.sock",
+      GOAT2_PASSKEY_BRIDGE_TOKEN: "secret-passkey-bridge-token",
+      GOAT2_PASSKEY_HELPER: "/usr/local/bin/goat2-passkey-helper",
       NODE_OPTIONS: "--in\\spect=9229",
     });
     assert.equal(cleaned.PATH, "/usr/bin");
@@ -140,6 +143,9 @@ describe("externalLauncher helpers", () => {
     assert.equal(cleaned.GOAT2_FORGE_HELPER_ENTRY, undefined);
     assert.equal(cleaned.GOAT2_FORGE_HELPER_NODE, undefined);
     assert.equal(cleaned.GOAT2_FORGE_HELPER_RUN_AS_NODE, undefined);
+    assert.equal(cleaned.GOAT2_PASSKEY_BRIDGE_SOCKET, undefined);
+    assert.equal(cleaned.GOAT2_PASSKEY_BRIDGE_TOKEN, undefined);
+    assert.equal(cleaned.GOAT2_PASSKEY_HELPER, undefined);
     assert.equal(cleaned.NODE_OPTIONS, undefined);
 
     const benign = sanitizeExternalLaunchEnv({

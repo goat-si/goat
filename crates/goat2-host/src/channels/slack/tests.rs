@@ -1986,3 +1986,219 @@ fn linked_user_runtime_mode_is_capped_by_link_code_and_issuer_ceiling() {
     let pruned = mgr.auth().prune_expired_link_codes(T0 + 120_000).unwrap();
     assert!(pruned >= 1, "expected consumed/expired codes to be pruned");
 }
+
+#[test]
+fn slack_state_sqlite_enables_incremental_auto_vacuum_and_checkpoints_wal() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_dir = dir.path().join("channels/slack");
+    let secrets_dir = dir.path().join("secrets");
+    let backend = Arc::new(InMemoryControlLeaseBackend::new());
+    let mgr = SlackChannelManager::open_at(&state_dir, &secrets_dir, backend).unwrap();
+    let db_path = state_dir.join("state.sqlite");
+
+    {
+        let raw = rusqlite::Connection::open(&db_path).unwrap();
+        let auto_vacuum: i64 = raw
+            .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            auto_vacuum, 2,
+            "expected channels/slack/state.sqlite auto_vacuum = INCREMENTAL (2)"
+        );
+        let journal_mode: String = raw
+            .pragma_query_value(None, "journal_mode", |r| r.get(0))
+            .unwrap();
+        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+    }
+
+    // Populate and delete large dedup rows to create >20 freelist pages and WAL frames.
+    let big_suffix = "s".repeat(8192);
+    for i in 0..32 {
+        let ev = format!("ev_hygiene_{i}_{big_suffix}");
+        let ts = if i < 24 { T0 } else { T0 + SLACK_DEDUP_TTL_MS };
+        assert_eq!(
+            mgr.dedup()
+                .check_and_record("conn-hygiene", Some(&ev), None, ts)
+                .unwrap(),
+            DedupOutcome::Admitted
+        );
+    }
+
+    // Delete expired rows directly first so we can measure freelist reclamation explicitly.
+    {
+        let raw = rusqlite::Connection::open(&db_path).unwrap();
+        let deleted = raw
+            .execute(
+                "DELETE FROM slack_dedup_keys WHERE expires_at_ms <= ?1",
+                rusqlite::params![(T0 + SLACK_DEDUP_TTL_MS) as i64],
+            )
+            .unwrap();
+        assert_eq!(deleted, 24);
+    }
+
+    let freelist_before: i64 = {
+        let raw = rusqlite::Connection::open(&db_path).unwrap();
+        raw.pragma_query_value(None, "freelist_count", |r| r.get(0))
+            .unwrap()
+    };
+    assert!(
+        freelist_before > 20,
+        "expected > 20 freelist pages before vacuum, got {freelist_before}"
+    );
+
+    // Concurrent reader transaction must not block maintenance.
+    {
+        let reader = rusqlite::Connection::open(&db_path).unwrap();
+        reader.execute_batch("BEGIN DEFERRED;").unwrap();
+        let _: i64 = reader
+            .query_row("SELECT COUNT(*) FROM slack_dedup_keys", [], |r| r.get(0))
+            .unwrap();
+        mgr.maintain_sqlite(true);
+        reader.execute_batch("COMMIT;").unwrap();
+    }
+
+    mgr.maintain_sqlite(true);
+
+    let freelist_after: i64 = {
+        let raw = rusqlite::Connection::open(&db_path).unwrap();
+        raw.pragma_query_value(None, "freelist_count", |r| r.get(0))
+            .unwrap()
+    };
+    assert!(
+        freelist_before - freelist_after >= 20,
+        "expected incremental_vacuum to free >= 20 pages in one pass (before={freelist_before}, after={freelist_after})"
+    );
+
+    let mut wal_name = db_path.as_os_str().to_owned();
+    wal_name.push("-wal");
+    let wal_path = std::path::PathBuf::from(wal_name);
+    if wal_path.exists() {
+        assert_eq!(
+            std::fs::metadata(&wal_path).unwrap().len(),
+            0,
+            "expected channels/slack/state.sqlite-wal to be truncated to 0 bytes after maintenance"
+        );
+    }
+
+    // Remaining 8 dedup keys stay live.
+    assert_eq!(
+        mgr.dedup()
+            .active_count(T0 + SLACK_DEDUP_TTL_MS + 1)
+            .unwrap(),
+        8
+    );
+}
+
+#[test]
+fn slack_state_sqlite_migrates_legacy_auto_vacuum_none_to_incremental_and_preserves_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_dir = dir.path().join("channels/slack");
+    let secrets_dir = dir.path().join("secrets");
+    std::fs::create_dir_all(&state_dir).unwrap();
+    let db_path = state_dir.join("state.sqlite");
+
+    {
+        let legacy = rusqlite::Connection::open(&db_path).unwrap();
+        legacy.pragma_update(None, "journal_mode", "WAL").unwrap();
+        legacy
+            .execute_batch(
+                "CREATE TABLE slack_dedup_keys (
+                    connection_id TEXT NOT NULL,
+                    key_kind TEXT NOT NULL,
+                    key_value TEXT NOT NULL,
+                    seen_at_ms INTEGER NOT NULL,
+                    expires_at_ms INTEGER NOT NULL,
+                    PRIMARY KEY (connection_id, key_kind, key_value)
+                );
+                CREATE TABLE slack_outbox_fences (
+                    connection_id TEXT PRIMARY KEY,
+                    highest_lease_seq INTEGER NOT NULL
+                );
+                CREATE TABLE slack_user_links (
+                    connection_id TEXT NOT NULL,
+                    team_id TEXT NOT NULL,
+                    slack_user_id TEXT NOT NULL,
+                    goat_account_id TEXT NOT NULL,
+                    runtime_mode_ceiling TEXT NOT NULL DEFAULT 'approval-required',
+                    linked_at_ms INTEGER NOT NULL,
+                    PRIMARY KEY (connection_id, team_id, slack_user_id)
+                );
+                CREATE TABLE slack_connections (
+                    connection_id TEXT PRIMARY KEY,
+                    enabled INTEGER NOT NULL,
+                    team_id TEXT,
+                    bot_user_id TEXT,
+                    auth_mode TEXT NOT NULL,
+                    unlinked_runtime_mode_ceiling TEXT NOT NULL,
+                    channel_scope TEXT NOT NULL,
+                    allowed_channel_ids_json TEXT NOT NULL,
+                    bot_bindings_json TEXT NOT NULL,
+                    last_error TEXT,
+                    last_delivery_error_json TEXT
+                );",
+            )
+            .unwrap();
+        legacy
+            .execute(
+                "INSERT INTO slack_dedup_keys VALUES ('conn-legacy', 'event_id', 'Ev_LEGACY', ?1, ?2)",
+                rusqlite::params![T0 as i64, (T0 + 60_000) as i64],
+            )
+            .unwrap();
+        legacy
+            .execute(
+                "INSERT INTO slack_outbox_fences VALUES ('conn-legacy', 77)",
+                [],
+            )
+            .unwrap();
+        legacy
+            .execute(
+                "INSERT INTO slack_user_links VALUES ('conn-legacy', 'T_LEG', 'U_LEG', 'acct-leg', 'auto', ?1)",
+                rusqlite::params![T0 as i64],
+            )
+            .unwrap();
+        legacy
+            .execute(
+                "INSERT INTO slack_connections VALUES (
+                    'conn-legacy', 1, 'T_LEG', 'B_LEG', '\"linked\"', '\"approval-required\"',
+                    '\"all\"', '[]', '[]', NULL, NULL
+                 )",
+                [],
+            )
+            .unwrap();
+        let mode: i64 = legacy
+            .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, 0);
+    }
+
+    let backend = Arc::new(InMemoryControlLeaseBackend::new());
+    let mgr = SlackChannelManager::open_at(&state_dir, &secrets_dir, backend).unwrap();
+
+    let raw = rusqlite::Connection::open(&db_path).unwrap();
+    let mode: i64 = raw
+        .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        mode, 2,
+        "legacy channels/slack/state.sqlite should migrate to INCREMENTAL (2)"
+    );
+
+    // Every legacy table row was preserved across the VACUUM migration.
+    assert_eq!(
+        mgr.dedup()
+            .check_duplicate("conn-legacy", Some("Ev_LEGACY"), None, None, T0 + 100)
+            .unwrap(),
+        Some(DedupMatchKind::EventId)
+    );
+    assert_eq!(mgr.outbox().max_observed_fence().unwrap(), 77);
+    assert_eq!(
+        mgr.auth()
+            .lookup_linked_account("conn-legacy", "T_LEG", "U_LEG")
+            .unwrap()
+            .as_deref(),
+        Some("acct-leg")
+    );
+    let conns = mgr.list_connections(T0 + 100).unwrap();
+    assert_eq!(conns.len(), 1);
+    assert_eq!(conns[0].connection_id, "conn-legacy");
+}

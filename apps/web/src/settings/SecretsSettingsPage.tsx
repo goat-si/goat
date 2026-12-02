@@ -17,6 +17,7 @@ import { createHostSecretsStore } from "./secrets/hostAdapter.ts";
 import { SecretCreatePanel } from "./secrets/SecretCreatePanel.tsx";
 import { SecretRowCard } from "./secrets/SecretRowCard.tsx";
 import { SETTINGS_SECRETS_PATH } from "./SettingsMode.tsx";
+import { PasskeysStatusRow } from "./PasskeysStatusRow.tsx";
 import "./secrets/secrets.css";
 import {
   countSecretsByScope,
@@ -298,6 +299,8 @@ export function SecretsSettingsMain({ store }: SecretsSettingsMainProps = {}) {
           <div style={text(12, INK, 600)}>{copy.safetyTitle}</div>
           <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}>{copy.safetyBody}</p>
         </section>
+
+        <PasskeysStatusRow />
 
         {statusNotice ? (
           <div

@@ -5,6 +5,7 @@
 
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use goat2_contracts::{
     RuntimeMode, SlackAuthMode, SlackBotBinding, SlackChannelScope, SlackDeliveryError,
@@ -40,6 +41,7 @@ pub enum SlackConfigStoreError {
 /// Durable SQLite store for Slack connection metadata (`slack_connections` table).
 pub struct SlackConfigStore {
     conn: Mutex<Connection>,
+    writes_since_maintenance: AtomicU64,
 }
 
 impl SlackConfigStore {
@@ -51,22 +53,43 @@ impl SlackConfigStore {
             std::fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path)?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
-        conn.pragma_update(None, "busy_timeout", 5000)?;
+        super::configure_sqlite_connection(&conn, true)?;
         init_schema(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            writes_since_maintenance: AtomicU64::new(0),
         })
     }
 
     pub fn open_in_memory() -> Result<Self, SlackConfigStoreError> {
         let conn = Connection::open_in_memory()?;
-        conn.pragma_update(None, "busy_timeout", 5000)?;
+        super::configure_sqlite_connection(&conn, false)?;
         init_schema(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            writes_since_maintenance: AtomicU64::new(0),
         })
+    }
+
+    /// Best-effort SQLite hygiene: bounded incremental vacuum + non-blocking WAL checkpoint.
+    /// Never fails callers or stalls concurrent writers on `SQLITE_BUSY`.
+    pub fn maintain(&self, truncate: bool) {
+        let conn = self
+            .conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        super::maintain_sqlite(&conn, super::SQLITE_INCREMENTAL_VACUUM_PAGES, truncate);
+        self.writes_since_maintenance.store(0, Ordering::Relaxed);
+    }
+
+    fn maybe_maintain_locked(&self, conn: &Connection) {
+        let prev = self
+            .writes_since_maintenance
+            .fetch_add(1, Ordering::Relaxed);
+        if prev + 1 >= super::SLACK_MAINTENANCE_WRITE_INTERVAL {
+            super::maintain_sqlite(conn, super::SQLITE_INCREMENTAL_VACUUM_PAGES, false);
+            self.writes_since_maintenance.store(0, Ordering::Relaxed);
+        }
     }
 
     /// Inserts or replaces a connection's non-secret configuration metadata.
@@ -107,6 +130,7 @@ impl SlackConfigStore {
                 delivery_error_json,
             ],
         )?;
+        self.maybe_maintain_locked(&conn);
         Ok(())
     }
 

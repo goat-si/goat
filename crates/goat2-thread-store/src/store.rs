@@ -32,6 +32,10 @@ const LOCK_POLL: std::time::Duration = std::time::Duration::from_millis(10);
 const SUB_CAPACITY: usize = 1024;
 const PAGE_MAX: u32 = 512;
 const HINT_EVERY: u64 = 64;
+const MAX_RECOVERY_LINE_BYTES: usize = 16 * 1024 * 1024;
+/// Upper bound on total decompressed bytes read from a single `.jsonl.zst` segment (2x the
+/// default 64 MiB `compact_bytes` threshold) so crafted/zstd-bomb segments fail closed.
+const MAX_SEGMENT_DECOMPRESSED_BYTES: usize = 128 * 1024 * 1024;
 
 /// Store settings.
 #[derive(Debug, Clone)]
@@ -2212,12 +2216,14 @@ impl Store {
         Ok(())
     }
 
-    // Called with the slot lock held. Uncompacted logs verify from seq 1 within the 512/16 MiB
-    // cap; compacted logs verify segment tiling across `.jsonl.zst` segments and stream any
-    // segments overlapping `(lower_seq, applied_seq]` within the same window bounds.
+    // Called with the slot lock held. Verifies contiguous history and returns the `(lower_seq,
+    // applied_seq]` window within the 512-record / 16 MiB retained bounds, for both uncompacted
+    // logs (including `applied_seq > 512`) and compacted logs with sealed `.jsonl.zst` segments.
     fn recovery_range(&self, slot: &Slot, lower_seq: u64) -> Result<Vec<Vec<u8>>> {
+        use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+
         const MAX_RECORDS: u64 = 512;
-        const MAX_BYTES: usize = 16 * 1024 * 1024;
+        const MAX_BYTES: usize = MAX_RECOVERY_LINE_BYTES;
         let corrupt = |detail: &str| StoreError::CorruptLog {
             thread: slot.id.to_string(),
             detail: detail.into(),
@@ -2225,68 +2231,83 @@ impl Store {
         if slot.compacting {
             return Err(corrupt("recovery scan cannot verify compacting history"));
         }
-        let segments = segment::list(&slot.dir, false)?;
-        if segments.is_empty() {
-            let lines = self.recovery_history(slot)?;
-            return Ok(lines.into_iter().skip(lower_seq as usize).collect());
+        if lower_seq == 0 || lower_seq > slot.card.applied_seq {
+            return Err(corrupt("recovery boundary out of range"));
         }
 
-        let window_records = slot.card.applied_seq.saturating_sub(lower_seq);
+        let window_records = slot.card.applied_seq - lower_seq;
         if window_records > MAX_RECORDS {
             return Err(corrupt("recovery scan exceeds verification bound"));
         }
 
+        let segments = segment::list(&slot.dir, false)?;
         let file = self.check_recovery_head(slot)?;
         let metadata = file.metadata()?;
         let start = slot.header_end;
         let mut retained_bytes: usize = 0;
 
-        // Scan the active hot file so we know `hot_first`, verify hot lines are contiguous,
-        // and retain only the `(lower_seq, applied_seq]` suffix in memory.
+        // Stream the active hot file with a per-line read bound so we know `hot_first`, verify
+        // every hot line is contiguous and valid, and retain only `(lower_seq, applied_seq]`.
         let mut hot_first: Option<u64> = None;
         let mut hot_count: u64 = 0;
         let mut hot_tail = Vec::new();
-        log::scan_forward(&file, start, metadata.len(), |_, raw| -> Result<bool> {
-            if raw.len() > MAX_BYTES {
-                return Err(corrupt("recovery scan exceeds verification bound"));
-            }
-            let parsed = line::decode(raw).map_err(|_| corrupt("malformed recovery line"))?;
-            if !matches!(&parsed, Parsed::Event(event) if crate::known::event(&event.event).is_none())
-            {
-                return Err(corrupt("unknown or noncontiguous recovery line"));
-            }
-            let seq = parsed.seq();
-            let expected = match hot_first {
-                None => {
-                    if seq == 0 {
-                        return Err(corrupt("unknown or noncontiguous recovery line"));
-                    }
-                    hot_first = Some(seq);
-                    seq
+        {
+            let mut handle = file.try_clone()?;
+            handle.seek(SeekFrom::Start(start))?;
+            let mut reader =
+                BufReader::with_capacity(64 * 1024, handle.take(metadata.len() - start));
+            let mut buf = Vec::new();
+            let line_cap = (MAX_BYTES as u64).saturating_add(1);
+            loop {
+                buf.clear();
+                let n = (&mut reader).take(line_cap).read_until(b'\n', &mut buf)?;
+                if n == 0 {
+                    break;
                 }
-                Some(first) => first + hot_count,
-            };
-            if seq != expected {
-                return Err(corrupt("unknown or noncontiguous recovery line"));
+                let raw = buf.strip_suffix(b"\n").unwrap_or(&buf);
+                if raw.len() > MAX_BYTES || (buf.len() > MAX_BYTES && !buf.ends_with(b"\n")) {
+                    return Err(corrupt("recovery scan exceeds verification bound"));
+                }
+                let parsed = line::decode(raw).map_err(|_| corrupt("malformed recovery line"))?;
+                if !matches!(&parsed, Parsed::Event(event) if crate::known::event(&event.event).is_none())
+                {
+                    return Err(corrupt("unknown or noncontiguous recovery line"));
+                }
+                let seq = parsed.seq();
+                let expected = match hot_first {
+                    None => {
+                        if seq == 0 {
+                            return Err(corrupt("unknown or noncontiguous recovery line"));
+                        }
+                        hot_first = Some(seq);
+                        seq
+                    }
+                    Some(first) => first
+                        .checked_add(hot_count)
+                        .ok_or_else(|| corrupt("unknown or noncontiguous recovery line"))?,
+                };
+                if seq != expected {
+                    return Err(corrupt("unknown or noncontiguous recovery line"));
+                }
+                hot_count += 1;
+                if seq > lower_seq {
+                    retained_bytes = retained_bytes
+                        .checked_add(raw.len() + 1)
+                        .filter(|&b| b <= MAX_BYTES)
+                        .ok_or_else(|| corrupt("recovery scan exceeds verification bound"))?;
+                    hot_tail.push(raw.to_vec());
+                }
             }
-            hot_count += 1;
-            if seq > lower_seq {
-                retained_bytes = retained_bytes
-                    .checked_add(raw.len() + 1)
-                    .filter(|&b| b <= MAX_BYTES)
-                    .ok_or_else(|| corrupt("recovery scan exceeds verification bound"))?;
-                hot_tail.push(raw.to_vec());
-            }
-            Ok(true)
-        })?;
+        }
         let Some(hot_first) = hot_first else {
             return Err(corrupt("recovery head mismatch"));
         };
-        if hot_first + hot_count - 1 != slot.card.applied_seq {
+        if hot_first.checked_add(hot_count - 1) != Some(slot.card.applied_seq) {
             return Err(corrupt("recovery head mismatch"));
         }
 
-        // Sealed `.jsonl.zst` segments must tile `1..hot_first` cleanly in chronological order.
+        // Sealed `.jsonl.zst` segments must tile `1..hot_first` cleanly in chronological order
+        // (for uncompacted logs, `segments` is empty and `segment::check` verifies `hot_first == 1`).
         let tiled = match segment::check(segments, hot_first).map_err(|detail| corrupt(&detail))? {
             segment::Layout::Tiled(tiled) => tiled,
             segment::Layout::Interrupted { .. } => {
@@ -2298,6 +2319,9 @@ impl Store {
 
         let mut out = Vec::with_capacity(window_records as usize);
         for seg in &tiled {
+            if seg.first == 0 || seg.first > seg.last || seg.last > slot.card.applied_seq {
+                return Err(corrupt("recovery segment range invalid"));
+            }
             if seg.last <= lower_seq {
                 continue;
             }
@@ -2305,18 +2329,29 @@ impl Store {
                 thread: slot.id.to_string(),
                 detail: format!("segment {}-{}: {detail}", seg.first, seg.last),
             };
+            // Segments starting after `lower_seq` retain every line in `out`, so their total
+            // decompressed bytes cannot exceed the remaining retained byte budget. The single
+            // boundary segment containing `lower_seq` may skip older prefix lines up to
+            // `MAX_SEGMENT_DECOMPRESSED_BYTES`.
+            let max_total_bytes = if seg.first > lower_seq {
+                MAX_BYTES.saturating_sub(retained_bytes)
+            } else {
+                MAX_SEGMENT_DECOMPRESSED_BYTES
+            };
             let mut expected = seg.first;
             segment::for_each_line_bounded(
                 seg,
                 Some(MAX_BYTES),
-                None,
+                Some(max_total_bytes),
                 segment_corrupt,
                 |raw| -> Result<bool> {
+                    if expected > seg.last {
+                        return Err(corrupt("unknown or noncontiguous recovery line"));
+                    }
                     let parsed =
                         line::decode(raw).map_err(|_| corrupt("malformed recovery line"))?;
                     if !matches!(&parsed, Parsed::Event(event) if crate::known::event(&event.event).is_none())
                         || parsed.seq() != expected
-                        || expected > seg.last
                     {
                         return Err(corrupt("unknown or noncontiguous recovery line"));
                     }
@@ -3636,25 +3671,31 @@ impl Store {
                     thread: id_text.clone(),
                     detail: format!("segment {}-{}: {detail}", seg.first, seg.last),
                 };
-                segment::for_each_line(seg, segment_error, |raw| -> Result<bool> {
-                    if seq >= before {
-                        return Ok(false);
-                    }
-                    if seq > seg.last {
-                        return Err(segment_error(format!("more lines than seq {}", seg.last)));
-                    }
-                    seq += 1;
-                    window_bytes += raw.len() + 1;
-                    window.push_back(raw.to_vec());
-                    while window.len() > room
-                        || (window_bytes > budget && (window.len() > 1 || taken > 0))
-                    {
-                        let dropped = window.pop_front().expect("window is not empty");
-                        window_bytes -= dropped.len() + 1;
-                        trimmed = true;
-                    }
-                    Ok(true)
-                })?;
+                segment::for_each_line_bounded(
+                    seg,
+                    Some(MAX_RECOVERY_LINE_BYTES),
+                    Some(MAX_SEGMENT_DECOMPRESSED_BYTES),
+                    segment_error,
+                    |raw| -> Result<bool> {
+                        if seq >= before {
+                            return Ok(false);
+                        }
+                        if seq > seg.last {
+                            return Err(segment_error(format!("more lines than seq {}", seg.last)));
+                        }
+                        seq += 1;
+                        window_bytes += raw.len() + 1;
+                        window.push_back(raw.to_vec());
+                        while window.len() > room
+                            || (window_bytes > budget && (window.len() > 1 || taken > 0))
+                        {
+                            let dropped = window.pop_front().expect("window is not empty");
+                            window_bytes -= dropped.len() + 1;
+                            trimmed = true;
+                        }
+                        Ok(true)
+                    },
+                )?;
                 if seq < before.min(seg.last + 1) {
                     return Err(segment_error(format!(
                         "ends at seq {} instead of {}",
@@ -3764,17 +3805,23 @@ impl Store {
                     detail: format!("segment {}-{}: {detail}", seg.first, seg.last),
                 };
                 let mut seen = 0u64;
-                segment::for_each_line(&seg, corrupt, |raw| -> Result<bool> {
-                    seen += 1;
-                    if seen > count {
-                        return Err(corrupt(format!("more than {count} lines")));
-                    }
-                    index += 1;
-                    if index > after {
-                        out.push(String::from_utf8_lossy(raw).into_owned());
-                    }
-                    Ok(out.len() < limit as usize)
-                })?;
+                segment::for_each_line_bounded(
+                    &seg,
+                    Some(MAX_RECOVERY_LINE_BYTES),
+                    Some(MAX_SEGMENT_DECOMPRESSED_BYTES),
+                    corrupt,
+                    |raw| -> Result<bool> {
+                        seen += 1;
+                        if seen > count {
+                            return Err(corrupt(format!("more than {count} lines")));
+                        }
+                        index += 1;
+                        if index > after {
+                            out.push(String::from_utf8_lossy(raw).into_owned());
+                        }
+                        Ok(out.len() < limit as usize)
+                    },
+                )?;
                 if out.len() >= limit as usize {
                     return Ok(out);
                 }

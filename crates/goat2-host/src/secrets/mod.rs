@@ -32,13 +32,18 @@ pub use blocked_hosts::{
     evaluate_url, is_blocked_host,
 };
 pub use one_password::OnePasswordReader;
+#[cfg(unix)]
+pub use passkeys::UnixSocketMacPasskeyBridge;
 pub use passkeys::{
-    AttestationConveyance, MAC_PASSKEY_BRIDGE_VERSION, MacPasskeyBridge, MacPasskeyBridgeRequest,
-    MacPasskeyBridgeResponse, PasskeyAssertionRequest, PasskeyAssertionResponse, PasskeyBackend,
+    AttestationConveyance, MAC_PASSKEY_BRIDGE_VERSION, MAX_PASSKEY_BRIDGE_MESSAGE_BYTES,
+    MacPasskeyBridge, MacPasskeyBridgeRequest, MacPasskeyBridgeResponse, MacPasskeyBridgeWireError,
+    MacPasskeyBridgeWireRequest, MacPasskeyBridgeWireResponse, PASSKEY_BRIDGE_SOCKET_ENV,
+    PASSKEY_BRIDGE_TOKEN_ENV, PasskeyAssertionRequest, PasskeyAssertionResponse, PasskeyBackend,
     PasskeyBackendMac, PasskeyBackendStatus, PasskeyError, PasskeyPlatform,
     PasskeyRegistrationRequest, PasskeyRegistrationResponse, ResidentKeyRequirement,
     UnsupportedPasskeyBackend, UserVerificationRequirement, default_passkey_backend,
-    validate_assertion_request, validate_registration_request,
+    validate_assertion_request, validate_assertion_response, validate_registration_request,
+    validate_registration_response,
 };
 pub use requests::{
     Clock, FillTarget, LedgerError, LedgerRequest, LoginDelivery, LoginItem, ReferenceReader,

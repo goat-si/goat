@@ -11,6 +11,7 @@ it("keeps sandboxed preload channels and main handlers in sync", () => {
   const miniHud = readFileSync(new URL("./cua/ComputerUseMiniHud.ts", import.meta.url), "utf8");
   const updaterIpc = readFileSync(new URL("./updates/DesktopUpdaterIpc.ts", import.meta.url), "utf8");
   const snapshotIpc = readFileSync(new URL("./snapShot/ipc.ts", import.meta.url), "utf8");
+  const passkeyIpc = readFileSync(new URL("./passkeys/DesktopPasskeyIpc.ts", import.meta.url), "utf8");
   const main = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
   const literals = new Set([...preload.matchAll(/["'](goat2:[a-z-]+)["']/gu)].map((match) => match[1]));
   for (const match of helperPreload.matchAll(/["'](goat2:[a-z-]+)["']/gu)) literals.add(match[1]);
@@ -25,6 +26,9 @@ it("keeps sandboxed preload channels and main handlers in sync", () => {
   for (const match of snapshotIpc.matchAll(/(?:ipcMain\.handle|target\.send)\(\s*IPC_CHANNELS\.([A-Z_]+)/gu)) {
     if (match[1]) used.add(match[1]);
   }
+  for (const match of passkeyIpc.matchAll(/(?:ipcMain\.handle|target\.send)\(\s*IPC_CHANNELS\.([A-Z_]+)/gu)) {
+    if (match[1]) used.add(match[1]);
+  }
   assert.match(helper, /IPC_CHANNELS\.MAC_PERMISSION_HELPER/u);
   used.add("MAC_PERMISSION_HELPER");
   assert.match(miniHud, /IPC_CHANNELS\.CUA_MINI_HUD_STATE/u);
@@ -36,4 +40,5 @@ it("keeps sandboxed preload channels and main handlers in sync", () => {
   assert.doesNotMatch(miniHud, /["']goat2:[a-z-]+["']/u);
   assert.doesNotMatch(updaterIpc, /["']goat2:[a-z-]+["']/u);
   assert.doesNotMatch(snapshotIpc, /["']goat2:[a-z-]+["']/u);
+  assert.doesNotMatch(passkeyIpc, /["']goat2:[a-z-]+["']/u);
 });
