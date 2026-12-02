@@ -1,9 +1,4 @@
-// GOAT 2 seam: pure validation & draft logic for Settings › Skills & MCP (W4-3 Slice 1).
-// Adapted from GOAT v1 @916b5ccc1b2:
-// - packages/contracts/src/mcpServers.ts
-// - packages/contracts/src/builtinSkills.ts
-// - packages/contracts/src/agentSurface/listing.ts
-// - apps/web/src/components/settings/McpServersSettings.logic.ts
+// Pure validation, draft conversion, and SDK compatibility logic for Settings › Skills & MCP.
 import type {
   AgentToolListing,
   BuiltInSkillName,
@@ -11,6 +6,7 @@ import type {
   McpServerConfig,
   McpServerInput,
 } from "@goat2/contracts-rs";
+import { webT, type WebLocale, type WebTranslationKey } from "../../../i18n/index.ts";
 
 /** Matches crates/goat2-contracts/src/skills_mcp.rs SECRET_REDACTED (six U+2022 bullets). */
 export const SECRET_REDACTED = "\u2022\u2022\u2022\u2022\u2022\u2022";
@@ -19,8 +15,11 @@ export const SECRET_REDACTED = "\u2022\u2022\u2022\u2022\u2022\u2022";
 export const RESERVED_MCP_SERVER_NAME = "goat";
 
 /** Matches crates/goat2-contracts/src/skills_mcp.rs RESERVED_MCP_SERVER_NAME_ERROR. */
-export const RESERVED_MCP_SERVER_NAME_ERROR =
-  "The name 'goat' is reserved for GOAT's built-in MCP server.";
+export const RESERVED_MCP_SERVER_NAME_ERROR = webT(
+  "settings.skillsMcp.error.reservedName",
+  undefined,
+  "en",
+);
 
 const MCP_SERVER_NAME_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const MCP_ENV_KEY_MAX_LEN = 128;
@@ -41,57 +40,112 @@ export const GOAT_MCP_SERVER_SUPPORT: Readonly<
   codex: ["stdio", "http"],
   claudeAgent: ["stdio", "http"],
   cursor: ["stdio", "http"],
+  opencode: ["stdio", "http"],
+  muse: ["stdio", "http"],
+  pi: ["stdio"],
+  omo: ["stdio", "http"],
   grok: ["stdio"],
   antigravity: ["stdio"],
   acpRegistry: ["stdio"],
   fx: ["stdio"],
 };
 
+export type McpSdkBadgeId =
+  | "codex"
+  | "claudeAgent"
+  | "cursor"
+  | "opencode"
+  | "muse"
+  | "pi"
+  | "omo"
+  | "acp";
+
+export interface McpSdkBadge {
+  readonly id: McpSdkBadgeId;
+  readonly labelKey: WebTranslationKey;
+  readonly label: string;
+}
+
+const DIRECT_SDK_BADGES: ReadonlyArray<{
+  readonly id: Exclude<McpSdkBadgeId, "acp">;
+  readonly labelKey: WebTranslationKey;
+}> = [
+  { id: "codex", labelKey: "settings.skillsMcp.sdk.codex" },
+  { id: "claudeAgent", labelKey: "settings.skillsMcp.sdk.agentSdk" },
+  { id: "cursor", labelKey: "settings.skillsMcp.sdk.cursor" },
+  { id: "opencode", labelKey: "settings.skillsMcp.sdk.opencode" },
+  { id: "muse", labelKey: "settings.skillsMcp.sdk.muse" },
+  { id: "pi", labelKey: "settings.skillsMcp.sdk.pi" },
+  { id: "omo", labelKey: "settings.skillsMcp.sdk.omo" },
+];
+
+const ACP_DRIVERS: readonly string[] = ["grok", "antigravity", "acpRegistry", "fx"];
+
+export const AGENT_TOOL_LISTING_LABEL_KEYS: Readonly<Record<AgentToolListing, WebTranslationKey>> = {
+  core: "settings.skillsMcp.listing.core",
+  full: "settings.skillsMcp.listing.full",
+  core_eval: "settings.skillsMcp.listing.core_eval",
+};
+
+export function agentToolListingLabel(listing: AgentToolListing, locale?: WebLocale): string {
+  return webT(AGENT_TOOL_LISTING_LABEL_KEYS[listing], undefined, locale);
+}
+
 export const AGENT_TOOL_LISTING_LABELS: Readonly<Record<AgentToolListing, string>> = {
-  core: "Core",
-  full: "All tools",
-  core_eval: "Core + goat_eval",
+  core: webT("settings.skillsMcp.listing.core", undefined, "en"),
+  full: webT("settings.skillsMcp.listing.full", undefined, "en"),
+  core_eval: webT("settings.skillsMcp.listing.core_eval", undefined, "en"),
 };
 
 export interface BuiltInSkillMeta {
   readonly name: BuiltInSkillName;
+  readonly labelKey: WebTranslationKey;
+  readonly descriptionKey: WebTranslationKey;
   readonly label: string;
   readonly description: string;
 }
 
-/** Matches GOAT v1 packages/contracts/src/builtinSkills.ts BUILTIN_SKILLS. */
-export const BUILTIN_SKILL_ITEMS: ReadonlyArray<BuiltInSkillMeta> = [
+const BUILTIN_SKILL_DEFS: ReadonlyArray<{
+  readonly name: BuiltInSkillName;
+  readonly labelKey: WebTranslationKey;
+  readonly descriptionKey: WebTranslationKey;
+}> = [
   {
     name: "goat-discipline",
-    label: "Development discipline",
-    description:
-      "Built in. On a turn whose message names $goat-discipline, agents get GOAT's longer guidance for code changes. Off keeps it out of the $ menu and out of turns.",
+    labelKey: "settings.skillsMcp.builtin.goatDiscipline.label",
+    descriptionKey: "settings.skillsMcp.builtin.goatDiscipline.description",
   },
   {
     name: "goat-docs",
-    label: "GOAT Docs",
-    description:
-      "Built in. On a turn whose message names $goat-docs, agents answer questions about GOAT from its user guides and cite them. Off keeps it out of the $ menu and out of turns.",
+    labelKey: "settings.skillsMcp.builtin.goatDocs.label",
+    descriptionKey: "settings.skillsMcp.builtin.goatDocs.description",
   },
   {
     name: "computer-use",
-    label: "Computer Use",
-    description:
-      "Built in. Operate app windows on the computer that runs GOAT: observe, act, and verify at checkpoints. Loads on turns with computer use attached.",
+    labelKey: "settings.skillsMcp.builtin.computerUse.label",
+    descriptionKey: "settings.skillsMcp.builtin.computerUse.description",
   },
   {
     name: "browser",
-    label: "Browser",
-    description:
-      "Built in. Read and operate web pages in GOAT's browser: observe, act, and verify. Loads on turns with the browser attached.",
+    labelKey: "settings.skillsMcp.builtin.browser.label",
+    descriptionKey: "settings.skillsMcp.builtin.browser.description",
   },
   {
     name: "screen-code",
-    label: "Screen Code",
-    description:
-      "Built in. Run bounded JavaScript cells against available GOAT browser tabs or admitted desktop apps. Loads when either surface is attached.",
+    labelKey: "settings.skillsMcp.builtin.screenCode.label",
+    descriptionKey: "settings.skillsMcp.builtin.screenCode.description",
   },
 ];
+
+export function getBuiltInSkillItems(locale?: WebLocale): ReadonlyArray<BuiltInSkillMeta> {
+  return BUILTIN_SKILL_DEFS.map((def) => ({
+    ...def,
+    label: webT(def.labelKey, undefined, locale),
+    description: webT(def.descriptionKey, undefined, locale),
+  }));
+}
+
+export const BUILTIN_SKILL_ITEMS: ReadonlyArray<BuiltInSkillMeta> = getBuiltInSkillItems("en");
 
 export function goatMcpProviderName(name: string): string {
   return `${name}_goat`;
@@ -105,12 +159,12 @@ export function isValidMcpServerName(name: string): boolean {
   return MCP_SERVER_NAME_RE.test(name);
 }
 
-export function validateMcpServerName(name: string): string | null {
+export function validateMcpServerName(name: string, locale?: WebLocale): string | null {
   if (isReservedMcpServerName(name)) {
-    return RESERVED_MCP_SERVER_NAME_ERROR;
+    return webT("settings.skillsMcp.error.reservedName", undefined, locale);
   }
   if (!isValidMcpServerName(name)) {
-    return "Name must start with a lowercase letter or number and contain at most 40 lowercase letters, numbers, or hyphens.";
+    return webT("settings.skillsMcp.error.invalidName", undefined, locale);
   }
   return null;
 }
@@ -154,23 +208,38 @@ export function safeUrlOrigin(raw: string): string {
   }
 }
 
-export function supportedProviders(transport: McpServerConfig["transport"]): string {
-  const names = [
-    ["codex", "Codex"],
-    ["claudeAgent", "Claude"],
-    ["cursor", "Cursor"],
-  ] as const;
-  const labels: string[] = names
-    .filter(([driver]) => GOAT_MCP_SERVER_SUPPORT[driver]?.includes(transport))
-    .map(([, label]) => label);
-  if (
-    ["grok", "antigravity", "acpRegistry", "fx"].some((driver) =>
-      GOAT_MCP_SERVER_SUPPORT[driver]?.includes(transport),
-    )
-  ) {
-    labels.push("ACP agents");
+export function supportedSdkBadges(
+  transport: McpServerConfig["transport"],
+  locale?: WebLocale,
+): ReadonlyArray<McpSdkBadge> {
+  const badges: McpSdkBadge[] = [];
+  for (const entry of DIRECT_SDK_BADGES) {
+    if (GOAT_MCP_SERVER_SUPPORT[entry.id]?.includes(transport)) {
+      badges.push({
+        id: entry.id,
+        labelKey: entry.labelKey,
+        label: webT(entry.labelKey, undefined, locale),
+      });
+    }
   }
-  return labels.join(", ");
+  if (ACP_DRIVERS.some((driver) => GOAT_MCP_SERVER_SUPPORT[driver]?.includes(transport))) {
+    const labelKey: WebTranslationKey = "settings.skillsMcp.sdk.acp";
+    badges.push({
+      id: "acp",
+      labelKey,
+      label: webT(labelKey, undefined, locale),
+    });
+  }
+  return badges;
+}
+
+export function supportedProviders(
+  transport: McpServerConfig["transport"],
+  locale?: WebLocale,
+): string {
+  return supportedSdkBadges(transport, locale)
+    .map((badge) => badge.label)
+    .join(", ");
 }
 
 export interface McpDraftEntry {
@@ -217,17 +286,18 @@ export function inputFromDraft(
   draft: McpDraft,
   existingNames: ReadonlySet<string>,
   originalName?: string,
+  locale?: WebLocale,
 ): { readonly name: string; readonly server: McpServerInput } | { readonly error: string } {
-  const nameError = validateMcpServerName(draft.name);
+  const nameError = validateMcpServerName(draft.name, locale);
   if (nameError) return { error: nameError };
 
   if (draft.name !== originalName && existingNames.has(draft.name)) {
-    return { error: "A server with this name already exists." };
+    return { error: webT("settings.skillsMcp.error.duplicateName", undefined, locale) };
   }
 
   const keys = draft.entries.map(({ key }) => key);
   if (new Set(keys).size !== keys.length) {
-    return { error: "Each key must be unique." };
+    return { error: webT("settings.skillsMcp.error.duplicateKey", undefined, locale) };
   }
 
   const secretRecord: Record<string, McpSecretInput> = {};
@@ -238,13 +308,19 @@ export function inputFromDraft(
       return {
         error:
           draft.transport === "stdio"
-            ? "Environment variable names must start with a letter or underscore and use letters, numbers, or underscores."
-            : "HTTP header names must be 1 to 64 letters, numbers, or hyphens.",
+            ? webT("settings.skillsMcp.error.invalidEnvKey", undefined, locale)
+            : webT("settings.skillsMcp.error.invalidHeaderName", undefined, locale),
       };
     }
     if (entry.value === SECRET_REDACTED) {
       if (!entry.existing) {
-        return { error: `Enter a value for new key '${entry.key}'.` };
+        return {
+          error: webT(
+            "settings.skillsMcp.error.missingSecretValue",
+            { key: entry.key },
+            locale,
+          ),
+        };
       }
       secretRecord[entry.key] = { kind: "keep" };
     } else {
@@ -255,8 +331,7 @@ export function inputFromDraft(
   if (draft.transport === "stdio") {
     if (!draft.command.trim() || hasControlOrOuterWhitespace(draft.command)) {
       return {
-        error:
-          "Command must not be empty, have surrounding whitespace, or contain control characters.",
+        error: webT("settings.skillsMcp.error.invalidCommand", undefined, locale),
       };
     }
     return {
@@ -273,8 +348,7 @@ export function inputFromDraft(
 
   if (!isValidMcpServerUrl(draft.url)) {
     return {
-      error:
-        "URL must use HTTPS or loopback HTTP (localhost, 127.x.y.z, [::1]), without credentials, query, or fragment.",
+      error: webT("settings.skillsMcp.error.invalidUrl", undefined, locale),
     };
   }
   return {

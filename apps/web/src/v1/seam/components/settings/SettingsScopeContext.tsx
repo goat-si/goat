@@ -13,6 +13,7 @@ import {
   EMPTY_SERVER_PROVIDERS,
   goat2Platform,
   primaryServerKeybindingsAtom,
+  primaryServerKeybindingsConfigPathAtom,
   type Goat2ServerConfig,
 } from "../../state/server";
 import type { ScopedSettingsEnvironment, ScopedSettingsTarget } from "./scopedSettings";
@@ -60,10 +61,11 @@ export function useOptionalSettingsScope(): SettingsScopeValue | null {
 export function useSettingsScope(): SettingsScopeValue {
   const primary = usePrimaryEnvironment();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
+  const keybindingsConfigPath = useAtomValue(primaryServerKeybindingsConfigPathAtom);
   const settings = useAtomValue(goat2SettingsAtom);
 
   const serverConfig: Goat2ServerConfig = primary?.serverConfig
-    ? { ...primary.serverConfig, keybindings }
+    ? { ...primary.serverConfig, keybindings, keybindingsConfigPath }
     : {
         environment: {
           environmentId: GOAT2_ENVIRONMENT_ID,
@@ -79,7 +81,7 @@ export function useSettingsScope(): SettingsScopeValue {
           },
         },
         keybindings,
-        keybindingsConfigPath: null,
+        keybindingsConfigPath,
         providers: EMPTY_SERVER_PROVIDERS,
         settings,
       };

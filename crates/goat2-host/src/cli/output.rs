@@ -345,6 +345,91 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
             }
             return format!("{stdout}\n{stderr}");
         }
+        Some(CliCommand::ServiceInstall { .. }) => {
+            let platform = value.get("platform").and_then(Value::as_str).unwrap_or("-");
+            let path = value.get("unitPath").and_then(Value::as_str).unwrap_or("-");
+            let dry_run = value
+                .get("dryRun")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if dry_run {
+                let def = value
+                    .get("definition")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                return format!("Dry run ({platform}): would write {path}\n{def}");
+            }
+            return format!("Installed {platform} service at {path}.");
+        }
+        Some(CliCommand::ServiceUninstall { .. }) => {
+            let platform = value.get("platform").and_then(Value::as_str).unwrap_or("-");
+            let path = value.get("unitPath").and_then(Value::as_str).unwrap_or("-");
+            let dry_run = value
+                .get("dryRun")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let existed = value
+                .get("existed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if dry_run {
+                if existed {
+                    return format!("Dry run ({platform}): would remove {path}.");
+                }
+                return format!("Dry run ({platform}): no service unit found at {path}.");
+            }
+            if existed {
+                return format!("Removed {platform} service at {path}.");
+            }
+            return format!("No {platform} service unit installed at {path}.");
+        }
+        Some(CliCommand::ServiceStatus { .. }) => {
+            let platform = value.get("platform").and_then(Value::as_str).unwrap_or("-");
+            let label = value.get("label").and_then(Value::as_str).unwrap_or("-");
+            let path = value.get("unitPath").and_then(Value::as_str).unwrap_or("-");
+            let installed = value
+                .get("installed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let running = value
+                .get("hostRunning")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            return format!(
+                "Service {label} ({platform}): {}, host {} ({path})",
+                if installed {
+                    "installed"
+                } else {
+                    "not installed"
+                },
+                if running { "running" } else { "stopped" }
+            );
+        }
+        Some(CliCommand::UpdateCheck { .. }) => {
+            let current = value
+                .get("currentVersion")
+                .and_then(Value::as_str)
+                .unwrap_or("-");
+            let prefix = value.get("prefix").and_then(Value::as_str).unwrap_or("-");
+            let staged: Vec<&str> = value
+                .get("stagedVersions")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            let staged_desc = if staged.is_empty() {
+                "none".to_owned()
+            } else {
+                staged.join(", ")
+            };
+            return format!(
+                "Current version: {current}\nPrefix: {prefix}\nStaged versions: {staged_desc}"
+            );
+        }
+        Some(CliCommand::UpdateApply { .. }) => {
+            if let Some(msg) = value.get("message").and_then(Value::as_str) {
+                return msg.to_owned();
+            }
+        }
         Some(CliCommand::Help) | None => {}
     }
 

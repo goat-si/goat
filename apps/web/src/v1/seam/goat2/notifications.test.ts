@@ -591,7 +591,13 @@ describe("notification preferences (P5-N)", () => {
   it("defaults to needs-you for threads and bots and keeps choices on this device", () => {
     const storage = memory();
     const prefs = new NotificationPrefs(storage);
-    expect(prefs.get()).toEqual({ threadAlerts: "needs_you", botAlerts: "needs_you", botAlertsOnHost: false });
+    expect(prefs.get()).toEqual({
+      mode: "notification",
+      soundPresets: { completed: "chime", needsInput: "bell" },
+      threadAlerts: "needs_you",
+      botAlerts: "needs_you",
+      botAlertsOnHost: false,
+    });
     prefs.setThreadAlerts("needs_you_and_results");
     expect(new NotificationPrefs(storage).threadAlerts()).toBe("needs_you_and_results");
   });

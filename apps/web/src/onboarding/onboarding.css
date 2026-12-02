@@ -1,0 +1,21 @@
+/* Quiet neutral chrome interactions and keyboard focus rings for GOAT 2 onboarding and residency prompts. */
+:is([data-onboarding-surface], [data-residency-surface]) :is(button, input, [role="switch"]):focus-visible {
+  outline: 2px solid var(--goat2-focus-ring);
+  outline-offset: 2px;
+}
+
+:is([data-onboarding-surface], [data-residency-surface]) [data-onboarding-btn="secondary"]:hover:not(:disabled) {
+  background-color: var(--goat2-surface-muted);
+}
+
+:is([data-onboarding-surface], [data-residency-surface]) [data-onboarding-btn="ghost"]:hover:not(:disabled) {
+  background-color: var(--goat2-surface-muted);
+}
+
+:is([data-onboarding-surface], [data-residency-surface]) [data-onboarding-btn="primary"]:hover:not(:disabled) {
+  opacity: 0.92;
+}
+
+:is([data-onboarding-surface], [data-residency-surface]) [data-onboarding-btn="danger"]:hover:not(:disabled) {
+  background-color: color-mix(in srgb, var(--goat2-danger) 10%, transparent);
+}

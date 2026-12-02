@@ -1,9 +1,7 @@
-// GOAT 2's Settings › Skills & MCP page (/settings/integrations, W4-3):
-// - AgentToolsSettings (agentToolListing, enableAgentThemeWrites, disabledBuiltInSkills via HostSettings / update_settings)
-// - McpServersSettings (external MCP server validation & FileSecretStore-backed CRUD via upsert_mcp_server / remove_mcp_server)
-// - GlobalSkillsSettings (<dataDir>/skills rescan, enable/disable toggle, and symlink-safe remove)
-// Adapted from GOAT v1 @916b5ccc1b2: IntegrationsSettings.tsx, AgentToolsSettings.tsx,
-// McpServersSettings.tsx, GlobalSkillsSettings.tsx (see docs/PROVENANCE.md).
+// Settings › Skills & MCP page (/settings/integrations):
+// - AgentToolsSection (agentToolListing, enableAgentThemeWrites, disabledBuiltInSkills via HostSettings / update_settings)
+// - McpServersSection (external MCP server validation, supported SDK badges, and secret-store-backed CRUD)
+// - GlobalSkillsSection (<dataDir>/skills rescan, enable/disable toggle, and symlink-safe remove)
 import type {
   AgentToolListing,
   BuiltInSkillName,
@@ -12,6 +10,7 @@ import type {
   McpServerInput,
 } from "@goat2/contracts-rs";
 import { useEffect, useRef, useState } from "react";
+import { useWebLocale, useWebT } from "../../../i18n/index.ts";
 import {
   SettingsPageContainer,
   SettingsRow,
@@ -52,28 +51,31 @@ import { randomUUID } from "../../lib/utils";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
 import { useHostSkillsMcpSettings, type HostSkillsMcpState } from "./skillsMcpHost";
 import {
-  AGENT_TOOL_LISTING_LABELS,
-  BUILTIN_SKILL_ITEMS,
+  AGENT_TOOL_LISTING_LABEL_KEYS,
   SECRET_REDACTED,
+  agentToolListingLabel,
   draftFor,
+  getBuiltInSkillItems,
   goatMcpProviderName,
   inputFromDraft,
   safeUrlOrigin,
-  supportedProviders,
+  supportedSdkBadges,
   toggleConfigToInput,
   type McpDraft,
 } from "./skillsMcpLogic";
 
-const HOST_LOADING_MESSAGE = "Loading host settings…";
-const HOST_UNAVAILABLE_MESSAGE = "Connect to the GOAT host to manage Skills & MCP settings.";
+const AGENT_TOOL_LISTING_KEYS = Object.keys(
+  AGENT_TOOL_LISTING_LABEL_KEYS,
+) as ReadonlyArray<AgentToolListing>;
 
 function HostInjectionNotice({ children }: { readonly children: string }) {
+  const t = useWebT();
   return (
     <div
       data-mcp-injection-notice=""
       className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs leading-relaxed text-muted-foreground sm:px-4"
     >
-      <Badge variant="outline">Saved on host · Engine injection unavailable</Badge>
+      <Badge variant="outline">{t("settings.skillsMcp.injectionBadge")}</Badge>
       <span>{children}</span>
     </div>
   );
@@ -93,8 +95,11 @@ export function SkillsMcpSettingsScreen() {
 }
 
 function AgentToolsSection({ host }: { readonly host: HostSkillsMcpState }) {
+  const t = useWebT();
+  const locale = useWebLocale();
   const isLive = host.status === "live";
   const disabledBuiltIns = new Set<string>(host.settings.disabledBuiltInSkills);
+  const builtInSkills = getBuiltInSkillItems(locale);
 
   const toggleBuiltIn = (name: BuiltInSkillName, enabled: boolean) => {
     const next = new Set(disabledBuiltIns);
@@ -104,24 +109,24 @@ function AgentToolsSection({ host }: { readonly host: HostSkillsMcpState }) {
   };
 
   return (
-    <SettingsSection id="agent-tools" title="Agent tools">
+    <SettingsSection id="agent-tools" title={t("settings.skillsMcp.agentToolsTitle")}>
       {isLive && !host.externalMcpInjectionEnabled ? (
-        <HostInjectionNotice>
-          Tool listing, theme-write, and built-in skill settings are saved on this host, but the
-          connected host does not currently enable engine session injection. They will take effect
-          when connected to a host with injection enabled.
-        </HostInjectionNotice>
+        <HostInjectionNotice>{t("settings.skillsMcp.agentToolsInjectionNote")}</HostInjectionNotice>
       ) : null}
       {!isLive ? (
         <SettingsRow
-          title="Agent tools"
-          description={host.status === "loading" ? HOST_LOADING_MESSAGE : HOST_UNAVAILABLE_MESSAGE}
+          title={t("settings.skillsMcp.agentToolsTitle")}
+          description={
+            host.status === "loading"
+              ? t("settings.skillsMcp.hostLoading")
+              : t("settings.skillsMcp.hostUnavailable")
+          }
         />
       ) : (
         <>
           <SettingsRow
-            title="Agent tool listing"
-            description="Controls what tools/list exposes to agents on this host. Every tool stays callable by name and through goat_call."
+            title={t("settings.skillsMcp.agentToolListingTitle")}
+            description={t("settings.skillsMcp.agentToolListingDescription")}
             control={
               <Select
                 value={host.settings.agentToolListing}
@@ -134,17 +139,20 @@ function AgentToolsSection({ host }: { readonly host: HostSkillsMcpState }) {
                   }
                 }}
               >
-                <SelectTrigger aria-label="Agent tool listing" className="w-44">
+                <SelectTrigger
+                  aria-label={t("settings.skillsMcp.agentToolListingTitle")}
+                  className="w-44"
+                >
                   <SelectValue>
                     {(value: AgentToolListing | null) =>
-                      AGENT_TOOL_LISTING_LABELS[value ?? host.settings.agentToolListing]
+                      agentToolListingLabel(value ?? host.settings.agentToolListing, locale)
                     }
                   </SelectValue>
                 </SelectTrigger>
                 <SelectPopup alignItemWithTrigger={false}>
-                  {(Object.keys(AGENT_TOOL_LISTING_LABELS) as AgentToolListing[]).map((key) => (
+                  {AGENT_TOOL_LISTING_KEYS.map((key) => (
                     <SelectItem key={key} value={key}>
-                      {AGENT_TOOL_LISTING_LABELS[key]}
+                      {agentToolListingLabel(key, locale)}
                     </SelectItem>
                   ))}
                 </SelectPopup>
@@ -158,11 +166,11 @@ function AgentToolsSection({ host }: { readonly host: HostSkillsMcpState }) {
           ) : null}
 
           <SettingsRow
-            title="Agent theme changes"
-            description="Allow agents with settings access to publish environment themes."
+            title={t("settings.skillsMcp.agentThemeTitle")}
+            description={t("settings.skillsMcp.agentThemeDescription")}
             control={
               <Switch
-                aria-label="Agent theme changes"
+                aria-label={t("settings.skillsMcp.agentThemeTitle")}
                 checked={host.settings.enableAgentThemeWrites}
                 disabled={host.saving.enableAgentThemeWrites === true}
                 onCheckedChange={(checked) =>
@@ -179,14 +187,14 @@ function AgentToolsSection({ host }: { readonly host: HostSkillsMcpState }) {
             </p>
           ) : null}
 
-          {BUILTIN_SKILL_ITEMS.map((skill) => (
+          {builtInSkills.map((skill) => (
             <SettingsRow
               key={skill.name}
               title={skill.label}
               description={skill.description}
               control={
                 <Switch
-                  aria-label={`Enable ${skill.label}`}
+                  aria-label={t("settings.skillsMcp.enableItemAria", { name: skill.label })}
                   checked={!disabledBuiltIns.has(skill.name)}
                   disabled={host.saving.disabledBuiltInSkills === true}
                   onCheckedChange={(checked) => toggleBuiltIn(skill.name, Boolean(checked))}
@@ -206,6 +214,8 @@ function AgentToolsSection({ host }: { readonly host: HostSkillsMcpState }) {
 }
 
 function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
+  const t = useWebT();
+  const locale = useWebLocale();
   const isLive = host.status === "live";
   const servers = host.settings.mcpServers;
   const serverEntries = Object.entries(servers);
@@ -241,26 +251,37 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
     return true;
   };
 
+  const formatSecretCount = (transport: McpServerConfig["transport"], count: number): string => {
+    if (count <= 0) return "";
+    if (transport === "stdio") {
+      return count === 1
+        ? t("settings.skillsMcp.secretCountEnvOne")
+        : t("settings.skillsMcp.secretCountEnvMany", { count });
+    }
+    return count === 1
+      ? t("settings.skillsMcp.secretCountHeaderOne")
+      : t("settings.skillsMcp.secretCountHeaderMany", { count });
+  };
+
   return (
-    <SettingsSection id="mcp-servers" title="MCP servers">
+    <SettingsSection id="mcp-servers" title={t("settings.skillsMcp.mcpTitle")}>
       {isLive && !host.externalMcpInjectionEnabled ? (
-        <HostInjectionNotice>
-          External MCP server configurations and secrets (stored in the owner-only host secret
-          store, 0600, never written to settings.json) are validated and saved on this host, but the
-          connected host does not currently enable external MCP server injection into new agent
-          sessions.
-        </HostInjectionNotice>
+        <HostInjectionNotice>{t("settings.skillsMcp.mcpInjectionNote")}</HostInjectionNotice>
       ) : null}
       {!isLive ? (
         <SettingsRow
-          title="MCP servers"
-          description={host.status === "loading" ? HOST_LOADING_MESSAGE : HOST_UNAVAILABLE_MESSAGE}
+          title={t("settings.skillsMcp.mcpTitle")}
+          description={
+            host.status === "loading"
+              ? t("settings.skillsMcp.hostLoading")
+              : t("settings.skillsMcp.hostUnavailable")
+          }
         />
       ) : (
         <>
           <SettingsRow
-            title="Manage servers"
-            description="Configure external stdio or HTTP MCP servers on this host. Secret environment variables and headers are kept in the owner-only host secret store (0600, never written to settings.json)."
+            title={t("settings.skillsMcp.manageServersTitle")}
+            description={t("settings.skillsMcp.manageServersDescription")}
             control={
               <Button
                 size="sm"
@@ -271,40 +292,57 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
                   setEditing({});
                 }}
               >
-                Add server
+                {t("settings.skillsMcp.addServer")}
               </Button>
             }
           />
           {serverEntries.length === 0 ? (
             <SettingsRow
-              title="No external MCP servers configured"
-              description="Add a stdio or HTTP MCP server to save its configuration on this host."
+              title={t("settings.skillsMcp.emptyServersTitle")}
+              description={t("settings.skillsMcp.emptyServersDescription")}
             />
           ) : null}
           {serverEntries.map(([name, server]) => {
             const secretCount = Object.keys(
               server.transport === "stdio" ? server.env : server.headers,
             ).length;
+            const secretSummary = formatSecretCount(server.transport, secretCount);
+            const sdkBadges = supportedSdkBadges(server.transport, locale);
             return (
               <SettingsRow
                 key={name}
                 title={name}
                 description={
-                  <span>
-                    {server.transport} ·{" "}
-                    {server.transport === "stdio" ? server.command : safeUrlOrigin(server.url)}
-                    {secretCount > 0
-                      ? ` · ${secretCount} ${server.transport === "stdio" ? "env" : "header"} ${secretCount === 1 ? "secret" : "secrets"} stored`
-                      : ""}
+                  <span className="block">
+                    <span>
+                      {server.transport} ·{" "}
+                      {server.transport === "stdio" ? server.command : safeUrlOrigin(server.url)}
+                      {secretSummary ? ` · ${secretSummary}` : ""}
+                    </span>
                     <br />
-                    Agents see it as {goatMcpProviderName(name)} ·{" "}
-                    {supportedProviders(server.transport)}
+                    <span>
+                      {t("settings.skillsMcp.agentsSeeAs", {
+                        providerName: goatMcpProviderName(name),
+                      })}
+                    </span>
+                    <span
+                      data-mcp-sdk-badges={server.transport}
+                      aria-label={t("settings.skillsMcp.sdkSupportLabel")}
+                      className="mt-1.5 flex flex-wrap items-center gap-1"
+                    >
+                      <span className="sr-only">{t("settings.skillsMcp.sdkSupportLabel")}:</span>
+                      {sdkBadges.map((badge) => (
+                        <Badge key={badge.id} variant="outline" data-mcp-sdk-badge={badge.id}>
+                          {badge.label}
+                        </Badge>
+                      ))}
+                    </span>
                   </span>
                 }
                 control={
                   <div className="flex items-center gap-2">
                     <Switch
-                      aria-label={`Enable ${name}`}
+                      aria-label={t("settings.skillsMcp.enableItemAria", { name })}
                       checked={server.enabled}
                       disabled={pending}
                       onCheckedChange={(enabled) =>
@@ -320,7 +358,7 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
                         setEditing({ name });
                       }}
                     >
-                      Edit
+                      {t("settings.skillsMcp.action.edit")}
                     </Button>
                     <Button
                       size="xs"
@@ -331,7 +369,7 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
                         setRemoving(name);
                       }}
                     >
-                      Remove
+                      {t("settings.skillsMcp.action.remove")}
                     </Button>
                   </div>
                 }
@@ -376,10 +414,11 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
           >
             <AlertDialogPopup>
               <AlertDialogHeader>
-                <AlertDialogTitle>Remove {removing}?</AlertDialogTitle>
+                <AlertDialogTitle>
+                  {t("settings.skillsMcp.removeServerTitle", { name: removing ?? "" })}
+                </AlertDialogTitle>
                 <AlertDialogDescription>
-                  This removes the server configuration and deletes its stored environment variables
-                  or headers from this host.
+                  {t("settings.skillsMcp.removeServerDescription")}
                 </AlertDialogDescription>
               </AlertDialogHeader>
               {error ? (
@@ -388,7 +427,9 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
                 </p>
               ) : null}
               <AlertDialogFooter>
-                <AlertDialogClose render={<Button variant="outline" />}>Cancel</AlertDialogClose>
+                <AlertDialogClose render={<Button variant="outline" />}>
+                  {t("settings.skillsMcp.action.cancel")}
+                </AlertDialogClose>
                 <Button
                   variant="destructive"
                   disabled={pending}
@@ -401,7 +442,7 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
                     }
                   }}
                 >
-                  Remove
+                  {t("settings.skillsMcp.action.remove")}
                 </Button>
               </AlertDialogFooter>
             </AlertDialogPopup>
@@ -429,6 +470,8 @@ function McpServerDialog({
   readonly onClose: () => void;
   readonly onSave: (name: string, input: McpServerInput) => Promise<void>;
 }) {
+  const t = useWebT();
+  const locale = useWebLocale();
   const [draft, setDraft] = useState<McpDraft>(() => draftFor(originalName ?? "", initialConfig));
   const [error, setError] = useState<string | null>(null);
 
@@ -439,7 +482,7 @@ function McpServerDialog({
 
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
-    const parsed = inputFromDraft(draft, existingNames, originalName);
+    const parsed = inputFromDraft(draft, existingNames, originalName, locale);
     if ("error" in parsed) {
       setError(parsed.error);
       return;
@@ -457,18 +500,16 @@ function McpServerDialog({
       <DialogPopup>
         <DialogHeader>
           <DialogTitle>
-            {originalName ? `Edit ${originalName}` : "Add MCP server"}
+            {originalName
+              ? t("settings.skillsMcp.dialog.editTitle", { name: originalName })
+              : t("settings.skillsMcp.dialog.addTitle")}
           </DialogTitle>
-          <DialogDescription>
-            The name &apos;goat&apos; is reserved for GOAT&apos;s built-in MCP server. Secret values
-            are stored only in the owner-only host secret store (0600, never written to
-            settings.json).
-          </DialogDescription>
+          <DialogDescription>{t("settings.skillsMcp.dialog.description")}</DialogDescription>
         </DialogHeader>
         <DialogPanel>
           <form id="mcp-server-form" className="grid gap-4" onSubmit={handleSubmit}>
             <div className="grid gap-1">
-              <Label htmlFor="mcp-name">Name</Label>
+              <Label htmlFor="mcp-name">{t("settings.skillsMcp.dialog.nameLabel")}</Label>
               <Input
                 id="mcp-name"
                 disabled={Boolean(originalName)}
@@ -479,7 +520,9 @@ function McpServerDialog({
             </div>
 
             <fieldset className="grid gap-1">
-              <legend className="text-sm font-medium">Transport</legend>
+              <legend className="text-sm font-medium">
+                {t("settings.skillsMcp.dialog.transportLabel")}
+              </legend>
               <div className="flex gap-4 text-sm">
                 <label className="flex items-center gap-1.5">
                   <input
@@ -488,7 +531,7 @@ function McpServerDialog({
                     checked={draft.transport === "stdio"}
                     onChange={() => change({ transport: "stdio", entries: [] })}
                   />
-                  stdio
+                  {t("settings.skillsMcp.dialog.transportStdio")}
                 </label>
                 <label className="flex items-center gap-1.5">
                   <input
@@ -497,7 +540,7 @@ function McpServerDialog({
                     checked={draft.transport === "http"}
                     onChange={() => change({ transport: "http", entries: [] })}
                   />
-                  HTTP
+                  {t("settings.skillsMcp.dialog.transportHttp")}
                 </label>
               </div>
             </fieldset>
@@ -505,7 +548,7 @@ function McpServerDialog({
             {draft.transport === "stdio" ? (
               <>
                 <div className="grid gap-1">
-                  <Label htmlFor="mcp-command">Command</Label>
+                  <Label htmlFor="mcp-command">{t("settings.skillsMcp.dialog.commandLabel")}</Label>
                   <Input
                     id="mcp-command"
                     placeholder="npx"
@@ -514,7 +557,7 @@ function McpServerDialog({
                   />
                 </div>
                 <div className="grid gap-1">
-                  <Label htmlFor="mcp-args">Arguments, one per line</Label>
+                  <Label htmlFor="mcp-args">{t("settings.skillsMcp.dialog.argsLabel")}</Label>
                   <Textarea
                     id="mcp-args"
                     placeholder={"-y\n@modelcontextprotocol/server-filesystem"}
@@ -525,7 +568,7 @@ function McpServerDialog({
               </>
             ) : (
               <div className="grid gap-1">
-                <Label htmlFor="mcp-url">URL</Label>
+                <Label htmlFor="mcp-url">{t("settings.skillsMcp.dialog.urlLabel")}</Label>
                 <Input
                   id="mcp-url"
                   placeholder="https://mcp.example.com/sse"
@@ -533,19 +576,21 @@ function McpServerDialog({
                   onChange={(event) => change({ url: event.target.value })}
                 />
                 <p className="text-xs text-muted-foreground">
-                  Don&apos;t put secrets in the URL; add them as headers.
+                  {t("settings.skillsMcp.dialog.urlHint")}
                 </p>
               </div>
             )}
 
             <fieldset className="grid gap-2">
               <legend className="text-sm font-medium">
-                {draft.transport === "stdio" ? "Environment variables" : "Headers"}
+                {draft.transport === "stdio"
+                  ? t("settings.skillsMcp.dialog.envVarsLabel")
+                  : t("settings.skillsMcp.dialog.headersLabel")}
               </legend>
               {draft.entries.map((entry, index) => (
                 <div key={entry.id} className="flex gap-2">
                   <Input
-                    aria-label={`Key ${index + 1}`}
+                    aria-label={t("settings.skillsMcp.dialog.keyAria", { index: index + 1 })}
                     placeholder={draft.transport === "stdio" ? "API_KEY" : "Authorization"}
                     disabled={entry.existing && entry.value === SECRET_REDACTED}
                     value={entry.key}
@@ -558,9 +603,9 @@ function McpServerDialog({
                     }
                   />
                   <Input
-                    aria-label={`Value ${index + 1}`}
+                    aria-label={t("settings.skillsMcp.dialog.valueAria", { index: index + 1 })}
                     type="password"
-                    placeholder="Secret value"
+                    placeholder={t("settings.skillsMcp.dialog.secretPlaceholder")}
                     value={entry.value}
                     onChange={(event) =>
                       change({
@@ -578,7 +623,7 @@ function McpServerDialog({
                       change({ entries: draft.entries.filter((_, i) => i !== index) })
                     }
                   >
-                    Remove
+                    {t("settings.skillsMcp.action.remove")}
                   </Button>
                 </div>
               ))}
@@ -596,7 +641,7 @@ function McpServerDialog({
                     })
                   }
                 >
-                  Add key
+                  {t("settings.skillsMcp.action.addKey")}
                 </Button>
               </div>
             </fieldset>
@@ -610,10 +655,10 @@ function McpServerDialog({
         </DialogPanel>
         <DialogFooter>
           <Button variant="outline" onClick={onClose} disabled={pending}>
-            Cancel
+            {t("settings.skillsMcp.action.cancel")}
           </Button>
           <Button type="submit" form="mcp-server-form" disabled={pending}>
-            Save
+            {t("settings.skillsMcp.action.save")}
           </Button>
         </DialogFooter>
       </DialogPopup>
@@ -622,6 +667,7 @@ function McpServerDialog({
 }
 
 function GlobalSkillsSection({ host }: { readonly host: HostSkillsMcpState }) {
+  const t = useWebT();
   const isLive = host.status === "live";
   const [removing, setRemoving] = useState<GlobalSkillEntry | null>(null);
   const [copied, setCopied] = useState(false);
@@ -667,28 +713,35 @@ function GlobalSkillsSection({ host }: { readonly host: HostSkillsMcpState }) {
   };
 
   return (
-    <SettingsSection id="global-skills" title="Global skills">
+    <SettingsSection id="global-skills" title={t("settings.skillsMcp.globalSkillsTitle")}>
       {!isLive ? (
         <SettingsRow
-          title="Global skills"
-          description={host.status === "loading" ? HOST_LOADING_MESSAGE : HOST_UNAVAILABLE_MESSAGE}
+          title={t("settings.skillsMcp.globalSkillsTitle")}
+          description={
+            host.status === "loading"
+              ? t("settings.skillsMcp.hostLoading")
+              : t("settings.skillsMcp.hostUnavailable")
+          }
         />
       ) : (
         <>
           <SettingsRow
-            title="Skills folder"
+            title={t("settings.skillsMcp.skillsFolderTitle")}
             description={
               <span>
-                Put a skill folder with a SKILL.md in this host&apos;s skills folder, then rescan.
-                Call it in a message with <code>$goat:&lt;folder-name&gt;</code>.
+                {t("settings.skillsMcp.skillsFolderPrefix")} <code>$goat:&lt;folder-name&gt;</code>.
                 <br />
-                {folder ? <code>{folder}</code> : "Rescan to show the folder path."}
+                {folder ? (
+                  <code>{folder}</code>
+                ) : (
+                  t("settings.skillsMcp.skillsFolderRescanHint")
+                )}
               </span>
             }
             control={
               <div className="flex items-center gap-2">
                 <Button size="sm" variant="outline" disabled={!folder} onClick={copyFolder}>
-                  {copied ? "Copied" : "Copy path"}
+                  {copied ? t("settings.skillsMcp.copied") : t("settings.skillsMcp.copyPath")}
                 </Button>
                 <Button
                   size="sm"
@@ -696,15 +749,15 @@ function GlobalSkillsSection({ host }: { readonly host: HostSkillsMcpState }) {
                   disabled={busy}
                   onClick={() => void host.rescanGlobalSkills()}
                 >
-                  Rescan
+                  {t("settings.skillsMcp.rescan")}
                 </Button>
               </div>
             }
           />
           {skills.length === 0 ? (
             <SettingsRow
-              title="No GOAT skills yet"
-              description="Add a skill folder containing SKILL.md, then rescan."
+              title={t("settings.skillsMcp.emptySkillsTitle")}
+              description={t("settings.skillsMcp.emptySkillsDescription")}
             />
           ) : null}
           {skills.map((skill) => (
@@ -715,7 +768,7 @@ function GlobalSkillsSection({ host }: { readonly host: HostSkillsMcpState }) {
               control={
                 <div className="flex items-center gap-2">
                   <Switch
-                    aria-label={`Enable ${skill.name}`}
+                    aria-label={t("settings.skillsMcp.enableItemAria", { name: skill.name })}
                     checked={!disabledSet.has(skill.name)}
                     disabled={busy}
                     onCheckedChange={(enabled) => setSkillEnabled(skill.name, Boolean(enabled))}
@@ -726,7 +779,7 @@ function GlobalSkillsSection({ host }: { readonly host: HostSkillsMcpState }) {
                     disabled={busy}
                     onClick={() => setRemoving(skill)}
                   >
-                    Remove
+                    {t("settings.skillsMcp.action.remove")}
                   </Button>
                 </div>
               }
@@ -746,10 +799,11 @@ function GlobalSkillsSection({ host }: { readonly host: HostSkillsMcpState }) {
           >
             <AlertDialogPopup>
               <AlertDialogHeader>
-                <AlertDialogTitle>Remove {removing?.name}?</AlertDialogTitle>
+                <AlertDialogTitle>
+                  {t("settings.skillsMcp.removeSkillTitle", { name: removing?.name ?? "" })}
+                </AlertDialogTitle>
                 <AlertDialogDescription>
-                  This deletes the skill folder from this host. A linked folder is unlinked and its
-                  target stays.
+                  {t("settings.skillsMcp.removeSkillDescription")}
                 </AlertDialogDescription>
               </AlertDialogHeader>
               {host.skillsError ? (
@@ -758,7 +812,9 @@ function GlobalSkillsSection({ host }: { readonly host: HostSkillsMcpState }) {
                 </p>
               ) : null}
               <AlertDialogFooter>
-                <AlertDialogClose render={<Button variant="outline" />}>Cancel</AlertDialogClose>
+                <AlertDialogClose render={<Button variant="outline" />}>
+                  {t("settings.skillsMcp.action.cancel")}
+                </AlertDialogClose>
                 <Button
                   variant="destructive"
                   disabled={host.skillsLoading}
@@ -771,7 +827,7 @@ function GlobalSkillsSection({ host }: { readonly host: HostSkillsMcpState }) {
                     }
                   }}
                 >
-                  Remove
+                  {t("settings.skillsMcp.action.remove")}
                 </Button>
               </AlertDialogFooter>
             </AlertDialogPopup>

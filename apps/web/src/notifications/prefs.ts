@@ -1,13 +1,84 @@
-// P5-N: what notifications cover, kept per person. Thread alerts (GOAT 2's results choice, PRD part6/health.md 알림) stay in
-// this browser like v1's client setting notificationMode. Bot alerts are a host setting (HostSettings.goatBotAlerts, v1
-// goatBotAlerts on the server, default needs_you, owner O-5): the host's value wins while it serves the settings feed;
-// until a host does (today's goat2-host refuses subscribe_settings, docs/structure/71 I-2), the choice is kept here.
+// Per-device notification delivery mode, sound presets, thread alert scope, and host-backed bot alerts.
 import type { BotAlerts, ThreadAlerts } from "./cards.ts";
 import type { CommandResult, HostSettings } from "../host/wire.ts";
+import { webT } from "../i18n/index.ts";
+
+export type NotificationDeliveryMode = "off" | "notification" | "sound" | "both";
+export type ClientNotificationMode = "off" | "notifications" | "sound" | "notifications-and-sound";
+export type NotificationSoundPreset = "chime" | "subtle" | "bell" | "ping" | "none";
+export type NotificationSoundKind = "completed" | "needs-input";
+
+export interface NotificationSoundPresets {
+  readonly completed: NotificationSoundPreset;
+  readonly needsInput: NotificationSoundPreset;
+}
+
+export const DEFAULT_NOTIFICATION_DELIVERY_MODE: NotificationDeliveryMode = "notification";
+export const NOTIFICATION_DELIVERY_MODES: readonly NotificationDeliveryMode[] = [
+  "off",
+  "notification",
+  "sound",
+  "both",
+];
+export const NOTIFICATION_SOUND_PRESETS: readonly NotificationSoundPreset[] = [
+  "chime",
+  "subtle",
+  "bell",
+  "ping",
+  "none",
+];
+export const DEFAULT_NOTIFICATION_SOUND_PRESETS: NotificationSoundPresets = {
+  completed: "chime",
+  needsInput: "bell",
+};
+
+const DELIVERY_MODES = new Set<string>(NOTIFICATION_DELIVERY_MODES);
+const SOUND_PRESETS = new Set<string>(NOTIFICATION_SOUND_PRESETS);
+
+export function isNotificationDeliveryMode(value: unknown): value is NotificationDeliveryMode {
+  return typeof value === "string" && DELIVERY_MODES.has(value);
+}
+
+export function isNotificationSoundPreset(value: unknown): value is NotificationSoundPreset {
+  return typeof value === "string" && SOUND_PRESETS.has(value);
+}
+
+export function deliveryModeToClientMode(mode: NotificationDeliveryMode): ClientNotificationMode {
+  switch (mode) {
+    case "off":
+      return "off";
+    case "notification":
+      return "notifications";
+    case "sound":
+      return "sound";
+    case "both":
+      return "notifications-and-sound";
+  }
+}
+
+export function clientModeToDeliveryMode(mode: ClientNotificationMode): NotificationDeliveryMode {
+  switch (mode) {
+    case "off":
+      return "off";
+    case "notifications":
+      return "notification";
+    case "sound":
+      return "sound";
+    case "notifications-and-sound":
+      return "both";
+  }
+}
+
+interface StoredSoundPresets {
+  completed?: NotificationSoundPreset;
+  needsInput?: NotificationSoundPreset;
+}
 
 interface Stored {
   threadAlerts?: ThreadAlerts;
   botAlerts?: BotAlerts;
+  mode?: NotificationDeliveryMode;
+  soundPresets?: StoredSoundPresets;
 }
 
 export interface PrefsStorage {
@@ -21,15 +92,55 @@ export interface PrefsHost {
   command(body: { type: "update_settings"; goatBotAlerts: BotAlerts }): Promise<CommandResult>;
 }
 
-const KEY = "goat2:notifications.v1";
+export const NOTIFICATION_PREFS_STORAGE_KEY = "goat2:notifications.v1";
 const THREAD_ALERTS = new Set<string>(["needs_you", "needs_you_and_results"]);
 const BOT_ALERTS = new Set<string>(["needs_you", "needs_you_and_results", "off"]);
+
+function readStored(storage: PrefsStorage | null): Stored {
+  let saved: Record<string, unknown> = {};
+  try {
+    const raw = storage?.getItem(NOTIFICATION_PREFS_STORAGE_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : {};
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      saved = parsed as Record<string, unknown>;
+    }
+  } catch {
+    saved = {};
+  }
+
+  const rawPresets = saved.soundPresets;
+  let soundPresets: StoredSoundPresets | undefined;
+  if (typeof rawPresets === "object" && rawPresets !== null && !Array.isArray(rawPresets)) {
+    const record = rawPresets as Record<string, unknown>;
+    const completed = isNotificationSoundPreset(record.completed) ? record.completed : undefined;
+    const needsInput = isNotificationSoundPreset(record.needsInput) ? record.needsInput : undefined;
+    if (completed !== undefined || needsInput !== undefined) {
+      soundPresets = {
+        ...(completed !== undefined ? { completed } : {}),
+        ...(needsInput !== undefined ? { needsInput } : {}),
+      };
+    }
+  }
+
+  return {
+    ...(typeof saved.threadAlerts === "string" && THREAD_ALERTS.has(saved.threadAlerts)
+      ? { threadAlerts: saved.threadAlerts as ThreadAlerts }
+      : {}),
+    ...(typeof saved.botAlerts === "string" && BOT_ALERTS.has(saved.botAlerts)
+      ? { botAlerts: saved.botAlerts as BotAlerts }
+      : {}),
+    ...(isNotificationDeliveryMode(saved.mode) ? { mode: saved.mode } : {}),
+    ...(soundPresets !== undefined ? { soundPresets } : {}),
+  };
+}
 
 export interface NotificationPrefsSnapshot {
   readonly threadAlerts: ThreadAlerts;
   readonly botAlerts: BotAlerts;
   /** The host keeps the bot alerts choice (it serves settings). */
   readonly botAlertsOnHost: boolean;
+  readonly mode: NotificationDeliveryMode;
+  readonly soundPresets: NotificationSoundPresets;
 }
 
 export class NotificationPrefs {
@@ -42,18 +153,7 @@ export class NotificationPrefs {
 
   constructor(storage: PrefsStorage | null) {
     this.storage = storage;
-    let saved: Stored = {};
-    try {
-      const raw = storage?.getItem(KEY);
-      const parsed: unknown = raw ? JSON.parse(raw) : {};
-      if (typeof parsed === "object" && parsed !== null) saved = parsed as Stored;
-    } catch {
-      saved = {};
-    }
-    this.stored = {
-      ...(saved.threadAlerts && THREAD_ALERTS.has(saved.threadAlerts) ? { threadAlerts: saved.threadAlerts } : {}),
-      ...(saved.botAlerts && BOT_ALERTS.has(saved.botAlerts) ? { botAlerts: saved.botAlerts } : {}),
-    };
+    this.stored = readStored(storage);
     this.snapshot = this.compute();
   }
 
@@ -64,10 +164,38 @@ export class NotificationPrefs {
   };
   threadAlerts = (): ThreadAlerts => this.snapshot.threadAlerts;
   botAlerts = (): BotAlerts => this.snapshot.botAlerts;
+  mode = (): NotificationDeliveryMode => this.snapshot.mode;
+  soundPresets = (): NotificationSoundPresets => this.snapshot.soundPresets;
+
+  setMode(value: NotificationDeliveryMode): void {
+    if (!isNotificationDeliveryMode(value)) return;
+    this.stored = { ...this.stored, mode: value };
+    this.persist();
+    this.changed();
+  }
+
+  setSoundPreset(kind: NotificationSoundKind, preset: NotificationSoundPreset): void {
+    if (!isNotificationSoundPreset(preset)) return;
+    const prev = this.stored.soundPresets ?? {};
+    const next: StoredSoundPresets =
+      kind === "completed"
+        ? { ...prev, completed: preset }
+        : { ...prev, needsInput: preset };
+    this.stored = { ...this.stored, soundPresets: next };
+    this.persist();
+    this.changed();
+  }
 
   setThreadAlerts(value: ThreadAlerts): void {
     this.stored = { ...this.stored, threadAlerts: value };
     this.persist();
+    this.changed();
+  }
+
+  /** Reloads persisted preferences from storage and resets transient host state (used in tests). */
+  reload(): void {
+    this.stored = readStored(this.storage);
+    this.host = null;
     this.changed();
   }
 
@@ -95,7 +223,7 @@ export class NotificationPrefs {
       return null;
     }
     const result = await host.command({ type: "update_settings", goatBotAlerts: value });
-    return result.ok ? null : (result.error?.message ?? "The host did not save the setting.");
+    return result.ok ? null : (result.error?.message ?? webT("settings.notifications.saveErrorFallback"));
   }
 
   private compute(): NotificationPrefsSnapshot {
@@ -103,18 +231,32 @@ export class NotificationPrefs {
       threadAlerts: this.stored.threadAlerts ?? "needs_you",
       botAlerts: this.host ?? this.stored.botAlerts ?? "needs_you",
       botAlertsOnHost: this.host !== null,
+      mode: this.stored.mode ?? DEFAULT_NOTIFICATION_DELIVERY_MODE,
+      soundPresets: {
+        completed: this.stored.soundPresets?.completed ?? DEFAULT_NOTIFICATION_SOUND_PRESETS.completed,
+        needsInput: this.stored.soundPresets?.needsInput ?? DEFAULT_NOTIFICATION_SOUND_PRESETS.needsInput,
+      },
     };
   }
   private changed() {
     const next = this.compute();
     const prev = this.snapshot;
-    if (next.threadAlerts === prev.threadAlerts && next.botAlerts === prev.botAlerts && next.botAlertsOnHost === prev.botAlertsOnHost) return;
+    if (
+      next.threadAlerts === prev.threadAlerts &&
+      next.botAlerts === prev.botAlerts &&
+      next.botAlertsOnHost === prev.botAlertsOnHost &&
+      next.mode === prev.mode &&
+      next.soundPresets.completed === prev.soundPresets.completed &&
+      next.soundPresets.needsInput === prev.soundPresets.needsInput
+    ) {
+      return;
+    }
     this.snapshot = next;
     for (const listener of this.listeners) listener();
   }
   private persist() {
     try {
-      this.storage?.setItem(KEY, JSON.stringify(this.stored));
+      this.storage?.setItem(NOTIFICATION_PREFS_STORAGE_KEY, JSON.stringify(this.stored));
     } catch {
       // A full or blocked storage keeps the choice for this session.
     }

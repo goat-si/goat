@@ -1,0 +1,166 @@
+// First-run onboarding J4: Home dock admission card for approving or denying a joining machine.
+import { useId } from "react";
+import { useWebT } from "../i18n/index.ts";
+import type { DiscoveredPeerSource } from "./OnboardingJoinPeer.tsx";
+import {
+  dangerButtonStyle,
+  disabledStyle,
+  dockCardStyle,
+  dockHeadingStyle,
+  eyebrowStyle,
+  formatSasCode,
+  headerStackStyle,
+  insetPanelStyle,
+  primaryButtonStyle,
+  sasCodeTextStyle,
+  sasPlateStyle,
+  subtitleStyle,
+} from "./onboardingStyles.ts";
+
+export interface HomeAdmissionRequest {
+  readonly id: string;
+  readonly machineName: string;
+  readonly platform: string;
+  readonly source: DiscoveredPeerSource;
+  readonly sasCode: string;
+}
+
+export interface HomeAdmissionCardProps {
+  readonly request: HomeAdmissionRequest;
+  readonly pendingAction?: "allow" | "deny" | null | undefined;
+  readonly onAllow: (requestId: string) => void;
+  readonly onDeny: (requestId: string) => void;
+}
+
+export function HomeAdmissionCard({
+  request,
+  pendingAction = null,
+  onAllow,
+  onDeny,
+}: HomeAdmissionCardProps) {
+  const webT = useWebT();
+  const codeLabelId = useId();
+  const busy = pendingAction !== null;
+  const sourceLabel =
+    request.source === "lan"
+      ? webT("onboarding.j2.peerLanTag")
+      : webT("onboarding.j2.peerAccountTag");
+  const formattedCode = formatSasCode(request.sasCode);
+
+  return (
+    <section
+      role="region"
+      data-onboarding-surface="true"
+      data-onboarding-step="j4"
+      data-admission-request-id={request.id}
+      aria-label={webT("onboarding.j4.eyebrow")}
+      aria-busy={busy}
+      style={dockCardStyle}
+    >
+      <header style={headerStackStyle}>
+        <p style={eyebrowStyle}>{webT("onboarding.j4.eyebrow")}</p>
+        <h2 style={dockHeadingStyle}>
+          {webT("onboarding.j4.title", { machineName: request.machineName })}
+        </h2>
+        <p style={subtitleStyle}>{webT("onboarding.j4.subtitle")}</p>
+      </header>
+
+      <dl
+        style={{
+          ...insetPanelStyle,
+          margin: 0,
+          display: "grid",
+          gridTemplateColumns: "auto 1fr",
+          columnGap: 16,
+          rowGap: 6,
+          alignItems: "baseline",
+        }}
+      >
+        <dt style={{ fontSize: 12, lineHeight: "16px", color: "var(--goat2-faint)" }}>
+          {webT("onboarding.j4.metaPlatform")}
+        </dt>
+        <dd
+          style={{
+            margin: 0,
+            fontSize: 13,
+            lineHeight: "18px",
+            fontWeight: 500,
+            color: "var(--goat2-ink)",
+            textAlign: "right",
+          }}
+        >
+          {request.platform}
+        </dd>
+
+        <dt style={{ fontSize: 12, lineHeight: "16px", color: "var(--goat2-faint)" }}>
+          {webT("onboarding.j4.metaSource")}
+        </dt>
+        <dd
+          style={{
+            margin: 0,
+            fontSize: 13,
+            lineHeight: "18px",
+            fontWeight: 500,
+            color: "var(--goat2-ink)",
+            textAlign: "right",
+          }}
+        >
+          {sourceLabel}
+        </dd>
+      </dl>
+
+      <div
+        role="group"
+        aria-labelledby={codeLabelId}
+        data-admission-sas-plate="true"
+        style={{ ...sasPlateStyle, paddingBlock: 12 }}
+      >
+        <span
+          id={codeLabelId}
+          style={{
+            fontSize: 11.5,
+            lineHeight: "16px",
+            fontWeight: 550,
+            color: "var(--goat2-muted)",
+          }}
+        >
+          {webT("onboarding.j4.codeLabel")}
+        </span>
+        <output
+          data-admission-sas-code="true"
+          style={{ ...sasCodeTextStyle, fontSize: 24, lineHeight: "30px" }}
+        >
+          {formattedCode}
+        </output>
+      </div>
+
+      <div style={{ display: "flex", gap: 10 }}>
+        <button
+          type="button"
+          data-onboarding-btn="danger"
+          data-admission-action="deny"
+          disabled={busy}
+          onClick={() => onDeny(request.id)}
+          style={{ ...dangerButtonStyle, flex: "1 1 0%", ...disabledStyle(busy) }}
+        >
+          {pendingAction === "deny"
+            ? webT("onboarding.j4.working")
+            : webT("onboarding.j4.denyAction")}
+        </button>
+
+        <button
+          type="button"
+          data-onboarding-btn="primary"
+          data-admission-action="allow"
+          disabled={busy}
+          onClick={() => onAllow(request.id)}
+          style={{ ...primaryButtonStyle, flex: "1 1 0%", ...disabledStyle(busy) }}
+        >
+          {pendingAction === "allow"
+            ? webT("onboarding.j4.working")
+            : webT("onboarding.j4.allowAction")}
+        </button>
+      </div>
+    </section>
+  );
+}

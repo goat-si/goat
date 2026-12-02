@@ -2,7 +2,19 @@
 // controls (GeneralSettingsScreen) with modular client-local sections (Reading & accessibility, Diff,
 // Sidebar & navigation, Links & browser, Side-chat confirmation, Related settings) and in-page search.
 import { useLayoutEffect, type ReactNode } from "react";
-import { GeneralSettingsScreen, setV1Location, V1Boundary } from "@v1/surfaces";
+import {
+  GeneralSettingsScreen,
+  setV1Location,
+  V1Boundary,
+  V1SettingsRow,
+  V1SettingsSection,
+  V1SettingsSwitch,
+} from "@v1/surfaces";
+import { useWebT } from "../i18n/index.ts";
+import {
+  useMenuBarResidencyEnabled,
+  writeMenuBarResidencyEnabled,
+} from "../onboarding/residencyStore.ts";
 import { SETTINGS_GENERAL_PATH, SETTINGS_PROVIDERS_PATH } from "./SettingsMode.tsx";
 import type { SettingsPagePath } from "./settingsSearch.ts";
 import { GeneralBrowserSection } from "./general/GeneralBrowserSection.tsx";
@@ -33,6 +45,31 @@ export interface GeneralSettingsMainProps {
       readonly options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }> | null;
     }) => void;
   }) => ReactNode;
+}
+
+function GeneralMenuBarResidencySection() {
+  const webT = useWebT();
+  const residencyEnabled = useMenuBarResidencyEnabled();
+
+  return (
+    <V1SettingsSection
+      id="menu-bar-residency"
+      title={webT("settings.general.residencySectionTitle")}
+    >
+      <V1SettingsRow
+        id="menu-bar-residency-toggle"
+        title={webT("settings.general.residencyTitle")}
+        description={webT("settings.general.residencyDescription")}
+        control={
+          <V1SettingsSwitch
+            checked={residencyEnabled}
+            ariaLabel={webT("settings.general.residencyTitle")}
+            onCheckedChange={(checked) => writeMenuBarResidencyEnabled(checked)}
+          />
+        }
+      />
+    </V1SettingsSection>
+  );
 }
 
 export function GeneralSettingsMain({
@@ -67,6 +104,7 @@ export function GeneralSettingsMain({
         topSlot={<GeneralSettingsSearchBar onOpenSettings={onOpenSettings} />}
         afterGeneralSlot={
           <>
+            <GeneralMenuBarResidencySection />
             <GeneralDisplayReadingSection />
             <GeneralDiffSection />
             <GeneralSidebarSection railCustomized={railCustomized} onResetRail={onResetRail} />

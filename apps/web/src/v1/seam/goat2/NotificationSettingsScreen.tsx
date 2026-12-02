@@ -1,21 +1,26 @@
-// GOAT 2 seam (lane P5-N): Settings › Notifications. v1 renders the Thread notifications row inside its "Notifications"
-// section of Settings › General (components/settings/SettingsPanels.tsx:818-835 @ 916b5ccc1b2) and the Bot alerts section
-// on the GOAT Bot page (GoatBotSettingsPage.tsx:204, GoatBotAlertSettings.tsx); GOAT 2 has a Notifications page
-// (apps/web/src/settings/SettingsNav.tsx) and shows both here, inside the toast providers v1's root mounts.
-// - Thread notifications: v1's NotificationSettings row, verbatim (mode, permission request, its messages).
-// - Thread alerts: GOAT 2 row (PRD part6/health.md 알림: results only when turned on, structure/71 O-5), with v1's
-//   choice labels for the same values (goatBotAlertChoices, packages/client-runtime/src/goatBot/attention.ts:26-30).
-//   In-app toasts (v1's "In-app notifications" row, default off) are not carried.
-// - Bot alerts: v1's GoatBotAlertRow (GoatBotAlertSettings.tsx:32-103) for GOAT 2's one computer: same labels, the
-//   "Allow notifications" button while permission is missing, the same description and messages.
-// - Allow notifications: GOAT 2 row. GOAT 2 starts with banners on (owner 2026-11-29; v1 started off and asked for
-//   permission when the person picked a banner mode, NotificationSettings.tsx:49-77), so while banners are on and the
-//   browser has not granted permission, this row asks for it with v1's button and messages.
-import { useEffect, useState } from "react";
-import { hasDesktopNotifications } from "../../threadNotifications";
+// Settings › Notifications screen: 4-way alert style, per-kind sound presets, thread alerts, and bot alerts.
+import { useState, useSyncExternalStore } from "react";
+import {
+  clientModeToDeliveryMode,
+  deliveryModeToClientMode,
+  isNotificationDeliveryMode,
+  isNotificationSoundPreset,
+  notificationPrefs,
+  NOTIFICATION_DELIVERY_MODES,
+  NOTIFICATION_SOUND_PRESETS,
+  type NotificationDeliveryMode,
+  type NotificationSoundKind,
+  type NotificationSoundPreset,
+} from "../../../notifications/prefs.ts";
+import { useWebT, type WebTranslationKey } from "../../../i18n/index.ts";
+import {
+  hasDesktopNotifications,
+  hasNotificationSound,
+  playNotificationSound,
+  unlockNotificationAudio,
+} from "../../threadNotifications";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
-import { useClientSettings } from "../hooks/useSettings";
-import { NotificationSettings } from "../../components/settings/NotificationSettings";
+import { updateClientSettings, useClientSettings } from "../hooks/useSettings";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "../../components/settings/settingsLayout";
 import { Button } from "../../components/ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../components/ui/select";
@@ -26,79 +31,278 @@ type Props = import("react").ComponentProps<typeof Api.NotificationSettingsScree
 type ThreadAlerts = Props["threadAlerts"];
 type BotAlerts = Props["botAlerts"];
 
-const THREAD_ALERT_CHOICES: ReadonlyArray<{ value: ThreadAlerts; label: string }> = [
-  { value: "needs_you", label: "Needs you" },
-  { value: "needs_you_and_results", label: "Needs you and results" },
-];
-const BOT_ALERT_CHOICES: ReadonlyArray<{ value: BotAlerts; label: string }> = [
-  { value: "needs_you", label: "Needs you" },
-  { value: "needs_you_and_results", label: "Needs you and results" },
-  { value: "off", label: "Off" },
-];
+const MODE_LABEL_KEYS: Readonly<Record<NotificationDeliveryMode, WebTranslationKey>> = {
+  off: "settings.notifications.mode.off",
+  notification: "settings.notifications.mode.notification",
+  sound: "settings.notifications.mode.sound",
+  both: "settings.notifications.mode.both",
+};
+
+const PRESET_LABEL_KEYS: Readonly<Record<NotificationSoundPreset, WebTranslationKey>> = {
+  chime: "settings.notifications.preset.chime",
+  subtle: "settings.notifications.preset.subtle",
+  bell: "settings.notifications.preset.bell",
+  ping: "settings.notifications.preset.ping",
+  none: "settings.notifications.preset.none",
+};
 
 export function NotificationSettingsScreen(props: Props) {
+  const t = useWebT();
+  const threadAlertChoices: ReadonlyArray<{ readonly value: ThreadAlerts; readonly label: string }> = [
+    { value: "needs_you", label: t("settings.notifications.choice.needsYou") },
+    { value: "needs_you_and_results", label: t("settings.notifications.choice.needsYouAndResults") },
+  ];
+
   return (
     <AppAtomRegistryProvider>
       <FallbackToastProviders>
         <SettingsPageContainer>
-            <SettingsSection id="behavior" title="Notifications">
-              <NotificationSettings />
-              <AllowNotificationsRow />
-              <SettingsRow
-                id="thread-alerts"
-                title="Thread alerts"
-                description="Needs you: approvals, questions, decisions and sign-in codes. Results add threads that finish or fail. The thread you are looking at never notifies."
-                control={
-                  <Select
-                    value={props.threadAlerts}
-                    items={THREAD_ALERT_CHOICES}
-                    onValueChange={(value) => {
-                      if (value === "needs_you" || value === "needs_you_and_results") props.onThreadAlertsChange(value);
-                    }}
+          <SettingsSection id="behavior" title={t("settings.notifications.sectionTitle")}>
+            <AlertStyleRow />
+            <SoundPresetRow kind="completed" />
+            <SoundPresetRow kind="needs-input" />
+            <AllowNotificationsRow />
+            <SettingsRow
+              id="thread-alerts"
+              title={t("settings.notifications.threadAlertsTitle")}
+              description={t("settings.notifications.threadAlertsDescription")}
+              control={
+                <Select
+                  value={props.threadAlerts}
+                  items={threadAlertChoices}
+                  onValueChange={(value) => {
+                    if (value === "needs_you" || value === "needs_you_and_results") {
+                      props.onThreadAlertsChange(value);
+                    }
+                  }}
+                >
+                  <SelectTrigger
+                    size="sm"
+                    className="w-full sm:w-56"
+                    aria-label={t("settings.notifications.threadAlertsAria")}
                   >
-                    <SelectTrigger size="sm" className="w-full sm:w-56" aria-label="Thread alerts">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectPopup align="end" alignItemWithTrigger={false}>
-                      {THREAD_ALERT_CHOICES.map(({ value, label }) => (
-                        <SelectItem key={value} hideIndicator value={value}>
-                          {label}
-                        </SelectItem>
-                      ))}
-                    </SelectPopup>
-                  </Select>
-                }
-              />
-            </SettingsSection>
-            <SettingsSection id="goat-bot-alerts" title="Bot alerts">
-              <BotAlertRow {...props} />
-            </SettingsSection>
-          </SettingsPageContainer>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectPopup align="end" alignItemWithTrigger={false}>
+                    {threadAlertChoices.map(({ value, label }) => (
+                      <SelectItem key={value} hideIndicator value={value}>
+                        {label}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              }
+            />
+          </SettingsSection>
+          <SettingsSection id="goat-bot-alerts" title={t("settings.notifications.botSectionTitle")}>
+            <BotAlertRow {...props} />
+          </SettingsSection>
+        </SettingsPageContainer>
       </FallbackToastProviders>
     </AppAtomRegistryProvider>
   );
 }
 
-/** Reads Notification.permission fresh on every render and when the window regains focus (system settings change). */
-function useNotificationPermission(): NotificationPermission | "unsupported" {
-  const [, setFocusTick] = useState(0);
-  useEffect(() => {
-    const onFocus = () => setFocusTick((n) => n + 1);
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, []);
+function AlertStyleRow() {
+  const t = useWebT();
+  const clientMode = useClientSettings((settings) => settings.notificationMode);
+  const mode = clientModeToDeliveryMode(clientMode);
+  const [permissionMessage, setPermissionMessage] = useState<string | null>(null);
+  const [requesting, setRequesting] = useState(false);
+
+  const modeChoices: ReadonlyArray<{ readonly value: NotificationDeliveryMode; readonly label: string }> =
+    NOTIFICATION_DELIVERY_MODES.map((value) => ({
+      value,
+      label: t(MODE_LABEL_KEYS[value]),
+    }));
+
+  const handleModeChange = async (value: string | null) => {
+    if (!isNotificationDeliveryMode(value)) return;
+    const nextClientMode = deliveryModeToClientMode(value);
+    setPermissionMessage(null);
+    if (hasNotificationSound(nextClientMode)) {
+      unlockNotificationAudio();
+    }
+    if (hasDesktopNotifications(nextClientMode)) {
+      if (typeof Notification === "undefined" || !window.isSecureContext) {
+        setPermissionMessage(t("settings.notifications.permissionNeedsHttps"));
+        return;
+      }
+      setRequesting(true);
+      let permission: NotificationPermission;
+      try {
+        permission = await Notification.requestPermission();
+      } catch {
+        setRequesting(false);
+        setPermissionMessage(t("settings.notifications.permissionUnavailable"));
+        return;
+      }
+      setRequesting(false);
+      if (permission !== "granted") {
+        setPermissionMessage(t("settings.notifications.permissionDenied"));
+        return;
+      }
+    }
+    const saved = await updateClientSettings({ notificationMode: nextClientMode });
+    if (saved) {
+      notificationPrefs.setMode(value);
+    }
+  };
+
+  return (
+    <SettingsRow
+      id="thread-notifications"
+      title={t("settings.notifications.modeTitle")}
+      description={permissionMessage ?? t("settings.notifications.modeDescription")}
+      control={
+        <Select
+          value={mode}
+          items={modeChoices}
+          disabled={requesting}
+          onValueChange={(value) => {
+            void handleModeChange(value);
+          }}
+        >
+          <SelectTrigger
+            size="sm"
+            className="w-full sm:w-56"
+            aria-label={t("settings.notifications.modeAria")}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
+            {modeChoices.map(({ value, label }) => (
+              <SelectItem key={value} hideIndicator value={value}>
+                {label}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+      }
+    />
+  );
+}
+
+function SoundPresetRow({ kind }: { readonly kind: NotificationSoundKind }) {
+  const t = useWebT();
+  const clientMode = useClientSettings((settings) => settings.notificationMode);
+  const prefs = useSyncExternalStore(
+    notificationPrefs.subscribe,
+    notificationPrefs.get,
+    notificationPrefs.get,
+  );
+  const soundActive = hasNotificationSound(clientMode);
+  const preset = kind === "completed" ? prefs.soundPresets.completed : prefs.soundPresets.needsInput;
+  const isCompleted = kind === "completed";
+
+  const presetChoices: ReadonlyArray<{ readonly value: NotificationSoundPreset; readonly label: string }> =
+    NOTIFICATION_SOUND_PRESETS.map((value) => ({
+      value,
+      label: t(PRESET_LABEL_KEYS[value]),
+    }));
+
+  return (
+    <SettingsRow
+      id={isCompleted ? "notification-sound-completed" : "notification-sound-needs-input"}
+      className={soundActive ? undefined : "opacity-75"}
+      title={t(
+        isCompleted
+          ? "settings.notifications.soundCompletedTitle"
+          : "settings.notifications.soundNeedsInputTitle",
+      )}
+      description={t(
+        isCompleted
+          ? "settings.notifications.soundCompletedDescription"
+          : "settings.notifications.soundNeedsInputDescription",
+      )}
+      control={
+        <div
+          className="flex flex-wrap items-center justify-end gap-2"
+          data-sound-preset-kind={kind}
+          data-sound-active={soundActive ? "true" : "false"}
+        >
+          <Select
+            value={preset}
+            items={presetChoices}
+            onValueChange={(value) => {
+              if (isNotificationSoundPreset(value)) {
+                notificationPrefs.setSoundPreset(kind, value);
+              }
+            }}
+          >
+            <SelectTrigger
+              size="sm"
+              className="w-36"
+              aria-label={t(
+                isCompleted
+                  ? "settings.notifications.soundCompletedAria"
+                  : "settings.notifications.soundNeedsInputAria",
+              )}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              {presetChoices.map(({ value, label }) => (
+                <SelectItem key={value} hideIndicator value={value}>
+                  {label}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={preset === "none"}
+            data-sound-preview={kind}
+            onClick={() => {
+              unlockNotificationAudio();
+              void playNotificationSound(isCompleted ? "completion" : "input", () => true);
+            }}
+          >
+            {t("settings.notifications.previewSound")}
+          </Button>
+        </div>
+      }
+    />
+  );
+}
+
+function subscribeWindowFocus(listener: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener("focus", listener);
+  return () => window.removeEventListener("focus", listener);
+}
+
+function getNotificationPermission(): NotificationPermission | "unsupported" {
   return typeof Notification === "undefined" ? "unsupported" : Notification.permission;
 }
 
+/** Reads Notification.permission fresh on every render and when the window regains focus (system settings change). */
+function useNotificationPermission(): NotificationPermission | "unsupported" {
+  return useSyncExternalStore(
+    subscribeWindowFocus,
+    getNotificationPermission,
+    () => "unsupported",
+  );
+}
+
 function BotAlertRow({ botAlerts, onBotAlertsChange, botAlertsStatus, botAlertsSaving }: Props) {
+  const t = useWebT();
   const [permissionMessage, setPermissionMessage] = useState<string | null>(null);
   // With banners on, the Allow notifications row above already asks for the same permission.
   const bannersOn = hasDesktopNotifications(useClientSettings((settings) => settings.notificationMode));
   const permission = useNotificationPermission();
+
+  const botAlertChoices: ReadonlyArray<{ readonly value: BotAlerts; readonly label: string }> = [
+    { value: "needs_you", label: t("settings.notifications.choice.needsYou") },
+    { value: "needs_you_and_results", label: t("settings.notifications.choice.needsYouAndResults") },
+    { value: "off", label: t("settings.notifications.choice.off") },
+  ];
+
   return (
     <SettingsRow
-      title="This computer"
-      description="Show notifications from this computer while GOAT is running."
+      title={t("settings.notifications.thisComputerTitle")}
+      description={t("settings.notifications.thisComputerDescription")}
       status={botAlertsStatus ?? permissionMessage}
       control={
         <div className="flex flex-wrap items-center justify-end gap-2">
@@ -111,30 +315,32 @@ function BotAlertRow({ botAlerts, onBotAlertsChange, botAlertsStatus, botAlertsS
                   (next) => {
                     setPermissionMessage(
                       next === "granted"
-                        ? "Notifications allowed."
-                        : "Allow notifications in your browser or system settings.",
+                        ? t("settings.notifications.permissionGranted")
+                        : t("settings.notifications.permissionDenied"),
                     );
                   },
-                  () => setPermissionMessage("Notifications are unavailable in this browser."),
+                  () => setPermissionMessage(t("settings.notifications.permissionUnavailable")),
                 );
               }}
             >
-              Allow notifications
+              {t("settings.notifications.allowAction")}
             </Button>
           ) : null}
           <Select
             value={botAlerts}
-            items={BOT_ALERT_CHOICES}
+            items={botAlertChoices}
             disabled={botAlertsSaving}
             onValueChange={(value) => {
-              if (value === "needs_you" || value === "needs_you_and_results" || value === "off") onBotAlertsChange(value);
+              if (value === "needs_you" || value === "needs_you_and_results" || value === "off") {
+                onBotAlertsChange(value);
+              }
             }}
           >
-            <SelectTrigger size="sm" aria-label="Bot alerts on this computer">
+            <SelectTrigger size="sm" aria-label={t("settings.notifications.botAlertsAria")}>
               <SelectValue />
             </SelectTrigger>
             <SelectPopup>
-              {BOT_ALERT_CHOICES.map(({ value, label }) => (
+              {botAlertChoices.map(({ value, label }) => (
                 <SelectItem key={value} value={value}>
                   {label}
                 </SelectItem>
@@ -148,6 +354,7 @@ function BotAlertRow({ botAlerts, onBotAlertsChange, botAlertsStatus, botAlertsS
 }
 
 function AllowNotificationsRow() {
+  const t = useWebT();
   const mode = useClientSettings((settings) => settings.notificationMode);
   const [message, setMessage] = useState<string | null>(null);
   const permission = useNotificationPermission();
@@ -155,8 +362,8 @@ function AllowNotificationsRow() {
   return (
     <SettingsRow
       id="allow-notifications"
-      title="Allow notifications"
-      description="Banners show only after you allow notifications for GOAT."
+      title={t("settings.notifications.allowTitle")}
+      description={t("settings.notifications.allowDescription")}
       status={message}
       control={
         <Button
@@ -165,13 +372,17 @@ function AllowNotificationsRow() {
           onClick={() => {
             void Notification.requestPermission().then(
               (next) => {
-                setMessage(next === "granted" ? "Notifications allowed." : "Allow notifications in your browser or system settings.");
+                setMessage(
+                  next === "granted"
+                    ? t("settings.notifications.permissionGranted")
+                    : t("settings.notifications.permissionDenied"),
+                );
               },
-              () => setMessage("Notifications are unavailable in this browser."),
+              () => setMessage(t("settings.notifications.permissionUnavailable")),
             );
           }}
         >
-          Allow notifications
+          {t("settings.notifications.allowAction")}
         </Button>
       }
     />

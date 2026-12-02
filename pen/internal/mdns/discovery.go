@@ -1,0 +1,726 @@
+package mdns
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/netip"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Record describes a Pen 2 node advertised or discovered over LAN mDNS.
+type Record struct {
+	Instance   string
+	NodeID     string
+	MeshID     string
+	HostName   string
+	Port       uint16
+	Version    string
+	Caps       []string
+	Addresses  []netip.Addr
+	TXT        map[string]string
+	TTL        uint32
+	ObservedAt time.Time
+}
+
+// Clone returns a deep copy of the record.
+func (r Record) Clone() Record {
+	out := r
+	if len(r.Caps) > 0 {
+		out.Caps = append([]string(nil), r.Caps...)
+	}
+	if len(r.Addresses) > 0 {
+		out.Addresses = append([]netip.Addr(nil), r.Addresses...)
+	}
+	if len(r.TXT) > 0 {
+		out.TXT = make(map[string]string, len(r.TXT))
+		for k, v := range r.TXT {
+			out.TXT[k] = v
+		}
+	}
+	return out
+}
+
+// ParseResponse extracts Pen 2 peer records for `service` from an mDNS response message.
+// Goodbye packets are returned with TTL == 0 so caches can evict the instance immediately.
+func ParseResponse(pkt []byte, service string, now time.Time) ([]Record, error) {
+	msg, err := DecodeMessage(pkt)
+	if err != nil {
+		return nil, err
+	}
+	if !msg.IsResponse() {
+		return nil, nil
+	}
+	if strings.TrimSpace(service) == "" {
+		service = ServiceType
+	}
+	wantSvc := NormalizeName(service)
+
+	all := make([]ResourceRecord, 0, len(msg.Answers)+len(msg.Authorities)+len(msg.Additionals))
+	all = append(all, msg.Answers...)
+	all = append(all, msg.Authorities...)
+	all = append(all, msg.Additionals...)
+
+	type srvEntry struct {
+		srv SRVData
+		ttl uint32
+	}
+	type txtEntry struct {
+		values []string
+		ttl    uint32
+	}
+
+	ptrInstances := make(map[string]uint32)
+	srvs := make(map[string]srvEntry)
+	txts := make(map[string]txtEntry)
+	hostAddrs := make(map[string][]netip.Addr)
+
+	for _, rr := range all {
+		name := NormalizeName(rr.Name)
+		switch rr.Type {
+		case TypePTR:
+			if name == wantSvc && rr.Target != "" {
+				inst := NormalizeName(rr.Target)
+				if prev, ok := ptrInstances[inst]; !ok || rr.TTL < prev {
+					ptrInstances[inst] = rr.TTL
+				}
+			}
+		case TypeSRV:
+			if rr.SRV != nil && strings.HasSuffix(name, "."+wantSvc) {
+				srvs[name] = srvEntry{srv: *rr.SRV, ttl: rr.TTL}
+			}
+		case TypeTXT:
+			if strings.HasSuffix(name, "."+wantSvc) {
+				txts[name] = txtEntry{values: rr.TXT, ttl: rr.TTL}
+			}
+		case TypeA, TypeAAAA:
+			if rr.Addr.IsValid() && rr.TTL > 0 {
+				addr := rr.Addr.Unmap()
+				if !containsAddr(hostAddrs[name], addr) {
+					hostAddrs[name] = append(hostAddrs[name], addr)
+				}
+			}
+		}
+	}
+
+	// Collect all matching instance names seen in PTR, SRV, or TXT.
+	instanceSet := make(map[string]struct{})
+	for inst := range ptrInstances {
+		instanceSet[inst] = struct{}{}
+	}
+	for inst := range srvs {
+		instanceSet[inst] = struct{}{}
+	}
+	for inst := range txts {
+		instanceSet[inst] = struct{}{}
+	}
+
+	instances := make([]string, 0, len(instanceSet))
+	for inst := range instanceSet {
+		instances = append(instances, inst)
+	}
+	sort.Strings(instances)
+
+	records := make([]Record, 0, len(instances))
+	for _, fullInst := range instances {
+		shortInst := strings.TrimSuffix(fullInst, "."+wantSvc)
+		rec := Record{
+			Instance:   shortInst,
+			ObservedAt: now,
+		}
+
+		ttlSet := false
+		minTTL := uint32(0)
+		applyTTL := func(t uint32) {
+			if !ttlSet || t < minTTL {
+				minTTL = t
+				ttlSet = true
+			}
+		}
+
+		if ptrTTL, ok := ptrInstances[fullInst]; ok {
+			applyTTL(ptrTTL)
+		}
+		if se, ok := srvs[fullInst]; ok {
+			applyTTL(se.ttl)
+			rec.HostName = NormalizeName(se.srv.Target)
+			rec.Port = se.srv.Port
+			if addrs := hostAddrs[rec.HostName]; len(addrs) > 0 {
+				rec.Addresses = append([]netip.Addr(nil), addrs...)
+			}
+		}
+		if te, ok := txts[fullInst]; ok {
+			applyTTL(te.ttl)
+			parseTXTIntoRecord(te.values, &rec)
+		}
+		if ttlSet {
+			rec.TTL = minTTL
+		}
+
+		// Require either a goodbye (TTL=0) or at least SRV or node metadata.
+		if rec.TTL == 0 || rec.Port > 0 || rec.NodeID != "" {
+			records = append(records, rec)
+		}
+	}
+	return records, nil
+}
+
+func parseTXTIntoRecord(entries []string, rec *Record) {
+	if len(entries) == 0 {
+		return
+	}
+	if rec.TXT == nil {
+		rec.TXT = make(map[string]string, len(entries))
+	}
+	for _, entry := range entries {
+		k, v, hasEq := strings.Cut(entry, "=")
+		if k == "" {
+			continue
+		}
+		if !hasEq {
+			rec.TXT[k] = ""
+			continue
+		}
+		rec.TXT[k] = v
+		switch k {
+		case "node":
+			rec.NodeID = v
+		case "mesh":
+			rec.MeshID = v
+		case "ver":
+			rec.Version = v
+		case "caps":
+			if v == "" {
+				rec.Caps = nil
+			} else {
+				parts := strings.Split(v, ",")
+				caps := make([]string, 0, len(parts))
+				for _, p := range parts {
+					if trimmed := strings.TrimSpace(p); trimmed != "" {
+						caps = append(caps, trimmed)
+					}
+				}
+				rec.Caps = caps
+			}
+		}
+	}
+}
+
+func containsAddr(list []netip.Addr, target netip.Addr) bool {
+	for _, a := range list {
+		if a == target {
+			return true
+		}
+	}
+	return false
+}
+
+// Cache tracks discovered LAN peers with deduplication, TTL expiry, and goodbye eviction.
+type Cache struct {
+	mu      sync.Mutex
+	entries map[string]Record
+}
+
+// NewCache creates an empty peer cache.
+func NewCache() *Cache {
+	return &Cache{
+		entries: make(map[string]Record),
+	}
+}
+
+func cacheKey(rec Record) string {
+	if rec.Instance != "" {
+		return strings.ToLower(rec.Instance)
+	}
+	return strings.ToLower(rec.NodeID)
+}
+
+// Upsert inserts, updates, or (when TTL == 0) evicts a peer record.
+// Returns true if the cache state changed.
+func (c *Cache) Upsert(rec Record, now time.Time) bool {
+	key := cacheKey(rec)
+	if key == "" {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if rec.TTL == 0 {
+		if _, existed := c.entries[key]; existed {
+			delete(c.entries, key)
+			return true
+		}
+		return false
+	}
+
+	next := rec.Clone()
+	next.ObservedAt = now
+	if existing, ok := c.entries[key]; ok {
+		// Merge any addresses not present in the new announcement if host matches.
+		if next.HostName == "" {
+			next.HostName = existing.HostName
+		}
+		if next.Port == 0 {
+			next.Port = existing.Port
+		}
+		if next.NodeID == "" {
+			next.NodeID = existing.NodeID
+		}
+		if next.MeshID == "" {
+			next.MeshID = existing.MeshID
+		}
+		if next.Version == "" {
+			next.Version = existing.Version
+		}
+		if len(next.Addresses) == 0 && len(existing.Addresses) > 0 {
+			next.Addresses = append([]netip.Addr(nil), existing.Addresses...)
+		} else if existing.HostName == next.HostName {
+			for _, addr := range existing.Addresses {
+				if !containsAddr(next.Addresses, addr) {
+					next.Addresses = append(next.Addresses, addr)
+				}
+			}
+		}
+	}
+	c.entries[key] = next
+	return true
+}
+
+// Prune removes expired peers whose TTL elapsed at or before now.
+func (c *Cache) Prune(now time.Time) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	removed := 0
+	for k, rec := range c.entries {
+		expiry := rec.ObservedAt.Add(time.Duration(rec.TTL) * time.Second)
+		if !now.Before(expiry) {
+			delete(c.entries, k)
+			removed++
+		}
+	}
+	return removed
+}
+
+// Peers prunes expired entries and returns active peers, optionally filtered by mesh ID.
+func (c *Cache) Peers(now time.Time, meshFilter string) []Record {
+	c.Prune(now)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	out := make([]Record, 0, len(c.entries))
+	for _, rec := range c.entries {
+		if meshFilter != "" && rec.MeshID != meshFilter {
+			continue
+		}
+		out = append(out, rec.Clone())
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Instance != out[j].Instance {
+			return out[i].Instance < out[j].Instance
+		}
+		return out[i].NodeID < out[j].NodeID
+	})
+	return out
+}
+
+// Len returns the current number of cached entries without pruning.
+func (c *Cache) Len() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.entries)
+}
+
+// Transport abstracts packet I/O (matching a subset of net.PacketConn) so production
+// uses multicast UDP while tests use deterministic in-memory transports.
+type Transport interface {
+	ReadFrom(p []byte) (n int, addr net.Addr, err error)
+	WriteTo(p []byte, addr net.Addr) (n int, err error)
+	SetReadDeadline(t time.Time) error
+	Close() error
+}
+
+// ListenMulticastV4 opens a real IPv4 multicast UDP PacketConn joined to 224.0.0.251:5353.
+func ListenMulticastV4(ifi *net.Interface) (*net.UDPConn, *net.UDPAddr, error) {
+	group, err := net.ResolveUDPAddr("udp4", MulticastAddrV4)
+	if err != nil {
+		return nil, nil, err
+	}
+	conn, err := net.ListenMulticastUDP("udp4", ifi, group)
+	if err != nil {
+		return nil, nil, err
+	}
+	return conn, group, nil
+}
+
+// MemoryBus is a deterministic in-memory multicast bus for hermetic tests.
+type MemoryBus struct {
+	mu    sync.Mutex
+	peers map[*MemoryTransport]struct{}
+}
+
+// NewMemoryBus creates an empty in-memory multicast bus.
+func NewMemoryBus() *MemoryBus {
+	return &MemoryBus{
+		peers: make(map[*MemoryTransport]struct{}),
+	}
+}
+
+// Join attaches a new endpoint to the bus.
+func (b *MemoryBus) Join(label string) *MemoryTransport {
+	t := &MemoryTransport{
+		bus:   b,
+		addr:  memoryAddr(label),
+		inbox: make(chan memoryPacket, 64),
+		done:  make(chan struct{}),
+	}
+	b.mu.Lock()
+	b.peers[t] = struct{}{}
+	b.mu.Unlock()
+	return t
+}
+
+func (b *MemoryBus) broadcast(sender *MemoryTransport, payload []byte) {
+	b.mu.Lock()
+	targets := make([]*MemoryTransport, 0, len(b.peers))
+	for peer := range b.peers {
+		if peer == sender {
+			continue
+		}
+		targets = append(targets, peer)
+	}
+	b.mu.Unlock()
+
+	for _, target := range targets {
+		cp := append([]byte(nil), payload...)
+		select {
+		case target.inbox <- memoryPacket{data: cp, from: sender.addr}:
+		default:
+		}
+	}
+}
+
+func (b *MemoryBus) leave(t *MemoryTransport) {
+	b.mu.Lock()
+	delete(b.peers, t)
+	b.mu.Unlock()
+}
+
+type memoryAddr string
+
+func (a memoryAddr) Network() string { return "mem" }
+func (a memoryAddr) String() string  { return string(a) }
+
+type memoryPacket struct {
+	data []byte
+	from net.Addr
+}
+
+// MemoryTransport is one participant attached to a MemoryBus.
+type MemoryTransport struct {
+	bus      *MemoryBus
+	addr     memoryAddr
+	inbox    chan memoryPacket
+	done     chan struct{}
+	mu       sync.Mutex
+	deadline time.Time
+	closed   bool
+}
+
+// ReadFrom blocks until a packet arrives, the read deadline expires, or the transport closes.
+func (t *MemoryTransport) ReadFrom(p []byte) (int, net.Addr, error) {
+	t.mu.Lock()
+	deadline := t.deadline
+	closed := t.closed
+	t.mu.Unlock()
+	if closed {
+		return 0, nil, net.ErrClosed
+	}
+
+	var timer *time.Timer
+	var timeoutCh <-chan time.Time
+	if !deadline.IsZero() {
+		wait := time.Until(deadline)
+		if wait <= 0 {
+			return 0, nil, osTimeoutErr{}
+		}
+		timer = time.NewTimer(wait)
+		defer timer.Stop()
+		timeoutCh = timer.C
+	}
+
+	select {
+	case <-t.done:
+		return 0, nil, net.ErrClosed
+	case <-timeoutCh:
+		return 0, nil, osTimeoutErr{}
+	case pkt := <-t.inbox:
+		n := copy(p, pkt.data)
+		return n, pkt.from, nil
+	}
+}
+
+// WriteTo broadcasts the packet to all other participants on the MemoryBus.
+func (t *MemoryTransport) WriteTo(p []byte, _ net.Addr) (int, error) {
+	t.mu.Lock()
+	closed := t.closed
+	t.mu.Unlock()
+	if closed {
+		return 0, net.ErrClosed
+	}
+	t.bus.broadcast(t, p)
+	return len(p), nil
+}
+
+// SetReadDeadline sets the read deadline for subsequent ReadFrom calls.
+func (t *MemoryTransport) SetReadDeadline(dl time.Time) error {
+	t.mu.Lock()
+	t.deadline = dl
+	t.mu.Unlock()
+	return nil
+}
+
+// Close detaches this participant from the MemoryBus and unblocks pending reads.
+func (t *MemoryTransport) Close() error {
+	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return nil
+	}
+	t.closed = true
+	close(t.done)
+	t.mu.Unlock()
+	t.bus.leave(t)
+	return nil
+}
+
+type osTimeoutErr struct{}
+
+func (osTimeoutErr) Error() string   { return "i/o timeout" }
+func (osTimeoutErr) Timeout() bool   { return true }
+func (osTimeoutErr) Temporary() bool { return true }
+
+// Advertiser announces a local Pen 2 node record and responds to matching mDNS queries.
+type Advertiser struct {
+	Record      Record
+	ServiceType string
+	Transport   Transport
+	TargetAddr  net.Addr
+
+	mu      sync.Mutex
+	cancel  context.CancelFunc
+	stopped chan struct{}
+}
+
+// Announce broadcasts a single announcement packet for the configured record.
+func (a *Advertiser) Announce() error {
+	ttl := a.Record.TTL
+	if ttl == 0 {
+		ttl = DefaultTTL
+	}
+	svc := a.serviceName()
+	pkt, err := BuildAnnouncement(a.Record, svc, ttl)
+	if err != nil {
+		return err
+	}
+	_, err = a.Transport.WriteTo(pkt, a.TargetAddr)
+	return err
+}
+
+// Goodbye broadcasts a TTL=0 goodbye packet for the configured record.
+func (a *Advertiser) Goodbye() error {
+	pkt, err := BuildGoodbye(a.Record, a.serviceName())
+	if err != nil {
+		return err
+	}
+	_, err = a.Transport.WriteTo(pkt, a.TargetAddr)
+	return err
+}
+
+// Start sends an initial announcement and responds to incoming PTR queries until ctx or Stop cancels it.
+func (a *Advertiser) Start(ctx context.Context) error {
+	if a.Transport == nil {
+		return errors.New("mdns: advertiser requires a transport")
+	}
+	a.mu.Lock()
+	if a.cancel != nil {
+		a.mu.Unlock()
+		return errors.New("mdns: advertiser already started")
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	a.cancel = cancel
+	a.stopped = done
+	a.mu.Unlock()
+
+	if err := a.Announce(); err != nil {
+		cancel()
+		close(done)
+		return err
+	}
+
+	go func() {
+		defer close(done)
+		buf := make([]byte, 4096)
+		wantSvc := NormalizeName(a.serviceName())
+		fullInst := FullInstanceName(a.Record.Instance, wantSvc)
+
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			default:
+			}
+			_ = a.Transport.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+			n, _, err := a.Transport.ReadFrom(buf)
+			if err != nil {
+				var ne net.Error
+				if errors.As(err, &ne) && ne.Timeout() {
+					continue
+				}
+				if errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) {
+					return
+				}
+				continue
+			}
+			msg, err := DecodeMessage(buf[:n])
+			if err != nil || msg.IsResponse() {
+				continue
+			}
+			for _, q := range msg.Questions {
+				qName := NormalizeName(q.Name)
+				if (q.Type == TypePTR && qName == wantSvc) || qName == fullInst {
+					_ = a.Announce()
+					break
+				}
+			}
+		}
+	}()
+	return nil
+}
+
+// Stop stops the responder loop and broadcasts a goodbye (TTL=0) packet.
+func (a *Advertiser) Stop() error {
+	a.mu.Lock()
+	cancel := a.cancel
+	done := a.stopped
+	a.cancel = nil
+	a.stopped = nil
+	a.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
+	return a.Goodbye()
+}
+
+func (a *Advertiser) serviceName() string {
+	if strings.TrimSpace(a.ServiceType) == "" {
+		return ServiceType
+	}
+	return a.ServiceType
+}
+
+// Browser queries for Pen 2 LAN peers and maintains a Cache of active responses.
+type Browser struct {
+	ServiceType string
+	Transport   Transport
+	TargetAddr  net.Addr
+	Cache       *Cache
+	Now         func() time.Time
+}
+
+func (b *Browser) serviceName() string {
+	if strings.TrimSpace(b.ServiceType) == "" {
+		return ServiceType
+	}
+	return b.ServiceType
+}
+
+func (b *Browser) now() time.Time {
+	if b.Now != nil {
+		return b.Now()
+	}
+	return time.Now()
+}
+
+func (b *Browser) ensureCache() *Cache {
+	if b.Cache == nil {
+		b.Cache = NewCache()
+	}
+	return b.Cache
+}
+
+// QueryOnce broadcasts a single mDNS PTR query for the configured service type.
+func (b *Browser) QueryOnce() error {
+	if b.Transport == nil {
+		return errors.New("mdns: browser requires a transport")
+	}
+	pkt, err := BuildQuery(b.serviceName())
+	if err != nil {
+		return err
+	}
+	_, err = b.Transport.WriteTo(pkt, b.TargetAddr)
+	return err
+}
+
+// Browse sends a PTR query, collects responses until timeout or ctx cancellation,
+// updates the cache (including goodbye TTL=0 eviction), and returns matching active peers.
+func (b *Browser) Browse(ctx context.Context, timeout time.Duration, meshFilter string) ([]Record, error) {
+	if b.Transport == nil {
+		return nil, errors.New("mdns: browser requires a transport")
+	}
+	cache := b.ensureCache()
+	if err := b.QueryOnce(); err != nil {
+		return nil, err
+	}
+
+	deadline := time.Now().Add(timeout)
+	buf := make([]byte, 4096)
+	svc := b.serviceName()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return cache.Peers(b.now(), meshFilter), ctx.Err()
+		default:
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			break
+		}
+		step := remaining
+		if step > 50*time.Millisecond {
+			step = 50 * time.Millisecond
+		}
+		_ = b.Transport.SetReadDeadline(time.Now().Add(step))
+		n, _, err := b.Transport.ReadFrom(buf)
+		if err != nil {
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				continue
+			}
+			if errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) {
+				break
+			}
+			continue
+		}
+		records, err := ParseResponse(buf[:n], svc, b.now())
+		if err != nil {
+			continue
+		}
+		now := b.now()
+		for _, rec := range records {
+			cache.Upsert(rec, now)
+		}
+	}
+
+	return cache.Peers(b.now(), meshFilter), nil
+}

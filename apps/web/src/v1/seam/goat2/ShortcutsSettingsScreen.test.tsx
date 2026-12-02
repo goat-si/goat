@@ -11,8 +11,10 @@ import { setGoat2Location } from "../npm/tanstack-react-router.tsx";
 import { ShortcutsSettingsScreen } from "./ShortcutsSettingsScreen.tsx";
 import { V1I18n } from "./i18n.tsx";
 import {
+  DEFAULT_HOST_KEYBINDINGS_CONFIG_PATH,
   KEYBINDINGS_STORAGE_KEY,
   __resetKeybindingsForTests,
+  attachHostKeybindingsBridge,
   getCustomKeybindingRules,
   upsertLocalKeybindingRule,
 } from "./keybindingsStore.ts";
@@ -329,5 +331,30 @@ describe("Settings › Shortcuts (KeybindingsSettingsPanel)", () => {
     });
     await flushUi();
     expect(container.querySelector("#keybinding-diff\\.toggle")?.textContent).toContain("Custom");
+  });
+
+  it("enables Open keybindings.json reactively when a host keybindings bridge is attached and disables it on detach", async () => {
+    const container = await renderShortcutsScreen();
+    const openJsonButton = () =>
+      container.querySelector<HTMLButtonElement>('button[aria-label="Open keybindings.json"]');
+
+    expect(openJsonButton()?.disabled).toBe(true);
+
+    let detach: (() => void) | null = null;
+    act(() => {
+      detach = attachHostKeybindingsBridge({
+        configPath: DEFAULT_HOST_KEYBINDINGS_CONFIG_PATH,
+        load: async () => ({ rules: [], configPath: DEFAULT_HOST_KEYBINDINGS_CONFIG_PATH }),
+        save: async () => ({ ok: true, configPath: DEFAULT_HOST_KEYBINDINGS_CONFIG_PATH }),
+      });
+    });
+    await flushUi();
+    expect(openJsonButton()?.disabled).toBe(false);
+
+    act(() => {
+      detach?.();
+    });
+    await flushUi();
+    expect(openJsonButton()?.disabled).toBe(true);
   });
 });

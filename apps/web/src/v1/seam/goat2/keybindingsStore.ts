@@ -1,7 +1,4 @@
-// GOAT 2 seam (W6-W4): Local persistent keybindings store backing verbatim lifted Settings › Shortcuts
-// (KeybindingsSettingsPanel @916b5ccc1b2). Mirrors GOAT 1 apps/server/src/keybindings.ts (L103-193, L689-766)
-// upsert/remove/sibling-default semantics, persisted in localStorage ("goat2:keybindings.v1") until the Rust host
-// exposes a host-backed keybindings.json RPC.
+// Persistent keybindings store backing Settings › Shortcuts with local cache and host-backed sync.
 import {
   KeybindingRule,
   type KeybindingCommand,
@@ -29,10 +26,54 @@ import { resolveShortcutCommand, type ShortcutEventLike } from "../../keybinding
 import { isConfirmDialogActive } from "./confirmDialog";
 
 export const KEYBINDINGS_STORAGE_KEY = "goat2:keybindings.v1";
+export const DEFAULT_HOST_KEYBINDINGS_CONFIG_PATH = "~/.goat2/keybindings.json";
 
 export type KeybindingMutationResult =
   | { readonly ok: true; readonly keybindings: ResolvedKeybindingsConfig }
   | { readonly ok: false; readonly error: string };
+
+export interface HostKeybindingsLoadResult {
+  readonly rules: ReadonlyArray<KeybindingRule>;
+  readonly configPath?: string | undefined;
+}
+
+export interface HostKeybindingsSaveResult {
+  readonly ok: boolean;
+  readonly configPath?: string | undefined;
+  readonly error?: string | undefined;
+}
+
+export interface HostKeybindingsBridge {
+  readonly configPath: string;
+  load(): Promise<HostKeybindingsLoadResult>;
+  save(rules: ReadonlyArray<KeybindingRule>): Promise<HostKeybindingsSaveResult>;
+}
+
+export interface KeybindingsHostCommandResult {
+  readonly ok: boolean;
+  readonly value?: unknown;
+  readonly error?: {
+    readonly code?: string | undefined;
+    readonly message?: string | undefined;
+  } | undefined;
+}
+
+export interface KeybindingsHostClientLike {
+  command(body: Record<string, unknown>): Promise<KeybindingsHostCommandResult>;
+  getSnapshot?: () => { readonly connection?: string | undefined } | undefined;
+}
+
+export interface CreateHostKeybindingsBridgeOptions {
+  readonly configPath?: string | undefined;
+  readonly dataDir?: string | undefined;
+}
+
+const UNSUPPORTED_HOST_ERROR_CODES = new Set([
+  "unsupported",
+  "unknown_command",
+  "unimplemented",
+  "not_implemented",
+]);
 
 const decodeKeybindingRuleExit = Schema.decodeUnknownExit(KeybindingRule);
 const isSameResolvedKeybindingRule = Schema.toEquivalence(ResolvedKeybindingRule);
@@ -106,21 +147,25 @@ function validateKeybindingRule(rule: KeybindingRule): string | null {
   return null;
 }
 
+function sanitizeKeybindingRules(entries: unknown): ReadonlyArray<KeybindingRule> {
+  if (!Array.isArray(entries)) return [];
+  const rules: KeybindingRule[] = [];
+  for (const entry of entries) {
+    const decoded = decodeKeybindingRuleExit(entry);
+    if (decoded._tag !== "Success") continue;
+    if (compileResolvedKeybindingRule(decoded.value) === null) continue;
+    rules.push(decoded.value);
+  }
+  return rules.slice(-MAX_KEYBINDINGS_COUNT);
+}
+
 function readStoredCustomRules(): ReadonlyArray<KeybindingRule> {
   if (typeof localStorage === "undefined") return [];
   try {
     const raw = localStorage.getItem(KEYBINDINGS_STORAGE_KEY);
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    const rules: KeybindingRule[] = [];
-    for (const entry of parsed) {
-      const decoded = decodeKeybindingRuleExit(entry);
-      if (decoded._tag !== "Success") continue;
-      if (compileResolvedKeybindingRule(decoded.value) === null) continue;
-      rules.push(decoded.value);
-    }
-    return rules.slice(-MAX_KEYBINDINGS_COUNT);
+    return sanitizeKeybindingRules(parsed);
   } catch {
     return [];
   }
@@ -139,10 +184,121 @@ function writeStoredCustomRules(rules: ReadonlyArray<KeybindingRule>): void {
   }
 }
 
+function normalizeConfigPath(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function resolveDefaultHostConfigPath(options?: CreateHostKeybindingsBridgeOptions): string {
+  const explicit = normalizeConfigPath(options?.configPath);
+  if (explicit) return explicit;
+  const dataDir = normalizeConfigPath(options?.dataDir);
+  if (dataDir) {
+    return `${dataDir.replace(/\/+$/u, "")}/keybindings.json`;
+  }
+  return DEFAULT_HOST_KEYBINDINGS_CONFIG_PATH;
+}
+
+function extractHostLoadPayload(value: unknown): {
+  readonly rules: ReadonlyArray<KeybindingRule> | null;
+  readonly configPath: string | null;
+} {
+  if (Array.isArray(value)) {
+    return { rules: sanitizeKeybindingRules(value), configPath: null };
+  }
+  if (typeof value === "object" && value !== null) {
+    const record = value as Record<string, unknown>;
+    const configPath = normalizeConfigPath(record.configPath ?? record.keybindingsConfigPath);
+    if (Array.isArray(record.rules)) {
+      return { rules: sanitizeKeybindingRules(record.rules), configPath };
+    }
+    if (Array.isArray(record.keybindings)) {
+      return { rules: sanitizeKeybindingRules(record.keybindings), configPath };
+    }
+    return { rules: null, configPath };
+  }
+  return { rules: null, configPath: null };
+}
+
+function extractHostConfigPath(value: unknown): string | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  return normalizeConfigPath(record.configPath ?? record.keybindingsConfigPath);
+}
+
+function isHostDisconnected(hostClient: KeybindingsHostClientLike): boolean {
+  const connection = hostClient.getSnapshot?.()?.connection;
+  return connection === "closed";
+}
+
+/** Creates a HostKeybindingsBridge backed by a connected host client with local-cache fallback. */
+export function createHostKeybindingsBridge(
+  hostClient: KeybindingsHostClientLike,
+  options?: CreateHostKeybindingsBridgeOptions,
+): HostKeybindingsBridge {
+  const configPath = resolveDefaultHostConfigPath(options);
+  return {
+    configPath,
+    async load(): Promise<HostKeybindingsLoadResult> {
+      if (isHostDisconnected(hostClient)) {
+        return { rules: readStoredCustomRules(), configPath };
+      }
+      try {
+        const result = await hostClient.command({ type: "keybindings_get" });
+        if (!result.ok) {
+          return { rules: readStoredCustomRules(), configPath };
+        }
+        const extracted = extractHostLoadPayload(result.value);
+        return {
+          rules: extracted.rules ?? readStoredCustomRules(),
+          configPath: extracted.configPath ?? configPath,
+        };
+      } catch {
+        return { rules: readStoredCustomRules(), configPath };
+      }
+    },
+    async save(rules: ReadonlyArray<KeybindingRule>): Promise<HostKeybindingsSaveResult> {
+      if (isHostDisconnected(hostClient)) {
+        return { ok: false, configPath, error: "Host is disconnected." };
+      }
+      try {
+        const result = await hostClient.command({ type: "keybindings_save", rules });
+        if (result.ok) {
+          return {
+            ok: true,
+            configPath: extractHostConfigPath(result.value) ?? configPath,
+          };
+        }
+        const code = result.error?.code;
+        if (code && UNSUPPORTED_HOST_ERROR_CODES.has(code)) {
+          return { ok: true, configPath };
+        }
+        return {
+          ok: false,
+          configPath,
+          error: result.error?.message ?? "Host did not save keybindings.",
+        };
+      } catch (error) {
+        return {
+          ok: false,
+          configPath,
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+    },
+  };
+}
+
 let loaded = false;
 let customRulesCache: ReadonlyArray<KeybindingRule> = [];
 let resolvedCache: ResolvedKeybindingsConfig = DEFAULT_RESOLVED_KEYBINDINGS;
 const listeners = new Set<(next: ResolvedKeybindingsConfig) => void>();
+
+let activeHostBridge: HostKeybindingsBridge | null = null;
+let hostBridgeGeneration = 0;
+let keybindingsConfigPathCache: string | null = null;
+const configPathListeners = new Set<(next: string | null) => void>();
 
 function recomputeResolved(nextCustom: ReadonlyArray<KeybindingRule>): ResolvedKeybindingsConfig {
   customRulesCache = nextCustom;
@@ -163,6 +319,15 @@ function emit(): void {
   const snapshot = resolvedCache;
   for (const listener of listeners) {
     listener(snapshot);
+  }
+}
+
+function setKeybindingsConfigPath(next: string | null): void {
+  const normalized = normalizeConfigPath(next);
+  if (keybindingsConfigPathCache === normalized) return;
+  keybindingsConfigPathCache = normalized;
+  for (const listener of configPathListeners) {
+    listener(normalized);
   }
 }
 
@@ -195,7 +360,7 @@ export function subscribeResolvedKeybindings(
   };
 }
 
-/** React hook returning the live merged keybindings (defaults + local custom overrides). */
+/** React hook returning the live merged keybindings (defaults + custom overrides). */
 export function useResolvedKeybindings(): ResolvedKeybindingsConfig {
   return useSyncExternalStore(
     subscribeResolvedKeybindings,
@@ -204,10 +369,76 @@ export function useResolvedKeybindings(): ResolvedKeybindingsConfig {
   );
 }
 
-export function upsertLocalKeybindingRule(
-  input: ServerUpsertKeybindingInput,
-): KeybindingMutationResult {
+export function getKeybindingsConfigPath(): string | null {
+  return keybindingsConfigPathCache;
+}
+
+export function subscribeKeybindingsConfigPath(
+  listener: (next: string | null) => void,
+): () => void {
+  configPathListeners.add(listener);
+  return () => {
+    configPathListeners.delete(listener);
+  };
+}
+
+/** React hook returning the active host keybindings.json path when connected, or null when local-only. */
+export function useKeybindingsConfigPath(): string | null {
+  return useSyncExternalStore(
+    subscribeKeybindingsConfigPath,
+    getKeybindingsConfigPath,
+    getKeybindingsConfigPath,
+  );
+}
+
+/** Synchronizes custom keybindings from the attached host bridge into the live store and local cache. */
+export async function syncKeybindingsFromHost(): Promise<KeybindingMutationResult> {
   ensureLoaded();
+  const bridge = activeHostBridge;
+  const generation = hostBridgeGeneration;
+  if (!bridge) {
+    return { ok: true, keybindings: resolvedCache };
+  }
+  try {
+    const loadedFromHost = await bridge.load();
+    if (generation !== hostBridgeGeneration || activeHostBridge !== bridge) {
+      return { ok: true, keybindings: resolvedCache };
+    }
+    const nextRules = sanitizeKeybindingRules(loadedFromHost.rules);
+    setKeybindingsConfigPath(
+      loadedFromHost.configPath ?? bridge.configPath ?? DEFAULT_HOST_KEYBINDINGS_CONFIG_PATH,
+    );
+    writeStoredCustomRules(nextRules);
+    const nextResolved = recomputeResolved(nextRules);
+    emit();
+    return { ok: true, keybindings: nextResolved };
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/** Attaches a host keybindings bridge, reports its real configPath, and starts an initial host sync. */
+export function attachHostKeybindingsBridge(bridge: HostKeybindingsBridge): () => void {
+  ensureLoaded();
+  activeHostBridge = bridge;
+  hostBridgeGeneration += 1;
+  setKeybindingsConfigPath(bridge.configPath || DEFAULT_HOST_KEYBINDINGS_CONFIG_PATH);
+  void syncKeybindingsFromHost();
+  return () => {
+    if (activeHostBridge !== bridge) return;
+    activeHostBridge = null;
+    hostBridgeGeneration += 1;
+    setKeybindingsConfigPath(null);
+  };
+}
+
+function computeUpsertConfig(
+  customConfig: ReadonlyArray<KeybindingRule>,
+  input: ServerUpsertKeybindingInput,
+): { readonly ok: true; readonly nextConfig: ReadonlyArray<KeybindingRule> } | { readonly ok: false; readonly error: string } {
   const rule = normalizeRuleInput(input);
   const validationError = validateKeybindingRule(rule);
   if (validationError !== null) {
@@ -215,10 +446,9 @@ export function upsertLocalKeybindingRule(
   }
 
   const replaceTarget = input.replace ? normalizeRuleInput(input.replace) : null;
-  const customConfig = customRulesCache;
 
-  // Port of GOAT 1 apps/server/src/keybindings.ts (L706-731): a saved rule overrides every
-  // inherited default for its command, so preserve unaffected sibling defaults on the first override.
+  // A saved rule overrides every inherited default for its command, so preserve unaffected sibling
+  // defaults on the first override.
   let siblingDefaults: ReadonlyArray<KeybindingRule> = [];
   if (
     (!replaceTarget ||
@@ -271,9 +501,87 @@ export function upsertLocalKeybindingRule(
     };
   }
 
+  return { ok: true, nextConfig };
+}
+
+function computeRemoveConfig(
+  customConfig: ReadonlyArray<KeybindingRule>,
+  input: ServerRemoveKeybindingInput,
+): ReadonlyArray<KeybindingRule> {
+  const target = normalizeRuleInput(input);
+  return customConfig.filter((entry) => !isSameKeybindingRule(entry, target));
+}
+
+function flushRulesToHostInBackground(rules: ReadonlyArray<KeybindingRule>): void {
+  const bridge = activeHostBridge;
+  const generation = hostBridgeGeneration;
+  if (!bridge) return;
+  void bridge
+    .save(rules)
+    .then((result) => {
+      if (result.ok && result.configPath && generation === hostBridgeGeneration && activeHostBridge === bridge) {
+        setKeybindingsConfigPath(result.configPath);
+      }
+    })
+    .catch(() => undefined);
+}
+
+async function applyConfigHostBacked(
+  previousConfig: ReadonlyArray<KeybindingRule>,
+  nextConfig: ReadonlyArray<KeybindingRule>,
+): Promise<KeybindingMutationResult> {
+  const bridge = activeHostBridge;
+  const generation = hostBridgeGeneration;
   writeStoredCustomRules(nextConfig);
   const nextResolved = recomputeResolved(nextConfig);
   emit();
+
+  if (!bridge) {
+    return { ok: true, keybindings: nextResolved };
+  }
+
+  try {
+    const outcome = await bridge.save(nextConfig);
+    if (!outcome.ok) {
+      if (generation === hostBridgeGeneration) {
+        writeStoredCustomRules(previousConfig);
+        recomputeResolved(previousConfig);
+        emit();
+      }
+      return {
+        ok: false,
+        error: outcome.error ?? "Failed to save keybindings on host.",
+      };
+    }
+    if (outcome.configPath && generation === hostBridgeGeneration && activeHostBridge === bridge) {
+      setKeybindingsConfigPath(outcome.configPath);
+    }
+    return { ok: true, keybindings: resolvedCache };
+  } catch (error) {
+    if (generation === hostBridgeGeneration) {
+      writeStoredCustomRules(previousConfig);
+      recomputeResolved(previousConfig);
+      emit();
+    }
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+export function upsertLocalKeybindingRule(
+  input: ServerUpsertKeybindingInput,
+): KeybindingMutationResult {
+  ensureLoaded();
+  const computed = computeUpsertConfig(customRulesCache, input);
+  if (!computed.ok) {
+    return computed;
+  }
+  writeStoredCustomRules(computed.nextConfig);
+  const nextResolved = recomputeResolved(computed.nextConfig);
+  emit();
+  flushRulesToHostInBackground(computed.nextConfig);
   return { ok: true, keybindings: nextResolved };
 }
 
@@ -281,12 +589,35 @@ export function removeLocalKeybindingRule(
   input: ServerRemoveKeybindingInput,
 ): KeybindingMutationResult {
   ensureLoaded();
-  const target = normalizeRuleInput(input);
-  const nextConfig = customRulesCache.filter((entry) => !isSameKeybindingRule(entry, target));
+  const nextConfig = computeRemoveConfig(customRulesCache, input);
   writeStoredCustomRules(nextConfig);
   const nextResolved = recomputeResolved(nextConfig);
   emit();
+  flushRulesToHostInBackground(nextConfig);
   return { ok: true, keybindings: nextResolved };
+}
+
+/** Upserts a keybinding rule, syncing to the attached host bridge and rolling back on host error. */
+export async function upsertKeybindingRuleHostBacked(
+  input: ServerUpsertKeybindingInput,
+): Promise<KeybindingMutationResult> {
+  ensureLoaded();
+  const previousConfig = customRulesCache;
+  const computed = computeUpsertConfig(previousConfig, input);
+  if (!computed.ok) {
+    return computed;
+  }
+  return applyConfigHostBacked(previousConfig, computed.nextConfig);
+}
+
+/** Removes a keybinding rule, syncing to the attached host bridge and rolling back on host error. */
+export async function removeKeybindingRuleHostBacked(
+  input: ServerRemoveKeybindingInput,
+): Promise<KeybindingMutationResult> {
+  ensureLoaded();
+  const previousConfig = customRulesCache;
+  const nextConfig = computeRemoveConfig(previousConfig, input);
+  return applyConfigHostBacked(previousConfig, nextConfig);
 }
 
 export function isDefaultKeybindingCommand(command: KeybindingCommand): boolean {
@@ -395,6 +726,9 @@ export function hasBlockingShortcutOverlay(
 }
 
 export function __resetKeybindingsForTests(): void {
+  activeHostBridge = null;
+  hostBridgeGeneration += 1;
+  setKeybindingsConfigPath(null);
   loaded = true;
   if (typeof localStorage !== "undefined") {
     try {

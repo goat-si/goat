@@ -118,6 +118,38 @@ pub fn pen_node(data_dir: &Path) -> PenNode {
     )
 }
 
+/// Builds a [`crate::pen_supervisor::SupervisorConfig`] for `data_dir` when a channel-matching
+/// `goat2-pen` binary is available on this machine.
+pub fn supervisor_config(data_dir: &Path) -> Option<crate::pen_supervisor::SupervisorConfig> {
+    let channel = pen_channel(data_dir);
+    let binary = crate::pen_links::pen_binary(channel)?;
+    Some(crate::pen_supervisor::SupervisorConfig::for_data_dir(
+        data_dir, binary,
+    ))
+}
+
+/// Starts a host-managed `goat2-pen` supervisor for `data_dir` when the binary is installed.
+pub fn spawn_supervisor(data_dir: &Path) -> Option<crate::pen_supervisor::PenSupervisor> {
+    let config = supervisor_config(data_dir)?;
+    Some(crate::pen_supervisor::PenSupervisor::start(config))
+}
+
+/// Spawns both the Pen service loop and, when a `goat2-pen` binary is present, a managed
+/// [`crate::pen_supervisor::PenSupervisor`] for `data_dir`.
+pub fn spawn_managed(
+    host: Arc<dyn WsHost>,
+    data_dir: PathBuf,
+    options: WsOptions,
+    mesh: MeshParts,
+) -> (
+    Option<crate::pen_supervisor::PenSupervisor>,
+    tokio::task::JoinHandle<()>,
+) {
+    let supervisor = spawn_supervisor(&data_dir);
+    let task = spawn(host, data_dir, options, mesh);
+    (supervisor, task)
+}
+
 /// What a run needs to link the other members' cards (R-D S16).
 #[derive(Clone)]
 pub struct MeshParts {

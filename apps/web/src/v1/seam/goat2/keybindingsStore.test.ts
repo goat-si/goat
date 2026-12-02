@@ -4,15 +4,24 @@ import { MAX_KEYBINDINGS_COUNT, type KeybindingCommand } from "@goat/contracts";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
 import { resolveDailyShortcut, type DailyShortcutContext, type DailyShortcutLookup } from "../../../ui-state/shortcuts.ts";
 import {
+  DEFAULT_HOST_KEYBINDINGS_CONFIG_PATH,
   KEYBINDINGS_STORAGE_KEY,
   __resetKeybindingsForTests,
+  attachHostKeybindingsBridge,
+  createHostKeybindingsBridge,
   getCustomKeybindingRules,
+  getKeybindingsConfigPath,
   getResolvedKeybindings,
   isDefaultKeybindingCommand,
+  removeKeybindingRuleHostBacked,
   removeLocalKeybindingRule,
   resolveCommandForKeyboardEvent,
+  subscribeKeybindingsConfigPath,
   subscribeResolvedKeybindings,
+  syncKeybindingsFromHost,
+  upsertKeybindingRuleHostBacked,
   upsertLocalKeybindingRule,
+  type HostKeybindingsBridge,
 } from "./keybindingsStore.ts";
 
 beforeEach(() => {
@@ -287,5 +296,177 @@ describe("keybindingsStore", () => {
         lookup,
       ),
     ).toBeNull();
+  });
+
+  it("reports real host keybindingsConfigPath when attached, syncs rules from host, and falls back to null on detach", async () => {
+    expect(getKeybindingsConfigPath()).toBeNull();
+
+    const pathChanges: Array<string | null> = [];
+    const unsubPath = subscribeKeybindingsConfigPath((next) => pathChanges.push(next));
+
+    const hostRules = [{ command: "sidebar.toggle" as KeybindingCommand, key: "mod+shift+k" }];
+    const savedBatches: Array<ReadonlyArray<{ readonly command: string; readonly key: string }>> = [];
+
+    const bridge: HostKeybindingsBridge = {
+      configPath: DEFAULT_HOST_KEYBINDINGS_CONFIG_PATH,
+      load: vi.fn(async () => ({
+        rules: hostRules,
+        configPath: "/Users/dev/.goat2/keybindings.json",
+      })),
+      save: vi.fn(async (rules) => {
+        savedBatches.push(rules);
+        return { ok: true, configPath: "/Users/dev/.goat2/keybindings.json" };
+      }),
+    };
+
+    const detach = attachHostKeybindingsBridge(bridge);
+    // Immediately reports bridge's initial configPath.
+    expect(getKeybindingsConfigPath()).toBe(DEFAULT_HOST_KEYBINDINGS_CONFIG_PATH);
+
+    // Wait for initial sync from host to resolve and update custom configPath + rules.
+    await syncKeybindingsFromHost();
+    expect(getKeybindingsConfigPath()).toBe("/Users/dev/.goat2/keybindings.json");
+    expect(getCustomKeybindingRules()).toEqual(hostRules);
+    expect(JSON.parse(localStorage.getItem(KEYBINDINGS_STORAGE_KEY) ?? "[]")).toEqual(hostRules);
+
+    // Local synchronous upsert updates immediately AND flushes to host bridge in the background.
+    const localRes = upsertLocalKeybindingRule({
+      command: "diff.toggle",
+      key: "mod+shift+d",
+      when: "!terminalFocus",
+      replace: { command: "diff.toggle", key: "mod+d", when: "!terminalFocus" },
+    });
+    expect(localRes.ok).toBe(true);
+    await Promise.resolve();
+    expect(savedBatches.at(-1)).toEqual([
+      { command: "sidebar.toggle", key: "mod+shift+k" },
+      { command: "diff.toggle", key: "mod+shift+d", when: "!terminalFocus" },
+    ]);
+
+    // Detaching resets keybindingsConfigPath to null while preserving instant local cache writes.
+    detach();
+    expect(getKeybindingsConfigPath()).toBeNull();
+    expect(pathChanges).toEqual([
+      DEFAULT_HOST_KEYBINDINGS_CONFIG_PATH,
+      "/Users/dev/.goat2/keybindings.json",
+      null,
+    ]);
+
+    const offlineSave = await upsertKeybindingRuleHostBacked({
+      command: "sidebar.toggle",
+      key: "mod+alt+b",
+      replace: { command: "sidebar.toggle", key: "mod+shift+k" },
+    });
+    expect(offlineSave.ok).toBe(true);
+    expect(getCustomKeybindingRules()).toContainEqual({
+      command: "sidebar.toggle",
+      key: "mod+alt+b",
+    });
+
+    unsubPath();
+  });
+
+  it("rolls back optimistic local state when host-backed upsert or remove fails", async () => {
+    const bridge: HostKeybindingsBridge = {
+      configPath: DEFAULT_HOST_KEYBINDINGS_CONFIG_PATH,
+      load: vi.fn(async () => ({ rules: [] })),
+      save: vi.fn(async () => ({ ok: false, error: "Disk full" })),
+    };
+
+    const detach = attachHostKeybindingsBridge(bridge);
+    await syncKeybindingsFromHost();
+
+    const failedUpsert = await upsertKeybindingRuleHostBacked({
+      command: "sidebar.toggle",
+      key: "mod+shift+s",
+      replace: { command: "sidebar.toggle", key: "mod+b" },
+    });
+    expect(failedUpsert).toEqual({ ok: false, error: "Disk full" });
+    expect(getCustomKeybindingRules()).toEqual([]);
+    expect(localStorage.getItem(KEYBINDINGS_STORAGE_KEY)).toBeNull();
+
+    // Also test rejection during remove rollback after an existing rule is present.
+    (bridge.save as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: true });
+    const added = await upsertKeybindingRuleHostBacked({
+      command: "sidebar.toggle",
+      key: "mod+shift+s",
+      replace: { command: "sidebar.toggle", key: "mod+b" },
+    });
+    expect(added.ok).toBe(true);
+
+    (bridge.save as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("Transport closed"));
+    const failedRemove = await removeKeybindingRuleHostBacked({
+      command: "sidebar.toggle",
+      key: "mod+shift+s",
+    });
+    expect(failedRemove).toEqual({ ok: false, error: "Transport closed" });
+    expect(getCustomKeybindingRules()).toEqual([{ command: "sidebar.toggle", key: "mod+shift+s" }]);
+
+    detach();
+  });
+
+  it("creates a default HostKeybindingsBridge using keybindings_get/keybindings_save with local fallback", async () => {
+    let connection: "open" | "closed" = "open";
+    const command = vi.fn(async (body: Record<string, unknown>) => {
+      if (body.type === "keybindings_get") {
+        return {
+          ok: true,
+          value: {
+            rules: [{ command: "sidebar.toggle", key: "mod+alt+k" }],
+            configPath: "/var/lib/goat2/keybindings.json",
+          },
+        };
+      }
+      if (body.type === "keybindings_save") {
+        return { ok: true, value: { configPath: "/var/lib/goat2/keybindings.json" } };
+      }
+      return { ok: false, error: { code: "unknown_command", message: "Unknown command" } };
+    });
+
+    const bridge = createHostKeybindingsBridge(
+      { command, getSnapshot: () => ({ connection }) },
+      { dataDir: "/var/lib/goat2/" },
+    );
+    expect(bridge.configPath).toBe("/var/lib/goat2/keybindings.json");
+
+    const loaded = await bridge.load();
+    expect(loaded).toEqual({
+      rules: [{ command: "sidebar.toggle", key: "mod+alt+k" }],
+      configPath: "/var/lib/goat2/keybindings.json",
+    });
+    expect(command).toHaveBeenCalledWith({ type: "keybindings_get" });
+
+    const saved = await bridge.save([{ command: "sidebar.toggle", key: "mod+alt+k" }]);
+    expect(saved).toEqual({ ok: true, configPath: "/var/lib/goat2/keybindings.json" });
+    expect(command).toHaveBeenCalledWith({
+      type: "keybindings_save",
+      rules: [{ command: "sidebar.toggle", key: "mod+alt+k" }],
+    });
+
+    // Default configPath without options falls back to ~/.goat2/keybindings.json.
+    const defaultBridge = createHostKeybindingsBridge({
+      command: async () => ({ ok: false, error: { code: "unsupported", message: "Not supported" } }),
+    });
+    expect(defaultBridge.configPath).toBe(DEFAULT_HOST_KEYBINDINGS_CONFIG_PATH);
+    expect(await defaultBridge.save([])).toEqual({
+      ok: true,
+      configPath: DEFAULT_HOST_KEYBINDINGS_CONFIG_PATH,
+    });
+
+    // Disconnected client falls back to localStorage on load and reports disconnected on save.
+    localStorage.setItem(
+      KEYBINDINGS_STORAGE_KEY,
+      JSON.stringify([{ command: "diff.toggle", key: "mod+shift+d" }]),
+    );
+    connection = "closed";
+    expect(await bridge.load()).toEqual({
+      rules: [{ command: "diff.toggle", key: "mod+shift+d" }],
+      configPath: "/var/lib/goat2/keybindings.json",
+    });
+    expect(await bridge.save([])).toEqual({
+      ok: false,
+      configPath: "/var/lib/goat2/keybindings.json",
+      error: "Host is disconnected.",
+    });
   });
 });

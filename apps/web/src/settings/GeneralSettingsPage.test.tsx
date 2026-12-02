@@ -14,6 +14,13 @@ import { demoWorld } from "../host/demoWorld.ts";
 import { FakeHost } from "../host/fakeHost.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
+import { setWebLocaleForTest } from "../i18n/index.ts";
+import {
+  MENU_BAR_RESIDENCY_STORAGE_KEY,
+  readMenuBarResidencyEnabled,
+  resetResidencyPreferences,
+  writeMenuBarResidencyEnabled,
+} from "../onboarding/residencyStore.ts";
 import { GeneralSettingsMain, type GeneralSettingsMainProps } from "./GeneralSettingsPage.tsx";
 import {
   SIDE_CHAT_CLOSE_WITHOUT_ASKING_KEY,
@@ -70,6 +77,8 @@ beforeEach(async () => {
   globalThis.ResizeObserver = StubResizeObserver;
 
   localStorage.clear();
+  setWebLocaleForTest(null);
+  resetResidencyPreferences();
   writeConfirmSideChatClose(true);
   await updateGeneralClientSettings({ ...DEFAULT_GENERAL_CLIENT_SETTINGS });
 });
@@ -80,6 +89,8 @@ afterEach(async () => {
   }
   await updateGeneralClientSettings({ ...DEFAULT_GENERAL_CLIENT_SETTINGS });
   writeConfirmSideChatClose(true);
+  resetResidencyPreferences();
+  setWebLocaleForTest(null);
   localStorage.clear();
 
   Element.prototype.scrollIntoView = originalScrollIntoView;
@@ -731,5 +742,53 @@ describe("GeneralSettingsPage integration", () => {
     expect(prStatusRow.textContent).toContain("Forge integration is not available on this host.");
     expect(prStatusRow.querySelector('[role="switch"]')).toBeNull();
     expect(prStatusRow.querySelector('input[type="checkbox"]')).toBeNull();
+  }, 15_000);
+
+  it("mirrors the menu-bar residency toggle ON by default with residencyStore in both EN and KO", async () => {
+    const { container } = await mountGeneralPage();
+
+    const residencySection = requireElement<HTMLElement>(container, "#menu-bar-residency");
+    expect(residencySection.textContent).toContain("Menu bar & background");
+    expect(residencySection.textContent).toContain(
+      "Keep running in menu bar when closing the window",
+    );
+
+    const residencySwitch = requireElement<HTMLElement>(
+      residencySection,
+      '[role="switch"][aria-label="Keep running in menu bar when closing the window"]',
+    );
+    expect(readMenuBarResidencyEnabled()).toBe(true);
+    expect(residencySwitch.getAttribute("aria-checked")).toBe("true");
+
+    await act(async () => {
+      residencySwitch.click();
+    });
+    await flushMicrotasks();
+
+    expect(residencySwitch.getAttribute("aria-checked")).toBe("false");
+    expect(readMenuBarResidencyEnabled()).toBe(false);
+    expect(localStorage.getItem(MENU_BAR_RESIDENCY_STORAGE_KEY)).toBe("false");
+
+    // External update from onboarding J1 mirrors immediately into Settings › General
+    await act(async () => {
+      writeMenuBarResidencyEnabled(true);
+    });
+    await flushMicrotasks();
+
+    expect(residencySwitch.getAttribute("aria-checked")).toBe("true");
+    expect(localStorage.getItem(MENU_BAR_RESIDENCY_STORAGE_KEY)).toBe("true");
+
+    // Korean localization
+    await act(async () => {
+      setWebLocaleForTest("ko");
+    });
+    await flushMicrotasks();
+
+    expect(residencySection.textContent).toContain("메뉴 막대 및 백그라운드");
+    const koSwitch = requireElement<HTMLElement>(
+      residencySection,
+      '[role="switch"][aria-label="창을 닫아도 메뉴 막대에서 계속 실행"]',
+    );
+    expect(koSwitch.getAttribute("aria-checked")).toBe("true");
   }, 15_000);
 });

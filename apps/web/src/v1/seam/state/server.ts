@@ -50,10 +50,12 @@ import type { ThreadWorkspaceRestoreInput, ThreadWorkspaceRestoreResult, ThreadW
 import type { AtomCommand, AtomCommandResult, EnvironmentAtomCommand } from "@goat/client-runtime/state/runtime";
 import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../goat2/environment";
 import {
+  getKeybindingsConfigPath,
   getResolvedKeybindings,
-  removeLocalKeybindingRule,
+  removeKeybindingRuleHostBacked,
+  subscribeKeybindingsConfigPath,
   subscribeResolvedKeybindings,
-  upsertLocalKeybindingRule,
+  upsertKeybindingRuleHostBacked,
 } from "../goat2/keybindingsStore";
 import {
   loadDesktopAvailableEditors,
@@ -341,7 +343,7 @@ export interface Goat2ServerConfig {
   readonly availableEditors?: ReadonlyArray<EditorId> | undefined;
   /** Resolved keybindings merged from DEFAULT_RESOLVED_KEYBINDINGS + local custom overrides (W6-W4). */
   readonly keybindings?: ResolvedKeybindingsConfig | undefined;
-  /** GOAT 2 persists custom keybindings in localStorage (no host keybindings.json file yet), so stays null. */
+  /** Host-backed keybindings.json path when a host bridge is attached, or null when local-only. */
   readonly keybindingsConfigPath?: string | null | undefined;
   readonly newProjectsRoot?: string | null;
   readonly threadFind?: boolean;
@@ -403,7 +405,7 @@ const desktopEditorsSnapshotAtom: Atom.Atom<DesktopAvailableEditorsSnapshot> = A
   },
 ).pipe(Atom.withLabel("goat2:desktop-editors"));
 
-/** Reactive resolved keybindings atom (W6-W4), backed by localStorage custom rules merged with v1 defaults. */
+/** Reactive resolved keybindings atom, backed by local cache and optional host sync. */
 export const primaryServerKeybindingsAtom: Atom.Atom<ResolvedKeybindingsConfig> = Atom.make(
   (get): ResolvedKeybindingsConfig => {
     const unsubscribe = subscribeResolvedKeybindings((next) => {
@@ -416,6 +418,19 @@ export const primaryServerKeybindingsAtom: Atom.Atom<ResolvedKeybindingsConfig> 
   },
 ).pipe(Atom.keepAlive, Atom.withLabel("goat2:keybindings"));
 
+/** Reactive host keybindings.json config path atom (null when local-only). */
+export const primaryServerKeybindingsConfigPathAtom: Atom.Atom<string | null> = Atom.make(
+  (get): string | null => {
+    const unsubscribe = subscribeKeybindingsConfigPath((next) => {
+      get.setSelf(next);
+    });
+    get.addFinalizer(() => {
+      unsubscribe();
+    });
+    return getKeybindingsConfigPath();
+  },
+).pipe(Atom.keepAlive, Atom.withLabel("goat2:keybindings-config-path"));
+
 const upsertKeybindingCommand: EnvironmentAtomCommand<
   Target<ServerUpsertKeybindingInput>,
   ServerUpsertKeybindingResult,
@@ -427,7 +442,7 @@ const upsertKeybindingCommand: EnvironmentAtomCommand<
     if (environmentId !== GOAT2_ENVIRONMENT_ID) {
       return AsyncResult.failure(Cause.fail(new Error("Unknown environment " + environmentId)));
     }
-    const result = upsertLocalKeybindingRule(input);
+    const result = await upsertKeybindingRuleHostBacked(input);
     if (!result.ok) {
       return AsyncResult.failure(Cause.fail(new Error(result.error)));
     }
@@ -446,7 +461,7 @@ const removeKeybindingCommand: EnvironmentAtomCommand<
     if (environmentId !== GOAT2_ENVIRONMENT_ID) {
       return AsyncResult.failure(Cause.fail(new Error("Unknown environment " + environmentId)));
     }
-    const result = removeLocalKeybindingRule(input);
+    const result = await removeKeybindingRuleHostBacked(input);
     if (!result.ok) {
       return AsyncResult.failure(Cause.fail(new Error(result.error)));
     }
@@ -478,7 +493,7 @@ const configValueAtom = Atom.family((environmentId: EnvironmentId | null) =>
         },
       },
       keybindings: get(primaryServerKeybindingsAtom),
-      keybindingsConfigPath: null,
+      keybindingsConfigPath: get(primaryServerKeybindingsConfigPathAtom),
       providers,
       settings: get(goat2SettingsAtom),
       shellRevealInFileManager: revealInFileManager,

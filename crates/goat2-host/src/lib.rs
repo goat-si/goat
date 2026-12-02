@@ -49,6 +49,7 @@ pub mod mcp_servers;
 pub mod memory;
 pub mod pen_links;
 pub mod pen_service;
+pub mod pen_supervisor;
 pub mod phone_pairing;
 pub mod phones;
 pub mod pressure;

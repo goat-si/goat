@@ -8,7 +8,9 @@
 pub mod args;
 pub mod client;
 pub mod output;
+pub mod service_cmd;
 pub mod slot;
+pub mod update_cmd;
 
 #[cfg(test)]
 mod tests;
@@ -103,6 +105,14 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
 
     let outcome = match &parsed.command {
         args::CliCommand::SlotRun(slot_args) => slot::execute(&data_dir, slot_args).await,
+        args::CliCommand::ServiceInstall { .. }
+        | args::CliCommand::ServiceUninstall { .. }
+        | args::CliCommand::ServiceStatus { .. } => {
+            service_cmd::execute(&data_dir, &parsed.command).await
+        }
+        args::CliCommand::UpdateCheck { .. } | args::CliCommand::UpdateApply { .. } => {
+            update_cmd::execute(&data_dir, &parsed.command).await
+        }
         _ => client::execute(&data_dir, &parsed.command).await,
     };
     output::format_outcome(&outcome, Some(&parsed.command), parsed.json)

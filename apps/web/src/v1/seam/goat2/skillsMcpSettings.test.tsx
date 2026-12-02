@@ -11,15 +11,19 @@ import { memoryStorage } from "../../../host/outbox.ts";
 import type { Transport } from "../../../host/transport.ts";
 import { SETTINGS_INTEGRATIONS_PATH } from "../../../settings/SettingsMode.tsx";
 import { SETTINGS_GROUPS, settingsSection } from "../../../settings/SettingsNav.tsx";
+import { setWebLocaleForTest } from "../../../i18n/index.ts";
 import { setGoat2Location } from "../npm/tanstack-react-router";
 import { V1I18n } from "./i18n.tsx";
 import { SkillsMcpSettingsScreen } from "./SkillsMcpSettingsScreen.tsx";
 import {
+  GOAT_MCP_SERVER_SUPPORT,
   RESERVED_MCP_SERVER_NAME_ERROR,
   SECRET_REDACTED,
   draftFor,
   inputFromDraft,
   isValidMcpServerUrl,
+  supportedProviders,
+  supportedSdkBadges,
   toggleConfigToInput,
   validateMcpServerName,
 } from "./skillsMcpLogic.ts";
@@ -164,6 +168,62 @@ describe("skillsMcpLogic", () => {
     });
   });
 
+  it("reports SDK compatibility badges for stdio vs http including opencode, muse, pi, and omo with localization", () => {
+    expect(GOAT_MCP_SERVER_SUPPORT.opencode).toEqual(["stdio", "http"]);
+    expect(GOAT_MCP_SERVER_SUPPORT.muse).toEqual(["stdio", "http"]);
+    expect(GOAT_MCP_SERVER_SUPPORT.pi).toEqual(["stdio"]);
+    expect(GOAT_MCP_SERVER_SUPPORT.omo).toEqual(["stdio", "http"]);
+
+    const stdioEn = supportedSdkBadges("stdio", "en");
+    expect(stdioEn.map((b) => b.id)).toEqual([
+      "codex",
+      "claudeAgent",
+      "cursor",
+      "opencode",
+      "muse",
+      "pi",
+      "omo",
+      "acp",
+    ]);
+    expect(stdioEn.map((b) => b.label)).toEqual([
+      "Codex",
+      "Agent SDK",
+      "Cursor",
+      "OpenCode",
+      "Muse",
+      "Pi",
+      "OMO",
+      "ACP agents",
+    ]);
+
+    const httpEn = supportedSdkBadges("http", "en");
+    expect(httpEn.map((b) => b.id)).toEqual([
+      "codex",
+      "claudeAgent",
+      "cursor",
+      "opencode",
+      "muse",
+      "omo",
+    ]);
+    expect(httpEn.map((b) => b.label)).toEqual([
+      "Codex",
+      "Agent SDK",
+      "Cursor",
+      "OpenCode",
+      "Muse",
+      "OMO",
+    ]);
+
+    expect(supportedProviders("stdio", "ko")).toBe(
+      "Codex, Agent SDK, Cursor, OpenCode, Muse, Pi, OMO, ACP 에이전트",
+    );
+    expect(supportedProviders("http", "ko")).toBe("Codex, Agent SDK, Cursor, OpenCode, Muse, OMO");
+
+    expect(validateMcpServerName("goat", "ko")).toBe(
+      "'goat' 이름은 GOAT 기본 MCP 서버에 예약돼 있어요.",
+    );
+  });
+
   it("marks Settings › Skills & MCP as live in SettingsNav", () => {
     expect(SETTINGS_INTEGRATIONS_PATH).toBe("/settings/integrations");
     const entry = settingsSection(SETTINGS_INTEGRATIONS_PATH);
@@ -182,12 +242,14 @@ describe("SkillsMcpSettingsScreen", () => {
   let container: HTMLDivElement;
 
   beforeEach(() => {
+    setWebLocaleForTest("en");
     setGoat2Location({ pathname: SETTINGS_INTEGRATIONS_PATH, hash: "", search: {}, state: {} });
     container = document.createElement("div");
     document.body.appendChild(container);
   });
 
   afterEach(() => {
+    setWebLocaleForTest(null);
     container.remove();
     vi.restoreAllMocks();
   });
@@ -387,6 +449,19 @@ describe("SkillsMcpSettingsScreen", () => {
       expect(container.textContent).toContain("Agents see it as filesystem_goat");
       expect(container.textContent).toContain("1 env secret stored");
       expect(JSON.stringify(fake.received)).not.toContain("super-secret-ui-canary");
+      const stdioBadges = Array.from(
+        container.querySelectorAll('[data-mcp-sdk-badges="stdio"] [data-mcp-sdk-badge]'),
+      ).map((el) => el.textContent?.trim());
+      expect(stdioBadges).toEqual([
+        "Codex",
+        "Agent SDK",
+        "Cursor",
+        "OpenCode",
+        "Muse",
+        "Pi",
+        "OMO",
+        "ACP agents",
+      ]);
 
       // 6. Edit server -> key input is disabled with sentinel "••••••", saving preserves existing secret.
       const editBtn = Array.from(container.querySelectorAll("button")).find(
@@ -440,6 +515,95 @@ describe("SkillsMcpSettingsScreen", () => {
       expect(
         fake.received.filter((f) => f.type === "rescan_global_skills").length,
       ).toBeGreaterThan(rescanCountBefore);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      client.close();
+      fake.close();
+    }
+  });
+
+  it("renders HTTP vs stdio SDK badges and switches all visible Skills & MCP copy to Korean", async () => {
+    const fake = new FakeHost({
+      ...demoWorld(),
+      globalSkillsDir: "/demo/.goat/skills",
+      globalSkills: [],
+    });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+    const root = createRoot(container);
+
+    try {
+      await act(async () => {
+        root.render(
+          createElement(
+            HostProvider,
+            {
+              value: {
+                client,
+                now: () => new Date("2026-11-30T09:00:00.000Z"),
+                desktop: false,
+                build: null,
+              },
+              children: createElement(V1I18n, null, createElement(SkillsMcpSettingsScreen)),
+            },
+          ),
+        );
+        await flushMicrotasks();
+      });
+
+      // Add an HTTP server to verify Pi & ACP agents are omitted for HTTP transport.
+      const addButton = Array.from(container.querySelectorAll("button")).find(
+        (b) => b.textContent?.trim() === "Add server",
+      );
+      await act(async () => {
+        addButton!.click();
+        await flushMicrotasks();
+      });
+
+      const httpRadio = Array.from(
+        document.body.querySelectorAll<HTMLInputElement>('input[name="mcp-transport"]'),
+      )[1];
+      await act(async () => {
+        httpRadio!.click();
+        await flushMicrotasks();
+      });
+
+      const nameInput = document.body.querySelector<HTMLInputElement>("#mcp-name");
+      const urlInput = document.body.querySelector<HTMLInputElement>("#mcp-url");
+      const saveBtn = Array.from(document.body.querySelectorAll("button")).find(
+        (b) => b.textContent?.trim() === "Save",
+      );
+      await act(async () => {
+        setNativeValue(nameInput!, "linear");
+        setNativeValue(urlInput!, "https://mcp.linear.app/sse");
+        saveBtn!.click();
+        await flushMicrotasks();
+      });
+
+      const httpBadges = Array.from(
+        container.querySelectorAll('[data-mcp-sdk-badges="http"] [data-mcp-sdk-badge]'),
+      ).map((el) => el.textContent?.trim());
+      expect(httpBadges).toEqual(["Codex", "Agent SDK", "Cursor", "OpenCode", "Muse", "OMO"]);
+
+      // Switch locale to Korean and verify all sections & labels translate cleanly.
+      await act(async () => {
+        setWebLocaleForTest("ko");
+        await flushMicrotasks();
+      });
+
+      expect(container.textContent).toContain("에이전트 도구");
+      expect(container.textContent).toContain("에이전트 도구 노출 범위");
+      expect(container.textContent).toContain("에이전트 테마 변경");
+      expect(container.textContent).toContain("개발 규율");
+      expect(container.textContent).toContain("MCP 서버");
+      expect(container.textContent).toContain("서버 관리");
+      expect(container.textContent).toContain("서버 추가");
+      expect(container.textContent).toContain("에이전트 표시 이름: linear_goat");
+      expect(container.textContent).toContain("전역 스킬");
+      expect(container.textContent).toContain("스킬 폴더");
+      expect(container.textContent).toContain("다시 스캔");
+      expect(container.textContent).toContain("아직 GOAT 스킬이 없어요");
     } finally {
       await act(async () => {
         root.unmount();

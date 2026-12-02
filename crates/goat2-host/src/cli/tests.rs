@@ -576,6 +576,162 @@ fn parses_usage_command_and_formats_output() {
 }
 
 #[test]
+fn parses_service_and_update_subcommands() {
+    use super::service_cmd::ServicePlatform;
+
+    assert_eq!(
+        parse_slice(&[
+            "service",
+            "install",
+            "--dry-run",
+            "--platform",
+            "launchd",
+            "--host-bin",
+            "/usr/local/bin/goat2-host",
+            "--label",
+            "si.goat.custom",
+        ])
+        .unwrap()
+        .command,
+        CliCommand::ServiceInstall {
+            dry_run: true,
+            platform: Some(ServicePlatform::Launchd),
+            host_bin: Some(PathBuf::from("/usr/local/bin/goat2-host")),
+            label: Some("si.goat.custom".into()),
+        }
+    );
+
+    assert_eq!(
+        parse_slice(&[
+            "service",
+            "uninstall",
+            "--dry-run",
+            "--platform=systemd",
+            "--label=goat2-alt",
+        ])
+        .unwrap()
+        .command,
+        CliCommand::ServiceUninstall {
+            dry_run: true,
+            platform: Some(ServicePlatform::Systemd),
+            label: Some("goat2-alt".into()),
+        }
+    );
+
+    assert_eq!(
+        parse_slice(&["service", "status", "--platform", "systemd"])
+            .unwrap()
+            .command,
+        CliCommand::ServiceStatus {
+            platform: Some(ServicePlatform::Systemd),
+            label: None,
+        }
+    );
+
+    // Default `goat2 update` routes to UpdateCheck.
+    assert_eq!(
+        parse_slice(&["update"]).unwrap().command,
+        CliCommand::UpdateCheck {
+            version: None,
+            base_url: None,
+            prefix: None,
+        }
+    );
+    assert_eq!(
+        parse_slice(&[
+            "update",
+            "check",
+            "--version",
+            "2.1.0",
+            "--base-url=https://releases.example.com/goat2",
+            "--prefix",
+            "/opt/goat2",
+        ])
+        .unwrap()
+        .command,
+        CliCommand::UpdateCheck {
+            version: Some("2.1.0".into()),
+            base_url: Some("https://releases.example.com/goat2".into()),
+            prefix: Some(PathBuf::from("/opt/goat2")),
+        }
+    );
+    assert_eq!(
+        parse_slice(&[
+            "update",
+            "apply",
+            "--archive",
+            "/tmp/release.tar.gz",
+            "--sha256",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "--prefix=/opt/goat2",
+            "--stage-only",
+        ])
+        .unwrap()
+        .command,
+        CliCommand::UpdateApply {
+            archive: Some(PathBuf::from("/tmp/release.tar.gz")),
+            sha256: Some("a".repeat(64)),
+            base_url: None,
+            version: None,
+            prefix: Some(PathBuf::from("/opt/goat2")),
+            stage_only: true,
+            yes: false,
+        }
+    );
+
+    // Reject invalid combinations and bad platforms/labels.
+    assert!(parse_slice(&["service", "install", "--platform", "invalid"]).is_err());
+    assert!(parse_slice(&["service", "status", "--label", "../escape"]).is_err());
+    assert!(parse_slice(&["update", "apply", "--stage-only", "--yes"]).is_err());
+    assert!(parse_slice(&["update", "bogus"]).is_err());
+}
+
+#[tokio::test]
+async fn run_args_dispatches_service_and_update_locally_without_running_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let prefix = dir.path().join("prefix");
+    std::fs::create_dir_all(&data_dir).unwrap();
+
+    // `goat2 --json service install --dry-run` works offline without host.json.
+    let out = super::run_args(vec![
+        "--json".into(),
+        "--data-dir".into(),
+        data_dir.to_string_lossy().into_owned(),
+        "service".into(),
+        "install".into(),
+        "--dry-run".into(),
+        "--platform".into(),
+        "systemd".into(),
+        "--host-bin".into(),
+        "/usr/local/bin/goat2-host".into(),
+    ])
+    .await;
+    assert_eq!(out.exit_code, EXIT_OK, "stderr={}", out.stderr);
+    let parsed: Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(parsed["status"], "ok");
+    assert_eq!(parsed["dryRun"], true);
+    assert_eq!(parsed["platform"], "systemd");
+
+    // `goat2 --json update check --prefix <dir>` works offline without host.json.
+    let upd = super::run_args(vec![
+        "--json".into(),
+        "--data-dir".into(),
+        data_dir.to_string_lossy().into_owned(),
+        "update".into(),
+        "check".into(),
+        "--prefix".into(),
+        prefix.to_string_lossy().into_owned(),
+    ])
+    .await;
+    assert_eq!(upd.exit_code, EXIT_OK, "stderr={}", upd.stderr);
+    let parsed_upd: Value = serde_json::from_str(&upd.stdout).unwrap();
+    assert_eq!(parsed_upd["status"], "ok");
+    assert_eq!(parsed_upd["action"], "check");
+    assert!(parsed_upd["stagedVersions"].as_array().unwrap().is_empty());
+}
+
+#[test]
 fn parses_all_connect_subcommands_and_flags() {
     use crate::connect::{ConnectCommand, DEFAULT_INVITE_TTL_SECS};
     use goat2_contracts::AccountProvider;
