@@ -7300,64 +7300,81 @@ mod dedupe_tests {
         assert!(!entry(vec![file("a")]).matches(&start(None), &args));
     }
 
-    #[tokio::test]
-    async fn simultaneous_merge_requests_join_or_conflict() {
-        Box::pin(merge_test("join")).await;
+    #[test]
+    fn simultaneous_merge_requests_join_or_conflict() {
+        run_merge_test("join");
     }
 
-    #[tokio::test]
-    async fn merge_caller_cancellation_preserves_acceptance() {
-        Box::pin(merge_test("cancel")).await;
+    #[test]
+    fn merge_caller_cancellation_preserves_acceptance() {
+        run_merge_test("cancel");
     }
 
-    #[tokio::test]
-    async fn merge_settlement_failure_remains_unknown() {
-        Box::pin(merge_test("settlement")).await;
+    #[test]
+    fn merge_settlement_failure_remains_unknown() {
+        run_merge_test("settlement");
     }
 
-    #[tokio::test]
-    async fn merge_shutdown_aborts_paused_preparation() {
-        Box::pin(merge_test("shutdown")).await;
+    #[test]
+    fn merge_shutdown_aborts_paused_preparation() {
+        run_merge_test("shutdown");
     }
 
-    #[tokio::test]
-    async fn merge_back_shutdown_bounded_admitting_reconciles_after_restart() {
-        Box::pin(merge_test("bounded")).await;
+    #[test]
+    fn merge_back_shutdown_bounded_admitting_reconciles_after_restart() {
+        run_merge_test("bounded");
     }
 
-    #[tokio::test]
-    async fn merge_back_caller_ends_after_admission_releases_receipt() {
-        Box::pin(merge_test("fence-ended")).await;
+    #[test]
+    fn merge_back_caller_ends_after_admission_releases_receipt() {
+        run_merge_test("fence-ended");
     }
 
-    #[tokio::test]
-    async fn merge_back_stopping_caller_releases_receipt() {
-        Box::pin(merge_test("fence-stopping")).await;
+    #[test]
+    fn merge_back_stopping_caller_releases_receipt() {
+        run_merge_test("fence-stopping");
     }
 
-    #[tokio::test]
-    async fn merge_back_replaced_caller_releases_receipt() {
-        Box::pin(merge_test("fence-replaced")).await;
+    #[test]
+    fn merge_back_replaced_caller_releases_receipt() {
+        run_merge_test("fence-replaced");
     }
 
-    #[tokio::test]
-    async fn merge_back_concurrent_caller_ending_releases_receipt() {
-        Box::pin(merge_test("fence-concurrent")).await;
+    #[test]
+    fn merge_back_concurrent_caller_ending_releases_receipt() {
+        run_merge_test("fence-concurrent");
     }
 
-    #[tokio::test]
-    async fn merge_back_ended_caller_receipt_absent_after_restart() {
-        Box::pin(merge_test("fence-restart")).await;
+    #[test]
+    fn merge_back_ended_caller_receipt_absent_after_restart() {
+        run_merge_test("fence-restart");
     }
 
-    #[tokio::test]
-    async fn merge_back_self_caller_ends_before_actor_step() {
-        Box::pin(merge_test("fence-self")).await;
+    #[test]
+    fn merge_back_self_caller_ends_before_actor_step() {
+        run_merge_test("fence-self");
     }
 
-    #[tokio::test]
-    async fn merge_back_late_turn_started_keeps_stop_fence() {
-        Box::pin(merge_test("fence-late-start")).await;
+    #[test]
+    fn merge_back_late_turn_started_keeps_stop_fence() {
+        run_merge_test("fence-late-start");
+    }
+
+    /// merge_test drives the whole merge-back pipeline on one current-thread runtime; its debug-build
+    /// call depth is close to the 2 MiB test-thread stack, so it runs on its own 8 MiB thread.
+    fn run_merge_test(case: &'static str) {
+        std::thread::Builder::new()
+            .stack_size(8 << 20)
+            .spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("runtime")
+                    .block_on(Box::pin(merge_test(case)));
+            })
+            .expect("spawn merge test thread")
+            .join()
+            .expect("merge test panicked");
     }
 
     async fn merge_test(case: &str) {
