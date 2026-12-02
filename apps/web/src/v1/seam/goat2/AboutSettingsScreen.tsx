@@ -11,6 +11,7 @@
 // - Not carried: the mobile app and nightly beta rows (no GOAT 2 mobile release yet), the privacy policy row (no GOAT 2
 //   policy page yet) and Diagnostics (no GOAT 2 diagnostics page yet).
 import { useRef, useState, type KeyboardEvent } from "react";
+import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
 import { useWebLocale, useWebT, webT, type WebLocale, type WebTranslationKey } from "../../../i18n/index.ts";
 import { AboutVersionTitle } from "../../components/settings/AboutVersionTitle";
 import { OpenSourceLicensesPanel } from "../../components/settings/OpenSourceLicenses";
@@ -19,6 +20,7 @@ import { ChevronLeftIcon } from "../../components/solar";
 import { WorkspacePageContainer } from "../../components/WorkspacePageContainer";
 import { Button } from "../../components/ui/button";
 import { readGoat2BuildStamp, type Goat2BuildStamp } from "../branding";
+import { ProviderUpdatesAction } from "../components/ProviderUpdatesAction.tsx";
 import type { AboutUpdateInstallPolicy, AboutUpdateStatusProps } from "./surfaces.types.ts";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
 
@@ -47,6 +49,7 @@ export type AboutUpdateStatusView = AboutUpdateStatusProps;
 export function AboutSettingsScreen({ updateStatus }: { readonly updateStatus?: AboutUpdateStatusView } = {}) {
   const [showLicenses, setShowLicenses] = useState(false);
   const policyButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const hostClient = useOptionalHostClient();
   const t = useWebT();
   const locale = useWebLocale();
 
@@ -115,6 +118,14 @@ export function AboutSettingsScreen({ updateStatus }: { readonly updateStatus?: 
             description={updatesDescription}
             {...(updatesControl !== undefined ? { control: updatesControl } : {})}
           />
+          {hostClient !== null ? (
+            <SettingsRow
+              id="fleet-updates"
+              title={t("fleetUpdates.trigger.settingsRowTitle")}
+              description={t("fleetUpdates.trigger.settingsRowDescription")}
+              control={<ProviderUpdatesAction variant="button" />}
+            />
+          ) : null}
           {updateStatus?.installPolicy !== undefined ? (
             <SettingsRow
               id="app-update-install-policy"

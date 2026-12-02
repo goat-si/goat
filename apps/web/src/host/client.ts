@@ -22,8 +22,57 @@ import {
   type ComposerSkillCatalogAnswer,
   type ComputerUseTargetsAnswer,
 } from "./composerCatalogRpc.ts";
+import {
+  parseFleetUpdateApplyResult,
+  parseFleetUpdateCheckResult,
+  parseOpenCodexSyncResult,
+  parseSshHostPrepareResult,
+  type FleetAppOrServerUpdateItem,
+  type FleetAppOrServerUpdateStatus,
+  type FleetRuntimeKind,
+  type FleetRuntimeUpdateItem,
+  type FleetRuntimeUpdateStatus,
+  type FleetUpdateApplyAnswer,
+  type FleetUpdateApplyInput,
+  type FleetUpdateApplyItemResult,
+  type FleetUpdateApplyResult,
+  type FleetUpdateApplyTarget,
+  type FleetUpdateCheckAnswer,
+  type FleetUpdateCheckInput,
+  type FleetUpdateCheckResult,
+  type OpenCodexSyncAnswer,
+  type OpenCodexSyncFailure,
+  type OpenCodexSyncInput,
+  type OpenCodexSyncResult,
+  type SshHostPrepareAnswer,
+  type SshHostPrepareInput,
+  type SshHostPrepareResult,
+} from "./fleetUpdateRpc.ts";
 
-export type { ComposerSkillCatalogAnswer, ComputerUseTargetsAnswer };
+export type {
+  ComposerSkillCatalogAnswer,
+  ComputerUseTargetsAnswer,
+  FleetAppOrServerUpdateItem,
+  FleetAppOrServerUpdateStatus,
+  FleetRuntimeKind,
+  FleetRuntimeUpdateItem,
+  FleetRuntimeUpdateStatus,
+  FleetUpdateApplyAnswer,
+  FleetUpdateApplyInput,
+  FleetUpdateApplyItemResult,
+  FleetUpdateApplyResult,
+  FleetUpdateApplyTarget,
+  FleetUpdateCheckAnswer,
+  FleetUpdateCheckInput,
+  FleetUpdateCheckResult,
+  OpenCodexSyncAnswer,
+  OpenCodexSyncFailure,
+  OpenCodexSyncInput,
+  OpenCodexSyncResult,
+  SshHostPrepareAnswer,
+  SshHostPrepareInput,
+  SshHostPrepareResult,
+};
 
 /** The host's projects (subscribe_projects): the live list, or the host's refusal while its projects module is a lane. */
 export type ProjectsFeed = { readonly projects: ReadonlyArray<Project>; readonly unavailable: string | null };
@@ -297,6 +346,8 @@ export class HostClient {
   private readonly forwardReadReqIds = new Set<string>();
   /** In-flight appearance read/update reqIds isolated so an unsupported appearance `bad_frame` never fails concurrent skill/app reads. */
   private readonly appearanceReqIds = new Set<string>();
+  /** In-flight fleet update reqIds isolated so an unsupported fleet update `bad_frame` never fails concurrent reads. */
+  private readonly fleetUpdateReqIds = new Set<string>();
   private readonly pullRequestWatches = new Set<PullRequestWatch>();
   private readonly pullRequestSubs = new Map<string, PullRequestWatch>();
   /** Paired phones (lane R-E, phones.ts): subscribed only while host_status says the host serves phones. */
@@ -656,6 +707,7 @@ export class HostClient {
       this.pending.clear();
       this.forwardReadReqIds.clear();
       this.appearanceReqIds.clear();
+      this.fleetUpdateReqIds.clear();
       for (const { reject, timer } of this.vcsPending.values()) {
         clearTimeout(timer);
         reject(new Error("Lost the connection to the host before it answered."));
@@ -674,7 +726,7 @@ export class HostClient {
         this.usageSubId = null;
         return;
       }
-      if (this.usagePending.size > 0 && (msg.includes("query_usage") || (this.forwardReadReqIds.size === 0 && this.appearanceReqIds.size === 0))) {
+      if (this.usagePending.size > 0 && (msg.includes("query_usage") || (this.forwardReadReqIds.size === 0 && this.appearanceReqIds.size === 0 && this.fleetUpdateReqIds.size === 0))) {
         for (const [reqId, waiter] of [...this.usagePending]) {
           this.usagePending.delete(reqId);
           clearTimeout(waiter.timer);
@@ -686,6 +738,27 @@ export class HostClient {
     if (frame.type === "error" && frame.code === "bad_frame" && frame.reqId === undefined && frame.subId === undefined && this.appearanceReqIds.size > 0) {
       for (const reqId of [...this.appearanceReqIds]) {
         this.appearanceReqIds.delete(reqId);
+        const resolve = this.pending.get(reqId);
+        if (resolve) {
+          this.pending.delete(reqId);
+          resolve({
+            type: "command_result",
+            reqId,
+            ok: false,
+            error: {
+              code: "unavailable",
+              reason: "unsupported",
+              message: frame.message || "Unsupported command on this host.",
+              retryable: false,
+            },
+          });
+        }
+      }
+      return;
+    }
+    if (frame.type === "error" && frame.code === "bad_frame" && frame.reqId === undefined && frame.subId === undefined && this.fleetUpdateReqIds.size > 0) {
+      for (const reqId of [...this.fleetUpdateReqIds]) {
+        this.fleetUpdateReqIds.delete(reqId);
         const resolve = this.pending.get(reqId);
         if (resolve) {
           this.pending.delete(reqId);
@@ -2189,6 +2262,163 @@ export class HostClient {
       };
     }
     const parsed = parseComputerUseTargets(result.value);
+    if (!parsed) {
+      return { ok: false, unsupported: true };
+    }
+    return { ok: true, value: parsed };
+  }
+
+  private forwardFleetUpdateCommand(
+    body:
+      | ({ readonly type: "fleet_update_check" } & FleetUpdateCheckInput)
+      | ({ readonly type: "fleet_update_apply" } & FleetUpdateApplyInput)
+      | ({ readonly type: "opencodex_sync" } & OpenCodexSyncInput)
+      | ({ readonly type: "ssh_host_prepare" } & SshHostPrepareInput),
+    timeoutMs: number,
+    clientRequestId = newId(),
+  ): Promise<CommandResult> {
+    const reqId = newId();
+    if (this.snapshot.connection !== "open") {
+      return Promise.resolve({
+        type: "command_result",
+        reqId,
+        ok: false,
+        error: { code: "unavailable", reason: "not_connected", message: "Not connected to the host.", retryable: true },
+      });
+    }
+    const effectiveTimeoutMs = this.commandTimeoutMs === 15000 ? timeoutMs : this.commandTimeoutMs;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.fleetUpdateReqIds.delete(reqId);
+        if (!this.pending.delete(reqId)) return;
+        resolve({
+          type: "command_result",
+          reqId,
+          ok: false,
+          error: {
+            code: "unknown_outcome",
+            reason: "no_answer",
+            message: "No answer from the host yet.",
+            retryable: false,
+          },
+        });
+      }, effectiveTimeoutMs);
+      this.fleetUpdateReqIds.add(reqId);
+      this.pending.set(reqId, (r) => {
+        clearTimeout(timer);
+        this.fleetUpdateReqIds.delete(reqId);
+        resolve(r);
+      });
+      this.send({ ...body, reqId, clientRequestId } as unknown as ClientFrame);
+    });
+  }
+
+  /** Check for app, server, and runtime updates across the fleet (`fleet_update_check`). */
+  async fleetUpdateCheck(
+    input: FleetUpdateCheckInput = {},
+    clientRequestId = newId(),
+  ): Promise<FleetUpdateCheckAnswer> {
+    const result = await this.forwardFleetUpdateCommand(
+      {
+        type: "fleet_update_check",
+        ...(input.force !== undefined ? { force: input.force } : {}),
+        ...(input.hosts !== undefined ? { hosts: input.hosts } : {}),
+      },
+      30_000,
+      clientRequestId,
+    );
+    if (!result.ok) {
+      return {
+        ok: false,
+        unsupported: isUnsupportedCommandError(result.error),
+        ...(result.error ? { error: result.error } : {}),
+      };
+    }
+    const parsed = parseFleetUpdateCheckResult(result.value);
+    if (!parsed) {
+      return { ok: false, unsupported: true };
+    }
+    return { ok: true, value: parsed };
+  }
+
+  /** Apply selected app, server, and runtime updates across the fleet (`fleet_update_apply`). */
+  async fleetUpdateApply(
+    input: FleetUpdateApplyInput,
+    clientRequestId = newId(),
+  ): Promise<FleetUpdateApplyAnswer> {
+    const result = await this.forwardFleetUpdateCommand(
+      {
+        type: "fleet_update_apply",
+        itemIds: input.itemIds,
+        ...(input.targets !== undefined ? { targets: input.targets } : {}),
+      },
+      120_000,
+      clientRequestId,
+    );
+    if (!result.ok) {
+      return {
+        ok: false,
+        unsupported: isUnsupportedCommandError(result.error),
+        ...(result.error ? { error: result.error } : {}),
+      };
+    }
+    const parsed = parseFleetUpdateApplyResult(result.value);
+    if (!parsed) {
+      return { ok: false, unsupported: true };
+    }
+    return { ok: true, value: parsed };
+  }
+
+  /** Sync OpenCodex models and credentials from Home to child hosts (`opencodex_sync`). */
+  async openCodexSync(
+    input: OpenCodexSyncInput = {},
+    clientRequestId = newId(),
+  ): Promise<OpenCodexSyncAnswer> {
+    const result = await this.forwardFleetUpdateCommand(
+      {
+        type: "opencodex_sync",
+        ...(input.dryRun !== undefined ? { dryRun: input.dryRun } : {}),
+        ...(input.hostIds !== undefined ? { hostIds: input.hostIds } : {}),
+      },
+      120_000,
+      clientRequestId,
+    );
+    if (!result.ok) {
+      return {
+        ok: false,
+        unsupported: isUnsupportedCommandError(result.error),
+        ...(result.error ? { error: result.error } : {}),
+      };
+    }
+    const parsed = parseOpenCodexSyncResult(result.value);
+    if (!parsed) {
+      return { ok: false, unsupported: true };
+    }
+    return { ok: true, value: parsed };
+  }
+
+  /** Install and verify the GOAT server on an SSH host (`ssh_host_prepare`). */
+  async sshHostPrepare(
+    input: SshHostPrepareInput,
+    clientRequestId = newId(),
+  ): Promise<SshHostPrepareAnswer> {
+    const result = await this.forwardFleetUpdateCommand(
+      {
+        type: "ssh_host_prepare",
+        host: input.host,
+        ...(input.hostId !== undefined ? { hostId: input.hostId } : {}),
+      },
+      120_000,
+      clientRequestId,
+    );
+    if (!result.ok) {
+      return {
+        ok: false,
+        unsupported: isUnsupportedCommandError(result.error),
+        ...(result.error ? { error: result.error } : {}),
+      };
+    }
+    const parsed = parseSshHostPrepareResult(result.value);
     if (!parsed) {
       return { ok: false, unsupported: true };
     }

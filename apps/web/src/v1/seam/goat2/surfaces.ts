@@ -358,5 +358,9 @@ export const useEscEmergencyStop: typeof Api.useEscEmergencyStop = useEscEmergen
 
 import { SetupScriptApprovalCard as SetupScriptApprovalCardComp } from "./worktree/SetupScriptApprovalCard.tsx";
 import { SoftDeletedThreadsShelf as SoftDeletedThreadsShelfComp } from "./sidebar/SoftDeletedThreadsShelf.tsx";
+import { ProviderUpdatesAction as ProviderUpdatesActionComp } from "../components/ProviderUpdatesAction.tsx";
+import { UpdateEverythingDialog as UpdateEverythingDialogComp } from "./updates/UpdateEverythingDialog.tsx";
 export const V1SetupScriptApprovalCard: typeof Api.V1SetupScriptApprovalCard = SetupScriptApprovalCardComp;
 export const V1SoftDeletedThreadsShelf: typeof Api.V1SoftDeletedThreadsShelf = SoftDeletedThreadsShelfComp;
+export const ProviderUpdatesAction: typeof Api.ProviderUpdatesAction = ProviderUpdatesActionComp;
+export const UpdateEverythingDialog: typeof Api.UpdateEverythingDialog = UpdateEverythingDialogComp;

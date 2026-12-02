@@ -1527,3 +1527,27 @@ export interface V1SoftDeletedThreadsShelfProps {
   readonly onDeletePermanently: (threadId: string) => void;
 }
 export declare const V1SoftDeletedThreadsShelf: ComponentType<V1SoftDeletedThreadsShelfProps>;
+
+/** GOAT 1 parity Fleet Update modal trigger and dialog (`App & servers` | `Runtimes`). */
+export type FleetUpdateTab = "app_and_servers" | "runtimes";
+export interface ProviderUpdatesActionProps {
+  readonly variant?: "button" | "sidebar" | "machines";
+  readonly autoCheck?: boolean;
+  readonly initialTab?: FleetUpdateTab;
+  readonly defaultOpen?: boolean;
+  readonly onOpenChange?: (open: boolean) => void;
+  readonly className?: string;
+}
+export interface UpdateEverythingDialogProps {
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly initialTab?: FleetUpdateTab;
+  readonly initialCheck?: import("../../../host/fleetUpdateRpc.ts").FleetUpdateCheckResult | null;
+  readonly onSnapshotChange?: (
+    snapshot: import("../../../host/fleetUpdateRpc.ts").FleetUpdateCheckResult,
+    counts: { readonly appAndServers: number; readonly runtimes: number; readonly total: number },
+  ) => void;
+  readonly checkingMorePollMs?: number;
+}
+export declare const ProviderUpdatesAction: ComponentType<ProviderUpdatesActionProps>;
+export declare const UpdateEverythingDialog: ComponentType<UpdateEverythingDialogProps>;

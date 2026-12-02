@@ -17,6 +17,7 @@ import { searchFakeThreads } from "./fakeSearch.ts";
 import { createProject, deleteProject, openProjectFolder, updateProject, type ProjectOutcome } from "./fakeProjects.ts";
 import { demoFolderExists, demoListing, demoSearchEntries } from "./fakeWorkspace.ts";
 import { composerSkillToWire, DEFAULT_FAKE_COMPOSER_SKILLS, DEFAULT_FAKE_DESKTOP_APPS } from "./composerCatalogRpc.ts";
+import { FakeFleetUpdateController, type FleetUpdateCheckResult } from "./fleetUpdateRpc.ts";
 import type { ComposerSkillEntry } from "../composer/composerCatalogTypes.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
 import type {
@@ -74,6 +75,7 @@ export interface FakeOptions {
    * host has (permit + process start). 0 starts in the same tick. */
   startDelayMs?: number;
   now?: () => string;
+  fleetUpdates?: FleetUpdateCheckResult;
 }
 
 let cardSeqCounter = 1000;
@@ -237,7 +239,8 @@ export class FakeHost implements Transport {
   private terminalOpens = new Map<string, { args: string; result: Omit<CommandResult, "reqId"> }>();
   /** P3-T TUI hand-off: the TUI terminal holding each thread's session (released when it ends or is closed). */
   private tuiTerminals = new Map<string, string>();
-  private readonly opts: Required<FakeOptions>;
+  private readonly opts: Required<Omit<FakeOptions, "fleetUpdates">>;
+  private readonly fleetUpdates: FakeFleetUpdateController;
   private closed = false;
   private uploadScene = false;
   uploadHttpBase: string | null = null;
@@ -252,7 +255,9 @@ export class FakeHost implements Transport {
     this.world = world;
     if (world.globalSkillsDir !== undefined) this.globalSkillsDir = world.globalSkillsDir;
     if (world.globalSkills !== undefined) this.globalSkills = world.globalSkills.map((s) => ({ ...s }));
-    this.opts = { connect: "open", latency: 0, runStepMs: 400, startDelayMs: 0, now: () => new Date().toISOString(), ...opts };
+    const { fleetUpdates, ...baseOpts } = opts;
+    this.opts = { connect: "open", latency: 0, runStepMs: 400, startDelayMs: 0, now: () => new Date().toISOString(), ...baseOpts };
+    this.fleetUpdates = new FakeFleetUpdateController(fleetUpdates);
     if (world.cleanupPreview) {
       this.cleanupServed = true;
       const now = this.opts.now();
@@ -1027,6 +1032,46 @@ export class FakeHost implements Transport {
         reqId: rawFrame["reqId"],
         ok: true,
         value: { appearance: this.appearance } as unknown as CommandValue,
+      });
+      return;
+    }
+    if (rawFrame["type"] === "fleet_update_check" && typeof rawFrame["reqId"] === "string") {
+      const value = this.fleetUpdates.check(rawFrame, this.opts.now());
+      this.emit({
+        type: "command_result",
+        reqId: rawFrame["reqId"],
+        ok: true,
+        value: value as unknown as CommandValue,
+      });
+      return;
+    }
+    if (rawFrame["type"] === "fleet_update_apply" && typeof rawFrame["reqId"] === "string") {
+      const value = this.fleetUpdates.apply(rawFrame);
+      this.emit({
+        type: "command_result",
+        reqId: rawFrame["reqId"],
+        ok: true,
+        value: value as unknown as CommandValue,
+      });
+      return;
+    }
+    if (rawFrame["type"] === "opencodex_sync" && typeof rawFrame["reqId"] === "string") {
+      const value = this.fleetUpdates.syncOpenCodex(rawFrame);
+      this.emit({
+        type: "command_result",
+        reqId: rawFrame["reqId"],
+        ok: true,
+        value: value as unknown as CommandValue,
+      });
+      return;
+    }
+    if (rawFrame["type"] === "ssh_host_prepare" && typeof rawFrame["reqId"] === "string") {
+      const value = this.fleetUpdates.prepareSshHost(rawFrame);
+      this.emit({
+        type: "command_result",
+        reqId: rawFrame["reqId"],
+        ok: true,
+        value: value as unknown as CommandValue,
       });
       return;
     }
