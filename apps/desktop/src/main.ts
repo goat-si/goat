@@ -34,6 +34,7 @@ import {
   clipboard,
   ClipboardItem,
   dialog,
+  globalShortcut,
   ipcMain,
   nativeImage,
   nativeTheme,
@@ -74,6 +75,7 @@ import {
   isPowerSaveBlockMode,
   validatePowerSaveKey,
 } from "./app/DesktopPowerGuard.ts";
+import { createCuaSafetyBridge } from "./cua/cuaSafetyBridge.ts";
 import { RotatingLogFile } from "./app/RotatingLogFile.ts";
 import {
   getDesktopScheme,
@@ -394,6 +396,12 @@ const externalLauncher = createExternalLauncher({
   openPath: (filePath) => shell.openPath(filePath),
 });
 const powerGuard = new DesktopPowerGuard({ powerSaveBlocker, log });
+const cuaSafetyBridge = createCuaSafetyBridge({
+  powerMonitor,
+  globalShortcut,
+  powerGuard,
+  log,
+});
 
 let runningWorkAdapterRef: ReturnType<typeof createHostRunningWorkAdapter> | null = null;
 const supervisor = new HostSupervisor({
@@ -411,6 +419,11 @@ const supervisor = new HostSupervisor({
     if (hostReady(state) || hostGaveUp(state)) loadWindows();
     if (hostReady(state)) reloadStaleWindows(hostKey(state));
     screenRelay.update(screenRelayTarget(state));
+    cuaSafetyBridge.updateHost(
+      hostReady(state) && state.token
+        ? { port: state.announce?.port ?? HOST_PORT, token: state.token }
+        : null,
+    );
     runningWorkAdapterRef?.notifyHostStateChange();
   },
 });
@@ -1384,6 +1397,7 @@ if (!app.requestSingleInstanceLock()) {
     installDesktopSystemWake(powerMonitor, Date.now, (event) => {
       for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC_CHANNELS.SYSTEM_WAKE, event);
     });
+    cuaSafetyBridge.start();
     log(`start ${DISPLAY_NAME} ${versionLabel} host=${hostBinary} port=${HOST_PORT} data=${DATA_DIR}`);
     log(`engine helper: ${engineHelperEntry ?? "none (Cursor, OpenCode and Muse are not offered)"}`);
     log(`forge helper: ${forgeHelperEntry ?? "none (forge providers are unavailable)"}`);
@@ -1505,6 +1519,7 @@ app.on("will-quit", (event) => {
   const alreadyQuittingForUpdate = desktopUpdaterBackend.isQuittingForUpdate();
   desktopUpdaterBackend.clearQuittingForUpdate();
   backgroundThrottling.releaseAll();
+  cuaSafetyBridge.dispose();
   powerGuard.releaseAll();
   permissionDock.destroy();
   localPreviewProtocol.revokeAll();
@@ -1627,6 +1642,7 @@ app.on("before-quit", (event) => {
       return;
     }
     log(supervisor.state.mode === "attached" ? "quit: disconnecting from the host (it keeps running)" : "quit: stopping host group");
+    cuaSafetyBridge.dispose();
     powerGuard.releaseAll();
     await Promise.allSettled([supervisor.stop(), shellEnvironment.stop()]);
     hostStopped = true;
@@ -1653,6 +1669,9 @@ const settingsDeps = (event: Electron.IpcMainInvokeEvent) => ({
       await showPermissionGuide(randomUUID(), permission, "local", {
         owner: BrowserWindow.fromWebContents(event.sender),
         ...(target ? { target } : {}),
+        onGranted: () => {
+          void cuaSafetyBridge.invalidateReadiness();
+        },
       });
     } catch (error) {
       log(`Could not show permission helper: ${String(error)}`);
@@ -1669,6 +1688,9 @@ ipcMain.handle(IPC_CHANNELS.CLOSE_PERMISSION_GUIDE, (event) =>
   closePermissionGuideIpc(event, {
     trustedInvoke,
     platform: process.platform,
-    closeGuide: closeLocalPermissionGuide,
+    closeGuide: () => {
+      closeLocalPermissionGuide();
+      void cuaSafetyBridge.invalidateReadiness();
+    },
   }),
 );

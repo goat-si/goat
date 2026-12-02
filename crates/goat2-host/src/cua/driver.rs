@@ -516,8 +516,161 @@ impl Drop for ActiveHelperGuard {
     }
 }
 
+/// EventSourceUserData tag (`"GOATCUA1"` ASCII big-endian) stamped on synthetic CGEvents by
+/// `cua-driver` so the host/helper can discard driver-generated events defense-in-depth.
+pub const DRIVER_EVENT_USER_DATA_TAG: i64 = 0x474F_4154_4355_4131;
+
 /// Callback invoked immediately when the helper's fd 3 safety channel emits `{"personStop": ...}`.
 pub type EmergencyStopCallback = std::sync::Arc<dyn Fn(String) + Send + Sync>;
+
+/// Callback invoked when the helper's fd 3 safety channel emits `{"humanInput": ...}`.
+pub type HumanInputCallback =
+    std::sync::Arc<dyn Fn(i64, Option<super::input_log::InputKind>) + Send + Sync>;
+
+/// Callbacks wired to the helper's fd 3 safety/overlay channel.
+#[derive(Default, Clone)]
+pub struct DriverCallbacks {
+    pub on_emergency_stop: Option<EmergencyStopCallback>,
+    pub on_human_input: Option<HumanInputCallback>,
+}
+
+/// Overlay command acknowledgement sent back over fd 3 (`{"ack": <seq>, "ok"?: <bool>, "reason"?: <str>}`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OverlayAck {
+    pub ok: bool,
+    pub reason: Option<String>,
+}
+
+/// Result of sending an overlay command and waiting for its matching fd 3 `ack`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OverlayHideOutcome {
+    NoChannel,
+    Confirmed,
+    Unconfirmed(Option<String>),
+    TimedOut,
+    ChannelClosed,
+}
+
+type PendingOverlayAcks = std::sync::Arc<
+    std::sync::Mutex<std::collections::HashMap<u64, tokio::sync::oneshot::Sender<OverlayAck>>>,
+>;
+
+/// Grace window between `SIGTERM` (letting `cua-driver`'s `HeldJournal::drop` release modifiers)
+/// and forceful `SIGKILL` escalation.
+#[cfg(unix)]
+const SIGTERM_GRACE: Duration = Duration::from_millis(200);
+
+#[cfg(unix)]
+const SIGTERM_POLL: Duration = Duration::from_millis(10);
+
+#[cfg(unix)]
+fn is_child_pid_running(pid: u32) -> bool {
+    let pid_id = libc::id_t::from(pid);
+    if pid_id <= 1 {
+        return false;
+    }
+    // SAFETY: siginfo_t is plain data; zeroed is a valid initial state.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: non-reaping query of this process's own child.
+    let r = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid_id,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    if r != 0 {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    let exited = unsafe { info.si_pid() } != 0;
+    #[cfg(target_os = "macos")]
+    let exited = info.si_pid != 0;
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let exited = false;
+    !exited
+}
+
+#[cfg(unix)]
+fn signal_child(pid: u32, is_process_group: bool, sig: libc::c_int) {
+    let Ok(raw_pid) = libc::pid_t::try_from(pid) else {
+        return;
+    };
+    if is_process_group {
+        // SAFETY: signals only the process group whose leader is our unreaped child.
+        unsafe {
+            libc::killpg(raw_pid, sig);
+        }
+    } else {
+        // SAFETY: signals only our own unreaped direct child process.
+        unsafe {
+            libc::kill(raw_pid, sig);
+        }
+    }
+}
+
+/// Defense-in-depth check for the driver's `GOATCUA1` synthetic event user-data tag.
+fn is_driver_tagged_user_data(val: Option<&Value>) -> bool {
+    match val {
+        Some(Value::Number(n)) => {
+            n.as_i64() == Some(DRIVER_EVENT_USER_DATA_TAG)
+                || n.as_u64() == Some(DRIVER_EVENT_USER_DATA_TAG as u64)
+        }
+        Some(Value::String(s)) => {
+            s == "GOATCUA1" || s.parse::<i64>().ok() == Some(DRIVER_EVENT_USER_DATA_TAG)
+        }
+        _ => false,
+    }
+}
+
+/// Parses an fd 3 `{"humanInput": ...}` frame into `(at_ms, kind)`, discarding driver-tagged
+/// `GOATCUA1` events and malformed/negative/non-finite ages.
+fn parse_human_input_event(
+    msg: &Value,
+    now_ms: i64,
+) -> Option<(i64, Option<super::input_log::InputKind>)> {
+    let hi = msg.get("humanInput")?.as_object()?;
+    if is_driver_tagged_user_data(hi.get("userData")) {
+        return None;
+    }
+    let age_ms = match hi.get("ageMs") {
+        Some(Value::Number(n)) => {
+            if let Some(i) = n.as_i64() {
+                if i < 0 {
+                    return None;
+                }
+                i
+            } else if let Some(u) = n.as_u64() {
+                i64::try_from(u).unwrap_or(i64::MAX)
+            } else if let Some(f) = n.as_f64() {
+                if !f.is_finite() || f < 0.0 {
+                    return None;
+                }
+                f as i64
+            } else {
+                return None;
+            }
+        }
+        None => 0,
+        Some(_) => return None,
+    };
+    let at = now_ms.saturating_sub(age_ms.max(0));
+    let kind = match hi.get("source").and_then(Value::as_str) {
+        Some("pointer") => Some(super::input_log::InputKind::Pointer),
+        Some("keyboard") => Some(super::input_log::InputKind::Keyboard),
+        _ => None,
+    };
+    Some((at, kind))
+}
+
+#[cfg(unix)]
+fn now_wall_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
 
 /// Non-blocking kill handle for an active driver process, stored outside the engine's async
 /// mutex so emergency stop can immediately abort in-flight calls and terminate the driver
@@ -541,8 +694,28 @@ impl Drop for OverlayTaskGuard {
 }
 
 impl DriverKillHandle {
+    /// Queues an overlay command JSON line (`{"seq":0,"command":<command>}\n`) on the helper's
+    /// fd 3 channel without taking/closing the sender, so non-blocking callbacks and drop guards
+    /// can hide or transition the overlay without holding the engine mutex.
+    pub fn send_overlay_command(&self, command: Value) {
+        if let Some(tx) = self.overlay_tx.as_ref() {
+            let payload = serde_json::json!({
+                "seq": 0,
+                "command": command,
+            });
+            let _ = tx.send(format!("{payload}\n"));
+        }
+    }
+
+    /// Immediately hides any active native overlay without taking/closing the overlay sender.
+    pub fn send_overlay_hide(&self) {
+        self.send_overlay_command(serde_json::json!({"op": "hide"}));
+    }
+
     /// Immediately hides any active native overlay, aborts all in-flight calls on this driver,
-    /// cancels the MCP client service, and terminates the child process/group.
+    /// cancels the MCP client service, and terminates the child process/group (`SIGTERM` first
+    /// so `cua-driver`'s `HeldJournal` can release held modifiers/buttons, escalating to `SIGKILL`
+    /// after a 200 ms grace window if the child is still alive and unreaped).
     pub fn kill_now(&mut self) {
         if let Some(tx) = self.overlay_tx.take() {
             let _ = tx.send("{\"seq\":0,\"command\":{\"op\":\"hide\"}}\n".to_owned());
@@ -553,19 +726,38 @@ impl DriverKillHandle {
         }
         #[cfg(unix)]
         if let Some(pid) = self.pid
-            && ProcessGroup(pid).leader_unreaped()
-            && let Ok(raw_pid) = libc::pid_t::try_from(pid)
+            && is_child_pid_running(pid)
         {
-            if self.is_process_group {
-                // SAFETY: signals only the process group whose leader is our unreaped child.
-                unsafe {
-                    libc::killpg(raw_pid, libc::SIGKILL);
-                }
+            let is_group = self.is_process_group;
+            signal_child(pid, is_group, libc::SIGTERM);
+            if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                rt.spawn(async move {
+                    let deadline = tokio::time::Instant::now() + SIGTERM_GRACE;
+                    while tokio::time::Instant::now() < deadline {
+                        if !is_child_pid_running(pid) {
+                            return;
+                        }
+                        tokio::time::sleep(SIGTERM_POLL).await;
+                    }
+                    if is_child_pid_running(pid) {
+                        signal_child(pid, is_group, libc::SIGKILL);
+                    }
+                });
             } else {
-                // SAFETY: signals only our own unreaped direct child process.
-                unsafe {
-                    libc::kill(raw_pid, libc::SIGKILL);
-                }
+                let _ = std::thread::Builder::new()
+                    .name("cua-sigkill-escalate".into())
+                    .spawn(move || {
+                        let deadline = std::time::Instant::now() + SIGTERM_GRACE;
+                        while std::time::Instant::now() < deadline {
+                            if !is_child_pid_running(pid) {
+                                return;
+                            }
+                            std::thread::sleep(SIGTERM_POLL);
+                        }
+                        if is_child_pid_running(pid) {
+                            signal_child(pid, is_group, libc::SIGKILL);
+                        }
+                    });
             }
         }
     }
@@ -582,6 +774,7 @@ pub struct CuaDriver {
     abort_rx: tokio::sync::watch::Receiver<bool>,
     overlay_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
     overlay_seq: std::sync::atomic::AtomicU64,
+    overlay_acks: PendingOverlayAcks,
     _overlay_tasks: OverlayTaskGuard,
     /// The helper's process group, ended with the driver.
     _group: Option<ProcessGroup>,
@@ -652,6 +845,28 @@ impl CuaDriver {
         manifest_text: &str,
         on_emergency_stop: Option<EmergencyStopCallback>,
     ) -> Result<Self, CuaError> {
+        Self::start_with_driver_callbacks(
+            launch,
+            manifest_text,
+            DriverCallbacks {
+                on_emergency_stop,
+                on_human_input: None,
+            },
+        )
+        .await
+    }
+
+    /// Start the driver with fd 3 overlay/safety callbacks (`personStop`, `humanInput`, and
+    /// overlay command `ack` tracking).
+    pub async fn start_with_driver_callbacks(
+        launch: &DriverLaunch,
+        manifest_text: &str,
+        callbacks: DriverCallbacks,
+    ) -> Result<Self, CuaError> {
+        let DriverCallbacks {
+            on_emergency_stop,
+            on_human_input,
+        } = callbacks;
         write_private(&launch.state_dir, MANIFEST_FILE, manifest_text)
             .map_err(|e| CuaError::Start(format!("writing the capability manifest: {e}")))?;
         let mut command = tokio::process::Command::new(&launch.executable);
@@ -711,6 +926,7 @@ impl CuaDriver {
 
         let mut overlay_tx: Option<tokio::sync::mpsc::UnboundedSender<String>> = None;
         let mut overlay_tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+        let overlay_acks: PendingOverlayAcks = Default::default();
         #[cfg(unix)]
         if let Some((host_stream, child_stream)) = overlay_pair {
             // Close the child socket end in the parent immediately after spawn so EOF fires
@@ -731,6 +947,7 @@ impl CuaDriver {
                         }
                     }
                 }));
+                let acks_reader = overlay_acks.clone();
                 overlay_tasks.push(tokio::spawn(async move {
                     let mut lines = tokio::io::BufReader::new(read_half).lines();
                     while let Ok(Some(line)) = lines.next_line().await {
@@ -742,12 +959,34 @@ impl CuaDriver {
                         {
                             cb(super::leases::EMERGENCY_STOP_ESC_REASON.to_owned());
                         }
+                        if let Some(seq) = msg.get("ack").and_then(Value::as_u64) {
+                            let ok = msg.get("ok").and_then(Value::as_bool).unwrap_or(true);
+                            let reason =
+                                msg.get("reason").and_then(Value::as_str).map(str::to_owned);
+                            if let Some(waiter) = acks_reader
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .remove(&seq)
+                            {
+                                let _ = waiter.send(OverlayAck { ok, reason });
+                            }
+                        }
+                        if let Some((at, kind)) = parse_human_input_event(&msg, now_wall_ms())
+                            && let Some(cb) = on_human_input.as_ref()
+                        {
+                            cb(at, kind);
+                        }
                     }
+                    // Channel closed (EOF/error): wake every pending ack waiter immediately.
+                    acks_reader
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clear();
                 }));
             }
         }
         #[cfg(not(unix))]
-        let _ = on_emergency_stop;
+        let _ = (on_emergency_stop, on_human_input);
 
         let pid = transport.id();
         let group = launch.helper.as_ref().and(pid).map(ProcessGroup);
@@ -814,6 +1053,7 @@ impl CuaDriver {
             abort_rx,
             overlay_tx,
             overlay_seq: std::sync::atomic::AtomicU64::new(0),
+            overlay_acks,
             _overlay_tasks: OverlayTaskGuard(overlay_tasks),
             _group: group,
             _active_helper,
@@ -854,38 +1094,55 @@ impl CuaDriver {
         tx.send(format!("{payload}\n")).is_ok()
     }
 
+    /// Sends a native overlay command JSON line (`{"seq": N, "command": <command>}\n`) to the
+    /// helper over fd 3 and waits up to `timeout` for the matching `{"ack": N, ...}` reply.
+    pub async fn send_overlay_and_wait(
+        &self,
+        command: Value,
+        timeout: Duration,
+    ) -> OverlayHideOutcome {
+        let Some(tx) = self.overlay_tx.as_ref() else {
+            return OverlayHideOutcome::NoChannel;
+        };
+        let seq = self
+            .overlay_seq
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+        self.overlay_acks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(seq, ack_tx);
+        let payload = serde_json::json!({
+            "seq": seq,
+            "command": command,
+        });
+        if tx.send(format!("{payload}\n")).is_err() {
+            self.overlay_acks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&seq);
+            return OverlayHideOutcome::ChannelClosed;
+        }
+        match tokio::time::timeout(timeout, ack_rx).await {
+            Ok(Ok(OverlayAck { ok: true, .. })) => OverlayHideOutcome::Confirmed,
+            Ok(Ok(OverlayAck { ok: false, reason })) => OverlayHideOutcome::Unconfirmed(reason),
+            Ok(Err(_)) => OverlayHideOutcome::ChannelClosed,
+            Err(_) => {
+                self.overlay_acks
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&seq);
+                OverlayHideOutcome::TimedOut
+            }
+        }
+    }
+
     /// True when the child process is still running (neither exited/zombie nor reaped).
     pub fn is_child_running(&self) -> bool {
         #[cfg(unix)]
         {
-            let Some(pid) = self.pid else {
-                return false;
-            };
-            let pid_id = libc::id_t::from(pid);
-            if pid_id <= 1 {
-                return false;
-            }
-            // SAFETY: siginfo_t is plain data; zeroed is a valid initial state.
-            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-            // SAFETY: non-reaping query of this process's own child.
-            let r = unsafe {
-                libc::waitid(
-                    libc::P_PID,
-                    pid_id,
-                    &mut info,
-                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-                )
-            };
-            if r != 0 {
-                return false;
-            }
-            #[cfg(target_os = "linux")]
-            let exited = unsafe { info.si_pid() } != 0;
-            #[cfg(target_os = "macos")]
-            let exited = info.si_pid != 0;
-            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-            let exited = false;
-            !exited
+            self.pid.is_some_and(is_child_pid_running)
         }
         #[cfg(not(unix))]
         {
@@ -984,8 +1241,17 @@ impl CuaDriver {
         Ok(reply)
     }
 
-    /// Close the driver's stdin and wait for it to exit (rmcp kills it after a grace period).
+    /// Close the driver's stdin and wait for it to exit. If `kill_now()` already sent `SIGTERM`,
+    /// wait up to the `SIGTERM` grace window for the child to exit cleanly (`HeldJournal::drop`)
+    /// before cancelling the transport / dropping `ProcessGroup`.
     pub async fn shutdown(self) {
+        #[cfg(unix)]
+        if *self.abort_rx.borrow() && self.is_child_running() {
+            let deadline = tokio::time::Instant::now() + SIGTERM_GRACE;
+            while tokio::time::Instant::now() < deadline && self.is_child_running() {
+                tokio::time::sleep(SIGTERM_POLL).await;
+            }
+        }
         if let Err(e) = self.client.cancel().await {
             tracing::warn!("cua-driver shutdown: {e}");
         }
@@ -1683,5 +1949,312 @@ mod tests {
             std::fs::read_dir(&real).unwrap().next().is_none(),
             "nothing written"
         );
+    }
+
+    #[test]
+    fn parse_human_input_event_filters_goatcua1_and_invalid_ages() {
+        use super::super::input_log::InputKind;
+        let now = 10_000;
+        // Driver-tagged numeric and string GOATCUA1 events are discarded.
+        for bad in [
+            json!({"humanInput": {"source": "pointer", "ageMs": 5, "userData": DRIVER_EVENT_USER_DATA_TAG}}),
+            json!({"humanInput": {"source": "keyboard", "ageMs": 5, "userData": "GOATCUA1"}}),
+            json!({"humanInput": {"source": "pointer", "ageMs": 5, "userData": DRIVER_EVENT_USER_DATA_TAG.to_string()}}),
+            json!({"humanInput": {"source": "pointer", "ageMs": -1}}),
+            json!({"humanInput": {"source": "pointer", "ageMs": -0.5}}),
+            json!({"humanInput": {"source": "pointer", "ageMs": "bad"}}),
+            json!({"other": true}),
+        ] {
+            assert_eq!(parse_human_input_event(&bad, now), None, "{bad}");
+        }
+        assert_eq!(
+            parse_human_input_event(
+                &json!({"humanInput": {"source": "pointer", "ageMs": 42}}),
+                now
+            ),
+            Some((9_958, Some(InputKind::Pointer)))
+        );
+        assert_eq!(
+            parse_human_input_event(
+                &json!({"humanInput": {"source": "keyboard", "ageMs": 0, "userData": 123}}),
+                now
+            ),
+            Some((10_000, Some(InputKind::Keyboard)))
+        );
+        assert_eq!(
+            parse_human_input_event(
+                &json!({"humanInput": {"source": "scroll", "ageMs": 10}}),
+                now
+            ),
+            Some((9_990, None))
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn driver_kill_now_sends_sigterm_first_and_escalates_to_sigkill_if_ignored() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
+
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Child with SIGTERM handler: must receive SIGTERM first, run cleanup, and exit cleanly.
+        let ready1 = dir.path().join("child1.ready");
+        let cleaned1 = dir.path().join("child1.cleaned");
+        let script1 = dir.path().join("graceful-child.sh");
+        std::fs::write(
+            &script1,
+            format!(
+                "#!/bin/sh\ntrap 'echo cleaned > \"{cleaned}\"; exit 0' TERM\necho ready > \"{ready}\"\nwhile true; do sleep 0.05; done\n",
+                cleaned = cleaned1.display(),
+                ready = ready1.display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script1, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut child1 = std::process::Command::new(&script1)
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let wait_ready1 = std::time::Instant::now();
+        while !ready1.exists() {
+            assert!(
+                wait_ready1.elapsed() < Duration::from_secs(10),
+                "graceful fake child never became ready"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let (abort_tx1, _abort_rx1) = tokio::sync::watch::channel(false);
+        let mut handle1 = DriverKillHandle {
+            cancel_token: None,
+            pid: Some(child1.id()),
+            is_process_group: true,
+            abort_tx: abort_tx1,
+            overlay_tx: None,
+        };
+        handle1.kill_now();
+        let status1 = tokio::task::spawn_blocking(move || child1.wait().unwrap())
+            .await
+            .unwrap();
+        assert!(
+            cleaned1.exists(),
+            "child must run SIGTERM cleanup before any SIGKILL"
+        );
+        assert!(
+            status1.success(),
+            "graceful child must exit 0 on SIGTERM, got {status1:?}"
+        );
+
+        // 2. Child ignoring SIGTERM: must be forcefully killed with SIGKILL after the 200ms grace.
+        let ready2 = dir.path().join("child2.ready");
+        let script2 = dir.path().join("stubborn-child.sh");
+        std::fs::write(
+            &script2,
+            format!(
+                "#!/bin/sh\ntrap '' TERM\necho ready > \"{ready}\"\nwhile true; do sleep 0.05; done\n",
+                ready = ready2.display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script2, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut child2 = std::process::Command::new(&script2)
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let wait_ready2 = std::time::Instant::now();
+        while !ready2.exists() {
+            assert!(
+                wait_ready2.elapsed() < Duration::from_secs(10),
+                "stubborn fake child never became ready"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let (abort_tx2, _abort_rx2) = tokio::sync::watch::channel(false);
+        let mut handle2 = DriverKillHandle {
+            cancel_token: None,
+            pid: Some(child2.id()),
+            is_process_group: true,
+            abort_tx: abort_tx2,
+            overlay_tx: None,
+        };
+        let kill_started = std::time::Instant::now();
+        handle2.kill_now();
+        let status2 = tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio::task::spawn_blocking(move || child2.wait().unwrap()),
+        )
+        .await
+        .expect("SIGKILL escalation must finish promptly")
+        .unwrap();
+        assert_eq!(
+            status2.signal(),
+            Some(libc::SIGKILL),
+            "child ignoring SIGTERM must be terminated by SIGKILL"
+        );
+        assert!(
+            kill_started.elapsed() >= Duration::from_millis(150),
+            "SIGKILL must wait for the SIGTERM grace window, elapsed {:?}",
+            kill_started.elapsed()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fd3_overlay_ack_human_input_and_channel_close() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let ready_file = dir.path().join("fd3.ready");
+        let exe = dir.path().join("fake-helper-fd3");
+        let bundle_id = "si.goat.goat2.dev.computer-use";
+        let version = pin::DRIVER_VERSION;
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, os, sys, threading
+
+sys.stderr.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}}}) + "\n")
+sys.stderr.flush()
+
+def fd3_loop():
+    fd = os.dup(3)
+    f_in = os.fdopen(fd, "r", buffering=1)
+    with open({ready_file:?}, "w") as rf:
+        rf.write("ready\n")
+        rf.flush()
+    for line in f_in:
+        msg = json.loads(line)
+        seq = msg.get("seq", 0)
+        cmd = msg.get("command", {{}})
+        mode = cmd.get("mode")
+        if mode == "ok":
+            os.write(3, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+        elif mode == "fail":
+            os.write(3, (json.dumps({{"ack": seq, "ok": False, "reason": "panel_failed"}}) + "\n").encode())
+        elif mode == "emit_human":
+            # Send GOATCUA1-tagged event (must be filtered) then real keyboard event.
+            os.write(3, (json.dumps({{"humanInput": {{"source": "pointer", "ageMs": 5, "userData": {tag}}}}}) + "\n").encode())
+            os.write(3, (json.dumps({{"humanInput": {{"source": "keyboard", "ageMs": 15}}}}) + "\n").encode())
+            os.write(3, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+        elif mode == "close":
+            os.close(3)
+            f_in.close()
+            return
+        # mode == "silent": intentionally do not ack
+
+threading.Thread(target=fd3_loop, daemon=True).start()
+
+for raw in sys.stdin:
+    req = json.loads(raw)
+    method = req.get("method")
+    req_id = req.get("id")
+    if method == "initialize":
+        resp = {{
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {{
+                "protocolVersion": req.get("params", {{}}).get("protocolVersion", "2024-11-05"),
+                "capabilities": {{"tools": {{}}}},
+                "serverInfo": {{"name": "cua-driver", "version": {version:?}}},
+            }},
+        }}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+"#,
+            bundle_id = bundle_id,
+            ready_file = ready_file.display().to_string(),
+            tag = DRIVER_EVENT_USER_DATA_TAG,
+            version = version,
+        );
+        std::fs::write(&exe, script).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let helper = HelperApp {
+            app: dir.path().join("FakeHelper.app"),
+            executable: exe,
+            bundle_id: bundle_id.to_owned(),
+            source: super::super::helper::HelperSource::Bundled,
+        };
+        let launch = DriverLaunch::through(helper, dir.path().join("cua"));
+        let manifest_text = manifest::capability_manifest(&[], Some(&["check_permissions"]));
+        let seen_human = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_clone = seen_human.clone();
+        let driver = CuaDriver::start_with_driver_callbacks(
+            &launch,
+            &manifest_text,
+            DriverCallbacks {
+                on_emergency_stop: None,
+                on_human_input: Some(std::sync::Arc::new(move |at, kind| {
+                    seen_clone.lock().unwrap().push((at, kind));
+                })),
+            },
+        )
+        .await
+        .expect("start fake helper");
+
+        let wait_ready = std::time::Instant::now();
+        while !ready_file.exists() {
+            assert!(wait_ready.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        assert_eq!(
+            driver
+                .send_overlay_and_wait(json!({"op": "hide", "mode": "ok"}), Duration::from_secs(2))
+                .await,
+            OverlayHideOutcome::Confirmed
+        );
+        assert_eq!(
+            driver
+                .send_overlay_and_wait(
+                    json!({"op": "hide", "mode": "fail"}),
+                    Duration::from_secs(2)
+                )
+                .await,
+            OverlayHideOutcome::Unconfirmed(Some("panel_failed".into()))
+        );
+        assert_eq!(
+            driver
+                .send_overlay_and_wait(
+                    json!({"op": "hide", "mode": "silent"}),
+                    Duration::from_millis(60)
+                )
+                .await,
+            OverlayHideOutcome::TimedOut
+        );
+        assert_eq!(
+            driver
+                .send_overlay_and_wait(
+                    json!({"op": "hide", "mode": "emit_human"}),
+                    Duration::from_secs(2)
+                )
+                .await,
+            OverlayHideOutcome::Confirmed
+        );
+        let wait_hi = std::time::Instant::now();
+        while seen_human.lock().unwrap().is_empty() {
+            assert!(wait_hi.elapsed() < Duration::from_secs(5));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let events = seen_human.lock().unwrap().clone();
+        assert_eq!(
+            events.len(),
+            1,
+            "GOATCUA1 pointer event must be ignored, only keyboard event delivered: {events:?}"
+        );
+        assert_eq!(
+            events[0].1,
+            Some(super::super::input_log::InputKind::Keyboard)
+        );
+
+        assert_eq!(
+            driver
+                .send_overlay_and_wait(
+                    json!({"op": "hide", "mode": "close"}),
+                    Duration::from_secs(2)
+                )
+                .await,
+            OverlayHideOutcome::ChannelClosed
+        );
+        driver.shutdown().await;
     }
 }

@@ -739,11 +739,43 @@ impl Permission {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    /// CoreGraphics read-only preflight for Input Monitoring (`ListenEvent` TCC service).
+    /// Never raises a system permission prompt.
+    fn CGPreflightListenEventAccess() -> bool;
+}
+
+/// Whether macOS Input Monitoring (`CGPreflightListenEventAccess`) is granted to this process.
+/// Read-only preflight that never prompts; returns `true` on non-macOS platforms.
+pub fn input_monitoring_granted() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: read-only TCC preflight query with no arguments; never prompts.
+        unsafe { CGPreflightListenEventAccess() }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
+/// Non-blocking guidance surfaced when macOS Input Monitoring is missing (physical Esc tap needs it).
+pub fn input_monitoring_warning(app_name: &str) -> String {
+    format!(
+        "Physical Esc emergency stop needs Input Monitoring: open System Settings > Privacy & Security > Input Monitoring and turn on {app_name}."
+    )
+}
+
 /// The driver's `check_permissions` structuredContent (fields GOAT reads).
 #[derive(Debug, Clone, Deserialize)]
 pub struct PermissionStatus {
     pub accessibility: bool,
     pub screen_recording: bool,
+    /// Optional Input Monitoring grant status (non-blocking; used for physical Esc emergency stop).
+    #[serde(default, alias = "inputMonitoring")]
+    pub input_monitoring: Option<bool>,
     /// Who the grants belong to (`attribution`, `embedded`, responsible process).
     #[serde(default)]
     pub source: Option<Value>,

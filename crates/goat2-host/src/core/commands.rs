@@ -6745,6 +6745,45 @@ impl Host {
         resumed
     }
 
+    /// Notifies the computer-use engine of OS session lock/unlock transitions.
+    pub async fn on_computer_use_session_lock(&self, locked: bool, reasons: &[String]) {
+        if let Some(engine) = self.inner.opts.app_engine.as_ref() {
+            engine.on_session_lock(locked, reasons).await;
+        }
+    }
+
+    /// Invalidates any cached computer-use readiness answer so the next check probes live.
+    pub fn invalidate_computer_use_readiness(&self) {
+        if let Some(engine) = self.inner.opts.app_engine.as_ref() {
+            engine.invalidate_readiness();
+        }
+    }
+
+    /// Live computer-use activity and safety state snapshot.
+    pub fn cua_activity_state(&self) -> crate::screen::app_port::CuaActivityState {
+        if let Some(engine) = self.inner.opts.app_engine.as_ref() {
+            return engine.cua_activity_state();
+        }
+        let emergency_stopped = self.inner.computer_use_state.borrow().emergency_stopped;
+        crate::screen::app_port::CuaActivityState {
+            active: false,
+            emergency_stopped,
+            session_locked: false,
+            escape_tap_available: crate::cua::permissions::input_monitoring_granted(),
+        }
+    }
+
+    /// Subscribes to live computer-use activity and safety state transitions.
+    pub fn watch_cua_activity(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<crate::screen::app_port::CuaActivityState>> {
+        self.inner
+            .opts
+            .app_engine
+            .as_ref()
+            .and_then(|engine| engine.watch_cua_activity())
+    }
+
     /// Structured diagnostic explaining why `screen.app()` is or is not available on this host.
     pub async fn screen_app_diagnostic(
         &self,

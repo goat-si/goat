@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createDefaultGrantReadLogger, MacPermissionHelper } from "./MacPermissionHelper.ts";
 import { createGuideController } from "./guideController.ts";
+import { probeMacHelperGrant } from "./probeHelperGrant.ts";
 export {
   isTrustedGuideTarget,
   ownGuideBundle,
@@ -29,5 +30,6 @@ const controller = createGuideController({
     permission === "accessibility"
       ? Electron.systemPreferences.isTrustedAccessibilityClient(false)
       : Electron.systemPreferences.getMediaAccessStatus("screen") === "granted",
+  grantedTarget: (permission, bundlePath) => probeMacHelperGrant(bundlePath, permission),
 });
 export const { showPermissionGuide, closePermissionGuide, closeLocalPermissionGuide } = controller;

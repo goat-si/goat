@@ -662,6 +662,7 @@ pub fn match_bind_window(
     let asked = |a: &&Map<String, Value>| {
         if let Some(b) = bundle_id {
             a.get("bundle_id").and_then(Value::as_str) == Some(b)
+                || a.get("executable").and_then(Value::as_str) == Some(b)
         } else {
             a.get("name").and_then(Value::as_str) == name
         }

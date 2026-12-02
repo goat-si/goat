@@ -143,6 +143,27 @@ pub enum AdmittedApp {
         names: Vec<String>,
     },
 }
+
+/// Classifies an approved application identifier as either an executable path (Unix absolute path
+/// or Windows drive/UNC path) or a bundle identifier.
+pub fn admitted_app_from_id(id: String) -> AdmittedApp {
+    let trimmed = id.trim();
+    let bytes = trimmed.as_bytes();
+    let is_unix_path = trimmed.starts_with('/');
+    let is_windows_drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/');
+    let is_windows_unc = trimmed.starts_with("\\\\");
+    if is_unix_path || is_windows_drive || is_windows_unc {
+        AdmittedApp::Executable {
+            executable: trimmed.to_owned(),
+            names: Vec::new(),
+        }
+    } else {
+        AdmittedApp::BundleId(id)
+    }
+}
 #[derive(Debug)]
 pub struct ManifestError;
 impl std::fmt::Display for ManifestError {
@@ -598,5 +619,41 @@ mod tests {
         for (id, key) in v1["appKeys"].as_object().unwrap() {
             assert_eq!(app_key(id), key.as_str().unwrap(), "{id}");
         }
+    }
+
+    #[test]
+    fn admitted_app_from_id_classifies_unix_windows_and_bundle_ids() {
+        assert_eq!(
+            admitted_app_from_id("/usr/local/bin/my-app".into()),
+            AdmittedApp::Executable {
+                executable: "/usr/local/bin/my-app".into(),
+                names: Vec::new(),
+            }
+        );
+        assert_eq!(
+            admitted_app_from_id(r"C:\Program Files\App\app.exe".into()),
+            AdmittedApp::Executable {
+                executable: r"C:\Program Files\App\app.exe".into(),
+                names: Vec::new(),
+            }
+        );
+        assert_eq!(
+            admitted_app_from_id("C:/Apps/app.exe".into()),
+            AdmittedApp::Executable {
+                executable: "C:/Apps/app.exe".into(),
+                names: Vec::new(),
+            }
+        );
+        assert_eq!(
+            admitted_app_from_id(r"\\server\share\app.exe".into()),
+            AdmittedApp::Executable {
+                executable: r"\\server\share\app.exe".into(),
+                names: Vec::new(),
+            }
+        );
+        assert_eq!(
+            admitted_app_from_id("com.apple.TextEdit".into()),
+            AdmittedApp::BundleId("com.apple.TextEdit".into())
+        );
     }
 }

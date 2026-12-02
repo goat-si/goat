@@ -84,11 +84,17 @@ impl HelperSource {
     }
 }
 
-/// The helper's own macOS privacy grants.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The helper's own macOS privacy grants and grant-read diagnostics.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HelperGrants {
     pub accessibility: bool,
     pub screen_recording: bool,
+    pub input_monitoring: Option<bool>,
+    pub settled: Option<bool>,
+    pub waited_ms: Option<u64>,
+    pub accessibility_reads: Option<u32>,
+    pub screen_recording_reads: Option<u32>,
+    pub stderr_diagnostics: Option<String>,
 }
 
 impl HelperGrants {
@@ -101,25 +107,107 @@ impl HelperGrants {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HelperProbeError {
     Spawn(String),
-    Timeout,
-    Closed,
+    Timeout { stderr: Option<String> },
+    Closed { stderr: Option<String> },
     Refused { reason: String, message: String },
     InvalidHello(String),
     InvalidReply(String),
+}
+
+impl HelperProbeError {
+    fn with_stderr(self, stderr: Option<String>) -> Self {
+        let Some(diag) = stderr.filter(|s| !s.is_empty()) else {
+            return self;
+        };
+        match self {
+            Self::Timeout { .. } => Self::Timeout { stderr: Some(diag) },
+            Self::Closed { .. } => Self::Closed { stderr: Some(diag) },
+            Self::InvalidHello(why) => Self::InvalidHello(format!("{why} (stderr: {diag})")),
+            Self::InvalidReply(why) => Self::InvalidReply(format!("{why} (stderr: {diag})")),
+            other => other,
+        }
+    }
 }
 
 impl std::fmt::Display for HelperProbeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Spawn(e) => write!(f, "helper failed to start: {e}"),
-            Self::Timeout => write!(f, "helper did not answer in time"),
-            Self::Closed => write!(f, "helper exited before answering"),
+            Self::Timeout { stderr: Some(s) } => {
+                write!(f, "helper did not answer in time (stderr: {s})")
+            }
+            Self::Timeout { stderr: None } => write!(f, "helper did not answer in time"),
+            Self::Closed { stderr: Some(s) } => {
+                write!(f, "helper exited before answering (stderr: {s})")
+            }
+            Self::Closed { stderr: None } => write!(f, "helper exited before answering"),
             Self::Refused { reason, message } => {
                 write!(f, "helper refused parent ({reason}): {message}")
             }
             Self::InvalidHello(why) => write!(f, "invalid helper greeting: {why}"),
             Self::InvalidReply(why) => write!(f, "invalid helper permissions reply: {why}"),
         }
+    }
+}
+
+/// Maximum bounded helper stderr diagnostics captured per probe.
+const MAX_STDERR_BYTES: usize = 4096;
+const MAX_STDERR_LINES: usize = 32;
+
+/// Drains a helper child's stderr into a bounded single-line sanitized diagnostic string so the
+/// pipe never fills and stderr grant-read diagnostics are never silently discarded.
+fn spawn_stderr_drain(
+    stderr: Option<tokio::process::ChildStderr>,
+) -> tokio::task::JoinHandle<Option<String>> {
+    tokio::spawn(async move {
+        let stderr = stderr?;
+        let mut reader = BufReader::new(stderr);
+        let mut out = String::new();
+        let mut lines = 0usize;
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            match reader.read_until(b'\n', &mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    lines += 1;
+                    if lines > MAX_STDERR_LINES || out.len() >= MAX_STDERR_BYTES {
+                        continue;
+                    }
+                    let line = String::from_utf8_lossy(&buf);
+                    let cleaned: String = line
+                        .chars()
+                        .map(|c| {
+                            if c.is_control() || c == '\u{2028}' || c == '\u{2029}' {
+                                ' '
+                            } else {
+                                c
+                            }
+                        })
+                        .collect();
+                    let trimmed = cleaned.trim();
+                    if !trimmed.is_empty() {
+                        tracing::debug!(
+                            target: "goat2_host::cua::helper",
+                            "helper stderr: {trimmed}"
+                        );
+                        if !out.is_empty() {
+                            out.push_str(" | ");
+                        }
+                        let remaining = MAX_STDERR_BYTES.saturating_sub(out.len());
+                        out.extend(trimmed.chars().take(remaining));
+                    }
+                }
+            }
+        }
+        (!out.is_empty()).then_some(out)
+    })
+}
+
+async fn finish_stderr_drain(task: tokio::task::JoinHandle<Option<String>>) -> Option<String> {
+    match tokio::time::timeout(Duration::from_millis(200), task).await {
+        Ok(Ok(diag)) => diag,
+        _ => None,
     }
 }
 
@@ -146,7 +234,7 @@ fn helper_command(executable: &Path) -> tokio::process::Command {
         }))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
     // Its own process group, terminated with this read. Unix only.
     #[cfg(unix)]
@@ -224,18 +312,33 @@ pub async fn probe_hello(
         .map_err(|e| HelperProbeError::Spawn(e.to_string()))?;
     let _group = child.id().map(super::driver::ProcessGroup);
     let stdin = child.stdin.take();
+    let stderr_task = spawn_stderr_drain(child.stderr.take());
     let Some(stdout) = child.stdout.take() else {
-        return Err(HelperProbeError::Closed);
+        drop(stdin);
+        let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+        let stderr = finish_stderr_drain(stderr_task).await;
+        return Err(HelperProbeError::Closed { stderr });
     };
     let mut lines = BufReader::new(stdout).lines();
     let result = match tokio::time::timeout_at(deadline, lines.next_line()).await {
-        Err(_) => Err(HelperProbeError::Timeout),
-        Ok(Err(_)) | Ok(Ok(None)) => Err(HelperProbeError::Closed),
+        Err(_) => Err(HelperProbeError::Timeout { stderr: None }),
+        Ok(Err(_)) | Ok(Ok(None)) => Err(HelperProbeError::Closed { stderr: None }),
         Ok(Ok(Some(line))) => parse_greeting_line(&line, expected_bundle_id),
     };
     drop(stdin);
     let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
-    result
+    let stderr = finish_stderr_drain(stderr_task).await;
+    match result {
+        Ok(hello) => Ok(hello),
+        Err(err) => {
+            let enriched = err.with_stderr(stderr);
+            tracing::warn!(
+                target: "goat2_host::cua::helper",
+                "helper hello probe failed for {expected_bundle_id}: {enriched}"
+            );
+            Err(enriched)
+        }
+    }
 }
 
 /// Ask a fresh helper for its grants; with `prompt`, macOS shows its prompts for the missing
@@ -252,13 +355,23 @@ pub async fn probe_grants(
         HelperProbeError::Spawn(e.to_string())
     })?;
     let _group = child.id().map(super::driver::ProcessGroup);
-    let mut stdin = child.stdin.take().ok_or(HelperProbeError::Closed)?;
-    let stdout = child.stdout.take().ok_or(HelperProbeError::Closed)?;
+    let stderr_task = spawn_stderr_drain(child.stderr.take());
+    let Some(mut stdin) = child.stdin.take() else {
+        let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+        let stderr = finish_stderr_drain(stderr_task).await;
+        return Err(HelperProbeError::Closed { stderr });
+    };
+    let Some(stdout) = child.stdout.take() else {
+        drop(stdin);
+        let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+        let stderr = finish_stderr_drain(stderr_task).await;
+        return Err(HelperProbeError::Closed { stderr });
+    };
     let mut lines = BufReader::new(stdout).lines();
     let answer = match tokio::time::timeout_at(deadline, async {
         let first = match lines.next_line().await {
             Ok(Some(line)) => line,
-            Ok(None) | Err(_) => return Err(HelperProbeError::Closed),
+            Ok(None) | Err(_) => return Err(HelperProbeError::Closed { stderr: None }),
         };
         parse_greeting_line(&first, &app.bundle_id).inspect_err(|err| {
             tracing::warn!(
@@ -272,12 +385,15 @@ pub async fn probe_grants(
         stdin
             .write_all(format!("{request}\n").as_bytes())
             .await
-            .map_err(|_| HelperProbeError::Closed)?;
-        stdin.flush().await.map_err(|_| HelperProbeError::Closed)?;
+            .map_err(|_| HelperProbeError::Closed { stderr: None })?;
+        stdin
+            .flush()
+            .await
+            .map_err(|_| HelperProbeError::Closed { stderr: None })?;
         loop {
             let line = match lines.next_line().await {
                 Ok(Some(line)) => line,
-                Ok(None) | Err(_) => return Err(HelperProbeError::Closed),
+                Ok(None) | Err(_) => return Err(HelperProbeError::Closed { stderr: None }),
             };
             if line.len() > MAX_LINE {
                 return Err(HelperProbeError::InvalidReply(
@@ -306,20 +422,60 @@ pub async fn probe_grants(
                     "missing screenRecording flag".into(),
                 ));
             };
+            let input_monitoring = result
+                .get("inputMonitoring")
+                .or_else(|| result.get("input_monitoring"))
+                .and_then(Value::as_bool);
+            let settled = result.get("settled").and_then(Value::as_bool);
+            let waited_ms = result
+                .get("waitedMs")
+                .or_else(|| result.get("waited_ms"))
+                .and_then(Value::as_u64);
+            let accessibility_reads = result
+                .get("accessibilityReads")
+                .or_else(|| result.get("accessibility_reads"))
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok());
+            let screen_recording_reads = result
+                .get("screenRecordingReads")
+                .or_else(|| result.get("screen_recording_reads"))
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok());
             return Ok(HelperGrants {
                 accessibility,
                 screen_recording,
+                input_monitoring,
+                settled,
+                waited_ms,
+                accessibility_reads,
+                screen_recording_reads,
+                stderr_diagnostics: None,
             });
         }
     })
     .await
     {
         Ok(res) => res,
-        Err(_) => Err(HelperProbeError::Timeout),
+        Err(_) => Err(HelperProbeError::Timeout { stderr: None }),
     };
     drop(stdin);
     let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
-    answer
+    let stderr = finish_stderr_drain(stderr_task).await;
+    match answer {
+        Ok(mut grants) => {
+            grants.stderr_diagnostics = stderr;
+            Ok(grants)
+        }
+        Err(err) => {
+            let enriched = err.with_stderr(stderr);
+            tracing::warn!(
+                target: "goat2_host::cua::helper",
+                "helper grants probe failed for {}: {enriched}",
+                app.bundle_id
+            );
+            Err(enriched)
+        }
+    }
 }
 
 /// Ask a fresh helper for its grants; with `prompt`, macOS shows its prompts for the missing
@@ -1186,7 +1342,7 @@ pub async fn install_managed_helper(
     // `kept` carries the same driver and answers hello), roll back and mark `wanted` rejected.
     if let Some(ref prev) = kept {
         let after = ops.grants(&active, &input.bundle_id).await;
-        let needs_prev_check = !after.is_some_and(|g| g.complete());
+        let needs_prev_check = !after.as_ref().is_some_and(|g| g.complete());
         let before = if needs_prev_check {
             ops.grants(&bundle_of(prev), &input.bundle_id).await
         } else {
@@ -1507,7 +1663,7 @@ mod tests {
                 .unwrap()
                 .get(&bundle)
                 .cloned()
-                .unwrap_or(Err(HelperProbeError::Closed))
+                .unwrap_or(Err(HelperProbeError::Closed { stderr: None }))
         }
     }
 
@@ -1816,7 +1972,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .get(&meta.cdhash)
-                .copied()
+                .cloned()
         }
 
         async fn resolve_executable(&self, bundle: &Path) -> Option<PathBuf> {
@@ -1893,6 +2049,7 @@ mod tests {
             HelperGrants {
                 accessibility: true,
                 screen_recording: true,
+                ..Default::default()
             },
         );
 
@@ -1957,6 +2114,7 @@ mod tests {
             HelperGrants {
                 accessibility: true,
                 screen_recording: false,
+                ..Default::default()
             },
         );
         let r2 = install_managed_helper(&input, &ops).await;
@@ -2012,6 +2170,7 @@ mod tests {
             HelperGrants {
                 accessibility: true,
                 screen_recording: true,
+                ..Default::default()
             },
         );
         let r4 = install_managed_helper(&input, &ops).await;
@@ -2330,6 +2489,123 @@ mod tests {
         assert!(
             matches!(res, HelperInstallResult::Unusable { .. }),
             "{res:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn probe_grants_captures_full_fields_and_bounded_stderr_diagnostics() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("fake-grants-helper");
+        let bundle_id = "si.goat.goat2.dev.computer-use";
+        std::fs::write(
+            &exe,
+            format!(
+                r#"#!/usr/bin/env python3
+import json, os, sys
+sys.stderr.write("grant-probe: accessibility settled after 2 reads\n")
+sys.stderr.write("grant-probe: inputMonitoring=false\n")
+sys.stderr.flush()
+sys.stdout.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}}}) + "\n")
+sys.stdout.flush()
+line = sys.stdin.readline()
+req = json.loads(line)
+sys.stdout.write(json.dumps({{
+    "id": req["id"],
+    "result": {{
+        "accessibility": True,
+        "screenRecording": True,
+        "inputMonitoring": False,
+        "settled": True,
+        "waitedMs": 45,
+        "accessibilityReads": 2,
+        "screenRecordingReads": 1,
+    }}
+}}) + "\n")
+sys.stdout.flush()
+"#,
+                bundle_id = bundle_id,
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let app = HelperApp {
+            app: dir.path().join("FakeHelper.app"),
+            executable: exe,
+            bundle_id: bundle_id.to_owned(),
+            source: HelperSource::Bundled,
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let grants = probe_grants(&app, false, deadline)
+            .await
+            .expect("probe_grants succeeds");
+        assert!(grants.accessibility);
+        assert!(grants.screen_recording);
+        assert_eq!(grants.input_monitoring, Some(false));
+        assert_eq!(grants.settled, Some(true));
+        assert_eq!(grants.waited_ms, Some(45));
+        assert_eq!(grants.accessibility_reads, Some(2));
+        assert_eq!(grants.screen_recording_reads, Some(1));
+        let stderr = grants
+            .stderr_diagnostics
+            .as_deref()
+            .expect("stderr diagnostics captured");
+        assert!(
+            stderr.contains("accessibility settled after 2 reads"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("inputMonitoring=false"), "{stderr}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn probe_hello_and_grants_include_stderr_diagnostics_on_failure() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("failing-helper");
+        std::fs::write(
+            &exe,
+            "#!/bin/sh\necho 'tcc-read-error: dyld missing symbol' >&2\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let err_hello = probe_hello(&exe, "si.goat.goat2.dev.computer-use", deadline)
+            .await
+            .expect_err("failing helper must error");
+        assert!(
+            matches!(err_hello, HelperProbeError::Closed { stderr: Some(_) }),
+            "{err_hello:?}"
+        );
+        assert!(
+            err_hello
+                .to_string()
+                .contains("tcc-read-error: dyld missing symbol"),
+            "{err_hello}"
+        );
+
+        let app = HelperApp {
+            app: dir.path().join("FakeHelper.app"),
+            executable: exe,
+            bundle_id: "si.goat.goat2.dev.computer-use".to_owned(),
+            source: HelperSource::Bundled,
+        };
+        let err_grants = probe_grants(&app, false, deadline)
+            .await
+            .expect_err("failing helper must error on grants");
+        assert!(
+            matches!(err_grants, HelperProbeError::Closed { stderr: Some(_) }),
+            "{err_grants:?}"
+        );
+        assert!(
+            err_grants
+                .to_string()
+                .contains("tcc-read-error: dyld missing symbol"),
+            "{err_grants}"
         );
     }
 }
