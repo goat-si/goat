@@ -1,5 +1,9 @@
 export const IPC_CHANNELS = Object.freeze({
   CLOSE_PERMISSION_GUIDE: "goat2:close-permission-guide",
+  CUA_MINI_HUD_ACTION: "goat2:cua-mini-hud-action",
+  CUA_MINI_HUD_GET_ENABLED: "goat2:cua-mini-hud-get-enabled",
+  CUA_MINI_HUD_SET_ENABLED: "goat2:cua-mini-hud-set-enabled",
+  CUA_MINI_HUD_STATE: "goat2:cua-mini-hud-state",
   DEEP_LINK: "goat2:deep-link",
   DEEP_LINK_READY: "goat2:deep-link-ready",
   GET_AVAILABLE_EDITORS: "goat2:get-available-editors",
