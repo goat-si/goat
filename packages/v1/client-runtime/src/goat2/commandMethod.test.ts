@@ -97,6 +97,41 @@ function makeTurnItem(body: Record<string, unknown>): TurnItem {
 }
 
 describe("GOAT 2 command methods", () => {
+  it("returns the host identity for a side chat and sends its prompt to that thread", async () => {
+    const host = makeHostDouble({ command: (frame) => frame.type === "start_thread"
+      ? { type: "command_result", ok: true, value: { threadId: "host-side" } }
+      : { type: "command_result", ok: true } });
+    const result = await run(scoped((host, wire) => Effect.gen(function* () {
+      const createdSide = yield* dispatchGoat2Command(wire, {
+        ...created, type: "thread.create", commandId: cid("create-side"), threadId: tid("client-uuid"),
+        projectId: ProjectId.make("project"), title: "Side chat: Parent",
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+        runtimeMode: "full-access", interactionMode: "default", branch: null, worktreePath: null,
+        sideChatOf: tid("parent"),
+      });
+      expect(createdSide).toMatchObject({ threadId: "host-side" });
+      yield* dispatchGoat2Command(wire, makeDispatchMessage({
+        threadId: createdSide.threadId!, text: "question", commandId: cid("send-side"),
+      }));
+      return host.sent;
+    }), host));
+    expect(result).toEqual([
+      expect.objectContaining({ type: "start_thread", sideChatOf: "parent" }),
+      expect.objectContaining({ type: "send_input", threadId: "host-side", text: "question" }),
+    ]);
+  });
+
+  it("refuses a side-chat creation reply without a host thread id", async () => {
+    const result = await run(scoped((_host, wire) => Effect.flip(dispatchGoat2Command(wire, {
+      ...created, type: "thread.create", commandId: cid("missing-side"), threadId: tid("client-uuid"),
+      projectId: ProjectId.make("project"), title: "Side chat: Parent",
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+      runtimeMode: "full-access", interactionMode: "default", branch: null, worktreePath: null,
+      sideChatOf: tid("parent"),
+    }))));
+    expect(result).toMatchObject({ message: "Host did not return a created threadId" });
+  });
+
   it("uses each thread card's default mode for phone start while preserving explicit queue and steer", async () => {
     const sent = await run(scoped((host, wire) => Effect.gen(function* () {
       for (const [threadId, followUpMode] of [["human", "steer"], ["worker", "steer"], ["bot", "followup"], ["collect", "collect"]] as const) {

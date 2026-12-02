@@ -661,8 +661,18 @@ export function dispatchGoat2Command(
   return buildCommandBody(wire, input).pipe(
     Effect.flatMap((body) =>
       wire.command(body, { clientRequestId: input.commandId }).pipe(
-        Effect.map((): OrchestrationV2DispatchCommandResult => ({ sequence: nextSequence() })),
         Effect.mapError((error) => mapDispatchError(input, error)),
+        Effect.flatMap((value) => {
+          if (input.type === "thread.create" && input.sideChatOf !== undefined && !value?.threadId) {
+            return Effect.fail(dispatchError(input, "Host did not return a created threadId"));
+          }
+          return Effect.succeed<OrchestrationV2DispatchCommandResult>({
+            sequence: nextSequence(),
+            ...(input.type === "thread.create" && value?.threadId
+              ? { threadId: ThreadId.make(value.threadId) }
+              : {}),
+          });
+        }),
       ),
     ),
   );
