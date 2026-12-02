@@ -330,6 +330,7 @@ async fn goat_describe(url: &str, token: &str, args: Value) -> Value {
 
 async fn approve_handoff(host: &Host, tid: &ThreadId, handoff_id: &str, outcome: RequestOutcome) {
     host.command(ClientFrame::ResolveRequest {
+        machine: None,
         req_id: format!("resolve-{handoff_id}"),
         client_request_id: format!("resolve-{handoff_id}-{outcome:?}"),
         thread_id: tid.clone(),

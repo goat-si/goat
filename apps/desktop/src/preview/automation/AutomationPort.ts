@@ -180,7 +180,26 @@ export interface CapturePngResult {
   readonly height: number;
   readonly cssWidth?: number;
   readonly cssHeight?: number;
-  readonly mimeType: "image/png";
+  readonly mimeType: "image/png" | "image/jpeg";
+}
+
+export interface TabFetchResult {
+  readonly url: string; readonly status: number; readonly ok: boolean; readonly contentType: string;
+  readonly format: "markdown" | "text"; readonly text: string; readonly truncated: boolean;
+  readonly detail?: "cors" | "csp" | "dns" | "network";
+}
+export interface FillDeliveryResult {
+  readonly receipt: AutomationReceipt;
+  readonly delivery?: "complete" | "partial" | "none";
+  readonly filledFields?: ReadonlyArray<string>;
+}
+export interface ActionProbeResult {
+  readonly urlHash: string; readonly surfaceGeneration: number; readonly navPhase: AutomationNavState["phase"];
+  readonly dialogOpen?: boolean;
+  readonly target?: {
+    readonly exists: boolean; readonly checked?: boolean; readonly filled?: boolean;
+    readonly selectedHash?: string; readonly states?: ReadonlyArray<string>; readonly textHash?: string; readonly valueHash?: string;
+  };
 }
 
 export interface AgentTabSummary {
@@ -233,29 +252,29 @@ export interface AutomationPort {
    */
   observe(
     ref: AgentTabRef,
-    options?: { readonly limits?: Partial<ObservationLimits> },
+    options?: { readonly limits?: Partial<ObservationLimits>; readonly interactiveOnly?: boolean; readonly fullPage?: boolean; readonly scope?: string },
   ): Promise<(Observation & { readonly delivery: Delivery }) | AutomationRefusal>;
   /**
    * Console, exception and failed-request entries after since (Observation.ts logs rules). A read. Both reads pass
    * the recipient's delivery session (DeliverySession.ts) before return; redaction_refused / redaction_history_lost
    * mean nothing was delivered.
    */
-  logs(ref: AgentTabRef, since: number): Promise<(Logs & { readonly delivery: Delivery }) | AutomationRefusal>;
+  logs(ref: AgentTabRef, since: number | { readonly since?: number; readonly sinceTimestampMs?: number }): Promise<(Logs & { readonly delivery: Delivery }) | AutomationRefusal>;
   /**
    * Redacted pixels: masks, verifies coverage (unverified frames, secure focus, canvas / image / CSS / split text
    * count as unverifiable), captures to memory, verifies again and only then writes the artifact; a refusal
    * (redaction_refused) writes nothing (P3-S prerequisite 1).
    */
   capture(requestId: string, ref: AgentTabRef): Promise<CaptureResult>;
-  /** In-memory redacted PNG capture through CaptureRedaction (used by screen relay `screenshot`). */
-  capturePng(ref: AgentTabRef, options?: { readonly deadlineAt?: number }): Promise<CapturePngResult | AutomationRefusal>;
+  /** In-memory redacted PNG/JPEG capture through CaptureRedaction (used by screen relay `screenshot`). */
+  capturePng(
+    ref: AgentTabRef,
+    options?: { readonly deadlineAt?: number; readonly region?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }; readonly format?: "png" | "jpeg"; readonly quality?: number },
+  ): Promise<CapturePngResult | AutomationRefusal>;
   /** Lists this thread's open agent tabs with masked URLs and titles. */
   listTabs(): Promise<{ readonly tabs: ReadonlyArray<AgentTabSummary> } | AutomationRefusal>;
-  /** Finds an open agent tab for this thread by tabId or url (masked URL/title). */
-  selectTab(query: {
-    readonly tabId?: string;
-    readonly url?: string;
-  }): Promise<{ readonly tabRef: AgentTabRef; readonly owner: string; readonly url: string; readonly title: string } | AutomationRefusal>;
+  /** Finds an open agent tab for this thread by tabId, url, mentionId, or identity (masked URL/title). */
+  selectTab(query: { readonly tabId?: string; readonly url?: string; readonly mentionId?: string; readonly identity?: string }): Promise<{ readonly tabRef: AgentTabRef; readonly owner: string; readonly url: string; readonly title: string } | AutomationRefusal>;
   /** Claims agent control of a tab (refuses user_in_control while human holds control). */
   claimTab(
     requestId: string,
@@ -273,12 +292,12 @@ export interface AutomationPort {
   tabStatus(ref: AgentTabRef): Promise<AgentTabSummary | AutomationRefusal>;
   /** Resolves a CSS selector inside a tab to a backendNodeId without running page JS. */
   querySelector(ref: AgentTabRef, selector: string): Promise<{ readonly backendNodeId: number | null } | AutomationRefusal>;
-  /** Selects an <option> inside a <select> element by value or label. */
+  /** Selects <option>(s) inside a <select> element by value, label, or values array. */
   selectOption(
     requestId: string,
     ref: AgentTabRef,
     backendNodeId: number,
-    options: { readonly value?: string; readonly label?: string; readonly deadlineAt?: number },
+    options: { readonly value?: string; readonly label?: string; readonly values?: ReadonlyArray<string>; readonly deadlineAt?: number },
   ): Promise<AutomationReceipt>;
   /** Selects text or places the caret inside a target element. */
   selectText(
@@ -309,13 +328,18 @@ export interface AutomationPort {
     expression: string,
     options?: { readonly timeoutMs?: number; readonly deadlineAt?: number },
   ): Promise<{ readonly receipt: AutomationReceipt; readonly result?: unknown }>;
+  /** Safe same-origin in-page GET fetch with HTML rendering and DeliverySession masking. */
+  fetchInTab?(ref: AgentTabRef, url: string, options?: { readonly format?: "markdown" | "text"; readonly maxChars?: number; readonly deadlineAt?: number }): Promise<TabFetchResult | AutomationRefusal>;
+  /** Checks whether a non-sensitive element's current value matches expectedValue without returning the value. */
+  matchElementValue?(ref: AgentTabRef, backendNodeId: number, expectedValue: string): Promise<{ readonly matches: boolean } | AutomationRefusal>;
+  /** Lightweight, non-admitting state probe for post-action verification (hashes/booleans only, never enters DeliverySession). */
+  actionProbe?(ref: AgentTabRef, options?: { readonly backendNodeId?: number; readonly readDialog?: boolean }): Promise<ActionProbeResult | AutomationRefusal>;
   /** The value is a call argument only: never persisted, logged, emitted or returned. */
-  fillSecret(
-    requestId: string,
-    ref: AgentTabRef,
-    target: { readonly origin: string; readonly backendNodeId: number },
-    value: string,
-  ): Promise<AutomationReceipt>;
+  fillSecret(requestId: string, ref: AgentTabRef, target: { readonly origin: string; readonly backendNodeId?: number; readonly kind?: "secret" | "one_time_code"; readonly deadlineAt?: number }, value: string): Promise<AutomationReceipt>;
+  /** Host-only login form fill; returns only value-free delivery metadata. */
+  fillLogin?(requestId: string, ref: AgentTabRef, target: { readonly origin: string; readonly backendNodeId?: number; readonly deadlineAt?: number }, credentials: { readonly username?: string; readonly password?: string }): Promise<FillDeliveryResult>;
+  /** Host-only payment card form fill; returns only value-free delivery metadata. */
+  fillCard?(requestId: string, ref: AgentTabRef, target: { readonly origin: string; readonly backendNodeId?: number; readonly deadlineAt?: number }, card: { readonly number?: string; readonly expMonth?: string; readonly expYear?: string; readonly cvc?: string; readonly name?: string }): Promise<FillDeliveryResult>;
   /** Asks the person to take the tab (sign-in, a decision): a needs-you dock ask; the result arrives as state events. */
   requestHandoff(requestId: string, ref: AgentTabRef, ask: { readonly reason: string }): Promise<AutomationReceipt>;
   /** The receipt the ledger holds, else { kind: "unknown", reason: "not_in_ledger" } (never proof of nothing sent). */

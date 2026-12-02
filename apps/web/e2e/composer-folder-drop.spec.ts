@@ -26,6 +26,57 @@ async function dropFolder(page: Page, path: string | null) {
   }, path);
 }
 
+async function pasteFolder(page: Page) {
+  await page.evaluate(() => {
+    window.goat2Desktop = { ...window.goat2Desktop, getPathForFile: () => "/home/user/projects/My folder" } as typeof window.goat2Desktop;
+    const folder = new File([], "My folder");
+    const clipboardData = { files: [folder], items: [{ kind: "file", getAsFile: () => folder, webkitGetAsEntry: () => ({ isDirectory: true }) }], getData: (type: string) => type === "text/plain" ? "My folder" : "", types: ["Files", "text/plain"] };
+    const target = document.querySelector('[data-chat-column] [role="textbox"][aria-label="Message"]');
+    if (!target) throw new Error("Composer missing");
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: clipboardData });
+    target.dispatchEvent(event);
+  });
+}
+
+async function transferFile(page: Page, action: "paste" | "drop") {
+  await page.evaluate((kind) => {
+    const file = new File(["contents"], "test.txt", { type: "text/plain" });
+    const data = { files: [file], items: [{ kind: "file", getAsFile: () => file, webkitGetAsEntry: () => ({ isDirectory: false }) }], getData: () => "", types: ["Files"], dropEffect: "none" };
+    const target = document.querySelector(kind === "paste" ? '[data-chat-column] [role="textbox"][aria-label="Message"]' : '[data-chat-column] [data-chat-composer-surface]');
+    if (!target) throw new Error("Composer missing");
+    const event = new Event(kind, { bubbles: true, cancelable: true });
+    Object.defineProperty(event, kind === "paste" ? "clipboardData" : "dataTransfer", { value: data });
+    target.dispatchEvent(event);
+  }, action);
+}
+
+test("pasting a folder inserts its native path", async ({ page }) => {
+  await openThread(page);
+  await pasteFolder(page);
+  await expect(page.locator('[data-chat-column] [data-composer-chip="mention"]')).toHaveAttribute("data-composer-chip-source", "[My folder](/home/user/projects/My%20folder)");
+});
+
+test("pasting a folder on a remote thread is refused", async ({ page }) => {
+  await openThread(page);
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; world: { threads: Record<string, { card: Record<string, unknown> }> }; emit: (f: unknown) => void } }).__goat2Fake;
+    const card = { ...fake.world.threads["t-copy"]!.card, machine: { nodeId: "m2", name: "Studio" }, cardSeq: 5000 };
+    for (const subId of fake.cardSubs) fake.emit({ type: "card_changed", subId, card });
+  });
+  await expect(page.getByText(/Studio/).first()).toBeVisible();
+  await pasteFolder(page);
+  await expect(page.getByText("Folders can only be referenced on a server running on this computer")).toBeVisible();
+});
+
+for (const action of ["drop", "paste"] as const) {
+  test(`${action} of a file reports unavailable attachments`, async ({ page }) => {
+    await openThread(page);
+    await transferFile(page, action);
+    await expect(page.getByText("This server does not support file attachments.")).toBeVisible();
+  });
+}
+
 test("dropping a folder inserts its native path as a workspace mention", async ({ page }, testInfo) => {
   await openThread(page);
   await dropFolder(page, "/home/user/projects/My folder");

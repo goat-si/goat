@@ -181,6 +181,29 @@ const handlers = (
       },
     ],
     tabMethod(Channels.PREVIEW_CLOSE_TAB_CHANNEL, manager.closeTab),
+    ...([
+      [Channels.PREVIEW_RESERVE_IDLE_CHANNEL, "reserve"],
+      [Channels.PREVIEW_BEGIN_IDLE_CHANNEL, "begin"],
+      [Channels.PREVIEW_REQUEST_CANCEL_IDLE_CHANNEL, "requestCancel"],
+      [Channels.PREVIEW_FINISH_IDLE_CHANNEL, "finish"],
+      [Channels.PREVIEW_CANCEL_IDLE_CHANNEL, "cancel"],
+    ] as const).map(([channel, action]) => [channel, (payload: unknown) => {
+      const input = record(channel, payload);
+      const tabId = tabIdOf(channel, input);
+      const version = input["version"];
+      if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) throw new PreviewIpcPayloadError(channel, "version must be a positive integer");
+      if (action === "reserve") {
+        const guest = input["guest"];
+        if (typeof guest !== "number" || !Number.isSafeInteger(guest) || guest < 1) throw new PreviewIpcPayloadError(channel, "guest must be a positive integer");
+        return manager.reserveIdleTabClose(tabId, guest, version);
+      }
+      const id = input["id"];
+      if (typeof id !== "string" || id.length === 0) throw new PreviewIpcPayloadError(channel, "id must be non-empty");
+      if (action === "begin") return manager.beginIdleTabCleanup(tabId, id, version);
+      if (action === "requestCancel") return manager.requestIdleTabCloseCancel(tabId, id, version);
+      if (action === "finish") return manager.finishIdleTabClose(tabId, id, version);
+      return manager.cancelIdleTabClose(tabId, id, version);
+    }] as const),
     [
       Channels.PREVIEW_REGISTER_WEBVIEW_CHANNEL,
       (payload) => {

@@ -11,9 +11,11 @@ import { isKnownTurnItem, type ThreadCard } from "@goat2/contracts-rs";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useClient, useThread, useThreadView } from "../../../../host/HostProvider.tsx";
 import type { DiffFileStat, LogLine } from "../../../../host/wire.ts";
+import { useWebT } from "../../../../i18n/index.ts";
 import { isImeComposingEvent } from "../../../../ui-state/ime.ts";
 import { useHideTestFiles } from "../../../components/diffs/useHideTestFiles";
 import { RotateCcwIcon } from "../../../components/solar";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import {
   type DiffPanelSelection,
   selectThreadDiffPanelSelection,
@@ -22,9 +24,8 @@ import {
 } from "../../../diffPanelStore";
 import { useClientSettings } from "../../hooks/useSettings";
 import {
-  currentThreadUndoMarker,
   executeCheckpointRollback,
-  isUndoStateValidForThread,
+  readDiffListRestoreSafety,
   useCheckpointRollbackStore,
 } from "../../state/checkpointRollback.ts";
 import {
@@ -302,6 +303,7 @@ export function ChangesFilterToolbar({
 }
 
 export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string; cwd: string | null; visible: boolean }) {
+  const tr = useWebT();
   const client = useClient();
   const [rollbackDialog, setRollbackDialog] = useState<CheckpointRollbackDialogRequest | null>(null);
   useLayoutEffect(() => installReviewHost(client), [client]);
@@ -324,19 +326,10 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
     () => client.getSnapshot().state.cards[threadId] ?? null,
   );
   const defaultSelection = resolveDefaultDiffSelection(card);
-  const activeRunId = (thread.activeRunId ?? null) as RunId | null;
+  const activeRunId = (thread.activeRunId ?? card?.activeRunId ?? null) as RunId | null;
   const workspaceMutationRevision = useWorkspaceMutationRevision(client, cwd);
   const rollbackEpoch = useCheckpointRollbackStore((state) => state.diffEpochByThread[threadId] ?? 0);
   const isReverting = useCheckpointRollbackStore((state) => state.revertingByThread[threadId] === true);
-  const undoState = useCheckpointRollbackStore((state) => state.undoByThread[threadId] ?? null);
-  const completedRunCount = view?.lines
-    ? view.lines.filter((line) => line.type === "run.finished").length
-    : undefined;
-  const currentUndoMarker = currentThreadUndoMarker(card);
-  const visibleUndoState =
-    activeRunId === null && isUndoStateValidForThread(undoState, currentUndoMarker, completedRunCount)
-      ? undoState
-      : null;
 
   // Advances on run start/end, mid-turn file_change/command_execution completions, rollback/undo, and workspace mutations.
   const revision = deriveWorkspaceMutationRevision({
@@ -404,16 +397,47 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
     }));
   };
 
-  const canRollbackViewedTurn =
+  const isRemoteThread = card?.machine != null;
+  const isTurnGitList =
     hostList !== null &&
     hostList.scope === "turn" &&
-    hostList.state === "ready" &&
-    hostList.turn !== undefined &&
-    activeRunId === null;
+    hostList.state !== "not_repository";
 
-  const viewedTurn = canRollbackViewedTurn && hostList.turn !== undefined ? hostList.turn : null;
+  const isLiveTurnDiff = isTurnGitList && activeRunId !== null;
+  const isSealedTurnDiff = isTurnGitList && activeRunId === null && hostList.state === "ready";
+
+  const [sealedAnnouncement, setSealedAnnouncement] = useState("");
+  const wasLiveTurnRef = useRef<{ threadId: string; live: boolean }>({ threadId, live: false });
+  // ratchet-allow react-effect-hooks -- updates persistent polite live-region announcement only on live-to-sealed transition
+  useEffect(() => {
+    const prev = wasLiveTurnRef.current;
+    if (prev.threadId !== threadId) {
+      wasLiveTurnRef.current = { threadId, live: isLiveTurnDiff };
+      setSealedAnnouncement("");
+      return;
+    }
+    if (isLiveTurnDiff) {
+      wasLiveTurnRef.current = { threadId, live: true };
+      setSealedAnnouncement("");
+    } else if (prev.live && isSealedTurnDiff) {
+      wasLiveTurnRef.current = { threadId, live: false };
+      setSealedAnnouncement(tr("changes.status.sealedAnnouncement"));
+    }
+  }, [isLiveTurnDiff, isSealedTurnDiff, threadId, tr]);
+
+  const canShowRestoreButton =
+    !isRemoteThread &&
+    isTurnGitList &&
+    hostList.state === "ready" &&
+    hostList.turn !== undefined;
+  const restoreDisabled = activeRunId !== null || isReverting;
+  const canRollbackViewedTurn = canShowRestoreButton && !restoreDisabled;
+
+  const viewedTurn = canShowRestoreButton && hostList.turn !== undefined ? hostList.turn : null;
   const rollbackButtonLabel =
-    viewedTurn === 0 ? "Restore thread start" : `Restore end of Turn ${viewedTurn}`;
+    viewedTurn === 0
+      ? tr("changes.restore.threadStart")
+      : tr("changes.restore.turn", { turn: viewedTurn ?? 0 });
 
   const openRollbackDialog = () => {
     if (!canRollbackViewedTurn || hostList === null || hostList.turn === undefined) return;
@@ -423,6 +447,7 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
       runId: hostList.runId ?? null,
       source: "changes-panel",
       filesSummary: hostList.totals,
+      restoreSafety: readDiffListRestoreSafety(hostList),
     });
   };
 
@@ -439,28 +464,62 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
     });
   };
 
-  const handleUndo = () => {
-    void executeCheckpointRollback({
-      client,
-      threadId,
-      restoreFiles: true,
-      undo: true,
-      isWorking: activeRunId !== null,
-    });
-  };
+  const turnStatusBadge = isLiveTurnDiff ? (
+    <span
+      data-changes-turn-status="live"
+      className="inline-flex h-5 shrink-0 items-center rounded-md border border-border/70 bg-muted/40 px-1.5 text-[11px] font-medium text-muted-foreground"
+    >
+      {tr("changes.status.liveUpdating")}
+    </span>
+  ) : isSealedTurnDiff ? (
+    <span
+      data-changes-turn-status="sealed"
+      className="inline-flex h-5 shrink-0 items-center rounded-md border border-border/70 bg-muted/40 px-1.5 text-[11px] font-medium text-muted-foreground"
+    >
+      {tr("changes.status.sealed")}
+    </span>
+  ) : null;
 
-  const rollbackButton = canRollbackViewedTurn ? (
+  const rawRestoreButton = canShowRestoreButton ? (
     <button
       type="button"
       data-changes-rollback-turn={String(viewedTurn)}
-      disabled={isReverting}
-      onClick={openRollbackDialog}
-      className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border bg-background px-2 text-xs font-medium text-foreground transition-colors hover:bg-muted/60 disabled:cursor-not-allowed disabled:opacity-50"
+      aria-disabled={restoreDisabled ? "true" : undefined}
+      onClick={(event) => {
+        if (restoreDisabled) {
+          event.preventDefault();
+          return;
+        }
+        openRollbackDialog();
+      }}
+      className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border bg-background px-2 text-xs font-medium text-foreground transition-colors hover:bg-muted/60 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
     >
       <RotateCcwIcon className="size-3 shrink-0" />
-      <span>{isReverting ? "Rolling back…" : rollbackButtonLabel}</span>
+      <span>{isReverting ? tr("changes.restore.rollingBack") : rollbackButtonLabel}</span>
     </button>
   ) : null;
+
+  const rollbackButton =
+    rawRestoreButton && restoreDisabled ? (
+      <Tooltip>
+        <TooltipTrigger render={rawRestoreButton} />
+        <TooltipPopup side="bottom">
+          {isReverting
+            ? tr("changes.restore.restoringTooltip")
+            : tr("changes.restore.stopTurnTooltip")}
+        </TooltipPopup>
+      </Tooltip>
+    ) : (
+      rawRestoreButton
+    );
+
+  const headerTrailing =
+    turnStatusBadge || rollbackButton ? (
+      <div className="flex shrink-0 items-center gap-1.5">
+        {turnStatusBadge}
+        {rollbackButton}
+      </div>
+    ) : null;
 
   const visibleFilterFiles =
     hostList !== null
@@ -476,48 +535,23 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
       data-changes-filter-active={filterActive ? "true" : "false"}
       data-changes-mutation-revision={revision ?? ""}
     >
+      <span className="sr-only" aria-live="polite" data-changes-sealed-live-region="">
+        {sealedAnnouncement}
+      </span>
       {showsFilterToolbar && hostList !== null ? (
         <ChangesFilterToolbar
           threadId={threadId}
           files={hostList.files}
           hideTestFiles={hideTestFiles}
           onSelectFile={handleSelectFile}
-          trailingAction={rollbackButton}
+          trailingAction={headerTrailing}
         />
-      ) : rollbackButton ? (
+      ) : headerTrailing ? (
         <div
           data-changes-checkpoint-bar=""
-          className="flex shrink-0 items-center justify-end border-b border-border/60 bg-background px-2.5 py-1.5 text-xs"
+          className="flex shrink-0 items-center justify-end gap-1.5 border-b border-border/60 bg-background px-2.5 py-1.5 text-xs"
         >
-          {rollbackButton}
-        </div>
-      ) : null}
-      {visibleUndoState !== null ? (
-        <div
-          role="status"
-          data-changes-undo-banner=""
-          className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-muted/40 px-2.5 py-1.5 text-xs text-foreground"
-        >
-          <span className="truncate">{`Restored to ${visibleUndoState.label}.`}</span>
-          <div className="flex shrink-0 items-center gap-2">
-            <button
-              type="button"
-              data-changes-undo-action=""
-              disabled={isReverting || activeRunId !== null}
-              onClick={handleUndo}
-              className="cursor-pointer rounded-md border border-border bg-background px-2 py-0.5 font-medium text-foreground hover:bg-muted/70 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {isReverting ? "Undoing…" : "Undo"}
-            </button>
-            <button
-              type="button"
-              data-changes-undo-dismiss=""
-              onClick={() => useCheckpointRollbackStore.getState().clearUndoAvailable(threadId)}
-              className="cursor-pointer text-muted-foreground hover:text-foreground"
-            >
-              Dismiss
-            </button>
-          </div>
+          {headerTrailing}
         </div>
       ) : null}
       <div className="flex min-h-0 flex-1 flex-col">

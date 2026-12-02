@@ -1,10 +1,10 @@
 // Send-first outbox (docs/structure/30_wire.md "UI outbox", owner 2026-11-28; plan 020 Revision 1 + 5).
 // Entries are keyed by clientRequestId and persisted before anything is sent. Never resent automatically.
-import type { ChatAttachmentInput } from "@goat2/contracts-rs";
+import type { ChatAttachmentInput, MachineRef } from "@goat2/contracts-rs";
 import type { ClientFrame, CommandResult, InputModeKnown } from "./wire.ts";
 
 export type OutboxStatus = "queued" | "sending" | "confirmed" | "unconfirmed" | "failed";
-export interface OutboxTarget { botId?: string; threadId?: string }
+export interface OutboxTarget { botId?: string; threadId?: string; machine?: MachineRef }
 export interface OutboxEntry {
   clientRequestId: string;
   target: OutboxTarget;
@@ -106,6 +106,7 @@ export class Outbox {
       reqId,
       clientRequestId: e.clientRequestId,
       threadId,
+      ...(e.target.machine ? { machine: e.target.machine } : {}),
       text: e.text,
       mode: e.mode,
       ...(e.attachments?.length ? { attachments: e.attachments } : {}),

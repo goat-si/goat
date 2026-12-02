@@ -1835,6 +1835,7 @@ async fn resolve_resend(t: &Harness, id: &ThreadId, key: &str) {
     let request = resend(t, id).unwrap();
     t.host
         .command(ClientFrame::ResolveRequest {
+            machine: None,
             req_id: "r".into(),
             client_request_id: key.into(),
             thread_id: id.clone(),

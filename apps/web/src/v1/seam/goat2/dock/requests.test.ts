@@ -1,7 +1,8 @@
 // Lane F seam tests (needs-you dock): GOAT 2 open requests -> v1 pending shapes, and v1's own answer
 // helpers -> resolve_request bodies.
 import { describe, expect, it } from "vitest";
-import { item } from "../../../../host/fakeHost.ts";
+import { item, line } from "../../../../host/fakeHost.ts";
+import { apply, deriveThread, emptyState, emptyThread, type HostState } from "../../../../host/store.ts";
 import {
   buildPendingUserInputAnswers,
   togglePendingUserInputOptionSelection,
@@ -48,6 +49,82 @@ const questionItem = item("t", "r1", "it-q", T, {
 });
 
 describe("dockRequests", () => {
+  it("loads a runless goat_ask question by its item and request identities", () => {
+    const waiting = item("t", "r1", "item_req_ask", T, { type: "user_input_request", requestId: "req_ask", questions: [{ id: "release", header: "Release", question: "Which release?", options: [{ label: "Hold", description: "Wait" }] }] });
+    let state: HostState = { ...emptyState(), threads: { t: emptyThread("t", "s1") } };
+    for (const event of [
+      line(1, T, { type: "item.completed", runId: "r1", engineLocator: null, item: waiting }),
+      line(2, T, { type: "request.opened", requestId: "req_ask", runId: null, itemId: "item_req_ask", kind: "question", summary: "Which release?" }),
+    ]) state = apply(state, { type: "thread_event", subId: "s1", threadId: "t", line: event }).state;
+    const derived = deriveThread(state.threads.t);
+    const dock = dockRequests(derived.openRequests, derived.requestItems);
+    expect(dock.userInputs[0]?.questions[0]?.options.map((option) => option.label)).toEqual(["Hold"]);
+    expect(dock.unloaded.has("req_ask")).toBe(false);
+  });
+  it("does not match a runless request to an item belonging to a different request", () => {
+    const waiting = item("t", "r1", "item_req_ask", T, { type: "user_input_request", requestId: "other", questions: [{ id: "release", header: "Release", question: "Which release?", options: [{ label: "Hold", description: "Wait" }] }] });
+    let state: HostState = { ...emptyState(), threads: { t: emptyThread("t", "s1") } };
+    for (const event of [
+      line(1, T, { type: "item.completed", runId: "r1", engineLocator: null, item: waiting }),
+      line(2, T, { type: "request.opened", requestId: "req_ask", runId: null, itemId: "item_req_ask", kind: "question", summary: "Which release?" }),
+    ]) state = apply(state, { type: "thread_event", subId: "s1", threadId: "t", line: event }).state;
+    const derived = deriveThread(state.threads.t);
+    expect(dockRequests(derived.openRequests, derived.requestItems).unloaded.has("req_ask")).toBe(true);
+  });
+  it("leaves an ambiguous runless request unloaded", () => {
+    const question = { type: "user_input_request" as const, requestId: "req_ask", questions: [{ id: "q", header: "Question", question: "Choose?", options: [{ label: "Hold", description: "Wait" }] }] };
+    let state: HostState = { ...emptyState(), threads: { t: emptyThread("t", "s1") } };
+    for (const event of [
+      line(1, T, { type: "item.completed", runId: "r1", engineLocator: null, item: item("t", "r1", "same", T, question) }),
+      line(2, T, { type: "item.completed", runId: "r2", engineLocator: null, item: item("t", "r2", "same", T, question) }),
+      line(3, T, { type: "request.opened", requestId: "req_ask", runId: null, itemId: "same", kind: "question", summary: "Choose?" }),
+    ]) state = apply(state, { type: "thread_event", subId: "s1", threadId: "t", line: event }).state;
+    const derived = deriveThread(state.threads.t);
+    expect(dockRequests(derived.openRequests, derived.requestItems).unloaded.has("req_ask")).toBe(true);
+  });
+  it("renders a host request using its referenced engine item despite different request IDs", () => {
+    const approval = item("t", "r1", "item-1", T, { type: "approval_request", requestId: "codex:1:0", requestKind: "command", prompt: "echo hello", options: [{ decision: "accept", label: "Approve" }, { decision: "decline", label: "Decline" }] });
+    let state: HostState = { ...emptyState(), threads: { t: emptyThread("t", "s1") } };
+    for (const event of [
+      line(1, T, { type: "item.completed", runId: "r1", engineLocator: null, item: approval }),
+      line(2, T, { type: "request.opened", requestId: "req_host", runId: "r1", itemId: "item-1", kind: "approval", summary: "Run command?" }),
+    ]) {
+      state = apply(state, { type: "thread_event", subId: "s1", threadId: "t", line: event }).state;
+    }
+    const derived = deriveThread(state.threads.t);
+    const dock = dockRequests(derived.openRequests, derived.requestItems);
+    expect(dock.approvals[0]?.requestId).toBe("req_host");
+    expect(dock.approvals[0]?.options?.map((option) => option.label)).toEqual(["Approve", "Decline"]);
+    expect(dock.unloaded.has("req_host")).toBe(false);
+  });
+  it("correlates questions by run and item, including when an engine reuses an item ID", () => {
+    const old = item("t", "old", "same", T, { type: "user_input_request", requestId: "old-native", questions: [{ id: "old", header: "Old", question: "Old?", options: [] }] });
+    const current = item("t", "new", "same", T, { type: "user_input_request", requestId: "native:1", questions: [{ id: "q", header: "New", question: "Choose?", options: [{ label: "Yes", description: "Proceed" }], allowCustomAnswer: true }] });
+    let state: HostState = { ...emptyState(), threads: { t: emptyThread("t", "s1") } };
+    for (const event of [
+      line(1, T, { type: "item.completed", runId: "new", engineLocator: null, item: current }),
+      line(2, T, { type: "item.completed", runId: "old", engineLocator: null, item: old }),
+      line(3, T, { type: "request.opened", requestId: "req_question", runId: "new", itemId: "same", kind: "question", summary: "Choose?" }),
+    ]) state = apply(state, { type: "thread_event", subId: "s1", threadId: "t", line: event }).state;
+    const derived = deriveThread(state.threads.t);
+    const dock = dockRequests(derived.openRequests, derived.requestItems);
+    expect(dock.userInputs[0]).toMatchObject({ requestId: "req_question", questions: [{ id: "q", question: "Choose?", allowCustomAnswer: true }] });
+    expect(dock.unloaded.has("req_question")).toBe(false);
+    const missing = dockRequests([{ requestId: "req_other", runId: "other", itemId: "same", kind: "question", summary: "Choose?" }], derived.requestItems);
+    expect(missing.unloaded.has("req_other")).toBe(true);
+  });
+  it.each(["command", "file-change", "mcp-elicitation"] as const)("projects a mismatched %s approval under the host ID", (requestKind) => {
+    const waiting = item("t", "r1", "item-1", T, { type: "approval_request", requestId: "provider:1", requestKind, prompt: "Approve?", options: [{ decision: "accept", label: "Approve" }, { decision: "decline", label: "Decline" }] });
+    let state: HostState = { ...emptyState(), threads: { t: emptyThread("t", "s1") } };
+    for (const event of [
+      line(1, T, { type: "item.completed", runId: "r1", engineLocator: null, item: waiting }),
+      line(2, T, { type: "request.opened", requestId: "req_host", runId: "r1", itemId: "item-1", kind: "approval", summary: "Approve?" }),
+    ]) state = apply(state, { type: "thread_event", subId: "s1", threadId: "t", line: event }).state;
+    const derived = deriveThread(state.threads.t);
+    const dock = dockRequests(derived.openRequests, derived.requestItems);
+    expect(dock.approvals[0]).toMatchObject({ requestId: "req_host", requestKind, options: [{ decision: "accept" }, { decision: "decline" }] });
+    expect(dock.unloaded.has("req_host")).toBe(false);
+  });
   const open = [
     { requestId: "req-q", runId: "r1", itemId: "it-q", kind: "question" as const, summary: "Which release?", at: T },
     { requestId: "req-a", runId: "r1", itemId: "it-a", kind: "approval" as const, summary: "Run checks?", at: T },
@@ -99,6 +176,28 @@ describe("dockRequests", () => {
       "Reviewer fixes nits",
       "Stays open",
     ]);
+  });
+
+  it("exposes recovered message mode while keeping the question dismissible", () => {
+    const request = { ...open[0]!, responseMode: "message" as const, resumedAfterRestart: true };
+    const result = dockRequests([request], { "req-q": questionItem });
+    expect(result.userInputs[0]).toMatchObject({ responseMode: "message", responseCapability: "live", resumedAfterRestart: true, dismissible: true });
+    expect(resolveBody("req-q", { release: "Hold" }, result)).toEqual({ outcome: "answered", answers: { release: "Hold" } });
+  });
+  it("projects a recovered mismatched-ID question with its restart fields", () => {
+    const waiting = item("t", "r1", "it-q", T, { type: "user_input_request", requestId: "provider:1", questions: [{ id: "release", header: "Release", question: "Which release?", options: [{ label: "Hold", description: "Wait" }] }] });
+    let state: HostState = { ...emptyState(), threads: { t: emptyThread("t", "s1") } };
+    const request = { requestId: "req-q", runId: "r1", itemId: "it-q", kind: "question" as const, summary: "Which release?", restartQuestions: [{ id: "release", header: "Release", question: "Which release?", options: [{ label: "Hold", description: "Wait" }] }] };
+    for (const event of [
+      line(1, T, { type: "item.completed", runId: "r1", engineLocator: null, item: waiting }),
+      line(2, T, { type: "request.opened", ...request }),
+      line(3, T, { type: "request.opened", ...request, responseMode: "message", resumedAfterRestart: true }),
+    ]) state = apply(state, { type: "thread_event", subId: "s1", threadId: "t", line: event }).state;
+    const derived = deriveThread(state.threads.t);
+    expect(derived.openRequests[0]).toMatchObject({ restartQuestions: request.restartQuestions, responseMode: "message", resumedAfterRestart: true });
+    const dock = dockRequests(derived.openRequests, derived.requestItems);
+    expect(dock.userInputs[0]).toMatchObject({ requestId: "req-q", responseMode: "message", resumedAfterRestart: true });
+    expect(resolveBody("req-q", { release: "Hold" }, dock)).toEqual({ outcome: "answered", answers: { release: "Hold" } });
   });
 
   it("surfaces requiredProfile metadata on decision requests while keeping choice-only validation", () => {

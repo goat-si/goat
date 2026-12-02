@@ -1,0 +1,150 @@
+{
+  "$defs": {
+    "ProjectCloneFailureReason": {
+      "enum": [
+        "authentication_failed",
+        "host_key_unverified",
+        "remote_unreachable",
+        "path_already_exists",
+        "invalid_url",
+        "destination_outside_allowed_roots",
+        "destination_not_empty",
+        "destination_not_directory",
+        "clone_in_progress",
+        "project_conflict",
+        "git_unavailable",
+        "timeout",
+        "cancelled",
+        "clone_failed"
+      ],
+      "type": "string"
+    },
+    "ProjectClonePhase": {
+      "enum": [
+        "running",
+        "done",
+        "failed",
+        "cancelled"
+      ],
+      "type": "string"
+    },
+    "ProjectCloneSnapshot": {
+      "properties": {
+        "cloneId": {
+          "type": "string"
+        },
+        "destinationPath": {
+          "type": "string"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "endedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "errorReason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectCloneFailureReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "percent": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "phase": {
+          "$ref": "#/$defs/ProjectClonePhase"
+        },
+        "projectId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "remoteUrl": {
+          "type": "string"
+        },
+        "sequence": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stage": {
+          "$ref": "#/$defs/ProjectCloneStage"
+        },
+        "stalled": {
+          "type": "boolean"
+        },
+        "startedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cloneId",
+        "remoteUrl",
+        "destinationPath",
+        "phase",
+        "stage",
+        "stalled",
+        "startedAt",
+        "sequence"
+      ],
+      "type": "object"
+    },
+    "ProjectCloneStage": {
+      "enum": [
+        "connecting",
+        "counting",
+        "receiving",
+        "resolving",
+        "checkout"
+      ],
+      "type": "string"
+    },
+    "ProjectId": {
+      "description": "A project the thread belongs to (card index column).",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "cloneId": {
+      "type": "string"
+    },
+    "snapshot": {
+      "$ref": "#/$defs/ProjectCloneSnapshot"
+    }
+  },
+  "required": [
+    "cloneId",
+    "snapshot"
+  ],
+  "title": "ProjectCloneStarted",
+  "type": "object"
+}

@@ -12,6 +12,7 @@ import { deriveRevertTurnCountByUserMessageId } from "../../../sessionRevert.ts"
 import { deriveTimelineEntriesFromVisibleTurnItems } from "../../../session-logic.ts";
 import { ChangedFilesCard } from "../../components/chat/ChangedFilesTree.tsx";
 import { buildTurnDiffTree } from "../../components/chat/turnDiffTree.ts";
+import { turnDiffFromHost } from "./turnDiffFromHost.ts";
 import {
   FileChangeInlineDiff,
   InlineDiffErrorBoundary,
@@ -70,6 +71,7 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
     events.push(makeLine(6, t, { type: "input.accepted", inputId: "next-user", from: { kind: "user" }, mode: "followup", text: "Next", clientRequestId: "next-user" }));
     events.push(makeLine(7, t, { type: "input.delivered", inputId: "next-user", runId: "r-live", as: "followup", outcome: "accepted" }));
     const projected = projectGoat2Lines("t-1", events);
+    expect(projected.runs.at(-1)?.runId).toBe("r-live");
     const hostTurns = [{ turn: 7, runId: "r-old", status: "ready" as const, commit: "abc", capturedAt: t }];
     const summaries = deriveTurnDiffSummaries(projected.visibleTurnItems, projected.runs, "/repo", hostTurns);
     expect(summaries.map((summary) => [summary.runId, summary.checkpointTurnCount])).toEqual([["r-old", 7]]);
@@ -145,6 +147,35 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
     expect(known!.filesTotal).toEqual({ count: 3, additions: 10, deletions: 5 });
   });
 
+  it("uses the matching host turn's per-file stats and rejects a different run", () => {
+    const t = "2026-11-30T00:00:00.000Z";
+    const projected = projectGoat2Lines("t", [
+      makeLine(1, t, { type: "run.started", runId: "r", inputIds: [], generation: 1, engineRef: null }),
+      makeLine(2, t, { type: "item.completed", runId: "r", engineLocator: null, item: makeItem("t", "r", "edit", t, { type: "file_change", fileName: "a.ts", additions: 1, deletions: 1 }) }),
+      makeLine(3, t, { type: "run.finished", runId: "r", outcome: "completed" }),
+    ]);
+    const summary = toTimelineTurnDiffSummaries(deriveTurnDiffSummaries(projected.visibleTurnItems, projected.runs))[0]!;
+    const list = { scope: "turn" as const, state: "ready" as const, runId: "r", files: [{ path: "a.ts", previousPath: null, additions: 8, deletions: 3 }, { path: "image.bin", previousPath: null, additions: 0, deletions: 0 }], totals: { count: 2, additions: 8, deletions: 3 }, turns: [] };
+    const updated = turnDiffFromHost(summary, list);
+    expect(updated.files[0]).toMatchObject({ path: "a.ts", additions: 8, deletions: 3 });
+    expect(updated.files[1]).toMatchObject({ path: "image.bin", additions: undefined, deletions: undefined });
+    expect(updated.filesTotal).toEqual({ count: 2, additions: undefined, deletions: undefined });
+    expect(turnDiffFromHost(summary, { ...list, runId: "other" })).toBe(summary);
+  });
+
+  it("keeps a finished answer eligible for host-only changes without inventing a rollback checkpoint", () => {
+    const t = "2026-11-30T00:00:00.000Z";
+    const projected = projectGoat2Lines("t", [
+      makeLine(1, t, { type: "run.started", runId: "r", inputIds: [], generation: 1, engineRef: null }),
+      makeLine(2, t, { type: "item.completed", runId: "r", engineLocator: null, item: makeItem("t", "r", "final", t, { type: "assistant_message", messageId: "final", text: "Done", streaming: false }) }),
+      makeLine(3, t, { type: "run.finished", runId: "r", outcome: "completed" }),
+    ]);
+    const [summary] = toTimelineTurnDiffSummaries(deriveTurnDiffSummaries(projected.visibleTurnItems, projected.runs));
+    expect(summary).toMatchObject({ checkpointTurnCount: -1, status: "stale", files: [] });
+    const list = { scope: "turn" as const, state: "ready" as const, runId: "r", files: [{ path: "command.txt", previousPath: null, additions: 2, deletions: 1 }], totals: { count: 1, additions: 2, deletions: 1 }, turns: [] };
+    expect(turnDiffFromHost(summary!, list).files).toMatchObject([{ path: "command.txt", additions: 2, deletions: 1 }]);
+  });
+
   it("builds the v1 compact hierarchy and omits incomplete directory totals", () => {
     const files = Array.from({ length: 26 }, (_, i) => ({ path: `packages/shared/deep/${i % 2 ? "components" : "state"}/file-${i}.${i % 2 ? "tsx" : "ts"}`, kind: "update", additions: i === 0 ? undefined : 2, deletions: i === 0 ? undefined : 1 }));
     const tree = buildTurnDiffTree([...files, { path: "README.md", kind: "update", additions: 1, deletions: 0 }, { path: "LICENSE", kind: "update", additions: 0, deletions: 1 }]);
@@ -158,8 +189,6 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
     const openDiff = vi.fn();
     const files = Array.from({ length: 205 }, (_, index) => ({ path: `file-${index}.txt`, kind: "update", additions: 1, deletions: 0 }));
     const host = render(createElement(ChangedFilesCard, { runId: RunId.make("r-preview"), files, totals: { count: 205, additions: 205, deletions: 0 }, allDirectoriesExpanded: false, resolvedTheme: "light", onToggleAllDirectories: vi.fn(), onOpenTurnDiff: openDiff }));
-    expect(host.querySelectorAll("[data-changed-file-row]")).toHaveLength(0);
-    act(() => host.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!.click());
     expect(host.querySelectorAll("[data-changed-file-row]")).toHaveLength(200);
     const more = [...host.querySelectorAll("button")].find((button) => button.textContent?.includes("5 more files in the full diff"));
     expect(more).toBeDefined();
@@ -194,8 +223,6 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
     );
 
     expect(host.textContent).toContain("2 changed files");
-    expect(host.querySelector('[data-changed-file-row="README.md"]')).toBeNull();
-    act(() => host.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!.click());
     expect(host.querySelector('[data-changed-file-row="README.md"]')).not.toBeNull();
     const fileBtn = host.querySelector<HTMLButtonElement>('[data-changed-file-row="src/app.ts"]');
     expect(fileBtn).not.toBeNull();
@@ -300,8 +327,6 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
       }),
     );
 
-    expect(host.querySelector('[data-changed-file-row="src/a.ts"]')).toBeNull();
-    act(() => host.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!.click());
     expect(host.querySelector('[data-changed-file-row="src/a.ts"]')).toBeNull();
     const src = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.includes("src"));
     act(() => src!.click());

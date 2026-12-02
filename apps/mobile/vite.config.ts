@@ -4,6 +4,7 @@ import { defineConfig, normalizePath } from "vite-plus";
 import "vite-plus/test/config";
 
 const reactTests = [
+  "src/features/workspace/LibraryTabScreen.test.tsx",
   "src/features/review/useReviewDiffData.test.tsx",
   "src/components/ui/ListToggleRow.test.tsx",
   "src/features/threads/AssistantMarkdownBlocks.direction.test.tsx",
@@ -11,6 +12,7 @@ const reactTests = [
   "src/features/threads/ChildApprovalContext.test.tsx",
   "src/components/FilePreviewModal.test.tsx",
   "src/features/usage/UsageLimitDetails.test.tsx",
+  "src/features/usage/UsageRouteScreen.test.tsx",
   "src/features/usage/UsageLimitsPooled.test.tsx",
   "src/features/keyboard/keyboardControllerState.test.tsx",
   "src/features/settings/ClaudeAccountControls.test.tsx",
@@ -160,6 +162,8 @@ const reactTests = [
   "src/features/goat-bot/useMobileGoatBotSession.offline.test.tsx",
   "src/features/goat-bot/useReplying.test.tsx",
   "src/features/settings/MemorySyncDiagnostics.test.tsx",
+  "src/features/settings/MemoryV2Screen.test.tsx",
+  "src/features/settings/SettingsMemoryRouteScreen.goat2.test.tsx",
   "src/features/settings/ConversationMemorySettings.test.tsx",
   "src/features/settings/SettingsDecisionInboxRouteScreen.test.tsx",
   "src/features/settings/SettingsGoatBotRouteScreen.test.tsx",

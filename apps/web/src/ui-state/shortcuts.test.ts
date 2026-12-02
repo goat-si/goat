@@ -942,6 +942,17 @@ describe("W8-4 GOAT 1 daily shortcut parity & custom keybindings dispatch", () =
     await Promise.resolve();
     expect(confirmFn).toHaveBeenCalledTimes(1);
     expect(commands).toEqual([]);
+
+    // Cmd+U toggles Usage screen (works in composer/contenteditable, guarded in overlay/terminal).
+    const usageEvt = dispatchableEvent("u", { metaKey: true, code: "KeyU" });
+    expect(dispatchDailyShortcut(usageEvt, deps)).toBe(true);
+    expect(patches.at(-1)).toEqual({ mode: "usage" });
+    expect(dispatchDailyShortcut(usageEvt, { ...deps, state: { ...deps.state, ui: { ...deps.state.ui, mode: "usage" } } })).toBe(true);
+    expect(patches.at(-1)).toEqual({ mode: "threads" });
+    expect(resolveDailyShortcut(keyEvent("u", { metaKey: true, code: "KeyU" }), macCtx({ inContentEditable: true }))).toEqual({ type: "open_usage" });
+    expect(resolveDailyShortcut(keyEvent("u", { ctrlKey: true, code: "KeyU" }), macCtx({ platform: "Win32" }))).toEqual({ type: "open_usage" });
+    expect(resolveDailyShortcut(keyEvent("u", { metaKey: true, code: "KeyU" }), macCtx({ hasOverlay: true }))).toBeNull();
+    expect(resolveDailyShortcut(keyEvent("u", { metaKey: true, code: "KeyU" }), macCtx({ inTerminal: true }))).toBeNull();
   });
 
   it("resolves sidebar.toggleActivity (Opt+Cmd+U / Ctrl+Alt+U and custom rebind) with overlay, terminal, and IME guards", () => {

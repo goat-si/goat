@@ -46,6 +46,8 @@ import type { MemoryStatusSnapshot } from "./MemoryStatusSnapshot.ts";
 import type { OpenCodexSyncResult } from "./OpenCodexSyncResult.ts";
 import type { PhoneInvite } from "./PhoneInvite.ts";
 import type { Project } from "./Project.ts";
+import type { ProjectCloneActionResult } from "./ProjectCloneActionResult.ts";
+import type { ProjectCloneStarted } from "./ProjectCloneStarted.ts";
 import type { ProjectCreateResult } from "./ProjectCreateResult.ts";
 import type { ProjectOpened } from "./ProjectOpened.ts";
 import type { ProjectSearchContentsResult } from "./ProjectSearchContentsResult.ts";
@@ -80,7 +82,7 @@ import type { WorktreeInventory } from "./WorktreeInventory.ts";
 import type { WorktreeMcpHandoffResult } from "./WorktreeMcpHandoffResult.ts";
 import type { WorktreeRemoval } from "./WorktreeRemoval.ts";
 
-export type CommandValue = { machineNewThreadOptions?: MachineNewThreadOptions, worktreeInventory?: WorktreeInventory, worktreeRemoval?: WorktreeRemoval, storageCleanupReport?: StorageCleanupReport, threadWorkspaceStatus?: ThreadWorkspaceStatus, threadWorkspaceRestore?: ThreadWorkspaceRestoreResult,
+export type CommandValue = { projectCloneStarted?: ProjectCloneStarted, projectCloneAction?: ProjectCloneActionResult, machineNewThreadOptions?: MachineNewThreadOptions, worktreeInventory?: WorktreeInventory, worktreeRemoval?: WorktreeRemoval, storageCleanupReport?: StorageCleanupReport, threadWorkspaceStatus?: ThreadWorkspaceStatus, threadWorkspaceRestore?: ThreadWorkspaceRestoreResult,
 /**
  * Result of revert_checkpoint.
  */

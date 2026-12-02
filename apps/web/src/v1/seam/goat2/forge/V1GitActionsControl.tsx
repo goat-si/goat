@@ -80,6 +80,15 @@ export interface V1GitActionsControlProps {
   readonly workspaceMutationId?: string | null | undefined;
   readonly onOpenChanges?: (() => void) | undefined;
   readonly onOpenPullRequest?: ((pr: PullRequestSummary) => void) | undefined;
+  readonly onStatusChange?: ((snapshot: GitStatusSnapshot) => void) | undefined;
+}
+
+export interface GitStatusSnapshot {
+  readonly scope: string;
+  readonly enabled: boolean;
+  readonly status: GitStatusResult | null;
+  readonly error: string | null;
+  readonly pending: boolean;
 }
 
 interface PendingDefaultBranchAction {
@@ -201,6 +210,7 @@ export function V1GitActionsControl({
   workspaceMutationId = null,
   onOpenChanges,
   onOpenPullRequest,
+  onStatusChange,
 }: V1GitActionsControlProps) {
   const client = useOptionalHostClient();
   const { port, enabled, version } = useForgePort(client);
@@ -284,8 +294,18 @@ export function V1GitActionsControl({
     port,
   ]);
 
-  if (!enabled || !gitCwd) return null;
-  if (gitStatus !== null && !gitStatus.isRepo) return null;
+  // ratchet-allow react-effect-hooks -- publish only the status associated with the current thread and cwd
+  useEffect(() => {
+    onStatusChange?.({ scope: currentScope, enabled, status: enabled ? gitStatus : null,
+      error: enabled ? statusError : null, pending: enabled && !!gitCwd && !gitStatus && !statusError });
+  }, [onStatusChange, currentScope, enabled, gitCwd, gitStatus, statusError]);
+
+  if (!gitCwd) return null;
+  if (!enabled) return isPanel ? <div className="mx-2 my-2 text-xs text-muted-foreground">Version control unavailable</div> : null;
+  if (isPanel && statusError) return <div role="alert" className="mx-2 my-2 flex items-center gap-2 text-xs text-muted-foreground">
+    <span className="min-w-0 flex-1">{statusError}</span><ThreadDetailsControl size="xs" variant="ghost" onClick={() => { setStatusEntry({ scope: currentScope, status: null, error: null }); setReloadTick((tick) => tick + 1); }}>Retry</ThreadDetailsControl>
+  </div>;
+  if (gitStatus !== null && !gitStatus.isRepo) return isPanel ? <div className="mx-2 my-2 text-xs text-muted-foreground">No Git repository</div> : null;
   if (compact && !isBusy) return null;
 
   const isDefaultRef = gitStatus?.isDefaultRef ?? false;

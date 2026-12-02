@@ -984,6 +984,55 @@
       "description": "A run: one batch of inputs sent to the engine until the answer ends.",
       "type": "string"
     },
+    "ScreenCallMeta": {
+      "description": "A privacy-limited receipt for one answered screen operation.",
+      "properties": {
+        "durationMs": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "errorCode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "type": "string"
+        },
+        "outcome": {
+          "type": "string"
+        },
+        "shortcut": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subject": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScreenTargetLabel"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "verb": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "method",
+        "verb",
+        "outcome",
+        "durationMs"
+      ],
+      "type": "object"
+    },
     "ScreenCellActionKind": {
       "anyOf": [
         {
@@ -1066,6 +1115,15 @@
         "actionCount": {
           "format": "double",
           "type": "number"
+        },
+        "calls": {
+          "items": {
+            "$ref": "#/$defs/ScreenCallMeta"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "cellId": {
           "type": "string"
@@ -1515,6 +1573,13 @@
         },
         "requestId": {
           "$ref": "#/$defs/RequestId"
+        },
+        "restartMessageEligible": {
+          "description": "Durable producer evidence that every source question had text and the request was not\nmade by a provider-native subagent. Absent/false fails closed during host recovery.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "type": {
           "const": "user_input_request",

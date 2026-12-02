@@ -179,6 +179,7 @@ export type SidebarVirtualItem =
 export interface BuildSidebarVirtualItemsInput {
   readonly priorityRows: ReadonlyArray<EnvironmentThreadShell>;
   readonly pinnedRows: ReadonlyArray<EnvironmentThreadShell>;
+  readonly activeRows: ReadonlyArray<EnvironmentThreadShell>;
   readonly snoozedRows: ReadonlyArray<EnvironmentThreadShell>;
   readonly visibleSnoozed: ReadonlyArray<EnvironmentThreadShell>;
   readonly snoozedOpen: boolean;
@@ -213,6 +214,7 @@ export function buildSidebarVirtualItems(input: BuildSidebarVirtualItemsInput): 
     items.push({ kind: "pinned-header", key: "pinned-header" });
     for (const thread of input.pinnedRows) pushThread(thread, "pinned");
   }
+  for (const thread of input.activeRows) pushThread(thread, "active");
   items.push({
     kind: "settled-header",
     key: "settled-shelf-header",
@@ -269,6 +271,7 @@ function escapeAttrValue(value: string): string {
 }
 
 export interface ThreadSidebarVirtualListProps {
+  readonly rowLayout?: "auto" | "two-line" | "one-line";
   readonly items: ReadonlyArray<SidebarVirtualItem>;
   readonly orderedThreadIds: ReadonlyArray<string>;
   readonly activeKey: string | null;
@@ -402,7 +405,7 @@ export function ThreadSidebarVirtualList(props: ThreadSidebarVirtualListProps) {
       data-goat2-thread-list-virtualized="true"
       data-dragging-pin={props.draggingPinKey !== null ? "" : undefined}
       onKeyDown={handleKeyDown}
-      className="relative flex min-h-0 flex-1 flex-col"
+      className="relative flex min-h-0 min-w-0 flex-1 flex-col"
     >
       <LegendList<SidebarVirtualItem>
         ref={listRef}
@@ -412,7 +415,7 @@ export function ThreadSidebarVirtualList(props: ThreadSidebarVirtualListProps) {
         itemsAreEqual={virtualItemsAreEqual}
         extraData={props.extraData}
         recycleItems={false}
-        estimatedItemSize={ESTIMATED_THREAD_ROW_SIZE}
+        estimatedItemSize={props.rowLayout === "one-line" ? 37 : ESTIMATED_THREAD_ROW_SIZE}
         estimatedListSize={ESTIMATED_SIDEBAR_LIST_SIZE}
         drawDistance={VIRTUAL_DRAW_DISTANCE}
         {...(alwaysRenderKeys.length > 0 ? { alwaysRender: { keys: alwaysRenderKeys } } : {})}

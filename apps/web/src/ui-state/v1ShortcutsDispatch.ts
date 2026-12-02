@@ -365,6 +365,11 @@ export function dispatchDailyShortcut(
       });
       return true;
 
+    case "open_usage":
+      event.preventDefault();
+      deps.setUi({ mode: cur.ui.mode === "usage" ? "threads" : "usage" });
+      return true;
+
     case "jump_slot": {
       // In Threads mode with visible thread rows (or derived collapsed-sidebar order), Cmd+1..9 jumps to the Nth thread.
       if (cur.ui.mode === "threads") {

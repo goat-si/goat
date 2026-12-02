@@ -1361,6 +1361,11 @@ impl Translator {
                 .structured_question(event)
                 .map(|(question, _)| question);
             TurnItemBody::UserInputRequest {
+                restart_message_eligible: question
+                    .as_ref()
+                    .map(|q| !q.question.trim().is_empty())
+                    .unwrap_or(!summary.trim().is_empty())
+                    .then_some(true),
                 request_id,
                 questions: vec![question.unwrap_or(UserInputQuestion {
                     id: id.into(),

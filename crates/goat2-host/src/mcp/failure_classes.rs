@@ -45,6 +45,10 @@ const fn fixable(code: ErrorCode) -> FailureClass {
 /// The class of a failure literal (its reason), if known.
 pub(crate) fn class_of(reason: &str) -> Option<FailureClass> {
     Some(match reason {
+        "save_panel_restricted" | "security_prompt" | "foreground_denied" => {
+            before(PermissionDenied)
+        }
+        "pointer_busy" => before(Conflict),
         // OrchestratorMcpFailure
         "capability_denied" => before(PermissionDenied),
         "runtime_mode_escalation_denied" => before(PermissionDenied),
@@ -397,6 +401,18 @@ mod tests {
             class_of("run_not_found"),
             Some(before(ErrorCode::FailedPrecondition))
         );
+    }
+
+    #[test]
+    fn structured_cua_refusals_are_before_effects() {
+        for code in [
+            "save_panel_restricted",
+            "security_prompt",
+            "foreground_denied",
+        ] {
+            assert_eq!(class_of(code), Some(before(ErrorCode::PermissionDenied)));
+        }
+        assert_eq!(class_of("pointer_busy"), Some(before(ErrorCode::Conflict)));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 // The peer router (R-D S13; owner and lane E conditions, 2026-11-30).
 use super::*;
-use crate::ws::peer::{Peer, PeerAccess, PeerCapability, PEER_CARDS_PATH, peer_io, peer_router, serve_peers};
+use crate::ws::peer::{Peer, PeerAccess, PeerCapability, PEER_CARDS_PATH, PEER_THREAD_PATH, peer_io, peer_router, serve_peers};
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -36,6 +36,9 @@ async fn dial(
     assert_eq!(hello["type"], "mesh_hello", "{hello}");
     assert_eq!(hello["machine"]["nodeId"], "this-host");
     assert_eq!(hello["hello"]["protocolVersion"], crate::ws::peer::MESH_PROTOCOL);
+    if path == PEER_THREAD_PATH {
+        assert!(hello["hello"]["capabilities"].as_array().unwrap().iter().any(|c| c == "ui_thread_view/1"));
+    }
     Ok(ws)
 }
 
@@ -54,6 +57,223 @@ async fn next_frame(ws: &mut PeerSocket) -> Option<Value> {
             return Some(frame);
         }
     }
+}
+
+struct ThreadPeerHost {
+    inner: Arc<Fake>,
+    binding: std::sync::Mutex<Option<String>>,
+}
+
+#[async_trait::async_trait]
+impl WsHost for ThreadPeerHost {
+    fn ui_token(&self) -> String {
+        self.inner.ui_token()
+    }
+    fn store(&self) -> Arc<dyn crate::store::ThreadStore> {
+        self.inner.store()
+    }
+    fn bots(&self) -> Vec<crate::api::BotProfile> {
+        self.inner.bots()
+    }
+    fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {
+        self.inner.watch_cards()
+    }
+    fn watch_thread(
+        &self,
+        id: &ThreadId,
+    ) -> (
+        broadcast::Receiver<ThreadLive>,
+        Vec<crate::api::StreamingItem>,
+    ) {
+        self.inner.watch_thread(id)
+    }
+    fn live_streams(&self, id: &ThreadId, streams: &[u64]) -> std::collections::HashSet<u64> {
+        self.inner.live_streams(id, streams)
+    }
+    fn running_items(&self, id: &ThreadId) -> Vec<Arc<TurnItem>> {
+        self.inner.running_items(id)
+    }
+    fn item_is_running(&self, id: &ThreadId, item: &Arc<TurnItem>) -> bool {
+        self.inner.item_is_running(id, item)
+    }
+    async fn command(&self, command: crate::api::Command) -> crate::api::CommandReply {
+        self.inner.command(command).await
+    }
+    fn this_machine(&self) -> Option<MachineRef> {
+        self.inner.this_machine()
+    }
+    fn peer_device_id(&self, node: &str) -> Option<String> {
+        (node == "p")
+            .then(|| self.binding.lock().unwrap().clone())
+            .flatten()
+    }
+}
+
+#[tokio::test]
+async fn peer_thread_requires_bound_membership_and_serves_local_replay_and_pages() {
+    let (_dir, inner, url) = setup().await;
+    let host = Arc::new(ThreadPeerHost {
+        inner: inner.clone(),
+        binding: std::sync::Mutex::new(None),
+    });
+    let access = PeerAccess::new("self");
+    access.set_members(members(&["p", "unbound"]));
+    let (streams, rx) = mpsc::channel(8);
+    tokio::spawn(serve_peers(
+        rx,
+        peer_router(host.clone(), access.clone(), WsOptions::default()),
+    ));
+    assert!(dial(&streams, "p", PEER_THREAD_PATH).await.is_err());
+    *host.binding.lock().unwrap() = Some("  ".into());
+    assert!(dial(&streams, "p", PEER_THREAD_PATH).await.is_err());
+    *host.binding.lock().unwrap() = Some("device-p".into());
+    assert!(dial(&streams, "unbound", PEER_THREAD_PATH).await.is_err());
+    assert!(dial(&streams, "stranger", PEER_THREAD_PATH).await.is_err());
+    let http = url
+        .replace("ws://", "http://")
+        .replace("/ws", PEER_THREAD_PATH);
+    assert_eq!(
+        reqwest::Client::new()
+            .get(http)
+            .bearer_auth("secret")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+
+    let mut ws = dial(&streams, "p", PEER_THREAD_PATH).await.unwrap();
+    let id = ThreadId::from("t");
+    let epoch = inner.store.thread_epoch(&id).unwrap();
+    for _ in 0..3 {
+        inner
+            .store
+            .append(&id, vec![LogEvent::ThreadChanged(Box::default())])
+            .unwrap();
+    }
+    ws.send(ClientMessage::Text(json!({"type":"subscribe_thread","subId":"s","threadId":"t","after":{"epoch":epoch,"seq":2}}).to_string().into())).await.unwrap();
+    assert_eq!(next_frame(&mut ws).await.unwrap()["line"]["seq"], 3);
+    assert_eq!(next_frame(&mut ws).await.unwrap()["line"]["seq"], 4);
+    assert_eq!(
+        next_frame(&mut ws).await.unwrap()["type"],
+        "thread_caught_up"
+    );
+    assert_eq!(next_frame(&mut ws).await.unwrap()["text"], "hello");
+    inner
+        .lines
+        .send(ThreadLive::Text {
+            stream: 1,
+            item_id: ItemId::from("item"),
+            stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
+            offset: 5,
+            text: "!".into(),
+        })
+        .unwrap();
+    assert_eq!(next_frame(&mut ws).await.unwrap()["offset"], 5);
+    ws.send(ClientMessage::Text(
+        json!({"type":"resync_item","subId":"s","itemId":"item"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(next_frame(&mut ws).await.unwrap()["text"], "hello!");
+    ws.send(ClientMessage::Text(
+        json!({"type":"read_page","reqId":"p","threadId":"t","before":5,"limit":2})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let page = next_frame(&mut ws).await.unwrap();
+    assert_eq!(page["type"], "page");
+    assert_eq!(page["hasMore"], true);
+    assert!(page.get("machine").is_none());
+    for frame in [
+        json!({"type":"read_page","reqId":"bad","threadId":"t","before":5,"limit":0}),
+        json!({"type":"read_page","reqId":"bad","threadId":"t","before":5,"limit":501}),
+        json!({"type":"read_page","reqId":"bad","threadId":"t","before":5,"limit":1,"machine":{"nodeId":"other","name":"other"}}),
+        json!({"type":"subscribe_thread","subId":"bad","threadId":"t","machine":{"nodeId":"other","name":"other"}}),
+        json!({"type":"stop_thread","reqId":"bad","threadId":"t"}),
+    ] {
+        ws.send(ClientMessage::Text(frame.to_string().into()))
+            .await
+            .unwrap();
+        let answer = next_frame(&mut ws).await.unwrap();
+        assert_eq!(answer["code"], "bad_frame", "{frame} -> {answer}");
+    }
+    ws.send(ClientMessage::Text(
+        json!({"type":"unsubscribe","subId":"s"}).to_string().into(),
+    ))
+    .await
+    .unwrap();
+    ws.send(ClientMessage::Text(
+        json!({"type":"resync_item","subId":"s","itemId":"item"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    ws.send(ClientMessage::Text(
+        json!({"type":"read_page","reqId":"after","threadId":"t","before":5,"limit":1})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(next_frame(&mut ws).await.unwrap()["reqId"], "after");
+    for i in 0..crate::ws::peer::MAX_PEER_SUBSCRIPTIONS {
+        ws.send(ClientMessage::Text(
+            json!({"type":"subscribe_thread","subId":format!("cap{i}"),"threadId":"missing"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(
+            next_frame(&mut ws).await.unwrap()["reason"],
+            "thread_missing"
+        );
+    }
+    ws.send(ClientMessage::Text(
+        json!({"type":"subscribe_thread","subId":"overflow","threadId":"missing"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let refused = next_frame(&mut ws).await.unwrap();
+    assert_eq!(refused["code"], "bad_frame");
+    assert_eq!(refused["subId"], "overflow");
+    ws.send(ClientMessage::Text(
+        json!({"type":"subscribe_thread","subId":"cap0","threadId":"missing"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(
+        next_frame(&mut ws).await.unwrap()["reason"],
+        "thread_missing"
+    );
+    access.revoke_member("p");
+    assert_eq!(next_frame(&mut ws).await, None);
+    assert!(dial(&streams, "p", PEER_THREAD_PATH).await.is_err());
+    access.clear_revocation("p");
+    for role in [
+        crate::ws::peer::PeerRole::Voter,
+        crate::ws::peer::PeerRole::Worker,
+    ] {
+        // Narrow roles read cards only: transcripts need ReadThreads (full peers).
+        access.set_member_role("p", role);
+        assert!(dial(&streams, "p", PEER_THREAD_PATH).await.is_err());
+    }
+    access.set_member_role("p", crate::ws::peer::PeerRole::Peer);
+    let mut changed = dial(&streams, "p", PEER_THREAD_PATH).await.unwrap();
+    *host.binding.lock().unwrap() = Some("different-device".into());
+    access.set_members(members(&["p"]));
+    assert_eq!(next_frame(&mut changed).await, None);
 }
 
 /// A member reads this host's own cards; includeRemote is forced off, so remote cards never travel two hops.
@@ -389,6 +609,8 @@ fn peer_may_enforces_role_matrix_revocation_and_drain_state_fail_closed() {
         PeerCapability::MemorySync,
         PeerCapability::ControlRaft,
         PeerCapability::RemoteUpdate,
+        PeerCapability::ReadThreads,
+        PeerCapability::ControlThreads,
     ];
 
     // Self, non-member, and Phone are denied every capability.
@@ -410,6 +632,8 @@ fn peer_may_enforces_role_matrix_revocation_and_drain_state_fail_closed() {
     assert!(access.peer_may("voter-node", PeerCapability::ControlRaft));
     assert!(!access.peer_may("voter-node", PeerCapability::ReadUsage));
     assert!(!access.peer_may("voter-node", PeerCapability::RemoteUpdate));
+    assert!(!access.peer_may("voter-node", PeerCapability::ReadThreads));
+    assert!(!access.peer_may("voter-node", PeerCapability::ControlThreads));
 
     assert!(access.peer_may("worker-node", PeerCapability::ReadCards));
     assert!(access.peer_may("worker-node", PeerCapability::ReadHostStatus));
@@ -418,6 +642,8 @@ fn peer_may_enforces_role_matrix_revocation_and_drain_state_fail_closed() {
     assert!(!access.peer_may("worker-node", PeerCapability::ControlRaft));
     assert!(!access.peer_may("worker-node", PeerCapability::ReadUsage));
     assert!(!access.peer_may("worker-node", PeerCapability::RemoteUpdate));
+    assert!(!access.peer_may("worker-node", PeerCapability::ReadThreads));
+    assert!(!access.peer_may("worker-node", PeerCapability::ControlThreads));
 
     // Cordon / Draining / Drained update drain_state() without revoking stream-level RemoteDispatch
     // so open /mesh/rpc streams continue serving active runs and idempotent receipt replays.

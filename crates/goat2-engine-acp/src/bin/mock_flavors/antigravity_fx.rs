@@ -562,9 +562,11 @@ pub fn prompt(agent: &Arc<Agent>, session: &str) -> bool {
         return true;
     }
     if flag("GOAT_ACP_ANTIGRAVITY_INTERACTION") {
+        let request_session =
+            env("GOAT_ACP_ANTIGRAVITY_INTERACTION_SESSION").unwrap_or_else(|| session.to_owned());
         let outcome = permission(
             agent,
-            session,
+            &request_session,
             json!({"toolCallId": "interaction_1", "title": "Which file should I edit?", "status": "pending"}),
             json!([{"optionId": "opt-a", "name": "src/a.rs", "kind": "allow_once"}, {"optionId": "opt-b", "name": "src/b.rs", "kind": "allow_once"}]),
         );

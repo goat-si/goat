@@ -3,6 +3,7 @@ import type { ThreadCard } from "@goat2/contracts-rs";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { defaultSelection, startableSelection } from "../providers/ModelChip.tsx";
 import { knownRemoteThread, selectionForMachine, waitForRemoteThread } from "./newThreadRemote.ts";
+import { threadKey } from "../host/threadIdentity.ts";
 
 describe("remote new-thread selection", () => {
   it("drops a selection from a different machine and blocks until its catalog arrives", () => {
@@ -20,8 +21,9 @@ describe("remote new-thread selection", () => {
     const remote = { nodeId: "studio", name: "Studio" };
     const card = { machine: remote } as ThreadCard;
     expect(knownRemoteThread({}, "thread", remote)).toBe(false);
-    expect(knownRemoteThread({ thread: { ...card, machine: { nodeId: "other", name: "Other" } } }, "thread", remote)).toBe(false);
-    expect(knownRemoteThread({ thread: card }, "thread", remote)).toBe(true);
+    expect(knownRemoteThread({ [threadKey("thread", { nodeId: "other" })]: { ...card, machine: { nodeId: "other", name: "Other" } } }, "thread", remote)).toBe(false);
+    expect(knownRemoteThread({ thread: card }, "thread", remote)).toBe(false);
+    expect(knownRemoteThread({ [threadKey("thread", remote)]: card }, "thread", remote)).toBe(true);
   });
 
   it("waits for a matching remote card and stops after eight seconds or unmount", async () => {
@@ -31,9 +33,9 @@ describe("remote new-thread selection", () => {
       let cards: Record<string, ThreadCard> = {};
       const pending = waitForRemoteThread(() => cards, "thread", remote, () => true);
       await vi.advanceTimersByTimeAsync(500);
-      cards = { thread: { machine: remote } as ThreadCard };
+      cards = { [threadKey("thread", remote)]: { machine: remote } as ThreadCard };
       await vi.advanceTimersByTimeAsync(250);
-      await expect(pending).resolves.toBe("thread");
+      await expect(pending).resolves.toBe(threadKey("thread", remote));
 
       const missing = waitForRemoteThread(() => ({}), "thread", remote, () => true);
       await vi.advanceTimersByTimeAsync(8000);

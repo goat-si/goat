@@ -282,3 +282,22 @@ describe("ScreenRunMetaStrip & ScreenCellThumbnails composite seam", () => {
     expect(container.innerHTML).toBe("");
   });
 });
+
+
+describe("screen receipt details", () => {
+  it.each([
+    ["completed", "unverifiable", undefined],
+    ["completed", "refused", "screen_paused"],
+    ["deadline", "unknown", "deadline"],
+  ])("shows %s %s details", (status, outcome, errorCode) => {
+    const decorations = new Map<string, ToolRowDecoration>([["screen-receipt", { screenRun: {
+      status, durationMs: 125, calls: [{ method: "click", verb: "click", outcome, durationMs: 12, ...(errorCode ? { errorCode } : {}) }],
+    } }]]);
+    const { container } = mountWithDecorations(createElement(ScreenRunMetaStrip, { itemId: "screen-receipt", expanded: true }), decorations);
+    expect(container.textContent).toContain("click");
+    expect(container.textContent).toContain(outcome);
+    expect(container.textContent).toContain("12ms");
+    if (errorCode) expect(container.textContent).toContain(errorCode);
+    if (errorCode === "screen_paused") expect(container.textContent).toContain("Resume computer use before retrying.");
+  });
+});

@@ -380,6 +380,21 @@ fn redact_item_metadata(item: &mut TurnItem) {
                                 sr.targets = None;
                             }
                         }
+                        if let Some(calls) = sr.calls.as_mut() {
+                            for call in calls {
+                                if call.subject.as_ref().is_some_and(|subject| {
+                                    goat2_secret_redaction::redact_text(&subject.label)
+                                        != subject.label
+                                }) {
+                                    call.subject = None;
+                                }
+                                if call.error_code.as_ref().is_some_and(|code| {
+                                    goat2_secret_redaction::redact_text(code) != *code
+                                }) {
+                                    call.error_code = None;
+                                }
+                            }
+                        }
                         meta.screen_run = goat2_contracts::sanitize_screen_run_meta(sr);
                         *tool_summary = meta
                             .screen_run
@@ -440,6 +455,21 @@ fn redact_item_metadata(item: &mut TurnItem) {
                             });
                             if targets.is_empty() {
                                 sr.targets = None;
+                            }
+                        }
+                        if let Some(calls) = sr.calls.as_mut() {
+                            for call in calls {
+                                if call.subject.as_ref().is_some_and(|subject| {
+                                    goat2_secret_redaction::redact_text(&subject.label)
+                                        != subject.label
+                                }) {
+                                    call.subject = None;
+                                }
+                                if call.error_code.as_ref().is_some_and(|code| {
+                                    goat2_secret_redaction::redact_text(code) != *code
+                                }) {
+                                    call.error_code = None;
+                                }
                             }
                         }
                         meta.screen_run = goat2_contracts::sanitize_screen_run_meta(sr);
@@ -1103,6 +1133,7 @@ mod seal_tests {
                                 },
                             ]),
                             error_code: None,
+                            calls: None,
                             extra: Default::default(),
                         }),
                         ..Default::default()

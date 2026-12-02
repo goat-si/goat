@@ -234,6 +234,19 @@ fn classify_pre_dispatch_refusal_code(
     structured: Option<&Map<String, Value>>,
 ) -> Option<ScreenRunError> {
     let code = code?;
+    if let Some(kind) = crate::cua::refusal_routing::classify_driver_refusal_code(code) {
+        let retry = get(object(get(structured, "refusal")), "retry_after_ms")
+            .and_then(Value::as_u64)
+            .or_else(|| get(structured, "retry_after_ms").and_then(Value::as_u64));
+        let mut error = with_refusal(
+            crate::cua::refusal_routing::to_screen_run_error(kind, said.as_deref(), retry),
+            structured,
+        );
+        let guidance = crate::cua::refusal_routing::guidance_for(kind, None, retry);
+        error.refused = Some(guidance.refused);
+        error.detail = Some(guidance.detail.into());
+        return Some(error);
+    }
     let refused = |error: ScreenRunError, refused: &'static str| {
         let mut error = with_refusal(error, structured);
         error.refused = Some(refused);
@@ -357,6 +370,11 @@ fn classify_driver_error(
         return Some(with_refusal(error, structured));
     }
     let status = reply.get("status").and_then(Value::as_str);
+    if status == Some("not_started") && effect_is(structured, "unverifiable") {
+        let mut error = fail("unknown_outcome", OBSERVE_AND_RETRY);
+        error.effect_started = true;
+        return Some(error);
+    }
     if status == Some("unknown_outcome") {
         let mut error = fail("unknown_outcome", OBSERVE_AND_RETRY);
         error.effect_started = true;
@@ -757,5 +775,62 @@ pub fn driver_result(tool: &str, reply: &Value) -> DispatchResult {
         warnings,
         evidence,
         safety: driver_outcome_safety(Some(tool), reply, None),
+    }
+}
+
+#[cfg(test)]
+mod structured_refusal_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn structured_codes_are_refused_in_flat_nested_and_error_envelopes() {
+        for (code, expected, category) in [
+            (
+                "save_panel_restricted",
+                "save_panel_restricted",
+                "targetRefused",
+            ),
+            (
+                "security_prompt_protected",
+                "security_prompt",
+                "appNotAllowed",
+            ),
+            ("POINTER_BUSY", "pointer_busy", "busy"),
+        ] {
+            for payload in [
+                json!({"effect":"refused", "code":code, "retry_after_ms":123}),
+                json!({"status":"refused", "refusal":{"code":code,"retry_after_ms":123}}),
+                json!({"code":code,"retry_after_ms":123}),
+            ] {
+                let reply = json!({"result":{"isError":true,"structuredContent":payload}});
+                let error = driver_error(&reply, Some("click"), None).unwrap();
+                assert_eq!(error.code, expected, "{reply}");
+                assert_eq!(error.refused, Some(category));
+                assert_eq!(error.detail.as_deref(), Some(expected));
+                assert!(!error.effect_started);
+                if expected == "pointer_busy" {
+                    assert!(error.next_step.contains("123 ms"));
+                }
+            }
+            for payload in [
+                json!({"effect":"refused", "code":code}),
+                json!({"status":"refused", "refusal":{"code":code}}),
+            ] {
+                let reply = json!({"result":{"structuredContent":payload}});
+                let error = driver_error(&reply, Some("click"), None).unwrap();
+                assert_eq!(error.code, expected);
+                assert_eq!(error.refused, Some(category));
+            }
+            let reply = json!({"result":{"isError":true,"structuredContent":{"effect":"unverifiable","code":code}}});
+            assert!(driver_outcome_safety(Some("click"), &reply, None).possible_commit);
+            let error = driver_error(&reply, Some("click"), None).unwrap();
+            assert_ne!(error.code, expected, "{reply}");
+            let conflict = json!({"status":"not_started","result":{"isError":true,"structuredContent":{"status":"refused","effect":"unverifiable","code":code}}});
+            assert!(driver_outcome_safety(Some("click"), &conflict, None).possible_commit);
+            assert_eq!(
+                driver_error(&conflict, Some("click"), None).unwrap().code,
+                "unknown_outcome"
+            );
+        }
     }
 }

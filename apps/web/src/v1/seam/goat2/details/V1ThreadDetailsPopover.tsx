@@ -4,7 +4,6 @@ import { PreviewSessionStack } from "../preview-sessions/PreviewSessionStack.tsx
 // presentation and rightPanelStore visibility; the lifted card owns layout, density and motion.
 import { createContext, useContext, useRef, useState, type ReactNode, type RefObject } from "react";
 import { ProjectId, ProviderInstanceId, ThreadId, type ScopedThreadRef } from "@goat/contracts";
-import { scopeProjectRef } from "@goat/client-runtime/environment";
 import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import { providerUsageToV1Limits } from "@goat2/usage-model";
 import * as Cause from "effect/Cause";
@@ -18,14 +17,15 @@ import { PanelLayoutControls } from "../../../components/chat/PanelLayoutControl
 import { ThreadDetailsCard } from "../../../components/chat/ThreadDetailsCard";
 import { ThreadDetailsLimits } from "../../../components/chat/ThreadDetailsLimits";
 import { ThreadDetailsSection } from "../../../components/chat/ThreadDetailsSection";
+import { THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS } from "../../../components/chat/threadDetailsPanelStyles";
 import { OpenInPicker } from "../../../components/chat/OpenInPicker";
+import { FolderIcon } from "../../../components/solar";
 import { ComputerUseHistorySection } from "../../../components/chat/ComputerUseHistorySection";
 import { ThreadAutomationsPanel } from "../../../components/chat/ThreadAutomationsPanel";
 import { PopoverCreateHandle } from "../../../components/ui/popover";
 import type { ThreadPanelPresentation } from "../../../rightPanelLayout";
 import { selectThreadPanelOpen, useRightPanelStore } from "../../../rightPanelStore";
 import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
-import { useProject, useProjects } from "../../../state/entities";
 import type { EnvironmentProject } from "@goat/client-runtime/state/models";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useProviderEntries, useProviderFeed } from "../../../../providers/context.tsx";
@@ -34,7 +34,8 @@ import { useDesktopAvailableEditors } from "../../state/shell";
 import { V1Boundary } from "../../V1Boundary";
 import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../environment";
 import { useResolvedKeybindings } from "../keybindingsStore";
-import { GOAT2_SCRATCH_PROJECT_ID } from "../newThreadDraft";
+import { GOAT2_SCRATCH_PROJECT_ID, listedProjects, useNewThreadDraft } from "../newThreadDraft";
+import type { GitStatusSnapshot } from "../forge/V1GitActionsControl";
 import { GOAT2_SCRIPTS_UNAVAILABLE } from "../NewThreadCanvas";
 import { toServerProvider } from "../providerPort";
 import { openThreadPullRequest, rightPanelThreadRef, useThreadRightPanel } from "../rightPanel/V1ThreadRightPanel";
@@ -62,6 +63,11 @@ function startedThreadRef(threadId: string): ScopedThreadRef {
 
 function closeStartedThreadPopover(threadId: string) {
   useRightPanelStore.getState().setThreadPanelOpen(startedThreadRef(threadId), "popover", false);
+}
+
+function projectsForFeed(_feed: ReturnType<typeof useNewThreadDraft>["hostProjects"]) {
+  // The feed argument makes project decoding reactive when a previously missing project arrives.
+  return listedProjects();
 }
 
 /** ChatView's shared started-thread details state, above both ThreadFrame's header and main slots. */
@@ -133,13 +139,18 @@ function Details({ card, threadId, agents, density }: {
   const composerHandleRef = useThreadComposerHandleRef(threadId);
   const keybindings = useResolvedKeybindings();
   const { editors: availableEditors } = useDesktopAvailableEditors();
-  const projects = useProjects();
+  const { hostProjects, projectsUnavailable } = useNewThreadDraft();
+  const projects = projectsForFeed(hostProjects);
+  const [gitSnapshot, setGitSnapshot] = useState<GitStatusSnapshot | null>(null);
   const byFolder = card.projectId == null ? projectOfFolder(card.engine.cwd, projects) : null;
   const projectId = ProjectId.make(card.projectId ?? byFolder?.id ?? GOAT2_SCRATCH_PROJECT_ID);
-  const project = useProject(scopeProjectRef(GOAT2_ENVIRONMENT_ID, projectId));
+  const project = projects.find((item) => item.id === projectId) ?? null;
   const offersGit = projectId !== GOAT2_SCRATCH_PROJECT_ID && !!card.engine.cwd;
-  const worktreePath = card.workspace?.worktreePath ?? card.engine.cwd;
-  const envMode: "worktree" | "local" = card.workspace?.worktreePath ? "worktree" : "local";
+  const worktreePath = card.workspace?.mode === "worktree" ? card.workspace.worktreePath : null;
+  const workspacePath = worktreePath ?? card.engine.cwd;
+  const currentScope = `${threadId}\u0000${card.engine.cwd}`;
+  const showBranch = project && gitSnapshot?.scope === currentScope && gitSnapshot.enabled && !gitSnapshot.pending && !gitSnapshot.error && gitSnapshot.status?.isRepo;
+  const envMode: "worktree" | "local" = worktreePath ? "worktree" : "local";
   const toolbar = {
     environmentId: GOAT2_ENVIRONMENT_ID, threadId: id, projectId,
     worktreePath, isServerThread: true, showGitControls: offersGit,
@@ -151,7 +162,7 @@ function Details({ card, threadId, agents, density }: {
   return <>
     <ThreadDetailsSection headingId="thread-details-workspace-heading" title="Workspace" separated={false} showHeading={false}>
       {density === "full" ? (project ? <BranchToolbar layout="panel" panelSection="workspace" {...toolbar} /> :
-        <div aria-label="Loading workspace" className="mx-2 my-2 h-5 w-32 animate-pulse rounded bg-muted" />) : null}
+        <div><div className={`${THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS} flex h-auto items-center break-all`}><FolderIcon className="mr-2 size-4 shrink-0 text-muted-foreground" aria-hidden />{workspacePath || "Workspace folder unavailable"}</div><div className="mx-2 my-2 text-xs text-muted-foreground">Project details unavailable{projectsUnavailable ? `: ${projectsUnavailable}` : ""}</div></div>) : null}
       {density !== "essential" ? <OpenInPicker keybindings={keybindings} environmentId={GOAT2_ENVIRONMENT_ID}
         availableEditors={availableEditors} openInCwd={card.engine.cwd} enableShortcut={availableEditors.length > 0} displayMode="panel" /> : null}
       {project && offersGit && (client ? (
@@ -165,9 +176,9 @@ function Details({ card, threadId, agents, density }: {
       ))}
     </ThreadDetailsSection>
     {offersGit && <ThreadDetailsSection headingId="thread-details-version-control-heading" title="Version Control" showHeading={false} separated={density === "full"}>
-      {project ? <BranchToolbar layout="panel" panelSection="branch" {...toolbar} /> :
-        <div aria-label="Loading version control" className="mx-2 my-2 h-5 w-32 animate-pulse rounded bg-muted" />}
+      {showBranch ? <BranchToolbar layout="panel" panelSection="branch" {...toolbar} /> : null}
       <GitActionsControl displayMode="panel" compact={density !== "full"} gitCwd={card.engine.cwd} workspaceMutationId={null}
+        onStatusChange={setGitSnapshot}
         activeThreadRef={{ environmentId: GOAT2_ENVIRONMENT_ID, threadId: id }}
         onOpenChanges={() => useRightPanelStore.getState().open(rightPanelThreadRef(threadId), "diff")}
         onOpenPullRequest={(summary) => openThreadPullRequest(threadId, summary)} />

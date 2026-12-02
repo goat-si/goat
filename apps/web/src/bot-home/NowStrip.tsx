@@ -8,6 +8,7 @@ import { NeedsYouDot } from "../agents/AgentAvatar.tsx";
 import type { ThreadCard } from "../host/wire.ts";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
 import type { NowItem } from "./nowItems.ts";
+import { threadKey } from "../host/threadIdentity.ts";
 
 const oneLine = { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } as const;
 
@@ -52,7 +53,7 @@ export function NowStrip({ items, providers, onOpen }: {
             : `${card.title}, working`;
         return (
           <button
-            key={card.id}
+            key={threadKey(card.id, card.machine)}
             type="button"
             data-now-item={item.kind}
             data-now-thread={card.id}

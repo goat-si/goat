@@ -124,6 +124,14 @@ function seedCards(transport: StubTransport, cards: ReadonlyArray<ThreadCard>) {
 let cleanup: (() => void) | null = null;
 
 beforeEach(() => {
+  // jsdom has no FontFaceSet; v1's BranchToolbar (mounted by the lazy-loaded thread canvas)
+  // listens for document.fonts "loadingdone".
+  if (!("fonts" in document)) {
+    Object.defineProperty(document, "fonts", {
+      configurable: true,
+      value: { addEventListener() {}, removeEventListener() {}, ready: Promise.resolve() },
+    });
+  }
   Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
   window.localStorage.clear();
   if (typeof window.ResizeObserver === "undefined") {

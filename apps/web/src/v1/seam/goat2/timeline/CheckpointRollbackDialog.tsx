@@ -1,6 +1,10 @@
-// GOAT 2 seam (Wave B-2): Accessible confirmation dialog for checkpoint rollback & "Edit from here".
-// Uses neutral GOAT 2 / v1 AlertDialog controls, clear consequence copy, optional "Inspect diff" jump,
-// active-turn blocking, and "Restore files & edit" vs "Copy to composer only" for user-message edits.
+// GOAT 2 seam: Accessible confirmation dialog for checkpoint rollback & "Edit from here".
+// Uses neutral AlertDialog controls, clear consequence copy, fresh external-edits safety check on open,
+// inline expandable external-edits warning with aria-controls, optional "Inspect diff" jump,
+// active-turn blocking, and "Restore files & edit" vs "Copy to composer only".
+import { useEffect, useState } from "react";
+import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { useWebT } from "../../../../i18n/index.ts";
 import {
   AlertDialog,
   AlertDialogDescription,
@@ -10,7 +14,11 @@ import {
   AlertDialogTitle,
 } from "../../../components/ui/alert-dialog";
 import { Button } from "../../../components/ui/button";
-import { formatCheckpointTargetLabel } from "../../state/checkpointRollback.ts";
+import {
+  formatCheckpointTargetLabel,
+  refreshThreadCheckpoints,
+  type CheckpointRestoreSafety,
+} from "../../state/checkpointRollback.ts";
 
 export interface CheckpointRollbackDialogRequest {
   readonly threadId: string;
@@ -24,6 +32,7 @@ export interface CheckpointRollbackDialogRequest {
     readonly additions: number;
     readonly deletions: number;
   } | null;
+  readonly restoreSafety?: CheckpointRestoreSafety | null;
 }
 
 export interface CheckpointRollbackDialogProps {
@@ -36,6 +45,8 @@ export interface CheckpointRollbackDialogProps {
   readonly onInspectDiff?: (() => void) | undefined;
 }
 
+const EXTERNAL_EDITS_LIST_ID = "checkpoint-external-edits-list";
+
 export function CheckpointRollbackDialog({
   request,
   isWorking,
@@ -45,7 +56,49 @@ export function CheckpointRollbackDialog({
   onCopyToComposerOnly,
   onInspectDiff,
 }: CheckpointRollbackDialogProps) {
-  if (request === null) return null;
+  const tr = useWebT();
+  const client = useOptionalHostClient();
+  const [expandedRequestKey, setExpandedRequestKey] = useState<string | null>(null);
+  const [freshCheck, setFreshCheck] = useState<{
+    readonly requestKey: string;
+    readonly checking: boolean;
+    readonly safety: CheckpointRestoreSafety | null | undefined;
+  } | null>(null);
+
+  const requestKey =
+    request !== null ? `${request.threadId}:${request.turn}:${request.source}` : null;
+  const requestThreadId = request?.threadId ?? null;
+
+  // ratchet-allow react-effect-hooks -- fetches fresh external-edit restoreSafety when the rollback dialog opens
+  useEffect(() => {
+    if (requestKey === null || requestThreadId === null || !client) {
+      setFreshCheck(null);
+      return;
+    }
+    if (client.getSnapshot().connection !== "open") {
+      setFreshCheck(null);
+      return;
+    }
+    let cancelled = false;
+    setFreshCheck({ requestKey, checking: true, safety: undefined });
+    void refreshThreadCheckpoints({ client, threadId: requestThreadId }).then(
+      (safety) => {
+        if (cancelled) return;
+        setFreshCheck({ requestKey, checking: false, safety });
+      },
+      () => {
+        if (cancelled) return;
+        setFreshCheck({ requestKey, checking: false, safety: undefined });
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [client, requestKey, requestThreadId]);
+
+  if (request === null || requestKey === null) return null;
+
+  const showExternalPaths = expandedRequestKey === requestKey;
 
   const targetTitle =
     request.turn === 0
@@ -57,6 +110,26 @@ export function CheckpointRollbackDialog({
       : formatCheckpointTargetLabel(request.turn);
   const isUserMessageEdit =
     request.source === "user-message" && request.messageText !== undefined;
+
+  const activeFreshCheck = freshCheck?.requestKey === requestKey ? freshCheck : null;
+  const checkingSafety = activeFreshCheck?.checking === true;
+  const safety =
+    activeFreshCheck && activeFreshCheck.safety !== undefined
+      ? activeFreshCheck.safety
+      : (request.restoreSafety ?? null);
+  const externalCount = safety?.externalEditCount ?? 0;
+  const externalPaths = safety?.externalEditPaths ?? [];
+  const omittedExternalCount =
+    safety?.truncated && externalCount > externalPaths.length
+      ? externalCount - externalPaths.length
+      : 0;
+  const toggleWord = showExternalPaths
+    ? tr("rollback.externalEdits.hide")
+    : tr("rollback.externalEdits.show");
+  const externalSummaryText =
+    externalCount === 1
+      ? tr("rollback.externalEdits.singular", { toggle: toggleWord })
+      : tr("rollback.externalEdits.plural", { count: externalCount, toggle: toggleWord });
 
   return (
     <AlertDialog
@@ -83,13 +156,58 @@ export function CheckpointRollbackDialog({
             Restores workspace files to this checkpoint (conversation history is kept). A safety
             snapshot of your current workspace will be saved so you can undo this rollback.
           </AlertDialogDescription>
+          {checkingSafety && externalCount === 0 ? (
+            <p
+              data-checkpoint-external-edits-checking=""
+              className="text-xs text-muted-foreground"
+            >
+              {tr("rollback.externalEdits.checking")}
+            </p>
+          ) : null}
+          {externalCount > 0 ? (
+            <div
+              data-checkpoint-external-edits=""
+              className="rounded-md border border-border bg-muted/40 px-2.5 py-2 text-xs text-foreground"
+            >
+              <button
+                type="button"
+                aria-expanded={showExternalPaths}
+                aria-controls={EXTERNAL_EDITS_LIST_ID}
+                data-checkpoint-external-edits-toggle=""
+                onClick={() =>
+                  setExpandedRequestKey((current) => (current === requestKey ? null : requestKey))
+                }
+                className="flex w-full cursor-pointer items-center justify-between gap-2 text-left font-medium text-foreground hover:opacity-80 focus-visible:outline-none focus-visible:underline"
+              >
+                <span>{externalSummaryText}</span>
+              </button>
+              {showExternalPaths ? (
+                <ul
+                  id={EXTERNAL_EDITS_LIST_ID}
+                  data-checkpoint-external-edits-list=""
+                  className="mt-1.5 max-h-32 space-y-0.5 overflow-y-auto border-t border-border/60 pt-1.5 font-mono text-[11px] text-muted-foreground"
+                >
+                  {externalPaths.map((filePath) => (
+                    <li key={filePath} className="truncate">
+                      {filePath}
+                    </li>
+                  ))}
+                  {omittedExternalCount > 0 ? (
+                    <li className="font-sans text-[11px] text-muted-foreground">
+                      {tr("rollback.externalEdits.more", { count: omittedExternalCount })}
+                    </li>
+                  ) : null}
+                </ul>
+              ) : null}
+            </div>
+          ) : null}
           {isWorking ? (
             <p
               role="alert"
               data-checkpoint-rollback-active-warning=""
               className="rounded-md border border-border bg-muted/50 px-2.5 py-1.5 text-xs text-foreground"
             >
-              Stop the current turn before rolling back.
+              {tr("rollback.warning.activeTurnDescription")}
             </p>
           ) : null}
           {onInspectDiff && request.source !== "changes-panel" ? (

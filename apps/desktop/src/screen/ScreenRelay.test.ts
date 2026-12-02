@@ -484,3 +484,54 @@ test("guide refuses unknown target fields as unsupported", async () => {
   assert.equal(calls, 0);
   h.relay.stop();
 });
+
+test("S2-02 & S2-04: serveRequest forwards observe filters and parses logs since timestamps/ISO", async () => {
+  const port = fakePort();
+  await serveRequest(
+    port.port,
+    ID,
+    { op: "observe", tabRef: REF, limits: { elements: 20 }, interactiveOnly: true, fullPage: false, scope: "#main" },
+    10_000,
+    () => 0,
+  );
+  assert.deepEqual(port.calls.find(([n]) => n === "observe")?.[1][1], {
+    limits: { maxElements: 20 },
+    interactiveOnly: true,
+    fullPage: false,
+    scope: "#main",
+  });
+
+  const iso = "2026-12-01T10:00:00.000Z";
+  await serveRequest(port.port, ID, { op: "logs", tabRef: REF, since: iso }, 10_000, () => 0);
+  assert.deepEqual(port.calls.at(-1)?.[1][1], { sinceTimestampMs: Date.parse(iso) });
+
+  await serveRequest(port.port, ID, { op: "logs", tabRef: REF, since: 1_750_000_000_000 }, 10_000, () => 0);
+  assert.deepEqual(port.calls.at(-1)?.[1][1], { sinceTimestampMs: 1_750_000_000_000 });
+
+  assert.deepEqual(
+    await serveRequest(port.port, ID, { op: "logs", tabRef: REF, since: "not-iso" }, 10_000, () => 0),
+    { kind: "refused", reason: "params_not_allowed" },
+  );
+
+  // Throw-after-dispatch for new S2-01 ops: fetch is read (refused), fill_* are effecting (unknown)
+  const boom = async () => {
+    throw new Error("boom");
+  };
+  const throwing = fakePort({
+    fetchInTab: boom,
+    fillSecret: boom,
+    fillLogin: boom,
+    fillCard: boom,
+  } as unknown as Partial<AutomationPort>);
+  assert.deepEqual(
+    await serveRequest(throwing.port, ID, { op: "fetch", tabRef: REF, url: "https://x.test" }, 10_000, () => 0),
+    { kind: "refused", reason: "unavailable" },
+  );
+  for (const op of [
+    { op: "fill_secret", tabRef: REF, origin: "https://x.test", value: "sec" },
+    { op: "fill_login", tabRef: REF, origin: "https://x.test", password: "pw" },
+    { op: "fill_card", tabRef: REF, origin: "https://x.test", number: "4242" },
+  ]) {
+    assert.deepEqual(await serveRequest(throwing.port, ID, op, 10_000, () => 0), { kind: "unknown", reason: "lost_channel" }, op.op);
+  }
+});

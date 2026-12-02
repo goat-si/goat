@@ -19,6 +19,7 @@ mod mcp_terminal;
 mod mcp_terminal_tests;
 pub(crate) mod pr_watch;
 pub(crate) mod queue_policy;
+mod restart_recovery_helpers;
 pub mod sched;
 pub(crate) mod secret_ledger;
 pub mod settle;
@@ -182,6 +183,8 @@ use sched::Scheduler;
 #[derive(Clone)]
 pub struct HostOptions {
     pub data_dir: PathBuf,
+    pub clone_allowed_roots: Option<Vec<PathBuf>>,
+    pub clone_git_bin: Option<PathBuf>,
     pub host_generation: u64,
     pub ui_token: String,
     /// Working folder for bots and threads started without one.
@@ -249,6 +252,9 @@ pub struct HostOptions {
     /// `SecretReference` entries and `AnswerSecretRequest` reference answers; `None` wires
     /// [crate::secrets::OnePasswordReader::from_data_dir] at host open.
     pub secret_reader: Option<Arc<dyn crate::secrets::ReferenceReader>>,
+    /// Optional override for the OS passkey backend; `None` wires
+    /// [crate::secrets::default_passkey_backend] at host open.
+    pub passkey_backend: Option<Arc<dyn crate::secrets::PasskeyBackend>>,
     /// Clock used by the host's [crate::secrets::SecretRequests] service and secret-request expiry
     /// checks; `None` uses the system clock. Tests inject one to advance time without waiting.
     pub secret_clock: Option<crate::secrets::Clock>,
@@ -359,6 +365,8 @@ impl HostOptions {
     ) -> Self {
         Self {
             data_dir,
+            clone_allowed_roots: None,
+            clone_git_bin: None,
             host_generation,
             ui_token,
             default_cwd,
@@ -391,6 +399,7 @@ impl HostOptions {
             restart_stale_deadline: Duration::from_secs(5),
             bot_guards: crate::bot::guards::GuardOptions::default(),
             secret_reader: None,
+            passkey_backend: None,
             secret_clock: None,
             app_engine: None,
             cua_desk: None,
@@ -728,6 +737,8 @@ pub(crate) struct Inner {
     pub wait_mode: Mutex<HashMap<RunId, HashSet<ThreadId>>>,
     /// Child slots reserved by in-flight starts, per parent (atomic cap check).
     pub child_reservations: Mutex<HashMap<ThreadId, usize>>,
+    /// Serializes follow-up child.started read-check-append across MCP and direct human sends.
+    pub child_registrations: Mutex<()>,
     /// Per-thread run fence: a run ends and MCP writes for that run commit under this lock, so
     /// a write either lands inside its run or is refused.
     fences: Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,
@@ -787,6 +798,7 @@ pub(crate) struct Inner {
     /// Projects in `<dataDir>/projects.json` (lane P5-P), or why the file could not be opened (it is
     /// then never written; the `projects` feed answers with the reason).
     pub projects: Result<Arc<crate::projects::Projects>, String>,
+    pub(crate) project_clones: Arc<crate::projects::ProjectCloneTracker>,
     /// Project lifecycle scripts (`runOnSettle` dedupe + `runAsCheck` observed check ledger, lane P5-P).
     pub project_scripts: Arc<crate::projects::ProjectScripts>,
     /// <dataDir>/settings.json (subscribe_settings / update_settings).
@@ -802,6 +814,8 @@ pub(crate) struct Inner {
     /// Password-manager reference reader for external MCP server `SecretReference` slots and
     /// `AnswerSecretRequest` reference answers (`OnePasswordReader` by default, or test override).
     pub secret_reader: Arc<dyn crate::secrets::ReferenceReader>,
+    /// Host-owned OS passkey backend (`default_passkey_backend()` by default, or test override).
+    pub passkey_backend: Arc<dyn crate::secrets::PasskeyBackend>,
     /// Clock used by [Self::secret_requests] and secret request expiry checks.
     pub secret_clock: crate::secrets::Clock,
     /// Host-owned secure-input service (`<dataDir>/secrets`, Blocker S6 / docs/structure/71 I-3),
@@ -876,6 +890,12 @@ type EngineGroupsHook = Box<dyn Fn(u64, Vec<i32>) + Send + Sync>;
 struct EngineGroupsNotifier {
     hook: Option<EngineGroupsHook>,
     seq: u64,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        self.project_clones.shutdown();
+    }
 }
 
 /// The host. Cheap to clone.
@@ -983,6 +1003,26 @@ impl Host {
         )
     }
 
+    pub fn watch_project_clones(
+        &self,
+    ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
+        self.inner.project_clones.subscribe()
+    }
+
+    pub fn start_project_clone(
+        &self,
+        req: crate::projects::StartProjectCloneRequest,
+    ) -> Result<goat2_contracts::ProjectCloneStarted, Box<goat2_contracts::CommandError>> {
+        self.inner.project_clones.start(req)
+    }
+
+    pub async fn cancel_project_clone(
+        &self,
+        id: &str,
+    ) -> goat2_contracts::ProjectCloneActionResult {
+        self.inner.project_clones.cancel(id).await
+    }
+
     /// Build the host and settle the previous generation's runs (PRD runtime.md "재시작").
     /// `factories`: driver kind (v1 `ProviderDriverKind` slug) -> its factory; a thread's
     /// engine starts through the factory of its provider instance's driver.
@@ -1003,6 +1043,12 @@ impl Host {
             tracing::warn!(error = %e, "projects.json is not available");
             e.to_string()
         });
+        let project_clones = crate::projects::ProjectCloneTracker::new(
+            projects.clone(),
+            opts.data_dir.clone(),
+            opts.clone_allowed_roots.clone(),
+            opts.clone_git_bin.clone(),
+        );
         let project_scripts = Arc::new(crate::projects::ProjectScripts::open(&opts.data_dir));
         let settings = crate::settings::SettingsStore::open(&opts.data_dir);
         let appearance = Arc::new(crate::appearance::AppearanceStore::open(&opts.data_dir));
@@ -1039,6 +1085,10 @@ impl Host {
                     &opts.data_dir,
                 ))
             });
+        let passkey_backend: Arc<dyn crate::secrets::PasskeyBackend> = opts
+            .passkey_backend
+            .clone()
+            .unwrap_or_else(crate::secrets::default_passkey_backend);
         let secret_clock = opts
             .secret_clock
             .clone()
@@ -1288,6 +1338,7 @@ impl Host {
                 waiters: Mutex::new(HashMap::new()),
                 wait_mode: Mutex::new(HashMap::new()),
                 child_reservations: Mutex::new(HashMap::new()),
+                child_registrations: Mutex::new(()),
                 fences: Mutex::new(HashMap::new()),
                 sessions: Mutex::new(HashMap::new()),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
@@ -1317,6 +1368,7 @@ impl Host {
                 signin_links: Mutex::new((0, HashMap::new())),
                 providers,
                 projects,
+                project_clones,
                 project_scripts,
                 settings,
                 computer_use_state,
@@ -1324,6 +1376,7 @@ impl Host {
                 skills,
                 mcp_servers,
                 secret_reader,
+                passkey_backend,
                 secret_clock,
                 secret_requests: OnceLock::new(),
                 secret_events,
@@ -1583,6 +1636,11 @@ impl Host {
         &self.inner.secret_reader
     }
 
+    /// OS passkey backend wired into this host (`default_passkey_backend()` by default).
+    pub fn passkey_backend(&self) -> &Arc<dyn crate::secrets::PasskeyBackend> {
+        &self.inner.passkey_backend
+    }
+
     /// Scope that secret refs minted for `thread_id` are bound to (v1 `thread.projectId`).
     pub fn secret_scope(&self, thread_id: &ThreadId) -> Option<String> {
         secret_ledger::secret_scope(self, thread_id).ok()
@@ -1687,7 +1745,9 @@ impl Host {
         self.spawn_pressure_monitor();
         self.spawn_fleet_work();
         self.spawn_upload_sweep();
-        let _ = self.secret_requests();
+        if let Some(secrets) = self.secret_requests() {
+            self.inner.screen.set_secret_requests(secrets.clone());
+        }
         self.spawn_secret_sweep();
         if let Ok(projects) = &self.inner.projects {
             let live = projects.list(false);
@@ -1955,6 +2015,7 @@ impl Host {
     /// Stop every engine process (app quit).
     pub async fn shutdown(&self) {
         let _shutdown = self.inner.shutdown_lock.lock().await;
+        self.inner.project_clones.shutdown();
         self.inner.memory.shutdown();
         self.inner.usage_ledger.shutdown();
         self.inner.forge.shutdown().await;
@@ -2155,12 +2216,24 @@ impl Host {
     /// Ask an existing thread actor to stop its warm idle engine session before restoring or
     /// rebinding its worktree. Returns `Err(())` if the actor is busy.
     pub(crate) async fn stop_idle_session_for_workspace(&self, id: &ThreadId) -> Result<(), ()> {
+        self.stop_idle_session_for_workspace_generation(id, None)
+            .await
+    }
+
+    pub(crate) async fn stop_idle_session_for_workspace_generation(
+        &self,
+        id: &ThreadId,
+        generation: Option<u64>,
+    ) -> Result<(), ()> {
         let tx = self.inner.actors.lock().expect("actors").get(id).cloned();
         let Some(tx) = tx else {
             return Ok(());
         };
         let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-        if tx.send(actor::Msg::StopIdleForWorkspace(reply_tx)).is_err() {
+        if tx
+            .send(actor::Msg::StopIdleForWorkspace(generation, reply_tx))
+            .is_err()
+        {
             return Ok(());
         }
         match reply_rx.await {

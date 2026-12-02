@@ -403,6 +403,9 @@ fn standing_or_open(
         },
     };
     let opened = RequestOpened {
+        response_mode: None,
+        restart_questions: None,
+        resumed_after_restart: None,
         code_cell_approval,
         opened_at: None,
         computer_use_app: None,

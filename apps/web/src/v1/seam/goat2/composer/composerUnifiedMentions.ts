@@ -56,8 +56,14 @@ export interface UnifiedPathItem {
   readonly category: "Files & folders" | "Recent";
   readonly path: string;
   readonly pathKind: "file" | "directory";
+  readonly searchTarget?: ComposerPathSearchTarget | null | undefined;
   readonly label: string;
   readonly description: string;
+}
+
+export interface ComposerPathSearchTarget {
+  readonly cwd: string;
+  readonly query: string;
 }
 
 export interface UnifiedTabItem {
@@ -201,6 +207,7 @@ export interface BuildUnifiedAtMentionItemsInput {
   readonly cwd: string | null;
   readonly threadId: string | null;
   readonly pathEntries: ReadonlyArray<{ readonly path: string; readonly kind: "file" | "directory" }>;
+  readonly pathSearchTarget?: ComposerPathSearchTarget | null | undefined;
   readonly browserTabs: Readonly<Record<string, Goat2BrowserTab>> | null | undefined;
   readonly cards: Readonly<Record<string, ThreadCard>> | null | undefined;
   readonly searchedThreads?: ReadonlyArray<PaletteThreadSearchMatch> | undefined;
@@ -421,6 +428,7 @@ export function buildUnifiedAtMentionItems(
       category: "Files & folders",
       path: entry.path,
       pathKind: entry.kind,
+      ...(input.pathSearchTarget !== undefined ? { searchTarget: input.pathSearchTarget } : {}),
       label,
       description: entry.path,
     };

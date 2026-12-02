@@ -190,11 +190,11 @@ export const createPreviewManager = (
       navigate: (tabId, url, deadlineAt) => tabs.navigate(tabId, url, deadlineAt),
       goBack: async (tabId, deadlineAt) => void (await tabs.goBack(tabId, deadlineAt)),
       goForward: async (tabId, deadlineAt) => void (await tabs.goForward(tabId, deadlineAt)),
-      captureRedactedPng: async (tabId) => {
+      captureRedactedPng: async (tabId, options) => {
         const found = await sessionFor(tabId);
         if (found === null || typeof found === "string") return found;
         try {
-          return await screencast.captureRedactedPng(tabId);
+          return await screencast.captureRedactedPng(tabId, options);
         } catch (error) {
           if (error instanceof PreviewCaptureRedactionError) return "redaction_refused";
           if (error instanceof PreviewAutomationDevToolsOpenError || found.wc.isDevToolsOpened()) return "devtools_open";
@@ -336,6 +336,7 @@ export const createPreviewManager = (
   };
 
   const destroy = async (): Promise<void> => {
+    tabs.disposeReservations();
     annotation.destroy();
     unsubscribeFindCleanup();
     for (const tabId of [...findAttachments.keys()]) detachFindListener(tabId);
@@ -360,6 +361,18 @@ export const createPreviewManager = (
       input.setForwardedShortcuts(shortcuts),
     createTab: (tabId: string, defaults?: DesktopPreviewTabDefaults) => tabs.createTab(tabId, defaults),
     closeTab,
+    reserveIdleTabClose: tabs.reserveIdleTabClose,
+    beginIdleTabCleanup: tabs.beginIdleTabCleanup,
+    requestIdleTabCloseCancel: tabs.requestIdleTabCloseCancel,
+    finishIdleTabClose: async (tabId: string, id: string, version: number) => {
+      const finished = await tabs.finishIdleTabClose(tabId, id, version);
+      if (finished) {
+        detachFindListener(tabId);
+        await recordings.tabClosed(tabId);
+      }
+      return finished;
+    },
+    cancelIdleTabClose: tabs.cancelIdleTabClose,
     registerWebview,
     prepareWebview: tabs.prepareWebview,
     navigate: tabs.navigate,

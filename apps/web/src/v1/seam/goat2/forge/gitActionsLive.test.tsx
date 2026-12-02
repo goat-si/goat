@@ -99,6 +99,58 @@ async function flush() {
 }
 
 describe("V1GitActionsControl ChangesAction and live refresh", () => {
+  it("shows a terminal non-repository state in the panel", async () => {
+    installForgePort(makePort(async () => ({ ...baseGitStatus(), isRepo: false })));
+    await act(async () => root.render(<V1Boundary><V1GitActionsControl threadId="t1" gitCwd="/plain" displayMode="panel" /></V1Boundary>));
+    await flush();
+    expect(container.textContent).toContain("No Git repository");
+  });
+
+  it.each([false, true])("shows status errors and Retry in panel compact=%s", async (compact) => {
+    const read = vi.fn().mockRejectedValueOnce(new Error("status refused")).mockResolvedValue(baseGitStatus());
+    const onStatusChange = vi.fn();
+    installForgePort(makePort(read));
+    await act(async () => root.render(<V1Boundary><V1GitActionsControl threadId="t1" gitCwd="/plain" displayMode="panel" compact={compact} onStatusChange={onStatusChange} /></V1Boundary>));
+    await flush();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("status refused");
+    expect(container.textContent).toContain("Retry");
+    expect(onStatusChange).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: true, error: "status refused", pending: false }));
+    await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent === "Retry")?.click(); });
+    await flush();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(onStatusChange).toHaveBeenLastCalledWith(expect.objectContaining({ status: expect.objectContaining({ isRepo: true }), error: null, pending: false }));
+  });
+
+  it("shows unavailable in panel mode and stays hidden in toolbar mode when forge is disabled", async () => {
+    installForgePort({ ...makePort(async () => baseGitStatus()), isEnabled: () => false });
+    await act(async () => root.render(<V1Boundary><V1GitActionsControl gitCwd="/plain" displayMode="panel" /></V1Boundary>));
+    expect(container.textContent).toContain("Version control unavailable");
+    await act(async () => root.render(<V1Boundary><V1GitActionsControl gitCwd="/plain" displayMode="toolbar" /></V1Boundary>));
+    expect(container.textContent).toBe("");
+  });
+
+  it("shows an invalid host response through the real forge port", async () => {
+    const sent: ClientFrame[] = [];
+    let frameCb: ((frame: HostFrame) => void) | null = null;
+    let stateCb: ((state: ConnectionState) => void) | null = null;
+    const transport: Transport = {
+      state: "closed", send(frame) { sent.push(frame); },
+      onFrame(cb) { frameCb = cb; return () => {}; },
+      onState(cb) { stateCb = cb; return () => {}; }, close() {},
+    };
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    stateCb?.("open");
+    await act(async () => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1Boundary><V1GitActionsControl threadId="t1" gitCwd="/missing-status" displayMode="panel" /></V1Boundary></HostProvider>));
+    const sub = sent.find((frame) => frame.type === "subscribe_host_status");
+    expect(sub?.type).toBe("subscribe_host_status");
+    if (sub?.type === "subscribe_host_status") await act(async () => { frameCb?.({ type: "host_status", subId: sub.subId, forge: true } as HostFrame); });
+    const request = sent.find((frame) => frame.type === "git_status");
+    expect(request?.type).toBe("git_status");
+    if (request?.type === "git_status") await act(async () => { frameCb?.({ type: "command_result", reqId: request.reqId, ok: true, value: {} } as HostFrame); });
+    await flush();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Invalid git_status response from host.");
+  });
   it("renders ChangesAction (+N -M) in toolbar and panel modes and invokes onOpenChanges on click", async () => {
     const onOpenChanges = vi.fn();
     installForgePort(makePort(async () => baseGitStatus(100, 2)));

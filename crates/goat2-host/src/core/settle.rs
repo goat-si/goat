@@ -10,13 +10,15 @@
 //!   is woken with that result;
 //! - queued inputs start in order.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use goat2_contracts::{ChildResultStatus, LogEvent, RunOutcome, ThreadCursor, ThreadId};
 
 use super::actor::{Msg, wake_input};
 use super::{ChildOutcome, Host};
 use crate::store::StoreResult;
+
+const RECOVERY_PAGE_LINES: usize = 512;
 
 pub(crate) async fn settle_and_resume(host: &Host, settled: &[ThreadId]) -> StoreResult<()> {
     let store = host.inner.store.clone();
@@ -47,29 +49,24 @@ pub(crate) async fn settle_and_resume(host: &Host, settled: &[ThreadId]) -> Stor
             );
         }
     }
-    // Every start re-checks every parent whose last run ended without completing (settled now or
-    // by an earlier start whose recovery a crash cut short), until each lost result has a
-    // durable wake input. Results that already have one are skipped.
+    // Re-check every inactive parent with children, including completed parents: a crash can
+    // cut off the wake after recording a result regardless of the parent's last outcome.
     let mut recheck: Vec<ThreadId> = settled.to_vec();
+    let mut recheck_seen: HashSet<ThreadId> = settled.iter().cloned().collect();
     for card in cards.iter().filter(|c| c.children.total > 0) {
         if let Some(fold) = store.fold(&card.id)
             && fold.active_run_id.is_none()
-            && matches!(
-                fold.last_run_outcome,
-                Some(
-                    RunOutcome::Interrupted
-                        | RunOutcome::KnownUnknown
-                        | RunOutcome::Unknown(_)
-                        | RunOutcome::Failed
-                )
-            )
-            && !recheck.contains(&card.id)
+            && recheck_seen.insert(card.id.clone())
         {
             recheck.push(card.id.clone());
         }
     }
     for parent in &recheck {
-        rewake_lost_wait_results(host, parent).await;
+        let completed = !restarted.contains(parent)
+            && store
+                .fold(parent)
+                .is_some_and(|fold| fold.last_run_outcome == Some(RunOutcome::Completed));
+        rewake_lost_wait_results(host, parent, completed).await;
     }
     // Parents are picked by having children at all, never by the card's running count: once the
     // store derives that from the children's cards (children with an active run), a child this
@@ -92,7 +89,33 @@ pub(crate) async fn settle_and_resume(host: &Host, settled: &[ThreadId]) -> Stor
             {
                 continue;
             }
-            let status = if settled_now {
+            let registration = fold
+                .running_child_registrations
+                .iter()
+                .find(|r| r.child_thread_id == *child_id);
+            let never_started = registration
+                .and_then(|r| r.accepted_inputs_before)
+                .is_some_and(|before| child_fold.counters.inputs == before)
+                || (registration
+                    .and_then(|r| r.accepted_inputs_before)
+                    .is_none()
+                    && child_fold.counters.inputs == 0
+                    && child_fold.counters.runs == 0);
+            let status = if let Some(report) = &child_fold.report {
+                match &report.outcome {
+                    goat2_contracts::ThreadReportOutcome::Succeeded => ChildResultStatus::Completed,
+                    goat2_contracts::ThreadReportOutcome::Failed
+                    | goat2_contracts::ThreadReportOutcome::Blocked => ChildResultStatus::Failed,
+                    goat2_contracts::ThreadReportOutcome::Cancelled => {
+                        ChildResultStatus::Interrupted
+                    }
+                    goat2_contracts::ThreadReportOutcome::Unknown(_) => {
+                        ChildResultStatus::KnownUnknown
+                    }
+                }
+            } else if never_started {
+                ChildResultStatus::NotStarted
+            } else if settled_now {
                 ChildResultStatus::InterruptedByRestart
             } else {
                 match child_fold.last_run_outcome {
@@ -107,9 +130,29 @@ pub(crate) async fn settle_and_resume(host: &Host, settled: &[ThreadId]) -> Stor
                 Msg::ChildResult {
                     outcome: ChildOutcome {
                         child_thread_id: child_id.clone(),
-                        child_run_id: None,
+                        child_run_id: child_fold
+                            .report
+                            .as_ref()
+                            .map(|report| report.run_id.clone()),
                         status,
-                        summary: child.latest_answer_excerpt.clone(),
+                        summary: goat2_contracts::text::clamp_bytes(
+                            &if let Some(report) = &child_fold.report {
+                                match &report.outcome {
+                                    goat2_contracts::ThreadReportOutcome::Blocked => {
+                                        format!("blocked: {}", report.summary)
+                                    }
+                                    goat2_contracts::ThreadReportOutcome::Cancelled => {
+                                        format!("cancelled: {}", report.summary)
+                                    }
+                                    _ => report.summary.clone(),
+                                }
+                            } else if never_started {
+                                "Child did not start: no input was accepted.".into()
+                            } else {
+                                child.latest_answer_excerpt.clone()
+                            },
+                            goat2_contracts::limits::CHILD_SUMMARY_MAX_BYTES,
+                        ),
                         cursor: ThreadCursor {
                             epoch: child.epoch.clone(),
                             seq: store.last_seq(child_id).unwrap_or(child.applied_seq),
@@ -163,59 +206,118 @@ pub(crate) async fn settle_and_resume(host: &Host, settled: &[ThreadId]) -> Stor
 /// A parent whose run the store settled may have recorded a child result that was meant for a
 /// wait in that run (no wake input) and then lost the wait with the process. Wake it with every
 /// such result, so no child result is lost; a duplicate wake is harmless, a lost one is not.
-async fn rewake_lost_wait_results(host: &Host, parent: &ThreadId) {
+async fn rewake_lost_wait_results(host: &Host, parent: &ThreadId, completed: bool) {
     let store = host.inner.store.clone();
     let id = parent.clone();
-    let lines = tokio::task::spawn_blocking(move || store.read_after(&id, 0))
+    let lines =
+        tokio::task::spawn_blocking(move || -> StoreResult<Vec<goat2_contracts::LogLine>> {
+            let mut before = u64::MAX;
+            let mut pages = Vec::new();
+            let mut found_boundary = false;
+            loop {
+                let (page, more, first) =
+                    store.read_page_cursor(&id, before, RECOVERY_PAGE_LINES)?;
+                let boundary = page.iter().position(|line| {
+                    if completed {
+                        matches!(line.event, LogEvent::RunFinished(_))
+                    } else {
+                        matches!(line.event, LogEvent::RunStarted(_))
+                    }
+                });
+                let from = boundary.unwrap_or(0);
+                pages.push(page.into_iter().skip(from).collect::<Vec<_>>());
+                if boundary.is_some() {
+                    found_boundary = true;
+                    break;
+                }
+                let Some(next) = first.filter(|next| *next < before) else {
+                    break;
+                };
+                if !more {
+                    break;
+                }
+                before = next;
+            }
+            if !found_boundary {
+                return Ok(Vec::new());
+            }
+            pages.reverse();
+            Ok(pages.into_iter().flatten().collect())
+        })
         .await
         .ok()
         .and_then(Result::ok)
         .unwrap_or_default();
-    let Some(run_start) = lines
-        .iter()
-        .rposition(|l| matches!(l.event, LogEvent::RunStarted(_)))
-    else {
+    // A completed parent can tear only after its last run.finished: child.reported before it may
+    // already have been delivered to a live wait and must not start another run after restart.
+    let Some(run_start) = lines.iter().rposition(|line| {
+        if completed {
+            matches!(line.event, LogEvent::RunFinished(_))
+        } else {
+            matches!(line.event, LogEvent::RunStarted(_))
+        }
+    }) else {
         return;
     };
     let after = &lines[run_start..];
-    for (i, line) in after.iter().enumerate() {
-        let LogEvent::ChildReported(reported) = &line.event else {
-            continue;
-        };
-        // The exact wake key of this result (same as wake_input): one child can report several
-        // runs, and a wake for one run does not cover another.
-        let key = format!(
-            "child:{}:{}",
-            reported.child_thread_id,
-            reported
-                .child_run_id
-                .as_ref()
-                .map_or("restart", |r| r.as_str())
-        );
-        let woken = after[i..].iter().any(|l| {
-            matches!(&l.event, LogEvent::InputAccepted(input) if input.client_request_id == key)
-        });
-        if woken {
-            continue;
+    let mut pending_wakes: HashMap<String, usize> = HashMap::new();
+    for line in after {
+        if let LogEvent::InputAccepted(input) = &line.event {
+            *pending_wakes
+                .entry(input.client_request_id.clone())
+                .or_default() += 1;
         }
-        let title = host
-            .inner
-            .store
-            .card(&reported.child_thread_id)
-            .map(|c| c.title)
-            .unwrap_or_default();
-        let outcome = ChildOutcome {
-            child_thread_id: reported.child_thread_id.clone(),
-            child_run_id: reported.child_run_id.clone(),
-            status: reported.status.clone(),
-            summary: reported.summary.clone(),
-            cursor: reported.child_cursor.clone(),
-        };
-        // Wait until the wake input is written before going on.
-        let input = wake_input(&outcome, &title);
-        // Queued, never refused: a thread held by its terminal UI runs it once the UI exits.
-        if let Err(refusal) = super::commands::ask(host, parent, |tx| Msg::Wake(input, tx)).await {
-            tracing::warn!(thread = %parent, message = %refusal.message, "lost child result wake failed");
+    }
+    for line in after {
+        match &line.event {
+            LogEvent::InputAccepted(input) => {
+                if let Some(count) = pending_wakes.get_mut(&input.client_request_id) {
+                    *count -= 1;
+                    if *count == 0 {
+                        pending_wakes.remove(&input.client_request_id);
+                    }
+                }
+                continue;
+            }
+            LogEvent::ChildReported(reported) => {
+                // The exact wake key of this result (same as wake_input): one child can report several
+                // runs, and a wake for one run does not cover another.
+                let key = format!(
+                    "child:{}:{}",
+                    reported.child_thread_id,
+                    reported
+                        .child_run_id
+                        .as_ref()
+                        .map_or("restart", |r| r.as_str())
+                );
+                if pending_wakes.contains_key(&key) {
+                    continue;
+                }
+                let title = host
+                    .inner
+                    .store
+                    .card(&reported.child_thread_id)
+                    .map(|c| c.title)
+                    .unwrap_or_default();
+                let outcome = ChildOutcome {
+                    child_thread_id: reported.child_thread_id.clone(),
+                    child_run_id: reported.child_run_id.clone(),
+                    status: reported.status.clone(),
+                    summary: reported.summary.clone(),
+                    cursor: reported.child_cursor.clone(),
+                };
+                // Wait until the wake input is written before going on.
+                let input = wake_input(&outcome, &title);
+                // Queued, never refused: a thread held by its terminal UI runs it once the UI exits.
+                if let Err(refusal) =
+                    super::commands::ask(host, parent, |tx| Msg::Wake(input, tx)).await
+                {
+                    tracing::warn!(thread = %parent, message = %refusal.message, "lost child result wake failed");
+                } else {
+                    pending_wakes.insert(key, 1);
+                }
+            }
+            _ => {}
         }
     }
 }

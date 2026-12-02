@@ -13,6 +13,7 @@ import type { MachineRef, Project as WireProject, ServerProviderEntry, Workspace
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { resolveNewDraftStartFromOrigin } from "../../lib/chatThreadActions";
 import { useRightPanelStore } from "../../rightPanelStore";
+import { normalizeWireProject } from "./wireProject";
 
 export const GOAT2_NEW_THREAD_DRAFT_ID = "goat2-new-thread";
 /** Last-used project key persisted across reloads (matches GOAT 1 useHandleNewThread.ts:65). */
@@ -29,15 +30,7 @@ function decodeHostProjects(projects: ReadonlyArray<WireProject>): ReadonlyArray
   const out: EnvironmentProject[] = [];
   for (const project of projects) {
     if (project.archivedAt || project.deletedAt) continue;
-    const selection = project.defaultModelSelection;
-    const normalized =
-      selection && selection.options === null
-        ? (() => {
-            const { options: _null, ...rest } = selection;
-            return { ...project, defaultModelSelection: rest };
-          })()
-        : project;
-    const decoded = decodeProjectOption(normalized);
+    const decoded = decodeProjectOption(normalizeWireProject(project));
     if (Option.isNone(decoded)) continue;
     out.push({ ...decoded.value, environmentId: GOAT2_ENVIRONMENT_ID });
   }
@@ -179,8 +172,7 @@ export function draftProjects(s: NewThreadDraftState = state): ReadonlyArray<Env
   return draftListed.projects;
 }
 export function useListedProjects(): ReadonlyArray<EnvironmentProject> {
-  useSyncExternalStore(subscribe, readNewThreadDraft, readNewThreadDraft);
-  return listedProjects();
+  return useSyncExternalStore(subscribe, listedProjects, listedProjects);
 }
 export function setGoat2HostProjects(projects: ReadonlyArray<WireProject>, unavailable: string | null = null) {
   const changed = projects !== localProjects || unavailable !== localUnavailable;

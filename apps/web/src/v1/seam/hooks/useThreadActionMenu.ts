@@ -7,6 +7,7 @@ import type { ThreadCard } from "@goat2/contracts-rs";
 
 import type { HostClient } from "../../../host/client.ts";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
+import { webT } from "../../../i18n/index.ts";
 import {
   shouldConfirmThreadAction,
   threadConfirmationPrompt,
@@ -19,9 +20,9 @@ import {
 } from "../../components/threadActionMenu.logic";
 import { stackedThreadToast, toastManager } from "../../components/ui/toast";
 import { confirmWithDialogFallback, isConfirmDialogActive } from "../goat2/confirmDialog";
-import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
 import { useSnoozeSettings } from "../goat2/generalSnoozePrefs";
 import { currentPalettePort, usePalettePort } from "../goat2/palette/palettePort";
+import { requestThreadRename } from "../goat2/RenameThreadDialog";
 import { runThreadMenuPick, threadMenuItems } from "../goat2/sidebar/threadMenu";
 import { installTimelineHost } from "../goat2/timeline/hostItems.ts";
 import { useNavigate } from "../npm/tanstack-react-router";
@@ -143,10 +144,7 @@ export function useThreadActionMenu(input: {
   // ratchet-allow react-effect-hooks -- bridges HostProvider client to non-hook threadEnvironment.stopSession AtomCommand
   useLayoutEffect(() => (client ? installTimelineHost(client) : undefined), [client]);
 
-  const threadId =
-    input.threadRef !== null && input.threadRef.environmentId === GOAT2_ENVIRONMENT_ID
-      ? input.threadRef.threadId
-      : null;
+  const threadId = input.threadRef?.threadId ?? null;
 
   const hostCard = useSyncExternalStore(
     client ? client.subscribe : NO_SUBSCRIBE,
@@ -167,6 +165,7 @@ export function useThreadActionMenu(input: {
     const now = new Date();
     const menuOptions = {
       fromSearch: true,
+      allowRename: true,
       presets: snoozeSettings.snoozePresets,
       timestampFormat,
     };
@@ -272,7 +271,19 @@ export function useThreadActionMenu(input: {
               ),
             );
           },
-          rename: () => {},
+          rename: () => {
+            track(
+              (async () => {
+                const nextTitle = await requestThreadRename(card.title);
+                if (nextTitle === null || nextTitle === card.title.trim()) return;
+                await runHostCommand(
+                  client,
+                  { type: "rename_thread", threadId: card.id, title: nextTitle },
+                  webT("thread.rename.failedTitle"),
+                );
+              })(),
+            );
+          },
           regenerateTitle: () => {
             if (card.titleRegeneration != null) return;
             track(

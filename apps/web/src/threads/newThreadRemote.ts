@@ -1,14 +1,15 @@
 import type { MachineRef, ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import { defaultSelection, type Selection } from "../providers/ModelChip.tsx";
+import { threadKey } from "../host/threadIdentity.ts";
 
 export function selectionForMachine(picked: { machine: string; selection: Selection } | null, machine: string, providers: ServerProviderEntry[] | null, remote: boolean): Selection | null {
   if (remote && providers === null) return null;
   return (picked?.machine === machine ? picked.selection : null) ?? defaultSelection(providers);
 }
 
-// Switch this to threadKey(threadId, machine) when machine-scoped cards land.
-export function remoteThreadKey(threadId: string, _machine: MachineRef): string {
-  return threadId;
+/** A remote thread's card key in the client store (machine-scoped since L1 S2). */
+export function remoteThreadKey(threadId: string, machine: MachineRef): string {
+  return threadKey(threadId, machine);
 }
 
 export function knownRemoteThread(cards: Readonly<Record<string, ThreadCard>>, threadId: string, machine: MachineRef): boolean {

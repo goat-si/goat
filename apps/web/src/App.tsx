@@ -1,8 +1,7 @@
 import { openPaletteProject } from "./v1/seam/goat2/palette/openPaletteProject.ts";
-import { PermissionsSettingsMain, SETTINGS_PERMISSIONS_PATH, permissionsAvailable } from "./settings/PermissionsPage.tsx";
 // GOAT 2 web UI. Layout and every visual value come from the Paper boards through generated parts
 // (src/paper/parts.tsx, scripts/paper-parts.py); this file only wires data and interaction.
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "./paper/parts.tsx";
@@ -10,6 +9,7 @@ import { useClient, useHostContext, useHostSelector, useThread, useThreadView } 
 import { useHostProjects } from "./host/useHostProjects.ts";
 import { useComposerDock } from "./requests/useDock.tsx";
 import { botRows, workerThreads, type BotRowData } from "./host/store.ts";
+import { threadKey } from "./host/threadIdentity.ts";
 import type { ThreadCard, TurnItem } from "./host/wire.ts";
 import { plannedProps } from "./planned/Planned.tsx";
 import { addToRail, moveRailItem, removeFromRail, resetRailPrefs, setRailItemShown, useUi, type UiStore } from "./ui-state/uiState.ts";
@@ -21,7 +21,7 @@ import { resolveV1Navigation } from "./ui-state/v1Navigation.ts";
 import { useReadBaselines } from "./threads/useReadBaselines.ts";
 import { clock, duration, shortTime } from "./lib/format.ts";
 import { botChatRows } from "./bot-home/botChatRows.ts";
-import { V1ThreadRightPanel } from "@v1/surfaces";
+import { addComposerFolders, notifyFileAttachmentsUnavailable, useThreadRightPanel, V1ThreadRightPanel } from "@v1/surfaces";
 import { Face } from "./bot-home/Face.tsx";
 import { BotOverviewTasks } from "./bot-home/BotOverviewTasks.tsx";
 import { NowStrip } from "./bot-home/NowStrip.tsx";
@@ -29,57 +29,47 @@ import { nowItems } from "./bot-home/nowItems.ts";
 import { cardNeedsYouCount, needsYouCount } from "./requests/needsYouCount.ts";
 import { RAIL_WIDTH, TITLEBAR_INSET_LEFT, TopBar, TopBarTitle } from "./shell/TopBar.tsx";
 import { RailThreadsButton } from "./shell/RailThreadsButton.tsx";
+import { RailDestinationTooltip } from "./shell/RailDestinationTooltip.tsx";
+import { mergeProps } from "@base-ui/react/merge-props";
 import { FaceGallery, type RenderFace } from "@goat2/bot-face";
-import { NewBotDialog } from "./bot-home/NewBot.tsx";
 import { ThreadMode } from "./threads/ThreadMode.tsx";
 import { QueuedMessages } from "./threads/QueuedMessages.tsx";
 import { WorkerPanel } from "./bot-home/WorkerPanel.tsx";
-import { SETTINGS_ARCHIVED_PATH, SETTINGS_CHANNELS_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_PROJECTS_PATH, SETTINGS_ROUTINES_PATH, SETTINGS_SECRETS_PATH, SETTINGS_SOURCE_CONTROL_PATH } from "./settings/SettingsMode.tsx";
-import { ProjectsSettingsMain } from "./settings/ProjectsSettingsPage.tsx";
-import { SourceControlSettingsMain } from "./settings/SourceControlSettingsPage.tsx";
-import { ChannelsSettingsMain } from "./settings/ChannelsSettingsPage.tsx";
-import { SecretsSettingsMain } from "./settings/SecretsSettingsPage.tsx";
-import { RoutinesGlobalSettingsMain, RoutinesSettingsMain } from "./settings/RoutinesSettingsPage.tsx";
-import { SettingsNav, settingsSection, settingsSectionDisplayLabel } from "./settings/SettingsNav.tsx";
-import { PlannedSettingsPage } from "./settings/PlannedSettingsPage.tsx";
-import { GeneralSettingsMain } from "./settings/GeneralSettingsPage.tsx";
-import { AccountSettingsMain, SETTINGS_ACCOUNT_PATH } from "./settings/AccountSettingsPage.tsx";
-import { AppearanceSettingsMain, SETTINGS_APPEARANCE_PATH } from "./settings/AppearanceSettingsPage.tsx";
-import { ComputerUseSettingsMain, SETTINGS_COMPUTER_USE_PATH } from "./settings/ComputerUseSettingsPage.tsx";
-import { DeveloperSettingsMain, SETTINGS_DEVELOPER_PATH } from "./settings/DeveloperSettingsPage.tsx";
-import { NotificationsSettingsMain, SETTINGS_NOTIFICATIONS_PATH } from "./settings/NotificationsPage.tsx";
-import { SETTINGS_VOICE_PATH, VoiceSettingsMain } from "./settings/VoiceSettingsPage.tsx";
-import { SETTINGS_KEYBINDINGS_PATH, ShortcutsSettingsMain } from "./settings/ShortcutsSettingsPage.tsx";
-import { SETTINGS_STORAGE_PATH, StorageSettingsMain } from "./settings/StorageSettingsPage.tsx";
-import { MemorySettingsMain, SETTINGS_MEMORY_PATH } from "./settings/MemorySettingsPage.tsx";
-import { SETTINGS_SNAP_SHOT_PATH, SnapShotSettingsMain } from "./settings/SnapShotSettingsPage.tsx";
-import { useMemoryDreamReview } from "./settings/memory/useMemoryDreamReview.ts";
-import { AboutSettingsMain, SETTINGS_ABOUT_PATH } from "./settings/AboutSettingsPage.tsx";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
-import { collapseV1CapabilityContextForDraft, connectAppearanceHost, connectSnoozeSettings, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, openThreadPullRequestsList, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, SkillsMcpSettingsScreen, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
+import { collapseV1CapabilityContextForDraft, connectAppearanceHost, connectSnoozeSettings, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, openThreadPullRequestsList, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
 import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
 import { deriveStatusBanners, StatusBanners } from "./threads/StatusBanners.tsx";
 import { useProviderUsage } from "./agents/useProviderUsage.ts";
-import { FleetMode } from "./fleet/FleetMode.tsx";
-import { UsageMode } from "./usage/UsageMode.tsx";
-import { MachinesSettingsMain, SETTINGS_MACHINES_PATH } from "./settings/MachinesSettingsPage.tsx";
-import { ArchivedThreadsMain } from "./settings/ArchivedThreadsPage.tsx";
 import { InboxBridge } from "./inbox/InboxBridge.tsx";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, useBotModelChange, type Selection } from "./providers/ModelChip.tsx";
 import { hostProviderPort, type HostProviderPort } from "./providers/hostProviderPort.ts";
 import { ProvidersProvider, useProviderEntries } from "./providers/context.tsx";
-import { ProvidersMode } from "./providers/ProvidersMode.tsx";
 import { setProvidersOpener } from "./providers/navigation.ts";
-import { BotSettingsMain } from "./providers/BotSettings.tsx";
 import { followUpModeOf, followUpSendButtonLabels } from "./host/followUpMode.ts";
 import { useDesktopBridges } from "./desktop/useDesktopBridges.ts";
 import { appendSnapShotContextToMessage } from "./desktop/snapShot.ts";
 import { startTrayMenuFeed } from "./desktop/trayMenuFeed.ts";
 import { t as webTForLocale, useWebLocale, useWebT } from "./i18n/index.ts";
 
+import { SETTINGS_COMPUTER_USE_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROVIDERS_PATH } from "./settings/SettingsMode.tsx";
+import { useMemoryDreamReview } from "./settings/memory/useMemoryDreamReview.ts";
+import { RouteSuspenseFallback } from "./components/RouteSuspenseFallback.tsx";
+
+const SettingsRouteContent = lazy(() => import("./settings/SettingsRouteContent.tsx").then((m) => ({ default: m.SettingsRouteContent })));
+
+const FleetMode = lazy(() => import("./fleet/FleetMode.tsx").then((m) => ({ default: m.FleetMode })));
+const UsageMode = lazy(() => import("./usage/UsageMode.tsx").then((m) => ({ default: m.UsageMode })));
+const NewBotDialog = lazy(() => import("./bot-home/NewBot.tsx").then((m) => ({ default: m.NewBotDialog })));
+const RoutinesSettingsMain = lazy(() => import("./settings/RoutinesSettingsPage.tsx").then((m) => ({ default: m.RoutinesSettingsMain })));
+
 const btn = (label: string, onClick: () => void, extra: P.El = {}): P.El => ({
   role: "button", tabIndex: 0, "aria-label": label, onClick, onKeyDown: (e) => { if (isImeComposingEvent(e)) return; if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }, ...extra,
 });
+
+function railTrigger(original: P.El, trigger: P.El): P.El {
+  const { title: _title, ...rest } = original;
+  return mergeProps<"div">(trigger, { role: "button", tabIndex: 0, ...rest }) as P.El;
+}
 
 function sortBots(rows: BotRowData[]) {
   const rank = (r: BotRowData) => (r.role === "main" ? 0 : r.state === "working" ? 1 : 2);
@@ -100,7 +90,7 @@ export function App({ ui: store, scene }: { ui: UiStore; scene: string | null })
   return <WithProviders><V1AppRootOverlay><InboxBridge /><NotificationsMount ui={store} />
     {/* v1 routes/__root.tsx:273-274: keep disk and cleanup notices mounted in every mode. */}
     <V1Boundary style={{ display: "contents" }}><V1DiskPressureNotificationCoordinator /><V1WorktreeCleanupNotice /></V1Boundary>
-    <V1Boundary data-browser-host-root="" style={{ display: "contents" }}><Goat2BrowserHost /></V1Boundary>
+    <V1Boundary data-browser-host-root="" style={{ display: "contents" }}><Suspense fallback={null}><Goat2BrowserHost /></Suspense></V1Boundary>
     <Workspace ui={store} scene={scene} /></V1AppRootOverlay></WithProviders>;
 }
 
@@ -205,13 +195,14 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const railMoreRef = useRef<HTMLDivElement>(null);
   const [newBot, setNewBot] = useState(scene === "2PU-1");
   const [botDiffThreadId, setBotDiffThreadId] = useState<string | null>(null);
+  const botDiffPanel = useThreadRightPanel(botDiffThreadId);
   const openPalette = useCallback(() => openCommandPalette(), []);
 
   const toggleDesktopSidebar = useCallback(() => setUi((s) => ({ sidebarOpen: !s.sidebarOpen })), [setUi]);
   const responsiveSidebar = useResponsiveSidebar(ui.sidebarOpen, toggleDesktopSidebar);
   const toggleSidebar = responsiveSidebar.toggle;
   const closeSidebarOverlay = responsiveSidebar.closeOverlay;
-  const toggleDesktopRightPanel = useCallback(() => setUi((s) => ({ panelOpen: !s.panelOpen })), [setUi]);
+  const toggleDesktopRightPanel = useCallback(() => { setBotDiffThreadId(null); setUi((s) => ({ panelOpen: !s.panelOpen })); }, [setUi]);
   const responsiveRightPanel = useResponsiveSidebar(ui.panelOpen, toggleDesktopRightPanel);
   const toggleBotRightPanel = responsiveRightPanel.toggle;
   const closeRightPanelOverlay = responsiveRightPanel.closeOverlay;
@@ -330,7 +321,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     badgeCount?: number;
     icon: ReactNode;
     onOpen: () => void;
-    renderRailItem: () => ReactNode;
+    renderRailItem: (trigger: P.El) => ReactNode;
   }>>(() => ({
     activity: {
       label: webTForLocale("nav.activity", undefined, locale),
@@ -341,7 +332,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         </svg>
       ),
       onOpen: () => {},
-      renderRailItem: () => <P.RailActivity key="activity" button={plannedProps("activity")} />,
+      renderRailItem: (trigger) => <P.RailActivity key="activity" button={railTrigger(plannedProps("activity"), trigger)} />,
     },
     decisions: {
       label: webTForLocale("nav.inbox", undefined, locale),
@@ -354,9 +345,9 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         </svg>
       ),
       onOpen: () => setUi({ mode: "inbox" }),
-      renderRailItem: () => (
+      renderRailItem: (trigger) => (
         <div key="decisions" style={{ position: "relative" }} data-rail-inbox="">
-          <P.RailInbox button={btn(
+          <P.RailInbox button={railTrigger(btn(
             inbox.count > 0
               ? webTForLocale("nav.inboxWaitingAria", { count: inbox.count }, locale)
               : webTForLocale("nav.inbox", undefined, locale),
@@ -368,7 +359,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
                 : webTForLocale("nav.inbox", undefined, locale),
               ...(ui.mode === "inbox" ? { "aria-current": "page" as const } : {}),
             },
-          )} />
+          ), trigger)} />
           {inbox.count > 0 ? <P.RailBadge count={inbox.count} /> : null}
         </div>
       ),
@@ -384,10 +375,10 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         </svg>
       ),
       onOpen: () => setUi({ mode: "usage" }),
-      renderRailItem: () => (
+      renderRailItem: (trigger) => (
         <P.RailUsage
           key="usage"
-          button={btn(
+          button={railTrigger(btn(
             webTForLocale("nav.usage", undefined, locale),
             () => setUi({ mode: "usage" }),
             {
@@ -395,7 +386,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
               title: webTForLocale("nav.usageShortcut", undefined, locale),
               ...(ui.mode === "usage" ? { "aria-current": "page" as const } : {}),
             },
-          )}
+          ), trigger)}
         />
       ),
     },
@@ -414,15 +405,15 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         setUi({ mode: "threads" });
         openThreadPullRequestsList(ui.threadId);
       } : () => {},
-      renderRailItem: () => forgeEnabled ? (
+      renderRailItem: (trigger) => forgeEnabled ? (
         <P.RailPulls
           key="pullRequests"
-          button={btn(webTForLocale("nav.pullRequests", undefined, locale), () => {
+          button={railTrigger(btn(webTForLocale("nav.pullRequests", undefined, locale), () => {
             setUi({ mode: "threads" });
             openThreadPullRequestsList(ui.threadId);
-          })}
+          }), trigger)}
         />
-      ) : <P.RailPulls key="pullRequests" button={plannedProps("pull-requests")} />,
+      ) : <P.RailPulls key="pullRequests" button={railTrigger(plannedProps("pull-requests"), trigger)} />,
     },
     memory: {
       label: webTForLocale("nav.memory", undefined, locale),
@@ -437,7 +428,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         </svg>
       ),
       onOpen: () => setUi({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: {} }),
-      renderRailItem: () => <P.RailMemory key="memory" button={btn(webTForLocale("nav.memory", undefined, locale), () => setUi({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: {} }))} />,
+      renderRailItem: (trigger) => <P.RailMemory key="memory" button={railTrigger(btn(webTForLocale("nav.memory", undefined, locale), () => setUi({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: {} })), trigger)} />,
     },
     scheduled: {
       label: webTForLocale("nav.routines", undefined, locale),
@@ -451,10 +442,10 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         </svg>
       ),
       onOpen: () => setUi({ mode: "routines" }),
-      renderRailItem: () => (
+      renderRailItem: (trigger) => (
         <P.RailRoutines
           key="scheduled"
-          button={btn(
+          button={railTrigger(btn(
             webTForLocale("nav.routines", undefined, locale),
             () => setUi({ mode: "routines" }),
             {
@@ -462,7 +453,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
               title: webTForLocale("nav.routines", undefined, locale),
               ...(ui.mode === "routines" ? { "aria-current": "page" as const } : {}),
             },
-          )}
+          ), trigger)}
         />
       ),
     },
@@ -476,10 +467,10 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         </svg>
       ),
       onOpen: () => setUi({ mode: "fleet" }),
-      renderRailItem: () => (
+      renderRailItem: (trigger) => (
         <P.RailMachines
           key="fleet"
-          button={btn(
+          button={railTrigger(btn(
             webTForLocale("nav.fleet", undefined, locale),
             () => setUi({ mode: "fleet" }),
             {
@@ -487,11 +478,11 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
               title: webTForLocale("nav.fleet", undefined, locale),
               ...(ui.mode === "fleet" ? { "aria-current": "page" as const } : {}),
             },
-          )}
+          ), trigger)}
         />
       ),
     },
-  }), [forgeEnabled, inbox.count, locale, setUi, ui.mode, ui.threadId]);
+  }), [forgeEnabled, inbox.count, locale, setUi, ui.mode, ui.settingsPath, ui.threadId]);
 
   const railMoreDestinations = useMemo<RailMoreDestinationEntry[]>(
     () =>
@@ -511,17 +502,17 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   );
 
   const railExtra = ui.railBots.map((id) => rows.find((r) => r.botId === id)).filter((r): r is BotRowData => !!r && r.role !== "main").map((r) => (
-    <P.RailMainBot key={r.botId} face={<Face bot={r} size={17} place="rail" />} badge={railCount(r) > 0 ? <P.RailBadge count={railCount(r)} /> : null}
-      button={btn(r.name, () => setUi({ mode: "bots", botId: r.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === r.botId, title: r.name })} />
+    <RailDestinationTooltip key={r.botId} label={r.name}>{(trigger) => <P.RailMainBot face={<Face bot={r} size={17} place="rail" />} badge={railCount(r) > 0 ? <P.RailBadge count={railCount(r)} /> : null}
+      button={railTrigger(btn(r.name, () => setUi({ mode: "bots", botId: r.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === r.botId }), trigger)} />}</RailDestinationTooltip>
   ));
   const rail = (
     <P.Rail
-      main={main ? <P.RailMainBot face={<Face bot={main} size={17} place="rail" />} badge={needsCount > 0 ? <P.RailBadge count={needsCount} /> : null}
-        button={btn(main.name, () => setUi({ mode: "bots", botId: main.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === main.botId, title: main.name })} /> : null}
+      main={main ? <RailDestinationTooltip label={main.name}>{(trigger) => <P.RailMainBot face={<Face bot={main} size={17} place="rail" />} badge={needsCount > 0 ? <P.RailBadge count={needsCount} /> : null}
+        button={railTrigger(btn(main.name, () => setUi({ mode: "bots", botId: main.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === main.botId }), trigger)} />}</RailDestinationTooltip> : null}
       extra={railExtra}
-      home={<RailThreadsButton active={ui.mode === "threads"} button={{ "aria-label": webT("nav.threads"), onClick: () => setUi({ mode: "threads" }) }} />}
+      home={<RailDestinationTooltip label={webT("nav.threads")}>{(trigger) => <RailThreadsButton active={ui.mode === "threads"} button={{ ...trigger, "aria-label": webT("nav.threads"), onClick: () => setUi({ mode: "threads" }) }} />}</RailDestinationTooltip>}
       more={<div ref={railMoreRef} style={{ position: "relative" }}>
-        <P.RailMore button={btn(webT("nav.moreCustomizeRail"), () => setRailSearch((v) => !v), { "data-active": railSearch, title: webT("nav.moreCustomizeRail") })} />
+        <RailDestinationTooltip label={webT("nav.moreCustomizeRail")}>{(trigger) => <P.RailMore button={railTrigger(btn(webT("nav.moreCustomizeRail"), () => setRailSearch((v) => !v), { "data-active": railSearch }), trigger)} />}</RailDestinationTooltip>
         {railSearch && (
           <RailMorePopover
             bots={rows.map((r) => ({
@@ -564,7 +555,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         >
           {resolvedRailDestinations.filter((item) => item.shown).map((item) => (
             <div key={item.id} data-rail-dest={item.id} style={{ display: "contents" }}>
-              {railDestinationMeta[item.id].renderRailItem()}
+              <RailDestinationTooltip label={item.id === "usage" ? webTForLocale("nav.usageShortcut", undefined, locale) : railDestinationMeta[item.id].label}>{(trigger) => railDestinationMeta[item.id].renderRailItem(trigger)}</RailDestinationTooltip>
             </div>
           ))}
         </div>
@@ -651,7 +642,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const botRightPanelContent = bot && responsiveRightPanel.effectiveOpen
     ? (ui.panelThreadId
         ? <WorkerPanel threadId={ui.panelThreadId} onBack={() => setUi({ panelThreadId: null })} onOpen={() => { responsiveRightPanel.closeOverlay(); setUi((s) => ({ mode: "threads", threadId: s.panelThreadId, panelThreadId: null })); }} />
-        : bot.threadId && botDiffThreadId === bot.threadId
+        : bot.threadId && botDiffThreadId === bot.threadId && botDiffPanel.open
           ? <V1Boundary style={{ display: "flex", flexDirection: "column", height: "100%" }}><button type="button" onClick={() => setBotDiffThreadId(null)}>Back to overview</button><V1ThreadRightPanel threadId={bot.threadId} cwd={bot.card?.engine.cwd ?? null} container={null} /></V1Boundary>
           : <Overview bot={bot} scene={scene} onOpenTask={(id) => setUi({ panelThreadId: id })} onOpenMemory={() => setUi({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: {} })} onEdit={() => { responsiveRightPanel.closeOverlay(); setUi({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId } }); }} />)
     : null;
@@ -743,7 +734,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         rail={rail}
         sidebar={null}
         main={
-          <RoutinesSettingsMain
+          <Suspense fallback={<RouteSuspenseFallback />}><RoutinesSettingsMain
             onOpenThread={(threadId) => {
               const botRow = rows.find((r) => r.threadId === threadId);
               setUi(
@@ -752,7 +743,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
                   : { mode: "threads", threadId },
               );
             }}
-          />
+          /></Suspense>
         }
       />
     );
@@ -777,14 +768,14 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     );
   } else if (ui.mode === "fleet") {
     screen = (
-      <FleetMode ui={ui} setUi={setUi} rail={rail} sidebarOpen={responsiveSidebar.effectiveOpen} wrapSidebar={wrapFrameSidebar}
+      <Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.fleet")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><FleetMode ui={ui} setUi={setUi} rail={rail} sidebarOpen={responsiveSidebar.effectiveOpen} wrapSidebar={wrapFrameSidebar}
         onDismissOverlay={responsiveSidebar.overlayOpen ? responsiveSidebar.closeOverlay : undefined}
-        top={renderTopBar(<TopBarTitle>{webT("nav.fleet")}</TopBarTitle>)} />
+        top={renderTopBar(<TopBarTitle>{webT("nav.fleet")}</TopBarTitle>)} /></Suspense>
     );
   } else if (ui.mode === "usage") {
     screen = (
-      <UsageMode setUi={setUi} rail={rail} cards={hostState.cards} bots={rows}
-        top={renderTopBar(<TopBarTitle>{webT("nav.usage")}</TopBarTitle>)} />
+      <Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.usage")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><UsageMode setUi={setUi} rail={rail} cards={hostState.cards} bots={rows}
+        top={renderTopBar(<TopBarTitle>{webT("nav.usage")}</TopBarTitle>)} /></Suspense>
     );
   } else if (ui.mode === "inbox") {
     screen = (
@@ -798,113 +789,17 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         </V1Boundary>} />
     );
   } else if (ui.mode === "settings") {
-    const activeSettingsSection = settingsSection(ui.settingsPath ?? SETTINGS_PROVIDERS_PATH);
-    const activeSettingsLabel = activeSettingsSection
-      ? settingsSectionDisplayLabel(activeSettingsSection, locale, webT)
-      : webT("settings.section.providers");
-    const top = renderTopBar(
-      <TopBarTitle>{webT("settings.topbar.breadcrumb", { section: activeSettingsLabel })}</TopBarTitle>,
-    );
-    const settingsNav = (
-      <SettingsNav
-        path={ui.settingsPath ?? SETTINGS_PROVIDERS_PATH}
-        memoryReviewPending={dreamReview.proposal !== null}
-        onOpen={(path) => {
-          setUi({ settingsPath: path, settingsSearch: {} });
-          if (responsiveSidebar.overlayOpen) responsiveSidebar.closeOverlay();
-        }}
-      />
-    );
-    const settingsSidebar = responsiveSidebar.effectiveOpen ? wrapFrameSidebar(settingsNav) : null;
-    screen = (
-      ui.settingsPath === SETTINGS_GOAT_BOT_PATH
-        ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<BotSettingsPage bot={settingsBot} />} />
-        : ui.settingsPath === SETTINGS_GENERAL_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={
-              <GeneralSettingsMain
-                hash={settingsHash}
-                railCustomized={railCustomized}
-                onResetRail={() => setUi(resetRailPrefs())}
-                onOpenSettings={(path, hash) => {
-                  setSettingsHash(hash ?? "");
-                  setUi({ settingsPath: path, settingsSearch: {} });
-                }}
-              />
-            } />
-        : ui.settingsPath === SETTINGS_ACCOUNT_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<AccountSettingsMain cloudAuthEnabled={false} onOpenMachines={() => setUi({ settingsPath: SETTINGS_MACHINES_PATH, settingsSearch: {} })} />} />
-        : ui.settingsPath === SETTINGS_APPEARANCE_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<AppearanceSettingsMain />} />
-        : ui.settingsPath === SETTINGS_COMPUTER_USE_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<ComputerUseSettingsMain onOpenPermissions={() => setUi({ settingsPath: SETTINGS_PERMISSIONS_PATH, settingsSearch: {} })} onOpenThread={(threadId) => {
-              const bot = rows.find((r) => r.threadId === threadId);
-              const card = hostState.cards[threadId];
-              const botId = bot?.botId ?? (card?.kind === "bot" ? card.botId : null);
-              setUi(botId ? { mode: "bots", botId, panelThreadId: null } : { mode: "threads", threadId });
-            }} />} />
-        : ui.settingsPath === SETTINGS_INTEGRATIONS_PATH
-        ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={
-            <V1Boundary data-settings-page="integrations" style={{ backgroundColor: "var(--background)", display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, overflow: "auto", paddingBlock: 28 }}>
-              <SkillsMcpSettingsScreen />
-            </V1Boundary>} />
-        : ui.settingsPath === SETTINGS_PERMISSIONS_PATH && permissionsAvailable()
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<PermissionsSettingsMain onOpenComputerUse={() => setUi({ settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} />} />
-        : ui.settingsPath === SETTINGS_NOTIFICATIONS_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<NotificationsSettingsMain />} />
-        : ui.settingsPath === SETTINGS_VOICE_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<VoiceSettingsMain />} />
-        : ui.settingsPath === SETTINGS_KEYBINDINGS_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<ShortcutsSettingsMain hash={settingsHash} />} />
-        : ui.settingsPath === SETTINGS_ABOUT_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<AboutSettingsMain />} />
-        : ui.settingsPath === SETTINGS_MACHINES_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar}
-              main={<MachinesSettingsMain
-                machineId={ui.settingsSearch?.machine ?? null}
-                hash={settingsHash}
-                subpage={ui.settingsSearch?.subpage === "home" || ui.settingsSearch?.subpage === "relay" ? ui.settingsSearch.subpage : undefined}
-                onSelect={(machine) => { setSettingsHash(""); setUi({ settingsSearch: { machine } }); }}
-                onSubpageChange={(subpage) => {
-                  setSettingsHash(subpage ? `#${subpage}` : "");
-                  setUi((s) => {
-                    const nextSearch: Record<string, string> = {};
-                    if (s.settingsSearch?.machine) nextSearch.machine = s.settingsSearch.machine;
-                    if (subpage) nextSearch.subpage = subpage;
-                    return { settingsSearch: nextSearch };
-                  });
-                }}
-              />} />
-        : ui.settingsPath === SETTINGS_SOURCE_CONTROL_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<SourceControlSettingsMain />} />
-        : ui.settingsPath === SETTINGS_CHANNELS_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<ChannelsSettingsMain />} />
-        : ui.settingsPath === SETTINGS_ROUTINES_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<RoutinesGlobalSettingsMain onOpenRoutines={() => setUi({ mode: "routines" })} />} />
-        : ui.settingsPath === SETTINGS_SECRETS_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<SecretsSettingsMain />} />
-        : ui.settingsPath === SETTINGS_ARCHIVED_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<ArchivedThreadsMain onDeleted={(threadId) => setUi((s) => (s.threadId === threadId ? { threadId: null } : {}))} />} />
-        : ui.settingsPath === SETTINGS_PROJECTS_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar}
-              main={<ProjectsSettingsMain projectId={ui.settingsSearch?.projectId ?? null} onSelect={(projectId) => setUi({ settingsSearch: { projectId } })} />} />
-        : ui.settingsPath === SETTINGS_STORAGE_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<StorageSettingsMain hash={settingsHash} />} />
-        : ui.settingsPath === SETTINGS_MEMORY_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<MemorySettingsMain onOpenThread={(threadId) => setUi({ mode: "threads", threadId })} />} />
-        : ui.settingsPath === SETTINGS_SNAP_SHOT_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<SnapShotSettingsMain />} />
-        : ui.settingsPath === SETTINGS_DEVELOPER_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<DeveloperSettingsMain />} />
-        : (ui.settingsPath ?? SETTINGS_PROVIDERS_PATH) === SETTINGS_PROVIDERS_PATH
-          ? <ProvidersMode ui={ui} setUi={setUi} top={top} rail={rail} nav={settingsNav} sidebar={settingsSidebar} />
-          : <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<PlannedSettingsPage label={activeSettingsSection ? settingsSectionDisplayLabel(activeSettingsSection, locale, webT) : webT("nav.settings")} />} />
-    );
+    screen = <Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.settings")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}>
+      <SettingsRouteContent ui={ui} setUi={setUi} rail={rail} renderTopBar={renderTopBar} responsiveSidebar={responsiveSidebar}
+        wrapFrameSidebar={wrapFrameSidebar} settingsHash={settingsHash} setSettingsHash={setSettingsHash} railCustomized={railCustomized}
+        rows={rows} cards={hostState.cards} settingsBot={settingsBot} memoryReviewPending={dreamReview.proposal !== null} />
+    </Suspense>;
   } else {
     screen = (
       <>
         <P.Frame top={botTopBar} rail={rail} sidebar={sidebar} main={mainArea} />
-        {newBot && <NewBotDialog onClose={() => setNewBot(false)} onCreated={(botId) => { setNewBot(false); setUi({ mode: "bots", botId, panelThreadId: null }); }}
-          initial={scene === "2PU-1" ? { name: "Reviewer", purpose: "Reviews every PR before merge and asks me when unsure.", face: { shape: "squircle", color: "goat", goat: true } } : undefined} />}
+        {newBot && <Suspense fallback={<RouteSuspenseFallback />}><NewBotDialog onClose={() => setNewBot(false)} onCreated={(botId) => { setNewBot(false); setUi({ mode: "bots", botId, panelThreadId: null }); }}
+          initial={scene === "2PU-1" ? { name: "Reviewer", purpose: "Reviews every PR before merge and asks me when unsure.", face: { shape: "squircle", color: "goat", goat: true } } : undefined} /></Suspense>}
       </>
     );
   }
@@ -959,7 +854,7 @@ function BotSidebar({ rows, ui, setUi, onNewBot, onOpenPalette, onSelectBot }: {
   const now3 = useMemo(() => nowItems(cards), [cards]);
   const openNow = (card: ThreadCard) => {
     if (card.kind === "bot" && card.botId) select(card.botId);
-    else setUi({ mode: "threads", threadId: card.id });
+    else setUi({ mode: "threads", threadId: threadKey(card.id, card.machine) });
   };
   const drag = (id: string): P.El => ({
     draggable: true,
@@ -1018,19 +913,6 @@ function BotSidebar({ rows, ui, setUi, onNewBot, onOpenPalette, onSelectBot }: {
 }
 
 // ---------------------------------------------------------------- chat
-
-/** Settings > GOAT Bot: the bot's model (board 1QYE-2), wired through update_bot across any enabled provider. */
-function BotSettingsPage({ bot }: { bot: BotRowData | null }) {
-  const webT = useWebT();
-  const profileSelection = useHostSelector((s) => (bot ? s.state.bots[bot.botId]?.defaultModelSelection : undefined), Object.is);
-  const { change, error, selection, applying } = useBotModelChange(
-    bot?.botId ?? null,
-    bot?.threadId ?? null,
-    bot?.card?.engine.modelSelection ?? profileSelection,
-  );
-  if (!bot) return <div style={{ padding: 32, color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13 }}>{webT("app.loadingBots")}</div>;
-  return <BotSettingsMain name={bot.name} purpose={bot.purpose || null} selection={selection ?? DEFAULT_SELECTION} onChange={change} error={error} applying={applying} />;
-}
 
 function BotModelPicker({ bot, running, openRequestNonce }: { bot: BotRowData; running: boolean; openRequestNonce?: number }) {
   const client = useClient();
@@ -1408,7 +1290,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
               onEditorKeyDown={triggers.onEditorKeyDown}
               onHistoryNavigate={(dir) => (editing !== null || dock.active === "question" ? false : composer.navigateHistory(dir))}
               onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}
-              {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => uploads.add([...files]) } : {})}
+              {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => { if (uploads.available) uploads.add([...files]); else notifyFileAttachmentsUnavailable(); }, onPasteFolders: (folders) => addComposerFolders({ folders, editor: inputRef.current, remote: bot.card?.machine !== undefined }) } : {})}
               {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste } : {})}
             />
           }

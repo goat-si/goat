@@ -15,8 +15,8 @@ struct HelperSafetyTests {
     }
 
     check(
-      "private mode is disabled by default so unreadable focus never blanks live preview frames",
-      HelperSafety.privateModeDisabled)
+      "private mode is disabled by default (opt-in via env or watch override)",
+      !HelperSafety.isPrivateModeEnabled(environment: [:]) && HelperSafety.privateModeDisabled)
 
     check("a focus read refused for a missing or stale grant is unknown", HelperSafety.focusReadIsUnknown(.apiDisabled))
     check("a focus read the app could not complete is unknown", HelperSafety.focusReadIsUnknown(.cannotComplete))
@@ -30,7 +30,7 @@ struct HelperSafetyTests {
 
     check(
       "pausingWindow returns nil for a focused secure field while private mode is disabled",
-      HelperSafety.pausingWindow(.secure(pid: 7, windowId: 3)) == nil)
+      HelperSafety.pausingWindow(.secure(pid: 7, windowId: 3), disabled: true) == nil)
     check(
       "an unreadable focus pauses no agent even when private mode is enabled",
       HelperSafety.pausingWindow(.unknown, disabled: false) == nil)
@@ -150,6 +150,33 @@ struct HelperSafetyTests {
     check(
       "nil role and subrole are not secure",
       !HelperSafety.isSecureTextField(role: nil, subrole: nil))
+
+    check("private mode defaults off when unset", !HelperSafety.isPrivateModeEnabled(environment: [:]))
+    for value in ["0", "FALSE", " off ", "No", "", "other"] {
+      check("private mode stays off for: \(value)", !HelperSafety.isPrivateModeEnabled(environment: [HelperSafety.privateModeEnvVar: value]))
+    }
+    for value in ["1", "TRUE", " on ", "yes"] {
+      check("private mode opt-in enabled: \(value)", HelperSafety.isPrivateModeEnabled(environment: [HelperSafety.privateModeEnvVar: value]))
+    }
+    check("override wins", !HelperSafety.isPrivateModeEnabled(environment: [HelperSafety.privateModeEnvVar: "1"], override: false) && HelperSafety.isPrivateModeEnabled(environment: [:], override: true))
+    for title in ["Site — Private Browsing", "Site - Private Browsing", "Site (Incognito)", "Site - Incognito", "Site - InPrivate", "Site [InPrivate]", "Site — Private", "[Private Browsing]"] {
+      check("private title \(title)", HelperSafety.isPrivateBrowsingTitle(title))
+    }
+    for title in ["Private Notes.txt", "Incognito Design Doc", "Private Browsing Guide"] {
+      check("ordinary title \(title)", !HelperSafety.isPrivateBrowsingTitle(title))
+    }
+    let rect = RedactRect(x: -2, y: 1, width: 5, height: 4)
+    let clipped = RedactRect(x: 0, y: 1, width: 3, height: 2)
+    check("rectangle clamped", rect.clamped(maxWidth: 10, maxHeight: 3) == clipped)
+    check("empty and out of bounds", RedactRect(x: 1, y: 1, width: 0, height: 1).isEmpty && rect.clamped(maxWidth: 0, maxHeight: 3) == nil)
+    check("rectangle dictionary", clipped.toDictionary() == ["x": 0, "y": 1, "width": 3, "height": 2])
+    let policy = DisplayMaskPolicy(allowedPids: [3, 1, 3, 0], excludedBundleIds: [" COM.Example.Vault ", "com.example.vault"], redactRects: [rect], privateModeEnabled: true)
+    check("mask excludes bundles and unallowed pids", policy.shouldMask(pid: 3, bundleId: "com.example.vault") && policy.shouldMask(pid: 2, bundleId: nil) && policy.shouldMask(pid: 3, bundleId: "com.apple.SecurityAgent") && !policy.shouldMask(pid: 3, bundleId: nil))
+    let entries = policy.driverEnvironmentEntries()
+    check("driver policy sorted unique", entries.contains(["name": "CUA_DRIVER_ALLOWED_PIDS", "value": "1,3"]) && entries.contains(["name": "CUA_DRIVER_EXCLUDED_BUNDLES", "value": "com.example.vault"]))
+    check("default exclusions include passwords and GOAT", DisplayMaskPolicy.defaultExcludedBundleIds.contains("com.apple.passwords") && DisplayMaskPolicy.defaultExcludedBundleIds.contains("si.goat.goat2"))
+    let privateSignal = HelperSafety.safetySignal(type: "privateMode", active: true, redactRects: [clipped])
+    check("redact rectangles included only when present", (privateSignal["redactRects"] as? [[String: Int]]) == [clipped.toDictionary()] && signal["redactRects"] == nil)
 
     exit(failures == 0 ? 0 : 1)
   }

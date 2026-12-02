@@ -9,8 +9,9 @@ import {
   type PreviewForwardedShortcut,
   type ScopedThreadRef,
 } from "@goat/contracts";
-import { useEffect } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { create } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 
 import { useOptionalHostClient } from "../../../../host/HostProvider";
 import {
@@ -19,15 +20,18 @@ import {
 } from "../../../../host/computerUseViewModel";
 import { handlePreviewFindShortcut, hasActiveBrowserPreview } from "../../../../ui-state/shortcuts";
 import { HostedBrowserWebview } from "../../../browser/HostedBrowserWebview";
+import { forgetWebviewDocumentScroll } from "../../../browser/webviewScrollRestore";
+import { readActiveBrowserRecordingTabIds, useActiveBrowserRecordingTabIds } from "../../../browser/browserRecording";
 import { useBrowserDefaults } from "../../../browser/browserDefaults";
 import { useBrowserSurfaceStore } from "../../../browser/browserSurfaceStore";
-import { previewRuntimeTabId } from "../../../browser/previewRuntimeTabId";
 import { type Goat2AgentTabRequest, previewBridge } from "../../../components/preview/previewBridge";
+import { createCaptureActivity, projectDesktopState } from "../../../components/preview/usePreviewBridge";
 import { isBrowserSurfaceFocused } from "../../../lib/previewFocus";
 import { randomUUID } from "../../../lib/utils";
 import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
 import {
   type Goat2ThreadBrowserState,
+  applyPreviewDesktopState,
   openGoat2BrowserTab,
   removeGoat2BrowserTabs,
   useGoat2BrowserTabsStore,
@@ -38,9 +42,16 @@ import { isViewedRightPanelThread } from "../rightPanel/viewedRightPanelThreads"
 import { updateAgentCursorSettings } from "./agentCursorSettings";
 import { subscribeHostAgentCursorSettings } from "./agentCursorSettings";
 import { clearThreadAgentCursors, subscribeHostAgentCursors } from "./agentCursorStore";
+import { BROWSER_REQUEST_GRACE_MS, DEFAULT_BROWSER_IDLE_TTL_MS, selectWarmBrowserTabIds } from "./browserWarmSet";
+import { goat2RuntimeTabId } from "./browserRuntimeTabId";
+
+export { goat2RuntimeTabId } from "./browserRuntimeTabId";
 
 /** Runtime tab ids shown in this app session (their guest may start); app start = none. */
-const useShownBrowserTabs = create<{ readonly shown: ReadonlySet<string> }>()(() => ({ shown: new Set<string>() }));
+const useShownBrowserTabs = create<{ readonly shown: ReadonlySet<string>; readonly requests: ReadonlyMap<string, { version: number; at: number }>; readonly hibernated: ReadonlySet<string> }>()(() => ({ shown: new Set<string>(), requests: new Map(), hibernated: new Set() }));
+const agentOwnedTabs = new Set<string>();
+const NO_CARDS = {};
+const NOOP_SUBSCRIBE = () => () => undefined;
 
 const modShortcut = (key: string): PreviewForwardedShortcut["shortcut"] => ({
   key,
@@ -70,22 +81,20 @@ export function resetAgentOpenedThreadsForTests(): void {
 }
 
 function markShown(runtimeTabIds: ReadonlyArray<string>): void {
-  const { shown } = useShownBrowserTabs.getState();
-  const added = runtimeTabIds.filter((tabId) => !shown.has(tabId));
-  if (added.length > 0) useShownBrowserTabs.setState({ shown: new Set([...shown, ...added]) });
+  if (!runtimeTabIds.length) return;
+  const { shown, requests, hibernated } = useShownBrowserTabs.getState();
+  const nextShown = new Set(shown), nextRequests = new Map(requests), nextHibernated = new Set(hibernated);
+  for (const id of runtimeTabIds) { nextShown.add(id); nextHibernated.delete(id); nextRequests.set(id, { version: (requests.get(id)?.version ?? 0) + 1, at: Date.now() }); }
+  useShownBrowserTabs.setState({ shown: nextShown, requests: nextRequests, hibernated: nextHibernated });
 }
 
 function forgetShown(runtimeTabIds: ReadonlyArray<string>): void {
   const { shown } = useShownBrowserTabs.getState();
   if (!runtimeTabIds.some((tabId) => shown.has(tabId))) return;
   const next = new Set(shown);
-  for (const tabId of runtimeTabIds) next.delete(tabId);
-  useShownBrowserTabs.setState({ shown: next });
-}
-
-/** The runtime tab id GOAT 2 uses for a thread's Browser tab. */
-export function goat2RuntimeTabId(threadRef: ScopedThreadRef, tabId: string): string {
-  return previewRuntimeTabId(threadRef, null, tabId);
+  const requests = new Map(useShownBrowserTabs.getState().requests), hibernated = new Set(useShownBrowserTabs.getState().hibernated);
+  for (const tabId of runtimeTabIds) { next.delete(tabId); requests.delete(tabId); hibernated.delete(tabId); agentOwnedTabs.delete(tabId); forgetWebviewDocumentScroll(tabId); }
+  useShownBrowserTabs.setState({ shown: next, requests, hibernated });
 }
 
 /** Preview resource ids of a thread's open Browser surfaces ("browser:<tabId>"). */
@@ -115,6 +124,8 @@ function hostedBrowserTabs(
         ...entry,
         viewport: state.viewportByTabId[entry.tab.tabId] ?? FILL_PREVIEW_VIEWPORT,
         zoomFactor: state.desktopByTabId[entry.tab.tabId]?.zoomFactor ?? 1,
+        audioMuted: state.desktopByTabId[entry.tab.tabId]?.audioMuted ?? false,
+        colorScheme: state.desktopByTabId[entry.tab.tabId]?.colorScheme ?? "system",
       }));
   });
   return tabs.toSorted((left, right) =>
@@ -167,6 +178,7 @@ function handleAgentTab(request: Goat2AgentTabRequest): void {
     return;
   }
   openGoat2BrowserTab(panelRef, request.tabId, request.url, runtimeTabId);
+  agentOwnedTabs.add(runtimeTabId);
   const isViewed = isViewedRightPanelThread(panelKey);
   const isFirstAgentTab = !agentOpenedThreads.has(panelKey);
   agentOpenedThreads.add(panelKey);
@@ -242,12 +254,23 @@ function useBrowserHostLifetime(): void {
         unsubscribeCursorSettings?.();
       };
     }
+    const activities = new Map<string, ReturnType<typeof createCaptureActivity>>();
+    const unsubscribeState = bridge.onStateChange((runtimeTabId, state) => {
+      if (!useShownBrowserTabs.getState().shown.has(runtimeTabId)) return;
+      const entries = hostedBrowserTabs(useGoat2BrowserTabsStore.getState().byThreadKey, useShownBrowserTabs.getState().shown, openBrowserTabIds);
+      const entry = entries.find((candidate) => candidate.runtimeTabId === runtimeTabId);
+      if (!entry) return;
+      const activity = activities.get(runtimeTabId) ?? createCaptureActivity(runtimeTabId);
+      activities.set(runtimeTabId, activity);
+      if (typeof state.capturing === "boolean") activity.update(state.capturing);
+      applyPreviewDesktopState(entry.threadRef, entry.tab.tabId, projectDesktopState(state));
+    });
     void bridge.setForwardedShortcuts?.(DEFAULT_PREVIEW_FORWARDED_SHORTCUTS).catch(() => undefined);
-    const recordShown = (byTabId: ReturnType<typeof useBrowserSurfaceStore.getState>["byTabId"]) =>
-      markShown(Object.entries(byTabId).flatMap(([tabId, presentation]) => (presentation?.visible ? [tabId] : [])));
+    const recordShown = (byTabId: ReturnType<typeof useBrowserSurfaceStore.getState>["byTabId"], previous: ReturnType<typeof useBrowserSurfaceStore.getState>["byTabId"] = {}) =>
+      markShown(Object.entries(byTabId).flatMap(([tabId, presentation]) => (presentation?.visible && previous[tabId]?.visible !== true ? [tabId] : [])));
     recordShown(useBrowserSurfaceStore.getState().byTabId);
     const unsubscribeSurface = useBrowserSurfaceStore.subscribe((state, previous) => {
-      if (state.byTabId !== previous.byTabId) recordShown(state.byTabId);
+      if (state.byTabId !== previous.byTabId) recordShown(state.byTabId, previous.byTabId);
     });
     const unsubscribePanel = useRightPanelStore.subscribe((state, previous) => {
       if (state.byThreadKey === previous.byThreadKey) return;
@@ -271,6 +294,11 @@ function useBrowserHostLifetime(): void {
         const currentTabs = useGoat2BrowserTabsStore.getState().byThreadKey[threadKey]?.tabs ?? {};
         const threadRef = parseScopedThreadKey(threadKey);
         if (threadRef) {
+          for (const tabId of closed) {
+            const runtimeTabId = currentTabs[tabId]?.runtimeTabId ?? goat2RuntimeTabId(threadRef, tabId);
+            activities.get(runtimeTabId)?.release();
+            activities.delete(runtimeTabId);
+          }
           forgetShown(
             closed.map((tabId) => currentTabs[tabId]?.runtimeTabId ?? goat2RuntimeTabId(threadRef, tabId)),
           );
@@ -289,36 +317,126 @@ function useBrowserHostLifetime(): void {
       unsubscribePanel();
       unsubscribeLinks();
       unsubscribeAgentTabs();
+      unsubscribeState();
+      for (const activity of activities.values()) activity.release();
     };
   }, [client]);
 }
 
 export function Goat2BrowserHost() {
+  return <AppAtomRegistryProvider><Goat2BrowserHostContent /></AppAtomRegistryProvider>;
+}
+
+function Goat2BrowserHostContent() {
   useBrowserHostLifetime();
+  const client = useOptionalHostClient();
+  const cards = useSyncExternalStore(client ? client.subscribe : NOOP_SUBSCRIBE, () => client?.getSnapshot().state.cards ?? NO_CARDS, () => NO_CARDS);
   const byThreadKey = useGoat2BrowserTabsStore((state) => state.byThreadKey);
-  const shown = useShownBrowserTabs((state) => state.shown);
+  const { shown, requests, hibernated } = useShownBrowserTabs();
+  const surfaces = useBrowserSurfaceStore(useShallow((state) => Object.fromEntries(
+    Object.entries(state.byTabId).map(([tabId, presentation]) => [tabId, presentation?.visible === true]),
+  )));
+  const activities = useBrowserSurfaceStore((state) => state.activityByTabId);
+  const [, setClock] = useState(0);
   // Re-render when surfaces open or close so a closed tab's guest unmounts cleanly.
   useRightPanelStore((state) => state.byThreadKey);
   const defaultProfileId = useBrowserDefaults().profileId;
-  if (!previewBridge) return null;
   const tabs = hostedBrowserTabs(byThreadKey, shown, openBrowserTabIds);
+  const now = Date.now();
+  const recordings = useActiveBrowserRecordingTabIds();
+  const candidates = tabs.map(({ threadRef, tab, runtimeTabId }) => {
+    const request = requests.get(runtimeTabId) ?? { version: 0, at: now };
+    const overlay = byThreadKey[scopedThreadKey(threadRef)]?.desktopByTabId[tab.tabId];
+    const card = (cards as Record<string, { status: string; activeRunId?: unknown; machine?: unknown }>)[threadRef.threadId];
+    const surface = surfaces[runtimeTabId];
+    const updated = overlay?.updatedAt ? Date.parse(overlay.updatedAt) : NaN;
+    const known = !!overlay && overlay.hasWebContents && overlay.captureKnown && overlay.responsivenessKnown && Number.isFinite(updated) && !!card && !card.machine && (card.status === "idle" || card.status === "failed") && !card.activeRunId;
+    return { runtimeTabId, requestVersion: request.version, requestedAt: request.at, lastActivityAt: Math.max(request.at, Number.isFinite(updated) ? updated : 0), readiness: known ? "knownIdle" as const : "unknown" as const, agentOwned: agentOwnedTabs.has(runtimeTabId), protected: surface === true || (activities[runtimeTabId] ?? 0) > 0 || recordings.has(runtimeTabId) || !!overlay && (overlay.loading || overlay.audible || overlay.downloading === true || overlay.pictureInPicture || overlay.unresponsive || overlay.capturing || overlay.controller !== "none") };
+  });
+  const previousCards = useRef(cards);
+  useEffect(() => {
+    const before = previousCards.current as Record<string, { status: string; activeRunId?: unknown; archivedAt?: string | null; machine?: unknown }>;
+    const after = cards as typeof before;
+    previousCards.current = cards;
+    for (const entry of tabs) {
+      if (!agentOwnedTabs.has(entry.runtimeTabId)) continue;
+      const old = before[entry.threadRef.threadId], current = after[entry.threadRef.threadId];
+      const finished = !!old && !!current && !old.machine && !current.machine &&
+        ((!!old.activeRunId || old.status === "running") && !current.activeRunId && (current.status === "idle" || current.status === "failed") || (!old.archivedAt && !!current.archivedAt));
+      const candidate = candidates.find((value) => value.runtimeTabId === entry.runtimeTabId);
+      const overlay = byThreadKey[scopedThreadKey(entry.threadRef)]?.desktopByTabId[entry.tab.tabId];
+      if (!finished || !candidate || candidate.readiness !== "knownIdle" || candidate.protected || !overlay) continue;
+      const panel = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, entry.threadRef);
+      const surface = panel.surfaces.find((item) => item.kind === "preview" && item.resourceId === entry.tab.tabId);
+      if (surface) useRightPanelStore.getState().closeSurface(entry.threadRef, surface.id);
+    }
+  }, [cards]);
+  const warm = selectWarmBrowserTabIds({ now, candidates });
+  const deadlines = candidates.flatMap((candidate) => candidate.readiness === "knownIdle" && !candidate.protected && !candidate.agentOwned ? [candidate.lastActivityAt + DEFAULT_BROWSER_IDLE_TTL_MS, ...(candidates.length > 12 ? [candidate.requestedAt + BROWSER_REQUEST_GRACE_MS] : [])].filter((deadline) => deadline > now) : []);
+  const deadline = deadlines.length ? Math.min(...deadlines) : null;
+  useEffect(() => {
+    if (deadline === null) return;
+    const timer = window.setTimeout(() => setClock((value) => value + 1), Math.max(0, deadline - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [deadline]);
+  if (!previewBridge) return null;
   return (
-    <AppAtomRegistryProvider>
-      <div className="contents" data-electron-browser-host data-goat2-browser-host>
-        {tabs.map(({ threadRef, tab, runtimeTabId, viewport, zoomFactor }) => (
-          <HostedBrowserWebview
-            key={runtimeTabId}
-            threadRef={threadRef}
-            tabId={tab.tabId}
-            runtimeTabId={runtimeTabId}
-            initialUrl={tab.url}
-            viewport={viewport}
-            pictureInPicture={false}
-            profileId={tab.profileId ?? defaultProfileId}
-            zoomFactor={zoomFactor}
-          />
-        ))}
-      </div>
-    </AppAtomRegistryProvider>
+    <div className="contents" data-electron-browser-host data-goat2-browser-host>
+        {tabs.filter(({ runtimeTabId }) => !hibernated.has(runtimeTabId)).map(({ threadRef, tab, runtimeTabId, viewport, zoomFactor, audioMuted, colorScheme }) => {
+          const requestVersion = requests.get(runtimeTabId)?.version ?? 0;
+          const canHibernate = () => {
+            const currentRequest = useShownBrowserTabs.getState().requests.get(runtimeTabId);
+            const currentSurface = useBrowserSurfaceStore.getState();
+            const overlay = useGoat2BrowserTabsStore.getState().byThreadKey[scopedThreadKey(threadRef)]?.desktopByTabId[tab.tabId];
+            const card = client?.getSnapshot().state.cards[threadRef.threadId];
+            const updated = overlay?.updatedAt ? Date.parse(overlay.updatedAt) : NaN;
+            return currentRequest?.version === requestVersion && !agentOwnedTabs.has(runtimeTabId) &&
+              !currentSurface.byTabId[runtimeTabId]?.visible && !(currentSurface.activityByTabId[runtimeTabId] ?? 0) &&
+              !readActiveBrowserRecordingTabIds().has(runtimeTabId) && !!overlay && overlay.hasWebContents && overlay.captureKnown && overlay.responsivenessKnown &&
+              Number.isFinite(updated) && updated >= (currentRequest?.at ?? Number.POSITIVE_INFINITY) && !overlay.loading && !overlay.audible && overlay.downloading !== true && !overlay.pictureInPicture &&
+              !overlay.unresponsive && !overlay.capturing && overlay.controller === "none" && !!card && !card.machine &&
+              !card.activeRunId && (card.status === "idle" || card.status === "failed");
+          };
+          const canRemainHibernated = () => {
+            const currentRequest = useShownBrowserTabs.getState().requests.get(runtimeTabId);
+            const currentSurface = useBrowserSurfaceStore.getState();
+            const overlay = useGoat2BrowserTabsStore.getState().byThreadKey[scopedThreadKey(threadRef)]?.desktopByTabId[tab.tabId];
+            const card = client?.getSnapshot().state.cards[threadRef.threadId];
+            return currentRequest?.version === requestVersion && !agentOwnedTabs.has(runtimeTabId) &&
+              !currentSurface.byTabId[runtimeTabId]?.visible && !(currentSurface.activityByTabId[runtimeTabId] ?? 0) &&
+              !readActiveBrowserRecordingTabIds().has(runtimeTabId) && !!overlay && !overlay.loading && !overlay.audible && overlay.downloading !== true &&
+              !overlay.pictureInPicture && !overlay.capturing && !overlay.unresponsive && overlay.controller === "none" &&
+              !!card && !card.machine && !card.activeRunId && (card.status === "idle" || card.status === "failed");
+          };
+          return (
+            <HostedBrowserWebview
+              key={runtimeTabId}
+              threadRef={threadRef}
+              tabId={tab.tabId}
+              runtimeTabId={runtimeTabId}
+              initialUrl={tab.url}
+              viewport={viewport}
+              pictureInPicture={false}
+              profileId={tab.profileId ?? defaultProfileId}
+              zoomFactor={zoomFactor}
+              hibernationRequested={!warm.has(runtimeTabId)}
+              warmthVersion={requestVersion}
+              canHibernate={canHibernate}
+              canRemainHibernated={canRemainHibernated}
+              preservedDefaults={{ zoomFactor, audioMuted, colorScheme }}
+              onHibernateResult={(version, success) => {
+                const state = useShownBrowserTabs.getState();
+                if (state.requests.get(runtimeTabId)?.version !== version) return;
+                if (!success) { markShown([runtimeTabId]); return; }
+                if (!canRemainHibernated()) {
+                  markShown([runtimeTabId]);
+                  return;
+                }
+                useShownBrowserTabs.setState({ hibernated: new Set([...state.hibernated, runtimeTabId]) });
+              }}
+            />
+          );
+        })}
+    </div>
   );
 }

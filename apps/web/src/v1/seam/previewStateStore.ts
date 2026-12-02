@@ -13,6 +13,11 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
 export interface DesktopPreviewOverlay {
+  unresponsive: boolean;
+  responsivenessKnown: boolean;
+  capturing: boolean;
+  captureKnown: boolean;
+  updatedAt?: string;
   hasWebContents: boolean;
   navStatus: PreviewSessionSnapshot["navStatus"];
   canGoBack: boolean;
@@ -23,6 +28,7 @@ export interface DesktopPreviewOverlay {
   colorScheme: DesktopPreviewColorScheme;
   audioMuted: boolean;
   audible: boolean;
+  downloading?: boolean;
   controller: "human" | "agent" | "none";
   favicon: DesktopPreviewFavicon | null;
 }

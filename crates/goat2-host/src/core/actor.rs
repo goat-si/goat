@@ -173,6 +173,22 @@ pub(super) fn redact_approval_item(host: &Host, item: &mut goat2_contracts::Turn
                                 sr.targets = None;
                             }
                         }
+                        if let Some(calls) = sr.calls.as_mut() {
+                            for call in calls {
+                                if call.subject.as_ref().is_some_and(|subject| {
+                                    scrub_live_and_pattern(&subject.label) != subject.label
+                                }) {
+                                    call.subject = None;
+                                }
+                                if call
+                                    .error_code
+                                    .as_ref()
+                                    .is_some_and(|code| scrub_live_and_pattern(code) != *code)
+                                {
+                                    call.error_code = None;
+                                }
+                            }
+                        }
                         meta.screen_run = goat2_contracts::sanitize_screen_run_meta(sr);
                         *tool_summary = meta
                             .screen_run
@@ -233,6 +249,22 @@ pub(super) fn redact_approval_item(host: &Host, item: &mut goat2_contracts::Turn
                             });
                             if targets.is_empty() {
                                 sr.targets = None;
+                            }
+                        }
+                        if let Some(calls) = sr.calls.as_mut() {
+                            for call in calls {
+                                if call.subject.as_ref().is_some_and(|subject| {
+                                    scrub_live_and_pattern(&subject.label) != subject.label
+                                }) {
+                                    call.subject = None;
+                                }
+                                if call
+                                    .error_code
+                                    .as_ref()
+                                    .is_some_and(|code| scrub_live_and_pattern(code) != *code)
+                                {
+                                    call.error_code = None;
+                                }
                             }
                         }
                         meta.screen_run = goat2_contracts::sanitize_screen_run_meta(sr);
@@ -497,7 +529,7 @@ pub enum Msg {
     },
     /// P5-W A4: stop a warm idle engine session before restoring or rebinding a worktree so the
     /// next turn never runs inside an old or deleted folder. Refused if the thread is not idle.
-    StopIdleForWorkspace(Reply<()>),
+    StopIdleForWorkspace(Option<u64>, Reply<()>),
     /// One run, fenced ([Host::interrupt_thread]): interrupts the active run when it is
     /// `run_id` (or any active run when `run_id` is none), never its wait-mode children; with
     /// `hold` the queue is held as a Stop holds it.
@@ -633,7 +665,7 @@ impl std::fmt::Debug for Msg {
             Msg::RetryPreparation(_) => "retry_preparation",
             Msg::IdleCheck(_) => "idle_check",
             Msg::RestartIfStale(_) => "restart_if_stale",
-            Msg::StopIdleForWorkspace(_) => "stop_idle_for_workspace",
+            Msg::StopIdleForWorkspace(_, _) => "stop_idle_for_workspace",
             Msg::Settled => "settled",
             Msg::MemoryLimit { .. } => "memory_limit",
         })
@@ -1079,14 +1111,17 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
     let task = tokio::spawn(async move {
         actor.settle_interrupted_preparation();
         actor.close_stale_session_signins();
-        actor.close_stale_session_work().await;
+        Box::pin(actor.close_stale_session_work()).await;
         if actor.deferred_bot_switch.is_some() && matches!(actor.phase, Phase::Idle) {
-            actor.apply_deferred_bot_switch().await;
+            Box::pin(actor.apply_deferred_bot_switch()).await;
         }
         while let Some(msg) = rx.recv().await {
             let started = Instant::now();
             let label = format!("{msg:?}");
-            actor.handle(msg).await;
+            // Boxed: handle's state machine is large in debug builds; inline it would sit in this
+            // task future, which tokio::spawn copies on the spawning stack (the deep command path
+            // that first spawns a thread's actor overflowed the 2 MiB test stack).
+            Box::pin(actor.handle(msg)).await;
             // A start that did not become a run (an engine start error, an unstarted run) lets its
             // workspace hold go here, whatever path set the phase back (lane E P3).
             if matches!(actor.phase, Phase::Idle | Phase::WaitingPermit) {
@@ -1105,12 +1140,12 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
             actor.withdraw_stale_starts();
             if actor.deferred_bot_switch.is_some()
                 && matches!(actor.phase, Phase::Idle)
-                && actor.apply_deferred_bot_switch().await
+                && Box::pin(actor.apply_deferred_bot_switch()).await
             {
                 actor.maybe_start();
             }
             if actor.is_fenced() {
-                actor.settle_fenced().await;
+                Box::pin(actor.settle_fenced()).await;
             }
             actor.answer_queued_start();
             actor.sync_runtime();
@@ -1982,10 +2017,13 @@ impl Actor {
                     }
                 }
             }
-            Msg::StopIdleForWorkspace(reply) => {
+            Msg::StopIdleForWorkspace(expected_generation, reply) => {
                 self.prune_ended_subagents();
-                let busy = !matches!(self.phase, Phase::Idle)
+                let busy = expected_generation.is_some_and(|generation| {
+                    self.session.as_ref().is_none_or(|s| s.pgen != generation)
+                }) || !matches!(self.phase, Phase::Idle)
                     || self.pending_starts > 0
+                    || !self.pending().is_empty()
                     || !self.session_requests.is_empty()
                     || !self.live_subagents.is_empty();
                 if busy {
@@ -2382,6 +2420,57 @@ impl Actor {
                 "invalid checked merge input",
             ));
         }
+        // A human can resume a completed child directly from its thread. Register the new
+        // round before admitting the input so restart settlement can find the child.
+        if accepted.from.is_human()
+            && matches!(self.phase, Phase::Idle)
+            && let Some(parent) = &card.parent
+        {
+            let _registration = self
+                .host
+                .inner
+                .child_registrations
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if let Some(parent_fold) = self.host.inner.store.fold(&parent.thread_id)
+                && !parent_fold.running_child_ids.contains(&self.id)
+            {
+                let child_fold = self.host.inner.store.fold(&self.id);
+                let accepted_inputs_before = child_fold.as_ref().map(|fold| fold.counters.inputs);
+                if child_fold.is_some_and(|fold| fold.report.is_some()) {
+                    self.write(vec![LogEvent::ThreadChanged(Box::new(
+                        goat2_contracts::ThreadChanged {
+                            report: Some(None),
+                            ..Default::default()
+                        },
+                    ))])?;
+                }
+                self.host
+                    .append(
+                        &parent.thread_id,
+                        vec![
+                            LogEvent::ThreadChanged(Box::new(goat2_contracts::ThreadChanged {
+                                child_registration: Some(goat2_contracts::ChildRegistration {
+                                    child_thread_id: self.id.clone(),
+                                    accepted_inputs_before,
+                                }),
+                                ..Default::default()
+                            })),
+                            LogEvent::ChildStarted(goat2_contracts::ChildStarted {
+                                child_thread_id: self.id.clone(),
+                                task: accepted.text.clone(),
+                                by_item_id: ItemId::new(format!(
+                                    "human:{}:{}",
+                                    self.id, accepted.input_id
+                                )),
+                            }),
+                        ],
+                    )
+                    .map_err(|_| {
+                        Refusal::new(Reason::Internal, "cannot register child follow-up")
+                    })?;
+            }
+        }
         // v1 dispatchMessage: an accepted message leaves Done, and a non-automatic one its
         // snooze, decided on the card the batch commits on (the auto-settle sweep or a pin may
         // write in between).
@@ -2620,6 +2709,9 @@ impl Actor {
                 let mut events = vec![delivered(DeliveryOutcome::KnownUnknown)];
                 if !self.is_open(&request_id) {
                     events.push(LogEvent::RequestOpened(RequestOpened {
+                        response_mode: None,
+                        restart_questions: None,
+                        resumed_after_restart: None,
                         computer_use_app: None,
                         opened_at: None,
                         request_id,
@@ -2898,6 +2990,17 @@ impl Actor {
         Ok(())
     }
 
+    fn superseded_message_questions(&self) -> Vec<LogEvent> {
+        let open = self
+            .host
+            .inner
+            .store
+            .fold(&self.id)
+            .map(|fold| fold.open_requests)
+            .unwrap_or_default();
+        super::restart_recovery_helpers::supersede_message_questions(&open)
+    }
+
     /// `SessionRequestOpened`: a request the engine raised outside any GOAT turn, filed with no
     /// run. It counts in openAsks and the inbox like any open request, and is answered through
     /// the session. One request per key; each key is settled at most once per session.
@@ -2928,12 +3031,17 @@ impl Actor {
             }
             item
         });
+        let restart_questions =
+            super::restart_recovery_helpers::restart_questions(item.as_ref().map(Box::as_ref));
         let summary = if kind == RequestKind::Approval {
             self.host.inner.approval_values.redact(&summary)
         } else {
             summary
         };
         let mut opened = RequestOpened {
+            response_mode: None,
+            restart_questions,
+            resumed_after_restart: None,
             computer_use_app: None,
             opened_at: None,
             request_id: request_id.clone(),
@@ -2965,7 +3073,13 @@ impl Actor {
             tracing::warn!(thread = %self.id, "a runless request card is too large to store: filed with its summary only");
             opened.item = None;
         }
-        let recorded = self.append(vec![LogEvent::RequestOpened(opened)]);
+        let mut events = if opened.kind == RequestKind::Question {
+            self.superseded_message_questions()
+        } else {
+            Vec::new()
+        };
+        events.push(LogEvent::RequestOpened(opened));
+        let recorded = self.append(events);
         if recorded.is_none() {
             // Nobody can see or answer an unrecorded request: decline it now so the engine does
             // not wait forever. The engine's error text can name the key: not logged.
@@ -5406,9 +5520,16 @@ impl Actor {
                     .map(|i| i.id.clone())
                     .or(item_id)
                     .unwrap_or_else(|| goat2_contracts::ItemId::new(new_id("engine-request")));
+                let restart_questions = super::restart_recovery_helpers::restart_questions(
+                    item.as_ref().map(Box::as_ref),
+                );
                 // The waiting item (approval_request / user_input_request) goes into the timeline
                 // first, so the UI renders the choices; the request points at it.
-                let mut events = Vec::new();
+                let mut events = if kind == RequestKind::Question {
+                    self.superseded_message_questions()
+                } else {
+                    Vec::new()
+                };
                 if let Some(item) = item {
                     let mut item = *item;
                     item.run_id = Some(run_id.clone());
@@ -5421,6 +5542,9 @@ impl Actor {
                     })));
                 }
                 let opened = RequestOpened {
+                    response_mode: None,
+                    restart_questions,
+                    resumed_after_restart: None,
                     computer_use_app: None,
                     opened_at: None,
                     request_id,
@@ -5858,6 +5982,9 @@ impl Actor {
                     self.close_signins(&replaced, "a newer sign-in request replaced it");
                 let request_id = RequestId::new(new_id("req"));
                 open_events.push(LogEvent::RequestOpened(RequestOpened {
+                    response_mode: None,
+                    restart_questions: None,
+                    resumed_after_restart: None,
                     computer_use_app: None,
                     opened_at: None,
                     request_id: request_id.clone(),
@@ -6179,6 +6306,9 @@ impl Actor {
         }));
         if outcome == RunOutcome::KnownUnknown {
             events.push(LogEvent::RequestOpened(RequestOpened {
+                response_mode: None,
+                restart_questions: None,
+                resumed_after_restart: None,
                 computer_use_app: None,
                 opened_at: None,
                 request_id: crate::store::resend_request_id(&run.run_id),
@@ -6401,6 +6531,25 @@ impl Actor {
             last_answer = std::mem::take(&mut rt.last_answer);
             rt.notified.clear();
         });
+        if let Some(saved) = self.host.inner.store.fold(&self.id).and_then(|f| f.report)
+            && run_id.as_ref() == Some(&saved.run_id)
+        {
+            report = match saved.outcome {
+                goat2_contracts::ThreadReportOutcome::Succeeded => {
+                    Some((ReportOutcome::Succeeded, saved.summary))
+                }
+                goat2_contracts::ThreadReportOutcome::Failed => {
+                    Some((ReportOutcome::Failed, saved.summary))
+                }
+                goat2_contracts::ThreadReportOutcome::Blocked => {
+                    Some((ReportOutcome::Blocked, saved.summary))
+                }
+                goat2_contracts::ThreadReportOutcome::Cancelled => {
+                    Some((ReportOutcome::Cancelled, saved.summary))
+                }
+                goat2_contracts::ThreadReportOutcome::Unknown(_) => None,
+            };
+        }
         let parent = self.parent.clone();
         if parent.is_none() && !self.host.has_live_waiter(&self.id) {
             if let Some(run_id) = run_id.as_ref() {
@@ -6786,6 +6935,9 @@ impl Actor {
             .find(|q| q.request_id == r.request_id)
             .cloned()
             .ok_or_else(|| Refusal::new(Reason::RequestNotFound, "request is not open"))?;
+        let message_mode = request.kind == RequestKind::Question
+            && request.response_mode == Some(goat2_contracts::RequestResponseMode::Message)
+            && request.resumed_after_restart == Some(true);
         // An agent's own ask past its expiresAt takes no answer (v1 DecisionInbox answers only
         // "expires_at > now"): it closes as expired now, then the answer is refused.
         if r.outcome != RequestOutcome::Expired
@@ -6960,7 +7112,8 @@ impl Actor {
                 self.session_requests.retain(|(k, _)| k != key);
                 self.settled_session_keys.insert(key.clone());
             }
-        } else if request.item_id.is_some()
+        } else if !message_mode
+            && request.item_id.is_some()
             && !matches!(request.kind, RequestKind::Resend | RequestKind::Signin)
             && !crate::bot::asks::is_agent_ask(&request)
             && r.outcome != RequestOutcome::Cancel
@@ -6981,7 +7134,47 @@ impl Actor {
         // withdrawn or expired, comes back as an input in v1's delivery format, written in the
         // same append as the resolution (one write; lane A's tail repair can still keep a
         // complete prefix of a torn append, so all-or-nothing is lane A's store contract).
-        let answer_input = if crate::bot::asks::is_agent_ask(&request)
+        let answer_input = if message_mode && r.outcome == RequestOutcome::Answered {
+            let questions = request.restart_questions.clone().unwrap_or_else(|| {
+                request
+                    .item
+                    .as_ref()
+                    .and_then(|item| match &item.body {
+                        TurnItemBody::UserInputRequest { questions, .. } => Some(questions.clone()),
+                        _ => None,
+                    })
+                    .or_else(|| {
+                        request
+                            .item_id
+                            .as_ref()
+                            .map(|id| crate::bot::asks::questions_of(&self.host, &self.id, id))
+                    })
+                    .unwrap_or_default()
+            });
+            let text = super::restart_recovery_helpers::message_answer(
+                &questions,
+                r.answers.as_ref(),
+                r.text.as_deref(),
+            )
+            .ok_or_else(|| {
+                Refusal::new(Reason::InvalidRequest, "the question or answer is missing")
+            })?;
+            Some(NewInput {
+                caller_run: None,
+                from: InputSource::User,
+                created_by: None,
+                sender_thread_id: None,
+                creation_source: None,
+                text,
+                attachments: Vec::new(),
+                mode: Some(InputMode::Followup),
+                client_request_id: format!("answer:{}", r.request_id),
+                kind: None,
+                source: None,
+                request_hash: None,
+                target_boundary: None,
+            })
+        } else if crate::bot::asks::is_agent_ask(&request)
             && !matches!(request.kind, RequestKind::Resend | RequestKind::Signin)
         {
             let questions = match &request.item_id {
@@ -7693,6 +7886,9 @@ fn start_failure(error: &crate::engine::EngineError) -> String {
 /// chooses resend (safe, nothing was sent) or drop.
 fn start_failed_hold(run_id: &RunId) -> LogEvent {
     LogEvent::RequestOpened(RequestOpened {
+        response_mode: None,
+        restart_questions: None,
+        resumed_after_restart: None,
         computer_use_app: None,
         opened_at: None,
         request_id: crate::store::resend_request_id(run_id),
@@ -8176,6 +8372,7 @@ mod fork_guard_tests {
             })
             .unwrap();
         host.command(goat2_contracts::ClientFrame::SendInput {
+            machine: None,
             req_id: "fork-failed-reply-req".into(),
             client_request_id: "fork-failed-reply-input".into(),
             thread_id: source.clone(),
@@ -8331,6 +8528,7 @@ mod external_mcp_session_tests {
 
         // Send an input so the actor starts an engine session.
         host.command(goat2_contracts::ClientFrame::SendInput {
+            machine: None,
             req_id: "mcp-send-1".into(),
             client_request_id: "mcp-input-1".into(),
             thread_id: thread_id.clone(),
@@ -8427,6 +8625,7 @@ mod external_mcp_session_tests {
             ..FakeScript::default()
         });
         host.command(goat2_contracts::ClientFrame::SendInput {
+            machine: None,
             req_id: "mcp-send-2".into(),
             client_request_id: "mcp-input-2".into(),
             thread_id: thread_id.clone(),
@@ -8471,6 +8670,9 @@ mod switch_blocker_tests {
 
     fn request(kind: RequestKind, run: Option<&str>, agent: bool) -> RequestOpened {
         RequestOpened {
+            response_mode: None,
+            restart_questions: None,
+            resumed_after_restart: None,
             computer_use_app: None,
             opened_at: None,
             request_id: RequestId::new("req"),
@@ -8776,6 +8978,7 @@ mod switch_blocker_tests {
         let tid = main.session_thread_id.clone();
 
         host.command(ClientFrame::SendInput {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "drop-in-1".into(),
             thread_id: tid.clone(),
@@ -9063,6 +9266,7 @@ mod switch_blocker_tests {
 
         // Turn 1: triggers session start (frozen L1) + per-turn recall of projects/goat2.md.
         host.command(ClientFrame::SendInput {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "mem-v2-in-1".into(),
             thread_id: tid.clone(),
@@ -9137,6 +9341,7 @@ mod switch_blocker_tests {
 
         // Turn 2: asking the same query again must NOT re-inject the already-injected chunk ID!
         host.command(ClientFrame::SendInput {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "mem-v2-in-2".into(),
             thread_id: tid.clone(),
@@ -9178,6 +9383,7 @@ mod switch_blocker_tests {
 
         // Turn 3: bare `/compact` slash command skips recall completely.
         host.command(ClientFrame::SendInput {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "mem-v2-in-3".into(),
             thread_id: tid.clone(),
@@ -9275,6 +9481,7 @@ mod switch_blocker_tests {
 
         let tid = main.session_thread_id.clone();
         host.command(ClientFrame::SendInput {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "iso-bot-in-1".into(),
             thread_id: tid.clone(),
@@ -9631,6 +9838,7 @@ mod switch_blocker_tests {
         // Turn 2 resumes the same `EngineRef`: must keep the EXACT same frozen L1 (`l1_hash` +
         // original fact) and MUST NOT re-inject the already-recalled Quartz chunk!
         host.command(ClientFrame::SendInput {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "resume-in-2".into(),
             thread_id: tid.clone(),
@@ -9916,6 +10124,7 @@ mod switch_blocker_tests {
         // Resend the declined turn: because the previous turn Declined, injected_caps MUST NOT
         // have advanced, so the retried turn still receives the <goat_capability_update> delta!
         host.command(ClientFrame::ResolveRequest {
+            machine: None,
             req_id: "resolve-resend".into(),
             client_request_id: "resolve-resend".into(),
             thread_id: tid.clone(),

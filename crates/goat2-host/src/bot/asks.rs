@@ -142,6 +142,7 @@ pub fn question_item(
         completed_at: Some(now.clone()),
         updated_at: now,
         body: TurnItemBody::UserInputRequest {
+            restart_message_eligible: None,
             request_id: request.clone(),
             questions,
         },

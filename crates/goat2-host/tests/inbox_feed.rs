@@ -114,6 +114,7 @@ fn running(t: &T, id: &ThreadId) -> bool {
 async fn say(t: &T, id: &ThreadId, key: &str, text: &str) {
     t.host
         .command(ClientFrame::SendInput {
+            machine: None,
             req_id: format!("r-{key}"),
             client_request_id: key.into(),
             thread_id: id.clone(),
@@ -223,6 +224,9 @@ fn open_request(
     run_id: Option<&str>,
 ) -> goat2_contracts::LogEvent {
     goat2_contracts::LogEvent::RequestOpened(goat2_contracts::RequestOpened {
+        response_mode: None,
+        restart_questions: None,
+        resumed_after_restart: None,
         computer_use_app: None,
         opened_at: None,
         request_id: goat2_contracts::RequestId::new(request_id),
@@ -711,6 +715,7 @@ async fn a_request_item_completed_after_its_request_updates_the_list() {
         .clone();
     let mut item = assistant_item(&id, &ItemId::new("q-1"), &turn_id, "");
     item.body = goat2_contracts::TurnItemBody::UserInputRequest {
+        restart_message_eligible: None,
         request_id,
         questions: vec![goat2_contracts::UserInputQuestion {
             id: "way".into(),
@@ -1012,6 +1017,9 @@ async fn inbox_cost_with_2000_cards_and_50_open_requests() {
                             .append(
                                 &id,
                                 vec![LogEvent::RequestOpened(RequestOpened {
+                                    response_mode: None,
+                                    restart_questions: None,
+                                    resumed_after_restart: None,
                                     computer_use_app: None,
                                     opened_at: None,
                                     request_id: RequestId::new(format!("ask-{n}")),

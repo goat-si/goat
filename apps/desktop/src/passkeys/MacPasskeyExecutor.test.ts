@@ -89,6 +89,39 @@ describe("MacPasskeyExecutor & env helpers", () => {
       isExecutable: (p) => p === "/Applications/GOAT 2.app/Contents/Helpers/goat2-passkey-helper",
     });
     assert.equal(bundledPath, "/Applications/GOAT 2.app/Contents/Helpers/goat2-passkey-helper");
+    assert.equal(resolveMacPasskeyHelperPath({
+      platform: "darwin", packaged: true,
+      execPath: "/Applications/GOAT 2.app/Contents/MacOS/GOAT 2",
+      resourcesPath: "/Applications/GOAT 2.app/Contents/Resources",
+      env: { GOAT2_PASSKEY_HELPER: "/tmp/untrusted-helper" },
+      isExecutable: (p) => p === "/tmp/untrusted-helper" || p.endsWith("/Resources/bin/goat2-passkey-helper"),
+    }), "/Applications/GOAT 2.app/Contents/Resources/bin/goat2-passkey-helper");
+  });
+
+  it("probes the helper without sending a ceremony request and fails closed on invalid output", async () => {
+    const dir = makeTempDir();
+    const helperPath = join(dir, "probe.mjs");
+    writeFileSync(
+      helperPath,
+      `#!${process.execPath}\nif (process.argv[2] !== "--probe" || process.env.GOAT2_PASSKEY_BRIDGE_TOKEN) process.exit(1);\nconsole.log(JSON.stringify({status:"ok",version:1,helper:"goat2-passkey-helper",platform:"mac_os",supportsAssertion:true,supportsRegistration:true,requiresUserPresence:true}));\n`,
+      { mode: 0o755 },
+    );
+    const badProbePath = join(dir, "bad-probe.mjs");
+    writeFileSync(
+      badProbePath,
+      `#!${process.execPath}\nconsole.log(JSON.stringify({status:"ok",version:1,helper:"wrong"}));\n`,
+      { mode: 0o755 },
+    );
+    const executor = new MacPasskeyExecutor({
+      platform: "darwin",
+      env: { GOAT2_PASSKEY_HELPER: helperPath, GOAT2_PASSKEY_BRIDGE_TOKEN: "secret" },
+    });
+    assert.equal(await executor.probe(), true);
+    assert.equal(
+      await new MacPasskeyExecutor({ platform: "darwin", env: { GOAT2_PASSKEY_HELPER: badProbePath } }).probe(),
+      false,
+    );
+    assert.equal(await new MacPasskeyExecutor({ platform: "linux" }).probe(), false);
   });
 
   it("executes a configured helper without shell interpolation, strips bridge token from helper env, and validates output", async () => {
@@ -256,10 +289,10 @@ describe("MacPasskeyExecutor & env helpers", () => {
     );
   });
 
-  it("strips control characters and bounds helper error detail strings to 256 characters", async () => {
+  it("strips control characters, ANSI escape codes, and HTML markup and bounds helper error detail strings to 256 characters", async () => {
     const dir = makeTempDir();
     const helperPath = join(dir, "noisy-detail-helper.mjs");
-    const noisyDetail = `\u0000\u001b[31mError:\r\n${"A".repeat(400)}`;
+    const noisyDetail = `\u0000\u001b[31m<b>Error:</b>\r\n${"A".repeat(400)}`;
 
     writeFileSync(
       helperPath,
@@ -294,7 +327,7 @@ describe("MacPasskeyExecutor & env helpers", () => {
         assert.equal(err.code, "bridge_unavailable");
         assert.equal(err.detail.length, 256);
         assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(err.detail), false);
-        assert.ok(err.detail.startsWith("[31mError:AAA"));
+        assert.ok(err.detail.startsWith("Error:AAA"));
         return true;
       },
     );

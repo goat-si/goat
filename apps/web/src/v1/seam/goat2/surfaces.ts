@@ -1,6 +1,14 @@
+import { lazy } from "react";
+import { GeneralSettingsScreen as GeneralScreen } from "./GeneralSettingsScreen";
+import { StorageSettingsScreen as StorageScreen } from "./StorageSettingsScreen";
+import { FleetScreen, FleetSidebar } from "./fleet/FleetScreen.tsx";
+export { DEFAULT_SIDEBAR_ROW_LAYOUT, SIDEBAR_ROW_LAYOUT_STORAGE_KEY, getSidebarRowLayout, setSidebarRowLayout, useSidebarRowLayout, resolveSidebarRowVariant } from "./sidebar/sidebarRowLayout.ts";
+export type { SidebarRowLayout } from "./sidebar/sidebarRowLayout.ts";
+import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts/settings";
 // @v1/surfaces: every lifted v1 surface GOAT 2 mounts, typed against surfaces.types.ts (see there). Also the typecheck
 // entry of tsconfig.v1.json, so the v1 provider screens are checked even before a GOAT 2 frame mounts them.
 import type * as Api from "./surfaces.types.ts";
+export { addComposerFolders, notifyFileAttachmentsUnavailable } from "./composer/folderDrop.ts";
 export { useComposerAttachmentUploads } from "./useComposerAttachmentUploads.ts";
 import { toastManager } from "../../components/ui/toast";
 import { projectGroupTitleNeedsUpdate } from "../../components/settings/ProjectSettingsPanel.logic";
@@ -38,9 +46,6 @@ import { V1Boundary as Boundary } from "../V1Boundary.tsx";
 import { V1Fixture as Fixture } from "../fixture/V1Fixture.tsx";
 import { setGoat2Location, setGoat2Navigator } from "../npm/tanstack-react-router";
 import { installProviderPort as installPort, type ProviderPort } from "./providerPort";
-import { AppearanceSettingsScreen as AppearanceScreen } from "./AppearanceSettingsScreen";
-import { DeveloperSettingsScreen as DeveloperScreen } from "./DeveloperSettingsScreen";
-import { ShortcutsSettingsScreen as ShortcutsScreen } from "./ShortcutsSettingsScreen";
 import {
   isDefaultKeybindingCommand as isDefaultKeybindingCommandFn,
   resolveCommandForKeyboardEvent as resolveKeybindingCommandFn,
@@ -55,7 +60,6 @@ import {
   onOpenCommandPalette as onOpenCommandPaletteBus,
   openCommandPalette as openCommandPaletteBus,
 } from "../../commandPaletteBus";
-import { GeneralSettingsScreen as GeneralScreen } from "./GeneralSettingsScreen";
 import {
   DEFAULT_GENERAL_CLIENT_SETTINGS as GENERAL_CLIENT_DEFAULTS,
   isValidBrowserSearchUrlTemplate as isValidBrowserSearchUrlTemplateFn,
@@ -71,14 +75,11 @@ import {
   V1SettingsSelect as SettingsSelectComp,
   V1SettingsSwitch as SettingsSwitchComp,
 } from "./generalSettingsBridge.tsx";
-import { SkillsMcpSettingsScreen as SkillsMcpScreen } from "./SkillsMcpSettingsScreen";
-import { StorageSettingsScreen as StorageScreen } from "./StorageSettingsScreen";
 import { V1ThreadTimeline as ThreadTimeline } from "./timeline/V1ThreadTimeline.tsx";
 export { openThreadFindForId } from "./timeline/openThreadFind.ts";
 import { V1ThreadProjectScripts as ThreadProjectScripts, V1ThreadTerminal as ThreadTerminal, useThreadTerminalDrawer as useTerminalDrawer } from "./V1ThreadTerminal.tsx";
 import { closeThreadRightPanelTab as closeRightPanelTab, openThreadPullRequest as openPrTab, openThreadPullRequestsList as openPrListTab, toggleThreadDiffPanel as toggleDiffPanel, toggleThreadRightPanel as toggleRightPanel, V1ThreadRightPanel as ThreadRightPanel, useThreadRightPanel as useRightPanel } from "./rightPanel/V1ThreadRightPanel.tsx";
 import { V1AgentsDetailsSection as AgentsDetailsSection } from "./agents/V1AgentsDetailsSection.tsx";
-import { Goat2BrowserHost as BrowserHost } from "./browser/Goat2BrowserHost.tsx";
 import { useV1RequestDock as useRequestDock } from "./dock/useRequestDock.tsx";
 import { GoatWordmark as Wordmark } from "../../components/GoatWordmark.tsx";
 import { ProjectAvatar as Avatar } from "./ProjectAvatar.tsx";
@@ -92,6 +93,7 @@ import {
 } from "../components/sidebar/SidebarViewToggles.tsx";
 import { SidebarResizeHandle as ResizeHandle } from "./sidebar/SidebarResizeHandle.tsx";
 import { RailMorePopover as MorePopover } from "./sidebar/RailMorePopover.tsx";
+import { RailDestinationTooltip as RailTooltip } from "./sidebar/RailDestinationTooltip.tsx";
 import {
   GOAT2_RAIL_DESTINATIONS as RAIL_DESTINATIONS,
   isGoat2RailCustomized as isRailCustomized,
@@ -130,10 +132,6 @@ import type { PreviewAnnotationPayload } from "@goat/contracts";
 import { V1BotMarkdown as BotMarkdown } from "./BotMarkdown.tsx";
 import { QRCodeSvg } from "../../components/ui/qr-code";
 import { v1Notifications as notificationKit } from "./notifications.ts";
-import { NotificationSettingsScreen as NotificationScreen } from "./NotificationSettingsScreen.tsx";
-import { AboutSettingsScreen as AboutScreen } from "./AboutSettingsScreen.tsx";
-import { FleetScreen, FleetSidebar } from "./fleet/FleetScreen.tsx";
-import { V1UsageScreen as UsageScreen } from "./usage/V1UsageScreen.tsx";
 import { V1ProviderSubagentRow as ProviderSubagentRow } from "./agents/V1ProviderSubagentRow.tsx";
 import { V1AgentInlineRow as AgentInlineRow, V1AgentProviderIcon as AgentProviderIcon } from "./agents/V1AgentInlineRow.tsx";
 import { V1AgentTimeLabel as AgentTimeLabel } from "./agents/V1AgentTimeLabel.tsx";
@@ -172,6 +170,7 @@ export const useSidebarActivityShortcutLabel: typeof Api.useSidebarActivityShort
 export const useThreadSidebarWidth: typeof Api.useThreadSidebarWidth = useSidebarWidth;
 export const SidebarResizeHandle: typeof Api.SidebarResizeHandle = ResizeHandle;
 export const RailMorePopover: typeof Api.RailMorePopover = MorePopover;
+export const RailDestinationTooltip: typeof Api.RailDestinationTooltip = RailTooltip;
 export const GOAT2_RAIL_DESTINATIONS: typeof Api.GOAT2_RAIL_DESTINATIONS = RAIL_DESTINATIONS;
 export const resolveGoat2RailDestinations: typeof Api.resolveGoat2RailDestinations = resolveRailDests;
 export const setGoat2RailDestinationShown: typeof Api.setGoat2RailDestinationShown = setRailDestShown;
@@ -241,19 +240,19 @@ export const previewAnnotations: typeof Api.previewAnnotations = {
   summary: previewAnnotationsSummary,
 };
 export const v1Notifications: typeof Api.v1Notifications = notificationKit;
-export const NotificationSettingsScreen: typeof Api.NotificationSettingsScreen = NotificationScreen;
-export const AboutSettingsScreen: typeof Api.AboutSettingsScreen = AboutScreen;
+export const NotificationSettingsScreen: typeof Api.NotificationSettingsScreen = lazy(() => import("./NotificationSettingsScreen.tsx").then((m) => ({ default: m.NotificationSettingsScreen })));
+export const AboutSettingsScreen: typeof Api.AboutSettingsScreen = lazy(() => import("./AboutSettingsScreen.tsx").then((m) => ({ default: m.AboutSettingsScreen })));
 export const V1FleetScreen: typeof Api.V1FleetScreen = FleetScreen;
 export const V1FleetSidebar: typeof Api.V1FleetSidebar = FleetSidebar;
-export const V1UsageScreen: typeof Api.V1UsageScreen = UsageScreen;
+export const V1UsageScreen: typeof Api.V1UsageScreen = lazy(() => import("./usage/V1UsageScreen.tsx").then((m) => ({ default: m.V1UsageScreen })));
 export const V1QRCodeSvg: typeof Api.V1QRCodeSvg = QRCodeSvg;
 
 // The host's entries are validated where they enter v1 (toServerProvider decodes with v1's ServerProvider schema),
 // so the boundary accepts the plain GOAT 2 shape.
 export const installProviderPort: typeof Api.installProviderPort = (port) => installPort(port as ProviderPort | null);
-export const AppearanceSettingsScreen: typeof Api.AppearanceSettingsScreen = AppearanceScreen;
-export const DeveloperSettingsScreen: typeof Api.DeveloperSettingsScreen = DeveloperScreen;
-export const ShortcutsSettingsScreen: typeof Api.ShortcutsSettingsScreen = ShortcutsScreen;
+export const AppearanceSettingsScreen: typeof Api.AppearanceSettingsScreen = lazy(() => import("./AppearanceSettingsScreen").then((m) => ({ default: m.AppearanceSettingsScreen })));
+export const DeveloperSettingsScreen: typeof Api.DeveloperSettingsScreen = lazy(() => import("./DeveloperSettingsScreen").then((m) => ({ default: m.DeveloperSettingsScreen })));
+export const ShortcutsSettingsScreen: typeof Api.ShortcutsSettingsScreen = lazy(() => import("./ShortcutsSettingsScreen").then((m) => ({ default: m.ShortcutsSettingsScreen })));
 export const resolveKeybindingCommand: typeof Api.resolveKeybindingCommand = (event, context) =>
   resolveKeybindingCommandFn(
     {
@@ -283,8 +282,12 @@ export const onOpenCommandPalette: typeof Api.onOpenCommandPalette = (listener) 
 export const initializeAppearance: typeof Api.initializeAppearance = initializeAppearanceFn;
 export const connectAppearanceHost: typeof Api.connectAppearanceHost = connectAppearanceHostFn;
 export const V1I18n: typeof Api.V1I18n = I18n;
-export const DEFAULT_GENERAL_CLIENT_SETTINGS: typeof Api.DEFAULT_GENERAL_CLIENT_SETTINGS = GENERAL_CLIENT_DEFAULTS;
-export const useGeneralClientSettings: typeof Api.useGeneralClientSettings = useGeneralClientSettingsFn;
+export const DEFAULT_GENERAL_CLIENT_SETTINGS: typeof Api.DEFAULT_GENERAL_CLIENT_SETTINGS = { ...GENERAL_CLIENT_DEFAULTS, projectsSidebarEnabled: DEFAULT_CLIENT_SETTINGS.projectsSidebarEnabled };
+export const useGeneralClientSettings: typeof Api.useGeneralClientSettings = () => {
+  const settings = useGeneralClientSettingsFn();
+  const projectsSidebarEnabled = useClientSettings((value) => value.projectsSidebarEnabled);
+  return { ...settings, projectsSidebarEnabled };
+};
 export const updateGeneralClientSettings: typeof Api.updateGeneralClientSettings = updateGeneralClientSettingsFn;
 export const useV1DiffHideTestFiles: typeof Api.useV1DiffHideTestFiles = useV1DiffHideTestFilesFn;
 export const isValidBrowserSearchUrlTemplate: typeof Api.isValidBrowserSearchUrlTemplate = isValidBrowserSearchUrlTemplateFn;
@@ -297,7 +300,7 @@ export const V1SettingsSelect: typeof Api.V1SettingsSelect = SettingsSelectComp;
 export const V1SettingsInput: typeof Api.V1SettingsInput = SettingsInputComp;
 export const V1SettingsButton: typeof Api.V1SettingsButton = SettingsButtonComp;
 export const GeneralSettingsScreen: typeof Api.GeneralSettingsScreen = GeneralScreen;
-export const SkillsMcpSettingsScreen: typeof Api.SkillsMcpSettingsScreen = SkillsMcpScreen;
+export const SkillsMcpSettingsScreen: typeof Api.SkillsMcpSettingsScreen = lazy(() => import("./SkillsMcpSettingsScreen").then((m) => ({ default: m.SkillsMcpSettingsScreen })));
 export const StorageSettingsScreen: typeof Api.StorageSettingsScreen = StorageScreen;
 export const V1ThreadTimeline: typeof Api.V1ThreadTimeline = ThreadTimeline;
 export const V1ThreadTerminal: typeof Api.V1ThreadTerminal = ThreadTerminal;
@@ -312,7 +315,7 @@ export const toggleThreadRightPanel: typeof Api.toggleThreadRightPanel = toggleR
 export const toggleThreadDiffPanel: typeof Api.toggleThreadDiffPanel = toggleDiffPanel;
 export const closeThreadRightPanelTab: typeof Api.closeThreadRightPanelTab = closeRightPanelTab;
 export const V1AgentsDetailsSection: typeof Api.V1AgentsDetailsSection = AgentsDetailsSection;
-export const Goat2BrowserHost: typeof Api.Goat2BrowserHost = BrowserHost;
+export const Goat2BrowserHost: typeof Api.Goat2BrowserHost = lazy(() => import("./browser/Goat2BrowserHost.tsx").then((m) => ({ default: m.Goat2BrowserHost })));
 export const useV1RequestDock: typeof Api.useV1RequestDock = useRequestDock as typeof Api.useV1RequestDock;
 
 let current: Required<Api.V1Location> = { pathname: "/settings/providers", hash: "", search: {} };

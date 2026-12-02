@@ -398,9 +398,6 @@ type SidebarThreadRowProps = {
   childAttention: SidebarChildAttention | undefined;
   // Threads this row launched, folded under it (SidebarLaunchGroup).
   launchGroup?: ReactNode;
-  launchToggle?: ReactNode;
-  relationshipStatus?: string | undefined;
-  relationshipAction?: ReactNode;
   onOpenDelegatedChild: (threadRef: ScopedThreadRef) => void;
   onStopDelegatedChild: (threadRef: ScopedThreadRef) => void;
   onDelegatedChildContextMenu: (
@@ -1047,7 +1044,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               />
             }
           >
-            {props.launchToggle}
             <span
               className={cn(
                 "flex shrink-0 items-center transition-opacity",
@@ -1108,6 +1104,61 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       />
                       <TooltipPopup side="top">Dismiss Woke notification</TooltipPopup>
                     </Tooltip>
+                  ) : topStatus && topStatus.icon !== "done" && topStatus.icon !== "woke" ? (
+                    <span
+                      className={cn(
+                        "inline-flex items-center gap-1 text-xs font-medium",
+                        topStatus.className,
+                      )}
+                    >
+                      {topStatus.icon === "working" ? (
+                        <svg
+                          ref={observeVisibleAnimation}
+                          aria-hidden
+                          viewBox="0 0 16 16"
+                          className="size-3.5 shrink-0 motion-safe:visible-animate-sidebar-spin motion-reduce:animate-none"
+                          onAnimationStart={synchronizeSidebarSpinner}
+                          fill="none"
+                        >
+                          <circle
+                            cx="8"
+                            cy="8"
+                            r="6"
+                            stroke="currentColor"
+                            strokeWidth="2"
+                            opacity="0.25"
+                          />
+                          <path
+                            d="M8 2a6 6 0 0 1 6 6"
+                            stroke="currentColor"
+                            strokeWidth="2"
+                            strokeLinecap="round"
+                          />
+                        </svg>
+                      ) : topStatus.icon === "waiting" ? (
+                        <CircleDotIcon aria-hidden className="size-3.5 shrink-0" />
+                      ) : topStatus.icon === "input" ? (
+                        <MessageCircleQuestionIcon aria-hidden className="size-4 shrink-0" />
+                      ) : topStatus.icon === "request" ? (
+                        <UserRoundIcon aria-hidden className="size-4 shrink-0" />
+                      ) : topStatus.icon === "approval" ? (
+                        <ShieldQuestionIcon aria-hidden className="size-3.5 shrink-0" />
+                      ) : topStatus.icon === "failed" ? (
+                        <CircleAlertIcon aria-hidden className="size-3.5 shrink-0" />
+                      ) : (
+                        <CircleDashedIcon aria-hidden className="size-3.5 shrink-0" />
+                      )}
+                      <span
+                        role={props.isRouteThread ? undefined : "status"}
+                        className={
+                          topStatus.icon === "approval" || topStatus.icon === "input"
+                            ? undefined
+                            : "sr-only"
+                        }
+                      >
+                        {topStatus.label}
+                      </span>
+                    </span>
                   ) : (
                     <span className="text-xs">
                       <RelativeTimeLabel
@@ -1220,7 +1271,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         >
           <div className="relative z-10 h-[3.375rem] px-(--sidebar-row-content-inset) py-(--sidebar-content-inset)">
             <div className="flex h-5 min-w-0 items-center gap-1.5">
-              {props.launchToggle}
               {providerEntry ? (
                 <ProviderInstanceIcon
                   driverKind={providerEntry.driverKind}
@@ -1261,7 +1311,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   ) : null}
                   <span
                     className={cn(
-                      isWokeStatus || props.relationshipStatus !== undefined
+                      isWokeStatus
                         ? "pointer-events-auto"
                         : "pointer-events-none group-has-[:focus-visible]/sidebar-status-slot:hidden group-any-hover/sidebar-row:hidden",
                       "flex items-center gap-1.5 tabular-nums text-secondary-label empty:hidden",
@@ -1270,9 +1320,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   >
                     {/* GOAT 2 (owner decision:04058a1b): GOAT 2 draws every row as the two-line card, also in the
                       Snoozed shelf, so the card's status slot carries the wake label v1's slim shelf row shows. */}
-                    {props.relationshipStatus !== undefined ? (
-                      <span role="status">{props.relationshipStatus}</span>
-                    ) : variantAction === "unsnooze" && props.snoozeWakeLabelText !== null ? (
+                    {variantAction === "unsnooze" && props.snoozeWakeLabelText !== null ? (
                       <span className="inline-flex items-center gap-1 text-info-foreground">
                         <AlarmClockIcon aria-hidden className="size-3.5 shrink-0" />
                         {props.snoozeWakeLabelText}
@@ -1360,7 +1408,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       )
                     ) : null}
                   </span>
-                  {props.relationshipAction}
                   {props.settlementSupported || showSnoozeButton || hasUnsentDraft ? (
                     <span
                       className={cn(

@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@goat/contracts";
-import { useEffect, useState } from "react";
-import { Modal, Pressable, View } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { AccessibilityInfo, Modal, Pressable, View } from "react-native";
 
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
@@ -44,9 +44,9 @@ export interface MemoryV2FileItem {
 
 export interface MemoryV2SearchHit {
   readonly path: string;
-  readonly title: string;
-  readonly snippet: string;
-  readonly matchKind: "exact" | "semantic" | "hybrid";
+  readonly line?: number;
+  readonly endLine?: number;
+  readonly excerpt: string;
 }
 
 export interface MemoryV2HistoryRunFileDiff {
@@ -102,6 +102,7 @@ export interface MemoryV2StorageBreakdown {
 }
 
 export interface MemoryV2Snapshot {
+  readonly deviceId?: string;
   readonly deviceLabel: string;
   readonly memoryEnabled: boolean;
   readonly hasGitDir: boolean;
@@ -157,9 +158,11 @@ export interface MemoryV2Actions {
   readonly onSyncNow?: () => Promise<void> | void;
   readonly onToggleBotExcludeShared?: (botId: string, excluded: boolean) => Promise<void> | void;
   readonly onCompact?: () => Promise<number> | number;
-  readonly onRemoveFile?: (path: string) => Promise<void> | void;
+  readonly onRemoveFile?: (path: string) => Promise<{ readonly content: string }>;
+  readonly onUndoRemove?: (path: string, content: string) => Promise<"restored" | "conflict">;
   readonly onPermanentForgetFile?: (path: string) => Promise<void> | void;
   readonly onLoadFileHistory?: (path: string) => Promise<MemoryV2FileItem>;
+  readonly onSearch?: (query: string) => Promise<{ readonly hits: readonly MemoryV2SearchHit[]; readonly incomplete: boolean }>;
   readonly onRevertRun?: (runId: string) => Promise<MemoryV2RevertFeedback> | MemoryV2RevertFeedback;
 }
 
@@ -168,6 +171,7 @@ export interface MemoryV2ScreenProps {
   readonly initialTab?: MemoryV2Tab;
   readonly snapshot?: MemoryV2Snapshot | null;
   readonly actions?: MemoryV2Actions | null;
+  readonly online?: boolean;
 }
 
 export interface MemoryV2FileSection {
@@ -272,36 +276,6 @@ export function groupMemoryV2Files(
   return FILE_GROUP_ORDER.flatMap((group) => {
     const items = byGroup.get(group);
     return items && items.length > 0 ? [{ group, label: FILE_GROUP_LABELS[group], files: items }] : [];
-  });
-}
-
-export function filterMemoryV2Search(
-  files: readonly MemoryV2FileItem[],
-  query: string,
-  scope: MemoryV2Scope,
-): readonly MemoryV2SearchHit[] {
-  const trimmed = query.trim().toLowerCase();
-  if (!trimmed) return [];
-  return files.flatMap((file) => {
-    if (!fileMatchesScope(file, scope)) return [];
-    const currentMatch = file.currentFacts.find((line) => line.toLowerCase().includes(trimmed));
-    const historyMatch = file.historyEntries.find((line) => line.toLowerCase().includes(trimmed));
-    if (
-      !file.path.toLowerCase().includes(trimmed) &&
-      !file.title.toLowerCase().includes(trimmed) &&
-      !currentMatch &&
-      !historyMatch
-    ) {
-      return [];
-    }
-    return [
-      {
-        path: file.path,
-        title: file.title,
-        snippet: currentMatch ?? historyMatch ?? file.path,
-        matchKind: currentMatch ? ("hybrid" as const) : ("exact" as const),
-      },
-    ];
   });
 }
 
@@ -451,7 +425,7 @@ function compactNotice(freed: number, freedNotice: string, alreadyCompactNotice:
   return freed > 0 ? freedNotice : alreadyCompactNotice;
 }
 
-export function MemoryV2Screen({ environmentId, initialTab = "overview", snapshot: providedSnapshot, actions }: MemoryV2ScreenProps) {
+export function MemoryV2Screen({ environmentId, initialTab = "overview", snapshot: providedSnapshot, actions, online = true }: MemoryV2ScreenProps) {
   const gt = useGT();
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const { savedConnectionsById } = useSavedRemoteConnections();
@@ -492,6 +466,7 @@ export function MemoryV2Screen({ environmentId, initialTab = "overview", snapsho
       baseSnapshot={providedSnapshot}
       deviceLabel={deviceLabel}
       actions={actions ?? null}
+      online={online}
     />
   );
 }
@@ -501,11 +476,13 @@ function MemoryV2ConnectedScreen({
   baseSnapshot,
   deviceLabel,
   actions,
+  online,
 }: {
   readonly initialTab: MemoryV2Tab;
   readonly baseSnapshot: MemoryV2Snapshot;
   readonly deviceLabel: string;
   readonly actions: MemoryV2Actions | null;
+  readonly online: boolean;
 }) {
   const gt = useGT();
   const formattingLocale = useFormattingLocale();
@@ -513,9 +490,56 @@ function MemoryV2ConnectedScreen({
   const [scope, setScope] = useState<MemoryV2Scope>("all");
   const [searchDraft, setSearchDraft] = useState("");
   const [submittedQuery, setSubmittedQuery] = useState("");
+  const [searchVersion, setSearchVersion] = useState(0);
+  const [searchState, setSearchState] = useState<{ loading: boolean; error: boolean; hits: readonly MemoryV2SearchHit[]; incomplete: boolean }>({ loading: false, error: false, hits: [], incomplete: false });
+  const onSearch = actions?.onSearch;
+  // oxlint-disable-next-line goat/react-effect-budget -- Ignore results from superseded searches, connections, and unmounted screens.
+  useEffect(() => {
+    if (!submittedQuery) return;
+    let active = true;
+    setSearchState({ loading: true, error: false, hits: [], incomplete: false });
+    if (!onSearch) {
+      setSearchState({ loading: false, error: true, hits: [], incomplete: false });
+    } else {
+      void onSearch(submittedQuery).then((result) => {
+        if (active) setSearchState({ loading: false, error: false, hits: result.hits, incomplete: result.incomplete });
+      }).catch(() => {
+        if (active) setSearchState({ loading: false, error: true, hits: [], incomplete: false });
+      });
+    }
+    return () => { active = false; };
+  }, [onSearch, submittedQuery, searchVersion]);
+  const submitSearch = () => {
+    setSubmittedQuery(searchDraft.trim());
+    setSearchVersion((version) => version + 1);
+  };
   const [selectedPath, setSelectedPath] = useState<string | null>(baseSnapshot.files[0]?.path ?? null);
   const [removedPaths, setRemovedPaths] = useState<readonly string[]>([]);
   const [confirmRemovePath, setConfirmRemovePath] = useState<string | null>(null);
+  const [removing, setRemoving] = useState(false);
+  const removalBusy = useRef(false);
+  const [undo, setUndo] = useState<{ path: string; content: string; failed: boolean } | null>(null);
+  const [undoBusy, setUndoBusy] = useState(false);
+  const undoBusyRef = useRef(false);
+  const [touchingUndo, setTouchingUndo] = useState(false);
+  const [screenReader, setScreenReader] = useState(true);
+  const undoRemaining = useRef(10_000);
+  const undoGeneration = useRef(0);
+  // oxlint-disable-next-line goat/react-effect-budget -- Track VoiceOver/TalkBack so the undo remains available while spoken.
+  useEffect(() => {
+    let active = true;
+    void AccessibilityInfo.isScreenReaderEnabled().then((enabled) => { if (active) setScreenReader(enabled); }).catch(() => { /* Keep the undo pinned if accessibility state is unavailable. */ });
+    const subscription = AccessibilityInfo.addEventListener("screenReaderChanged", setScreenReader);
+    return () => { active = false; subscription.remove(); };
+  }, []);
+  // oxlint-disable-next-line goat/react-effect-budget -- The countdown pauses while touched, spoken, or a retry is needed.
+  useEffect(() => {
+    if (!undo || undo.failed || touchingUndo || screenReader || undoBusy || removing || !online) return;
+    const start = Date.now();
+    const generation = undoGeneration.current;
+    const timer = setTimeout(() => setUndo(null), undoRemaining.current);
+    return () => { clearTimeout(timer); if (undoGeneration.current === generation) undoRemaining.current = Math.max(0, undoRemaining.current - (Date.now() - start)); };
+  }, [undo, touchingUndo, screenReader, undoBusy, removing, online]);
   const [forgetTarget, setForgetTarget] = useState<MemoryV2FileItem | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [historyFilter, setHistoryFilter] = useState<"all" | MemoryV2HistoryRunKind>("all");
@@ -591,7 +615,22 @@ function MemoryV2ConnectedScreen({
 
   const visibleFiles = baseSnapshot.files.filter((file) => !removedPaths.includes(file.path));
   const groupedSections = groupMemoryV2Files(visibleFiles, scope);
-  const searchHits = filterMemoryV2Search(visibleFiles, submittedQuery, scope);
+  const searchHits = searchState.hits.filter((hit) => {
+    if (removedPaths.includes(hit.path)) return false;
+    if (scope === "all") return true;
+    const file = visibleFiles.find((entry) => entry.path === hit.path);
+    return file ? fileMatchesScope(file, scope) : false;
+  });
+  const query = submittedQuery.toLowerCase();
+  if (query) {
+    for (const file of visibleFiles) {
+      if (fileMatchesScope(file, scope) &&
+          (file.path.toLowerCase().includes(query) || file.title.toLowerCase().includes(query)) &&
+          !searchState.hits.some((hit) => hit.path === file.path)) {
+        searchHits.push({ path: file.path, excerpt: "" });
+      }
+    }
+  }
   const selectedFileBase = visibleFiles.find((file) => file.path === selectedPath) ?? visibleFiles[0] ?? null;
   const [historyFile, setHistoryFile] = useState<MemoryV2FileItem | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -647,14 +686,42 @@ function MemoryV2ConnectedScreen({
   };
 
   const handleRemoveFile = async (path: string) => {
-    await runAction(
-      actions?.onRemoveFile ? () => actions.onRemoveFile?.(path) : undefined,
-      () => {
-        setRemovedPaths((prev) => (prev.includes(path) ? prev : [...prev, path]));
-        setConfirmRemovePath(null);
-        setNotice(gt("Removed {path}. You can restore it from History.", { path }));
-      },
-    );
+    if (!online || !actions?.onRemoveFile || !actions.onUndoRemove || removalBusy.current || undoBusyRef.current) return;
+    removalBusy.current = true;
+    setRemoving(true);
+    setNotice(null);
+    try {
+      const result = await actions.onRemoveFile(path);
+      setRemovedPaths((prev) => (prev.includes(path) ? prev : [...prev, path]));
+      setConfirmRemovePath(null);
+      undoGeneration.current += 1;
+      undoRemaining.current = 10_000;
+      setUndo({ path, content: result.content, failed: false });
+    } catch {
+      setNotice(gt("Could not remove this file. Please try again."));
+    }
+    removalBusy.current = false;
+    setRemoving(false);
+  };
+
+  const handleUndoRemove = async () => {
+    if (!online || !undo || !actions?.onUndoRemove || undoBusyRef.current || removalBusy.current) return;
+    undoBusyRef.current = true;
+    setUndoBusy(true);
+    try {
+      // GOAT writers are serialized; an external process can still create the path between
+      // the host's revision check and atomic rename, which can overwrite that external file.
+      const result = await actions.onUndoRemove(undo.path, undo.content);
+      setRemovedPaths((previous) => previous.filter((path) => path !== undo.path));
+      if (result === "conflict") {
+        setNotice(gt("A file with that name exists again; nothing was overwritten."));
+      }
+      setUndo(null);
+    } catch {
+      setUndo({ ...undo, failed: true });
+    }
+    undoBusyRef.current = false;
+    setUndoBusy(false);
   };
 
   const handlePermanentForget = async (file: MemoryV2FileItem) => {
@@ -711,7 +778,28 @@ function MemoryV2ConnectedScreen({
     }
   };
 
+  const undoToast = undo ? (
+          <View className="gap-1 rounded-2xl border border-border bg-grouped-card px-4 py-3" accessibilityLiveRegion="polite" onTouchStart={() => setTouchingUndo(true)} onTouchEnd={() => setTouchingUndo(false)} onTouchCancel={() => setTouchingUndo(false)}>
+            <View className="flex-row items-center justify-between gap-2">
+              <Text textRole="footnote" className="flex-1 text-foreground">{gt("Removed {name}", { name: undo.path.split("/").at(-1) ?? undo.path })}</Text>
+              <Pressable accessibilityRole="button" disabled={undoBusy || removing || !online} onPress={() => { void handleUndoRemove(); }} className="min-h-11 justify-center">
+                <Text textRole="footnote" className="font-goat-medium text-foreground">{undo.failed ? gt("Try again") : gt("Undo")}</Text>
+              </Pressable>
+            </View>
+            <Text textRole="footnote" className="text-foreground-muted">{gt("To restore it later, open GOAT on {Machine}.", { Machine: deviceLabel || gt("your computer") })}</Text>
+          </View>
+        ) : null;
+  if (!online) {
+    return (
+      <ScreenScrollView contentInsetAdjustmentBehavior="automatic">
+        <View className="gap-3 px-4 py-4">
+          {undoToast}
+        </View>
+      </ScreenScrollView>
+    );
+  }
   return (
+    <View className="relative flex-1">
     <ScreenScrollView contentInsetAdjustmentBehavior="automatic">
       <View className="gap-4 px-4 py-4">
         <View className="gap-1">
@@ -750,34 +838,44 @@ function MemoryV2ConnectedScreen({
                   placeholder={gt("Search memory...")}
                   value={searchDraft}
                   onChangeText={setSearchDraft}
-                  onSubmitEditing={() => setSubmittedQuery(searchDraft)}
+                  onSubmitEditing={submitSearch}
                   returnKeyType="search"
                 />
                 <View className="flex-row gap-2">
-                  <FilterChip label={gt("Search")} selected={false} onPress={() => setSubmittedQuery(searchDraft)} />
+                  <FilterChip label={gt("Search")} selected={false} onPress={submitSearch} />
                   {submittedQuery.trim().length > 0 ? (
                     <FilterChip label={gt("Clear")} selected={false} onPress={() => { setSearchDraft(""); setSubmittedQuery(""); }} />
                   ) : null}
                 </View>
               </View>
               {submittedQuery.trim().length > 0 ? (
-                searchHits.length > 0 ? (
-                  searchHits.map((hit) => (
+                searchState.loading ? (
+                  <View className="px-4 py-3"><Text textRole="footnote" className="text-foreground-muted">{gt("Searching memory...")}</Text></View>
+                ) : searchState.error ? (
+                  <View className="gap-2 px-4 py-3">
+                    <Text textRole="footnote" className="text-foreground-muted">{gt("Could not search memory. Please try again.")}</Text>
+                    <FilterChip label={gt("Try again")} selected={false} onPress={() => setSearchVersion((version) => version + 1)} />
+                  </View>
+                ) : (
+                  <>
+                  {searchState.incomplete ? <View className="px-4 py-3"><Text textRole="footnote" className="text-foreground-muted">{gt("Search is incomplete. Some matches may be missing.")}</Text></View> : null}
+                  {searchHits.length > 0 ? searchHits.map((hit, index) => (
                     <SettingsRow
-                      key={hit.path}
+                      key={`${hit.path}:${hit.line}:${hit.endLine}:${index}`}
                       icon="magnifyingglass"
-                      label={hit.path}
-                      value={`${hit.matchKind === "hybrid" ? gt("Hybrid") : hit.matchKind === "semantic" ? gt("Semantic") : gt("Exact")} · ${hit.snippet}`}
+                      label={hit.line === undefined ? hit.path : `${hit.path}:${hit.line}${hit.endLine !== undefined && hit.endLine !== hit.line ? `-${hit.endLine}` : ""}`}
+                      value={hit.excerpt}
                       valuePosition="below"
                       onPress={() => setSelectedPath(hit.path)}
                     />
-                  ))
-                ) : (
+                  )) : (
                   <View className="px-4 py-3">
                     <Text textRole="footnote" className="text-foreground-muted">
                       {gt("No matches found. That does not prove it was never saved.")}
                     </Text>
                   </View>
+                  )}
+                  </>
                 )
               ) : null}
             </SettingsSection>
@@ -845,10 +943,10 @@ function MemoryV2ConnectedScreen({
                 {confirmRemovePath === selectedFile.path ? (
                   <View className="gap-2 border-t border-border px-4 py-3">
                     <Text textRole="footnote" className="text-foreground">
-                      {gt("Remove this file from memory? You can restore it from History.")}
+                      {gt("Remove this file from memory?")}
                     </Text>
-                    <SettingsActionRow icon="trash" label={gt("Confirm remove")} onPress={() => { void handleRemoveFile(selectedFile.path); }} />
-                    <SettingsActionRow icon="xmark" label={gt("Cancel")} onPress={() => setConfirmRemovePath(null)} />
+                    <SettingsActionRow icon="trash" disabled={removing || undoBusy || !online} label={removing ? gt("Removing…") : gt("Confirm remove")} onPress={() => { void handleRemoveFile(selectedFile.path); }} />
+                    <SettingsActionRow icon="xmark" disabled={removing} label={gt("Cancel")} onPress={() => setConfirmRemovePath(null)} />
                   </View>
                 ) : (
                   <SettingsActionRow icon="trash" label={gt("Remove")} onPress={() => setConfirmRemovePath(selectedFile.path)} />
@@ -1226,5 +1324,7 @@ function MemoryV2ConnectedScreen({
         </Modal>
       ) : null}
     </ScreenScrollView>
+    {undoToast ? <View pointerEvents="box-none" className="absolute bottom-4 left-4 right-4">{undoToast}</View> : null}
+    </View>
   );
 }

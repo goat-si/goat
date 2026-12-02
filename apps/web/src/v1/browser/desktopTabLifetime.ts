@@ -1,4 +1,5 @@
 import { previewBridge } from "~/components/preview/previewBridge";
+import type { DesktopPreviewColorScheme } from "@goat/contracts";
 
 import { browserDefaultTabState, resolveBrowserDefaults } from "./browserDefaults";
 import { stopBrowserRecording } from "./browserRecording";
@@ -7,10 +8,22 @@ interface DesktopTabLease {
   references: number;
   closeTimer: number | null;
   ready: Promise<void>;
+  version: number;
+  reservation: { id: string; version: number } | null;
+  hibernated: boolean;
 }
 
 const leases = new Map<string, DesktopTabLease>();
 const pendingTabOperations = new Map<string, Promise<void>>();
+const hibernatedDefaults = new Map<string, { zoomFactor: number; audioMuted: boolean; colorScheme: DesktopPreviewColorScheme }>();
+
+const createDesktopTabDefaults = async (
+  tabId: string,
+  serverTab?: { readonly threadId: string; readonly tabId: string },
+) => ({
+  ...(hibernatedDefaults.get(tabId) ?? browserDefaultTabState(await resolveBrowserDefaults())),
+  ...(serverTab === undefined ? {} : { serverTab }),
+});
 
 const enqueueDesktopTabOperation = (
   tabId: string,
@@ -39,6 +52,16 @@ export function withDesktopTab(tabId: string, operation: () => Promise<void>): v
 export interface AcquiredDesktopTab {
   readonly ready: Promise<void>;
   readonly release: () => void;
+  readonly requestWarmth: () => void;
+  readonly isHibernated: () => boolean;
+  readonly hasReservation: () => boolean;
+  readonly hibernate: (
+    expectedWebContentsId: number,
+    stillEligible?: () => boolean,
+    onStaleFinish?: () => void,
+    canRemainHibernated?: (version: number) => boolean,
+    preservedDefaults?: { zoomFactor: number; audioMuted: boolean; colorScheme: DesktopPreviewColorScheme },
+  ) => Promise<boolean>;
 }
 
 export function acquireDesktopTab(
@@ -50,13 +73,11 @@ export function acquireDesktopTab(
     ({
       references: 0,
       closeTimer: null,
+      version: 0,
+      reservation: null,
+      hibernated: false,
       // Include defaults at creation to avoid painting a frame at 100%/system.
-      ready: enqueueDesktopTabOperation(tabId, async () =>
-        previewBridge?.createTab(tabId, {
-          ...browserDefaultTabState(await resolveBrowserDefaults()),
-          ...(serverTab === undefined ? {} : { serverTab }),
-        }),
-      ),
+      ready: enqueueDesktopTabOperation(tabId, async () => previewBridge?.createTab(tabId, await createDesktopTabDefaults(tabId, serverTab))),
     } satisfies DesktopTabLease);
   if (current.closeTimer !== null) window.clearTimeout(current.closeTimer);
   current.references += 1;
@@ -65,6 +86,50 @@ export function acquireDesktopTab(
 
   return {
     ready: current.ready,
+    requestWarmth: () => {
+      current.version += 1;
+      if (current.hibernated) {
+        current.hibernated = false;
+        current.ready = enqueueDesktopTabOperation(tabId, async () => previewBridge?.createTab(tabId, await createDesktopTabDefaults(tabId, serverTab)));
+      }
+      const reservation = current.reservation;
+      if (reservation) void previewBridge?.requestIdleTabCloseCancel(tabId, reservation.id, reservation.version);
+    },
+    isHibernated: () => current.hibernated,
+    hasReservation: () => current.reservation !== null,
+    hibernate: async (guest, stillEligible = () => true, onStaleFinish = () => undefined, canRemainHibernated = (version) => current.version === version && stillEligible(), preservedDefaults) => {
+      const version = ++current.version;
+      let result = false;
+      let committed = false;
+      await enqueueDesktopTabOperation(tabId, async () => {
+        const bridge = previewBridge;
+        if (!bridge || current.version !== version) return;
+        const id = await bridge.reserveIdleTabClose(tabId, guest, version);
+        if (!id) return;
+        if (preservedDefaults) hibernatedDefaults.set(tabId, preservedDefaults);
+        current.reservation = { id, version };
+        try {
+          if (current.version !== version || !(await bridge.beginIdleTabCleanup(tabId, id, version))) return;
+          await stopBrowserRecording(tabId);
+          if (current.version !== version || !stillEligible()) return;
+          result = await bridge.finishIdleTabClose(tabId, id, version);
+          committed = result;
+          if (result && !canRemainHibernated(version)) {
+            const ready = bridge.createTab(tabId, await createDesktopTabDefaults(tabId, serverTab));
+            current.ready = ready;
+            await ready;
+            onStaleFinish();
+            result = false;
+            return;
+          }
+          if (result) current.hibernated = true;
+        } finally {
+          if (!committed) await bridge.cancelIdleTabClose(tabId, id, version);
+          current.reservation = null;
+        }
+      });
+      return result;
+    },
     release: () => {
       const lease = leases.get(tabId);
       if (!lease) return;
@@ -74,6 +139,8 @@ export function acquireDesktopTab(
         const latest = leases.get(tabId);
         if (!latest || latest.references > 0) return;
         leases.delete(tabId);
+        if (latest.hibernated) return;
+        hibernatedDefaults.delete(tabId);
         void enqueueDesktopTabOperation(tabId, async () => {
           await stopBrowserRecording(tabId).catch(() => null);
           await previewBridge?.closeTab(tabId);

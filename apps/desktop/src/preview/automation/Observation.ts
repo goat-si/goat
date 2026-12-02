@@ -533,15 +533,26 @@ export function scrubUrlsInText(text: string, maxUrlChars: number = DEFAULT_LOGS
   });
 }
 
-/** The entries after since, oldest first, limited, scrubbed, masked as one stream and capped. */
+/** The entries after since (and/or at or after sinceTimestampMs), oldest first, limited, scrubbed, masked as one stream and capped. */
 export function finalizeLogs(
-  input: { readonly ref: AgentTabRef; readonly entries: ReadonlyArray<LogEntry>; readonly dropped: number; readonly since: number },
+  input: {
+    readonly ref: AgentTabRef;
+    readonly entries: ReadonlyArray<LogEntry>;
+    readonly dropped: number;
+    readonly since: number;
+    readonly sinceTimestampMs?: number;
+  },
   masking: ObservationMasking,
   limits: LogsLimits = DEFAULT_LOGS_LIMITS,
 ): Logs {
   // The producer keeps at most LOG_BUFFER entries; anything more is cut here before any work (review P2-2 on 428fdaf).
   const buffer = input.entries.length > LOG_BUFFER ? input.entries.slice(-LOG_BUFFER) : input.entries;
-  const fresh = buffer.filter((entry) => entry.seq > input.since).toSorted((a, b) => a.seq - b.seq);
+  const fresh = buffer
+    .filter((entry) => {
+      if (input.sinceTimestampMs !== undefined && entry.timestamp < input.sinceTimestampMs) return false;
+      return entry.seq > input.since;
+    })
+    .toSorted((a, b) => a.seq - b.seq);
   const picked = fresh.slice(0, limits.maxEntries);
   let omitted = fresh.length - picked.length;
   type Mutable = { seq: number; timestamp: number; kind: LogKind; text: string; network?: { method: string; status?: number; url: string } };

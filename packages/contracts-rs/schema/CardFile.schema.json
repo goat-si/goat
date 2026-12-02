@@ -284,6 +284,27 @@
       ],
       "type": "object"
     },
+    "ChildRegistration": {
+      "properties": {
+        "acceptedInputsBefore": {
+          "description": "Child lifetime input count when this round was registered. Equality after a restart proves\nthat this round accepted no input, even when earlier rounds ran.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "childThreadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "childThreadId"
+      ],
+      "type": "object"
+    },
     "CodeCellApprovalMeta": {
       "description": "Metadata attached to `request.opened` when a `goat_run` code cell blocks on human approval.\nNever carries raw inline script; the redacted script body lives in an ephemeral host store\nkeyed by `scriptBlobId` and is purged as soon as the request resolves, cancels or expires.",
       "properties": {
@@ -912,10 +933,26 @@
           },
           "type": "array"
         },
+        "report": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadReport"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "runningChildIds": {
           "description": "Children started and not yet reported: the host's record of unreported children (restart\nreporting). Since goat2 9f5e8d8 `card.children` is derived from the child cards, not from this.",
           "items": {
             "$ref": "#/$defs/ThreadId"
+          },
+          "type": "array"
+        },
+        "runningChildRegistrations": {
+          "items": {
+            "$ref": "#/$defs/ChildRegistration"
           },
           "type": "array"
         },
@@ -2248,6 +2285,33 @@
         "requestId": {
           "$ref": "#/$defs/RequestId"
         },
+        "responseMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestResponseMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The answer is submitted as a new message after the original session has ended."
+        },
+        "restartQuestions": {
+          "description": "Validated source questions that may reopen in message mode after a restart. Present only\nwhen the producer proved non-empty text and non-native-subagent origin.",
+          "items": {
+            "$ref": "#/$defs/UserInputQuestion"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "resumedAfterRestart": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "runId": {
           "anyOf": [
             {
@@ -2287,6 +2351,19 @@
           "enum": [
             "engine",
             "agent"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "RequestResponseMode": {
+      "anyOf": [
+        {
+          "enum": [
+            "message"
           ],
           "type": "string"
         },
@@ -2374,6 +2451,55 @@
         }
       ]
     },
+    "ScreenCallMeta": {
+      "description": "A privacy-limited receipt for one answered screen operation.",
+      "properties": {
+        "durationMs": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "errorCode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "type": "string"
+        },
+        "outcome": {
+          "type": "string"
+        },
+        "shortcut": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subject": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScreenTargetLabel"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "verb": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "method",
+        "verb",
+        "outcome",
+        "durationMs"
+      ],
+      "type": "object"
+    },
     "ScreenCellActionKind": {
       "anyOf": [
         {
@@ -2456,6 +2582,15 @@
         "actionCount": {
           "format": "double",
           "type": "number"
+        },
+        "calls": {
+          "items": {
+            "$ref": "#/$defs/ScreenCallMeta"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "cellId": {
           "type": "string"
@@ -2954,6 +3089,41 @@
             "bot",
             "worker",
             "user"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadReport": {
+      "properties": {
+        "outcome": {
+          "$ref": "#/$defs/ThreadReportOutcome"
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId"
+        },
+        "summary": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "runId",
+        "outcome",
+        "summary"
+      ],
+      "type": "object"
+    },
+    "ThreadReportOutcome": {
+      "anyOf": [
+        {
+          "enum": [
+            "succeeded",
+            "failed",
+            "blocked",
+            "cancelled"
           ],
           "type": "string"
         },
@@ -3466,6 +3636,13 @@
             },
             "requestId": {
               "$ref": "#/$defs/RequestId"
+            },
+            "restartMessageEligible": {
+              "description": "Durable producer evidence that every source question had text and the request was not\nmade by a provider-native subagent. Absent/false fails closed during host recovery.",
+              "type": [
+                "boolean",
+                "null"
+              ]
             },
             "type": {
               "const": "user_input_request",

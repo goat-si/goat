@@ -5,19 +5,22 @@ import { page, userEvent } from "vitest/browser";
 import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import type { Project as WireProject } from "@goat2/contracts-rs";
 import { project__example, thread_card__example } from "../../../../../../../packages/contracts-rs/test/fixtures.gen.ts";
-import { setGoat2HostProjects } from "../newThreadDraft";
+import { listedProjects, setGoat2HostProjects } from "../newThreadDraft";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
 import { useRightPanelStore } from "../../../rightPanelStore";
 import { ProvidersProvider } from "../../../../providers/context.tsx";
 import type { HostProviderPort, PortProviderState } from "../../../../providers/hostProviderPort.ts";
 import { demoProviderEntries } from "../../../../host/fakeProviders.ts";
 import { V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadDetailsPopover } from "./V1ThreadDetailsPopover";
+import { installForgePort } from "../forge/forgePort";
+import { createTestForgePort } from "../forge/forgeUi.fixtures";
 
 const fixture = thread_card__example as unknown as ThreadCard;
 const cleanups: Array<() => void> = [];
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
   setGoat2HostProjects([]);
+  installForgePort(null);
 });
 
 function providerPort(entries: ServerProviderEntry[]) {
@@ -58,13 +61,13 @@ function providerWithUsage(status?: "stale" | "unavailable", override?: Partial<
   };
 }
 
-async function mount(projectId: string | null, width: number, cwd?: string, providers?: HostProviderPort, agents: ReactNode = <div>Agents slot</div>) {
+async function mount(projectId: string | null, width: number, cwd?: string, providers?: HostProviderPort, agents: ReactNode = <div>Agents slot</div>, workspace?: ThreadCard["workspace"]) {
   await page.viewport(width, 700);
   const container = document.createElement("div");
   container.style.cssText = "display:flex;flex-direction:column;height:100dvh;width:100%;position:relative";
   document.body.append(container);
   const root = createRoot(container);
-  const card = { ...fixture, projectId, ...(cwd === undefined ? {} : { engine: { ...fixture.engine, cwd } }) } as ThreadCard;
+  const card = { ...fixture, projectId, ...(workspace === undefined ? {} : { workspace }), ...(cwd === undefined ? {} : { engine: { ...fixture.engine, cwd } }) } as ThreadCard;
   const ref = rightPanelThreadRef(card.id);
   useRightPanelStore.getState().setThreadPanelOpen(ref, "inline", false);
   useRightPanelStore.getState().setThreadPanelOpen(ref, "popover", false);
@@ -138,6 +141,95 @@ it("opens GOAT 1's 280px panel popover under the button without usage or git for
   expect(positioner.className).toContain("motion-reduce:transition-none");
   await userEvent.keyboard("{Escape}");
   await expect.poll(() => button.getAttribute("aria-pressed")).toBe("false");
+});
+
+it("mounts before project and forge feeds are ready, then recovers through refusal to live data", async () => {
+  const project = project__example as unknown as WireProject;
+  const calls: string[] = [];
+  const port = createTestForgePort({ enabled: true });
+  installForgePort(createTestForgePort({ enabled: false }));
+  setGoat2HostProjects([]);
+  const button = await mount(project.id, 600, "/engine/cwd", undefined, undefined, { ...fixture.workspace, mode: "worktree", worktreePath: "/actual/worktree" } as ThreadCard["workspace"]);
+  await userEvent.click(button);
+  const popup = () => document.querySelector<HTMLElement>('[data-thread-details-panel="popover"]')!;
+  await expect.poll(() => popup()?.textContent).toContain("/actual/worktree");
+  expect(popup().textContent).toContain("Project details unavailable");
+  expect(calls).toEqual([]);
+  setGoat2HostProjects([], "Project feed refused");
+  await expect.poll(() => popup().textContent).toContain("Project feed refused");
+  expect(popup().textContent).toContain("Project details unavailable: Project feed refused");
+  expect(popup().querySelector('[data-thread-panel-run-context]')).toBeNull();
+  setGoat2HostProjects([project]);
+  installForgePort({ ...port, getGitStatus: async (input) => { calls.push(input.cwd); return port.getGitStatus(input); } });
+  expect(listedProjects().map((item) => item.id)).toContain(project.id);
+  await expect.poll(() => calls).toContain("/engine/cwd");
+  await expect.poll(() => popup().textContent).not.toContain("Project details unavailable");
+  await expect.poll(() => popup().querySelector('[data-thread-panel-run-context]')).not.toBeNull();
+});
+
+it("reports an unavailable workspace folder for an empty path", async () => {
+  const button = await mount("missing", 600, "");
+  await userEvent.click(button);
+  await expect.poll(() => document.querySelector('[data-thread-details-panel="popover"]')?.textContent).toContain("Workspace folder unavailable");
+});
+
+it.each(["nonrepo", "disabled", "retry"])("keeps resolved Workspace in %s state", async (mode) => {
+  const project = project__example as unknown as WireProject;
+  setGoat2HostProjects([project]);
+  const base = createTestForgePort({ enabled: mode !== "disabled" });
+  let calls = 0;
+  installForgePort({ ...base, getGitStatus: async (input) => {
+    calls++;
+    if (mode === "retry" && calls === 1) throw new Error("Git read refused");
+    const status = await base.getGitStatus(input);
+    return mode === "nonrepo" ? { ...status, isRepo: false } : status;
+  } });
+  const button = await mount(project.id, 600, project.workspaceRoot);
+  await userEvent.click(button);
+  const popup = () => document.querySelector<HTMLElement>('[data-thread-details-panel="popover"]')!;
+  const version = () => popup().querySelector<HTMLElement>('[aria-label="Version Control"]')!;
+  await expect.poll(() => popup().querySelector('[data-thread-panel-run-context]')).not.toBeNull();
+  await expect.poll(() => popup().querySelector('[aria-label="Run context: This Mac, Local"]')).not.toBeNull();
+  await expect.poll(() => version()?.textContent).toContain(mode === "nonrepo" ? "No Git repository" : mode === "disabled" ? "Version control unavailable" : "Git read refused");
+  expect(version().querySelector('[data-thread-panel-run-context]')).toBeNull();
+  if (mode === "retry") {
+    await userEvent.click([...version().querySelectorAll("button")].find((item) => item.textContent === "Retry")!);
+    await expect.poll(() => version().querySelector('[data-thread-panel-run-context]')).not.toBeNull();
+    expect(calls).toBeGreaterThanOrEqual(2);
+  }
+});
+
+it("invalidates the previous thread and cwd while ignoring a late Git response", async () => {
+  const project = project__example as unknown as WireProject;
+  setGoat2HostProjects([project]);
+  const base = createTestForgePort({ enabled: true });
+  const status = await base.getGitStatus({ cwd: "/first", includePr: true });
+  const pending = new Map<string, (value: typeof status) => void>();
+  installForgePort({ ...base, getGitStatus: (input) => input.cwd === "/first" ? Promise.resolve(status) : new Promise((resolve) => { pending.set(input.cwd, resolve); }) });
+  await page.viewport(1280, 700);
+  const container = document.createElement("div");
+  container.style.cssText = "display:flex;height:100dvh;width:100%";
+  document.body.append(container);
+  const root = createRoot(container);
+  const render = (id: string, cwd: string) => {
+    const card = { ...fixture, id, projectId: project.id, engine: { ...fixture.engine, cwd } } as ThreadCard;
+    useRightPanelStore.getState().setThreadPanelOpen(rightPanelThreadRef(id), "inline", true);
+    root.render(<V1StartedThreadDetailsProvider><V1StartedThreadCanvas threadId={id} card={card} cards={{ [id]: card }}><div>Timeline</div></V1StartedThreadCanvas></V1StartedThreadDetailsProvider>);
+  };
+  cleanups.push(() => { root.unmount(); container.remove(); for (const id of ["first", "second", "third"]) useRightPanelStore.getState().removeThread(rightPanelThreadRef(id)); });
+  const branch = () => container.querySelector('[aria-label="Version Control"] [data-thread-panel-run-context]');
+  render("first", "/first");
+  await expect.poll(branch).not.toBeNull();
+  render("second", "/second");
+  await expect.poll(() => pending.has("/second")).toBe(true);
+  expect(branch()).toBeNull();
+  render("third", "/third");
+  await expect.poll(() => pending.has("/third")).toBe(true);
+  pending.get("/second")!(status);
+  await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  expect(branch()).toBeNull();
+  pending.get("/third")!(status);
+  await expect.poll(branch).not.toBeNull();
 });
 
 it("keeps wide inline details open for outside and right-panel actions, and closes only from its toggle", async () => {
@@ -224,9 +316,14 @@ it.each([
 });
 
 it("offers Version Control for a project even at narrow widths and closes on outside click", async () => {
-  const button = await mount("project-1", 600);
+  const button = await mount("project-1", 600, "/actual/folder");
   await userEvent.click(button);
   await expect.poll(() => document.querySelector('[data-thread-details-panel="popover"] [aria-label="Version Control"]')).not.toBeNull();
+  const popup = document.querySelector<HTMLElement>('[data-thread-details-panel="popover"]')!;
+  expect(popup.textContent).toContain("/actual/folder");
+  expect(popup.textContent).toContain("Project details unavailable");
+  expect(popup.querySelector('[aria-label="Loading workspace"]')).toBeNull();
+  expect(popup.querySelector('[aria-label="Loading version control"]')).toBeNull();
   expect(document.querySelector('[data-thread-details-panel="inline"]')).toBeNull();
   await userEvent.click(document.body, { position: { x: 5, y: 500 } });
   await expect.poll(() => button.getAttribute("aria-pressed")).toBe("false");

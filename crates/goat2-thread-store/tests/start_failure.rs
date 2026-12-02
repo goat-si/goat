@@ -13,6 +13,9 @@ const SUMMARY: &str = "The engine could not start. Retry or drop?";
 
 fn start_failed_resend(run: &str) -> LogEvent {
     LogEvent::RequestOpened(RequestOpened {
+        response_mode: None,
+        restart_questions: None,
+        resumed_after_restart: None,
         computer_use_app: None,
         opened_at: None,
         request_id: RequestId::new(format!("resend:{run}")),

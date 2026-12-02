@@ -6,6 +6,7 @@ import {
   isKnownTurnItem,
   type CodeRunInnerCall,
   type ScreenRunMeta,
+  type ScreenCallMeta,
   type ScreenTargetLabel,
   type TurnItem,
 } from "@goat2/contracts-rs";
@@ -126,7 +127,21 @@ function parseScreenRun(raw: unknown): ScreenRunMeta | undefined {
     : undefined;
   const targets = parseScreenTargets(raw.targets);
   const errorCode = nonEmptyString(raw.errorCode);
+  const calls: ScreenCallMeta[] = [];
+  if (Array.isArray(raw.calls)) for (const entry of raw.calls.slice(0, 32)) {
+    if (!isRecord(entry)) continue;
+    const method = nonEmptyString(entry.method);
+    const verb = nonEmptyString(entry.verb);
+    const outcome = nonEmptyString(entry.outcome);
+    const elapsed = nonNegativeInteger(entry.durationMs);
+    if (method === undefined || verb === undefined || outcome === undefined || elapsed === undefined) continue;
+    const subject = parseScreenTargets([entry.subject])?.[0];
+    const shortcut = nonEmptyString(entry.shortcut);
+    const errorCode = nonEmptyString(entry.errorCode);
+    calls.push({ method, verb, outcome, durationMs: elapsed, ...(subject ? { subject } : {}), ...(shortcut ? { shortcut } : {}), ...(errorCode ? { errorCode } : {}) });
+  }
   if (
+    calls.length === 0 &&
     cellId === undefined &&
     title === undefined &&
     status === undefined &&
@@ -140,6 +155,7 @@ function parseScreenRun(raw: unknown): ScreenRunMeta | undefined {
     return undefined;
   }
   return {
+    ...(calls.length ? { calls } : {}),
     ...(cellId !== undefined ? { cellId } : {}),
     ...(title !== undefined ? { title } : {}),
     ...(status !== undefined ? { status } : {}),
@@ -179,6 +195,12 @@ function extractToolRowDecoration(
   };
 }
 
+function mergeScreenRun(previous: ScreenRunMeta | undefined, next: ScreenRunMeta): ScreenRunMeta {
+  if (previous === undefined) return next;
+  const defined = Object.fromEntries(Object.entries(next).filter(([, value]) => value !== undefined));
+  return { ...previous, ...defined };
+}
+
 /**
  * Extracts per-row decorations (`innerCalls`, `innerCallsTotal`, `screenRun`) from completed
  * thread log lines and live running items. Completed lines claim ownership in log order via
@@ -201,7 +223,19 @@ export function toolRowDecorationsByItem(
     completedKeys.add(key);
     if (item.type === "dynamic_tool") {
       const decoration = extractToolRowDecoration(item);
-      if (decoration !== null) out.set(key, decoration);
+      if (decoration !== null) {
+        const previous = out.get(key);
+        const innerCalls = decoration.innerCalls ?? previous?.innerCalls;
+        const innerCallsTotal = decoration.innerCallsTotal ?? previous?.innerCallsTotal;
+        const screenRun = decoration.screenRun !== undefined
+          ? mergeScreenRun(previous?.screenRun, decoration.screenRun)
+          : previous?.screenRun;
+        out.set(key, {
+          ...(innerCalls !== undefined ? { innerCalls } : {}),
+          ...(innerCallsTotal !== undefined ? { innerCallsTotal } : {}),
+          ...(screenRun !== undefined ? { screenRun } : {}),
+        });
+      }
     }
   }
 

@@ -131,6 +131,9 @@ export type ComposerTriggerItem =
 export const HOST_WORKSPACE_SEARCH_LIMIT = 50;
 export const HOST_WORKSPACE_SEARCH_CACHE_TTL_MS = 2_000;
 export const HOST_WORKSPACE_SEARCH_MAX_QUERY_CHARS = 256;
+export function normalizePathSearchQuery(query: string): string {
+  return query.trim().slice(0, HOST_WORKSPACE_SEARCH_MAX_QUERY_CHARS);
+}
 export const WORKSPACE_CACHE_TTL_MS = 30_000;
 export const MIN_MODEL_MENTION_QUERY_LENGTH = 2;
 
@@ -743,7 +746,7 @@ export function useComposerTriggerSources(
   const activePort = pathSearchPort ?? defaultPort;
 
   // `@` workspace files/folders async search state (debounced + cancellable).
-  const [pathEntries, setPathEntries] = useState<ReadonlyArray<WorkspacePathEntry>>([]);
+  const [pathResult, setPathResult] = useState<{ entries: ReadonlyArray<WorkspacePathEntry>; target: { cwd: string; query: string } | null }>({ entries: [], target: null });
   const [pathLoading, setPathLoading] = useState(false);
 
   const isPathTrigger = trigger?.kind === "path";
@@ -765,13 +768,13 @@ export function useComposerTriggerSources(
 
   useEffect(() => {
     if (!shouldSearchFiles || !cwd || !activePort) {
-      setPathEntries([]);
+      setPathResult({ entries: [], target: null });
       setPathLoading(false);
       return;
     }
 
     const controller = new AbortController();
-    const normalizedPathQuery = pathQuery.trim().slice(0, HOST_WORKSPACE_SEARCH_MAX_QUERY_CHARS);
+    const normalizedPathQuery = normalizePathSearchQuery(pathQuery);
     const cachedEntry = hostWorkspaceSearchCache.get(hostSearchCacheKey(cwd, normalizedPathQuery));
     const hasWarmCache =
       cachedEntry !== undefined &&
@@ -784,12 +787,12 @@ export function useComposerTriggerSources(
         .search({ cwd, query: pathQuery, signal: controller.signal })
         .then((res) => {
           if (controller.signal.aborted) return;
-          setPathEntries(res.entries);
+          setPathResult({ entries: res.entries, target: { cwd, query: normalizedPathQuery } });
           setPathLoading(false);
         })
         .catch(() => {
           if (controller.signal.aborted) return;
-          setPathEntries([]);
+          setPathResult({ entries: [], target: null });
           setPathLoading(false);
         });
     }, delayMs);
@@ -870,7 +873,8 @@ export function useComposerTriggerSources(
           rawQuery: trigger.query,
           cwd,
           threadId,
-          pathEntries,
+          pathEntries: pathResult.entries,
+          pathSearchTarget: pathResult.target,
           browserTabs,
           cards,
           searchedThreads: threadSearch.settledQuery === threadQuery ? threadSearch.matches : [],
@@ -922,7 +926,7 @@ export function useComposerTriggerSources(
   }, [
     trigger,
     cwd,
-    pathEntries,
+    pathResult,
     browserTabs,
     cards,
     threadSearch,

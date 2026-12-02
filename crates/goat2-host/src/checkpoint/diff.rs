@@ -68,6 +68,13 @@ pub fn undo_ref(thread_id: &str) -> String {
     format!("{}/undo", thread_refs_prefix(thread_id))
 }
 
+/// `refs/goat/checkpoints/<base64url(threadId)>/restored`: durable baseline commit last restored
+/// onto disk for this thread (survives host restart until a new turn starts or seals).
+/// Stored outside `/turn/<n>` so `rebuild_index` never treats it as a turn checkpoint.
+pub fn restored_ref(thread_id: &str) -> String {
+    format!("{}/restored", thread_refs_prefix(thread_id))
+}
+
 /// v1 `TurnDiffFileSummary`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnDiffFile {

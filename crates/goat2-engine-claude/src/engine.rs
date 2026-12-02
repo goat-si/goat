@@ -3112,6 +3112,9 @@ impl Inner {
                     Some(&tool_use_id),
                     TurnItemStatus::Waiting,
                     TurnItemBody::UserInputRequest {
+                        restart_message_eligible: (!questions.is_empty()
+                            && questions.iter().all(|q| !q.question.trim().is_empty()))
+                        .then_some(true),
                         request_id: RequestId::from(tool_use_id.as_str()),
                         questions,
                     },

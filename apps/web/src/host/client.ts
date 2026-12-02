@@ -1,5 +1,6 @@
 import { HostCapabilityFeed } from "./computerUsePermissions.ts";
 import { HostStatusFeed, type HostStatus } from "./hostStatus.ts";
+import { threadKey, threadKeyParts } from "./threadIdentity.ts";
 // HostClient: owns the transport, the folded state (store.ts) and the outbox; React reads it via HostProvider.
 import type { StorageCleanupReport, StorageCleanupSettingsPatch } from "./wire.ts";
 import { goat2PerfHook } from "./perfHook.ts";
@@ -646,7 +647,7 @@ export class HostClient {
       const threads = { ...state.threads };
       for (const threadId of this.watched.keys()) {
         const prev = threads[threadId] ?? emptyThread(threadId, null);
-        threads[threadId] = { ...prev, subId: `thread-${++this.subCounter}`, caughtUp: false, pageReqId: null };
+        threads[threadId] = { ...prev, subId: `thread-${++this.subCounter}`, caughtUp: false, pageReqId: null, subscriptionError: null };
       }
       state = { ...state, threads };
       this.setState(state);
@@ -837,15 +838,19 @@ export class HostClient {
     }
     if ((frame.type === "card_changed" || frame.type === "card_removed") && frame.subId === this.snapshot.state.cardsSubId) {
       const full = this.fullSync !== null && this.fullSync.subId === frame.subId ? this.fullSync : null;
-      if (frame.type === "card_removed") { this.writeCard(frame.threadId, null); return; }
-      const prev = (this.cardDraft?.cards ?? this.snapshot.state.cards)[frame.card.id];
-      if (full) full.cards.add(frame.card.id);
+      if (frame.type === "card_removed") { this.writeCard(threadKey(frame.threadId, frame.machine), null); return; }
+      const key = threadKey(frame.card.id, frame.card.machine);
+      const prev = (this.cardDraft?.cards ?? this.snapshot.state.cards)[key];
+      if (full) full.cards.add(key);
       // A no-cursor catch-up replaces cached cards whatever their cardSeq (see fullSync); otherwise an older seq loses.
       else if (prev && prev.cardSeq > frame.card.cardSeq) return;
       // A fenced card (lane C C5-3) is stored as stopped, so the inbox, rail, badge, notifications, bot home and faces
       // all read it as stopped.
-      this.writeCard(frame.card.id, presentFenced(frame.card));
+      this.writeCard(key, presentFenced(frame.card));
       return;
+    }
+    if ("threadId" in frame && "machine" in frame && frame.machine && typeof frame.threadId === "string") {
+      frame = { ...frame, threadId: threadKey(frame.threadId, frame.machine) } as HostFrame;
     }
     // Every other frame sees the cards before it, except a thread's own stream (its lines, live text, token usage): those
     // never read unrelated cards, and publishing for them would undo the hidden cadence while a thread streams (review P1
@@ -1198,7 +1203,7 @@ export class HostClient {
       const selected = priority.length >= CACHE_CARDS_MAX
         ? priority.slice(0, CACHE_CARDS_MAX)
         : [...priority, ...rest.slice(0, CACHE_CARDS_MAX - priority.length)];
-      cards = Object.fromEntries(selected.map((c) => [c.id, c]));
+      cards = Object.fromEntries(selected.map((c) => [threadKey(c.id, c.machine), c]));
     }
     const lines: Record<string, LogLine[]> = {};
     const replayRules: Record<string, number> = {};
@@ -1229,7 +1234,10 @@ export class HostClient {
     const fresh = view.cursor !== null && finished && questionless;
     const next = fresh ? { ...emptyThread(view.threadId, view.subId), resetCount: view.resetCount + 1 } : view;
     if (next.cursor) this.resumedSubs.add(next.subId!);
-    this.send({ type: "subscribe_thread", subId: next.subId!, threadId: next.threadId, after: next.cursor });
+    const parts = threadKeyParts(next.threadId);
+    const machine = parts ? this.snapshot.state.cards[next.threadId]?.machine : undefined;
+    if (parts && !machine) return { ...next, subscriptionError: "Remote machine is unavailable." };
+    this.send({ type: "subscribe_thread", subId: next.subId!, threadId: parts?.threadId ?? next.threadId, after: next.cursor, ...(machine ? { machine } : {}) });
     return next;
   }
 
@@ -1243,8 +1251,8 @@ export class HostClient {
     const subId = `thread-${++this.subCounter}`;
     const fresh: ThreadView = { ...emptyThread(view.threadId, subId), resetCount: view.resetCount + 1 };
     const state = dropToolOutput(this.snapshot.state, view.threadId);
-    this.setState({ ...state, threads: { ...state.threads, [view.threadId]: fresh } });
-    this.send({ type: "subscribe_thread", subId, threadId: view.threadId, after: null });
+    const next = this.subscribeThreadView(fresh);
+    this.setState({ ...state, threads: { ...state.threads, [view.threadId]: next } });
     return true;
   }
 
@@ -1325,7 +1333,7 @@ export class HostClient {
     if (n === 0) {
       const subId = `thread-${++this.subCounter}`;
       const prev = this.snapshot.state.threads[threadId];
-      let view = prev ? { ...prev, subId, caughtUp: false } : emptyThread(threadId, subId);
+      let view = prev ? { ...prev, subId, caughtUp: false, subscriptionError: null } : emptyThread(threadId, subId);
       if (this.snapshot.connection === "open") view = this.subscribeThreadView(view);
       this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, [threadId]: view } });
     }
@@ -1350,6 +1358,15 @@ export class HostClient {
     };
   }
 
+  retryThreadView(threadId: string): void {
+    const view = this.snapshot.state.threads[threadId];
+    if (!view?.subId || this.snapshot.connection !== "open") return;
+    this.send({ type: "unsubscribe", subId: view.subId });
+    const fresh = { ...emptyThread(threadId, `thread-${++this.subCounter}`), resetCount: view.resetCount + 1 };
+    const next = this.subscribeThreadView(fresh);
+    this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, [threadId]: next } });
+  }
+
   /** A detached history page, isolated from transcript scroll-back. */
   readAgentHistoryPage(threadId: string, before: number, limit = 256) {
     if (this.snapshot.connection !== "open") throw new Error("Not connected to the host.");
@@ -1360,7 +1377,10 @@ export class HostClient {
       waiter = { resolve, reject };
       this.agentPages.set(reqId, waiter);
     });
-    try { this.send({ type: "read_page", reqId, threadId, before, limit }); }
+    const parts = threadKeyParts(threadId);
+    const machine = parts ? this.snapshot.state.cards[threadId]?.machine : undefined;
+    if (parts && !machine) { this.agentPages.delete(reqId); throw new Error("Remote machine is unavailable."); }
+    try { this.send({ type: "read_page", reqId, threadId: parts?.threadId ?? threadId, before, limit, ...(machine ? { machine } : {}) }); }
     catch (error) { this.agentPages.delete(reqId); throw error; }
     return { promise, cancel: () => {
       if (!waiter.reject || this.agentPages.get(reqId) !== waiter) return;
@@ -1377,7 +1397,13 @@ export class HostClient {
     const before = t.lines[0]?.seq ?? 1;
     const reqId = newId();
     this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, [threadId]: { ...t, pageReqId: reqId, pageError: null } } });
-    this.send({ type: "read_page", reqId, threadId, before, limit });
+    const parts = threadKeyParts(threadId);
+    const machine = parts ? this.snapshot.state.cards[threadId]?.machine : undefined;
+    if (parts && !machine) {
+      this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, [threadId]: { ...t, pageReqId: null, pageError: "Remote machine is unavailable." } } });
+      return;
+    }
+    this.send({ type: "read_page", reqId, threadId: parts?.threadId ?? threadId, before, limit, ...(machine ? { machine } : {}) });
   }
 
   /** A thread's Changes tab list for one scope, without patches (lane P3-D, `vcs_diff`). */
@@ -2511,6 +2537,22 @@ export class HostClient {
     clientRequestId = newId(),
   ): Promise<CommandResult> {
     return this.command({ type: "thread_pull_request", ...input }, clientRequestId);
+  }
+
+  /** Link a pull request to a thread (multi-PR link). */
+  linkThreadPullRequest(
+    input: Omit<CommandBody<"link_thread_pull_request">, "type">,
+    clientRequestId = newId(),
+  ): Promise<CommandResult> {
+    return this.command({ type: "link_thread_pull_request", ...input }, clientRequestId);
+  }
+
+  /** Unlink a pull request from a thread. */
+  unlinkThreadPullRequest(
+    input: Omit<CommandBody<"unlink_thread_pull_request">, "type">,
+    clientRequestId = newId(),
+  ): Promise<CommandResult> {
+    return this.command({ type: "unlink_thread_pull_request", ...input }, clientRequestId);
   }
 
   /** Read a pull request summary and optional detail/checks (P3-G / S12). */

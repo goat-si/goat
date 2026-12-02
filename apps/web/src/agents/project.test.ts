@@ -12,6 +12,15 @@ const state = () => ({ ...emptyState(), cardsCaughtUp: true, threads: { p: { ...
 const project = (s: ReturnType<typeof state>, recoveredNative: RecoveredNativeSnapshot, running?: { epoch: string; items: Record<string, ReturnType<typeof item>> }) => projectAgents({ state: s, parentThreadId: 'p', recoveredNative, ...(running ? { running } : {}) })
 
 describe('projectAgents', () => {
+  it('selects children of a remote parent only from that parent machine', () => {
+    const base = blankCard('child', 'worker', 'Child', at, { botId: null, parent: { threadId: 'p', byItemId: 'i' }, model: 'm', cwd: '/' })
+    const remote = { ...base, machine: { nodeId: 'peer-a', name: 'Peer A' } }
+    const other = { ...base, machine: { nodeId: 'peer-b', name: 'Peer B' } }
+    const parentKey = `:remote:${JSON.stringify(['peer-a', 'p'])}`
+    const view = { ...emptyThread(parentKey, 'sub'), caughtUp: true, cursor: { epoch: 'e', seq: 10 } }
+    const result = projectAgents({ state: { ...emptyState(), cardsCaughtUp: true, threads: { [parentKey]: view }, cards: { child: base, a: remote, b: other } }, parentThreadId: parentKey, recoveredNative: snapshot([]) })
+    expect(result.entries.map(entry => entry.viewThreadId)).toEqual([`:remote:${JSON.stringify(['peer-a', 'child'])}`])
+  })
   it('matches creating and loaded intermediate items and clears resolved requests', () => {
     const s = state()
     const intermediate = item('p', 'r', 'middle', at, { type: 'subagent', origin: 'provider_native', driver: 'd', subagentId: 's', providerInstanceId: 'p', childThreadId: null, prompt: 'task', result: null })
@@ -379,14 +388,18 @@ describe('projectAgents', () => {
       snapshot([]),
     )
 
-    expect(result.entries.map(e => e.key)).toEqual(['thread:local-1', 'thread:remote-run', 'thread:remote-fail'])
+    const remoteKey = `thread::remote:${JSON.stringify(['peer-studio', 'remote-run'])}`
+    const failedKey = `thread::remote:${JSON.stringify(['peer-linux', 'remote-fail'])}`
+    expect(result.entries.map(e => e.key)).toEqual(['thread:local-1', remoteKey, failedKey])
     expect(result.entries.find(e => e.key === 'thread:local-1')?.remotePeerLabel).toBeUndefined()
-    expect(result.entries.find(e => e.key === 'thread:remote-run')).toMatchObject({
+    expect(result.entries.find(e => e.key === remoteKey)).toMatchObject({
       lifecycle: 'running',
       remotePeerLabel: 'Mac Studio',
+      viewThreadId: `:remote:${JSON.stringify(['peer-studio', 'remote-run'])}`,
+      childThreadId: 'remote-run',
       canStop: true,
     })
-    expect(result.entries.find(e => e.key === 'thread:remote-fail')).toMatchObject({
+    expect(result.entries.find(e => e.key === failedKey)).toMatchObject({
       lifecycle: 'failed',
       needsYou: true,
       remotePeerLabel: 'peer-linux',

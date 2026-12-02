@@ -2127,3 +2127,226 @@ async fn wave_b3_git_branch_ops_over_ws_and_worktree_safety() {
     host.shutdown().await;
     server.abort();
 }
+
+#[tokio::test]
+async fn ws_link_and_unlink_thread_pull_request_roundtrip() {
+    let data = tempfile::tempdir().unwrap();
+    let (_repo_dir, _bare, work) = init_repo_with_origin();
+
+    let mut detail_42 = sample_detail(PullRequestChecksState::Passing, "success");
+    detail_42.summary.number = NonZeroU32::new(42).unwrap();
+    detail_42.summary.title = "Enriched PR 42".into();
+
+    struct MultiPrMockBackend {
+        pr_42: ProtoDetail,
+    }
+    #[async_trait]
+    impl ForgeBackend for MultiPrMockBackend {
+        async fn read_pull_request(
+            &self,
+            request: &PullRequestRef,
+        ) -> Result<PullRequestSummary, ForgeBackendError> {
+            if request.number.get() == 42 {
+                Ok(self.pr_42.summary.clone())
+            } else {
+                Err(Box::new(goat2_host::forge::ForgeError::NotFound))
+            }
+        }
+        async fn read_detail(
+            &self,
+            request: &PullRequestRef,
+        ) -> Result<ProtoDetail, ForgeBackendError> {
+            if request.number.get() == 42 {
+                Ok(self.pr_42.clone())
+            } else {
+                Err(Box::new(goat2_host::forge::ForgeError::NotFound))
+            }
+        }
+    }
+
+    let backend = Arc::new(MultiPrMockBackend {
+        pr_42: detail_42.clone(),
+    });
+    let forge_cfg = ForgeHostConfig {
+        service: Some(ForgeService::new(backend)),
+        ..ForgeHostConfig::default()
+    };
+    let (host, mut ws, server) = start_ws_host_with_config(data.path(), Some(forge_cfg)).await;
+    let thread_id = start_thread_keyed(&host, "link-pr-thread", &work).await;
+
+    // 1. Link PR #42 (enriched via ForgeService.pull_request_get).
+    send_json(
+        &mut ws,
+        json!({
+            "type": "link_thread_pull_request",
+            "reqId": "link-42",
+            "clientRequestId": "link-42",
+            "threadId": thread_id,
+            "pullRequest": {
+                "host": "github.com",
+                "repository": "owner/repo",
+                "number": 42
+            },
+            "url": "https://github.com/owner/repo/pull/42"
+        }),
+    )
+    .await;
+    let res42 = recv_until(&mut ws, |v| v["reqId"] == "link-42").await;
+    assert_eq!(res42["ok"], true, "{res42}");
+    let prs_after_42 = res42["value"]["threadPullRequest"]["pullRequests"]
+        .as_array()
+        .expect("pullRequests array");
+    assert_eq!(prs_after_42.len(), 1);
+    assert_eq!(prs_after_42[0]["number"], 42);
+    assert_eq!(prs_after_42[0]["title"], "Enriched PR 42");
+
+    // 2. Link PR #77 (backend returns NotFound -> falls back cleanly to minimal summary with URL).
+    send_json(
+        &mut ws,
+        json!({
+            "type": "link_thread_pull_request",
+            "reqId": "link-77",
+            "clientRequestId": "link-77",
+            "threadId": thread_id,
+            "pullRequest": {
+                "host": "github.com",
+                "repository": "owner/repo",
+                "number": 77
+            },
+            "url": "https://github.com/owner/repo/pull/77"
+        }),
+    )
+    .await;
+    let res77 = recv_until(&mut ws, |v| v["reqId"] == "link-77").await;
+    assert_eq!(res77["ok"], true, "{res77}");
+    let prs_after_77 = res77["value"]["threadPullRequest"]["pullRequests"]
+        .as_array()
+        .expect("pullRequests array with both PRs");
+    assert_eq!(prs_after_77.len(), 2);
+    assert_eq!(prs_after_77[0]["number"], 42);
+    assert_eq!(prs_after_77[1]["number"], 77);
+    assert_eq!(prs_after_77[1]["title"], "#77");
+    assert_eq!(
+        prs_after_77[1]["url"],
+        "https://github.com/owner/repo/pull/77"
+    );
+
+    // 3. Unlink PR #42: PR #77 remains linked and becomes the primary pullRequest.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "unlink_thread_pull_request",
+            "reqId": "unlink-42",
+            "clientRequestId": "unlink-42",
+            "threadId": thread_id,
+            "pullRequest": {
+                "host": "github.com",
+                "repository": "owner/repo",
+                "number": 42
+            }
+        }),
+    )
+    .await;
+    let un42 = recv_until(&mut ws, |v| v["reqId"] == "unlink-42").await;
+    assert_eq!(un42["ok"], true, "{un42}");
+    let prs_after_un42 = un42["value"]["threadPullRequest"]["pullRequests"]
+        .as_array()
+        .expect("pullRequests still has PR #77");
+    assert_eq!(prs_after_un42.len(), 1);
+    assert_eq!(prs_after_un42[0]["number"], 77);
+    assert_eq!(
+        un42["value"]["threadPullRequest"]["pullRequest"]["number"],
+        77
+    );
+
+    // 4. Unlink PR #77: thread now has no linked PRs.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "unlink_thread_pull_request",
+            "reqId": "unlink-77",
+            "clientRequestId": "unlink-77",
+            "threadId": thread_id,
+            "pullRequest": {
+                "host": "github.com",
+                "repository": "owner/repo",
+                "number": 77
+            }
+        }),
+    )
+    .await;
+    let un77 = recv_until(&mut ws, |v| v["reqId"] == "unlink-77").await;
+    assert_eq!(un77["ok"], true, "{un77}");
+    assert!(un77["value"]["threadPullRequest"]["pullRequest"].is_null());
+    assert!(un77["value"]["threadPullRequest"]["pullRequests"].is_null());
+
+    // 5. Missing thread returns thread_not_found.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "link_thread_pull_request",
+            "reqId": "link-missing",
+            "clientRequestId": "link-missing",
+            "threadId": "thr-does-not-exist",
+            "pullRequest": {
+                "host": "github.com",
+                "repository": "owner/repo",
+                "number": 99
+            }
+        }),
+    )
+    .await;
+    let missing = recv_until(&mut ws, |v| v["reqId"] == "link-missing").await;
+    assert_eq!(missing["ok"], false, "{missing}");
+    assert_eq!(missing["error"]["reason"], "thread_not_found");
+
+    // 6. Unsafe / mismatched URLs are rejected both on the WS wire decoder and in-process command.
+    for (idx, bad_url) in [
+        "javascript:alert(1)",
+        "https://evil.example/owner/repo/pull/42",
+        "https://github.com/other/repo/pull/42",
+        "https://github.com/owner/repo/pull/999",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let req_id = format!("link-bad-url-{idx}");
+        send_json(
+            &mut ws,
+            json!({
+                "type": "link_thread_pull_request",
+                "reqId": req_id,
+                "clientRequestId": req_id,
+                "threadId": thread_id,
+                "pullRequest": {
+                    "host": "github.com",
+                    "repository": "owner/repo",
+                    "number": 42
+                },
+                "url": bad_url
+            }),
+        )
+        .await;
+        let err_frame = recv_until(&mut ws, |v| v["type"] == "error").await;
+        assert_eq!(err_frame["code"], "bad_frame", "{err_frame}");
+
+        let direct = host
+            .command(ClientFrame::LinkThreadPullRequest {
+                req_id: format!("direct-bad-{idx}"),
+                client_request_id: format!("direct-bad-{idx}"),
+                thread_id: goat2_contracts::ThreadId::new(&thread_id),
+                pull_request: goat2_contracts::PullRequestRef {
+                    host: "github.com".into(),
+                    repository: "owner/repo".into(),
+                    number: NonZeroU32::new(42).unwrap(),
+                },
+                url: Some((*bad_url).to_owned()),
+            })
+            .await
+            .expect_err("in-process LinkThreadPullRequest must reject invalid URL");
+        assert_eq!(direct.reason, "invalid_request");
+    }
+
+    host.shutdown().await;
+    server.abort();
+}

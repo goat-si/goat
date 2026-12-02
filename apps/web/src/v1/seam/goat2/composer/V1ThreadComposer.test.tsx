@@ -21,6 +21,7 @@ import {
   openComposerStatusSheet,
 } from "./composerStatusSheet.ts";
 import { resolveProviderSupportedRuntimeModes } from "./providerExecutionModes.ts";
+import { toastManager } from "../../../components/ui/toast";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -63,6 +64,19 @@ afterEach(() => {
 });
 
 describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & variant='bot'", () => {
+  it("reports unsupported file attachments on drop when an editor is present", () => {
+    const toast = vi.spyOn(toastManager, "add").mockImplementation(() => "test");
+    const uploads: ComposerUploads = { available: false, add: vi.fn(), remove: vi.fn(), retry: vi.fn(), clearSent: vi.fn(), items: [], attachments: [], pending: false, hasFailed: false };
+    const editorRef = { current: { focusAtEnd: vi.fn(), insertChips: vi.fn() } as unknown as ComposerEditorHandle };
+    act(() => root.render(createElement(V1ThreadComposer, { attachments: uploads, editorRef, input: null, picker: null, send: null })));
+    const surface = host.querySelector('[data-chat-composer-surface="true"]')!;
+    const file = new File(["x"], "file.txt");
+    const event = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "dataTransfer", { value: { types: ["Files"], files: [file], items: [{ kind: "file", getAsFile: () => file, webkitGetAsEntry: () => ({ isDirectory: false }) }], dropEffect: "none" } });
+    act(() => surface.dispatchEvent(event));
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "This server does not support file attachments." }));
+    expect(uploads.add).not.toHaveBeenCalled();
+  });
   it("keeps v1 exact two-row structure at rest, 1-line editor growing up to max-h-52, exact controls order, and no stash button at rest", () => {
     const sent: string[] = [];
     let handle: ComposerEditorHandle | null = null;

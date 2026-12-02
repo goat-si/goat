@@ -18,11 +18,26 @@ enum FocusedSecureField: Equatable {
 }
 
 enum HelperSafety {
-  /// Private mode is disabled for GOAT 2 frame/focus gating so unreadable focused elements
-  /// never falsely blank live preview frames or stall active agents. Screen-lock detection
-  /// (`isScreenLocked`), always-blocked OS security prompts (`alwaysBlockedBundleIds`,
-  /// `isBlockedApp`), and structured safety signals (`safetySignal`) remain fully active.
-  static let privateModeDisabled = true
+  static let privateModeEnvVar = "GOAT2_CUA_PRIVATE_MODE"
+  /// Opt-in at the helper layer (default off, matching GOAT 1 #1695) so unreadable AX focus
+  /// (`.unknown`) never falsely blanks live preview frames or stalls non-private apps unless
+  /// explicitly enabled via `GOAT2_CUA_PRIVATE_MODE=1` or per-watch `privateMode: true`.
+  static func isPrivateModeEnabled(environment: [String: String] = ProcessInfo.processInfo.environment, override: Bool? = nil) -> Bool {
+    if let override { return override }
+    switch environment[privateModeEnvVar]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    case "1", "true", "on", "yes": return true
+    default: return false
+    }
+  }
+  static var privateModeDisabled: Bool { !isPrivateModeEnabled() }
+
+  static func isPrivateBrowsingTitle(_ title: String?, bundleId: String? = nil) -> Bool {
+    guard let title else { return false }
+    let value = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let standalone = ["private browsing", "incognito", "inprivate", "private", "[private browsing]"]
+    if standalone.contains(value) { return true }
+    return [" — private browsing", " - private browsing", " (incognito)", " - incognito", " - inprivate", " [inprivate]", " — private", " [private browsing]"].contains { value.hasSuffix($0) }
+  }
 
   /// Reading the system-wide focused element: kAXErrorNoValue means nothing has focus, which is
   /// a readable answer. Any other error (APIDisabled when the grant is missing or stale,
@@ -125,7 +140,8 @@ enum HelperSafety {
     active: Bool,
     pid: Int = 0,
     windowId: Int = 0,
-    reason: String? = nil
+    reason: String? = nil,
+    redactRects: [RedactRect] = []
   ) -> [String: Any] {
     var payload: [String: Any] = [
       "type": type,
@@ -135,6 +151,7 @@ enum HelperSafety {
     if let reason, !reason.isEmpty {
       payload["reason"] = reason
     }
+    if !redactRects.isEmpty { payload["redactRects"] = redactRects.map { $0.toDictionary() } }
     return payload
   }
 
@@ -159,5 +176,48 @@ enum HelperSafety {
     if isOwnedByHost(ownerPid) { return "appNotApproved" }
     guard ownerPid == expectedPid else { return "windowGone" }
     return nil
+  }
+}
+
+struct RedactRect: Equatable {
+  var x: Int
+  var y: Int
+  var width: Int
+  var height: Int
+  var isEmpty: Bool { width <= 0 || height <= 0 }
+  func clamped(maxWidth: Int, maxHeight: Int) -> RedactRect? {
+    guard !isEmpty, maxWidth > 0, maxHeight > 0 else { return nil }
+    let right = x.addingReportingOverflow(width)
+    let bottom = y.addingReportingOverflow(height)
+    let left = max(0, x), top = max(0, y)
+    let r = min(maxWidth, right.overflow ? Int.max : right.partialValue)
+    let b = min(maxHeight, bottom.overflow ? Int.max : bottom.partialValue)
+    guard r > left, b > top else { return nil }
+    return RedactRect(x: left, y: top, width: r - left, height: b - top)
+  }
+  func toDictionary() -> [String: Int] { ["x": x, "y": y, "width": width, "height": height] }
+}
+
+struct DisplayMaskPolicy: Equatable {
+  var allowedPids: [Int]
+  var excludedBundleIds: [String]
+  var redactRects: [RedactRect]
+  var privateModeEnabled: Bool
+  static let defaultExcludedBundleIds = Array(HelperSafety.alwaysBlockedBundleIds.union([
+    "com.apple.passwords", "com.1password.1password", "com.agilebits.onepassword7",
+    "com.bitwarden.desktop", "org.keepassxc.keepassxc", "si.goat.goat2",
+    "si.goat.goat2.dev", "si.goat.goat2.nightly",
+  ])).sorted()
+  func shouldMask(pid: Int, bundleId: String?) -> Bool {
+    HelperSafety.isBlockedApp(bundleId: bundleId, extraBlocked: Set(excludedBundleIds))
+      || (!allowedPids.isEmpty && !allowedPids.contains(pid))
+  }
+  func driverEnvironmentEntries() -> [[String: String]] {
+    let pids = Set(allowedPids.filter { $0 > 0 }).sorted().map(String.init).joined(separator: ",")
+    let bundles = Set(excludedBundleIds.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty && !$0.contains(",") }).sorted().joined(separator: ",")
+    var result: [[String: String]] = []
+    if !pids.isEmpty { result.append(["name": "CUA_DRIVER_ALLOWED_PIDS", "value": pids]) }
+    result.append(["name": "CUA_DRIVER_EXCLUDED_BUNDLES", "value": bundles])
+    return result
   }
 }

@@ -854,6 +854,137 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
         &root,
         &["worktree", "add", "-qb", "locked", locked.to_str().unwrap()],
     );
+    // A finished thread's warm engine owns a real process whose cwd is the candidate.
+    #[cfg(unix)]
+    let mut foreign = {
+        let foreign = managed.join("foreign-holder");
+        git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-qb",
+                "foreign-holder",
+                foreign.to_str().unwrap(),
+            ],
+        );
+        let sweep_id = ThreadId::from("sweep-idle-engine");
+        let engine: EngineConfig = serde_json::from_value(json!({"providerInstanceId":"codex", "modelSelection":{"instanceId":"codex","model":"test"}, "runtimeMode":"full-access", "cwd":sweep})).unwrap();
+        let workspace: ThreadWorkspace = serde_json::from_value(json!({"mode":"worktree", "root":root, "worktreePath":sweep, "branch":"sweep", "baseRef":null, "managed":true, "preparation":null})).unwrap();
+        host.store()
+            .create(
+                &sweep_id,
+                ThreadCreated {
+                    kind: ThreadKind::Worker,
+                    title: "sweep idle engine".into(),
+                    project_id: Some(ProjectId::new("project")),
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: Some(workspace),
+                    client_request_id: None,
+                    request_hash: None,
+                    engine,
+                    follow_up_mode: FollowUpMode::Steer,
+                },
+            )
+            .unwrap();
+        let child = tokio::process::Command::new("sleep")
+            .arg("600")
+            .current_dir(&sweep)
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pid = child.id().unwrap();
+        fake.set_pgid(&sweep_id, i32::try_from(pid).unwrap());
+        fake.set_shutdown_child(&sweep_id, child);
+        host.command(serde_json::from_value(json!({"type":"send_input", "reqId":"sweep-run", "clientRequestId":"sweep-run", "threadId":sweep_id, "text":"go", "mode":"followup"})).unwrap()).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while fake.active_turn(&sweep_id).is_none() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(fake.finish_turn(&sweep_id, "done"));
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while host.store().card(&sweep_id).unwrap().status
+                != goat2_contracts::ThreadStatus::Idle
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let foreign_child = tokio::process::Command::new("sleep")
+            .arg("600")
+            .current_dir(&foreign)
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        (foreign, foreign_child, sweep_id)
+    };
+    let queued = managed.join("queued");
+    git(
+        &root,
+        &["worktree", "add", "-qb", "queued", queued.to_str().unwrap()],
+    );
+    let queued_id = ThreadId::from("sweep-queued-engine");
+    let engine: EngineConfig = serde_json::from_value(json!({"providerInstanceId":"codex", "modelSelection":{"instanceId":"codex","model":"test"}, "runtimeMode":"full-access", "cwd":queued})).unwrap();
+    let workspace: ThreadWorkspace = serde_json::from_value(json!({"mode":"worktree", "root":root, "worktreePath":queued, "branch":"queued", "baseRef":null, "managed":true, "preparation":null})).unwrap();
+    host.store()
+        .create(
+            &queued_id,
+            ThreadCreated {
+                kind: ThreadKind::Worker,
+                title: "queued engine".into(),
+                project_id: Some(ProjectId::new("project")),
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                workspace: Some(workspace),
+                client_request_id: None,
+                request_hash: None,
+                engine,
+                follow_up_mode: FollowUpMode::Steer,
+            },
+        )
+        .unwrap();
+    host.command(serde_json::from_value(json!({"type":"send_input", "reqId":"queued-first", "clientRequestId":"queued-first", "threadId":queued_id, "text":"go", "mode":"followup"})).unwrap()).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while fake.active_turn(&queued_id).is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    host.command(serde_json::from_value(json!({"type":"send_input", "reqId":"queued-second", "clientRequestId":"queued-second", "threadId":queued_id, "text":"later", "mode":"followup"})).unwrap()).await.unwrap();
+    host.command(serde_json::from_value(json!({"type":"stop_thread", "reqId":"queued-stop", "clientRequestId":"queued-stop", "threadId":queued_id})).unwrap()).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while host
+            .store()
+            .card(&queued_id)
+            .unwrap()
+            .active_run_id
+            .is_some()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        host.store().fold(&queued_id).unwrap().queued_inputs.len(),
+        1
+    );
     let scratch = goat2_host::worktree::directory::scratch_dir(
         &goat2_host::worktree::directory::scratch_root(&data.join("worktrees")),
         &sweep,
@@ -861,6 +992,40 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
     std::fs::create_dir_all(&scratch).unwrap();
     std::fs::write(scratch.join("keep"), "outside the sweep").unwrap();
     git(&root, &["worktree", "lock", locked.to_str().unwrap()]);
+    #[cfg(unix)]
+    {
+        let mut intruder = tokio::process::Command::new("sleep")
+            .arg("600")
+            .current_dir(&sweep)
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let guarded = value(
+            host.worktree_cleanup(
+                &live,
+                WorktreeCleanupArgs {
+                    repo: Some(root.display().to_string()),
+                    dry_run: false,
+                    client_request_id: "foreign-with-engine".into(),
+                },
+            )
+            .await,
+        );
+        assert!(
+            guarded["kept"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["path"] == sweep.to_str().unwrap()),
+            "{guarded}"
+        );
+        assert!(!fake.calls().iter().any(
+            |call| matches!(call, FakeCall::Shutdown { thread_id } if thread_id == &foreign.2)
+        ));
+        intruder.kill().await.unwrap();
+        intruder.wait().await.unwrap();
+    }
     let result = value(
         host.worktree_cleanup(
             &live,
@@ -880,6 +1045,32 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
             .find(|entry| entry["path"] == path.to_str().unwrap())
     };
     assert!(entry("removed", &sweep).is_some(), "{result}");
+    assert!(entry("kept", &queued).is_some(), "{result}");
+    assert!(
+        !fake.calls().iter().any(
+            |call| matches!(call, FakeCall::Shutdown { thread_id } if thread_id == &queued_id)
+        )
+    );
+    #[cfg(unix)]
+    {
+        assert!(fake.calls().iter().any(
+            |call| matches!(call, FakeCall::Shutdown { thread_id } if thread_id == &foreign.2)
+        ));
+        assert!(
+            entry("kept", &foreign.0).unwrap()["reason"]
+                .as_str()
+                .unwrap()
+                .contains("process is using"),
+            "{result}"
+        );
+        assert!(
+            !entry("kept", &foreign.0).unwrap()["reason"]
+                .as_str()
+                .unwrap()
+                .contains("InUse(")
+        );
+        assert!(foreign.0.exists());
+    }
     assert!(
         entry("kept", &locked).unwrap()["reason"]
             .as_str()
@@ -910,5 +1101,10 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
     assert_eq!(kept["removed"], true);
     assert!(kept["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("Thread finished-kept still points at this path; the removed worktree's branch was kept")));
     assert!(!dirty.exists());
+    #[cfg(unix)]
+    {
+        foreign.1.kill().await.unwrap();
+        foreign.1.wait().await.unwrap();
+    }
     host.shutdown().await;
 }

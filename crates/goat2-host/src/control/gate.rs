@@ -552,6 +552,9 @@ fn standing_or_open(
         },
     };
     let opened = RequestOpened {
+        response_mode: None,
+        restart_questions: None,
+        resumed_after_restart: None,
         opened_at: None,
         computer_use_app: None,
         request_id: id.clone(),

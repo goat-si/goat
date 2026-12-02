@@ -43,6 +43,7 @@ fn started_with(t: &T, id: &ThreadId, input: &InputId) -> bool {
 async fn stop(t: &T, id: &ThreadId, key: &str) {
     t.host
         .command(ClientFrame::StopThread {
+            machine: None,
             req_id: format!("r-{key}"),
             client_request_id: key.into(),
             thread_id: id.clone(),

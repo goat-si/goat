@@ -1,8 +1,8 @@
 // GOAT 2 seam (lane F): the host's projects (subscribe_projects) as v1's project snapshots for the thread sidebar's
 // project scope (v1 hooks/useSidebarProjectGroups.ts:33-39 builds them with buildSidebarProjectSnapshots).
 // The wire project is v1's project shell (OrchestrationProjectShell), but GOAT 2 keeps enum values it does not know
-// (crates/goat2-contracts/src/project.rs: script icons, env modes), which v1's schema refuses. Each project is decoded on
-// its own and one v1 cannot read is left out and logged (as the timeline does with an item v1 cannot decode), so one
+// (crates/goat2-contracts/src/project.rs: script icons, env modes), which wireProject normalizes for v1's schema.
+// Each project is decoded on its own and one v1 cannot read is left out and logged, so one
 // newer project never empties the sidebar.
 import type { EnvironmentProject } from "@goat/client-runtime/state/models";
 import {
@@ -20,17 +20,10 @@ import type { ProjectGroupingSettings } from "../../../logicalProject";
 import { buildSidebarProjectSnapshots, type SidebarProjectSnapshot } from "../../../sidebarProjectGrouping";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import type { Goat2SidebarCard } from "./cardShell";
+import { normalizeWireProject } from "../wireProject";
 
 const decodeProject = Schema.decodeUnknownOption(Schema.toCodecJson(OrchestrationProjectShell));
 const projectCache = new WeakMap<ReadonlyArray<WireProject>, ReadonlyArray<EnvironmentProject>>();
-
-/** The wire allows a null ModelSelection.options (goat2 e7c23c1, "null like absent"); v1's schema only takes it absent. */
-function withoutNullOptions(project: WireProject): WireProject {
-  const selection = project.defaultModelSelection;
-  if (selection?.options !== null || !selection) return project;
-  const { options: _null, ...rest } = selection;
-  return { ...project, defaultModelSelection: rest };
-}
 
 /** The host's projects as v1 EnvironmentProjects; archived and deleted ones left out, ones v1 cannot decode skipped. */
 export function environmentProjectsOf(projects: ReadonlyArray<WireProject>): ReadonlyArray<EnvironmentProject> {
@@ -39,7 +32,7 @@ export function environmentProjectsOf(projects: ReadonlyArray<WireProject>): Rea
   const out: EnvironmentProject[] = [];
   for (const project of projects) {
     if (project.archivedAt || project.deletedAt) continue;
-    const decoded = decodeProject(withoutNullOptions(project));
+    const decoded = decodeProject(normalizeWireProject(project));
     if (Option.isNone(decoded)) {
       console.error("v1 sidebar: a project v1 cannot decode", { projectId: project.id });
       continue;

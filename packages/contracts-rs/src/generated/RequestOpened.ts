@@ -7,14 +7,25 @@ import type { RequestHandoff } from "./RequestHandoff.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { RequestKind } from "./RequestKind.ts";
 import type { RequestOrigin } from "./RequestOrigin.ts";
+import type { RequestResponseMode } from "./RequestResponseMode.ts";
 import type { RequestSecret } from "./RequestSecret.ts";
 import type { RunId } from "./RunId.ts";
 import type { TurnItem } from "./TurnItem.ts";
+import type { UserInputQuestion } from "./UserInputQuestion.ts";
 
 /**
  * `request.opened`: a person is needed.
  */
 export type RequestOpened = {
+/**
+ * The answer is submitted as a new message after the original session has ended.
+ */
+responseMode?: RequestResponseMode,
+/**
+ * Validated source questions that may reopen in message mode after a restart. Present only
+ * when the producer proved non-empty text and non-native-subagent origin.
+ */
+restartQuestions?: Array<UserInputQuestion>, resumedAfterRestart?: boolean,
 /**
  * Fold-only opening time, copied from the log line; absent in old caches means unknown.
  */

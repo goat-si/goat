@@ -98,6 +98,26 @@ pub fn known_workspaces(host: &dyn WsHost) -> Vec<PathBuf> {
     known
 }
 
+/// Resolve the thread's primary workspace path (preferring worktree, then workspace root, then
+/// user thread engine cwd).
+pub(crate) fn thread_cwd_for_card(card: &goat2_contracts::ThreadCard) -> Option<PathBuf> {
+    card.workspace
+        .as_ref()
+        .and_then(|w| w.worktree_path.as_deref())
+        .filter(|p| !p.is_empty())
+        .or_else(|| {
+            card.workspace
+                .as_ref()
+                .map(|w| w.root.as_str())
+                .filter(|p| !p.is_empty())
+        })
+        .or_else(|| {
+            (card.kind == ThreadKind::User && !card.engine.cwd.is_empty())
+                .then_some(card.engine.cwd.as_str())
+        })
+        .map(PathBuf::from)
+}
+
 fn thread_workspace_roots(card: &goat2_contracts::ThreadCard) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if card.kind == ThreadKind::User && !card.engine.cwd.is_empty() {
@@ -349,7 +369,7 @@ pub async fn execute_read(
                 .map_err(map_forge_error)?;
             Ok(CommandValue {
                 pull_request: Some(summary),
-                pull_request_detail: detail,
+                pull_request_detail: detail.map(Box::new),
                 ..Default::default()
             })
         }
@@ -360,28 +380,13 @@ pub async fn execute_read(
             if card.archived_at.is_some() {
                 return Err(command_error(Reason::NotAllowed, "thread is archived"));
             }
-            let thread_cwd = card
-                .workspace
-                .as_ref()
-                .and_then(|w| w.worktree_path.as_deref())
-                .filter(|p| !p.is_empty())
-                .or_else(|| {
-                    card.workspace
-                        .as_ref()
-                        .map(|w| w.root.as_str())
-                        .filter(|p| !p.is_empty())
-                })
-                .or_else(|| {
-                    (card.kind == ThreadKind::User && !card.engine.cwd.is_empty())
-                        .then_some(card.engine.cwd.as_str())
-                })
-                .map(PathBuf::from);
+            let thread_cwd = thread_cwd_for_card(&card);
             let status = forge
                 .thread_pull_request(&thread_id, thread_cwd, refresh)
                 .await
                 .map_err(map_forge_error)?;
             Ok(CommandValue {
-                thread_pull_request: Some(status),
+                thread_pull_request: Some(Box::new(status)),
                 ..Default::default()
             })
         }

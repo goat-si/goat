@@ -581,11 +581,15 @@ async fn interaction_permission_is_a_question() {
             } => {
                 assert_eq!(*kind, RequestKind::Question);
                 assert_eq!(summary, "Which file should I edit?");
-                let Some(TurnItemBody::UserInputRequest { questions, .. }) =
-                    item.as_ref().map(|i| i.body.clone())
+                let Some(TurnItemBody::UserInputRequest {
+                    questions,
+                    restart_message_eligible,
+                    ..
+                }) = item.as_ref().map(|i| i.body.clone())
                 else {
                     panic!("question item");
                 };
+                assert_eq!(restart_message_eligible, Some(true));
                 assert_eq!(questions[0].id, "interaction_1");
                 assert_eq!(questions[0].options[1].label, "src/b.rs");
                 answered(
@@ -604,6 +608,45 @@ async fn interaction_permission_is_a_question() {
         "{}",
         answer_text(&events)
     );
+    run.handle.session.shutdown().await;
+}
+
+#[tokio::test]
+async fn interaction_permission_from_a_native_subagent_is_not_restart_eligible() {
+    let mut run = start(
+        &[
+            ("GOAT_ACP_ANTIGRAVITY_INTERACTION", "1"),
+            ("GOAT_ACP_ANTIGRAVITY_INTERACTION_SESSION", "native-child"),
+        ],
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    let (_events, outcome) = turn(
+        &mut run,
+        input("go"),
+        RuntimeMode::FullAccess,
+        &low(),
+        |event| match event {
+            EngineEvent::RequestOpened { key, item, .. } => {
+                let Some(TurnItemBody::UserInputRequest {
+                    restart_message_eligible,
+                    ..
+                }) = item.as_ref().map(|i| &i.body)
+                else {
+                    panic!("question item");
+                };
+                assert_eq!(*restart_message_eligible, None);
+                answered(
+                    key,
+                    RequestOutcome::Answered,
+                    Some(json!({"interaction_1": "src/b.rs"})),
+                )
+            }
+            _ => None,
+        },
+    )
+    .await;
+    assert_eq!(outcome, TurnOutcome::Done);
     run.handle.session.shutdown().await;
 }
 

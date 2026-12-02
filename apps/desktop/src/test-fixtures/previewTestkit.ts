@@ -107,6 +107,7 @@ export const makeTestPreviewWebContents = (id = 42, hostWebContents: unknown = m
   isCurrentlyAudible: () => false,
   isFocused: () => true,
   focusedFrame: {} as object | null,
+  session: { on: mock.fn(), off: mock.fn() },
   on: mock.fn(),
   off: mock.fn(),
   once: mock.fn(),
@@ -123,12 +124,19 @@ export const makeTestPreviewWebContents = (id = 42, hostWebContents: unknown = m
 export const makeListenedWebContents = (id = 42) => {
   const listeners = new Map<string, (...args: never[]) => void>();
   const ipcListeners = new Map<string, (...args: never[]) => void>();
+  const addListener = (event: string, listener: (...args: never[]) => void) => {
+    const previous = listeners.get(event);
+    listeners.set(event, (...args) => {
+      previous?.(...args);
+      listener(...args);
+    });
+  };
   const webContents = Object.assign(makeTestPreviewWebContents(id), {
     on: mock.fn((event: string, listener: (...args: never[]) => void) => {
-      listeners.set(event, listener);
+      addListener(event, listener);
     }),
     once: mock.fn((event: string, listener: (...args: never[]) => void) => {
-      listeners.set(event, listener);
+      addListener(event, listener);
     }),
     ipc: {
       on: mock.fn((channel: string, listener: (...args: never[]) => void) => {
@@ -220,11 +228,13 @@ export const makeFaviconWebContents = (options?: {
     on: mock.fn((event: string, listener: (...args: never[]) => void) => {
       listeners.set(event, listener);
     }),
-    once: mock.fn(),
+    once: mock.fn((event: string, listener: (...args: never[]) => void) => {
+      listeners.set(event, listener);
+    }),
     off,
     ipc: { on: mock.fn(), off: mock.fn() },
     send: mock.fn(),
-    session: { fetch },
+    session: { fetch, on: mock.fn(), off: mock.fn() },
     navigationHistory: { canGoBack: () => false, canGoForward: () => false },
     isFocused: mock.fn(() => true),
     focusedFrame: {} as object | null,
@@ -292,6 +302,7 @@ export const makeAttachingGuest = (id: number) => {
     once: (event: string, listener: () => void) => {
       listeners.set(event, listener);
     },
+    session: { on: mock.fn(), off: mock.fn() },
     ipc: { on: mock.fn(), off: mock.fn() },
     send: mock.fn(),
     navigationHistory: { canGoBack: () => false, canGoForward: () => false },

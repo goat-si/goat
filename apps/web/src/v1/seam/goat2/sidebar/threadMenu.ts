@@ -136,6 +136,7 @@ export function threadMenuItems(
   now: Date,
   options: {
     readonly fromSearch?: boolean;
+    readonly allowRename?: boolean;
     readonly presets?: ReadonlyArray<SnoozePresetSetting>;
     readonly timestampFormat?: TimestampFormat;
     readonly projectFilter?: { readonly label: string; readonly isActive: boolean } | null;
@@ -151,7 +152,7 @@ export function threadMenuItems(
   const items = buildThreadActionMenuItems({
     canOperate: true,
     canFind: true,
-    canRename: options.fromSearch !== true,
+    canRename: options.allowRename ?? (options.fromSearch !== true),
     branch,
     projectFilter: options.projectFilter ?? null,
     fork: options.fork ?? null,
