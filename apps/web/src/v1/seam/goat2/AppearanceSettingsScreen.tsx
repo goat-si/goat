@@ -3,7 +3,7 @@
 // import, host-backed Agent theme changes toggle, High contrast, Diff colors, Reading width,
 // Typography, and Reduce motion.
 import "../hooks/localFontsFallback";
-import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
 import {
   DEFAULT_APPEARANCE_CONTRAST,
   DEFAULT_CLIENT_SETTINGS,
@@ -48,13 +48,15 @@ import {
   applyThemePaletteToDom,
   getThemeSwatchColors,
   parseImportedThemeJson,
-  readStoredActivePaletteId,
-  readStoredCustomThemes,
-  writeStoredActivePaletteId,
-  writeStoredCustomThemes,
-  type ImportedThemePalette,
   type ThemeImportErrorCode,
 } from "./appearanceThemeImport.ts";
+import {
+  addImportedCustomTheme,
+  connectAppearanceHost,
+  removeImportedCustomTheme,
+  setActiveThemePalette,
+  useAppearancePaletteState,
+} from "./appearanceHostSync.ts";
 import { DEFAULT_HOST_SETTINGS } from "./generalSettingsHost.ts";
 import { useHostSettingsFeed } from "./hostSettingsFeed.ts";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
@@ -174,17 +176,60 @@ function PaletteSwatchDots({
   );
 }
 
+function handleRadioGroupKeyDown<T extends string>(
+  event: KeyboardEvent<HTMLDivElement>,
+  values: ReadonlyArray<T>,
+  onSelect: (value: T) => void,
+): void {
+  const target = event.target;
+  if (!(target instanceof HTMLElement) || target.getAttribute("role") !== "radio") {
+    return;
+  }
+  const radios = Array.from(
+    event.currentTarget.querySelectorAll<HTMLButtonElement>('button[role="radio"]:not(:disabled)'),
+  );
+  const currentIndex = radios.indexOf(target as HTMLButtonElement);
+  if (currentIndex < 0 || radios.length === 0) return;
+
+  if (event.key === " " || event.key === "Enter") {
+    event.preventDefault();
+    const currentValue = values[currentIndex];
+    if (currentValue !== undefined) {
+      onSelect(currentValue);
+    }
+    return;
+  }
+
+  let nextIndex = -1;
+  if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+    nextIndex = (currentIndex + 1) % radios.length;
+  } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+    nextIndex = (currentIndex - 1 + radios.length) % radios.length;
+  } else if (event.key === "Home") {
+    nextIndex = 0;
+  } else if (event.key === "End") {
+    nextIndex = radios.length - 1;
+  } else {
+    return;
+  }
+
+  event.preventDefault();
+  const nextRadio = radios[nextIndex];
+  const nextValue = values[nextIndex];
+  if (nextRadio && nextValue !== undefined) {
+    nextRadio.focus();
+    onSelect(nextValue);
+  }
+}
+
 export function AppearanceSettingsScreen() {
   const webT = useWebT();
-  const { theme, resolvedTheme, systemDark, setTheme } = useTheme();
+  const { theme, resolvedTheme, systemDark, setAppearanceMode } = useTheme();
   const settings = useClientSettings();
   const reducedMotion = useReducedMotion();
+  const { activePaletteId, customThemes, environmentTheme } = useAppearancePaletteState();
 
   const [storageWarning, setStorageWarning] = useState<string | null>(null);
-  const [activePaletteId, setActivePaletteId] = useState<string>(() => readStoredActivePaletteId());
-  const [customThemes, setCustomThemes] = useState<ReadonlyArray<ImportedThemePalette>>(() =>
-    readStoredCustomThemes(),
-  );
   const [importerOpen, setImporterOpen] = useState(false);
   const [importDraft, setImportDraft] = useState("");
   const [importError, setImportError] = useState<string | null>(null);
@@ -212,6 +257,13 @@ export function AppearanceSettingsScreen() {
     },
   });
 
+  // Sync appearance preferences with the connected host when mounted standalone under HostProvider.
+  // oxlint-disable-next-line goat/react-effect-budget -- connects external HostClient appearance RPC feed
+  useEffect(() => {
+    if (!hostClient) return;
+    return connectAppearanceHost(hostClient);
+  }, [hostClient]);
+
   // Keep live DOM variables and selected palette tokens synchronized with appearance mode.
   useEffect(() => {
     if (!didInitFontsRef.current) {
@@ -234,8 +286,8 @@ export function AppearanceSettingsScreen() {
         }
       }
     }
-    applyThemePaletteToDom(activePaletteId, resolvedTheme, customThemes);
-  }, [activePaletteId, resolvedTheme, customThemes]);
+    applyThemePaletteToDom(activePaletteId, resolvedTheme, customThemes, environmentTheme);
+  }, [activePaletteId, resolvedTheme, customThemes, environmentTheme]);
 
   const highContrast = settings.appearanceContrast > DEFAULT_APPEARANCE_CONTRAST;
   const agentThemeEnabled = liveSettings?.enableAgentThemeWrites ?? false;
@@ -289,14 +341,12 @@ export function AppearanceSettingsScreen() {
   };
 
   const handleSelectTheme = (next: ThemeMode) => {
-    const persisted = setTheme(next);
+    const persisted = setAppearanceMode(next);
     setStorageWarning(persisted ? null : webT("settings.appearance.storageWarning"));
   };
 
   const handleSelectPalette = (nextId: string) => {
-    setActivePaletteId(nextId);
-    const persisted = writeStoredActivePaletteId(nextId);
-    applyThemePaletteToDom(nextId, resolvedTheme, customThemes);
+    const persisted = setActiveThemePalette(nextId);
     setStorageWarning(persisted ? null : webT("settings.appearance.storageWarning"));
   };
 
@@ -307,23 +357,13 @@ export function AppearanceSettingsScreen() {
       setImportError(formatImportError(result.errorCode, result.detail));
       return;
     }
-    const nextThemes = [
-      ...customThemes.filter((item) => item.id !== result.theme.id),
-      result.theme,
-    ];
-    setCustomThemes(nextThemes);
-    setActivePaletteId(result.theme.id);
-    const savedThemes = writeStoredCustomThemes(nextThemes);
-    const savedActive = writeStoredActivePaletteId(result.theme.id);
-    applyThemePaletteToDom(result.theme.id, resolvedTheme, nextThemes);
+    const saved = addImportedCustomTheme(result.theme);
     setImportError(null);
     setImportStatus(
       webT("settings.appearance.import.statusImported", { name: result.theme.label }),
     );
     setImportDraft("");
-    setStorageWarning(
-      savedThemes && savedActive ? null : webT("settings.appearance.storageWarning"),
-    );
+    setStorageWarning(saved ? null : webT("settings.appearance.storageWarning"));
   };
 
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -342,13 +382,7 @@ export function AppearanceSettingsScreen() {
   };
 
   const handleRemoveCustomTheme = (id: string) => {
-    const nextThemes = customThemes.filter((item) => item.id !== id);
-    const nextActive = activePaletteId === id ? DEFAULT_THEME_PALETTE_ID : activePaletteId;
-    setCustomThemes(nextThemes);
-    setActivePaletteId(nextActive);
-    writeStoredCustomThemes(nextThemes);
-    writeStoredActivePaletteId(nextActive);
-    applyThemePaletteToDom(nextActive, resolvedTheme, nextThemes);
+    removeImportedCustomTheme(id);
     setImportStatus(null);
   };
 
@@ -392,7 +426,19 @@ export function AppearanceSettingsScreen() {
       ? webT("settings.appearance.palette.default")
       : (BUILT_IN_THEMES.find((t) => t.id === activePaletteId)?.label ??
         customThemes.find((t) => t.id === activePaletteId)?.label ??
+        (environmentTheme?.id === activePaletteId ? environmentTheme.label : undefined) ??
         webT("settings.appearance.palette.default"));
+
+  const themeModeValues: ReadonlyArray<ThemeMode> = themeOptions.map((option) => option.value);
+  const paletteOptionIds: ReadonlyArray<string> = [
+    DEFAULT_THEME_PALETTE_ID,
+    ...BUILT_IN_THEMES.map((palette) => palette.id),
+    ...(environmentTheme ? [environmentTheme.id] : []),
+    ...customThemes.map((custom) => custom.id),
+  ];
+  const paletteTabStopId = paletteOptionIds.includes(activePaletteId)
+    ? activePaletteId
+    : DEFAULT_THEME_PALETTE_ID;
 
   const agentThemeStatus = agentThemeError
     ? null
@@ -428,6 +474,7 @@ export function AppearanceSettingsScreen() {
               <div
                 role="radiogroup"
                 aria-label={webT("settings.appearance.mode.ariaLabel")}
+                onKeyDown={(event) => handleRadioGroupKeyDown(event, themeModeValues, handleSelectTheme)}
                 className="grid grid-cols-1 gap-3 pt-3 pb-2 sm:grid-cols-3"
               >
                 {themeOptions.map((option) => {
@@ -444,6 +491,7 @@ export function AppearanceSettingsScreen() {
                       type="button"
                       role="radio"
                       aria-checked={selected}
+                      tabIndex={selected ? 0 : -1}
                       data-theme-option={option.value}
                       onClick={() => handleSelectTheme(option.value)}
                       className={`flex flex-col gap-2 rounded-xl border p-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring ${
@@ -491,12 +539,16 @@ export function AppearanceSettingsScreen() {
               <div
                 role="radiogroup"
                 aria-label={webT("settings.appearance.palette.ariaLabel")}
+                onKeyDown={(event) =>
+                  handleRadioGroupKeyDown(event, paletteOptionIds, handleSelectPalette)
+                }
                 className="grid grid-cols-1 gap-2.5 pt-3 pb-2 sm:grid-cols-3"
               >
                 <button
                   type="button"
                   role="radio"
                   aria-checked={activePaletteId === DEFAULT_THEME_PALETTE_ID}
+                  tabIndex={paletteTabStopId === DEFAULT_THEME_PALETTE_ID ? 0 : -1}
                   data-palette-option={DEFAULT_THEME_PALETTE_ID}
                   onClick={() => handleSelectPalette(DEFAULT_THEME_PALETTE_ID)}
                   className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring ${
@@ -530,6 +582,7 @@ export function AppearanceSettingsScreen() {
                       type="button"
                       role="radio"
                       aria-checked={selected}
+                      tabIndex={paletteTabStopId === palette.id ? 0 : -1}
                       data-palette-option={palette.id}
                       onClick={() => handleSelectPalette(palette.id)}
                       className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring ${
@@ -551,6 +604,39 @@ export function AppearanceSettingsScreen() {
                   );
                 })}
 
+                {environmentTheme
+                  ? (() => {
+                      const selected = activePaletteId === environmentTheme.id;
+                      const swatch = getThemeSwatchColors(environmentTheme, resolvedTheme);
+                      return (
+                        <button
+                          key={environmentTheme.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          tabIndex={paletteTabStopId === environmentTheme.id ? 0 : -1}
+                          data-palette-option={environmentTheme.id}
+                          onClick={() => handleSelectPalette(environmentTheme.id)}
+                          className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                            selected
+                              ? "border-ring bg-accent/60 shadow-xs"
+                              : "border-border bg-card hover:bg-accent/40"
+                          }`}
+                        >
+                          <span className="truncate text-sm font-medium text-foreground">
+                            {environmentTheme.label}
+                          </span>
+                          <PaletteSwatchDots
+                            canvas={swatch.canvas}
+                            sidebar={swatch.sidebar}
+                            accent={swatch.accent}
+                            text={swatch.text}
+                          />
+                        </button>
+                      );
+                    })()
+                  : null}
+
                 {customThemes.map((custom) => {
                   const selected = activePaletteId === custom.id;
                   const swatch = getThemeSwatchColors(custom, resolvedTheme);
@@ -566,6 +652,7 @@ export function AppearanceSettingsScreen() {
                         type="button"
                         role="radio"
                         aria-checked={selected}
+                        tabIndex={paletteTabStopId === custom.id ? 0 : -1}
                         data-palette-option={custom.id}
                         onClick={() => handleSelectPalette(custom.id)}
                         className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"

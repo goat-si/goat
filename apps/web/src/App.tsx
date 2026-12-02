@@ -52,7 +52,7 @@ import { SETTINGS_STORAGE_PATH, StorageSettingsMain } from "./settings/StorageSe
 import { MemorySettingsMain, SETTINGS_MEMORY_PATH } from "./settings/MemorySettingsPage.tsx";
 import { AboutSettingsMain, SETTINGS_ABOUT_PATH } from "./settings/AboutSettingsPage.tsx";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
-import { connectSnoozeSettings, createV1ThreadChipInsertion, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, openThreadPullRequestsList, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, SkillsMcpSettingsScreen, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
+import { connectAppearanceHost, connectSnoozeSettings, createV1ThreadChipInsertion, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, openThreadPullRequestsList, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, SkillsMcpSettingsScreen, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
 import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
 import { deriveStatusBanners, StatusBanners } from "./threads/StatusBanners.tsx";
 import { useProviderUsage } from "./agents/useProviderUsage.ts";
@@ -125,9 +125,11 @@ function WithProviders({ children }: { children: ReactNode }) {
     });
     // P5-U: the snooze menu and Settings > General snooze rows read the host's snooze settings (C5-32).
     const stopSnoozeSettings = connectSnoozeSettings(client);
+    // Sync appearance theme mode, palettes, and custom/environment themes with host appearance state (localStorage cache fallback).
+    const stopAppearanceHost = connectAppearanceHost(client);
     installStorageCleanupSettingsWrite(async (patch) => { const result = await client.updateStorageCleanupSettings(patch); if (!result.ok) throw new Error(result.error?.message ?? "Worktree cleanup settings failed."); });
     setPort(p);
-    return () => { stopSnoozeSettings(); installDiskUsagePort(null); installStorageCleanupSettingsWrite(null); installWorkspaceRestorePort(null); installCleanupPort(null); installProviderPort(null); setPort(null); p.dispose(); };
+    return () => { stopAppearanceHost(); stopSnoozeSettings(); installDiskUsagePort(null); installStorageCleanupSettingsWrite(null); installWorkspaceRestorePort(null); installCleanupPort(null); installProviderPort(null); setPort(null); p.dispose(); };
   }, [client]);
   return <ProvidersProvider port={port}>{children}</ProvidersProvider>;
 }

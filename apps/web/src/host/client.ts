@@ -9,7 +9,7 @@ import type { ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
 import type { ClientFrame, CommandBody, CommandResult, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard, ThreadId, UsageLedgerSnapshot } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
-import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, FleetSnapshot, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
+import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, EnvironmentThemeRecord, FleetSnapshot, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 import { MachineInterestCoordinator, type ElevatedMachineInterest, type MachineInterestHoldOptions } from "./machineInterest.ts";
 import { PhonesFeedController, type PhonesFeed } from "./phones.ts";
 import { MemoryStatusFeedController, type MemoryStatusFeed } from "./memory.ts";
@@ -52,6 +52,18 @@ export type ListRefsAnswer = { readonly ok: true; readonly value: VcsListRefsRes
 /** search_threads's answer (P5-S): the host's ThreadSearchResults, or its command error. */
 export type SearchThreadsAnswer = { readonly ok: true; readonly value: ThreadSearchResults } | { readonly ok: false; readonly error: CommandError };
 export type AttachmentUploadUrlAnswer = { readonly ok: true; readonly value: AttachmentUploadUrl } | { readonly ok: false; readonly kind: "unavailable" | "failed"; readonly error?: CommandError };
+/** Forward-compatible host appearance read/update answers (`<dataDir>/settings/client.json`). */
+export type AppearanceSettingsPatch = {
+  readonly themeMode?: string;
+  readonly themeId?: string | null;
+  readonly customThemes?: ReadonlyArray<EnvironmentThemeRecord>;
+};
+export type AppearanceReadAnswer =
+  | { readonly ok: true; readonly value: ClientAppearanceSettings }
+  | { readonly ok: false; readonly unsupported: boolean; readonly error?: CommandError };
+export type AppearanceUpdateAnswer =
+  | { readonly ok: true; readonly value?: ClientAppearanceSettings }
+  | { readonly ok: false; readonly unsupported: boolean; readonly error?: CommandError };
 /** Live agent cursor update delivered from the host over a dedicated fast path. */
 export interface AgentCursorFrameEvent {
   readonly threadId: ThreadId;
@@ -275,6 +287,8 @@ export class HostClient {
   private readonly hostCapability = new HostCapabilityFeed((frame) => this.send(frame), () => `host-status-${++this.subCounter}`);
   /** In-flight forward-compatible read reqIds settled immediately if an older host replies with unscoped `bad_frame`. */
   private readonly forwardReadReqIds = new Set<string>();
+  /** In-flight appearance read/update reqIds isolated so an unsupported appearance `bad_frame` never fails concurrent skill/app reads. */
+  private readonly appearanceReqIds = new Set<string>();
   private readonly pullRequestWatches = new Set<PullRequestWatch>();
   private readonly pullRequestSubs = new Map<string, PullRequestWatch>();
   /** Paired phones (lane R-E, phones.ts): subscribed only while host_status says the host serves phones. */
@@ -625,6 +639,7 @@ export class HostClient {
       }
       this.pending.clear();
       this.forwardReadReqIds.clear();
+      this.appearanceReqIds.clear();
       for (const { reject, timer } of this.vcsPending.values()) {
         clearTimeout(timer);
         reject(new Error("Lost the connection to the host before it answered."));
@@ -643,7 +658,7 @@ export class HostClient {
         this.usageSubId = null;
         return;
       }
-      if (this.usagePending.size > 0 && (msg.includes("query_usage") || this.forwardReadReqIds.size === 0)) {
+      if (this.usagePending.size > 0 && (msg.includes("query_usage") || (this.forwardReadReqIds.size === 0 && this.appearanceReqIds.size === 0))) {
         for (const [reqId, waiter] of [...this.usagePending]) {
           this.usagePending.delete(reqId);
           clearTimeout(waiter.timer);
@@ -651,6 +666,27 @@ export class HostClient {
         }
         return;
       }
+    }
+    if (frame.type === "error" && frame.code === "bad_frame" && frame.reqId === undefined && this.appearanceReqIds.size > 0) {
+      for (const reqId of [...this.appearanceReqIds]) {
+        this.appearanceReqIds.delete(reqId);
+        const resolve = this.pending.get(reqId);
+        if (resolve) {
+          this.pending.delete(reqId);
+          resolve({
+            type: "command_result",
+            reqId,
+            ok: false,
+            error: {
+              code: "unavailable",
+              reason: "unsupported",
+              message: frame.message || "Unsupported command on this host.",
+              retryable: false,
+            },
+          });
+        }
+      }
+      return;
     }
     if (frame.type === "error" && frame.code === "bad_frame" && frame.reqId === undefined && this.forwardReadReqIds.size > 0) {
       for (const reqId of [...this.forwardReadReqIds]) {
@@ -1850,7 +1886,13 @@ export class HostClient {
     return this.command({ type: "remove_global_skill", name }, clientRequestId);
   }
 
-  private forwardReadCommand(body: CommandBody<"rescan_global_skills" | "list_desktop_apps">, clientRequestId = newId()): Promise<CommandResult> {
+  private forwardReadCommand(
+    body:
+      | CommandBody<"rescan_global_skills" | "list_desktop_apps">
+      | { readonly type: "read_appearance" }
+      | ({ readonly type: "update_appearance" } & AppearanceSettingsPatch),
+    clientRequestId = newId(),
+  ): Promise<CommandResult> {
     const reqId = newId();
     if (this.snapshot.connection !== "open") {
       return Promise.resolve({
@@ -1861,8 +1903,12 @@ export class HostClient {
       });
     }
     return new Promise((resolve) => {
+      const reqSet =
+        body.type === "read_appearance" || body.type === "update_appearance"
+          ? this.appearanceReqIds
+          : this.forwardReadReqIds;
       const timer = setTimeout(() => {
-        this.forwardReadReqIds.delete(reqId);
+        reqSet.delete(reqId);
         if (!this.pending.delete(reqId)) return;
         resolve({
           type: "command_result",
@@ -1876,14 +1922,80 @@ export class HostClient {
           },
         });
       }, this.commandTimeoutMs);
-      this.forwardReadReqIds.add(reqId);
+      reqSet.add(reqId);
       this.pending.set(reqId, (r) => {
         clearTimeout(timer);
-        this.forwardReadReqIds.delete(reqId);
+        reqSet.delete(reqId);
         resolve(r);
       });
-      this.send({ ...body, reqId, clientRequestId });
+      this.send({ ...body, reqId, clientRequestId } as ClientFrame);
     });
+  }
+
+  /** Reads host-persisted client appearance settings (`themeMode`, `themeId`, `customThemes`, `environmentTheme`, `machineColor`).
+   * Gracefully reports `{ ok: false, unsupported: true }` when connected to a host without WS appearance commands. */
+  async readAppearance(clientRequestId = newId()): Promise<AppearanceReadAnswer> {
+    const result = await this.forwardReadCommand({ type: "read_appearance" }, clientRequestId);
+    if (!result.ok) {
+      return {
+        ok: false,
+        unsupported: isUnsupportedCommandError(result.error),
+        ...(result.error ? { error: result.error } : {}),
+      };
+    }
+    const raw = (result.value as Record<string, unknown> | undefined)?.["appearance"] ?? result.value;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return { ok: false, unsupported: true };
+    }
+    const obj = raw as Record<string, unknown>;
+    const themeMode = typeof obj["themeMode"] === "string" ? obj["themeMode"] : "system";
+    const themeId = typeof obj["themeId"] === "string" ? obj["themeId"] : typeof obj["activeThemeId"] === "string" ? obj["activeThemeId"] : undefined;
+    const customThemes = Array.isArray(obj["customThemes"])
+      ? (obj["customThemes"] as EnvironmentThemeRecord[])
+      : [];
+    const environmentTheme =
+      obj["environmentTheme"] && typeof obj["environmentTheme"] === "object"
+        ? (obj["environmentTheme"] as EnvironmentThemeRecord)
+        : undefined;
+    const machineColor =
+      obj["machineColor"] && typeof obj["machineColor"] === "object"
+        ? (obj["machineColor"] as MachineColorRecord)
+        : undefined;
+    return {
+      ok: true,
+      value: {
+        themeMode,
+        ...(themeId !== undefined ? { themeId } : {}),
+        customThemes,
+        ...(environmentTheme !== undefined ? { environmentTheme } : {}),
+        ...(machineColor !== undefined ? { machineColor } : {}),
+      },
+    };
+  }
+
+  /** Persists client appearance settings (`themeMode`, `themeId`, `customThemes`) on the host when supported. */
+  async updateAppearance(
+    patch: AppearanceSettingsPatch,
+    clientRequestId = newId(),
+  ): Promise<AppearanceUpdateAnswer> {
+    const result = await this.forwardReadCommand(
+      { type: "update_appearance", ...patch },
+      clientRequestId,
+    );
+    if (!result.ok) {
+      return {
+        ok: false,
+        unsupported: isUnsupportedCommandError(result.error),
+        ...(result.error ? { error: result.error } : {}),
+      };
+    }
+    const raw = (result.value as Record<string, unknown> | undefined)?.["appearance"];
+    return {
+      ok: true,
+      ...(raw && typeof raw === "object" && !Array.isArray(raw)
+        ? { value: raw as ClientAppearanceSettings }
+        : {}),
+    };
   }
 
   /**

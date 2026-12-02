@@ -327,6 +327,49 @@ func open(id *Identity, node *Node, kind byte, psk []byte, p session.Payload, ti
 	return newStream(sec, used), nil
 }
 
+const (
+	// RelayCloseCodeOverCap is the relay close code (4430) returned when the account's monthly metered relay allowance is used up.
+	RelayCloseCodeOverCap = int(wire.CodeOverCap)
+	// OverCapErrorCode is the structured error code surfaced for relay close 4430 (OverCap) across the mobile bridge.
+	OverCapErrorCode = "ERR_PEN_OVER_CAP"
+	// OverCapBackoffMs is the recommended minimum reconnect backoff (60s) after a relay 4430 OverCap close.
+	OverCapBackoffMs = 60000
+)
+
+// OverCapError is returned when the relay refuses or ends a metered session with close code 4430 (OverCap).
+type OverCapError struct {
+	Code         int
+	ErrorCode    string
+	RetryAfterMs int
+	Message      string
+	cause        error
+}
+
+func (e *OverCapError) Error() string {
+	return fmt.Sprintf("%s: %s", e.ErrorCode, e.Message)
+}
+
+func (e *OverCapError) Unwrap() error { return e.cause }
+
+func newOverCapError(cause error) *OverCapError {
+	return &OverCapError{
+		Code:         RelayCloseCodeOverCap,
+		ErrorCode:    OverCapErrorCode,
+		RetryAfterMs: OverCapBackoffMs,
+		Message:      "relay metered allowance reached (4430): reconnect after backoff or use a control session",
+		cause:        cause,
+	}
+}
+
+// IsOverCap reports whether err is a relay 4430 OverCap error.
+func IsOverCap(err error) bool {
+	if err == nil {
+		return false
+	}
+	var target *OverCapError
+	return errors.As(err, &target) || relay.CodeOf(err) == wire.CodeOverCap
+}
+
 // explain words a failed open for a person.
 func explain(err error) error {
 	switch relay.CodeOf(err) {
@@ -334,6 +377,8 @@ func explain(err error) error {
 		return fmt.Errorf("the node refused this phone (4401): the invite is spent, expired or cancelled, or this phone is not listed")
 	case wire.CodeOffline:
 		return fmt.Errorf("the node is offline (4404)")
+	case wire.CodeOverCap:
+		return newOverCapError(err)
 	}
 	return err
 }
@@ -462,6 +507,9 @@ func (s *Stream) Recv() ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.err != nil && !stream.Delivered(s.err) {
+		if relay.CodeOf(s.err) == wire.CodeOverCap {
+			return nil, newOverCapError(s.err)
+		}
 		return nil, s.err
 	}
 	return nil, io.EOF

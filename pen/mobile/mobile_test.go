@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"io"
 	"os"
 	"strings"
@@ -71,6 +72,8 @@ func fakeNode(t *testing.T, ctx context.Context, rs *relaytest.Server, secret []
 						sec.Close(wire.CodeOffline)
 					}()
 					stream.Splice(ctx, sec, bytes.NewReader(make([]byte, 8<<20)), io.Discard, nil)
+				case "overcap": // closes immediately with relay metering OverCap (4430)
+					_ = sec.Close(wire.CodeOverCap)
 				default:
 					r, w := io.Pipe()
 					stream.Splice(ctx, sec, r, w, w.Close) // echo
@@ -274,4 +277,48 @@ func TestACutSessionWhileNotReadingEndsRecvCleanly(t *testing.T) {
 		}
 	}
 	s.Close()
+}
+
+func TestOverCap4430ClassificationAndStreamError(t *testing.T) {
+	explained := explain(&relay.CloseError{Code: wire.CodeOverCap})
+	if !IsOverCap(explained) {
+		t.Fatalf("explain(4430) not classified as OverCap: %v", explained)
+	}
+	var overCap *OverCapError
+	if !errors.As(explained, &overCap) {
+		t.Fatalf("explain(4430) = %T (%v), want *OverCapError", explained, explained)
+	}
+	if overCap.Code != RelayCloseCodeOverCap || RelayCloseCodeOverCap != 4430 {
+		t.Fatalf("OverCapError.Code = %d, want 4430", overCap.Code)
+	}
+	if overCap.ErrorCode != OverCapErrorCode || !strings.HasPrefix(explained.Error(), OverCapErrorCode+": ") {
+		t.Fatalf("OverCapError.ErrorCode = %q, Error() = %q", overCap.ErrorCode, explained.Error())
+	}
+	if overCap.RetryAfterMs <= 0 {
+		t.Fatalf("OverCapError.RetryAfterMs = %d, want > 0", overCap.RetryAfterMs)
+	}
+	if relay.CodeOf(explained) != wire.CodeOverCap {
+		t.Fatalf("relay.CodeOf(explained) = %d, want %d", relay.CodeOf(explained), wire.CodeOverCap)
+	}
+
+	// Active stream closed with 4430 also surfaces a typed OverCapError from Recv.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	phone, node := pairedPhone(t, ctx)
+	s, err := Dial(phone, node, "overcap", 10000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	_, err = s.Recv()
+	if err == nil {
+		t.Fatal("expected OverCap error from Recv, got nil")
+	}
+	if !IsOverCap(err) {
+		t.Fatalf("Recv error not classified as OverCap: %v", err)
+	}
+	var recvOverCap *OverCapError
+	if !errors.As(err, &recvOverCap) || recvOverCap.Code != 4430 || recvOverCap.ErrorCode != OverCapErrorCode {
+		t.Fatalf("Recv error = %T (%v), want *OverCapError(4430)", err, err)
+	}
 }

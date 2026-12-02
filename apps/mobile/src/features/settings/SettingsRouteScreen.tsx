@@ -34,7 +34,13 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
+import { useEnvironments } from "../../state/environments";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
+import {
+  isGoat2PenTarget,
+  resolveSettingsSurfaceVisibility,
+  type SettingsSurfaceVisibility,
+} from "./SettingsRouteScreen.logic";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection, SettingsSidebarContext } from "./components/SettingsSection";
 import { SettingsScreen } from "./components/SettingsScreen";
@@ -68,10 +74,22 @@ export function SettingsRouteScreen() {
       : (state.routes[list + 1]?.name ?? null);
   });
   const sidebar = useMemo(() => (inSidebar ? { selected } : null), [inSidebar, selected]);
-  const content = hasCloudPublicConfig() ? (
-    <ConfiguredSettingsRouteScreen />
+  const { environments } = useEnvironments();
+  const { selectedTargets } = useSettingsEnvironmentFilter();
+  const visibility = useMemo(
+    () =>
+      resolveSettingsSurfaceVisibility({
+        hasCloudConfig: hasCloudPublicConfig(),
+        isGoatConnectEnabled: isGoatConnectEnabled(),
+        environments,
+        selectedTargets,
+      }),
+    [environments, selectedTargets],
+  );
+  const content = visibility.showAccountRow ? (
+    <ConfiguredSettingsRouteScreen visibility={visibility} />
   ) : (
-    <LocalSettingsRouteScreen />
+    <LocalSettingsRouteScreen visibility={visibility} />
   );
 
   return (
@@ -116,7 +134,9 @@ interface SettingsListSection {
   readonly rows: readonly SettingsListRow[];
 }
 
-function ConfiguredSettingsRouteScreen() {
+function ConfiguredSettingsRouteScreen(props: {
+  readonly visibility: SettingsSurfaceVisibility;
+}) {
   const gt = useGT();
   const navigation = useNavigation();
   const { isLoaded, isSignedIn } = useAuth({ treatPendingAsSignedOut: true });
@@ -130,6 +150,7 @@ function ConfiguredSettingsRouteScreen() {
 
   return (
     <SettingsList
+      visibility={props.visibility}
       connections={[
         {
           id: "account",
@@ -139,31 +160,37 @@ function ConfiguredSettingsRouteScreen() {
           disabled: !isLoaded,
           onPress: () => navigation.navigate("SettingsAuth"),
         },
-        hubDevicesRow,
+        ...(props.visibility.showHubDevicesRow ? [hubDevicesRow] : []),
         environmentsRow(gt("Environments"), Object.keys(savedConnectionsById).length),
-        {
-          id: "SettingsNotifications",
-          icon: "bell.badge",
-          label: gt("Notifications"),
-          target: "SettingsNotifications",
-        },
+        ...(props.visibility.showNotificationsRow ? [notificationsRow(gt("Notifications"))] : []),
       ]}
     />
   );
 }
 
-function LocalSettingsRouteScreen() {
+function LocalSettingsRouteScreen(props: { readonly visibility: SettingsSurfaceVisibility }) {
   const gt = useGT();
   const { savedConnectionsById } = useSavedRemoteConnections();
   return (
     <SettingsList
+      visibility={props.visibility}
       connections={[
-        hubDevicesRow,
+        ...(props.visibility.showHubDevicesRow ? [hubDevicesRow] : []),
         environmentsRow(gt("Environments"), Object.keys(savedConnectionsById).length),
-        ...(isGoatConnectEnabled() ? [] : [goatConnectComingSoonRow]),
+        ...(props.visibility.showNotificationsRow ? [notificationsRow(gt("Notifications"))] : []),
+        ...(props.visibility.showGoatConnectComingSoonRow ? [goatConnectComingSoonRow] : []),
       ]}
     />
   );
+}
+
+function notificationsRow(label: string): SettingsListRow {
+  return {
+    id: "SettingsNotifications",
+    icon: "bell.badge",
+    label,
+    target: "SettingsNotifications",
+  };
 }
 
 const hubDevicesRow: SettingsListRow = {
@@ -197,7 +224,10 @@ function environmentsRow(label: string, count: number): SettingsListRow {
   };
 }
 
-function SettingsList(props: { readonly connections: readonly SettingsListRow[] }) {
+function SettingsList(props: {
+  readonly connections: readonly SettingsListRow[];
+  readonly visibility: SettingsSurfaceVisibility;
+}) {
   const gt = useGT();
   // UIKit's scroll-edge material takes the scroll view's own color; like the chat list, match
   // the sidebar's surface so the bar doesn't darken over content at rest.
@@ -207,7 +237,7 @@ function SettingsList(props: { readonly connections: readonly SettingsListRow[] 
   const workspace = useWorkspaceTabs();
   const query = workspace?.state.tabs.settings.query ?? "";
   const overflowRows = useOverflowRows();
-  const indexSections = useSettingsIndexSections();
+  const indexSections = useSettingsIndexSections(props.visibility);
   const sections = filterSettingsSections(
     [
       { rows: overflowRows },
@@ -257,11 +287,14 @@ function SettingsList(props: { readonly connections: readonly SettingsListRow[] 
   );
 }
 
-function useSettingsIndexSections(): SettingsListSection[] {
+function useSettingsIndexSections(
+  visibility: SettingsSurfaceVisibility,
+): SettingsListSection[] {
   const gt = useGT();
   const language = useLanguagePreference();
   const { selectedTargets, projectGroups, selectedProjectKey } = useSettingsEnvironmentFilter();
-  const noServerTargets = selectedTargets.length === 0;
+  const serverTargets = selectedTargets.filter((target) => !isGoat2PenTarget(target));
+  const noServerTargets = serverTargets.length === 0;
   const selectedProject = projectGroups.find((group) => group.key === selectedProjectKey);
   const scopedProjectMembers =
     selectedProject?.members
@@ -308,7 +341,9 @@ function useSettingsIndexSections(): SettingsListSection[] {
       rows: [
         ...(goatBotHomeSupported ? [page("SettingsGoatBot", "text.bubble", "GOAT Bot")] : []),
         page("SettingsDecisionInbox", "questionmark.bubble", "Decision inbox"),
-        page("SettingsScheduledTasks", "clock", gt("Scheduled tasks")),
+        ...(visibility.showScheduledTasksRow
+          ? [page("SettingsScheduledTasks", "clock", gt("Scheduled tasks"))]
+          : []),
       ],
     },
     {
@@ -323,26 +358,32 @@ function useSettingsIndexSections(): SettingsListSection[] {
         page("SettingsArchive", "archivebox", "Archived Threads"),
       ],
     },
-    {
-      title: "Server settings",
-      rows: [
-        ...selectedTargets.map((target): SettingsListRow => ({
-          id: `memory-${target.environmentId}`,
-          icon: "brain",
-          label: "Memory",
-          element: <MemoryEnvironmentEntry environmentId={target.environmentId} />,
-        })),
-        serverPage("SettingsProviderAccounts", "person.crop.circle", "Provider accounts"),
-        serverPage("SettingsEnvironmentNewThreads", "text.bubble", "New threads"),
-        serverPage(
-          "SettingsEnvironmentSourceControl",
-          "arrow.triangle.branch",
-          gt("Source control"),
-        ),
-        serverPage("SettingsEnvironmentAgentBehavior", "text.alignleft", "Agent behavior"),
-        serverPage("SettingsEnvironmentMaintenance", "arrow.clockwise", gt("Maintenance")),
-      ],
-    },
+    ...(visibility.showServerSettingsSection
+      ? [
+          {
+            title: "Server settings",
+            rows: [
+              ...serverTargets.map(
+                (target): SettingsListRow => ({
+                  id: `memory-${target.environmentId}`,
+                  icon: "brain",
+                  label: "Memory",
+                  element: <MemoryEnvironmentEntry environmentId={target.environmentId} />,
+                }),
+              ),
+              serverPage("SettingsProviderAccounts", "person.crop.circle", "Provider accounts"),
+              serverPage("SettingsEnvironmentNewThreads", "text.bubble", "New threads"),
+              serverPage(
+                "SettingsEnvironmentSourceControl",
+                "arrow.triangle.branch",
+                gt("Source control"),
+              ),
+              serverPage("SettingsEnvironmentAgentBehavior", "text.alignleft", "Agent behavior"),
+              serverPage("SettingsEnvironmentMaintenance", "arrow.clockwise", gt("Maintenance")),
+            ],
+          },
+        ]
+      : []),
     {
       title: "App",
       rows: [page("SettingsAbout", "info.circle", "About GOAT")],

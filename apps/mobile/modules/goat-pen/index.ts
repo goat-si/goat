@@ -293,20 +293,19 @@ export function sendText(id: string, text: string): Promise<void> {
   if (queued + byteLength > MAX_QUEUED_CHARS) {
     return Promise.reject(new RangeError("outbound socket queue exceeded 8 MiB limit"));
   }
-  const nextQueued = queued + byteLength;
-  outboundQueuedBytes.set(id, nextQueued);
+  outboundQueuedBytes.set(id, queued + byteLength);
   const runSend = (): Promise<void> =>
     native.sendText(id, text).finally(() => {
-      const remaining = (outboundQueuedBytes.get(id) ?? byteLength) - byteLength;
+      const current = outboundQueuedBytes.get(id);
+      if (current === undefined) return;
+      const remaining = current - byteLength;
       if (remaining <= 0) outboundQueuedBytes.delete(id);
       else outboundQueuedBytes.set(id, remaining);
     });
-  // Fast path under 64 KiB chunk watermark; serialize & apply backpressure above 64 KiB.
-  if (queued === 0 && byteLength <= BACKPRESSURE_CHUNK_BYTES && !outboundChains.has(id)) {
-    return runSend();
-  }
-  const previous = outboundChains.get(id) ?? Promise.resolve();
-  const nextChain = previous.then(runSend, runSend);
+  // Start immediately when idle, but always record the in-flight send in outboundChains so later
+  // frames never jump ahead of an earlier frame before it settles (strict FIFO ordering).
+  const previous = outboundChains.get(id);
+  const nextChain = previous === undefined ? runSend() : previous.then(runSend, runSend);
   const tracked = nextChain.then(
     () => {
       if (outboundChains.get(id) === tracked) outboundChains.delete(id);

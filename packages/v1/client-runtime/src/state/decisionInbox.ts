@@ -150,13 +150,20 @@ export function decisionAnswerReason(reason: string, choice: string) {
 export function durableDecisionAnswer(decision: DurableDecision, optionId: string) {
   const option = decision.options.find((entry) => entry.id === optionId);
   if (option === undefined) return null;
-  return { id: decision.id, optionId, reason: decisionAnswerReason("", option.label) };
+  return {
+    id: decision.id,
+    optionId,
+    reason: decisionAnswerReason("", option.label),
+    ...(decision.from.host !== undefined ? { host: decision.from.host } : {}),
+  };
 }
 const compareStrings = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0);
 const pendingKey = (environmentId: string, threadId: string, requestId: string) =>
   JSON.stringify([environmentId, threadId, requestId]);
-const decisionKey = (environmentId: string, id: string) =>
-  JSON.stringify(["decision", environmentId, id]);
+const decisionKey = (environmentId: string, id: string, host?: string) =>
+  host === undefined
+    ? JSON.stringify(["decision", environmentId, id])
+    : JSON.stringify(["decision", environmentId, id, host]);
 const handoffKey = (environmentId: string, id: string) =>
   JSON.stringify(["handoff", environmentId, id]);
 
@@ -458,7 +465,7 @@ export function createDecisionInboxAtoms(input: {
         const threadId = item.from.threadId;
         if (threadId === undefined) continue;
         items.push({
-          id: decisionKey(environmentId, item.id),
+          id: decisionKey(environmentId, item.id, item.from.host),
           ref: { environmentId, threadId },
           kind: "decision",
           createdAt: item.createdAt,

@@ -221,7 +221,7 @@ export function createPenPairing(options: PenPairingOptions) {
       try {
         socket = await options.native.openSocket({ nodeId: server.nodeId, noisePub: server.noisePub,
           relays: await filter(server.relays), noiseKey: toBase64Url(key.privateKey), service: "goat2",
-          path: "/ws", timeoutMs: 30000, requestId: options.requestId() });
+          path: "/ws", timeoutMs: 30000, requestId: options.requestId(), purpose: "pairing" });
       } catch (error) {
         if (refusedByNode(error)) return { issued: false };
         throw new Error("Pen probe failed");

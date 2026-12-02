@@ -264,4 +264,46 @@ describe("Pen native wrapper", () => {
     resolveUpload({ status: 200, headers: {}, contentType: "application/json", body: "{}" });
     await inFlightUpload;
   });
+
+  it("preserves strict FIFO sendText ordering when frames arrive while an initial small fast-path send is still in flight", async () => {
+    const started: string[] = [];
+    const completed: string[] = [];
+    const releases = new Map<string, () => void>();
+    mock.sendText.mockImplementation((_id: string, text: string) => {
+      started.push(text);
+      return new Promise<void>((resolve) => {
+        releases.set(text, () => {
+          completed.push(text);
+          resolve();
+        });
+      });
+    });
+    try {
+      const p1 = sendText("fifo-sock", "frame-1");
+      const p2 = sendText("fifo-sock", "frame-2");
+      const p3 = sendText("fifo-sock", "frame-3");
+
+      // Flush microtasks: frame-2 and frame-3 must NOT overtake frame-1 while frame-1 is still in flight.
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(started).toEqual(["frame-1"]);
+
+      releases.get("frame-1")!();
+      await p1;
+      await Promise.resolve();
+      expect(started).toEqual(["frame-1", "frame-2"]);
+
+      releases.get("frame-2")!();
+      await p2;
+      await Promise.resolve();
+      expect(started).toEqual(["frame-1", "frame-2", "frame-3"]);
+
+      releases.get("frame-3")!();
+      await p3;
+      expect(completed).toEqual(["frame-1", "frame-2", "frame-3"]);
+      expect(getSocketBackpressure("fifo-sock").queuedChars).toBe(0);
+    } finally {
+      mock.sendText.mockReset().mockResolvedValue(undefined);
+    }
+  });
 });

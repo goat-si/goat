@@ -15,7 +15,6 @@ import {
   type ReactNode,
 } from "react";
 import type { RuntimeMode } from "@goat/contracts";
-import type { ThreadCard } from "@goat2/contracts-rs";
 import { selectUsage, type UsageSelection } from "../../../../agents/usageSelection.ts";
 import { deriveComposerUsageThreshold } from "../../../../composer/usageThreshold.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
@@ -41,22 +40,48 @@ import {
 } from "./providerExecutionModes.ts";
 
 const noop = () => {};
-const EMPTY_CARDS: Readonly<Record<string, ThreadCard>> = {};
 const NOOP_SUBSCRIBE = () => () => {};
-const GET_NULL_SNAPSHOT = () => null;
 
-function useOptionalHostCards(): Readonly<Record<string, ThreadCard>> {
+interface ActiveThreadEngineMeta {
+  readonly providerInstanceId: string | null;
+  readonly modelId: string | null;
+}
+
+const EMPTY_ENGINE_META: ActiveThreadEngineMeta = {
+  providerInstanceId: null,
+  modelId: null,
+};
+
+const GET_EMPTY_ENGINE_META = () => EMPTY_ENGINE_META;
+
+/** Narrow HostClient selector for only the active thread's engine identity (providerInstanceId + modelId).
+ * Avoids subscribing V1ThreadComposer to the whole HostSnapshot so 60fps streaming deltas and unrelated card
+ * churn never re-render the composer tree. */
+function useActiveThreadEngineMeta(threadId: string | null): ActiveThreadEngineMeta {
   const client = useOptionalHostClient();
   const hasStore =
+    threadId !== null &&
     client !== null &&
     typeof client.subscribe === "function" &&
     typeof client.getSnapshot === "function";
-  const snapshot = useSyncExternalStore(
-    hasStore ? client.subscribe : NOOP_SUBSCRIBE,
-    hasStore ? client.getSnapshot : GET_NULL_SNAPSHOT,
-    GET_NULL_SNAPSHOT,
-  );
-  return snapshot?.state.cards ?? EMPTY_CARDS;
+  const lastRef = useRef<ActiveThreadEngineMeta>(EMPTY_ENGINE_META);
+
+  const subscribe = hasStore ? client.subscribe : NOOP_SUBSCRIBE;
+  const getSnapshot = (): ActiveThreadEngineMeta => {
+    if (!hasStore) return EMPTY_ENGINE_META;
+    const card = client.getSnapshot()?.state?.cards?.[threadId];
+    const providerInstanceId = card?.engine?.providerInstanceId ?? null;
+    const modelId = card?.engine?.modelSelection?.model ?? null;
+    const prev = lastRef.current;
+    if (prev.providerInstanceId === providerInstanceId && prev.modelId === modelId) {
+      return prev;
+    }
+    const next: ActiveThreadEngineMeta = { providerInstanceId, modelId };
+    lastRef.current = next;
+    return next;
+  };
+
+  return useSyncExternalStore(subscribe, getSnapshot, GET_EMPTY_ENGINE_META);
 }
 
 /** MIME type accepted on HTML5 drag-and-drop alongside v1 pointer-based thread context drag. */
@@ -133,9 +158,6 @@ export function V1ThreadComposer(props: {
   const showRuntimeMode = variant !== "bot" && props.runtimeMode !== undefined;
   const resolvedRuntimeMode = (props.runtimeMode ?? "full-access") as RuntimeMode;
 
-  const cards = useOptionalHostCards();
-  const providerEntries = useProviderEntries();
-  const providerFeed = useProviderFeed();
   const statusScopeKey =
     variant === "bot"
       ? "bot"
@@ -146,9 +168,10 @@ export function V1ThreadComposer(props: {
     props.dropTargetKey?.startsWith("thread:") && props.dropTargetKey !== "thread:new"
       ? props.dropTargetKey.slice("thread:".length)
       : null;
-  const activeCard = threadId ? cards[threadId] : undefined;
-  const activeInstanceId =
-    props.providerInstanceId ?? activeCard?.engine?.providerInstanceId ?? null;
+  const activeEngineMeta = useActiveThreadEngineMeta(threadId);
+  const providerEntries = useProviderEntries();
+  const providerFeed = useProviderFeed();
+  const activeInstanceId = props.providerInstanceId ?? activeEngineMeta.providerInstanceId;
   const activeProviderEntry =
     (activeInstanceId
       ? providerEntries?.find((entry) => entry.instanceId === activeInstanceId)
@@ -169,7 +192,7 @@ export function V1ThreadComposer(props: {
   const { options } = resolveCompatibleRuntimeMode(resolvedRuntimeMode, optionsSupportedModes);
   const modeOptions: ReadonlyArray<RuntimeModeOption> = options;
 
-  const activeModelId = activeCard?.engine?.modelSelection?.model ?? null;
+  const activeModelId = activeEngineMeta.modelId;
   const liveUsageSource =
     activeProviderEntry?.usage?.providerInstanceId === activeProviderEntry?.instanceId
       ? activeProviderEntry?.usage

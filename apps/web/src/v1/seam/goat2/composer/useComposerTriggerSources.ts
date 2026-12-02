@@ -587,20 +587,25 @@ export function buildPullRequestItems(
 
 const EMPTY_CARDS: Readonly<Record<string, ThreadCard>> = {};
 const NOOP_SUBSCRIBE = () => () => {};
+const GET_EMPTY_CARDS = () => EMPTY_CARDS;
 
+/** Subscribes to HostClient cards ONLY while an `@` mention trigger is open and no override is supplied.
+ * When idle (trigger closed), stays unsubscribed so 60fps streaming deltas and card updates never wake the composer. */
 function useOptionalHostCards(
-  override?: Readonly<Record<string, ThreadCard>> | null,
+  override: Readonly<Record<string, ThreadCard>> | null | undefined,
+  enabled: boolean,
 ): Readonly<Record<string, ThreadCard>> {
   const client = useOptionalHostClient();
-  const subscribe = useMemo(
-    () => (client && !override ? client.subscribe : NOOP_SUBSCRIBE),
-    [client, override],
-  );
-  const getSnapshot = useMemo(
-    () => (client && !override ? () => client.getSnapshot().state.cards : () => EMPTY_CARDS),
-    [client, override],
-  );
-  const live = useSyncExternalStore(subscribe, getSnapshot, () => EMPTY_CARDS);
+  const shouldSubscribe =
+    enabled &&
+    !override &&
+    client !== null &&
+    typeof client.subscribe === "function" &&
+    typeof client.getSnapshot === "function";
+  const subscribe = shouldSubscribe ? client.subscribe : NOOP_SUBSCRIBE;
+  const getSnapshot = () =>
+    shouldSubscribe ? (client.getSnapshot()?.state?.cards ?? EMPTY_CARDS) : EMPTY_CARDS;
+  const live = useSyncExternalStore(subscribe, getSnapshot, GET_EMPTY_CARDS);
   return override ?? live;
 }
 
@@ -699,7 +704,7 @@ export function useComposerTriggerSources(
   } = input;
 
   const client = useOptionalHostClient();
-  const cards = useOptionalHostCards(cardsOverride);
+  const cards = useOptionalHostCards(cardsOverride, trigger?.kind === "path");
   const { liveSettings } = useHostSettingsFeed({
     onLiveFrame: (next, activeClient) => {
       syncGlobalSkillsSettingsFromHost(activeClient, next);

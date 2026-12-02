@@ -2,12 +2,15 @@ package penbridge
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket"
 )
@@ -204,4 +207,131 @@ func TestIncomingLimit(t *testing.T) {
 		t.Fatal("oversized incoming message accepted")
 	}
 	<-result
+}
+
+func pairWithWriteTimeout(t *testing.T, writeTimeout time.Duration) (*Socket, *websocket.Conn, net.Conn) {
+	t.Helper()
+	client, server := net.Pipe()
+	listener := &pipeListener{conn: server, done: make(chan struct{})}
+	accepted := make(chan *websocket.Conn, 1)
+	failures := make(chan error, 1)
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			failures <- err
+			return
+		}
+		accepted <- c
+	})}
+	go srv.Serve(listener)
+	sock, err := openSocketWithTimeout(context.Background(), client, "node-id", "/ws?x=1", writeTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var peer *websocket.Conn
+	select {
+	case peer = <-accepted:
+	case err = <-failures:
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { client.Close(); server.Close(); listener.Close(); srv.Close() })
+	return sock, peer, server
+}
+
+func TestSendTextStallBoundedTimeoutNoDeadlockOrLeak(t *testing.T) {
+	s, _, _ := pairWithWriteTimeout(t, 120*time.Millisecond)
+	// Peer never reads, simulating a stalled cellular link.
+	done := make(chan error, 1)
+	go func() {
+		done <- s.SendText("stalled-payload")
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !errors.Is(err, errWriteTimeout) {
+			t.Fatalf("stalled SendText err = %v, want %v", err, errWriteTimeout)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("stalled SendText blocked past bounded write timeout")
+	}
+
+	// Write worker must exit cleanly without leaking goroutines, and subsequent ops must not deadlock.
+	select {
+	case <-s.writerDone:
+	case <-time.After(1 * time.Second):
+		t.Fatal("write worker goroutine leaked after write timeout")
+	}
+
+	if err := s.SendText("after-stall"); err == nil {
+		t.Fatal("SendText after stalled teardown unexpectedly succeeded")
+	}
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- s.Close(1000, "cleanup") }()
+	select {
+	case <-closeDone:
+	case <-time.After(1 * time.Second):
+		t.Fatal("Close deadlocked after write timeout")
+	}
+}
+
+func TestCloseUnblocksStalledSendPromptly(t *testing.T) {
+	s, _, _ := pairWithWriteTimeout(t, 5*time.Second)
+	sendDone := make(chan error, 1)
+	go func() {
+		sendDone <- s.SendText("blocked-by-stall")
+	}()
+	// Give the write worker a brief moment to enter conn.Write on the unbuffered pipe.
+	time.Sleep(30 * time.Millisecond)
+
+	start := time.Now()
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- s.Close(1000, "cancel") }()
+	select {
+	case <-closeDone:
+	case <-time.After(1 * time.Second):
+		t.Fatal("Close blocked while a peer write was stalled")
+	}
+	select {
+	case err := <-sendDone:
+		if err == nil {
+			t.Fatal("stalled SendText unexpectedly succeeded after Close")
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("stalled SendText did not unblock after Close")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("Close took %v to abort stalled write", elapsed)
+	}
+	select {
+	case <-s.writerDone:
+	case <-time.After(1 * time.Second):
+		t.Fatal("write worker goroutine did not exit after Close")
+	}
+}
+
+func TestSendTextPreservesStrictFIFOOrder(t *testing.T) {
+	s, p, _ := pairWithWriteTimeout(t, 2*time.Second)
+	const count = 20
+	results := make([]<-chan error, 0, count)
+	for i := 0; i < count; i++ {
+		res, err := s.enqueueWrite(fmt.Sprintf("frame-%02d", i))
+		if err != nil {
+			t.Fatalf("enqueue %d: %v", i, err)
+		}
+		results = append(results, res)
+	}
+	for i := 0; i < count; i++ {
+		want := fmt.Sprintf("frame-%02d", i)
+		typ, b, err := p.Read(context.Background())
+		if err != nil || typ != websocket.MessageText || string(b) != want {
+			t.Fatalf("frame %d: got %q (%v), want %q", i, string(b), err, want)
+		}
+		if err := <-results[i]; err != nil {
+			t.Fatalf("frame %d send err: %v", i, err)
+		}
+	}
+	go p.Read(context.Background())
+	if err := s.Close(1000, "done"); err != nil {
+		t.Fatal(err)
+	}
+	<-s.writerDone
 }

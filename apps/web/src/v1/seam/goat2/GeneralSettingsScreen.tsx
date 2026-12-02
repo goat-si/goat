@@ -4,7 +4,7 @@
 // - Client-persisted General, Composer, and Confirmations settings (v1/seam/hooks/useSettings.ts ClientSettings):
 //   ToolCallVisibilityRow, timestampFormat, Composer preferences (showSkillsInSlashMenu, composerRichTextEnabled,
 //   sendShortcut, followUpBehavior), and thread Confirmations (confirmThreadUnpin, confirmThreadArchive,
-//   confirmThreadDelete) are live; confirmQuit (Quit shortcut behavior) is persisted locally awaiting desktop shell wiring.
+//   confirmThreadDelete) are live; confirmQuit (Quit shortcut behavior) is persisted locally for desktop app support.
 // - Host-backed Snooze & Usage-limit settings (generalSnoozePrefs.ts over HostSettings, C5-32; adapted from GOAT 1
 //   SnoozeSettingsSections.tsx & SnoozePresetsSettings.tsx @916b5ccc1b2, MIT; docs/PROVENANCE.md): snoozePresets drive
 //   the sidebar snooze menu button and the thread row menu; the two usage-limit switches are saved on the host (the
@@ -20,6 +20,7 @@ import { nativeLanguageName, SYSTEM_LANGUAGE } from "@goat/client-runtime/locale
 import { T, useGT } from "gt-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
+import { useWebT, type WebTranslationKey } from "../../../i18n/index.ts";
 import { isImeComposingEvent } from "../../../ui-state/ime.ts";
 import {
   SettingResetButton,
@@ -71,7 +72,6 @@ import {
   MAX_SNOOZE_PRESETS,
   MAX_SNOOZE_PRESET_MINUTES,
   UNIT_MINUTES,
-  WHEN_LABELS,
   WHEN_VALUES,
   formatSnoozePresetLabel,
   nextSnoozePresetCandidate,
@@ -87,32 +87,42 @@ import {
 import { ModelChip } from "../../../providers/ModelChip.tsx";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
 
-const TIMESTAMP_FORMAT_LABELS: Readonly<Record<TimestampFormat, string>> = {
-  locale: "System default",
-  "12-hour": "12-hour",
-  "24-hour": "24-hour",
+const TIMESTAMP_FORMAT_KEYS: Readonly<Record<TimestampFormat, WebTranslationKey>> = {
+  locale: "settings.general.timeFormat.locale",
+  "12-hour": "settings.general.timeFormat.12hour",
+  "24-hour": "settings.general.timeFormat.24hour",
 };
 
-const QUIT_CONFIRMATION_MODE_LABELS: Readonly<Record<QuitConfirmationMode, string>> = {
-  direct: "Quit immediately",
-  hold: "Hold to quit",
-  "double-click": "Press twice to quit",
+const QUIT_CONFIRMATION_MODE_KEYS: Readonly<Record<QuitConfirmationMode, WebTranslationKey>> = {
+  direct: "settings.general.confirmations.quitDirect",
+  hold: "settings.general.confirmations.quitHold",
+  "double-click": "settings.general.confirmations.quitDoubleClick",
 };
 
-const UNIT_LABELS: Readonly<Record<DurationUnit, string>> = {
-  minutes: "minutes",
-  hours: "hours",
-  days: "days",
+const UNIT_KEYS: Readonly<Record<DurationUnit, WebTranslationKey>> = {
+  minutes: "settings.general.snooze.unit.minutes",
+  hours: "settings.general.snooze.unit.hours",
+  days: "settings.general.snooze.unit.days",
 };
 
-const SINGULAR_UNIT_LABELS: Readonly<Record<DurationUnit, string>> = {
-  minutes: "minute",
-  hours: "hour",
-  days: "day",
+const SINGULAR_UNIT_KEYS: Readonly<Record<DurationUnit, WebTranslationKey>> = {
+  minutes: "settings.general.snooze.unit.minute",
+  hours: "settings.general.snooze.unit.hour",
+  days: "settings.general.snooze.unit.day",
 };
 
-const HOST_LOADING_MESSAGE = "Loading host settings…";
-const HOST_UNAVAILABLE_MESSAGE = "Host settings are not available on this connection.";
+const WHEN_LABEL_KEYS: Readonly<Record<(typeof WHEN_VALUES)[number], WebTranslationKey>> = {
+  after: "settings.general.snooze.when.after",
+  today: "settings.general.snooze.when.today",
+  tomorrow: "settings.general.snooze.when.tomorrow",
+  monday: "settings.general.snooze.when.monday",
+  tuesday: "settings.general.snooze.when.tuesday",
+  wednesday: "settings.general.snooze.when.wednesday",
+  thursday: "settings.general.snooze.when.thursday",
+  friday: "settings.general.snooze.when.friday",
+  saturday: "settings.general.snooze.when.saturday",
+  sunday: "settings.general.snooze.when.sunday",
+};
 
 function LocalOnlyNotice({ children }: { readonly children: string }) {
   return (
@@ -174,6 +184,7 @@ export function GeneralSettingsScreen({
 
 function GeneralDisplaySection({ host }: { readonly host: HostGeneralSettingsState }) {
   const gt = useGT();
+  const webT = useWebT();
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const client = useOptionalHostClient();
   const [keepAwakeSupported, setKeepAwakeSupported] = useState<boolean | null>(null);
@@ -183,7 +194,7 @@ function GeneralDisplaySection({ host }: { readonly host: HostGeneralSettingsSta
     return client?.watchKeepAwakeCapability(setKeepAwakeSupported);
   }, [client]);
   return (
-    <SettingsSection id="general" title="General">
+    <SettingsSection id="general" title={webT("settings.section.general")}>
       <ToolCallVisibilityRow />
       <LanguageRow />
       {/* v1 KeepAwakeSetting.tsx:9-38 @ 916b5ccc1b2 */}
@@ -201,12 +212,12 @@ function GeneralDisplaySection({ host }: { readonly host: HostGeneralSettingsSta
       />
       <SettingsRow
         id="time-format"
-        title="Time format"
-        description="System default follows your browser or OS clock preference. Applied to timelines, diff panels, and snooze menus."
+        title={webT("settings.general.timeFormat.title")}
+        description={webT("settings.general.timeFormat.description")}
         resetAction={
           timestampFormat !== DEFAULT_CLIENT_SETTINGS.timestampFormat ? (
             <SettingResetButton
-              label="time format"
+              label={webT("settings.general.timeFormat.resetLabel")}
               onClick={() =>
                 void updateClientSettings({
                   timestampFormat: DEFAULT_CLIENT_SETTINGS.timestampFormat,
@@ -224,13 +235,17 @@ function GeneralDisplaySection({ host }: { readonly host: HostGeneralSettingsSta
               }
             }}
           >
-            <SelectTrigger size="sm" className="w-full sm:w-40" aria-label="Timestamp format">
-              <SelectValue>{TIMESTAMP_FORMAT_LABELS[timestampFormat]}</SelectValue>
+            <SelectTrigger
+              size="sm"
+              className="w-full sm:w-40"
+              aria-label={webT("settings.general.timeFormat.ariaLabel")}
+            >
+              <SelectValue>{webT(TIMESTAMP_FORMAT_KEYS[timestampFormat])}</SelectValue>
             </SelectTrigger>
             <SelectPopup align="end" alignItemWithTrigger={false}>
               {(["locale", "12-hour", "24-hour"] as const).map((value) => (
                 <SelectItem key={value} hideIndicator value={value}>
-                  {TIMESTAMP_FORMAT_LABELS[value]}
+                  {webT(TIMESTAMP_FORMAT_KEYS[value])}
                 </SelectItem>
               ))}
             </SelectPopup>
@@ -243,30 +258,41 @@ function GeneralDisplaySection({ host }: { readonly host: HostGeneralSettingsSta
 
 /** Adapted from GOAT v1 apps/web/src/components/settings/ComposerSettingsSection.tsx @916b5ccc1b2. */
 function ComposerSettingsSection() {
+  const webT = useWebT();
   const settings = useClientSettings();
   const platform = typeof navigator !== "undefined" ? navigator.platform : "";
   const modifierLabel = isMacPlatform(platform) ? "⌘" : "Ctrl";
   const sendShortcutOptions = [
-    { value: "enter", label: "Enter" },
-    { value: "mod-enter-multiline", label: `${modifierLabel} + Enter for multiline prompts` },
-    { value: "mod-enter", label: `${modifierLabel} + Enter always` },
+    { value: "enter", label: webT("settings.general.composer.sendShortcutEnter") },
+    {
+      value: "mod-enter-multiline",
+      label: webT("settings.general.composer.sendShortcutModMultiline", {
+        modifier: modifierLabel,
+      }),
+    },
+    {
+      value: "mod-enter",
+      label: webT("settings.general.composer.sendShortcutModAlways", { modifier: modifierLabel }),
+    },
   ] as const;
 
   const followUpHint =
     settings.sendShortcut === "mod-enter-multiline"
-      ? `Press ${modifierLabel} + Enter for single-line prompts or ${modifierLabel} + Shift + Enter for multiline prompts to do the opposite for one message.`
-      : `Press ${modifierLabel}${settings.sendShortcut === "mod-enter" ? " + Shift" : ""} + Enter to do the opposite for one message.`;
+      ? webT("settings.general.composer.followUpHintMultiline", { modifier: modifierLabel })
+      : settings.sendShortcut === "mod-enter"
+        ? webT("settings.general.composer.followUpHintModAlways", { modifier: modifierLabel })
+        : webT("settings.general.composer.followUpHintSingle", { modifier: modifierLabel });
 
   return (
-    <SettingsSection id="composer-settings" title="Composer">
+    <SettingsSection id="composer-settings" title={webT("settings.general.section.composer")}>
       <SettingsRow
         id="skills-in-slash-menu"
-        title="Show skills in slash menu"
-        description="Also include skills in the / command menu. Skills always appear when you type $."
+        title={webT("settings.general.composer.skillsTitle")}
+        description={webT("settings.general.composer.skillsDescription")}
         resetAction={
           settings.showSkillsInSlashMenu !== DEFAULT_CLIENT_SETTINGS.showSkillsInSlashMenu ? (
             <SettingResetButton
-              label="skills in slash menu"
+              label={webT("settings.general.composer.skillsResetLabel")}
               onClick={() =>
                 void updateClientSettings({
                   showSkillsInSlashMenu: DEFAULT_CLIENT_SETTINGS.showSkillsInSlashMenu,
@@ -281,19 +307,19 @@ function ComposerSettingsSection() {
             onCheckedChange={(checked) =>
               void updateClientSettings({ showSkillsInSlashMenu: Boolean(checked) })
             }
-            aria-label="Show skills in slash menu"
+            aria-label={webT("settings.general.composer.skillsTitle")}
           />
         }
       />
 
       <SettingsRow
         id="composer-rich-text"
-        title="Rich text composer"
-        description="Show formatted Markdown as you type."
+        title={webT("settings.general.composer.richTextTitle")}
+        description={webT("settings.general.composer.richTextDescription")}
         resetAction={
           settings.composerRichTextEnabled !== DEFAULT_CLIENT_SETTINGS.composerRichTextEnabled ? (
             <SettingResetButton
-              label="rich text composer"
+              label={webT("settings.general.composer.richTextResetLabel")}
               onClick={() =>
                 void updateClientSettings({
                   composerRichTextEnabled: DEFAULT_CLIENT_SETTINGS.composerRichTextEnabled,
@@ -308,19 +334,19 @@ function ComposerSettingsSection() {
             onCheckedChange={(checked) =>
               void updateClientSettings({ composerRichTextEnabled: Boolean(checked) })
             }
-            aria-label="Rich text composer"
+            aria-label={webT("settings.general.composer.richTextTitle")}
           />
         }
       />
 
       <SettingsRow
         id="send-shortcut"
-        title="Send shortcut"
-        description="Choose when Enter sends a prompt or inserts a new line."
+        title={webT("settings.general.composer.sendShortcutTitle")}
+        description={webT("settings.general.composer.sendShortcutDescription")}
         resetAction={
           settings.sendShortcut !== DEFAULT_CLIENT_SETTINGS.sendShortcut ? (
             <SettingResetButton
-              label="send shortcut"
+              label={webT("settings.general.composer.sendShortcutResetLabel")}
               onClick={() =>
                 void updateClientSettings({ sendShortcut: DEFAULT_CLIENT_SETTINGS.sendShortcut })
               }
@@ -338,7 +364,7 @@ function ComposerSettingsSection() {
             <SelectTrigger
               size="sm"
               className="w-auto min-w-0 max-w-full"
-              aria-label="Send shortcut"
+              aria-label={webT("settings.general.composer.sendShortcutTitle")}
             >
               <SelectValue>
                 {sendShortcutOptions.find((option) => option.value === settings.sendShortcut)?.label}
@@ -360,12 +386,12 @@ function ComposerSettingsSection() {
 
       <SettingsRow
         id="follow-up-behavior"
-        title="Follow-up behavior"
-        description={`Queue follow-ups while the agent runs or steer the current run. ${followUpHint}`}
+        title={webT("settings.general.composer.followUpTitle")}
+        description={webT("settings.general.composer.followUpDescription", { hint: followUpHint })}
         resetAction={
           settings.followUpBehavior !== DEFAULT_CLIENT_SETTINGS.followUpBehavior ? (
             <SettingResetButton
-              label="follow-up behavior"
+              label={webT("settings.general.composer.followUpResetLabel")}
               onClick={() =>
                 void updateClientSettings({
                   followUpBehavior: DEFAULT_CLIENT_SETTINGS.followUpBehavior,
@@ -383,12 +409,24 @@ function ComposerSettingsSection() {
               }
             }}
           >
-            <SelectTrigger size="sm" className="w-auto min-w-0" aria-label="Follow-up behavior">
-              <SelectValue>{settings.followUpBehavior === "queue" ? "Queue" : "Steer"}</SelectValue>
+            <SelectTrigger
+              size="sm"
+              className="w-auto min-w-0"
+              aria-label={webT("settings.general.composer.followUpTitle")}
+            >
+              <SelectValue>
+                {settings.followUpBehavior === "queue"
+                  ? webT("settings.general.composer.followUpQueue")
+                  : webT("settings.general.composer.followUpSteer")}
+              </SelectValue>
             </SelectTrigger>
             <SelectPopup align="end" alignItemWithTrigger={false}>
-              <SelectItem value="queue">Queue</SelectItem>
-              <SelectItem value="steer">Steer</SelectItem>
+              <SelectItem value="queue">
+                {webT("settings.general.composer.followUpQueue")}
+              </SelectItem>
+              <SelectItem value="steer">
+                {webT("settings.general.composer.followUpSteer")}
+              </SelectItem>
             </SelectPopup>
           </Select>
         }
@@ -425,12 +463,12 @@ function LanguageRow() {
         >
           <SelectTrigger size="sm" className="w-full sm:w-40" aria-label={gt("Language")}>
             <SelectValue>
-              {languageValue === SYSTEM_LANGUAGE ? gt(TIMESTAMP_FORMAT_LABELS.locale) : nativeLanguageName(languageValue)}
+              {languageValue === SYSTEM_LANGUAGE ? gt("System default") : nativeLanguageName(languageValue)}
             </SelectValue>
           </SelectTrigger>
           <SelectPopup align="end" alignItemWithTrigger={false}>
             <SelectItem hideIndicator value={SYSTEM_LANGUAGE}>
-              {gt(TIMESTAMP_FORMAT_LABELS.locale)}
+              {gt("System default")}
             </SelectItem>
             {SUPPORTED_LOCALES.map((locale) => (
               <SelectItem hideIndicator key={locale} value={locale}>
@@ -446,15 +484,25 @@ function LanguageRow() {
 
 /** Adapted from GOAT v1 SnoozeSettingsSections.tsx & SnoozePresetsSettings.tsx @916b5ccc1b2. */
 function SnoozeSettingsSections() {
+  const webT = useWebT();
   // Host-backed (C5-32): the values are the host's; a save goes through update_settings.
   const snoozeStore = useSnoozeSettingsStore();
   const snooze = snoozeStore.settings;
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const hostStatus =
-    snoozeStore.status === "loading" ? HOST_LOADING_MESSAGE : snoozeStore.status === "unavailable" ? HOST_UNAVAILABLE_MESSAGE : null;
+    snoozeStore.status === "loading"
+      ? webT("settings.general.hostLoading")
+      : snoozeStore.status === "unavailable"
+        ? webT("settings.general.hostUnavailable")
+        : null;
 
   const persistSnoozePatch = (patch: Partial<GeneralSnoozeSettings>, description: string): boolean => {
-    const refused = (message: string) => toastManager.add({ type: "error", title: "Setting not saved", description: message });
+    const refused = (message: string) =>
+      toastManager.add({
+        type: "error",
+        title: webT("settings.general.toast.notSaved"),
+        description: message,
+      });
     const ok = updateSnoozeSettings(patch, refused);
     if (!ok) refused(hostStatus ?? description);
     return ok;
@@ -462,13 +510,15 @@ function SnoozeSettingsSections() {
 
   return (
     <>
-      <SettingsSection id="snooze" title="Snooze">
+      <SettingsSection id="snooze" title={webT("settings.general.section.snooze")}>
         {hostStatus ? <LocalOnlyNotice>{hostStatus}</LocalOnlyNotice> : null}
         {snoozeStore.unknownPresetCount > 0 ? (
           <LocalOnlyNotice>
             {snoozeStore.unknownPresetCount === 1
-              ? "One snooze option was set by a newer version of GOAT and is not shown here. Changing the options below removes it."
-              : String(snoozeStore.unknownPresetCount) + " snooze options were set by a newer version of GOAT and are not shown here. Changing the options below removes them."}
+              ? webT("settings.general.snooze.unknownOne")
+              : webT("settings.general.snooze.unknownMany", {
+                  count: snoozeStore.unknownPresetCount,
+                })}
           </LocalOnlyNotice>
         ) : null}
         <SnoozePresetsRow
@@ -477,29 +527,29 @@ function SnoozeSettingsSections() {
           onChange={(nextPresets) =>
             persistSnoozePatch(
               { snoozePresets: nextPresets },
-              "Could not save snooze options.",
+              webT("settings.general.snooze.savePresetsError"),
             )
           }
         />
       </SettingsSection>
 
-      <SettingsSection id="usage-limits" title="Usage limits">
+      <SettingsSection id="usage-limits" title={webT("settings.general.section.usageLimits")}>
         <SettingsRow
           id="auto-resume-limited-threads"
-          title="Resume after usage limits"
-          description="Automatically resume threads when their usage limits reset. You can cancel auto-resume in each thread."
+          title={webT("settings.general.usageLimits.autoResumeTitle")}
+          description={webT("settings.general.usageLimits.autoResumeDescription")}
           resetAction={
             snooze.autoResumeLimitedThreads !==
             DEFAULT_GENERAL_SNOOZE_SETTINGS.autoResumeLimitedThreads ? (
               <SettingResetButton
-                label="resume after usage limits"
+                label={webT("settings.general.usageLimits.autoResumeResetLabel")}
                 onClick={() =>
                   persistSnoozePatch(
                     {
                       autoResumeLimitedThreads:
                         DEFAULT_GENERAL_SNOOZE_SETTINGS.autoResumeLimitedThreads,
                     },
-                    "Could not save the usage-limit resume setting.",
+                    webT("settings.general.usageLimits.autoResumeSaveError"),
                   )
                 }
               />
@@ -511,25 +561,25 @@ function SnoozeSettingsSections() {
               onCheckedChange={(checked) =>
                 persistSnoozePatch(
                   { autoResumeLimitedThreads: Boolean(checked) },
-                  "Could not save the usage-limit resume setting.",
+                  webT("settings.general.usageLimits.autoResumeSaveError"),
                 )
               }
-              aria-label="Resume after usage limits"
+              aria-label={webT("settings.general.usageLimits.autoResumeTitle")}
             />
           }
         />
         <SettingsRow
           id="snooze-limited-threads"
-          title="Snooze until limits reset"
-          description="Snooze threads until their usage limits reset. Enable auto-resume to continue the agent after the reset."
+          title={webT("settings.general.usageLimits.snoozeTitle")}
+          description={webT("settings.general.usageLimits.snoozeDescription")}
           resetAction={
             snooze.snoozeLimitedThreads !== DEFAULT_GENERAL_SNOOZE_SETTINGS.snoozeLimitedThreads ? (
               <SettingResetButton
-                label="snooze until limits reset"
+                label={webT("settings.general.usageLimits.snoozeResetLabel")}
                 onClick={() =>
                   persistSnoozePatch(
                     { snoozeLimitedThreads: DEFAULT_GENERAL_SNOOZE_SETTINGS.snoozeLimitedThreads },
-                    "Could not save the usage-limit snooze setting.",
+                    webT("settings.general.usageLimits.snoozeSaveError"),
                   )
                 }
               />
@@ -541,10 +591,10 @@ function SnoozeSettingsSections() {
               onCheckedChange={(checked) =>
                 persistSnoozePatch(
                   { snoozeLimitedThreads: Boolean(checked) },
-                  "Could not save the usage-limit snooze setting.",
+                  webT("settings.general.usageLimits.snoozeSaveError"),
                 )
               }
-              aria-label="Snooze until limits reset"
+              aria-label={webT("settings.general.usageLimits.snoozeTitle")}
             />
           }
         />
@@ -562,6 +612,7 @@ function SnoozePresetsRow(props: {
   readonly timestampFormat: TimestampFormat;
   readonly onChange: (presets: ReadonlyArray<SnoozePresetSetting>) => boolean;
 }) {
+  const webT = useWebT();
   const nowMinute = useNowMinute();
   const now = new Date(`${nowMinute}Z`);
   const [keys, setKeys] = useState<ReadonlyArray<number>>(() =>
@@ -609,10 +660,14 @@ function SnoozePresetsRow(props: {
   const seenWakes = new Set<string>();
   const previewOf = (preset: SnoozePresetSetting): SnoozePresetPreview => {
     const resolved = resolveSnoozePreset(preset, now, formatTime, { formatLabel, locale });
-    if (resolved === null) return { tone: "muted", text: "Passed for today" };
-    if (seenIds.has(resolved.id)) return { tone: "muted", text: "Duplicate of an option above" };
+    if (resolved === null) {
+      return { tone: "muted", text: webT("settings.general.snooze.previewPassed") };
+    }
+    if (seenIds.has(resolved.id)) {
+      return { tone: "muted", text: webT("settings.general.snooze.previewDuplicate") };
+    }
     if (seenWakes.has(resolved.snoozedUntil)) {
-      return { tone: "muted", text: "Same time as an option above" };
+      return { tone: "muted", text: webT("settings.general.snooze.previewSameTime") };
     }
     seenIds.add(resolved.id);
     seenWakes.add(resolved.snoozedUntil);
@@ -637,12 +692,12 @@ function SnoozePresetsRow(props: {
   return (
     <SettingsRow
       id="snooze-options"
-      title="Snooze options"
-      description="Choices in every snooze menu, listed soonest first. Weekdays mean the next one after today."
+      title={webT("settings.general.snooze.optionsTitle")}
+      description={webT("settings.general.snooze.optionsDescription")}
       resetAction={
         snoozePresetsChanged(props.presets) ? (
           <SettingResetButton
-            label="snooze options"
+            label={webT("settings.general.snooze.optionsResetLabel")}
             onClick={() => {
               const fresh = Array.from(
                 { length: DEFAULT_SNOOZE_PRESETS.length },
@@ -685,7 +740,7 @@ function SnoozePresetsRow(props: {
             <div
               key={rowKey}
               role="group"
-              aria-label={`Snooze option ${index + 1}`}
+              aria-label={webT("settings.general.snooze.optionGroupAria", { index: index + 1 })}
               className="flex flex-wrap items-center gap-2"
             >
               <SnoozePresetFields
@@ -711,7 +766,9 @@ function SnoozePresetsRow(props: {
                   type="button"
                   variant="ghost-muted"
                   size="icon-sm"
-                  aria-label={`Remove snooze option ${index + 1}`}
+                  aria-label={webT("settings.general.snooze.removeOptionAria", {
+                    index: index + 1,
+                  })}
                   onClick={() => {
                     const latestPresets = presetsRef.current;
                     const latestKeys = keysRef.current;
@@ -729,8 +786,8 @@ function SnoozePresetsRow(props: {
         })}
         <p className="text-xs text-muted-foreground">
           {menuOrder.length === 0
-            ? "Menus offer only Custom…"
-            : `Menu now: ${menuOrder.join(" · ")}`}
+            ? webT("settings.general.snooze.menuCustomOnly")
+            : webT("settings.general.snooze.menuNow", { items: menuOrder.join(" · ") })}
         </p>
         <div>
           <Button
@@ -754,11 +811,11 @@ function SnoozePresetsRow(props: {
             }}
           >
             <PlusIcon />
-            Add option
+            {webT("settings.general.snooze.addOption")}
           </Button>
           {props.presets.length >= MAX_SNOOZE_PRESETS ? (
             <span className="ps-2 text-xs text-muted-foreground">
-              {`Up to ${MAX_SNOOZE_PRESETS} options`}
+              {webT("settings.general.snooze.maxOptions", { max: MAX_SNOOZE_PRESETS })}
             </span>
           ) : null}
         </div>
@@ -771,6 +828,7 @@ function SnoozePresetFields(props: {
   readonly preset: SnoozePresetSetting;
   readonly onChange: (preset: SnoozePresetSetting) => void;
 }) {
+  const webT = useWebT();
   const { preset, onChange } = props;
   const when = preset.kind === "after" ? "after" : preset.day;
   const [memory, setMemory] = useState({ minutes: 60, time: "09:00" });
@@ -779,7 +837,7 @@ function SnoozePresetFields(props: {
     <div className="flex items-center gap-2">
       <Select
         value={when}
-        items={WHEN_VALUES.map((value) => ({ value, label: WHEN_LABELS[value] }))}
+        items={WHEN_VALUES.map((value) => ({ value, label: webT(WHEN_LABEL_KEYS[value]) }))}
         onValueChange={(value) => {
           const next = value === null ? null : withSnoozeWhen(preset, value, memory);
           if (!next) return;
@@ -793,13 +851,13 @@ function SnoozePresetFields(props: {
           onChange(next);
         }}
       >
-        <SelectTrigger size="sm" className="w-32" aria-label="When">
+        <SelectTrigger size="sm" className="w-32" aria-label={webT("settings.general.snooze.whenAria")}>
           <SelectValue />
         </SelectTrigger>
         <SelectPopup>
           {WHEN_VALUES.map((value) => (
             <SelectItem hideIndicator key={value} value={value}>
-              {WHEN_LABELS[value]}
+              {webT(WHEN_LABEL_KEYS[value])}
             </SelectItem>
           ))}
         </SelectPopup>
@@ -811,13 +869,15 @@ function SnoozePresetFields(props: {
         />
       ) : (
         <>
-          <span className="text-xs text-muted-foreground">at</span>
+          <span className="text-xs text-muted-foreground">
+            {webT("settings.general.snooze.atConnector")}
+          </span>
           <Input
             nativeInput
             size="sm"
             type="time"
             className="w-32"
-            aria-label="Time"
+            aria-label={webT("settings.general.snooze.timeAria")}
             value={preset.time}
             onChange={(event) => {
               if (/^\d{2}:\d{2}$/.test(event.target.value)) {
@@ -835,6 +895,7 @@ function SnoozeDurationFields(props: {
   readonly minutes: number;
   readonly onChange: (minutes: number) => void;
 }) {
+  const webT = useWebT();
   const [chosenUnit, setChosenUnit] = useState<DurationUnit>(() => splitMinutes(props.minutes).unit);
   const unit =
     props.minutes % UNIT_MINUTES[chosenUnit] === 0 ? chosenUnit : splitMinutes(props.minutes).unit;
@@ -846,7 +907,7 @@ function SnoozeDurationFields(props: {
     setDraftSource(`${props.minutes}:${unit}`);
     setDraft(amount);
   }
-  const unitLabels = amount === 1 ? SINGULAR_UNIT_LABELS : UNIT_LABELS;
+  const unitKeys = amount === 1 ? SINGULAR_UNIT_KEYS : UNIT_KEYS;
   return (
     <>
       <NumberField
@@ -868,9 +929,9 @@ function SnoozeDurationFields(props: {
         }}
       >
         <NumberFieldGroup>
-          <NumberFieldDecrement aria-label="Decrease" />
+          <NumberFieldDecrement aria-label={webT("settings.general.snooze.decreaseAria")} />
           <NumberFieldInput
-            aria-label="Amount"
+            aria-label={webT("settings.general.snooze.amountAria")}
             onKeyDown={(event) => {
               if (event.key !== "Enter" || isImeComposingEvent(event)) return;
               const input = event.currentTarget;
@@ -878,12 +939,12 @@ function SnoozeDurationFields(props: {
               input.focus();
             }}
           />
-          <NumberFieldIncrement aria-label="Increase" />
+          <NumberFieldIncrement aria-label={webT("settings.general.snooze.increaseAria")} />
         </NumberFieldGroup>
       </NumberField>
       <Select
         value={unit}
-        items={DURATION_UNITS.map((value) => ({ value, label: unitLabels[value] }))}
+        items={DURATION_UNITS.map((value) => ({ value, label: webT(unitKeys[value]) }))}
         onValueChange={(value) => {
           if (value === "minutes" || value === "hours" || value === "days") {
             setChosenUnit(value);
@@ -891,13 +952,13 @@ function SnoozeDurationFields(props: {
           }
         }}
       >
-        <SelectTrigger size="sm" className="w-28" aria-label="Unit">
+        <SelectTrigger size="sm" className="w-28" aria-label={webT("settings.general.snooze.unitAria")}>
           <SelectValue />
         </SelectTrigger>
         <SelectPopup>
           {DURATION_UNITS.map((value) => (
             <SelectItem hideIndicator key={value} value={value}>
-              {unitLabels[value]}
+              {webT(unitKeys[value])}
             </SelectItem>
           ))}
         </SelectPopup>
@@ -908,6 +969,7 @@ function SnoozeDurationFields(props: {
 
 /** Wired to live HostSettings.newWorktreesStartFromOrigin via update_settings. */
 function ProjectsAndWorktreesSection({ host }: { readonly host: HostGeneralSettingsState }) {
+  const webT = useWebT();
   const notLive = host.status !== "live";
   const loading = host.status === "loading";
   const unavailable = host.status === "unavailable";
@@ -922,7 +984,7 @@ function ProjectsAndWorktreesSection({ host }: { readonly host: HostGeneralSetti
         if (!outcome.ok) {
           toastManager.add({
             type: "error",
-            title: "Setting not saved",
+            title: webT("settings.general.toast.notSaved"),
             description: outcome.error,
           });
         }
@@ -930,26 +992,29 @@ function ProjectsAndWorktreesSection({ host }: { readonly host: HostGeneralSetti
   };
 
   return (
-    <SettingsSection id="projects-and-threads" title="Projects and worktrees">
+    <SettingsSection
+      id="projects-and-threads"
+      title={webT("settings.general.section.projectsWorktrees")}
+    >
       <SettingsRow
         id="start-from-origin"
-        title="Start new worktrees from remote by default"
-        description="Uses the latest commit of the base branch’s tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing."
+        title={webT("settings.general.worktrees.startFromOriginTitle")}
+        description={webT("settings.general.worktrees.startFromOriginDescription")}
         status={
           error ? (
             <span role="alert" className="text-destructive-foreground">
               {error}
             </span>
           ) : loading ? (
-            HOST_LOADING_MESSAGE
+            webT("settings.general.hostLoading")
           ) : unavailable ? (
-            HOST_UNAVAILABLE_MESSAGE
+            webT("settings.general.hostUnavailable")
           ) : null
         }
         resetAction={
           !notLive && checked !== DEFAULT_HOST_SETTINGS.newWorktreesStartFromOrigin ? (
             <SettingResetButton
-              label="new worktrees start from remote"
+              label={webT("settings.general.worktrees.startFromOriginResetLabel")}
               disabled={saving}
               onClick={() => commit(DEFAULT_HOST_SETTINGS.newWorktreesStartFromOrigin)}
             />
@@ -960,7 +1025,7 @@ function ProjectsAndWorktreesSection({ host }: { readonly host: HostGeneralSetti
             checked={checked}
             disabled={notLive || saving}
             onCheckedChange={(next) => commit(Boolean(next))}
-            aria-label="Start new worktrees from remote by default"
+            aria-label={webT("settings.general.worktrees.startFromOriginTitle")}
           />
         }
       />
@@ -976,6 +1041,7 @@ function TextGenerationSection({
   readonly host: HostGeneralSettingsState;
   readonly renderModelPicker?: ((props: GeneralSettingsModelPickerSlotProps) => ReactNode) | undefined;
 }) {
+  const webT = useWebT();
   const notLive = host.status !== "live";
   const loading = host.status === "loading";
   const unavailable = host.status === "unavailable";
@@ -996,7 +1062,7 @@ function TextGenerationSection({
         if (!outcome.ok) {
           toastManager.add({
             type: "error",
-            title: "Text generation model not saved",
+            title: webT("settings.general.textGeneration.modelNotSaved"),
             description: outcome.error,
           });
         }
@@ -1012,7 +1078,7 @@ function TextGenerationSection({
         if (!outcome.ok) {
           toastManager.add({
             type: "error",
-            title: "Text generation model not saved",
+            title: webT("settings.general.textGeneration.modelNotSaved"),
             description: outcome.error,
           });
         }
@@ -1022,27 +1088,31 @@ function TextGenerationSection({
   const pickerDisabled = notLive || modelSaving;
 
   return (
-    <SettingsSection id="text-generation" title="Text generation" className="relative z-10">
+    <SettingsSection
+      id="text-generation"
+      title={webT("settings.general.section.textGeneration")}
+      className="relative z-10"
+    >
       <SettingsRow
         id="text-generation-model"
         className="relative z-20"
-        title="Text generation model"
-        description="Used for background text generation such as new and regenerated thread titles on this host."
+        title={webT("settings.general.textGeneration.modelTitle")}
+        description={webT("settings.general.textGeneration.modelDescription")}
         status={
           modelError ? (
             <span role="alert" className="text-destructive-foreground">
               {modelError}
             </span>
           ) : loading ? (
-            HOST_LOADING_MESSAGE
+            webT("settings.general.hostLoading")
           ) : unavailable ? (
-            HOST_UNAVAILABLE_MESSAGE
+            webT("settings.general.hostUnavailable")
           ) : null
         }
         resetAction={
           !notLive && isModelDirty ? (
             <SettingResetButton
-              label="text generation model"
+              label={webT("settings.general.textGeneration.modelResetLabel")}
               disabled={modelSaving}
               onClick={resetModel}
             />
@@ -1061,7 +1131,7 @@ function TextGenerationSection({
                 variant="field"
                 popupAlign="end"
                 selection={selection}
-                label="Text generation"
+                label={webT("settings.general.section.textGeneration")}
                 disabled={pickerDisabled}
                 onChange={commitModel}
               />
@@ -1077,6 +1147,7 @@ function TextGenerationSection({
 
 /** Adapted from GOAT v1 ThreadTitleInstructionsSettings.tsx @916b5ccc1b2, wired to HostSettings.threadTitleInstructions. */
 function ThreadTitleInstructionsRow({ host }: { readonly host: HostGeneralSettingsState }) {
+  const webT = useWebT();
   const notLive = host.status !== "live";
   const loading = host.status === "loading";
   const unavailable = host.status === "unavailable";
@@ -1114,7 +1185,7 @@ function ThreadTitleInstructionsRow({ host }: { readonly host: HostGeneralSettin
     if (!outcome.ok) {
       toastManager.add({
         type: "error",
-        title: "Thread title instructions not saved",
+        title: webT("settings.general.textGeneration.titleInstructionsNotSaved"),
         description: outcome.error,
       });
     }
@@ -1133,17 +1204,17 @@ function ThreadTitleInstructionsRow({ host }: { readonly host: HostGeneralSettin
   return (
     <SettingsRow
       id="thread-title-instructions"
-      title="Thread title instructions"
-      description="Appended to the prompt for new and regenerated thread titles."
+      title={webT("settings.general.textGeneration.titleInstructionsTitle")}
+      description={webT("settings.general.textGeneration.titleInstructionsDescription")}
       status={
         statusError ? (
           <span role="alert" className="text-destructive-foreground">
             {statusError}
           </span>
         ) : loading ? (
-          HOST_LOADING_MESSAGE
+          webT("settings.general.hostLoading")
         ) : unavailable ? (
-          HOST_UNAVAILABLE_MESSAGE
+          webT("settings.general.hostUnavailable")
         ) : null
       }
       resetAction={
@@ -1152,7 +1223,7 @@ function ThreadTitleInstructionsRow({ host }: { readonly host: HostGeneralSettin
           // so clicking Reset clears to "" instead of racing a blur-save of the edited draft.
           <span onMouseDown={(event) => event.preventDefault()}>
             <SettingResetButton
-              label="thread title instructions"
+              label={webT("settings.general.textGeneration.titleInstructionsResetLabel")}
               disabled={saving}
               onClick={handleReset}
             />
@@ -1162,11 +1233,11 @@ function ThreadTitleInstructionsRow({ host }: { readonly host: HostGeneralSettin
     >
       <div className="mt-3 max-w-2xl pb-3.5">
         <Textarea
-          aria-label="Thread title instructions"
+          aria-label={webT("settings.general.textGeneration.titleInstructionsTitle")}
           rows={4}
           disabled={notLive || saving}
           value={draft}
-          placeholder="Keep titles to a few words. Lead with the main subject."
+          placeholder={webT("settings.general.textGeneration.titleInstructionsPlaceholder")}
           onChange={(event) => {
             const next = event.target.value;
             setDraft(next);
@@ -1192,20 +1263,19 @@ function ThreadTitleInstructionsRow({ host }: { readonly host: HostGeneralSettin
 
 /** Adapted from GOAT v1 SettingsPanels.tsx Confirmations section @916b5ccc1b2 (client settings). */
 function ConfirmationsSection({ extraRows }: { readonly extraRows?: ReactNode }) {
+  const webT = useWebT();
   const settings = useClientSettings();
   return (
-    <SettingsSection id="confirmations" title="Confirmations">
-      <LocalOnlyNotice>
-        Saved locally on this device. Quit shortcut behavior is stored now and awaiting desktop shell wiring.
-      </LocalOnlyNotice>
+    <SettingsSection id="confirmations" title={webT("settings.general.section.confirmations")}>
+      <LocalOnlyNotice>{webT("settings.general.confirmations.localNotice")}</LocalOnlyNotice>
       <SettingsRow
         id="unpin-confirmation"
-        title="Confirm thread unpinning"
-        description="Ask before unpinning a thread from the pinned section."
+        title={webT("settings.general.confirmations.unpinTitle")}
+        description={webT("settings.general.confirmations.unpinDescription")}
         resetAction={
           settings.confirmThreadUnpin !== DEFAULT_CLIENT_SETTINGS.confirmThreadUnpin ? (
             <SettingResetButton
-              label="unpin confirmation"
+              label={webT("settings.general.confirmations.unpinResetLabel")}
               onClick={() =>
                 void updateClientSettings({
                   confirmThreadUnpin: DEFAULT_CLIENT_SETTINGS.confirmThreadUnpin,
@@ -1220,19 +1290,19 @@ function ConfirmationsSection({ extraRows }: { readonly extraRows?: ReactNode })
             onCheckedChange={(checked) =>
               void updateClientSettings({ confirmThreadUnpin: Boolean(checked) })
             }
-            aria-label="Confirm thread unpinning"
+            aria-label={webT("settings.general.confirmations.unpinTitle")}
           />
         }
       />
 
       <SettingsRow
         id="archive-confirmation"
-        title="Confirm thread archiving"
-        description="Require a second click on the inline archive action before a thread is archived."
+        title={webT("settings.general.confirmations.archiveTitle")}
+        description={webT("settings.general.confirmations.archiveDescription")}
         resetAction={
           settings.confirmThreadArchive !== DEFAULT_CLIENT_SETTINGS.confirmThreadArchive ? (
             <SettingResetButton
-              label="archive confirmation"
+              label={webT("settings.general.confirmations.archiveResetLabel")}
               onClick={() =>
                 void updateClientSettings({
                   confirmThreadArchive: DEFAULT_CLIENT_SETTINGS.confirmThreadArchive,
@@ -1247,19 +1317,19 @@ function ConfirmationsSection({ extraRows }: { readonly extraRows?: ReactNode })
             onCheckedChange={(checked) =>
               void updateClientSettings({ confirmThreadArchive: Boolean(checked) })
             }
-            aria-label="Confirm thread archiving"
+            aria-label={webT("settings.general.confirmations.archiveTitle")}
           />
         }
       />
 
       <SettingsRow
         id="delete-confirmation"
-        title="Confirm thread deletion"
-        description="Ask before deleting a thread and its chat history."
+        title={webT("settings.general.confirmations.deleteTitle")}
+        description={webT("settings.general.confirmations.deleteDescription")}
         resetAction={
           settings.confirmThreadDelete !== DEFAULT_CLIENT_SETTINGS.confirmThreadDelete ? (
             <SettingResetButton
-              label="delete confirmation"
+              label={webT("settings.general.confirmations.deleteResetLabel")}
               onClick={() =>
                 void updateClientSettings({
                   confirmThreadDelete: DEFAULT_CLIENT_SETTINGS.confirmThreadDelete,
@@ -1274,7 +1344,7 @@ function ConfirmationsSection({ extraRows }: { readonly extraRows?: ReactNode })
             onCheckedChange={(checked) =>
               void updateClientSettings({ confirmThreadDelete: Boolean(checked) })
             }
-            aria-label="Confirm thread deletion"
+            aria-label={webT("settings.general.confirmations.deleteTitle")}
           />
         }
       />
@@ -1283,12 +1353,12 @@ function ConfirmationsSection({ extraRows }: { readonly extraRows?: ReactNode })
 
       <SettingsRow
         id="quit-confirmation"
-        title="Quit shortcut behavior"
-        description="Hold mode also quits on two quick presses."
+        title={webT("settings.general.confirmations.quitTitle")}
+        description={webT("settings.general.confirmations.quitDescription")}
         resetAction={
           settings.confirmQuit !== DEFAULT_CLIENT_SETTINGS.confirmQuit ? (
             <SettingResetButton
-              label="quit shortcut behavior"
+              label={webT("settings.general.confirmations.quitResetLabel")}
               onClick={() =>
                 void updateClientSettings({ confirmQuit: DEFAULT_CLIENT_SETTINGS.confirmQuit })
               }
@@ -1304,13 +1374,17 @@ function ConfirmationsSection({ extraRows }: { readonly extraRows?: ReactNode })
               }
             }}
           >
-            <SelectTrigger size="sm" className="w-full sm:w-44" aria-label="Quit shortcut behavior">
-              <SelectValue>{QUIT_CONFIRMATION_MODE_LABELS[settings.confirmQuit]}</SelectValue>
+            <SelectTrigger
+              size="sm"
+              className="w-full sm:w-44"
+              aria-label={webT("settings.general.confirmations.quitTitle")}
+            >
+              <SelectValue>{webT(QUIT_CONFIRMATION_MODE_KEYS[settings.confirmQuit])}</SelectValue>
             </SelectTrigger>
             <SelectPopup align="end" alignItemWithTrigger={false}>
               {(["direct", "hold", "double-click"] as const).map((value) => (
                 <SelectItem key={value} hideIndicator value={value}>
-                  {QUIT_CONFIRMATION_MODE_LABELS[value]}
+                  {webT(QUIT_CONFIRMATION_MODE_KEYS[value])}
                 </SelectItem>
               ))}
             </SelectPopup>

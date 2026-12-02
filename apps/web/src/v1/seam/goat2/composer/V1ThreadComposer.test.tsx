@@ -1,13 +1,16 @@
 // @vitest-environment jsdom
-import { act, createElement, useRef, useState } from "react";
+import { Profiler, act, createElement, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeMode } from "@goat/contracts";
-import type { ServerProviderEntry } from "@goat2/contracts-rs";
+import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import type { UsageSelection } from "../../../../agents/usageSelection.ts";
+import { HostProvider } from "../../../../host/HostProvider.tsx";
+import type { HostClient, HostSnapshot } from "../../../../host/client.ts";
 import { ComposerPromptEditor, type ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
 import { ComposerStashBadge } from "./ComposerStashControls.tsx";
 import { V1ThreadComposer } from "./V1ThreadComposer.tsx";
+import { useComposerTriggers } from "./useComposerTriggers.ts";
 import { useThreadComposerState } from "./useThreadComposerState.ts";
 import type { ComposerUploadItem, ComposerUploads } from "../useComposerAttachmentUploads.ts";
 import { __resetComposerDraftStoreForTests } from "./composerDraftStore.ts";
@@ -699,5 +702,171 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
       });
     });
     expect(host.querySelector('[data-composer-status-sheet="true"]')).not.toBeNull();
+  });
+
+  it("does not re-render V1ThreadComposer or idle useComposerTriggers on 60fps HostSnapshot streaming deltas or unrelated card updates", () => {
+    const listeners = new Set<() => void>();
+    const makeCard = (id: string, model: string, excerpt: string): ThreadCard =>
+      ({
+        id,
+        kind: "user",
+        botId: null,
+        title: `Thread ${id}`,
+        projectId: "proj-1",
+        parent: null,
+        engine: {
+          providerInstanceId: "codex",
+          modelSelection: { instanceId: "codex", model },
+          runtimeMode: "full-access",
+          cwd: "/repo",
+        },
+        status: "running",
+        needsYou: null,
+        latestAnswerExcerpt: excerpt,
+        archivedAt: null,
+        updatedAt: "2026-12-01T12:00:00.000Z",
+        appliedSeq: 1,
+      }) as unknown as ThreadCard;
+
+    let snapshot = {
+      connection: "open",
+      everConnected: true,
+      fromCache: false,
+      outbox: [],
+      demo: null,
+      state: {
+        cards: {
+          "t-active": makeCard("t-active", "gpt-5.4", "Initial"),
+          "t-other": makeCard("t-other", "gpt-5.4", "Other initial"),
+        },
+        bots: {},
+        threads: {
+          "t-active": { streaming: { a1: "Hello" } },
+        },
+      },
+    } as unknown as HostSnapshot;
+
+    const emitSnapshot = (next: HostSnapshot) => {
+      snapshot = next;
+      for (const listener of [...listeners]) listener();
+    };
+
+    const fakeClient = {
+      getSnapshot: () => snapshot,
+      subscribe: (cb: () => void) => {
+        listeners.add(cb);
+        return () => {
+          listeners.delete(cb);
+        };
+      },
+      watchSettings: () => () => {},
+      setDocumentHidden: () => {},
+    } as unknown as HostClient;
+
+    let composerRenders = 0;
+    let triggerRenders = 0;
+
+    function TriggerObserver() {
+      triggerRenders += 1;
+      const editorRef = useRef<ComposerEditorHandle | null>(null);
+      useComposerTriggers({
+        cwd: "/repo",
+        threadId: "t-active",
+        sideChatAvailable: false,
+        canFork: false,
+        editorRef,
+      });
+      return null;
+    }
+
+    const staticPicker = createElement("span", null, "Model");
+    const staticSend = createElement("button", { type: "button" }, "Send");
+    const staticInput = createElement(ComposerPromptEditor, {
+      value: "",
+      placeholder: "Message",
+      onChange: () => {},
+      onSubmit: () => {},
+    });
+
+    act(() =>
+      root.render(
+        createElement(
+          HostProvider,
+          { value: { client: fakeClient, now: () => new Date(), desktop: false, build: null } },
+          createElement(TriggerObserver),
+          createElement(
+            Profiler,
+            {
+              id: "composer",
+              onRender: () => {
+                composerRenders += 1;
+              },
+            },
+            createElement(V1ThreadComposer, {
+              variant: "thread",
+              dropTargetKey: "thread:t-active",
+              runtimeMode: "full-access",
+              onRuntimeModeChange: () => {},
+              picker: staticPicker,
+              send: staticSend,
+              input: staticInput,
+            }),
+          ),
+        ),
+      ),
+    );
+
+    const initialComposerRenders = composerRenders;
+    const initialTriggerRenders = triggerRenders;
+
+    // 1. Simulate 20 separate 60fps streaming delta frames (new HostSnapshot + new state.threads each frame).
+    for (let i = 0; i < 20; i += 1) {
+      act(() => {
+        emitSnapshot({
+          ...snapshot,
+          state: {
+            ...snapshot.state,
+            threads: {
+              ...snapshot.state.threads,
+              "t-active": { streaming: { a1: `Chunk ${i}` } } as never,
+            },
+          },
+        });
+      });
+    }
+    expect(composerRenders).toBe(initialComposerRenders);
+    expect(triggerRenders).toBe(initialTriggerRenders);
+
+    // 2. Simulate unrelated thread card update AND active thread excerpt/status churn (engine unchanged).
+    act(() => {
+      emitSnapshot({
+        ...snapshot,
+        state: {
+          ...snapshot.state,
+          cards: {
+            "t-active": makeCard("t-active", "gpt-5.4", "Streaming excerpt changed"),
+            "t-other": makeCard("t-other", "claude-sonnet-4-6", "Another thread moved"),
+          },
+        },
+      });
+    });
+    expect(composerRenders).toBe(initialComposerRenders);
+    expect(triggerRenders).toBe(initialTriggerRenders);
+
+    // 3. When the active thread's modelSelection ACTUALLY changes, V1ThreadComposer updates.
+    act(() => {
+      emitSnapshot({
+        ...snapshot,
+        state: {
+          ...snapshot.state,
+          cards: {
+            ...snapshot.state.cards,
+            "t-active": makeCard("t-active", "gpt-6-luna", "Model switched"),
+          },
+        },
+      });
+    });
+    expect(composerRenders).toBe(initialComposerRenders + 1);
+    expect(triggerRenders).toBe(initialTriggerRenders);
   });
 });

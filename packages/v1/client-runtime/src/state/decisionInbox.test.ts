@@ -9,6 +9,7 @@ import { describe, expect, it } from "vite-plus/test";
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 import {
   createDecisionInboxAtoms,
+  durableDecisionAnswer,
   isDecisionItemRemoved,
   orderDecisionQueue,
   skipDecisionItem,
@@ -659,6 +660,66 @@ describe("decision inbox", () => {
       expect(isDecisionItemRemoved(value, decisionId)).toBe(false);
       h.registry.set(h.feeds(a), { items: [question] });
       expect(isDecisionItemRemoved(h.registry.get(h.inbox.itemsAtom), decisionId)).toBe(true);
+    } finally {
+      stopItems();
+      stopSummary();
+      h.registry.dispose();
+    }
+  });
+
+  it("keeps local and remote decisions with matching ids distinct and preserves host on durableDecisionAnswer", () => {
+    const h = harness();
+    const stopSummary = h.registry.mount(h.inbox.summaryAtom);
+    const stopItems = h.registry.mount(h.inbox.itemsAtom);
+    try {
+      const base = {
+        id: "shared-decision",
+        source: "decision",
+        title: "Choose deploy target",
+        context: "Pick one.",
+        options: [{ id: "prod", label: "Production", consequence: "Live rollout" }],
+        recommended: "prod",
+        requiredProfile: "person",
+        expiresAt: null,
+        status: "open",
+        answer: null,
+        answeredBy: null,
+        createdAt: "2026-10-13T00:05:00.000Z",
+        updatedAt: "2026-10-13T00:05:00.000Z",
+        humanRequired: true,
+        routedTo: "person",
+      } as const;
+      const localDecision: DurableDecision = {
+        ...base,
+        from: { environmentId: a, threadId: ThreadId.make("t-local"), threadTitle: "Local" },
+      };
+      const remoteDecision: DurableDecision = {
+        ...base,
+        from: {
+          environmentId: a,
+          host: "node-mac-studio",
+          threadId: ThreadId.make("t-remote"),
+          threadTitle: "Mac Studio",
+        },
+      };
+      h.registry.set(h.feeds(a), { items: [localDecision, remoteDecision] });
+      h.registry.set(h.feeds(b), { items: [] });
+
+      const value = h.registry.get(h.inbox.itemsAtom);
+      expect(h.registry.get(h.inbox.summaryAtom)).toMatchObject({ count: 2, total: 2 });
+      expect(value.items).toHaveLength(2);
+      expect(new Set(value.items.map((entry) => entry.id)).size).toBe(2);
+      expect(durableDecisionAnswer(localDecision, "prod")).toEqual({
+        id: "shared-decision",
+        optionId: "prod",
+        reason: "Chose Production.",
+      });
+      expect(durableDecisionAnswer(remoteDecision, "prod")).toEqual({
+        id: "shared-decision",
+        optionId: "prod",
+        reason: "Chose Production.",
+        host: "node-mac-studio",
+      });
     } finally {
       stopItems();
       stopSummary();

@@ -29,7 +29,7 @@ function setup(polls: Array<{status: number; body: string} | Error>, probe?: () 
       return next;
     }),
     closePairing: vi.fn(async () => {}),
-    openSocket: vi.fn(async (_options: { relays: string[] }) => probe ? probe() : "socket"),
+    openSocket: vi.fn(async (_options: { relays: string[]; purpose?: string }) => probe ? probe() : "socket"),
     closeSocket: vi.fn(async () => {}),
   };
   const items = (map: Map<string, string>) => ({ getItem: async (key: string) => map.get(key) ?? null,
@@ -234,7 +234,10 @@ describe("Pen mobile pairing", () => {
     await vi.advanceTimersByTimeAsync(30001);
     expect(await pending).toMatchObject({ tag: "paired" });
     expect(s.native.openSocket).toHaveBeenCalledTimes(2);
-    for (const [input] of s.native.openSocket.mock.calls) expect(input.relays).toEqual([relay]);
+    for (const [input] of s.native.openSocket.mock.calls) {
+      expect(input.relays).toEqual([relay]);
+      expect(input.purpose).toBe("pairing");
+    }
   });
 
   it("keeps an unissued pairing unresolved until checking expires", async () => {

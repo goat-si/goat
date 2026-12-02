@@ -46,7 +46,10 @@ import {
   resolveCommandForKeyboardEvent as resolveKeybindingCommandFn,
 } from "./keybindingsStore";
 import { setTheme as setThemeFn, useTheme as useThemeFn } from "../hooks/useTheme";
-import { initializeAppearance as initializeAppearanceFn } from "../hooks/useAppearancePrefs";
+import {
+  connectAppearanceHost as connectAppearanceHostFn,
+  initializeAppearance as initializeAppearanceFn,
+} from "../hooks/useAppearancePrefs";
 import { V1I18n as I18n } from "./i18n.tsx";
 import {
   onOpenCommandPalette as onOpenCommandPaletteBus,
@@ -259,6 +262,7 @@ export const onOpenCommandPalette: typeof Api.onOpenCommandPalette = (listener) 
     });
   });
 export const initializeAppearance: typeof Api.initializeAppearance = initializeAppearanceFn;
+export const connectAppearanceHost: typeof Api.connectAppearanceHost = connectAppearanceHostFn;
 export const V1I18n: typeof Api.V1I18n = I18n;
 export const DEFAULT_GENERAL_CLIENT_SETTINGS: typeof Api.DEFAULT_GENERAL_CLIENT_SETTINGS = GENERAL_CLIENT_DEFAULTS;
 export const useGeneralClientSettings: typeof Api.useGeneralClientSettings = useGeneralClientSettingsFn;

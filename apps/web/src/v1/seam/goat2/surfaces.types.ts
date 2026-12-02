@@ -445,6 +445,8 @@ export declare function onOpenCommandPalette(listener: (detail: CommandPaletteBu
 
 /** Bootstraps the reactive theme store and live appearance CSS variables on document.documentElement. */
 export declare function initializeAppearance(): void;
+/** Connects appearance palette and mode state to a live HostClient (with localStorage cache fallback). */
+export declare function connectAppearanceHost(client: import("../../../host/client.ts").HostClient): () => void;
 
 /** GOAT 1's i18n provider (v1 I18nProvider + startI18n): the UI language follows Settings > General > Language.
  * Mounted once at the app root; every V1Boundary also carries it. */

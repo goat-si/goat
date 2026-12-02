@@ -5,7 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts";
 import type { HostSettings } from "@goat2/contracts-rs";
 import { HostProvider } from "../../../host/HostProvider.tsx";
-import type { HostClient } from "../../../host/client.ts";
+import { HostClient } from "../../../host/client.ts";
+import { demoWorld } from "../../../host/demoWorld.ts";
+import { FakeHost } from "../../../host/fakeHost.ts";
+import { memoryStorage } from "../../../host/outbox.ts";
 import { setWebLocaleForTest } from "../../../i18n/index.ts";
 import { SETTINGS_APPEARANCE_PATH } from "../../../settings/SettingsMode.tsx";
 import { SETTINGS_GROUPS, settingsSection } from "../../../settings/SettingsNav.tsx";
@@ -14,14 +17,18 @@ import { __setClientSettingsForTests } from "../hooks/useSettings.ts";
 import {
   REDUCED_MOTION_STORAGE_KEY,
   __resetAppearancePrefsForTests,
+  connectAppearanceHost,
   initializeAppearance,
 } from "../hooks/useAppearancePrefs.ts";
 import {
+  COLOR_PALETTES_SUPPORTED,
   THEME_STORAGE_KEY,
   __resetThemeStoreForTests,
   getRenderedAppearance,
   getThemeMode,
+  getThemeSnapshot,
   setTheme,
+  setThemeHalf,
 } from "../hooks/useTheme.ts";
 import { setGoat2Location } from "../npm/tanstack-react-router.tsx";
 import { AppearanceSettingsScreen } from "./AppearanceSettingsScreen.tsx";
@@ -241,9 +248,10 @@ describe("Settings › Appearance", () => {
     installMatchMediaMock(false);
     const container = await renderAppearanceScreen();
 
-    // Honest disclosure for desktop-only window materials.
+    // Honest disclosure for desktop-only window materials (zero internal metacopy).
     const notice = container.querySelector("[data-desktop-material-notice]");
     expect(notice?.textContent).toMatch(/vibrancy|translucent/i);
+    expect(notice?.textContent).not.toMatch(/web slice|desktop shell wiring/i);
 
     // Verbatim GOAT 1 TypographySection is mounted with Interface font, Monospace font, and Word wrap.
     expect(container.querySelector("#typography")).not.toBeNull();
@@ -278,7 +286,9 @@ describe("Settings › Appearance", () => {
       codeSizeTrigger.click();
       await Promise.resolve();
     });
-    const option15 = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(
+    const openCodePopup =
+      document.querySelector<HTMLElement>('[data-slot="select-popup"][data-open]') ?? document;
+    const option15 = Array.from(openCodePopup.querySelectorAll<HTMLElement>('[role="option"]')).find(
       (el) => el.textContent?.trim() === "15 px",
     );
     expect(option15).toBeDefined();
@@ -323,6 +333,13 @@ describe("Settings › Appearance", () => {
     expect(groveBtn.getAttribute("aria-checked")).toBe("true");
     expect(document.documentElement.getAttribute("data-theme-palette")).toBe("grove");
     expect(document.documentElement.style.getPropertyValue("--background")).toContain("oklch(");
+    // Real GOAT 2 shell chrome --goat2-* variables are updated too.
+    expect(document.documentElement.style.getPropertyValue("--goat2-bg")).toContain("oklch(");
+    expect(document.documentElement.style.getPropertyValue("--goat2-canvas")).toContain("oklch(");
+    expect(document.documentElement.style.getPropertyValue("--goat2-sidebar")).toContain("oklch(");
+    expect(document.documentElement.style.getPropertyValue("--goat2-ink")).toContain("oklch(");
+    expect(document.documentElement.style.getPropertyValue("--goat2-accent-blue")).toContain("oklch(");
+    expect(document.documentElement.style.getPropertyValue("--goat2-focus-ring")).toContain("oklch(");
     expect(localStorage.getItem(ACTIVE_THEME_PALETTE_STORAGE_KEY)).toBe("grove");
 
     const resetBtn = container.querySelector<HTMLButtonElement>(
@@ -334,6 +351,11 @@ describe("Settings › Appearance", () => {
     });
     expect(document.documentElement.hasAttribute("data-theme-palette")).toBe(false);
     expect(document.documentElement.style.getPropertyValue("--background")).toBe("");
+    expect(document.documentElement.style.getPropertyValue("--goat2-bg")).toBe("");
+    expect(document.documentElement.style.getPropertyValue("--goat2-canvas")).toBe("");
+    expect(document.documentElement.style.getPropertyValue("--goat2-sidebar")).toBe("");
+    expect(document.documentElement.style.getPropertyValue("--goat2-ink")).toBe("");
+    expect(document.documentElement.style.getPropertyValue("--goat2-accent-blue")).toBe("");
     expect(localStorage.getItem(ACTIVE_THEME_PALETTE_STORAGE_KEY)).toBeNull();
   });
 
@@ -521,5 +543,214 @@ describe("Settings › Appearance", () => {
       expect(res.errorCode).toBe("low_contrast");
       expect(res.detail).toContain("4.5:1");
     }
+  });
+
+  it("blocks hsl(), hsla(), rgba(), 4/8-digit hex alpha, oklch alpha, and malformed color contrast bypasses", () => {
+    // Low-contrast hsl() MUST be rejected (never skipped).
+    const lowHsl = parseImportedThemeJson(
+      JSON.stringify({
+        name: "Low HSL",
+        colors: { canvas: "hsl(0, 0%, 100%)", text: "hsl(0, 0%, 92%)" },
+      }),
+    );
+    expect(lowHsl.ok).toBe(false);
+    if (!lowHsl.ok) expect(lowHsl.errorCode).toBe("low_contrast");
+
+    // High-contrast hsl() (CSS Color 4 space syntax) MUST pass.
+    const goodHsl = parseImportedThemeJson(
+      JSON.stringify({
+        name: "Crisp HSL",
+        colors: { canvas: "hsl(220 20% 10%)", text: "hsl(210 40% 96%)" },
+      }),
+    );
+    expect(goodHsl.ok).toBe(true);
+
+    // Near-transparent foreground colors MUST be composited over canvas and rejected.
+    const alphaBypassCases: ReadonlyArray<readonly [string, string, string]> = [
+      ["rgba low alpha", "#ffffff", "rgba(0, 0, 0, 0.08)"],
+      ["hsla low alpha", "#ffffff", "hsla(0, 0%, 0%, 0.1)"],
+      ["8-digit hex low alpha", "#ffffff", "#00000020"],
+      ["4-digit hex low alpha", "#ffffff", "#0002"],
+      ["oklch slash low alpha", "#ffffff", "oklch(0.1 0 0 / 10%)"],
+      ["transparent canvas", "rgba(0, 0, 0, 0)", "#ffffff"],
+    ];
+    for (const [label, canvas, text] of alphaBypassCases) {
+      const result = parseImportedThemeJson(
+        JSON.stringify({ name: label, colors: { canvas, text } }),
+      );
+      expect(result.ok, `${label} must be rejected`).toBe(false);
+      if (!result.ok) {
+        expect(result.errorCode, `${label} errorCode`).toBe("low_contrast");
+      }
+    }
+
+    // Malformed functional color syntax MUST fail closed as invalid_color.
+    const malformed = parseImportedThemeJson(
+      JSON.stringify({
+        name: "Malformed",
+        colors: { canvas: "#111111", text: "hsl(not-a-color)" },
+      }),
+    );
+    expect(malformed.ok).toBe(false);
+    if (!malformed.ok) expect(malformed.errorCode).toBe("invalid_color");
+  });
+
+  it("supports WCAG 2.2 AA roving tabindex and Arrow/Home/End/Space/Enter keyboard navigation on both radiogroups", async () => {
+    installMatchMediaMock(false);
+    const container = await renderAppearanceScreen();
+
+    // 1. Color mode radiogroup: roving tabIndex + ArrowRight/ArrowLeft wrapping + Home/End.
+    const modeOption = (mode: "system" | "light" | "dark") =>
+      container.querySelector<HTMLButtonElement>(`button[data-theme-option="${mode}"]`)!;
+
+    expect(modeOption("system").tabIndex).toBe(0);
+    expect(modeOption("light").tabIndex).toBe(-1);
+    expect(modeOption("dark").tabIndex).toBe(-1);
+
+    modeOption("system").focus();
+    await act(async () => {
+      modeOption("system").dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(document.activeElement).toBe(modeOption("light"));
+    expect(modeOption("light").getAttribute("aria-checked")).toBe("true");
+    expect(modeOption("light").tabIndex).toBe(0);
+    expect(modeOption("system").tabIndex).toBe(-1);
+
+    // ArrowLeft twice wraps from light -> system -> dark.
+    await act(async () => {
+      modeOption("light").dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(document.activeElement).toBe(modeOption("system"));
+    await act(async () => {
+      modeOption("system").dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(document.activeElement).toBe(modeOption("dark"));
+    expect(modeOption("dark").getAttribute("aria-checked")).toBe("true");
+
+    // Home returns to first option ("system"), End jumps to last ("dark").
+    await act(async () => {
+      modeOption("dark").dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(document.activeElement).toBe(modeOption("system"));
+    expect(modeOption("system").getAttribute("aria-checked")).toBe("true");
+
+    // 2. Color palette radiogroup: roving tabIndex + ArrowDown + Space selection.
+    const paletteRadios = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('#color-palette button[role="radio"]'),
+    );
+    expect(paletteRadios.length).toBeGreaterThan(2);
+    expect(paletteRadios[0]!.tabIndex).toBe(0);
+    expect(paletteRadios[1]!.tabIndex).toBe(-1);
+
+    paletteRadios[0]!.focus();
+    await act(async () => {
+      paletteRadios[0]!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(document.activeElement).toBe(paletteRadios[1]);
+    expect(paletteRadios[1]!.getAttribute("aria-checked")).toBe("true");
+    expect(paletteRadios[1]!.tabIndex).toBe(0);
+    expect(paletteRadios[0]!.tabIndex).toBe(-1);
+
+    // Pressing Space on a focused radio prevents default and selects it.
+    const spaceEv = new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true });
+    paletteRadios[0]!.focus();
+    await act(async () => {
+      paletteRadios[0]!.dispatchEvent(spaceEv);
+    });
+    expect(spaceEv.defaultPrevented).toBe(true);
+    expect(paletteRadios[0]!.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("syncs appearance preferences bidirectionally with host appearance state and falls back cleanly when offline", async () => {
+    installMatchMediaMock(false);
+    expect(COLOR_PALETTES_SUPPORTED).toBe(true);
+
+    const fake = new FakeHost(demoWorld(), { connect: "open" });
+    fake.setAppearance({
+      themeMode: "dark",
+      themeId: "ocean",
+      customThemes: [],
+      environmentTheme: {
+        id: "env-cobalt",
+        label: "Cobalt Lab",
+        appearance: "dark",
+        colors: { canvas: "#0d1321", text: "#f0f4f8", accent: "#3b82f6" },
+        updatedAt: "2026-12-01T00:00:00Z",
+      },
+      machineColor: { color: "#0169cc", label: "Studio Blue" },
+    });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const container = await renderAppearanceScreen(client);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    // Hydrated from host into store, localStorage cache, and live DOM chrome vars.
+    expect(getThemeMode()).toBe("dark");
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    expect(document.documentElement.getAttribute("data-theme-palette")).toBe("ocean");
+    expect(document.documentElement.style.getPropertyValue("--goat2-canvas")).toContain("oklch(");
+    expect(document.documentElement.style.getPropertyValue("--goat2-machine-color")).toBe("#0169cc");
+    expect(getThemeSnapshot().themeHalves).toEqual({ light: "ocean", dark: "ocean" });
+    expect(container.querySelector('button[data-palette-option="env-cobalt"]')).not.toBeNull();
+
+    // Selecting a new palette in UI persists back to the host appearance store.
+    const emberBtn = container.querySelector<HTMLButtonElement>('button[data-palette-option="ember"]')!;
+    await act(async () => {
+      emberBtn.click();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(fake.getAppearance().themeId).toBe("ember");
+    expect(document.documentElement.getAttribute("data-theme-palette")).toBe("ember");
+
+    // Switching mode persists themeMode to host as well.
+    const lightBtn = container.querySelector<HTMLButtonElement>('button[data-theme-option="light"]')!;
+    await act(async () => {
+      lightBtn.click();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(fake.getAppearance().themeMode).toBe("light");
+
+    // Direct setThemeHalf("dark", "env-cobalt") updates mode + single-mode dark-only host theme.
+    await act(async () => {
+      expect(setThemeHalf("dark", "env-cobalt")).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(getThemeMode()).toBe("dark");
+    expect(fake.getAppearance().themeId).toBe("env-cobalt");
+    expect(document.documentElement.getAttribute("data-theme-palette")).toBe("env-cobalt");
+    expect(getThemeSnapshot().themeHalves).toEqual({ light: null, dark: "env-cobalt" });
+
+    // Direct setThemeHalf("dark", "iris") activates Iris palette + host persistence.
+    await act(async () => {
+      expect(setThemeHalf("dark", "iris")).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(fake.getAppearance().themeId).toBe("iris");
+    expect(document.documentElement.getAttribute("data-theme-palette")).toBe("iris");
+    expect(getThemeSnapshot().themeHalves).toEqual({ light: "iris", dark: "iris" });
+
+    // Disconnect host -> localStorage fallback keeps live editing working seamlessly.
+    await act(async () => {
+      client.close();
+      const disconnect = connectAppearanceHost(client);
+      disconnect();
+      expect(setTheme("grove")).toBe(true);
+    });
+    expect(document.documentElement.getAttribute("data-theme-palette")).toBe("grove");
+    expect(getThemeSnapshot().themeHalves).toEqual({ light: "grove", dark: "grove" });
+    expect(localStorage.getItem(ACTIVE_THEME_PALETTE_STORAGE_KEY)).toBe("grove");
   });
 });

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DirectoryBrowse, Project, ThreadCard } from "@goat2/contracts-rs";
 import { openCommandPalette } from "../../../commandPaletteBus";
 import { __resetThemeStoreForTests, getThemeMode } from "../../hooks/useTheme";
+import { __resetAppearancePrefsForTests } from "../../hooks/useAppearancePrefs";
 import { setGoat2Navigator } from "../../npm/tanstack-react-router";
 import { threadEnvironment } from "../../state/threads";
 import {
@@ -100,7 +101,9 @@ describe("V1CommandPalette (G20 verbatim GOAT 1 CommandPalette)", () => {
 
   beforeEach(() => {
     vi.useFakeTimers();
+    localStorage.clear();
     __resetThemeStoreForTests();
+    __resetAppearancePrefsForTests();
     clearPalettePortStateForTests();
     setGoat2HostProjects([SAMPLE_PROJECT], null);
     mockMatchMedia(false);
@@ -186,6 +189,8 @@ describe("V1CommandPalette (G20 verbatim GOAT 1 CommandPalette)", () => {
     resetConfirmDialogForTests();
     setGoat2HostProjects([], null);
     __resetThemeStoreForTests();
+    __resetAppearancePrefsForTests();
+    localStorage.clear();
     vi.useRealTimers();
   });
 
@@ -432,6 +437,44 @@ describe("V1CommandPalette (G20 verbatim GOAT 1 CommandPalette)", () => {
     expect(getThemeMode()).toBe("dark");
     expect(document.documentElement.classList.contains("dark")).toBe(true);
     expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+  });
+
+  it("switches live color theme palettes through Cmd+K Change theme (COLOR_PALETTES_SUPPORTED = true)", async () => {
+    renderPalette();
+
+    await act(async () => {
+      dispatchKey(window, "k", { metaKey: true });
+    });
+    const palette = document.querySelector('[data-testid="command-palette"]')!;
+    const input = palette.querySelector("input")!;
+
+    await act(async () => {
+      setInputValue(input, ">Change theme");
+    });
+    const changeThemeOption = Array.from(palette.querySelectorAll('[role="option"]')).find((el) =>
+      el.textContent?.includes("Change theme"),
+    ) as HTMLElement | undefined;
+    expect(changeThemeOption).toBeDefined();
+
+    await act(async () => {
+      changeThemeOption!.click();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+
+    const refreshedPalette = document.querySelector('[data-testid="command-palette"]')!;
+    const groveOption = Array.from(refreshedPalette.querySelectorAll('[role="option"]')).find((el) =>
+      el.textContent?.includes("Grove"),
+    ) as HTMLElement | undefined;
+    expect(groveOption).toBeDefined();
+
+    await act(async () => {
+      groveOption!.click();
+    });
+
+    expect(document.documentElement.getAttribute("data-theme-palette")).toBe("grove");
+    expect(document.documentElement.style.getPropertyValue("--goat2-canvas")).toContain("oklch(");
   });
 
   it("finds live GOAT 2 bots and settings pages in search results", async () => {

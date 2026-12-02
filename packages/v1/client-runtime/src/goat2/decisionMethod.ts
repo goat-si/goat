@@ -67,8 +67,53 @@ const clampApprovalKind = (kind: string): ProviderRequestKind => {
   }
 };
 
-const isLocalInboxItem = (item: Goat2DecisionItem): boolean =>
-  item.machine === undefined && item.kind !== "usage_limit";
+const isInboxDecisionItem = (item: Goat2DecisionItem): boolean =>
+  item.kind !== "usage_limit";
+
+const remoteMachineHost = (item: Goat2DecisionItem): string | undefined =>
+  trimNonEmpty(item.machine?.nodeId) ?? trimNonEmpty(item.machine?.name);
+
+const matchesRemoteMachine = (item: Goat2DecisionItem, host: string): boolean => {
+  if (item.machine === undefined) return false;
+  const nodeId = trimNonEmpty(item.machine.nodeId);
+  const name = trimNonEmpty(item.machine.name);
+  return nodeId === host || name === host;
+};
+
+const matchesRequestedHost = (
+  item: Goat2DecisionItem,
+  host: string,
+  localEnvironmentId: string,
+): boolean =>
+  item.machine === undefined
+    ? host === localEnvironmentId
+    : matchesRemoteMachine(item, host);
+
+const snapshotHasRemoteHost = (
+  items: ReadonlyArray<Goat2DecisionItem>,
+  host: string,
+): boolean => items.some((item) => isInboxDecisionItem(item) && matchesRemoteMachine(item, host));
+
+const findInboxDecision = (
+  items: ReadonlyArray<Goat2DecisionItem>,
+  id: string,
+  requestedHost: string | undefined,
+  localEnvironmentId: string,
+): Goat2DecisionItem | undefined => {
+  if (requestedHost !== undefined) {
+    return items.find(
+      (item) =>
+        isInboxDecisionItem(item) &&
+        matchesRequestedHost(item, requestedHost, localEnvironmentId) &&
+        matchesDecisionId(item, id),
+    );
+  }
+  const localMatch = items.find(
+    (item) => isInboxDecisionItem(item) && item.machine === undefined && matchesDecisionId(item, id),
+  );
+  if (localMatch !== undefined) return localMatch;
+  return items.find((item) => isInboxDecisionItem(item) && matchesDecisionId(item, id));
+};
 
 const resync = (message: string): Stream.Stream<never, InboxResyncError> =>
   Stream.fail(new InboxResyncError({ message }));
@@ -115,13 +160,15 @@ export function projectGoat2DecisionItem(
   item: Goat2DecisionItem,
   environmentId: string,
 ): V1DecisionItem | null {
-  if (!isLocalInboxItem(item)) return null;
+  if (!isInboxDecisionItem(item)) return null;
   try {
     const rawFrom = item.from;
     const threadId = trimNonEmpty(rawFrom.threadId);
     const parentThreadId = trimNonEmpty(rawFrom.parentThreadId);
+    const host = remoteMachineHost(item);
     const from = {
       environmentId: EnvironmentId.make(environmentId),
+      ...(host !== undefined ? { host } : {}),
       ...(threadId !== undefined ? { threadId } : {}),
       ...(typeof rawFrom.threadTitle === "string" ? { threadTitle: rawFrom.threadTitle } : {}),
       ...(parentThreadId !== undefined ? { parentThreadId } : {}),
@@ -183,13 +230,21 @@ export function projectGoat2DecisionItem(
   }
 }
 
-const projectOpenLocalDecisions = (
+const projectOpenDecisions = (
   items: ReadonlyArray<Goat2DecisionItem>,
   environmentId: string,
+  requestedHosts?: ReadonlyArray<string>,
 ): Array<V1DecisionItem> => {
   const projected: Array<V1DecisionItem> = [];
+  const hasHostFilter = requestedHosts !== undefined && requestedHosts.length > 0;
   for (const item of items) {
-    if (!isLocalInboxItem(item) || item.status !== "open") continue;
+    if (!isInboxDecisionItem(item) || item.status !== "open") continue;
+    if (
+      hasHostFilter &&
+      !requestedHosts.some((host) => matchesRequestedHost(item, host, environmentId))
+    ) {
+      continue;
+    }
     const decoded = projectGoat2DecisionItem(item, environmentId);
     if (decoded !== null) projected.push(decoded);
   }
@@ -420,7 +475,7 @@ export function subscribeGoat2Decisions(wire: Wire, _input: unknown): Stream.Str
       entry.activeSubscribers += 1;
       return resilientInboxSnapshots(wire, hello.environmentId).pipe(
         Stream.map((snapshot): DecisionFeed => ({
-          items: projectOpenLocalDecisions(snapshot.items, snapshot.environmentId),
+          items: projectOpenDecisions(snapshot.items, snapshot.environmentId),
         })),
         Stream.ensuring(Effect.sync(() => { entry.activeSubscribers = Math.max(0, entry.activeSubscribers - 1); })),
       );
@@ -446,16 +501,22 @@ export function listGoat2Decisions(
     addHost(input.host);
     if (input.hosts !== undefined) for (const host of input.hosts) addHost(host);
 
-    const unavailableHosts = requestedHosts
-      .filter((host) => host !== hello.environmentId)
-      .map((host) => ({ host, code: "host_unavailable", message: FOREIGN_HOST_MESSAGE }));
-    const includesLocal = requestedHosts.length === 0 || requestedHosts.includes(hello.environmentId);
-    if (!includesLocal || (input.status !== undefined && input.status !== "open")) {
+    if (input.status !== undefined && input.status !== "open") {
+      if (requestedHosts.length === 0) {
+        return { items: [], unavailableHosts: [], truncated: false };
+      }
+      const snapshot = yield* readInboxSnapshot(wire);
+      const unavailableHosts = requestedHosts
+        .filter((host) => host !== hello.environmentId && !snapshotHasRemoteHost(snapshot.items, host))
+        .map((host) => ({ host, code: "host_unavailable", message: FOREIGN_HOST_MESSAGE }));
       return { items: [], unavailableHosts, truncated: false };
     }
 
     const snapshot = yield* readInboxSnapshot(wire);
-    const filtered = projectOpenLocalDecisions(snapshot.items, snapshot.environmentId);
+    const unavailableHosts = requestedHosts
+      .filter((host) => host !== hello.environmentId && !snapshotHasRemoteHost(snapshot.items, host))
+      .map((host) => ({ host, code: "host_unavailable", message: FOREIGN_HOST_MESSAGE }));
+    const filtered = projectOpenDecisions(snapshot.items, snapshot.environmentId, requestedHosts);
     const items = input.limit !== undefined ? filtered.slice(0, input.limit) : filtered;
     const truncated = input.limit !== undefined && filtered.length > input.limit;
     return { items, unavailableHosts, truncated };
@@ -468,11 +529,17 @@ export function getGoat2Decision(
 ): Effect.Effect<V1DecisionItem, unknown> {
   return Effect.gen(function* () {
     const hello = yield* wire.hello;
-    if (input.host !== undefined && input.host !== hello.environmentId) {
-      return yield* Effect.fail(foreignHostFailure(input.host));
-    }
+    const requestedHost = trimNonEmpty(input.host);
     const snapshot = yield* readInboxSnapshot(wire);
-    const raw = snapshot.items.find((item) => isLocalInboxItem(item) && matchesDecisionId(item, input.id));
+    const raw = findInboxDecision(snapshot.items, input.id, requestedHost, hello.environmentId);
+    if (
+      raw === undefined &&
+      requestedHost !== undefined &&
+      requestedHost !== hello.environmentId &&
+      !snapshotHasRemoteHost(snapshot.items, requestedHost)
+    ) {
+      return yield* Effect.fail(foreignHostFailure(requestedHost));
+    }
     const projected = raw !== undefined ? projectGoat2DecisionItem(raw, snapshot.environmentId) : null;
     if (projected === null) {
       return yield* Effect.fail(
@@ -489,12 +556,17 @@ export function answerGoat2Decision(
 ): Effect.Effect<V1DecisionItem, unknown> {
   return Effect.gen(function* () {
     const hello = yield* wire.hello;
-    if (input.host !== undefined && input.host !== hello.environmentId) {
-      return yield* Effect.fail(foreignHostFailure(input.host));
-    }
-
+    const requestedHost = trimNonEmpty(input.host);
     const snapshot = yield* readInboxSnapshot(wire);
-    const raw = snapshot.items.find((item) => isLocalInboxItem(item) && matchesDecisionId(item, input.id));
+    const raw = findInboxDecision(snapshot.items, input.id, requestedHost, hello.environmentId);
+    if (requestedHost !== undefined && requestedHost !== hello.environmentId && raw === undefined) {
+      if (!snapshotHasRemoteHost(snapshot.items, requestedHost)) {
+        return yield* Effect.fail(foreignHostFailure(requestedHost));
+      }
+      return yield* Effect.fail(
+        new OrchestratorMcpFailure({ code: "not_found", message: `Decision ${input.id} not found.` }),
+      );
+    }
     if (raw?.truncated === true) {
       return yield* Effect.fail(
         new OrchestratorMcpFailure({
@@ -544,7 +616,11 @@ export function answerGoat2Decision(
     return Schema.decodeUnknownSync(V1DecisionItem)({
       id: input.id,
       source: input.optionId !== undefined ? "decision" : "pending_request",
-      from: { environmentId: EnvironmentId.make(hello.environmentId), threadId: target.threadId },
+      from: {
+        environmentId: EnvironmentId.make(hello.environmentId),
+        ...(requestedHost !== undefined && requestedHost !== hello.environmentId ? { host: requestedHost } : {}),
+        threadId: target.threadId,
+      },
       title: "Request",
       context: "",
       options: [],

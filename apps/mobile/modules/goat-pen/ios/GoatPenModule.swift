@@ -18,10 +18,12 @@ private func makeIdentity(_ secret: Data) throws -> MobileIdentity {
   return id
 }
 private func failed() -> NSError { NSError(domain: "GoatPen", code: 1, userInfo: [NSLocalizedDescriptionKey: "invalid native Pen result"]) }
-// penbridge.RefusedCode starts the message of a node's 4401 refusal (gomobile puts err.Error() in the description).
+// penbridge.RefusedCode (4401) and penbridge.OverCapCode (4430) start the message of those open failures.
 private func openFailure(_ error: Error) -> (String, String) {
   let message = error.localizedDescription
-  return (message.hasPrefix("ERR_PEN_REFUSED: ") ? "ERR_PEN_REFUSED" : "ERR_PEN_OPEN", message)
+  if message.hasPrefix("ERR_PEN_REFUSED: ") { return ("ERR_PEN_REFUSED", message) }
+  if message.hasPrefix("ERR_PEN_OVER_CAP: ") { return ("ERR_PEN_OVER_CAP", message) }
+  return ("ERR_PEN_OPEN", message)
 }
 private func normalizeFilePath(_ raw: String) -> String {
   if raw.hasPrefix("file://"), let url = URL(string: raw), url.isFileURL {
@@ -141,13 +143,21 @@ public class GoatPenModule: Module {
         }
       }
     }
-    AsyncFunction("sendText") { (id: String, text: String) throws in
+    AsyncFunction("sendText") { (id: String, text: String, promise: Promise) in
       self.lock.lock(); let socket = self.sockets[id]; self.lock.unlock()
-      guard let socket else { throw failed() }; try socket.sendText(text)
+      guard let socket else { promise.reject(failed()); return }
+      DispatchQueue.global(qos: .utility).async {
+        do { try socket.sendText(text); promise.resolve(nil) }
+        catch { promise.reject("ERR_PEN_SEND", error.localizedDescription) }
+      }
     }
-    AsyncFunction("closeSocket") { (id: String, code: Int, reason: String) throws in
+    AsyncFunction("closeSocket") { (id: String, code: Int, reason: String, promise: Promise) in
       self.lock.lock(); let socket = self.sockets[id]; self.lock.unlock()
-      if let socket { try socket.close(code, reason: reason) }
+      guard let socket else { promise.resolve(nil); return }
+      DispatchQueue.global(qos: .utility).async {
+        do { try socket.close(code, reason: reason); promise.resolve(nil) }
+        catch { promise.reject("ERR_PEN_CLOSE", error.localizedDescription) }
+      }
     }
     AsyncFunction("fetchToSink") { (options: [String: Any], promise: Promise) in
       guard let requestId = options["requestId"] as? String, !requestId.isEmpty else { promise.reject(failed()); return }

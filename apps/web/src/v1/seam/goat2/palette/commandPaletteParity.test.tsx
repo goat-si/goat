@@ -27,6 +27,7 @@ import {
   getThemeMode,
   setThemeHalf,
 } from "../../hooks/useTheme";
+import { __resetAppearancePrefsForTests } from "../../hooks/useAppearancePrefs";
 import {
   useThreadActionMenu,
   type ThreadActionMenuResult,
@@ -205,7 +206,9 @@ describe("Command Palette Parity: Per-Thread Actions, Project Pin/Update, and De
 
   beforeEach(() => {
     setupJsdomMeasurements();
+    localStorage.clear();
     __resetThemeStoreForTests();
+    __resetAppearancePrefsForTests();
     __resetClientSettingsForTests();
     clearPalettePortStateForTests();
     resetConfirmDialogForTests();
@@ -225,6 +228,8 @@ describe("Command Palette Parity: Per-Thread Actions, Project Pin/Update, and De
     resetConfirmDialogForTests();
     __resetClientSettingsForTests();
     __resetThemeStoreForTests();
+    __resetAppearancePrefsForTests();
+    localStorage.clear();
     appAtomRegistry.set(timelineHostAtom, null);
     setGoat2HostProjects([], null);
     vi.restoreAllMocks();
@@ -589,24 +594,25 @@ describe("Command Palette Parity: Per-Thread Actions, Project Pin/Update, and De
       uninstall();
     });
 
-    it("does not silently drop single-mode named color palettes in setThemeHalf", () => {
+    it("applies single-mode named color palettes in setThemeHalf and rejects unknown palette ids cleanly", () => {
       const toastSpy = vi.spyOn(toastManager, "add");
       expect(getThemeMode()).toBe("system");
 
-      // Single-mode named palette (e.g. Iris, dark-only) must NOT silently switch to dark mode.
+      // Single-mode named palette (Iris, dark-only) activates dark mode + Iris palette tokens.
       const saved = setThemeHalf("dark", "iris");
       expect(saved).toBe(true);
-      expect(getThemeMode()).toBe("system");
-      expect(toastSpy).toHaveBeenCalledWith(
-        expect.objectContaining({
-          type: "info",
-          title: "Color palettes are not available yet",
-        }),
-      );
+      expect(getThemeMode()).toBe("dark");
+      expect(document.documentElement.getAttribute("data-theme-palette")).toBe("iris");
+      expect(document.documentElement.style.getPropertyValue("--goat2-canvas")).not.toBe("");
+      expect(toastSpy).not.toHaveBeenCalled();
+
+      // Unknown palette id returns false cleanly without corrupting mode.
+      expect(setThemeHalf("light", "nonexistent-palette")).toBe(false);
+      expect(getThemeMode()).toBe("dark");
 
       // Standard appearance mode still works.
-      expect(setThemeHalf("dark", "dark")).toBe(true);
-      expect(getThemeMode()).toBe("dark");
+      expect(setThemeHalf("light", "light")).toBe(true);
+      expect(getThemeMode()).toBe("light");
     });
 
     it("hides dead actions in Cmd+K, gates Restart agent session to running threads, shows per-thread actions, and omits remote Setup Required badges in Add project", async () => {
@@ -662,12 +668,11 @@ describe("Command Palette Parity: Per-Thread Actions, Project Pin/Update, and De
       const palette = document.querySelector('[data-testid="command-palette"]')!;
       const input = palette.querySelector("input")!;
 
-      // Dead actions must be hidden.
+      // Dead actions must be hidden; Change theme IS live (COLOR_PALETTES_SUPPORTED = true).
       for (const query of [
         ">View activity",
         ">Continue on SSH",
         ">Liquid Glass",
-        ">Change theme",
         ">Restart agent session",
       ]) {
         await act(async () => {
@@ -679,9 +684,17 @@ describe("Command Palette Parity: Per-Thread Actions, Project Pin/Update, and De
         expect(optionsText).not.toContain("View activity");
         expect(optionsText).not.toContain("Continue on SSH host");
         expect(optionsText).not.toContain("Toggle Liquid Glass");
-        expect(optionsText).not.toContain("Change theme");
         expect(optionsText).not.toContain("Restart agent session");
       }
+
+      // Change theme IS present in Cmd+K and exposes built-in color palettes.
+      await act(async () => {
+        setInputValue(input, ">Change theme");
+      });
+      const changeThemeOption = Array.from(palette.querySelectorAll('[role="option"]')).find((el) =>
+        el.textContent?.includes("Change theme"),
+      ) as HTMLElement | undefined;
+      expect(changeThemeOption).toBeDefined();
 
       // Per-thread actions ARE present on active thread and execute live host commands!
       await act(async () => {

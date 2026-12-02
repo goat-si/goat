@@ -1,27 +1,39 @@
 // Seam (lane F, wp7 / Wave 6-W3): replaces v1 apps/web/src/hooks/useTheme.ts @916b5ccc1b2.
-// Reactive theme store ("system" | "light" | "dark") persisted under localStorage["goat2:theme"],
-// following window.matchMedia("(prefers-color-scheme: dark)") when mode is "system", and syncing
-// document.documentElement (.dark class, data-theme, data-theme-mode, color-scheme) so both
-// GOAT 2's shell CSS and lifted [data-v1] @variant dark rules switch live together.
+// Reactive theme store ("system" | "light" | "dark") + color theme palette bridge persisted via
+// host appearance sync with localStorage["goat2:theme"] cache fallback, following
+// window.matchMedia("(prefers-color-scheme: dark)") when mode is "system", and syncing
+// document.documentElement (.dark class, data-theme, data-theme-mode, color-scheme, palette CSS vars)
+// so both GOAT 2's shell CSS and lifted [data-v1] @variant dark rules switch live together.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { useSyncExternalStore } from "react";
-import { toastManager } from "../../components/ui/toast";
+import {
+  getAppearancePaletteState,
+  getPaletteSupportedModes,
+  isKnownThemePaletteId,
+  registerAppearanceDomHooks,
+  setActiveThemePalette,
+  subscribeAppearancePalette,
+  syncThemeModeToHost,
+} from "../goat2/appearanceHostSync.ts";
+import { DEFAULT_THEME_PALETTE_ID } from "../goat2/appearanceThemeImport.ts";
 
 export type ThemeMode = "system" | "light" | "dark";
 export type ResolvedAppearance = "light" | "dark";
 
 export const THEME_STORAGE_KEY = "goat2:theme";
-/** Named color palettes (Ember, Iris, etc.) are not yet installed in GOAT 2's theme token engine. */
-export const COLOR_PALETTES_SUPPORTED: boolean = false;
+/** Built-in, imported custom, and host environment color palettes are live across shell chrome and v1 surfaces. */
+export const COLOR_PALETTES_SUPPORTED: boolean = true;
 /** Liquid Glass window/surface preset is not applied by GOAT 2's shell yet. */
 export const LIQUID_GLASS_SUPPORTED: boolean = false;
 const MEDIA_QUERY = "(prefers-color-scheme: dark)";
+
+export type ThemeHalves = Readonly<Record<ResolvedAppearance, string | null>>;
 
 export interface ThemeSnapshot {
   readonly theme: ThemeMode;
   readonly resolvedTheme: ResolvedAppearance;
   readonly systemDark: boolean;
-  readonly themeHalves: null;
+  readonly themeHalves: ThemeHalves | null;
 }
 
 const DEFAULT_THEME_MODE: ThemeMode = "system";
@@ -42,6 +54,7 @@ let lastResolvedAppearance: ResolvedAppearance | null = null;
 let boundMediaQueryList: MediaQueryList | null = null;
 let mediaChangeHandler: (() => void) | null = null;
 let storageEventBound = false;
+let paletteUnsubscribe: (() => void) | null = null;
 
 function parseThemeMode(raw: string | null | undefined): ThemeMode | null {
   if (raw === "system" || raw === "light" || raw === "dark") return raw;
@@ -73,6 +86,26 @@ function resolveAppearance(mode: ThemeMode, systemDark: boolean): ResolvedAppear
   if (mode === "dark") return "dark";
   if (mode === "light") return "light";
   return systemDark ? "dark" : "light";
+}
+
+function computeThemeHalves(): ThemeHalves | null {
+  const { activePaletteId } = getAppearancePaletteState();
+  if (!activePaletteId || activePaletteId === DEFAULT_THEME_PALETTE_ID) {
+    return null;
+  }
+  const modes = getPaletteSupportedModes(activePaletteId);
+  if (modes && modes.length === 1) {
+    return modes[0] === "dark"
+      ? { light: null, dark: activePaletteId }
+      : { light: activePaletteId, dark: null };
+  }
+  return { light: activePaletteId, dark: activePaletteId };
+}
+
+function themeHalvesEqual(a: ThemeHalves | null, b: ThemeHalves | null): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  return a.light === b.light && a.dark === b.dark;
 }
 
 function applyThemeToDocument(mode: ThemeMode, resolved: ResolvedAppearance): void {
@@ -133,6 +166,13 @@ function ensureEnvironmentListeners(): void {
     window.addEventListener("storage", handleStorageEvent);
     storageEventBound = true;
   }
+  if (paletteUnsubscribe === null) {
+    paletteUnsubscribe = subscribeAppearancePalette(() => {
+      const previous = cachedSnapshot;
+      const next = computeSnapshot();
+      emitChanges(previous, next);
+    });
+  }
 }
 
 function computeSnapshot(): ThemeSnapshot {
@@ -141,11 +181,13 @@ function computeSnapshot(): ThemeSnapshot {
   const mode = currentMode ?? (currentMode = readStoredThemeMode());
   const systemDark = readSystemDark();
   const resolvedTheme = resolveAppearance(mode, systemDark);
+  const themeHalves = computeThemeHalves();
   if (
     cachedSnapshot !== null &&
     cachedSnapshot.theme === mode &&
     cachedSnapshot.resolvedTheme === resolvedTheme &&
-    cachedSnapshot.systemDark === systemDark
+    cachedSnapshot.systemDark === systemDark &&
+    themeHalvesEqual(cachedSnapshot.themeHalves, themeHalves)
   ) {
     return cachedSnapshot;
   }
@@ -153,22 +195,23 @@ function computeSnapshot(): ThemeSnapshot {
     theme: mode,
     resolvedTheme,
     systemDark,
-    themeHalves: null,
+    themeHalves,
   };
   return cachedSnapshot;
 }
 
 function emitChanges(previousSnapshot: ThemeSnapshot | null, nextSnapshot: ThemeSnapshot): void {
-  const modeOrSystemChanged =
+  const modeOrPaletteChanged =
     previousSnapshot === null ||
     previousSnapshot.theme !== nextSnapshot.theme ||
     previousSnapshot.systemDark !== nextSnapshot.systemDark ||
-    previousSnapshot.resolvedTheme !== nextSnapshot.resolvedTheme;
+    previousSnapshot.resolvedTheme !== nextSnapshot.resolvedTheme ||
+    !themeHalvesEqual(previousSnapshot.themeHalves, nextSnapshot.themeHalves);
   const resolvedChanged =
     lastResolvedAppearance !== null && lastResolvedAppearance !== nextSnapshot.resolvedTheme;
   lastResolvedAppearance = nextSnapshot.resolvedTheme;
 
-  if (modeOrSystemChanged) {
+  if (modeOrPaletteChanged) {
     for (const listener of themeListeners) listener();
   }
   if (resolvedChanged) {
@@ -182,6 +225,34 @@ function refreshFromEnvironment(): ThemeSnapshot {
   applyThemeToDocument(next.theme, next.resolvedTheme);
   emitChanges(previous, next);
   return next;
+}
+
+function commitModeChange(
+  normalized: ThemeMode,
+  options?: { readonly syncHost?: boolean },
+): boolean {
+  const previous = cachedSnapshot ?? getThemeSnapshot();
+  currentMode = normalized;
+  let persisted = true;
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, normalized);
+    } catch {
+      persisted = false;
+    }
+  }
+  const snapshot = computeSnapshot();
+  applyThemeToDocument(snapshot.theme, snapshot.resolvedTheme);
+  emitChanges(previous, snapshot);
+  if (options?.syncHost !== false) {
+    syncThemeModeToHost(normalized);
+  }
+  return persisted;
+}
+
+/** Applies a host-provided theme mode without echoing a write back to the host. */
+export function applyHostThemeMode(mode: ThemeMode): void {
+  commitModeChange(mode, { syncHost: false });
 }
 
 /** Syncs the stored theme and OS color-scheme listener to document.documentElement immediately. */
@@ -202,49 +273,52 @@ export function getThemeMode(): ThemeMode {
   return getThemeSnapshot().theme;
 }
 
-/** Updates theme mode, applies DOM classes/attributes immediately, and persists to localStorage.
- * Returns false if localStorage persistence threw (e.g. SecurityError / QuotaExceededError),
- * while still applying the appearance live for the current session. */
+/** Updates theme mode or activates a named color palette, applies DOM classes/tokens immediately,
+ * persists to localStorage cache, and syncs to the connected host. */
 export function setTheme(next: ThemeMode | (string & {})): boolean {
   const parsed = parseThemeMode(next);
-  if (parsed === null) {
-    // Named color palettes (e.g. Ember/Iris) are not yet installed in GOAT 2's theme token engine;
-    // inform the user honestly instead of silently doing nothing.
-    toastManager.add({
-      type: "info",
-      title: "Color palettes are not available yet",
-      description: "Switch between System, Light, and Dark in Settings › Appearance.",
-    });
-    return true;
-  }
-  const normalized = parsed;
-  const previous = cachedSnapshot ?? getThemeSnapshot();
-  currentMode = normalized;
-  let persisted = true;
-  if (typeof window !== "undefined") {
-    try {
-      window.localStorage.setItem(THEME_STORAGE_KEY, normalized);
-    } catch {
-      persisted = false;
+  if (parsed !== null) {
+    const previous = cachedSnapshot ?? getThemeSnapshot();
+    const { activePaletteId } = getAppearancePaletteState();
+    // Lifted CommandPaletteThemeItems selects Default palette by calling setTheme(appearanceMode)
+    // with the already-active mode; reset the active palette cleanly in that case while preserving
+    // an active palette when switching between Light / Dark / System modes.
+    if (parsed === previous.theme && activePaletteId !== DEFAULT_THEME_PALETTE_ID) {
+      return setActiveThemePalette(DEFAULT_THEME_PALETTE_ID);
     }
+    return commitModeChange(parsed, { syncHost: true });
   }
-  const snapshot = computeSnapshot();
-  applyThemeToDocument(snapshot.theme, snapshot.resolvedTheme);
-  emitChanges(previous, snapshot);
-  return persisted;
+  const candidate = next.trim();
+  if (candidate === DEFAULT_THEME_PALETTE_ID) {
+    return setActiveThemePalette(DEFAULT_THEME_PALETTE_ID);
+  }
+  if (isKnownThemePaletteId(candidate)) {
+    return setActiveThemePalette(candidate);
+  }
+  return false;
 }
 
 export function setAppearanceMode(next: ThemeMode): boolean {
-  return setTheme(next);
+  return commitModeChange(next, { syncHost: true });
 }
 
 export function setThemeHalf(mode: ResolvedAppearance, themeId: string): boolean {
-  if (parseThemeMode(themeId) === null) {
-    // Single-mode named color palettes (e.g. Iris) are not installed in GOAT 2's token engine;
-    // delegate to setTheme(themeId) to show an honest toast rather than silently dropping the palette.
-    return setTheme(themeId);
+  const parsedMode = parseThemeMode(themeId);
+  if (parsedMode !== null) {
+    return commitModeChange(mode, { syncHost: true });
   }
-  return setTheme(mode);
+  const candidate = themeId.trim();
+  if (candidate === DEFAULT_THEME_PALETTE_ID) {
+    const modeOk = commitModeChange(mode, { syncHost: true });
+    const paletteOk = setActiveThemePalette(DEFAULT_THEME_PALETTE_ID);
+    return modeOk && paletteOk;
+  }
+  if (isKnownThemePaletteId(candidate)) {
+    const modeOk = commitModeChange(mode, { syncHost: true });
+    const paletteOk = setActiveThemePalette(candidate);
+    return modeOk && paletteOk;
+  }
+  return false;
 }
 
 export function subscribeTheme(listener: () => void): () => void {
@@ -280,6 +354,11 @@ export function useRenderedAppearance(): ResolvedAppearance {
   );
 }
 
+registerAppearanceDomHooks({
+  applyHostThemeMode,
+  getResolvedAppearance: getRenderedAppearance,
+});
+
 // P3-W (lifted RightPanelTabs.tsx reads resolvedTheme for file tab icons).
 // P3-F (lifted FontViewer / DocumentPages read theme, resolvedTheme, and themeHalves).
 // G20 (lifted CommandPalette & CommandPaletteThemeItems read appearanceMode, setAppearanceMode, setThemeHalf).
@@ -291,7 +370,7 @@ export function useTheme(): {
   readonly setTheme: (next: ThemeMode | (string & {})) => boolean;
   readonly setAppearanceMode: (next: ThemeMode) => boolean;
   readonly setThemeHalf: (mode: ResolvedAppearance, themeId: string) => boolean;
-  readonly themeHalves: Readonly<Record<ResolvedAppearance, string | null>> | null;
+  readonly themeHalves: ThemeHalves | null;
 } {
   const snapshot = useSyncExternalStore(
     subscribeTheme,
@@ -313,6 +392,10 @@ export function useTheme(): {
 /** Test-only reset to clear cached state and rebind matchMedia between tests. */
 export function __resetThemeStoreForTests(): void {
   detachMediaListener();
+  if (paletteUnsubscribe !== null) {
+    paletteUnsubscribe();
+    paletteUnsubscribe = null;
+  }
   if (storageEventBound && typeof window !== "undefined" && typeof window.removeEventListener === "function") {
     window.removeEventListener("storage", handleStorageEvent);
     storageEventBound = false;

@@ -25,8 +25,12 @@ class GoatPenModule : Module() {
   private fun encode(b: ByteArray): String = Base64.encodeToString(b, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
   private fun makeIdentity(secret: ByteArray) = Penbridge.makeIdentity(secret)
   private data class Target(val id: mobile.Identity, val node: mobile.Node, val service: String, val timeout: Long)
-  // penbridge.RefusedCode starts the message of a node's 4401 refusal (gomobile puts err.Error() in the message).
-  private fun openCode(e: Exception) = if (e.message?.startsWith("ERR_PEN_REFUSED: ") == true) "ERR_PEN_REFUSED" else "ERR_PEN_OPEN"
+  // penbridge.RefusedCode (4401) and penbridge.OverCapCode (4430) start the message of those open failures.
+  private fun openCode(e: Exception) = when {
+    e.message?.startsWith("ERR_PEN_REFUSED: ") == true -> "ERR_PEN_REFUSED"
+    e.message?.startsWith("ERR_PEN_OVER_CAP: ") == true -> "ERR_PEN_OVER_CAP"
+    else -> "ERR_PEN_OPEN"
+  }
   private fun normalizeFilePath(raw: String): String =
     if (raw.startsWith("file://")) Uri.parse(raw).path ?: raw else raw
   private fun encodeHeaders(raw: Any?): String {
@@ -114,12 +118,21 @@ class GoatPenModule : Module() {
         finally { synchronized(lock) { if (opens[requestId] === op) opens.remove(requestId) } }
       }
     }
-    AsyncFunction("sendText") { id: String, text: String ->
-      val socket = synchronized(lock) { sockets[id] } ?: error("unknown socket")
-      socket.sendText(text)
+    AsyncFunction("sendText") { id: String, text: String, promise: Promise ->
+      val socket = synchronized(lock) { sockets[id] }
+      if (socket == null) { promise.reject("ERR_PEN_SEND", "unknown socket", null); return@AsyncFunction }
+      readers.execute {
+        try { socket.sendText(text); promise.resolve(null) }
+        catch (e: Exception) { promise.reject("ERR_PEN_SEND", e.message, e) }
+      }
     }
-    AsyncFunction("closeSocket") { id: String, code: Int, reason: String ->
-      synchronized(lock) { sockets[id] }?.close(code.toLong(), reason); Unit
+    AsyncFunction("closeSocket") { id: String, code: Int, reason: String, promise: Promise ->
+      val socket = synchronized(lock) { sockets[id] }
+      if (socket == null) { promise.resolve(null); return@AsyncFunction }
+      readers.execute {
+        try { socket.close(code.toLong(), reason); promise.resolve(null) }
+        catch (e: Exception) { promise.reject("ERR_PEN_CLOSE", e.message, e) }
+      }
     }
     AsyncFunction("fetchToSink") { options: Map<String, Any>, promise: Promise ->
       val requestId = options["requestId"] as String

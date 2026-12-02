@@ -6,6 +6,7 @@ import "./v1/index.css";
 import "./v1/seam/v1-entry.css";
 import { initializeAppearance, V1I18n } from "@v1/surfaces";
 import { App } from "./App.tsx";
+import { RootErrorBoundary } from "./components/RootErrorBoundary.tsx";
 import { HostProvider, createHostFromLocation } from "./host/HostProvider.tsx";
 import { guardDomAgainstPageTranslation } from "./lib/pageTranslationGuard.ts";
 import { UiStore } from "./ui-state/uiState.ts";
@@ -27,9 +28,11 @@ if (new URLSearchParams(location.search).has("v1fixture")) {
 } else {
   createRoot(rootEl).render(
     <StrictMode>
-      <HostProvider value={host}>
-        <V1I18n><App ui={ui} scene={scene} /></V1I18n>
-      </HostProvider>
+      <RootErrorBoundary>
+        <HostProvider value={host}>
+          <V1I18n><App ui={ui} scene={scene} /></V1I18n>
+        </HostProvider>
+      </RootErrorBoundary>
     </StrictMode>,
   );
 }

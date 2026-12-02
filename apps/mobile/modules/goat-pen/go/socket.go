@@ -25,6 +25,23 @@ const maxMessageBytes = 8 * 1024 * 1024
 // GoatWebSocketModule.swift:48 @ 916b5ccc1b2), until the contracts define a host-to-client bound the host enforces.
 const maxReceiveBytes = 128 * 1024 * 1024
 
+// defaultWriteTimeout bounds any single WebSocket write so a stalled cellular link fails cleanly instead of freezing
+// socket ops forever.
+const defaultWriteTimeout = 15 * time.Second
+
+// writeQueueSize bounds pending FIFO text writes waiting for the socket's write worker.
+const writeQueueSize = 64
+
+var (
+	errWriteTimeout = errors.New("penbridge: write timeout")
+	errSocketClosed = errors.New("penbridge: socket closed")
+)
+
+type writeReq struct {
+	text string
+	res  chan error
+}
+
 type streamIO struct {
 	stream    *mobile.Stream
 	pending   []byte
@@ -73,10 +90,104 @@ func (a dummyAddr) String() string  { return string(a) }
 
 // Socket is a text-only WebSocket over a Pen stream.
 type Socket struct {
-	conn      *websocket.Conn
-	writeMu   sync.Mutex
+	conn         *websocket.Conn
+	writeTimeout time.Duration
+
+	writeCtx    context.Context
+	writeCancel context.CancelFunc
+	writes      chan writeReq
+	writerDone  chan struct{}
+
+	writeStateMu sync.Mutex
+	writeErr     error
+
 	closeOnce sync.Once
 	closeErr  error
+}
+
+func newSocket(c *websocket.Conn, writeTimeout time.Duration) *Socket {
+	if writeTimeout <= 0 {
+		writeTimeout = defaultWriteTimeout
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &Socket{
+		conn:         c,
+		writeTimeout: writeTimeout,
+		writeCtx:     ctx,
+		writeCancel:  cancel,
+		writes:       make(chan writeReq, writeQueueSize),
+		writerDone:   make(chan struct{}),
+	}
+	go s.writeLoop()
+	return s
+}
+
+func (s *Socket) abortWrites(err error) {
+	if err == nil {
+		err = errSocketClosed
+	}
+	s.writeStateMu.Lock()
+	if s.writeErr == nil {
+		s.writeErr = err
+	}
+	s.writeStateMu.Unlock()
+	s.writeCancel()
+}
+
+func (s *Socket) terminalWriteErr() error {
+	s.writeStateMu.Lock()
+	defer s.writeStateMu.Unlock()
+	if s.writeErr != nil {
+		return s.writeErr
+	}
+	return errSocketClosed
+}
+
+func (s *Socket) writeOne(text string) error {
+	ctx, cancel := context.WithTimeout(s.writeCtx, s.writeTimeout)
+	defer cancel()
+	err := s.conn.Write(ctx, websocket.MessageText, []byte(text))
+	if err != nil && errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%w: %w", errWriteTimeout, err)
+	}
+	return err
+}
+
+func (s *Socket) drainWrites(err error) {
+	for {
+		select {
+		case req := <-s.writes:
+			req.res <- err
+		default:
+			return
+		}
+	}
+}
+
+func (s *Socket) writeLoop() {
+	defer close(s.writerDone)
+	for {
+		select {
+		case <-s.writeCtx.Done():
+			s.drainWrites(s.terminalWriteErr())
+			return
+		case req := <-s.writes:
+			err := s.writeOne(req.text)
+			req.res <- err
+			if err != nil {
+				s.abortWrites(err)
+				_ = s.conn.CloseNow()
+				s.drainWrites(err)
+				return
+			}
+		}
+	}
+}
+
+func (s *Socket) closeNow() {
+	s.abortWrites(errSocketClosed)
+	_ = s.conn.CloseNow()
+	<-s.writerDone
 }
 
 // OpenSocket dials the named service and upgrades its stream to a WebSocket.
@@ -102,7 +213,7 @@ func (o *Op) OpenSocket(id *mobile.Identity, node *mobile.Node, service, path st
 		if err != nil {
 			return openResult{err: err}
 		}
-		return openResult{value: socket, close: func() { socket.conn.CloseNow() }}
+		return openResult{value: socket, close: func() { socket.closeNow() }}
 	})
 	if err != nil {
 		return nil, err
@@ -111,6 +222,10 @@ func (o *Op) OpenSocket(id *mobile.Identity, node *mobile.Node, service, path st
 }
 
 func openSocket(ctx context.Context, stream io.ReadWriteCloser, host, path string) (*Socket, error) {
+	return openSocketWithTimeout(ctx, stream, host, path, defaultWriteTimeout)
+}
+
+func openSocketWithTimeout(ctx context.Context, stream io.ReadWriteCloser, host, path string, writeTimeout time.Duration) (*Socket, error) {
 	if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") {
 		stream.Close()
 		return nil, errors.New("penbridge: invalid websocket path")
@@ -131,30 +246,71 @@ func openSocket(ctx context.Context, stream io.ReadWriteCloser, host, path strin
 		return nil, fmt.Errorf("penbridge: websocket handshake: %w", err)
 	}
 	c.SetReadLimit(maxReceiveBytes)
-	return &Socket{conn: c}, nil
+	return newSocket(c, writeTimeout), nil
 }
 
-// SendText sends one UTF-8 text message. Concurrent calls are serialized.
-func (s *Socket) SendText(text string) error {
+func (s *Socket) enqueueWrite(text string) (<-chan error, error) {
 	if len(text) > maxMessageBytes {
-		return errors.New("penbridge: message exceeds 8 MiB")
+		return nil, errors.New("penbridge: message exceeds 8 MiB")
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	return s.conn.Write(context.Background(), websocket.MessageText, []byte(text))
+	select {
+	case <-s.writeCtx.Done():
+		return nil, s.terminalWriteErr()
+	default:
+	}
+	req := writeReq{text: text, res: make(chan error, 1)}
+	timer := time.NewTimer(s.writeTimeout)
+	defer timer.Stop()
+	select {
+	case <-s.writeCtx.Done():
+		return nil, s.terminalWriteErr()
+	case s.writes <- req:
+		return req.res, nil
+	case <-timer.C:
+		err := fmt.Errorf("%w: write queue stalled", errWriteTimeout)
+		s.abortWrites(err)
+		_ = s.conn.CloseNow()
+		return nil, err
+	}
+}
+
+// SendText sends one UTF-8 text message via the socket's bounded FIFO write worker with a bounded write deadline.
+func (s *Socket) SendText(text string) error {
+	res, err := s.enqueueWrite(text)
+	if err != nil {
+		return err
+	}
+	select {
+	case err := <-res:
+		return err
+	case <-s.writerDone:
+		select {
+		case err := <-res:
+			return err
+		default:
+			return s.terminalWriteErr()
+		}
+	}
 }
 
 // RecvText blocks for the next message. A peer close is reported as closed:<code>:<reason>.
 func (s *Socket) RecvText() (string, error) {
 	typ, b, err := s.conn.Read(context.Background())
 	if err != nil {
+		s.abortWrites(err)
+		<-s.writerDone
 		var ce websocket.CloseError
 		if errors.As(err, &ce) {
 			return "", fmt.Errorf("closed:%d:%s", ce.Code, ce.Reason)
 		}
+		if mobile.IsOverCap(err) {
+			return "", fmt.Errorf("closed:%d:%s", mobile.RelayCloseCodeOverCap, mobile.OverCapErrorCode)
+		}
 		return "", fmt.Errorf("broken: %w", err)
 	}
 	if typ != websocket.MessageText {
+		s.abortWrites(errSocketClosed)
+		<-s.writerDone
 		_ = s.conn.Close(websocket.StatusUnsupportedData, "text required")
 		return "", errors.New("broken: binary websocket message refused")
 	}
@@ -163,6 +319,10 @@ func (s *Socket) RecvText() (string, error) {
 
 // Close sends a close frame; repeated calls return the original result.
 func (s *Socket) Close(code int, reason string) error {
-	s.closeOnce.Do(func() { s.closeErr = s.conn.Close(websocket.StatusCode(code), reason) })
+	s.closeOnce.Do(func() {
+		s.abortWrites(errSocketClosed)
+		<-s.writerDone
+		s.closeErr = s.conn.Close(websocket.StatusCode(code), reason)
+	})
 	return s.closeErr
 }

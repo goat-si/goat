@@ -23,3 +23,11 @@ func TestRefusedOpenCarriesCode(t *testing.T) {
 		t.Fatal("classifyOpen(nil) is not nil")
 	}
 }
+
+func TestOverCapOpenCarriesCode(t *testing.T) {
+	overCap := errors.New("ERR_PEN_OVER_CAP: relay metered allowance reached (4430): reconnect after backoff or use a control session")
+	got := classifyOpen(overCap)
+	if !strings.HasPrefix(got.Error(), OverCapCode+": ") || !errors.Is(got, overCap) {
+		t.Fatalf("overcap = %q, want %s prefix wrapping the original", got, OverCapCode)
+	}
+}

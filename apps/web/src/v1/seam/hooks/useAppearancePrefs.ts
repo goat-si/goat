@@ -1,8 +1,8 @@
 // GOAT 2 seam (Wave 6-W3, Part 6 Appearance + #6C Typography): applies live appearance CSS variables and data
 // attributes onto document.documentElement from ClientSettings (interface/prompt/code/terminal font families and sizes,
-// font smoothing, chat width, diff color scheme, high contrast) plus device-local reduced-motion and advanced-typography
-// preferences, delegating font CSS variable application to verbatim-lifted apps/web/src/v1/appearanceFonts.ts
-// (@916b5ccc1b2; see docs/PROVENANCE.md).
+// font smoothing, chat width, diff color scheme, high contrast), host-synced appearance palette state (with localStorage
+// cache fallback), plus device-local reduced-motion and advanced-typography preferences, delegating font CSS variable
+// application to verbatim-lifted apps/web/src/v1/appearanceFonts.ts (@916b5ccc1b2; see docs/PROVENANCE.md).
 import { useSyncExternalStore } from "react";
 import {
   DEFAULT_APPEARANCE_CONTRAST,
@@ -15,10 +15,17 @@ import {
   applyAppearanceFontVariables,
 } from "../../appearanceFonts";
 import {
+  __resetAppearanceHostSyncForTests,
+  connectAppearanceHost,
+  getAppearancePaletteState,
+  registerAppearanceDomHooks,
+  reloadAppearancePaletteFromStorage,
+} from "../goat2/appearanceHostSync.ts";
+import {
   ACTIVE_THEME_PALETTE_STORAGE_KEY,
   CUSTOM_THEMES_STORAGE_KEY,
   __resetThemePaletteForTests,
-  applyStoredThemePalette,
+  applyThemePaletteToDom,
 } from "../goat2/appearanceThemeImport.ts";
 import { getClientSettings, subscribeClientSettings, updateClientSettings } from "./useSettings.ts";
 import {
@@ -26,6 +33,8 @@ import {
   initializeTheme,
   subscribeRenderedAppearance,
 } from "./useTheme.ts";
+
+export { connectAppearanceHost };
 
 export const REDUCED_MOTION_STORAGE_KEY = "goat2:reduced-motion";
 export const HIGH_CONTRAST_VALUE = 135;
@@ -164,8 +173,16 @@ export function applyAppearanceDom(): void {
     root.removeAttribute("data-reduced-motion");
   }
 
-  applyStoredThemePalette(getRenderedAppearance());
+  const paletteState = getAppearancePaletteState();
+  applyThemePaletteToDom(
+    paletteState.activePaletteId,
+    getRenderedAppearance(),
+    paletteState.customThemes,
+    paletteState.environmentTheme,
+  );
 }
+
+registerAppearanceDomHooks({ applyDom: applyAppearanceDom });
 
 function handleStorageEvent(event: StorageEvent): void {
   if (event.key === null || event.key === REDUCED_MOTION_STORAGE_KEY) {
@@ -174,12 +191,15 @@ function handleStorageEvent(event: StorageEvent): void {
     for (const listener of reducedMotionListeners) listener();
     return;
   }
+  if (event.key === TYPOGRAPHY_ADVANCED_STORAGE_KEY) {
+    applyAppearanceDom();
+    return;
+  }
   if (
-    event.key === TYPOGRAPHY_ADVANCED_STORAGE_KEY ||
     event.key === ACTIVE_THEME_PALETTE_STORAGE_KEY ||
     event.key === CUSTOM_THEMES_STORAGE_KEY
   ) {
-    applyAppearanceDom();
+    reloadAppearancePaletteFromStorage();
   }
 }
 
@@ -193,6 +213,7 @@ function handleLocalStorageChangeEvent(event: Event): void {
 /** Bootstraps theme + live appearance DOM variables and keeps them synced with client settings changes. */
 export function initializeAppearance(): void {
   initializeTheme();
+  reloadAppearancePaletteFromStorage();
   applyAppearanceDom();
   if (clientSettingsUnsubscribe === null) {
     clientSettingsUnsubscribe = subscribeClientSettings(() => {
@@ -246,6 +267,7 @@ export function __resetAppearancePrefsForTests(): void {
     storageListenerBound = false;
   }
   cachedReducedMotion = null;
+  __resetAppearanceHostSyncForTests();
   __resetThemePaletteForTests();
   if (typeof document !== "undefined" && document.documentElement) {
     const root = document.documentElement;

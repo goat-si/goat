@@ -9,6 +9,7 @@ import { HostClient } from "../../../host/client.ts";
 import { demoWorld } from "../../../host/demoWorld.ts";
 import { FakeHost } from "../../../host/fakeHost.ts";
 import { HostProvider } from "../../../host/HostProvider.tsx";
+import { setWebLocaleForTest } from "../../../i18n/index.ts";
 import { demoProviderEntries } from "../../../host/fakeProviders.ts";
 import { memoryStorage } from "../../../host/outbox.ts";
 import { ProvidersProvider } from "../../../providers/context.tsx";
@@ -91,6 +92,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   cleanup?.();
   cleanup = null;
+  setWebLocaleForTest(null);
   disposeClientSettings?.[Symbol.dispose]();
   disposeClientSettings = null;
   localStorage.clear();
@@ -726,11 +728,36 @@ describe("GeneralSettingsScreen component integration", () => {
     // Snooze and usage-limit settings are the host's now (C5-32): no local-only notice.
     expect(container.textContent).not.toContain("Saved locally on this device. Applied live");
     expect(container.textContent).not.toContain("not yet wired to the host runtime");
-    // Confirmations notice narrowed strictly to desktop quit shortcut behavior (unpin/archive/delete are live).
+    // Confirmations notice stays user-facing without internal wiring metacopy.
     expect(container.textContent).not.toContain("awaiting sidebar and desktop shell wiring");
+    expect(container.textContent).not.toContain("awaiting desktop shell wiring");
     expect(container.textContent).toContain(
-      "Quit shortcut behavior is stored now and awaiting desktop shell wiring.",
+      "Saved locally on this device. Quit shortcut behavior applies in the desktop app.",
     );
+    client.close();
+  }, 15_000);
+
+  it("localizes GeneralSettingsScreen headings, controls, and notices in Korean", async () => {
+    setWebLocaleForTest("ko");
+    const { client } = await createConnectedHost();
+    const container = mountScreen(client);
+    await flushMacrotasks();
+
+    const headings = [...container.querySelectorAll("h2")].map((el) => el.textContent?.trim());
+    expect(headings).toEqual([
+      "일반",
+      "입력창",
+      "다시 알림",
+      "사용량 한도",
+      "프로젝트 및 워크트리",
+      "텍스트 생성",
+      "확인 창",
+    ]);
+    expect(container.textContent).toContain("시간 표시 형식");
+    expect(container.textContent).toContain("슬래시 메뉴에 스킬 표시");
+    expect(container.textContent).toContain("항목 추가");
+    expect(container.textContent).toContain("이 기기에 저장돼요. 종료 단축키 동작은 데스크톱 앱에서 적용돼요.");
+    expect(container.querySelector('textarea[aria-label="스레드 제목 지침"]')).not.toBeNull();
     client.close();
   }, 15_000);
 

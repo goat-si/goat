@@ -7,7 +7,7 @@ import { fakeWorktreeInventory, fakeRemoveWorktree } from "./fakeWorktreeInvento
 import type { WorktreeInventory } from "@goat2/contracts-rs";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { ATTACHMENT_UPLOAD_URL_TTL_MS, ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENT_FILE_MAX_BYTES, isKnownTurnItem } from "@goat2/contracts-rs";
-import type { AgentCursorSnapshot, AttachmentUploadRequest, ChatAttachment, ComputerUsePermissions, FleetSnapshot, PhoneInvite, PhoneRow, Project, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
+import type { AgentCursorSnapshot, AttachmentUploadRequest, ChatAttachment, ClientAppearanceSettings, ComputerUsePermissions, EnvironmentThemeRecord, FleetSnapshot, PhoneInvite, PhoneRow, Project, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
 import { installFakeUploadXhr } from "./fakeUploadXhr.ts";
 import type { FakeProviders } from "./fakeProviders.ts";
 import { FakeTerminals } from "./fakeTerminals.ts";
@@ -173,6 +173,16 @@ export function defaultFakeHostSettings(overrides?: Partial<HostSettings>): Host
 export class FakeHost implements Transport {
   private restoredWorktrees = new Set<string>();
   private worktreeInventory: WorktreeInventory | null = null;
+  private appearance: ClientAppearanceSettings = { themeMode: "system", customThemes: [] };
+
+  /** Read or replace the fake host's persisted client appearance state (tests & demo sync). */
+  getAppearance(): ClientAppearanceSettings {
+    return this.appearance;
+  }
+
+  setAppearance(next: ClientAppearanceSettings): void {
+    this.appearance = next;
+  }
   private worktreeRemovalAvailable = true;
   enableWorktreeInventoryScene(removalAvailable = true) { this.worktreeInventory = fakeWorktreeInventory(); this.worktreeRemovalAvailable = removalAvailable; }
   /** The worktree-cleanup scenes serve C5-37 storage cleanup with a preview; every other scene refuses it (not_available). */
@@ -965,6 +975,40 @@ export class FakeHost implements Transport {
     // answered before the dedupe cache as the host does.
     if (frame.type === "workspace_git_status") {
       this.emit({ ...this.ok({ workspaceGitStatus: { entries: [], truncated: false } }), reqId: frame.reqId } as CommandResult);
+      return;
+    }
+    const rawFrame = frame as unknown as Record<string, unknown>;
+    if (rawFrame["type"] === "read_appearance" && typeof rawFrame["reqId"] === "string") {
+      this.emit({
+        type: "command_result",
+        reqId: rawFrame["reqId"],
+        ok: true,
+        value: { appearance: this.appearance } as unknown as CommandValue,
+      });
+      return;
+    }
+    if (rawFrame["type"] === "update_appearance" && typeof rawFrame["reqId"] === "string") {
+      const next: ClientAppearanceSettings = { ...this.appearance };
+      if (typeof rawFrame["themeMode"] === "string") {
+        next.themeMode = rawFrame["themeMode"];
+      }
+      if ("themeId" in rawFrame) {
+        if (typeof rawFrame["themeId"] === "string" && rawFrame["themeId"].trim().length > 0) {
+          next.themeId = rawFrame["themeId"].trim();
+        } else {
+          delete next.themeId;
+        }
+      }
+      if (Array.isArray(rawFrame["customThemes"])) {
+        next.customThemes = rawFrame["customThemes"] as EnvironmentThemeRecord[];
+      }
+      this.appearance = next;
+      this.emit({
+        type: "command_result",
+        reqId: rawFrame["reqId"],
+        ok: true,
+        value: { appearance: this.appearance } as unknown as CommandValue,
+      });
       return;
     }
     // Commands that carry secrets or paths are refused before the dedupe cache, so the cache never
