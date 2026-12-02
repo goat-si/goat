@@ -487,14 +487,6 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
             "invite-same",
             json!({"type":"create_phone_invite","reqId":"invite-same","clientRequestId":"rd-invite"}),
         ),
-        (
-            "cancel",
-            json!({"type":"cancel_phone_invite","reqId":"cancel","clientRequestId":"rd-cancel","inviteId":"0Fh_z1uKAGoODu_-"}),
-        ),
-        (
-            "cancel-same",
-            json!({"type":"cancel_phone_invite","reqId":"cancel-same","clientRequestId":"rd-cancel","inviteId":"0Fh_z1uKAGoODu_-"}),
-        ),
     ] {
         ws.send(Message::text(frame.to_string())).await.unwrap();
         let res = until(&mut ws, &mut all, |f| {
@@ -502,6 +494,17 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
         })
         .await;
         assert_eq!(res["error"]["reason"], "not_available", "{res}");
+    }
+    // cancel_phone_invite: this host keeps a phone list, and an invite id that is not its live invite changes
+    // nothing and succeeds (R-D contract: cancelling is idempotent), the same on a resend
+    for req in ["cancel", "cancel-same"] {
+        let frame = json!({"type":"cancel_phone_invite","reqId":req,"clientRequestId":"rd-cancel","inviteId":"0Fh_z1uKAGoODu_-"});
+        ws.send(Message::text(frame.to_string())).await.unwrap();
+        let res = until(&mut ws, &mut all, |f| {
+            f["type"] == "command_result" && f["reqId"] == req
+        })
+        .await;
+        assert_eq!(res["ok"], true, "{res}");
     }
     for (kind, app) in [
         ("list_computer_use_apps", None),

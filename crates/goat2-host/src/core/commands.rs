@@ -4121,12 +4121,21 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             Reason::NotAvailable,
             "computer use permissions are not available on this host",
         )),
-        Command::CreatePhoneInvite { .. } | Command::CancelPhoneInvite { .. } => {
-            Err(Refused::passing(
+        // create_phone_invite runs before this match (its QR is never kept for a replay)
+        Command::CreatePhoneInvite { .. } => Err(Refused::passing(
+            Reason::NotAvailable,
+            "phones are not available on this host",
+        )),
+        Command::CancelPhoneInvite { invite_id, .. } => match host.inner.phones.get() {
+            None => Err(Refused::passing(
                 Reason::NotAvailable,
                 "phones are not available on this host",
-            ))
-        }
+            )),
+            Some(phones) => match phones.cancel_invite(&invite_id).await {
+                Ok(()) => Ok(CommandValue::default()),
+                Err(e) => Err(invite_refusal(e)),
+            },
+        },
         Command::AnswerPhonePairing {
             pairing_id, accept, ..
         } => match host.inner.phones.get() {

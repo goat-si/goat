@@ -806,3 +806,55 @@ async fn start_pairing_caps_pending_queue_dedupes_by_noise_pub_and_frees_capacit
     );
     assert_eq!(phones.waiting().len(), MAX_PENDING_PAIRINGS);
 }
+
+/// cancel_phone_invite: the live invite stops pairing at once, its waiting pairing ends expired, a phone can no longer
+/// start one on it, and cancelling an id that is not live (or the same one again) changes nothing.
+#[tokio::test]
+async fn cancel_invite_ends_the_live_invite_and_its_waiting_pairings() {
+    const INVITE: &str = "0Fh_z1uKAGoODu_-";
+    let phones = Arc::new(Phones::in_memory());
+    phones.live_invite_for_test(INVITE);
+    let (pairing, rx) = phones
+        .start_pairing(
+            INVITE,
+            KEY_A,
+            "123456".into(),
+            "Phone A".into(),
+            "ios".into(),
+            None,
+        )
+        .expect("pairing on the live invite");
+    let mut events = phones.pairing_events();
+
+    // an id that is not the live invite: nothing changes
+    phones
+        .cancel_invite("AAAAAAAAAAAAAAAA")
+        .await
+        .expect("idempotent");
+    assert_eq!(phones.waiting().len(), 1);
+    assert_eq!(*rx.borrow(), None);
+
+    phones.cancel_invite(INVITE).await.expect("cancelled");
+    assert!(phones.waiting().is_empty());
+    assert_eq!(*rx.borrow(), Some(Decision::Refused("expired")));
+    let ended = format!("{:?}", events.recv().await.expect("pairing ended event"));
+    assert!(
+        ended.contains(&pairing) && ended.contains("Expired"),
+        "{ended}"
+    );
+    assert_eq!(
+        phones
+            .start_pairing(
+                INVITE,
+                KEY_B,
+                "654321".into(),
+                "Phone B".into(),
+                "ios".into(),
+                None
+            )
+            .unwrap_err(),
+        StartPairingError::Expired
+    );
+    // cancelling it again is a no-op
+    phones.cancel_invite(INVITE).await.expect("again");
+}
