@@ -7995,6 +7995,7 @@ mod fork_guard_tests {
             })
             .unwrap();
         host.command(goat2_contracts::ClientFrame::SendInput {
+            machine: None,
             req_id: "fork-failed-reply-req".into(),
             client_request_id: "fork-failed-reply-input".into(),
             thread_id: source.clone(),
@@ -8150,6 +8151,7 @@ mod external_mcp_session_tests {
 
         // Send an input so the actor starts an engine session.
         host.command(goat2_contracts::ClientFrame::SendInput {
+            machine: None,
             req_id: "mcp-send-1".into(),
             client_request_id: "mcp-input-1".into(),
             thread_id: thread_id.clone(),
@@ -8246,6 +8248,7 @@ mod external_mcp_session_tests {
             ..FakeScript::default()
         });
         host.command(goat2_contracts::ClientFrame::SendInput {
+            machine: None,
             req_id: "mcp-send-2".into(),
             client_request_id: "mcp-input-2".into(),
             thread_id: thread_id.clone(),
@@ -8595,6 +8598,7 @@ mod switch_blocker_tests {
         let tid = main.session_thread_id.clone();
 
         host.command(ClientFrame::SendInput {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "drop-in-1".into(),
             thread_id: tid.clone(),
@@ -8882,6 +8886,7 @@ mod switch_blocker_tests {
 
         // Turn 1: triggers session start (frozen L1) + per-turn recall of projects/goat2.md.
         host.command(ClientFrame::SendInput {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "mem-v2-in-1".into(),
             thread_id: tid.clone(),
@@ -8956,6 +8961,7 @@ mod switch_blocker_tests {
 
         // Turn 2: asking the same query again must NOT re-inject the already-injected chunk ID!
         host.command(ClientFrame::SendInput {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "mem-v2-in-2".into(),
             thread_id: tid.clone(),
@@ -8992,6 +8998,7 @@ mod switch_blocker_tests {
 
         // Turn 3: bare `/compact` slash command skips recall completely.
         host.command(ClientFrame::SendInput {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "mem-v2-in-3".into(),
             thread_id: tid.clone(),
@@ -9089,6 +9096,7 @@ mod switch_blocker_tests {
 
         let tid = main.session_thread_id.clone();
         host.command(ClientFrame::SendInput {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "iso-bot-in-1".into(),
             thread_id: tid.clone(),
@@ -9440,6 +9448,7 @@ mod switch_blocker_tests {
         // Turn 2 resumes the same `EngineRef`: must keep the EXACT same frozen L1 (`l1_hash` +
         // original fact) and MUST NOT re-inject the already-recalled Quartz chunk!
         host.command(ClientFrame::SendInput {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "resume-in-2".into(),
             thread_id: tid.clone(),
@@ -9700,6 +9709,7 @@ mod switch_blocker_tests {
         // Resend the declined turn: because the previous turn Declined, injected_caps MUST NOT
         // have advanced, so the retried turn still receives the <goat_capability_update> delta!
         host.command(ClientFrame::ResolveRequest {
+            machine: None,
             req_id: "resolve-resend".into(),
             client_request_id: "resolve-resend".into(),
             thread_id: tid.clone(),

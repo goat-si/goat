@@ -535,6 +535,7 @@ fn send_input(
     host.command(
         req,
         &ClientFrame::SendInput {
+            machine: None,
             req_id: req.into(),
             client_request_id: req.into(),
             thread_id: ThreadId::from(thread),

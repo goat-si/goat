@@ -51,6 +51,7 @@ async fn decision_history_keeps_each_requests_own_card_when_item_ids_repeat() {
         eventually("approval open", || open().is_some()).await;
         t.host
             .command(ClientFrame::ResolveRequest {
+                machine: None,
                 req_id: format!("resolve-{n}"),
                 client_request_id: format!("resolve-{n}"),
                 thread_id: id.clone(),

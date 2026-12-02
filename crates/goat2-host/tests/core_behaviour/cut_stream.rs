@@ -59,6 +59,7 @@ async fn streamed(
 async fn stop(t: &T, id: &ThreadId, key: &str) {
     t.host
         .command(ClientFrame::StopThread {
+            machine: None,
             req_id: "r".into(),
             client_request_id: key.into(),
             thread_id: id.clone(),

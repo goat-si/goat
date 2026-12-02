@@ -174,6 +174,7 @@ impl T {
     ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
         self.host
             .command(ClientFrame::SendInput {
+                machine: None,
                 req_id: key.into(),
                 client_request_id: key.into(),
                 thread_id: thread.clone(),
@@ -1148,6 +1149,7 @@ async fn a_refused_input_leaves_its_draft_free() {
     let refused = t
         .host
         .command(ClientFrame::SendInput {
+            machine: None,
             req_id: "long".into(),
             client_request_id: "long".into(),
             thread_id: thread.clone(),
@@ -1384,6 +1386,7 @@ async fn a_late_refusal_settle_never_undoes_the_retry_that_took_over() {
     let (retry_thread, retry_sent) = (thread.clone(), sent.clone());
     let retry = tokio::spawn(async move {
         host.command(ClientFrame::SendInput {
+            machine: None,
             req_id: "k".into(),
             client_request_id: "k".into(),
             thread_id: retry_thread,
