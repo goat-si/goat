@@ -234,6 +234,14 @@ describe("appendStream and keepTail", () => {
 });
 
 describe("Goat2ThreadState reducers and projectGoat2Thread", () => {
+  it("projects Plan from a checkpoint and subsequent mode changes", () => {
+    let state: ReturnType<typeof emptyThreadState> = { ...emptyThreadState("t-1"), checkpointCard: makeCard({ interactionMode: "plan" }) };
+    expect(projectGoat2Thread(state).thread.interactionMode).toBe("plan");
+    state = applyThreadEvent(state, { type: "thread_event", subId: "s", threadId: "t-1", line: makeLine(6, { type: "thread.changed", interactionMode: "default", v: 1, seq: 6, at: AT }) });
+    expect(projectGoat2Thread(state).thread.interactionMode).toBe("default");
+    state = applyThreadEvent(state, { type: "thread_event", subId: "s", threadId: "t-1", line: makeLine(7, { type: "thread.changed", interactionMode: "plan", v: 1, seq: 7, at: AT }) });
+    expect(projectGoat2Thread(state).thread.interactionMode).toBe("plan");
+  });
   it("projects an empty state with safe stand-in defaults", () => {
     const proj = projectGoat2Thread(emptyThreadState("t-empty"));
     expect(proj.thread.id).toBe("t-empty");

@@ -50,7 +50,7 @@ export function deriveThreadAttribution(input: {
 }
 
 // M-B map B/G: these values are display stand-ins, not authoritative history.
-export const STAND_IN_FIELDS = ["createdAt", "latestUserMessageAt", "itemCount", "visibleItemCount", "latestVisibleMessage", "interactionMode", "lineage.rootThreadId", "createdBy", "creationSource", "workspaceRoot", "lastVisitedAt", "markedUnreadCompletionAt"] as const;
+export const STAND_IN_FIELDS = ["createdAt", "latestUserMessageAt", "itemCount", "visibleItemCount", "latestVisibleMessage", "lineage.rootThreadId", "createdBy", "creationSource", "workspaceRoot", "lastVisitedAt", "markedUnreadCompletionAt"] as const;
 const folderPrefix = "goat2-folder:";
 export const isGoat2FolderProjectId = (id: string): boolean => id.startsWith(folderPrefix);
 const folderId = (card: ThreadCard) => folderPrefix + (card.engine.cwd || "");
@@ -117,7 +117,7 @@ function shell(card: ThreadCard, byId: ReadonlyMap<string, ThreadCard>, inbox: r
     id: card.id, projectId: card.projectId ?? folderId(card), title: card.title,
     providerInstanceId: card.engine.providerInstanceId,
     modelSelection: { ...card.engine.modelSelection, options: card.engine.modelSelection.options ?? undefined },
-    runtimeMode: card.engine.runtimeMode, interactionMode: "default",
+    runtimeMode: card.engine.runtimeMode, interactionMode: (card.interactionMode ?? card.engine.interactionMode) === "plan" ? "plan" : "default",
     branch: card.workspace?.branch ?? null, worktreePath: card.workspace?.worktreePath ?? null,
     lineage: { parentThreadId: parent, relationshipToParent: card.parent ? "subagent" : card.forkedFrom ? "fork" : null, rootThreadId: root },
     ...(launchedBy !== undefined ? { launchedBy } : {}),

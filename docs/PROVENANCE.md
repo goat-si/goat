@@ -2,6 +2,7 @@
 
 | GOAT 2 path | v1 source | Treatment |
 |---|---|---|
+| `packages/v1/client-runtime/src/goat2/{commandMethod,providersConfig,shellProjection,threadProjection}.ts` | `apps/mobile/src/lib/projectThreadStartTurn.ts:25-29,53-64`, `apps/mobile/src/features/threads/resume-thread.ts:45-65`, `packages/client-runtime/src/operations/commands.ts:623-633` @ `916b5ccc1b2` | Adapt the v1 mobile start and saved-mode dispatch to PM's GOAT 2 frames and authoritative card/log mode; v1's existing mobile controls are retained. |
 | `apps/web/src/v1/seam/composer-logic.ts`, `apps/web/src/threads/ThreadMode.tsx`, `apps/web/src/v1/seam/goat2/composer/` | `apps/web/src/composer-logic.ts:344-352`, `apps/web/src/components/chat/useComposerSend.ts:819-835`, `ComposerFooterControls.tsx` @ `916b5ccc1b2` | Adapted standalone mode parsing, send interception, menu actions and existing footer control to GOAT 2 host commands, gated off until provider support ships. |
 | `crates/goat2-contracts/src/{model,card,log,subscribe}.rs`, `crates/goat2-thread-store/src/fold.rs` | `packages/contracts/src/providerPolicy.ts:34-36`, `apps/server/src/orchestration-v2/Orchestrator.ts:3499-3505` @ `916b5ccc1b2` | Port interaction mode values and thread change folding; GOAT 2 adds optional durable compatibility and an effective card projection. |
 | `crates/goat2-host/src/grants.rs` | `apps/server/src/mcp/AgentWorkspaceTerminalAccess.ts:127-145` @ `916b5ccc1b2` | Port Plan denial for terminal operation grants. |

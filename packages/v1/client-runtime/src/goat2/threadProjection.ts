@@ -55,6 +55,7 @@ export interface Goat2ToolOutput {
 }
 export interface Goat2RetainedMeta {
   title: string; projectId: string | null; cwd: string; providerInstanceId: string; runtimeMode: string;
+  interactionMode?: "default" | "plan";
   modelSelection: { readonly instanceId: string; readonly model: string; readonly options?: unknown };
   branch: string | null; worktreePath: string | null; parentThreadId: string | null;
   relationshipToParent: "fork" | "subagent" | null; sideChatOf: string | null;
@@ -276,6 +277,7 @@ const applyCardMeta = (meta: Goat2RetainedMeta, c: ThreadCard, threadId: string)
   meta.providerInstanceId = slug(c.engine.providerInstanceId, meta.providerInstanceId);
   meta.modelSelection = sanitizeModel(c.engine.modelSelection, meta.providerInstanceId);
   if (RUNTIME_MODES.has(c.engine.runtimeMode)) meta.runtimeMode = c.engine.runtimeMode;
+  meta.interactionMode = (c.interactionMode ?? c.engine.interactionMode) === "plan" ? "plan" : "default";
   meta.branch = optNull(c.workspace?.branch); meta.worktreePath = optNull(c.workspace?.worktreePath);
   applyLineageMeta(meta, threadId, c.parent, c.forkedFrom); meta.sideChatOf = optNull(c.sideChatOf);
   meta.latestAnswerExcerpt = c.latestAnswerExcerpt.slice(0, 160);
@@ -300,6 +302,7 @@ const applyMetaLine = (meta: Goat2RetainedMeta, line: LogLine, threadId: string)
       meta.providerInstanceId = slug(line.engine.providerInstanceId, "codex");
       meta.modelSelection = sanitizeModel(line.engine.modelSelection, meta.providerInstanceId);
       meta.runtimeMode = RUNTIME_MODES.has(line.engine.runtimeMode) ? line.engine.runtimeMode : "full-access";
+      meta.interactionMode = line.engine.interactionMode === "plan" ? "plan" : "default";
       meta.branch = optNull(line.workspace?.branch); meta.worktreePath = optNull(line.workspace?.worktreePath);
       applyLineageMeta(meta, threadId, line.parent, line.forkedFrom); meta.sideChatOf = optNull(line.sideChatOf); meta.createdAt = at;
       meta.botId = line.botId; if (line.launchedBy !== undefined) meta.launchedBy = line.launchedBy; if (line.engineRef !== undefined) meta.engineRef = line.engineRef;
@@ -313,6 +316,7 @@ const applyMetaLine = (meta: Goat2RetainedMeta, line: LogLine, threadId: string)
       if (line.providerInstanceId !== undefined) meta.providerInstanceId = slug(line.providerInstanceId, meta.providerInstanceId);
       if (line.modelSelection !== undefined) meta.modelSelection = sanitizeModel(line.modelSelection, meta.providerInstanceId);
       if (line.runtimeMode !== undefined && RUNTIME_MODES.has(line.runtimeMode)) meta.runtimeMode = line.runtimeMode;
+      if (line.interactionMode !== undefined) meta.interactionMode = line.interactionMode === "plan" ? "plan" : "default";
       if (line.workspace !== undefined) { meta.branch = optNull(line.workspace?.branch); meta.worktreePath = optNull(line.workspace?.worktreePath); }
       if (line.archivedAt !== undefined) meta.archivedAt = parseDate(line.archivedAt);
       if (line.pinnedAt !== undefined) meta.pinnedAt = parseDate(line.pinnedAt);
@@ -1007,7 +1011,7 @@ export function projectGoat2Thread(
     thread: compact({
       createdBy: attribution.createdBy, creationSource: attribution.creationSource, id: threadId, projectId: meta.projectId ?? `${FOLDER_PREFIX}${meta.cwd}`,
       title: meta.title, providerInstanceId: meta.providerInstanceId, modelSelection: meta.modelSelection,
-      runtimeMode: meta.runtimeMode, interactionMode: "default", branch: meta.branch, worktreePath: meta.worktreePath,
+      runtimeMode: meta.runtimeMode, interactionMode: meta.interactionMode ?? "default", branch: meta.branch, worktreePath: meta.worktreePath,
       activeProviderThreadId, launchedBy,
       lineage: { parentThreadId: meta.parentThreadId, relationshipToParent: meta.relationshipToParent, rootThreadId: meta.parentThreadId ?? threadId },
       latestAnswerExcerpt: meta.latestAnswerExcerpt, sideChatOf: meta.sideChatOf, forkedFrom: meta.forkedFrom,

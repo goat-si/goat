@@ -31,6 +31,7 @@ import type {
 import { DateTime, Effect, Schema } from "effect";
 import type { CommandBody } from "./frames.ts";
 import { isGoat2FolderProjectId } from "./shellProjection.ts";
+import { supportsGoat2PlanMode } from "./providersConfig.ts";
 import {
   decodeScopedTurnItemId,
   GOAT2_DECISION_QUESTION_ID,
@@ -41,6 +42,7 @@ import {
   getGoat2Subagent,
   getGoat2ThreadQueue,
   getGoat2ThreadFollowUpMode,
+  getGoat2ThreadProviderInstanceId,
   getGoat2ThreadSeq,
 } from "./threadRegistry.ts";
 import {
@@ -335,6 +337,11 @@ function buildCommandBody(
         threadId: input.threadId,
         runtimeMode: input.runtimeMode,
       });
+    case "thread.interaction-mode.set":
+      if (!supportsGoat2PlanMode(wire, getGoat2ThreadProviderInstanceId(wire, input.threadId))) {
+        return Effect.fail(dispatchError(input, `Interaction mode "${input.interactionMode}" is not supported by this host`));
+      }
+      return Effect.succeed<CommandBody>({ type: "change_thread", threadId: input.threadId, interactionMode: input.interactionMode });
     case "thread.model-selection.set":
     case "provider.switch":
       return Effect.succeed<CommandBody>({
@@ -478,7 +485,7 @@ function buildCommandBody(
         outcome: "cancel",
       });
     case "thread.create": {
-      if (input.interactionMode !== "default") {
+      if (input.interactionMode !== "default" && !supportsGoat2PlanMode(wire, input.modelSelection.instanceId)) {
         return Effect.fail(
           dispatchError(
             input,
@@ -510,6 +517,7 @@ function buildCommandBody(
             ...(input.title ? { title: input.title } : {}),
             modelSelection: mapModelSelection(input.modelSelection),
             runtimeMode: input.runtimeMode,
+            ...(input.interactionMode === "plan" ? { interactionMode: input.interactionMode } : {}),
             ...(target.projectId !== undefined ? { projectId: target.projectId } : {}),
             ...(target.cwd !== undefined ? { cwd: target.cwd } : {}),
             ...(input.sideChatOf !== undefined ? { sideChatOf: input.sideChatOf } : {}),
@@ -822,7 +830,7 @@ export function launchGoat2Thread(
       }),
     );
   }
-  if (input.interactionMode !== "default") {
+  if (input.interactionMode !== "default" && !supportsGoat2PlanMode(wire, input.modelSelection.instanceId)) {
     return Effect.fail(
       new OrchestrationV2ThreadLaunchError({
         commandId: input.commandId,
@@ -853,6 +861,7 @@ export function launchGoat2Thread(
         ...(input.title ? { title: input.title } : {}),
         modelSelection: mapModelSelection(input.modelSelection),
         runtimeMode: input.runtimeMode,
+        ...(input.interactionMode === "plan" ? { interactionMode: input.interactionMode } : {}),
         ...(target.projectId !== undefined ? { projectId: target.projectId } : {}),
         ...(target.cwd !== undefined ? { cwd: target.cwd } : {}),
         workspaceStrategy: mapWorkspaceStrategy(input.workspaceStrategy),
