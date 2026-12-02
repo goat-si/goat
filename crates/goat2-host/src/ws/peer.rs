@@ -35,7 +35,7 @@ pub const MESH_CAP_REMOTE_DISPATCH: &str = "remote_dispatch/1";
 /// Peer accepts `callerThreadTitle` and `launchedBy` on `PeerRpcBody::LaunchThread`.
 pub const MESH_CAP_REMOTE_DISPATCH_LINEAGE: &str = "remote_dispatch.lineage/1";
 pub const MESH_CAP_MEMORY_SYNC: &str = goat2_mesh::memory_sync::MESH_CAP_MEMORY_SYNC;
-pub const MESH_CAPABILITIES: [&str; 5] = [
+pub const MESH_CAPABILITIES: [&str; 6] = [
     "cards",
     "host_status",
     "usage",
