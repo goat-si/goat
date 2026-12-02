@@ -8,6 +8,7 @@ import {
 import type { DraftComposerImageAttachment } from "../lib/composerImages";
 import type { PendingThreadRequests } from "@goat/client-runtime/state/thread-requests";
 import { AsyncResult, type Atom } from "effect/reactivity";
+import { Cause } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const state = vi.hoisted(() => ({
@@ -28,6 +29,7 @@ const state = vi.hoisted(() => ({
   clearDraft: vi.fn(),
   approve: vi.fn(),
   answer: vi.fn(),
+  alert: vi.fn(),
   feedback: vi.fn(),
   setRuntimeMode: vi.fn(),
   composerError: vi.fn(),
@@ -113,6 +115,7 @@ vi.mock("./use-thread-detail", () => ({
   useSelectedThreadPendingRequests: () => state.pendingRequests,
 }));
 vi.mock("./use-atom-command", () => ({ useAtomCommand: <A>(command: A) => command }));
+vi.mock("../components/ui/Dialog", () => ({ alert: state.alert }));
 vi.mock("./threads", async () => {
   const { Atom } = await import("effect/reactivity");
   return {
@@ -305,5 +308,15 @@ describe("a side chat command typed as an answer", () => {
         input: expect.objectContaining({ answers: { language: "/side why?" } }),
       }),
     );
+  });
+
+  it("tells the owner why an answer was not sent", async () => {
+    const message =
+      "Files can't be attached to an answer yet. Answer without the file, then send the file as a normal message in this thread.";
+    state.answer.mockResolvedValue(AsyncResult.failure(Cause.fail(new Error(message))));
+    useSelectedThreadRequests().onChangeUserInputCustomAnswer(requestId, "language", "TypeScript");
+    await useSelectedThreadRequests().onSubmitUserInput();
+    expect(state.answer).toHaveBeenCalled();
+    expect(state.alert).toHaveBeenCalledWith("Could not send answer", message);
   });
 });

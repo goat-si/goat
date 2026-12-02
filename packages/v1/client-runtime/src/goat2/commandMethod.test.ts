@@ -124,6 +124,25 @@ describe("GOAT 2 command methods", () => {
     expect(result.sent).toEqual([expect.objectContaining({ type: "send_input", mode: "steer" })]);
   });
 
+  it("refuses an answer with attached files instead of resolving it with the text alone", async () => {
+    const result = await run(scoped((host, wire) => Effect.gen(function* () {
+      const error = yield* Effect.flip(dispatchGoat2Command(wire, {
+        type: "runtime-request.respond",
+        threadId: tid("t-1"),
+        commandId: cid("answer-with-file"),
+        requestId: reqId("r-q"),
+        answers: { q1: "see the screenshot" },
+        attachmentsByQuestionId: {
+          q1: [{ type: "image", id: "upload-1", name: "shot.png", mimeType: "image/png", sizeBytes: 10 }],
+        },
+      } as Parameters<typeof dispatchGoat2Command>[1]));
+      return { error, sent: host.sent };
+    })));
+    expect(result.error).toBeInstanceOf(OrchestrationV2DispatchCommandError);
+    expect(String((result.error as Error).message)).toContain("send the file as a normal message in this thread");
+    expect(result.sent).toEqual([]);
+  });
+
   it("routes remote send, stop and answers, and rejects unsupported remote actions", async () => {
     const remoteId = tid("goat2-remote:peer-1:thread-1");
     const result = await run(scoped((host, wire) => Effect.gen(function* () {
