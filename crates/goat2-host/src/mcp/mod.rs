@@ -866,9 +866,11 @@ macro_rules! decode {
 /// Returns `true` when a thread in read-only Plan mode is allowed to reach `path`.
 /// Every registry `effect == "read"` path is allowed; among non-read paths only the read-only
 /// QuickJS batch container (`code.run`, whose inner `goat.call`s re-enter `Service::call` and
-/// hit this guard), non-mutating user questions/reports, and child-delegation paths (which
-/// enforce Plan-mode inheritance and refuse escalation with `interaction_mode_escalation_denied`)
-/// may proceed. Every other `write` and `destructive` path (including `screen.run`,
+/// hit this guard), non-mutating user questions/reports ([PLAN_MODE_ASK_REPORT_PATHS]), and
+/// child-delegation paths (which enforce Plan-mode inheritance and refuse escalation with
+/// `interaction_mode_escalation_denied`) may proceed. `decision.request` opens a durable
+/// decision card and stays fenced (W2-A S3-01). Every other `write` and `destructive` path
+/// (including `screen.run`,
 /// `computer_use.*`, `terminal.{open,write,clear,restart,close}`, `workspace.write`, `worktree.*`
 /// mutations, `thread.{send,merge_back,...}`, `pull_request.link`, `html.render`,
 /// `bot.notes_change`, etc.) is hard-refused with `plan_mode_read_only`.
@@ -876,21 +878,22 @@ pub(crate) fn plan_mode_allows_path(path: &str, entry: &Value) -> bool {
     if entry["effect"].as_str() == Some("read") {
         return true;
     }
-    matches!(
-        path,
-        "code.run"
-            | "request.ask"
-            | "decision.request"
-            | "decision.escalate"
-            | "origin.report"
-            | "thread.report_result"
-            | "user.send"
-            | "thread.start"
-            | "task.create"
-            | "thread.launch"
-            | "thread.fork"
-    )
+    PLAN_MODE_ASK_REPORT_PATHS.contains(&path)
+        || matches!(
+            path,
+            "code.run" | "thread.start" | "task.create" | "thread.launch" | "thread.fork"
+        )
 }
+
+/// Non-mutating ask/report paths a Plan thread keeps under either Plan detector: a Plan child
+/// must still be able to ask the person and report its result to its parent.
+const PLAN_MODE_ASK_REPORT_PATHS: &[&str] = &[
+    "request.ask",
+    "decision.escalate",
+    "origin.report",
+    "thread.report_result",
+    "user.send",
+];
 
 async fn dispatch(
     service: &Service,
@@ -2327,10 +2330,11 @@ impl Service {
             Err(err) => return err.into(),
         };
         // Two Plan detectors: the card-level one (`is_plan_mode`) also drives child Plan
-        // inheritance, so only the child-delegation paths (which refuse escalation with
-        // `interaction_mode_escalation_denied`) pass for it. Every other non-read path is fenced
-        // for either detector; the broader host-authoritative one (`caller_in_plan_mode`:
-        // unknown runtime mode, provider launch args) is not known to inheritance at all.
+        // inheritance, so the child-delegation paths (which refuse escalation with
+        // `interaction_mode_escalation_denied`) pass only for it. Ask/report paths pass for
+        // either; every other non-read path is fenced for either detector (the broader
+        // host-authoritative `caller_in_plan_mode` -- unknown runtime mode, provider launch
+        // args -- is not known to inheritance at all).
         let plan_card = self.host.is_plan_mode(&caller).await;
         if plan_card && !plan_mode_allows_path(path, e) {
             return crate::core::plan_mode_read_only_error(path);
@@ -2343,6 +2347,7 @@ impl Service {
         if !plan_delegation
             && path != "code.run"
             && path != "surface.call"
+            && !PLAN_MODE_ASK_REPORT_PATHS.contains(&path)
             && e["effect"].as_str() != Some("read")
             && (plan_card || self.host.caller_in_plan_mode(&caller).await)
         {
@@ -3525,6 +3530,7 @@ mod circuit_breaker_wiring_tests {
             "remote_update.pre_stage",
             "remote_update.apply_staged_restart",
             "remote_update.rollback",
+            "decision.request",
         ] {
             let key = circuit_key_for_call(path, &json!({ "target": "Dev-Linux-1" }))
                 .unwrap_or_else(|| panic!("{path} with remote target must produce a circuit key"));
@@ -3613,7 +3619,6 @@ mod core_signature_tests {
         const EXPLICIT_NON_READ_ALLOWLIST: &[&str] = &[
             "code.run",
             "request.ask",
-            "decision.request",
             "decision.escalate",
             "origin.report",
             "thread.report_result",
