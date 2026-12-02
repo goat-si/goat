@@ -380,6 +380,9 @@ export interface LocalStoreShape {
     { readonly bytes: number | null; readonly basis: "used" | "allocated" },
     MemoryStorageError
   >;
+  readonly largestMemoryTables: (
+    limit: number,
+  ) => Effect.Effect<ReadonlyArray<{ readonly table: string; readonly bytes: number }>>;
   /**
    * Deletes summary work rows that no scan or summary can read again, among the pageRows
    * outbox rows after afterRowId. nextRowId is null once the page reached the end.

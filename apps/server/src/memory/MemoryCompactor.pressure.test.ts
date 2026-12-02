@@ -353,6 +353,79 @@ describe("MemoryCompactor pressure", () => {
       }).pipe(checkUsage, Effect.provide(live)),
   );
   it.effect(
+    "pressure cleanup keeps an unrecovered capacity_exceeded forget sync failure until a retry succeeds",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(fixtureTime);
+        yield* seed;
+        yield* push();
+        const sql = yield* SqlClient.SqlClient;
+        const store = yield* Store.MemoryStore;
+        const forgottenMemory = M.MemoryId.make(id(79001));
+        const forgetOpId = M.MemoryOperationId.make(id(79002));
+        const retryOpId = M.MemoryOperationId.make(id(79003));
+        const rejectedReceipt = JSON.stringify({
+          operationId: forgetOpId,
+          memoryId: forgottenMemory,
+          operationDigest: "e".repeat(64),
+          outcome: "rejected",
+          hubSequence: null,
+          failureCode: "capacity_exceeded",
+          capacity: {
+            code: "capacity_exceeded",
+            dimension: "permanent_metadata",
+            current: 1,
+            limit: 1,
+            reclaimable: 0,
+          },
+        });
+        yield* sql`INSERT INTO memory_tombstones (space,memory_id,delete_operation_id,deleting_environment_id,deleted_at,suppressed_source_keys_json,suppressed_content_json,source_exclusions_json)
+          VALUES (${space},${forgottenMemory},${forgetOpId},${hubEnv},${fixtureTime},'[]','[]','[]')`;
+        yield* sql`INSERT INTO memory_outbox (id,space,memory_id,kind,status,metadata_json,next_attempt_at,terminal_at,completed_receipt_json)
+          VALUES ('unrecovered-forget-sync',${space},${forgottenMemory},'sync','failed',${JSON.stringify({ kind: "forget", operationId: forgetOpId })},0,${fixtureTime},${rejectedReceipt})`;
+        yield* TestClock.adjust(M.MEMORY_LOG_PRESSURE_RETENTION_MS + 1);
+        const observed = Store.MemoryStore.of({
+          ...store,
+          storeBudgetBytes: () =>
+            Effect.succeed({ bytes: M.MEMORY_STORE_TARGET_BYTES, basis: "used" as const }),
+        });
+        const compactor = yield* Compactor.make.pipe(
+          Effect.provideService(Store.MemoryStore, observed),
+          Effect.provideService(Hub.MemoryHubConfiguration, {
+            read: Effect.succeed({ memorySpaceId: space, hubEnvironmentId: hubEnv }),
+          }),
+        );
+        yield* compactor.reclaim(principal());
+        assert.lengthOf(
+          yield* sql`SELECT 1 FROM memory_outbox WHERE id='unrecovered-forget-sync'`,
+          1,
+        );
+        const now = yield* Clock.currentTimeMillis;
+        const heldEligibility = yield* store.transact(store.pressureEligibilityTx(space, now));
+        assert.strictEqual(heldEligibility.eligibleLogicalBytes, 0);
+        // Once a retry succeeds with a non-rejected forgetRetryOf receipt, the old failure can be pruned.
+        const retryReceipt = JSON.stringify({
+          operationId: retryOpId,
+          memoryId: forgottenMemory,
+          operationDigest: "f".repeat(64),
+          outcome: "deleted",
+          hubSequence: 99,
+          forgetRetryOf: { operationId: forgetOpId },
+        });
+        yield* sql`INSERT INTO memory_events (protocol_version,memory_space_id,memory_id,operation_id,kind,origin_environment_id,operation_digest,metadata_json,receipt_json,created_at)
+          VALUES (1,${space},${forgottenMemory},${retryOpId},'forget',${hubEnv},${"f".repeat(64)},'{}',${retryReceipt},${now})`;
+        const afterRetryEligibility = yield* store.transact(
+          store.pressureEligibilityTx(space, now),
+        );
+        assert.isAbove(afterRetryEligibility.eligibleLogicalBytes, 0);
+        yield* compactor.reclaim(principal());
+        assert.lengthOf(
+          yield* sql`SELECT 1 FROM memory_outbox WHERE id='unrecovered-forget-sync'`,
+          0,
+        );
+      }).pipe(checkUsage, Effect.provide(live)),
+  );
+  it.effect(
     "MEMORY_STORE_BUDGET_BYTES is 256 MiB and memory.remember succeeds after pressure reclaim prunes terminal outbox rows",
     () =>
       Effect.gen(function* () {

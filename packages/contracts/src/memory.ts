@@ -1010,8 +1010,6 @@ export const MemoryStorageTable = Schema.Literals([
   "memory_hub_source_reads",
   "memory_hub_retention",
   "memory_import_lineage",
-  "memory_thread_lineages",
-  "memory_thread_lineage_revisions",
 ]);
 export type MemoryStorageTable = typeof MemoryStorageTable.Type;
 

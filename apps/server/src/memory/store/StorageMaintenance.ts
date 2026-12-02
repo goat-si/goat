@@ -172,6 +172,27 @@ export const makeStorageMaintenance = (kernel: Pick<StoreKernel, "sql" | "transa
       freelistBytes: (free[0]?.freelist_count ?? 0) * (size[0]?.page_size ?? 0),
     };
   });
+  // Walks dbstat across every memory_* btree (including tables omitted from MemoryStorageTable
+  // for wire compatibility, such as memory_thread_lineage_revisions) for store-full diagnostics.
+  const largestMemoryTables = Effect.fn("MemoryStore.largestMemoryTables")(function* (
+    limit: number,
+  ) {
+    const rows = yield* sql<{
+      table: string;
+      bytes: number;
+    }>`SELECT CASE WHEN b.tbl LIKE 'memory_items_fts_%' THEN 'memory_items_fts' ELSE b.tbl END AS "table", sum(d.pgsize) AS bytes
+      FROM (
+        SELECT name, CASE WHEN type='table' THEN name ELSE tbl_name END AS tbl
+        FROM sqlite_master
+        WHERE (type='table' AND name LIKE 'memory_%') OR (type='index' AND tbl_name LIKE 'memory_%')
+      ) b
+      CROSS JOIN dbstat d
+      WHERE d.name=b.name
+      GROUP BY 1
+      ORDER BY bytes DESC, "table" ASC
+      LIMIT ${Math.max(0, limit)}`.pipe(Effect.option);
+    return Option.isSome(rows) ? rows.value : [];
+  });
   const mergeFts = Effect.fn("MemoryStore.mergeFts")(function* () {
     return yield* sql`INSERT INTO memory_items_fts(memory_items_fts,rank) VALUES ('merge',${M.MEMORY_FTS_MERGE_MAX_PAGES})`.pipe(
       Effect.as(true),
@@ -362,6 +383,7 @@ export const makeStorageMaintenance = (kernel: Pick<StoreKernel, "sql" | "transa
     ftsState,
     putFtsState,
     measureAllocation,
+    largestMemoryTables,
     mergeFts,
     storeBudgetBytes,
     pruneSettledSummaryWork,

@@ -75,6 +75,7 @@ export const MEMORY_CONTINUATION_SCAN_INTERVAL_MS = 900_000;
 const continuationPageSize = 100;
 /** Outbox rows one retention statement examines; the pass yields to the event loop between pages. */
 const MEMORY_RETENTION_PAGE_ROWS = 64;
+const LINEAGE_PAGE_ROWS = 32;
 const isWorkerError = Schema.is(MemoryWorkerError);
 const isHeld = Schema.is(Hold.MemoryGenerationHeld);
 const workerError = (cause: unknown) =>
@@ -937,7 +938,8 @@ const make = Effect.gen(function* () {
         for (const prune of [
           (after: number) =>
             store.pruneSettledSummaryWork(environmentId, after, MEMORY_RETENTION_PAGE_ROWS),
-          (after: number) => store.pruneDeletedThreadLineages(environmentId, after, 32),
+          (after: number) =>
+            store.pruneDeletedThreadLineages(environmentId, after, LINEAGE_PAGE_ROWS),
         ]) {
           for (let after: number | null = 0; after !== null; yield* Effect.yieldNow)
             after = (yield* sweepStage("maintenance", prune(after))).nextRowId;

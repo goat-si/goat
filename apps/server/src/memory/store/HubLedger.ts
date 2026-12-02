@@ -590,6 +590,22 @@ export const makeHubLedger = (
   });
   const logCutoff = (now: number, pressure: boolean | undefined) =>
     now - (pressure ? M.MEMORY_LOG_PRESSURE_RETENTION_MS : M.MEMORY_LOG_RETENTION_MS);
+  // Matches Outbox.pendingForgetIntents recovery so an unrecovered capacity_exceeded forget
+  // sync failure is never pruned while memory_pending_forget_intents is full.
+  const eligibleTerminalWorkFilter = (space: M.MemorySpaceId) =>
+    sql`o.space=${space} AND o.kind IN ('sync','resolve','revert_intent','rebuild') AND o.status IN ('completed','failed','cancelled')
+      AND NOT EXISTS(SELECT 1 FROM memory_pending_forget_intents f WHERE f.space=o.space AND f.operation_id=json_extract(o.metadata_json,'$.operationId'))
+      AND NOT (
+        o.kind='sync' AND o.status='failed' AND json_extract(o.metadata_json,'$.kind')='forget'
+        AND o.completed_receipt_json IS NOT NULL
+        AND json_extract(o.completed_receipt_json,'$.outcome')='rejected'
+        AND json_extract(o.completed_receipt_json,'$.failureCode')='capacity_exceeded'
+        AND EXISTS (SELECT 1 FROM memory_tombstones t WHERE t.space=o.space AND t.memory_id=o.memory_id)
+        AND NOT EXISTS (
+          SELECT 1 FROM (SELECT memory_space_id AS space,receipt_json FROM memory_events UNION ALL SELECT space,receipt_json FROM memory_compact_receipts) r
+          WHERE r.space=o.space AND json_extract(r.receipt_json,'$.forgetRetryOf.operationId')=json_extract(o.metadata_json,'$.operationId') AND json_extract(r.receipt_json,'$.outcome')!='rejected'
+        )
+      )`;
   const pressureEligibilityTx: MemoryStoreShape["pressureEligibilityTx"] = Effect.fn(
     "MemoryStore.pressureEligibilityTx",
   )(function* (space, now) {
@@ -628,14 +644,14 @@ export const makeHubLedger = (
         "hub-compact-terminal-work-eligible",
         sql<{
           bytes: number;
-        }>`SELECT coalesce(sum(length(CAST(metadata_json AS BLOB))+coalesce(length(CAST(ticket_json AS BLOB)),0)+coalesce(length(CAST(frozen_claim_json AS BLOB)),0)),0) AS bytes FROM memory_outbox o WHERE space=${space} AND kind IN ('sync','resolve','revert_intent','rebuild') AND status IN ('completed','failed','cancelled') AND terminal_at<=${logCutoff(now, true)} AND NOT EXISTS(SELECT 1 FROM memory_pending_forget_intents f WHERE f.space=o.space AND f.operation_id=json_extract(o.metadata_json,'$.operationId'))`,
+        }>`SELECT coalesce(sum(length(CAST(o.metadata_json AS BLOB))+coalesce(length(CAST(o.ticket_json AS BLOB)),0)+coalesce(length(CAST(o.frozen_claim_json AS BLOB)),0)),0) AS bytes FROM memory_outbox o WHERE ${eligibleTerminalWorkFilter(space)} AND o.terminal_at<=${logCutoff(now, true)}`,
       ))[0]?.bytes ?? 0;
     const nextTerminalWork =
       (yield* stored(
         "hub-compact-terminal-work-next-eligible",
         sql<{
           at: number | null;
-        }>`SELECT min(terminal_at) AS at FROM memory_outbox o WHERE space=${space} AND kind IN ('sync','resolve','revert_intent','rebuild') AND status IN ('completed','failed','cancelled') AND terminal_at>${logCutoff(now, true)} AND NOT EXISTS(SELECT 1 FROM memory_pending_forget_intents f WHERE f.space=o.space AND f.operation_id=json_extract(o.metadata_json,'$.operationId'))`,
+        }>`SELECT min(o.terminal_at) AS at FROM memory_outbox o WHERE ${eligibleTerminalWorkFilter(space)} AND o.terminal_at>${logCutoff(now, true)}`,
       ))[0]?.at ?? null;
     const earliestNext =
       next !== undefined && nextTerminalWork !== null
@@ -774,7 +790,7 @@ export const makeHubLedger = (
       sql<{
         id: string;
         bytes: number;
-      }>`SELECT id,length(CAST(metadata_json AS BLOB))+coalesce(length(CAST(ticket_json AS BLOB)),0)+coalesce(length(CAST(frozen_claim_json AS BLOB)),0) AS bytes FROM memory_outbox o WHERE space=${input.memorySpaceId} AND kind IN ('sync','resolve','revert_intent','rebuild') AND status IN ('completed','failed','cancelled') AND terminal_at<=${logCutoff(input.now, input.pressure)} AND NOT EXISTS(SELECT 1 FROM memory_pending_forget_intents f WHERE f.space=o.space AND f.operation_id=json_extract(o.metadata_json,'$.operationId')) ORDER BY terminal_at,id LIMIT ${Math.max(0, limit - removedRows)}`,
+      }>`SELECT o.id,length(CAST(o.metadata_json AS BLOB))+coalesce(length(CAST(o.ticket_json AS BLOB)),0)+coalesce(length(CAST(o.frozen_claim_json AS BLOB)),0) AS bytes FROM memory_outbox o WHERE ${eligibleTerminalWorkFilter(input.memorySpaceId)} AND o.terminal_at<=${logCutoff(input.now, input.pressure)} ORDER BY o.terminal_at,o.id LIMIT ${Math.max(0, limit - removedRows)}`,
     );
     for (const work of terminalWork) {
       yield* stored(
@@ -807,7 +823,7 @@ export const makeHubLedger = (
           "hub-compact-terminal-work-remaining",
           sql<{
             bytes: number;
-          }>`SELECT coalesce(sum(length(CAST(metadata_json AS BLOB))+coalesce(length(CAST(ticket_json AS BLOB)),0)+coalesce(length(CAST(frozen_claim_json AS BLOB)),0)),0) AS bytes FROM memory_outbox o WHERE space=${input.memorySpaceId} AND kind IN ('sync','resolve','revert_intent','rebuild') AND status IN ('completed','failed','cancelled') AND terminal_at<=${logCutoff(input.now, true)} AND NOT EXISTS(SELECT 1 FROM memory_pending_forget_intents f WHERE f.space=o.space AND f.operation_id=json_extract(o.metadata_json,'$.operationId'))`,
+          }>`SELECT coalesce(sum(length(CAST(o.metadata_json AS BLOB))+coalesce(length(CAST(o.ticket_json AS BLOB)),0)+coalesce(length(CAST(o.frozen_claim_json AS BLOB)),0)),0) AS bytes FROM memory_outbox o WHERE ${eligibleTerminalWorkFilter(input.memorySpaceId)} AND o.terminal_at<=${logCutoff(input.now, true)}`,
         ))[0]?.bytes ?? 0)
       : 0;
     const status: M.MemoryCompactionStatus = {
