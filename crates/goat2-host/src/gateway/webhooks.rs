@@ -11,11 +11,11 @@
 //!    unauthenticated failures update the per-source-IP failure window without ever blocking valid
 //!    signed deliveries from the same IP)
 //! 6. Post-HMAC hold rejection (`RejectedHold`, without poisoning replay cache or rate budget)
-//! 7. Post-HMAC per-endpoint authenticated sliding 60-second rate limit
-//! 8. Post-HMAC bounded replay deduplication cache (persisted to `0o600` SQLite when configured;
+//! 7. Post-HMAC bounded replay deduplication cache (persisted to `0o600` SQLite when configured;
 //!    72-hour minimum retention for timestamp-less `GitHub` webhooks)
+//! 8. Post-HMAC per-endpoint authenticated sliding 60-second rate limit
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -32,7 +32,7 @@ use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 
 use super::share_links::ClockFn;
-use super::store::GatewayStore;
+use super::store::{GatewayStore, PendingWebhook};
 use crate::secrets::approval_values::ApprovalValues;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -72,14 +72,24 @@ fn system_clock_ms() -> u64 {
 #[derive(Clone)]
 pub struct WebhookSecret(Vec<u8>);
 
+impl Drop for WebhookSecret {
+    fn drop(&mut self) {
+        for byte in &mut self.0 {
+            // Volatile writes keep the wipe observable to the compiler.
+            unsafe { std::ptr::write_volatile(byte, 0) };
+        }
+        std::sync::atomic::compiler_fence(Ordering::SeqCst);
+    }
+}
+
 impl WebhookSecret {
     /// Construct a signing secret, rejecting empty byte slices fail-closed.
     pub fn new(bytes: impl Into<Vec<u8>>) -> Result<Self, WebhookGatewayError> {
-        let bytes = bytes.into();
-        if bytes.is_empty() {
+        let secret = Self(bytes.into());
+        if secret.0.is_empty() {
             return Err(WebhookGatewayError::EmptySecret);
         }
-        Ok(Self(bytes))
+        Ok(secret)
     }
 
     /// Borrow the raw signing secret bytes.
@@ -282,7 +292,7 @@ struct EndpointState {
     endpoint: WebhookEndpoint,
     rate_window: VecDeque<u64>,
     replay_cache: HashMap<String, u64>,
-    replay_order: VecDeque<(u64, String)>,
+    replay_order: BTreeSet<(u64, String)>,
     max_replay_entries: usize,
 }
 
@@ -292,17 +302,17 @@ impl EndpointState {
             endpoint,
             rate_window: VecDeque::new(),
             replay_cache: HashMap::new(),
-            replay_order: VecDeque::new(),
+            replay_order: BTreeSet::new(),
             max_replay_entries: MAX_REPLAY_ENTRIES,
         }
     }
 
     fn prune_replay_cache(&mut self, now_ms: u64) {
-        while let Some((expires_at_ms, _)) = self.replay_order.front() {
+        while let Some((expires_at_ms, _)) = self.replay_order.first() {
             if *expires_at_ms > now_ms {
                 break;
             }
-            let Some((expired_at, key)) = self.replay_order.pop_front() else {
+            let Some((expired_at, key)) = self.replay_order.pop_first() else {
                 break;
             };
             if self.replay_cache.get(&key).copied() == Some(expired_at) {
@@ -312,7 +322,7 @@ impl EndpointState {
     }
 
     fn earliest_live_replay_expiry_ms(&self) -> Option<u64> {
-        self.replay_order.front().map(|(exp, _)| *exp)
+        self.replay_order.first().map(|(exp, _)| *exp)
     }
 
     fn has_replay_capacity(&self, needed: usize) -> bool {
@@ -320,8 +330,10 @@ impl EndpointState {
     }
 
     fn record_replay_key(&mut self, key: String, expires_at_ms: u64) {
-        self.replay_cache.insert(key.clone(), expires_at_ms);
-        self.replay_order.push_back((expires_at_ms, key));
+        if let Some(previous) = self.replay_cache.insert(key.clone(), expires_at_ms) {
+            self.replay_order.remove(&(previous, key.clone()));
+        }
+        self.replay_order.insert((expires_at_ms, key));
     }
 }
 
@@ -383,6 +395,7 @@ impl GatewayState {
 /// Thread-safe inbound webhook verification gateway.
 pub struct WebhookIngressGateway {
     state: Mutex<GatewayState>,
+    endpoint_locks: [Mutex<()>; 64],
     clock: ClockFn,
     hmac_evaluations: AtomicU64,
     approval_values: Arc<ApprovalValues>,
@@ -414,6 +427,7 @@ impl WebhookIngressGateway {
     pub fn with_clock(clock: ClockFn) -> Self {
         Self {
             state: Mutex::new(GatewayState::default()),
+            endpoint_locks: std::array::from_fn(|_| Mutex::new(())),
             clock,
             hmac_evaluations: AtomicU64::new(0),
             approval_values: Arc::new(ApprovalValues::default()),
@@ -467,6 +481,7 @@ impl WebhookIngressGateway {
 
         Ok(Self {
             state: Mutex::new(state),
+            endpoint_locks: std::array::from_fn(|_| Mutex::new(())),
             clock,
             hmac_evaluations: AtomicU64::new(0),
             approval_values: Arc::new(ApprovalValues::default()),
@@ -552,15 +567,13 @@ impl WebhookIngressGateway {
     pub fn register_endpoint(&self, endpoint: WebhookEndpoint) -> Result<(), WebhookGatewayError> {
         validate_endpoint(&endpoint)?;
         let webhook_id = endpoint.config.webhook_id.clone();
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _endpoint_guard = self.endpoint_guard(&webhook_id);
         if let Some(store) = &self.store {
             store
                 .upsert_webhook_endpoint(&endpoint)
                 .map_err(|err| WebhookGatewayError::Storage(err.kind()))?;
         }
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(existing) = state.endpoints.get_mut(&webhook_id) {
             existing.endpoint = endpoint;
         } else {
@@ -588,18 +601,21 @@ impl WebhookIngressGateway {
         webhook_id: &str,
         held: bool,
     ) -> Result<WebhookIngressConfig, WebhookGatewayError> {
-        let mut state = self
+        let _endpoint_guard = self.endpoint_guard(webhook_id);
+        let state = self
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if !state.endpoints.contains_key(webhook_id) {
             return Err(WebhookGatewayError::UnknownEndpoint);
         }
+        drop(state);
         if let Some(store) = &self.store {
             store
                 .update_webhook_held(webhook_id, held)
                 .map_err(|err| WebhookGatewayError::Storage(err.kind()))?;
         }
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let entry = state
             .endpoints
             .get_mut(webhook_id)
@@ -611,19 +627,31 @@ impl WebhookIngressGateway {
     /// Remove a registered webhook endpoint. Persists deletion to SQLite first when configured so
     /// in-memory state never diverges on storage failure. Returns `Ok(true)` if one existed.
     pub fn remove_endpoint(&self, webhook_id: &str) -> Result<bool, WebhookGatewayError> {
-        let mut state = self
+        let _endpoint_guard = self.endpoint_guard(webhook_id);
+        let state = self
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if !state.endpoints.contains_key(webhook_id) {
             return Ok(false);
         }
+        drop(state);
         if let Some(store) = &self.store {
             store
                 .delete_webhook_endpoint(webhook_id)
                 .map_err(|err| WebhookGatewayError::Storage(err.kind()))?;
         }
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         Ok(state.endpoints.remove(webhook_id).is_some())
+    }
+
+    fn endpoint_guard(&self, webhook_id: &str) -> std::sync::MutexGuard<'_, ()> {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        webhook_id.hash(&mut hash);
+        self.endpoint_locks[hash.finish() as usize % self.endpoint_locks.len()]
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
     }
 
     /// Fetch wire-safe metadata for a registered webhook endpoint (never exposes secrets).
@@ -665,6 +693,7 @@ impl WebhookIngressGateway {
         &self,
         req: &InboundWebhookRequest,
     ) -> Result<WebhookIngressDecision, WebhookGatewayError> {
+        let _endpoint_guard = self.endpoint_guard(&req.webhook_id);
         let mut decision = self.verify_delivery_locked(req)?;
         // Scrub echoed `delivery_id` AFTER releasing `self.state` so `self.state` and
         // `self.approval_values` locks are never held simultaneously.
@@ -908,26 +937,7 @@ impl WebhookIngressGateway {
             ));
         }
 
-        // 7. Post-HMAC per-endpoint authenticated sliding 60-second rate limit.
-        prune_sliding_window(&mut entry.rate_window, now_ms);
-        if entry.rate_window.len() >= entry.endpoint.config.rate_limit_per_minute as usize {
-            let oldest_ms = entry.rate_window.front().copied().unwrap_or(now_ms);
-            let remaining_ms = oldest_ms
-                .saturating_add(RATE_LIMIT_WINDOW_MS)
-                .saturating_sub(now_ms);
-            let retry_secs = remaining_ms.div_ceil(1000).clamp(1, u64::from(u32::MAX)) as u32;
-            return Ok(build_decision(
-                WebhookIngressVerdict::RejectedRateLimited,
-                &req.webhook_id,
-                delivery_id_raw,
-                now_ms,
-                Some(retry_secs),
-                "webhook rate limit exceeded",
-            ));
-        }
-        entry.rate_window.push_back(now_ms);
-
-        // 8. Post-HMAC replay deduplication cache (ONLY after HMAC succeeds and endpoint is active).
+        // 7. Post-HMAC replay deduplication cache (ONLY after HMAC succeeds and endpoint is active).
         //    Always key replay on the cryptographically signed material (plus `delivery_id` as an
         //    additional key when present) so changing or stripping an unsigned `delivery_id` or
         //    unsigned timestamp header can never bypass replay protection or poison future IDs.
@@ -962,6 +972,24 @@ impl WebhookIngressGateway {
             ));
         }
 
+        // 8. Post-HMAC per-endpoint authenticated sliding 60-second rate limit.
+        prune_sliding_window(&mut entry.rate_window, now_ms);
+        if entry.rate_window.len() >= entry.endpoint.config.rate_limit_per_minute as usize {
+            let oldest_ms = entry.rate_window.front().copied().unwrap_or(now_ms);
+            let remaining_ms = oldest_ms
+                .saturating_add(RATE_LIMIT_WINDOW_MS)
+                .saturating_sub(now_ms);
+            let retry_secs = remaining_ms.div_ceil(1000).clamp(1, u64::from(u32::MAX)) as u32;
+            return Ok(build_decision(
+                WebhookIngressVerdict::RejectedRateLimited,
+                &req.webhook_id,
+                delivery_id_raw,
+                now_ms,
+                Some(retry_secs),
+                "webhook rate limit exceeded",
+            ));
+        }
+
         // Fail closed rather than silently evicting live unexpired replay entries when full.
         let needed_entries = if delivery_key.is_some() { 2 } else { 1 };
         if !entry.has_replay_capacity(needed_entries) {
@@ -982,7 +1010,7 @@ impl WebhookIngressGateway {
 
         // Retain replay keys for `replay_window_secs + MAX_FUTURE_SKEW_SECS + 1` so a delivery
         // carrying a future-skewed timestamp can never outlive its replay entry while still
-        // passing the timestamp window check, while keeping `replay_order` monotonic in `now_ms`.
+        // passing the timestamp window check. Entries are ordered by expiry, not insertion time.
         // Because `GitHub` webhooks carry no signed timestamp, retain persisted replay keys for
         // at least `GITHUB_REPLAY_RETENTION_SECS` (72 hours).
         let base_retention_secs = u64::from(entry.endpoint.config.replay_window_secs)
@@ -999,12 +1027,56 @@ impl WebhookIngressGateway {
         if let Some(key) = &delivery_key {
             keys_to_persist.push(key.clone());
         }
+        drop(state);
         if let Some(store) = &self.store {
-            store
-                .record_replay_nonces(&req.webhook_id, &keys_to_persist, expires_at_ms, now_ms)
-                .map_err(|err| WebhookGatewayError::Storage(err.kind()))?;
+            let mut digest = Sha256::new();
+            digest.update((req.webhook_id.len() as u64).to_be_bytes());
+            digest.update(req.webhook_id.as_bytes());
+            digest.update(signed_key.as_bytes());
+            digest.update(expires_at_ms.to_be_bytes());
+            let delivery = PendingWebhook {
+                delivery_id: format!("whdel-{:x}", digest.finalize()),
+                webhook_id: req.webhook_id.clone(),
+                body: req.body.clone(),
+                headers: req
+                    .headers
+                    .iter()
+                    .filter(|(k, _)| !k.starts_with("x-goat-internal-"))
+                    .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
+                    .collect(),
+                path: req
+                    .headers
+                    .get("x-goat-internal-path")
+                    .cloned()
+                    .unwrap_or_default(),
+                query: req
+                    .headers
+                    .get("x-goat-internal-query")
+                    .cloned()
+                    .unwrap_or_default(),
+                received_at_ms: now_ms,
+            };
+            if !store
+                .enqueue_webhook(&delivery, &keys_to_persist, expires_at_ms, now_ms)
+                .map_err(|err| WebhookGatewayError::Storage(err.kind()))?
+            {
+                return Ok(build_decision(
+                    WebhookIngressVerdict::RejectedReplay,
+                    &req.webhook_id,
+                    delivery_id_raw,
+                    now_ms,
+                    None,
+                    "webhook delivery was already accepted within replay window",
+                ));
+            }
         }
 
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = state
+            .endpoints
+            .get_mut(&req.webhook_id)
+            .expect("endpoint serialized");
+        entry.rate_window.push_back(now_ms);
         entry.record_replay_key(signed_key, expires_at_ms);
         if let Some(key) = delivery_key {
             entry.record_replay_key(key, expires_at_ms);
