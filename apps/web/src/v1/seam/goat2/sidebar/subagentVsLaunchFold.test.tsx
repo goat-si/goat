@@ -150,14 +150,56 @@ afterEach(() => {
 });
 
 describe("GOAT 1 1:1 subagent vs thread.launch sidebar folding", () => {
-  it("keeps 5 task.create subagents out of ThreadSidebarList rows and launch folds while preserving subagent attention and right-panel projectAgents", () => {
+  it("separates parent navigation from the chevron and opens every distinct local and remote child", () => {
+    const parent = makeCard("parent", "Coordinator", 0, { status: "running" });
+    const local = makeCard("local", "Local child", 1, { parent: { threadId: parent.id }, status: "running", launchedBy: { kind: "launch", threadId: parent.id, via: "delegate_task" } });
+    const remote = makeCard("remote", "Remote child", 2, { machine: { nodeId: "remote-host", name: "Remote" }, status: "needs_you", needsYou: { kind: "approval", summary: "Approve" }, launchedBy: { kind: "launch", threadId: parent.id, environmentId: "local-host", via: "delegate_task" } });
+    const launched = makeCard("launched", "Launched child", 3, { status: "running", launchedBy: { kind: "launch", threadId: parent.id, via: "thread_launch" } });
+    const open = vi.fn();
+    const { container } = renderSidebar({ cards: Object.fromEntries([parent, local, remote, launched].map(card => [card.id, card])), activeThreadId: parent.id, onOpenThread: open });
+    const parentRow = container.querySelector<HTMLElement>('[data-sidebar-row$=":parent"]')!;
+    const toggle = container.querySelector<HTMLButtonElement>('[aria-label="Expand children of Coordinator"]')!;
+    act(() => toggle.click());
+    expect(open).not.toHaveBeenCalled();
+    const group = container.querySelector('[aria-label="Children of Coordinator"]')!;
+    for (const title of ["Local child", "Remote child", "Launched child"]) expect(group.textContent).toContain(title);
+    expect(group.textContent).toContain("Working");
+    expect(group.textContent).toContain("Needs you");
+    expect(group.querySelectorAll('[data-sidebar-row$=":local"]')).toHaveLength(1);
+    act(() => parentRow.click());
+    expect(open).toHaveBeenLastCalledWith("parent");
+    act(() => parentRow.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    expect(open).toHaveBeenCalledTimes(2);
+    const localRow = group.querySelector<HTMLElement>('[data-sidebar-row$=":local"]')!;
+    act(() => localRow.click());
+    expect(open).toHaveBeenLastCalledWith("local");
+    act(() => localRow.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true })));
+    expect(open).toHaveBeenCalledTimes(4);
+    act(() => toggle.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    // Native button activation is supplied by the browser; click models the resulting activation in jsdom.
+    act(() => toggle.click());
+    expect(open).toHaveBeenCalledTimes(4);
+    expect(container.querySelector('[aria-label="Children of Coordinator"]')).toBeNull();
+  });
+
+  it("reveals an active local child and keeps a pinned launch as its own row only", () => {
+    const parent = makeCard("owner", "Owner", 0, { status: "running" });
+    const local = makeCard("child", "Local child", 1, { parent: { threadId: parent.id }, status: "running" });
+    const pinned = makeCard("pinned", "Pinned launch", 2, { pinnedAt: "2026-12-01T12:00:00Z", launchedBy: { kind: "launch", threadId: parent.id, via: "thread_launch" } });
+    const { container } = renderSidebar({ cards: { owner: parent, child: local, pinned }, activeThreadId: local.id });
+    const group = container.querySelector('[aria-label="Children of Owner"]')!;
+    expect(group.textContent).not.toContain("Pinned launch");
+    expect(container.querySelectorAll('[data-sidebar-row$=":pinned"]')).toHaveLength(1);
+    expect(group.querySelector('[data-sidebar-row$=":child"]')?.getAttribute("aria-current")).toBe("page");
+  });
+  it("lists all task.create subagents beneath their owner while preserving attention and the Agents projection", () => {
     const owner = makeCard("t-owner", "Assistant Identity", 0, {
       status: "idle",
       latestAnswerExcerpt: "Coordinating work.",
-      children: { total: 5, running: 2 } as never,
+      children: { total: 7, running: 2 } as never,
     });
     const cards: Record<string, Goat2SidebarCard> = { [owner.id]: owner };
-    for (let i = 1; i <= 5; i++) {
+    for (let i = 1; i <= 7; i++) {
       const subId = `t-sub-${i}`;
       cards[subId] = makeCard(subId, `Worker subagent ${i}`, i, {
         kind: "worker",
@@ -170,7 +212,7 @@ describe("GOAT 1 1:1 subagent vs thread.launch sidebar folding", () => {
 
     // 1. Verify shell projection & buildSidebarSubagentIndex + foldLaunchedThreadsByFamily directly.
     const ownerShell = cardShell(owner, cards)!;
-    const subagentShells = [1, 2, 3, 4, 5].map((i) => cardShell(cards[`t-sub-${i}`]!, cards)!);
+    const subagentShells = [1, 2, 3, 4, 5, 6, 7].map((i) => cardShell(cards[`t-sub-${i}`]!, cards)!);
     for (const shell of subagentShells) {
       expect(shell.lineage.parentThreadId).toBe(owner.id);
       expect(shell.lineage.relationshipToParent).toBe("subagent");
@@ -192,15 +234,18 @@ describe("GOAT 1 1:1 subagent vs thread.launch sidebar folding", () => {
     expect(fold.folded).toHaveLength(0);
     expect(fold.childrenByParentKey.size).toBe(0);
 
-    // 2. Verify ThreadSidebarList DOM: zero subagent rows, zero "5 threads" launch-group toggle.
+    // 2. Children are initially folded under their owner.
     const { container } = renderSidebar({ cards, activeThreadId: owner.id });
     const rows = [...container.querySelectorAll<HTMLElement>('[data-sidebar-row]:not([data-sidebar-row^="shelf:"])')];
     expect(rows.map((el) => el.getAttribute("data-sidebar-row"))).toEqual([ownerKey]);
     expect(container.textContent).toContain("Assistant Identity");
     expect(container.textContent).not.toContain("Worker subagent");
-    expect(container.textContent).not.toContain("5 threads");
+    const toggle = container.querySelector<HTMLButtonElement>('[aria-label="Expand children of Assistant Identity"]')!;
+    expect(toggle).not.toBeNull();
+    act(() => toggle.click());
+    for (let i = 1; i <= 7; i++) expect(container.textContent).toContain(`Worker subagent ${i}`);
 
-    // 3. Verify right-panel Agents projection still sees all 5 task.create subagents.
+    // 3. Verify right-panel Agents projection still sees all task.create subagents.
     const state: HostState = {
       ...emptyState(),
       cardsCaughtUp: true,
@@ -225,13 +270,15 @@ describe("GOAT 1 1:1 subagent vs thread.launch sidebar folding", () => {
       parentThreadId: owner.id,
       recoveredNative: { epoch: "e1", entries: new Map(), complete: true, truncatedCount: 0 },
     });
-    expect(projection.entries).toHaveLength(5);
+    expect(projection.entries).toHaveLength(7);
     expect(projection.entries.map((e) => e.childThreadId).sort()).toEqual([
       "t-sub-1",
       "t-sub-2",
       "t-sub-3",
       "t-sub-4",
       "t-sub-5",
+      "t-sub-6",
+      "t-sub-7",
     ]);
   });
 
@@ -292,14 +339,12 @@ describe("GOAT 1 1:1 subagent vs thread.launch sidebar folding", () => {
     const rows = [...container.querySelectorAll<HTMLElement>('[data-sidebar-row]:not([data-sidebar-row^="shelf:"])')];
     expect(rows.map((el) => el.getAttribute("data-sidebar-row"))).toEqual([launcherKey]);
     expect(container.textContent).toContain("Assistant Identity");
-    expect(container.textContent).toContain("2 threads");
+    expect(container.querySelector('[aria-label="Expand children of Assistant Identity"]')).not.toBeNull();
     expect(container.textContent).not.toContain("Probe A: inherited launch check");
     expect(container.textContent).not.toContain("Probe B: follow-up launch check");
 
     // Expanding the launch group reveals both folded child threads.
-    const toggle = [...container.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
-      b.textContent?.includes("2 threads"),
-    );
+    const toggle = container.querySelector<HTMLButtonElement>('[aria-label="Expand children of Assistant Identity"]');
     expect(toggle).toBeDefined();
     act(() => toggle!.click());
     expect(container.textContent).toContain("Probe A: inherited launch check");
@@ -356,9 +401,14 @@ describe("GOAT 1 1:1 subagent vs thread.launch sidebar folding", () => {
     const rows = [...container.querySelectorAll<HTMLElement>('[data-sidebar-row]:not([data-sidebar-row^="shelf:"])')];
     expect(rows.map((el) => el.getAttribute("data-sidebar-row"))).toEqual([ownerKey]);
     expect(container.textContent).toContain("Top-level Coordinator");
-    expect(container.textContent).toContain("1 thread");
+    expect(container.querySelector('[aria-label="Expand children of Top-level Coordinator"]')).not.toBeNull();
     expect(container.textContent).not.toContain("Delegated Worker");
     expect(container.textContent).not.toContain("Child launched by subagent");
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Expand children of Top-level Coordinator"]')!.click());
+    expect(container.textContent).toContain("Delegated Worker");
+    expect(container.textContent).not.toContain("Child launched by subagent");
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Expand children of Delegated Worker"]')!.click());
+    expect(container.textContent).toContain("Child launched by subagent");
   });
 
   it("folds remote thread.launch child under its local launcher in SidebarLaunchGroup, shows remote machine label, and highlights when active", () => {
@@ -425,11 +475,11 @@ describe("GOAT 1 1:1 subagent vs thread.launch sidebar folding", () => {
     // Selecting the remote child auto-reveals its SidebarLaunchGroup and marks the remote row active.
     const { container } = renderSidebar({ cards, activeThreadId: remoteLaunched.id });
     const rows = [...container.querySelectorAll<HTMLElement>('[data-sidebar-row]:not([data-sidebar-row^="shelf:"])')];
-    expect(rows.map((el) => el.getAttribute("data-sidebar-row"))).toEqual([localKey, remoteKey]);
+    expect(rows.map((el) => el.getAttribute("data-sidebar-row"))).toEqual([localKey, remoteKey, `goat2-local:${localSubagent.id}`]);
     expect(container.textContent).toContain("Local Coordinator");
     expect(container.textContent).toContain("Remote Studio Probe");
     expect(container.querySelector('[title="Mac Studio"]')).not.toBeNull();
-    expect(container.textContent).not.toContain("Local Task Subagent");
+    expect(container.textContent).toContain("Local Task Subagent");
     const activeRemoteRow = container.querySelector<HTMLElement>(`[data-sidebar-row="${remoteKey}"]`);
     expect(activeRemoteRow?.getAttribute("aria-current")).toBe("page");
     const localLauncherRow = container.querySelector<HTMLElement>(`[data-sidebar-row="${localKey}"]`);
@@ -464,12 +514,10 @@ describe("GOAT 1 1:1 subagent vs thread.launch sidebar folding", () => {
     expect(rows.map((el) => el.getAttribute("data-sidebar-row"))).toEqual([`peer-b:${remoteB.id}`]);
     expect(container.textContent).toContain("Studio Orchestrator");
     expect(container.querySelector('[title="Mac Studio"]')).not.toBeNull();
-    expect(container.textContent).toContain("1 thread");
+    expect(container.querySelector('[aria-label="Expand children of Studio Orchestrator"]')).not.toBeNull();
     expect(container.textContent).not.toContain("Mini Worker Thread");
 
-    const toggle = [...container.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
-      b.textContent?.includes("1 thread"),
-    );
+    const toggle = container.querySelector<HTMLButtonElement>('[aria-label="Expand children of Studio Orchestrator"]');
     expect(toggle).toBeDefined();
     act(() => toggle!.click());
     expect(container.textContent).toContain("Mini Worker Thread");
