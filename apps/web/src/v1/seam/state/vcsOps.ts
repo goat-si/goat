@@ -1,0 +1,210 @@
+// Leaf VCS client/ref state and Git branch command helpers shared by `state/vcs.ts` and UI seams
+// (keeps `state/vcs.ts` <-> `palette/branchDelete.tsx` acyclic).
+import type { VcsListRefsInput, VcsListRefsResult, VcsRef } from "@goat/contracts";
+import type {
+  GitCheckoutBranchResult,
+  GitCreateBranchResult,
+  GitDeleteBranchResult,
+} from "@goat2/contracts-rs";
+import { Atom } from "effect/reactivity";
+import type { HostClient } from "../../../host/client.ts";
+import { webT } from "../../../i18n/index.ts";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { notifyWorkspaceMutation } from "../goat2/forge/forgePort";
+import { timelineHostAtom } from "../goat2/timeline/hostItems";
+
+/** Fallback message when no host client is connected for branch mutations. */
+export const GOAT2_REFS_UNAVAILABLE = "Not connected to GOAT host.";
+
+let refsClient: HostClient | null = null;
+let stopWatchingConnection: (() => void) | null = null;
+export const vcsClientAtom = Atom.make<HostClient | null>(null).pipe(Atom.keepAlive);
+export const vcsClientListeners = new Set<() => void>();
+
+/** The host client the refs & VCS status reads go through (installed by the mounted toolbar; null: not connected).
+ * Each time it (re)connects the refs revision goes up, so a read made while disconnected, or a list the host has since
+ * changed, is read again (review P1 on cae5ff1). */
+export function setGoat2RefsClient(client: HostClient | null): void {
+  if (client === refsClient) return;
+  stopWatchingConnection?.();
+  stopWatchingConnection = null;
+  refsClient = client;
+  appAtomRegistry.set(vcsClientAtom, client);
+  for (const listener of [...vcsClientListeners]) listener();
+  if (client === null) return;
+  let open = client.getSnapshot().connection === "open";
+  stopWatchingConnection = client.subscribe(() => {
+    const now = client.getSnapshot().connection === "open";
+    if (now && !open) bumpGoat2Refs();
+    open = now;
+  });
+}
+
+let refsRevision = 0;
+const refsListeners = new Set<() => void>();
+export function bumpGoat2Refs(): void {
+  refsRevision++;
+  for (const listener of refsListeners) listener();
+}
+export function subscribeGoat2Refs(listener: () => void): () => void {
+  refsListeners.add(listener);
+  return () => {
+    refsListeners.delete(listener);
+  };
+}
+export function goat2RefsRevision(): number {
+  return refsRevision;
+}
+
+/** Resolves the active HostClient used for VCS reads and branch mutations. */
+export function resolveGoat2VcsClient(): HostClient | null {
+  return refsClient ?? appAtomRegistry.get(timelineHostAtom);
+}
+
+/** One list_refs read: v1's input, v1's result, or the host's error. */
+export async function listGoat2Refs(input: VcsListRefsInput): Promise<VcsListRefsResult> {
+  const client = resolveGoat2VcsClient();
+  if (client === null) throw new Error(GOAT2_REFS_UNAVAILABLE);
+  const answer = await client.listRefs(input as unknown as Parameters<HostClient["listRefs"]>[0]);
+  if (!answer.ok) throw new Error(answer.error.message);
+  return answer.value as unknown as VcsListRefsResult;
+}
+
+export interface CreateGoat2BranchInput {
+  readonly cwd: string;
+  readonly branch: string;
+  readonly startPoint?: string;
+  readonly checkout?: boolean;
+  readonly threadId?: string;
+}
+
+/** Creates a local Git branch via `git_create_branch`, bumping ref & workspace mutation revisions. */
+export async function createGoat2Branch(
+  input: CreateGoat2BranchInput,
+): Promise<GitCreateBranchResult> {
+  const client = resolveGoat2VcsClient();
+  if (client === null) throw new Error(GOAT2_REFS_UNAVAILABLE);
+  const answer = await client.gitCreateBranch({
+    cwd: input.cwd,
+    branch: input.branch,
+    ...(input.startPoint !== undefined ? { startPoint: input.startPoint } : {}),
+    ...(input.checkout !== undefined ? { checkout: input.checkout } : {}),
+    ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+  });
+  if (!answer.ok) {
+    throw new Error(answer.error?.message ?? `Failed to create branch '${input.branch}'.`);
+  }
+  const created = answer.value?.gitCreateBranch;
+  if (!created) {
+    throw new Error("Invalid git_create_branch response from host.");
+  }
+  bumpGoat2Refs();
+  notifyWorkspaceMutation(input.cwd);
+  return created;
+}
+
+export interface CheckoutGoat2BranchInput {
+  readonly cwd: string;
+  readonly branch: string;
+  readonly threadId?: string;
+}
+
+/** Checks out a local or remote-tracking Git branch via `git_checkout_branch`, refreshing refs & status. */
+export async function checkoutGoat2Branch(
+  input: CheckoutGoat2BranchInput,
+): Promise<GitCheckoutBranchResult> {
+  const client = resolveGoat2VcsClient();
+  if (client === null) throw new Error(GOAT2_REFS_UNAVAILABLE);
+  const answer = await client.gitCheckoutBranch({
+    cwd: input.cwd,
+    branch: input.branch,
+    ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+  });
+  if (!answer.ok) {
+    throw new Error(answer.error?.message ?? `Failed to switch to branch '${input.branch}'.`);
+  }
+  const checkedOut = answer.value?.gitCheckoutBranch;
+  if (!checkedOut) {
+    throw new Error("Invalid git_checkout_branch response from host.");
+  }
+  bumpGoat2Refs();
+  notifyWorkspaceMutation(input.cwd);
+  return checkedOut;
+}
+
+export interface DeleteGoat2BranchInput {
+  readonly cwd: string;
+  readonly branch: string;
+  readonly force?: boolean;
+  readonly threadId?: string;
+}
+
+/** Deletes a local Git branch via `git_delete_branch` (safe `-d` by default, `-D` when `force: true`). */
+export async function deleteGoat2Branch(
+  input: DeleteGoat2BranchInput,
+): Promise<GitDeleteBranchResult> {
+  const client = resolveGoat2VcsClient();
+  if (client === null) throw new Error(GOAT2_REFS_UNAVAILABLE);
+  const answer = await client.gitDeleteBranch({
+    cwd: input.cwd,
+    branch: input.branch,
+    ...(input.force !== undefined ? { force: input.force } : {}),
+    ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+  });
+  if (!answer.ok) {
+    throw new Error(answer.error?.message ?? `Failed to delete branch '${input.branch}'.`);
+  }
+  const deleted = answer.value?.gitDeleteBranch;
+  if (!deleted) {
+    throw new Error("Invalid git_delete_branch response from host.");
+  }
+  bumpGoat2Refs();
+  notifyWorkspaceMutation(input.cwd);
+  return deleted;
+}
+
+/**
+ * Returns true only for local branches that may be deleted from the UI.
+ * Never allows deleting the current branch, default branch (`isDefault`, `main`, `master`), or remote refs.
+ */
+export function isBranchEligibleForDelete(
+  ref: Pick<VcsRef, "name" | "current" | "isDefault" | "isRemote">,
+  currentBranch?: string | null,
+): boolean {
+  if (ref.current) return false;
+  if (currentBranch && ref.name === currentBranch) return false;
+  if (ref.isDefault) return false;
+  if (ref.name === "main" || ref.name === "master") return false;
+  if (ref.isRemote) return false;
+  return true;
+}
+
+export interface UnmergedBranchErrorInfo {
+  readonly isUnmerged: boolean;
+  readonly unmergedCount: number | null;
+}
+
+/** Detects host `git_delete_branch` unmerged-branch refusals and parses commit count if present. */
+export function parseUnmergedBranchError(error: unknown): UnmergedBranchErrorInfo {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  const isUnmerged = /not fully merged|unmerged commit/i.test(message);
+  if (!isUnmerged) {
+    return { isUnmerged: false, unmergedCount: null };
+  }
+  const countMatch = /(\d+)\s+unmerged\s+commit/i.exec(message);
+  const parsed = countMatch?.[1] ? Number.parseInt(countMatch[1], 10) : Number.NaN;
+  return {
+    isUnmerged: true,
+    unmergedCount: Number.isFinite(parsed) && parsed > 0 ? parsed : null,
+  };
+}
+
+/** Formats the unmerged-branch confirmation label (`"3 unmerged commits"` or `"Unmerged commits"`). */
+export function formatUnmergedDeletePrompt(unmergedCount: number | null): string {
+  if (unmergedCount !== null && unmergedCount > 0) {
+    return unmergedCount === 1
+      ? webT("branchDelete.unmergedOne")
+      : webT("branchDelete.unmergedOther", { count: unmergedCount });
+  }
+  return webT("branchDelete.unmergedUnknown");
+}

@@ -47,14 +47,7 @@ export function useComposerDock(input: {
 }): ComposerDock {
   const client = useClient();
   const connection = useHostSelector((s) => s.connection, Object.is);
-  const { threadId, hasOlder } = input;
-  const onImplementPlanInNewThread =
-    input.onImplementPlanInNewThread ??
-    (threadId !== null
-      ? () => {
-          void client.command({ type: "fork_thread", threadId });
-        }
-      : undefined);
+  const { threadId, hasOlder, onImplementPlanInNewThread } = input;
   const dock = useV1RequestDock({
     threadId,
     openRequests: input.openRequests,

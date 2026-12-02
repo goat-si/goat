@@ -104,7 +104,7 @@ describe("SidebarThreadUndoNotice", () => {
     expect(host.querySelector("[data-sidebar-undo-notice]")).toBeNull();
   });
 
-  it("clears cleanly if onUndo rejects and supports snooze and settle kinds", async () => {
+  it("surfaces undo failure cleanly instead of swallowing it and supports snooze and settle kinds", async () => {
     const failingUndo = vi.fn(async () => {
       throw new Error("host unavailable");
     });
@@ -129,6 +129,12 @@ describe("SidebarThreadUndoNotice", () => {
       undoButton?.click();
     });
     expect(failingUndo).toHaveBeenCalledTimes(1);
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("host unavailable");
+
+    const dismissButton = host.querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]');
+    act(() => {
+      dismissButton?.click();
+    });
     expect(host.querySelector("[data-sidebar-undo-notice]")).toBeNull();
 
     act(() => {

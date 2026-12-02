@@ -202,18 +202,18 @@ export function ThreadDetailsPrRows(props: ThreadDetailsPrRowsProps) {
   const rows = (() => {
     if (hasExplicitPullRequests || livePrs.length === 0) return propRows;
     const seenUrls = new Set<string>();
-    const seenNumbers = new Set<number>();
+    const seenKeys = new Set<string>();
     const merged: ThreadDetailsPrRowItem[] = [];
     for (const summary of livePrs) {
       const item = fromSummary(summary);
       if (item.url) seenUrls.add(item.url);
-      seenNumbers.add(item.number);
+      seenKeys.add(item.key);
       merged.push(item);
     }
     for (const row of propRows) {
-      if ((row.url && seenUrls.has(row.url)) || seenNumbers.has(row.number)) continue;
+      if ((row.url && seenUrls.has(row.url)) || seenKeys.has(row.key)) continue;
       if (row.url) seenUrls.add(row.url);
-      seenNumbers.add(row.number);
+      seenKeys.add(row.key);
       merged.push(row);
     }
     return merged;

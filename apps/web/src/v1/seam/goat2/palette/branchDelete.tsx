@@ -28,7 +28,7 @@ import {
   parseUnmergedBranchError,
   resolveGoat2VcsClient,
   subscribeGoat2Refs,
-} from "../../state/vcs.ts";
+} from "../../state/vcsOps.ts";
 import { GOAT2_SCRATCH_ROOT } from "../newThreadDraft.ts";
 import { usePalettePort } from "./palettePort.ts";
 
@@ -300,7 +300,7 @@ export function BranchPickerDeletableItem({
           <div
             role="menu"
             data-branch-actions-menu={itemValue}
-            aria-label={`Actions for ${itemValue}`}
+            aria-label={t("branchDelete.menuAria", { branch: itemValue })}
             className="absolute right-0 top-full z-20 mt-1 min-w-32 rounded-md border border-border bg-popover p-1 shadow-md"
           >
             <button
@@ -346,6 +346,7 @@ export function useCommandPaletteDeleteBranchItem({
   onClose,
   onEnterDeleteBranchSubmenu,
 }: UseCommandPaletteDeleteBranchItemInput): CommandPaletteSubmenuItem | null {
+  const t = useWebT();
   const palettePort = usePalettePort();
   const refsRev = useSyncExternalStore(subscribeGoat2Refs, goat2RefsRevision, () => 0);
   const [refsState, setRefsState] = useState<{
@@ -406,8 +407,8 @@ export function useCommandPaletteDeleteBranchItem({
       kind: "action",
       value: `git-delete-branch-force:${branch}`,
       searchTerms: ["force delete", "delete anyway", branch],
-      title: `Force delete ${branch}`,
-      description: `${prompt} · Permanently delete local branch`,
+      title: t("branchDelete.forceDeleteBranch", { branch }),
+      description: `${prompt} · ${t("branchDelete.forceDelete")}`,
       icon: <TrashIcon className={ITEM_ICON_CLASS} />,
       keepOpen: true,
       run: async () => {
@@ -431,8 +432,8 @@ export function useCommandPaletteDeleteBranchItem({
           toastManager.add(
             stackedThreadToast({
               type: "error",
-              title: `Failed to delete branch ${branch}`,
-              description: error instanceof Error ? error.message : "An error occurred.",
+              title: t("branchDelete.deleteFailedTitle", { branch }),
+              description: error instanceof Error ? error.message : t("branchDelete.genericError"),
             }),
           );
         }
@@ -442,8 +443,8 @@ export function useCommandPaletteDeleteBranchItem({
       kind: "action",
       value: `git-delete-branch-cancel:${branch}`,
       searchTerms: ["cancel", "keep", branch],
-      title: "Cancel",
-      description: `Keep branch ${branch}`,
+      title: t("branchDelete.cancel"),
+      description: t("branchDelete.keepBranch", { branch }),
       icon: <XIcon className={ITEM_ICON_CLASS} />,
       keepOpen: true,
       run: async () => {
@@ -453,8 +454,8 @@ export function useCommandPaletteDeleteBranchItem({
     return [
       {
         value: DELETE_BRANCH_GROUP_VALUE,
-        label: `Delete ${branch}`,
-        note: `${prompt} · Cancel / Force delete`,
+        label: t("branchDelete.deleteBranch"),
+        note: t("branchDelete.unmergedConfirmHeader", { prompt }),
         items: [forceItem, cancelItem],
       },
     ];
@@ -466,14 +467,14 @@ export function useCommandPaletteDeleteBranchItem({
       : [
           {
             value: DELETE_BRANCH_GROUP_VALUE,
-            label: "Delete branch",
+            label: t("branchDelete.deleteBranch"),
             items: eligibleRefs.map(
               (ref): CommandPaletteActionItem => ({
                 kind: "action",
                 value: `git-delete-branch:${ref.name}`,
                 searchTerms: [ref.name, "delete branch", "git delete branch"],
                 title: ref.name,
-                description: "Delete local branch",
+                description: t("branchDelete.deleteBranch"),
                 icon: <GitBranchIcon className={ITEM_ICON_CLASS} />,
                 keepOpen: true,
                 run: async () => {
@@ -510,8 +511,9 @@ export function useCommandPaletteDeleteBranchItem({
                     toastManager.add(
                       stackedThreadToast({
                         type: "error",
-                        title: `Failed to delete branch ${ref.name}`,
-                        description: error instanceof Error ? error.message : "An error occurred.",
+                        title: t("branchDelete.deleteFailedTitle", { branch: ref.name }),
+                        description:
+                          error instanceof Error ? error.message : t("branchDelete.genericError"),
                       }),
                     );
                   }
@@ -525,7 +527,7 @@ export function useCommandPaletteDeleteBranchItem({
     kind: "submenu",
     value: "action:git-delete-branch",
     searchTerms: ["delete branch", "git delete branch", "remove branch", "prune branch", "GitDeleteBranch"],
-    title: "Delete branch…",
+    title: t("branchDelete.deleteBranchEllipsis"),
     icon: <GitBranchIcon className={ITEM_ICON_CLASS} />,
     addonIcon,
     groups,

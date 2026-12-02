@@ -2,6 +2,7 @@
 // (:78-290), `PullRequestChecksPopover.tsx` (:56-129), `pullRequestDetail.logic.ts` (:52-116),
 // and `PullRequestListRow.tsx` (:15-135) @ 916b5ccc1b2, typed against `@goat2/contracts-rs`.
 import { useState } from "react";
+import { webT } from "../../../../i18n/index.ts";
 import type {
   MergeCapabilities,
   PullRequestCheck,
@@ -407,7 +408,7 @@ function classifySinglePrStatus(
     return {
       tone: "destructive",
       dotClassName: "bg-destructive",
-      label: "Checks failing",
+      label: webT("threadPr.worst.checksFailed"),
       severity: 50,
     };
   }
@@ -415,7 +416,7 @@ function classifySinglePrStatus(
     return {
       tone: "destructive",
       dotClassName: "bg-destructive",
-      label: "Merge conflict",
+      label: webT("threadPr.worst.conflict"),
       severity: 45,
     };
   }
@@ -423,7 +424,7 @@ function classifySinglePrStatus(
     return {
       tone: "destructive",
       dotClassName: "bg-destructive",
-      label: "Changes requested",
+      label: webT("threadPr.worst.changesRequested"),
       severity: 40,
     };
   }
@@ -431,17 +432,17 @@ function classifySinglePrStatus(
     return {
       tone: "warning",
       dotClassName: "bg-warning",
-      label: "Checks pending",
+      label: webT("threadPr.worst.checksPending"),
       severity: 30,
     };
   }
   if (effective.state === "open" && !effective.isDraft) {
     const label =
       checksState === "passing"
-        ? "Checks passing"
+        ? webT("threadPr.worst.checksPassed")
         : effective.reviewDecision === "approved"
-          ? "Approved"
-          : "Open";
+          ? webT("threadPr.worst.approved")
+          : webT("threadPr.worst.open");
     return {
       tone: "success",
       dotClassName: "bg-success",
@@ -453,7 +454,7 @@ function classifySinglePrStatus(
     return {
       tone: "info",
       dotClassName: "bg-info",
-      label: "Merged",
+      label: webT("threadPr.worst.merged"),
       severity: 10,
     };
   }
@@ -461,14 +462,14 @@ function classifySinglePrStatus(
     return {
       tone: "muted",
       dotClassName: "bg-muted-foreground",
-      label: "Draft",
+      label: webT("threadPr.worst.draft"),
       severity: 5,
     };
   }
   return {
     tone: "muted",
     dotClassName: "bg-muted-foreground",
-    label: "Closed",
+    label: webT("threadPr.worst.closed"),
     severity: 1,
   };
 }
@@ -493,7 +494,7 @@ export function deriveWorstPullRequestStatus(
     worst ?? {
       tone: "muted",
       dotClassName: "bg-muted-foreground",
-      label: "No pull requests",
+      label: webT("threadPr.worst.none"),
       severity: 0,
     }
   );

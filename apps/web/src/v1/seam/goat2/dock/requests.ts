@@ -77,7 +77,7 @@ export interface Goat2DockRequests {
   readonly resendRequests: ReadonlySet<string>;
   /** Provider sign-in asks (confirmed with outcome accept or cancelled with outcome cancel; never sends answers). */
   readonly signinRequests: ReadonlySet<string>;
-  /** Secret asks answered strictly via answer_secret_request or cancelled with outcome cancel. */
+  /** Secret asks answered (including decline) strictly via answer_secret_request. */
   readonly secretRequests: ReadonlyMap<string, Goat2DockSecretEntry>;
   /** Handoff asks supporting Take over plus accept / cancel outcomes without answers payloads. */
   readonly handoffRequests: ReadonlyMap<string, Goat2DockHandoffEntry>;
@@ -539,7 +539,7 @@ export function resolveBody(
   dock: Goat2DockRequests,
 ): Goat2Resolve | null {
   if (dock.unloaded.has(requestId)) return null;
-  // Secret values must never travel in resolve_request.answers; they use answer_secret_request or cancel.
+  // Secret requests (including decline) are handled exclusively via answer_secret_request, never resolve_request.
   if (dock.secretRequests.has(requestId)) return null;
   // Handoffs resolve directly via accept / cancel outcomes, never through resolve_request.answers.
   if (dock.handoffRequests.has(requestId)) return null;

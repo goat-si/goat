@@ -60,12 +60,12 @@ function mountDock(props: {
       return null;
     });
 
-  function Harness() {
+  function Harness({ openRequests }: { readonly openRequests: ReadonlyArray<Goat2OpenRequest> }) {
     const [draft, setDraft] = useState(props.initialDraft ?? "");
     state.draft = draft;
     const dock = useV1RequestDock({
       threadId: "t-1",
-      openRequests: props.openRequests,
+      openRequests,
       requestItems: props.requestItems ?? {},
       draft,
       setDraft,
@@ -94,17 +94,20 @@ function mountDock(props: {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
-  const tree = props.client ? (
-    <HostProvider value={{ client: props.client, now: () => new Date(), desktop: false, build: null }}>
-      <Harness />
-    </HostProvider>
-  ) : (
-    <Harness />
-  );
-  act(() => {
-    root?.render(tree);
-  });
-  return { state, resolved, container };
+  const renderWith = (openRequests: ReadonlyArray<Goat2OpenRequest>) => {
+    const tree = props.client ? (
+      <HostProvider value={{ client: props.client, now: () => new Date(), desktop: false, build: null }}>
+        <Harness openRequests={openRequests} />
+      </HostProvider>
+    ) : (
+      <Harness openRequests={openRequests} />
+    );
+    act(() => {
+      root?.render(tree);
+    });
+  };
+  renderWith(props.openRequests);
+  return { state, resolved, container, rerender: renderWith };
 }
 
 describe("useV1RequestDock", () => {
@@ -302,7 +305,7 @@ describe("useV1RequestDock", () => {
     expect(state.dock?.primary).not.toBeNull();
   });
 
-  it("renders a masked secret form in the composer dock, submits via answerSecretRequest, declines via cancel, and preserves composer draft", async () => {
+  it("renders a masked secret form in the composer dock, submits and declines via answerSecretRequest, resets state across queued requests, and preserves composer draft", async () => {
     const answerSecretRequest = vi.fn().mockResolvedValue({
       type: "command_result",
       reqId: "r-sec",
@@ -328,10 +331,23 @@ describe("useV1RequestDock", () => {
         reason: "Used for release upload",
       },
     };
+    const secondSecretRequest: Goat2OpenRequest = {
+      requestId: "sec-dock-2",
+      runId: "r1",
+      itemId: null,
+      kind: "secret",
+      summary: "Need signing key",
+      at: T,
+      secret: {
+        kind: "secret",
+        label: "Signing Key",
+        reason: "Used to sign bundle",
+      },
+    };
 
-    const { state, resolved, container: host } = mountDock({
+    const { state, resolved, container: host, rerender } = mountDock({
       initialDraft: "keep my unsent message",
-      openRequests: [secretRequest],
+      openRequests: [secretRequest, secondSecretRequest],
       client: mockClient,
     });
 
@@ -364,23 +380,28 @@ describe("useV1RequestDock", () => {
     expect(resolved).toEqual([]);
     expect(state.draft).toBe("keep my unsent message");
 
-    act(() => root?.unmount());
-    root = null;
-    container?.remove();
-    container = null;
+    // When the first secret closes and the second queued secret becomes active, its card must mount
+    // fresh with an empty masked input (keyed by requestId, never stuck in "Saved securely").
+    rerender([secondSecretRequest]);
+    const secondInput = host.querySelector<HTMLInputElement>('[data-secret-request-card] input');
+    expect(secondInput).not.toBeNull();
+    expect(secondInput?.value).toBe("");
+    expect(host.textContent).toContain("Signing Key");
+    expect(host.textContent).not.toContain("Saved securely");
 
-    // Declining sends resolve_request { outcome: "cancel" } without any answers payload.
-    const declineMount = mountDock({
-      openRequests: [{ ...secretRequest, requestId: "sec-dock-decline" }],
-      client: mockClient,
-    });
-    const declineBtn = [...declineMount.container.querySelectorAll("button")].find(
+    // Declining sends answer_secret_request { type: "decline" } (never resolve_request cancel).
+    const declineBtn = [...host.querySelectorAll("button")].find(
       (b) => b.textContent?.trim() === "Decline",
     );
     await act(async () => {
       declineBtn?.click();
     });
-    expect(declineMount.resolved).toEqual([{ requestId: "sec-dock-decline", outcome: "cancel" }]);
+    expect(answerSecretRequest).toHaveBeenLastCalledWith({
+      threadId: "t-1",
+      requestId: "sec-dock-2",
+      answer: { type: "decline" },
+    });
+    expect(resolved).toEqual([]);
   });
 
   it("renders a handoff card in the composer dock with Take over, Mark complete, and Dismiss while preserving draft", async () => {

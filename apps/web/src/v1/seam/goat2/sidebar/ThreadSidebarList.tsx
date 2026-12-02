@@ -990,6 +990,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       )}
     </DndContext>
     {isSearching || isProjectsView ? <SidebarThreadUndoNotice className="mx-0.5 mt-1 shrink-0 bg-sidebar surface-grain" /> : null}
+    {/* v1's Custom snooze dialog, mounted once for every sidebar row's context menu. */}
     <CustomSnoozeDialogHost />
     </InThreadSidebar>
   );

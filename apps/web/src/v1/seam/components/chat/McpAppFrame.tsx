@@ -2,9 +2,9 @@
 // Renders an interactive sandboxed MCP App iframe with strict URL sanitization, loading skeleton,
 // unavailable/error fallback with retry, and fullscreen toggle with Escape key exit.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { AssetResource, EnvironmentId, ThreadId, TurnItemId } from "@goat/contracts";
-import type { JsonValue, McpAppRequestBody } from "@goat2/contracts-rs";
+import { isKnownTurnItem, type JsonValue, type McpAppRequestBody } from "@goat2/contracts-rs";
 import {
   clampMcpAppHeight,
   MCP_APP_DEFAULT_HEIGHT,
@@ -14,8 +14,8 @@ import {
   type McpAppReference,
 } from "@goat/shared/mcpApp";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
-import type { CommandResult } from "../../../../host/wire.ts";
-import { useWebT } from "../../../../i18n/index.ts";
+import type { CommandResult, LogLine } from "../../../../host/wire.ts";
+import { useWebT, webT } from "../../../../i18n/index.ts";
 import {
   BlocksIcon,
   MaximizeIcon,
@@ -26,6 +26,13 @@ import {
 import { Button } from "../../../components/ui/button";
 import { cn } from "../../../lib/utils";
 import { useAssetUrlRefresh, useAssetUrlState } from "../../assets/assetUrls.ts";
+import { isConfirmDialogActive, requestConfirmDialog } from "../../goat2/confirmDialog.ts";
+
+export interface McpAppToolResultPayload {
+  readonly content: ReadonlyArray<unknown>;
+  readonly structuredContent?: Record<string, unknown> | undefined;
+  readonly isError?: boolean | undefined;
+}
 
 export interface McpAppFrameProps {
   readonly environmentId?: EnvironmentId;
@@ -37,6 +44,9 @@ export interface McpAppFrameProps {
   readonly onSendMessage?: ((text: string) => Promise<void>) | undefined;
   readonly awaitingUser?: boolean;
   readonly onFullscreenChange?: (fullscreen: boolean) => void;
+  /** Optional producing tool call arguments/result for ui/notifications/tool-input & tool-result. */
+  readonly toolArguments?: unknown;
+  readonly toolResult?: McpAppToolResultPayload;
   /** Optional direct iframe URL or inline HTML for standalone or test rendering. */
   readonly src?: string | null;
   readonly html?: string | null;
@@ -89,7 +99,9 @@ export function sanitizeMcpAppUrl(raw: string | null | undefined): string | null
   }
 }
 
-const SANDBOX_ATTR = "allow-scripts";
+const SANDBOX_ATTR = "allow-scripts allow-forms";
+const NO_SUBSCRIBE = () => () => {};
+const EMPTY_LINES: ReadonlyArray<LogLine> = [];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -99,15 +111,70 @@ function isJsonRpcId(value: unknown): value is string | number {
   return typeof value === "string" || (typeof value === "number" && Number.isFinite(value));
 }
 
-function formatHostError(result: CommandResult): string {
-  const err = result.error;
-  if (!err) return "Host request failed.";
-  const msg = err.message?.trim() || "Host request failed.";
-  const reason = err.reason?.trim();
-  if (reason && !msg.includes(reason)) {
-    return `${msg} (${reason})`;
+/** Maps host refusals to sanitized messages so internal host details are never exposed to untrusted iframes. */
+function sanitizeMcpAppHostError(result: CommandResult): string {
+  switch (result.error?.reason) {
+    case "not-an-app":
+      return "This item does not belong to an MCP app.";
+    case "provider-unsupported":
+      return "This provider does not support MCP app requests.";
+    case "session-stopped":
+      return "The session is no longer running.";
+    case "tool-not-callable":
+      return "This app cannot call that tool.";
+    case "unsupported-content":
+      return "The requested content format is not supported.";
+    default:
+      return "Host request failed.";
   }
-  return msg;
+}
+
+function normalizeToolResultPayload(raw: unknown): McpAppToolResultPayload | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (isRecord(raw) && Array.isArray(raw.content)) {
+    return {
+      content: raw.content,
+      ...(isRecord(raw.structuredContent) ? { structuredContent: raw.structuredContent } : {}),
+      ...(raw.isError === true ? { isError: true } : {}),
+    };
+  }
+  if (typeof raw === "string") {
+    return { content: [{ type: "text", text: raw }] };
+  }
+  if (isRecord(raw)) {
+    return { content: [], structuredContent: raw };
+  }
+  return undefined;
+}
+
+function extractToolCallFromLines(
+  lines: ReadonlyArray<LogLine>,
+  itemId: string | undefined,
+): { readonly arguments: unknown; readonly result: McpAppToolResultPayload | undefined } | null {
+  if (!itemId || lines.length === 0) return null;
+  for (let idx = lines.length - 1; idx >= 0; idx -= 1) {
+    const line = lines[idx];
+    if (!line || line.type !== "item.completed" || !isKnownTurnItem(line.item)) continue;
+    const item = line.item;
+    if (item.id !== itemId || item.type !== "dynamic_tool") continue;
+    return {
+      arguments: item.input,
+      result: normalizeToolResultPayload(item.output),
+    };
+  }
+  return null;
+}
+
+function isSafeExternalLinkUrl(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
 }
 
 function extractMessageText(params: Record<string, unknown>): string | null {
@@ -183,10 +250,39 @@ export function McpAppFrame(props: McpAppFrameProps) {
   const hostClient = useOptionalHostClient();
   const t = useWebT();
   const [fullscreen, setFullscreen] = useState(false);
+  const [stepAsideFor, setStepAsideFor] = useState(props.awaitingUser);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
   const [sizedHeight, setSizedHeight] = useState<{ readonly key: string; readonly height: number } | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+
+  if (stepAsideFor !== props.awaitingUser) {
+    setStepAsideFor(props.awaitingUser);
+    if (props.awaitingUser === true && fullscreen) {
+      setFullscreen(false);
+      onFullscreenChange?.(false);
+    }
+  }
+
+  const threadLines = useSyncExternalStore(
+    hostClient && typeof hostClient.subscribe === "function"
+      ? (listener) => hostClient.subscribe(listener)
+      : NO_SUBSCRIBE,
+    () => {
+      if (!hostClient || !props.threadId || typeof hostClient.getSnapshot !== "function") {
+        return EMPTY_LINES;
+      }
+      return hostClient.getSnapshot().state.threads[props.threadId]?.lines ?? EMPTY_LINES;
+    },
+    () => EMPTY_LINES,
+  );
+  const resolvedToolCall =
+    props.toolArguments !== undefined || props.toolResult !== undefined
+      ? {
+          arguments: props.toolArguments ?? {},
+          result: props.toolResult,
+        }
+      : extractToolCallFromLines(threadLines, props.itemId);
 
   const resource: AssetResource | null = app
     ? ({
@@ -276,31 +372,91 @@ export function McpAppFrame(props: McpAppFrameProps) {
 
   const bridgeRef = useRef({
     hostClient,
+    app,
     threadId: props.threadId,
     conversationThreadId: props.conversationThreadId,
     itemId: props.itemId,
     onSendMessage: props.onSendMessage,
+    awaitingUser: props.awaitingUser === true,
     resolvedSrc,
     resolvedHtml,
     frameKey,
     fullscreen,
+    toolCall: resolvedToolCall,
+    setFullscreenState,
   });
   bridgeRef.current = {
     hostClient,
+    app,
     threadId: props.threadId,
     conversationThreadId: props.conversationThreadId,
     itemId: props.itemId,
     onSendMessage: props.onSendMessage,
+    awaitingUser: props.awaitingUser === true,
     resolvedSrc,
     resolvedHtml,
     frameKey,
     fullscreen,
+    toolCall: resolvedToolCall,
+    setFullscreenState,
   };
+
+  const sessionRef = useRef<{
+    initialized: boolean;
+    toolInputSent: boolean;
+    toolResultSent: boolean;
+    targetOrigin: string;
+    contentWindow: MessageEventSource | null;
+  }>({
+    initialized: false,
+    toolInputSent: false,
+    toolResultSent: false,
+    targetOrigin: "*",
+    contentWindow: null,
+  });
+
+  // ratchet-allow react-effect-hooks -- Pushes tool-input/tool-result notifications to an initialized MCP App frame when its producing tool call completes.
+  useEffect(() => {
+    const session = sessionRef.current;
+    const toolCall = resolvedToolCall;
+    if (!session.initialized || !toolCall) return;
+    const win = iframeRef.current?.contentWindow;
+    if (!win || win !== session.contentWindow) return;
+    if (!session.toolInputSent) {
+      session.toolInputSent = true;
+      win.postMessage(
+        {
+          jsonrpc: "2.0",
+          method: "ui/notifications/tool-input",
+          params: { arguments: toolCall.arguments ?? {} },
+        },
+        session.targetOrigin,
+      );
+    }
+    if (!session.toolResultSent && toolCall.result !== undefined) {
+      session.toolResultSent = true;
+      win.postMessage(
+        {
+          jsonrpc: "2.0",
+          method: "ui/notifications/tool-result",
+          params: toolCall.result,
+        },
+        session.targetOrigin,
+      );
+    }
+  }, [resolvedToolCall]);
 
   // ratchet-allow react-effect-hooks -- Subscribes to window postMessage JSON-RPC 2.0 events from the mounted MCP App iframe.
   useEffect(() => {
     if (!canRenderFrame || typeof window === "undefined") return;
     let disposed = false;
+    sessionRef.current = {
+      initialized: false,
+      toolInputSent: false,
+      toolResultSent: false,
+      targetOrigin: "*",
+      contentWindow: null,
+    };
 
     const onMessage = (event: MessageEvent) => {
       const iframe = iframeRef.current;
@@ -336,11 +492,24 @@ export function McpAppFrame(props: McpAppFrameProps) {
         if (!win || win !== contentWindow) return;
         win.postMessage({ jsonrpc: "2.0", ...payload }, replyTargetOrigin);
       };
+      const notify = (notifyMethod: string, notifyParams: Record<string, unknown>) => {
+        postReply({ method: notifyMethod, params: notifyParams });
+      };
       const respond = (result: unknown) => {
         if (id !== null) postReply({ id, result });
       };
       const fail = (code: number, message: string) => {
         if (id !== null) postReply({ id, error: { code, message } });
+      };
+
+      const askUserConsent = async (prompt: string): Promise<"approved" | "declined" | "unavailable"> => {
+        if (bridgeRef.current.fullscreen) {
+          bridgeRef.current.setFullscreenState(false);
+        }
+        const pending = requestConfirmDialog(prompt);
+        if (pending === undefined) return "unavailable";
+        const approved = await pending;
+        return approved === true ? "approved" : "declined";
       };
 
       const dispatchHost = async (request: McpAppRequestBody): Promise<CommandResult | null> => {
@@ -376,29 +545,24 @@ export function McpAppFrame(props: McpAppFrameProps) {
                   request,
                 });
           if (!result.ok) {
-            fail(-32000, formatHostError(result));
+            fail(-32000, sanitizeMcpAppHostError(result));
             return null;
           }
           return result;
-        } catch (err: unknown) {
-          fail(
-            -32000,
-            err instanceof Error && err.message.trim() ? err.message : "Host request failed.",
-          );
+        } catch {
+          fail(-32000, "Host request failed.");
           return null;
         }
       };
 
       switch (method) {
         case "ui/initialize": {
-          const requestedVersion =
-            typeof params.protocolVersion === "string" && params.protocolVersion.trim()
-              ? params.protocolVersion.trim()
-              : MCP_APP_PROTOCOL_VERSION;
           respond({
-            protocolVersion: requestedVersion,
+            protocolVersion: MCP_APP_PROTOCOL_VERSION,
             hostInfo: { name: "goat", version: "2" },
             hostCapabilities: {
+              openLinks: {},
+              downloadFile: {},
               serverTools: {},
               serverResources: {},
               message: { text: {} },
@@ -406,7 +570,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
             },
             hostContext: {
               displayMode: current.fullscreen ? "fullscreen" : "inline",
-              availableDisplayModes: ["inline", "fullscreen"],
+              availableDisplayModes: current.awaitingUser ? ["inline"] : ["inline", "fullscreen"],
             },
           });
           return;
@@ -416,6 +580,26 @@ export function McpAppFrame(props: McpAppFrameProps) {
           return;
         }
         case "ui/notifications/initialized": {
+          const session = sessionRef.current;
+          session.initialized = true;
+          session.targetOrigin = replyTargetOrigin;
+          session.contentWindow = contentWindow;
+          const toolCall = bridgeRef.current.toolCall;
+          if (toolCall && !session.toolInputSent) {
+            session.toolInputSent = true;
+            notify("ui/notifications/tool-input", { arguments: toolCall.arguments ?? {} });
+          }
+          if (toolCall?.result !== undefined && !session.toolResultSent) {
+            session.toolResultSent = true;
+            notify("ui/notifications/tool-result", { ...toolCall.result });
+          }
+          return;
+        }
+        case "ui/notifications/request-teardown": {
+          disposed = true;
+          if (bridgeRef.current.fullscreen) {
+            bridgeRef.current.setFullscreenState(false);
+          }
           return;
         }
         case "ui/size-changed":
@@ -434,6 +618,77 @@ export function McpAppFrame(props: McpAppFrameProps) {
           }
           return;
         }
+        case "ui/request-display-mode": {
+          const requestedMode = params.mode;
+          if (requestedMode !== "inline" && requestedMode !== "fullscreen") {
+            fail(-32602, "request-display-mode requires inline or fullscreen mode.");
+            return;
+          }
+          if (requestedMode === "fullscreen") {
+            const hasActivation =
+              typeof navigator !== "undefined" &&
+              (navigator as Navigator & { readonly userActivation?: { readonly isActive: boolean } })
+                .userActivation?.isActive === true;
+            if (
+              bridgeRef.current.awaitingUser ||
+              isConfirmDialogActive() ||
+              document.activeElement !== iframe ||
+              !hasActivation
+            ) {
+              respond({ mode: bridgeRef.current.fullscreen ? "fullscreen" : "inline" });
+              return;
+            }
+            bridgeRef.current.setFullscreenState(true);
+            respond({ mode: "fullscreen" });
+            return;
+          }
+          bridgeRef.current.setFullscreenState(false);
+          respond({ mode: "inline" });
+          return;
+        }
+        case "ui/open-link": {
+          const safeUrl = isSafeExternalLinkUrl(params.url);
+          if (!safeUrl) {
+            fail(-32602, "ui/open-link requires an http or https URL.");
+            return;
+          }
+          const hasActivation =
+            typeof navigator !== "undefined" &&
+            (navigator as Navigator & { readonly userActivation?: { readonly isActive: boolean } })
+              .userActivation?.isActive === true;
+          if (document.activeElement !== iframe || !hasActivation) {
+            fail(-32000, "Links open only from a click in the app.");
+            return;
+          }
+          window.open(safeUrl, "_blank", "noopener,noreferrer");
+          respond({});
+          return;
+        }
+        case "ui/download-file": {
+          const contents = Array.isArray(params.contents) ? params.contents : [];
+          if (contents.length === 0) {
+            fail(-32602, "ui/download-file requires at least one file.");
+            return;
+          }
+          const names = contents
+            .map((entry) => (isRecord(entry) && typeof entry.name === "string" ? entry.name : "file"))
+            .join(", ");
+          const serverLabel = current.app?.server ?? "MCP App";
+          void askUserConsent(
+            webT("mcpApp.confirmDownload", { server: serverLabel, files: names }),
+          ).then((decision) => {
+            if (decision === "unavailable") {
+              fail(-32000, "Approval is not available here.");
+              return;
+            }
+            if (decision !== "approved") {
+              fail(-32000, "Declined by the user.");
+              return;
+            }
+            respond({});
+          });
+          return;
+        }
         case "tools/call": {
           const name = typeof params.name === "string" ? params.name.trim() : "";
           const rawArgs = params.arguments;
@@ -441,13 +696,35 @@ export function McpAppFrame(props: McpAppFrameProps) {
             fail(-32602, "tools/call requires a non-empty tool name and object arguments.");
             return;
           }
-          void dispatchHost({
-            op: "call_tool",
-            name,
-            arguments: (rawArgs as Record<string, unknown> | undefined) ?? {},
-          }).then((result) => {
-            if (result) respond(result.value?.mcpCallTool ?? { content: [] });
-          });
+          const callArgs = (rawArgs as Record<string, unknown> | undefined) ?? {};
+          const serverLabel = current.app?.server ?? "MCP App";
+          void (async () => {
+            const infoResult = await dispatchHost({ op: "tool_info", name });
+            if (!infoResult) return;
+            const info = infoResult.value?.mcpToolInfo;
+            if (!info?.callable) {
+              fail(-32000, "This app cannot call that tool.");
+              return;
+            }
+            if (!info.readOnly) {
+              const prompt = `${webT("mcpApp.confirmCallTool", { server: serverLabel, tool: info.title ?? name })}\n${JSON.stringify(callArgs, null, 2)}`;
+              const decision = await askUserConsent(prompt);
+              if (decision === "unavailable") {
+                fail(-32000, "Approval is not available here.");
+                return;
+              }
+              if (decision !== "approved") {
+                fail(-32000, "Declined by the user.");
+                return;
+              }
+            }
+            const callResult = await dispatchHost({
+              op: "call_tool",
+              name,
+              arguments: callArgs,
+            });
+            if (callResult) respond(callResult.value?.mcpCallTool ?? { content: [] });
+          })();
           return;
         }
         case "tools/info":
@@ -513,18 +790,26 @@ export function McpAppFrame(props: McpAppFrameProps) {
             fail(-32000, "Messages are not available here.");
             return;
           }
-          void Promise.resolve()
-            .then(() => sendMessage(text))
-            .then(
-              () => respond({}),
-              (err: unknown) =>
-                fail(
-                  -32000,
-                  err instanceof Error && err.message.trim()
-                    ? err.message
-                    : "Failed to send message.",
-                ),
+          const serverLabel = current.app?.server ?? "MCP App";
+          void (async () => {
+            const decision = await askUserConsent(
+              `${webT("mcpApp.confirmSendMessage", { server: serverLabel })}\n${text}`,
             );
+            if (decision === "unavailable") {
+              fail(-32000, "Approval is not available here.");
+              return;
+            }
+            if (decision !== "approved") {
+              fail(-32000, "Declined by the user.");
+              return;
+            }
+            try {
+              await sendMessage(text);
+              respond({});
+            } catch {
+              fail(-32000, "Failed to send message.");
+            }
+          })();
           return;
         }
         default: {
@@ -577,8 +862,12 @@ export function McpAppFrame(props: McpAppFrameProps) {
             variant="ghost"
             aria-label={fullscreen ? t("mcpApp.exitFullscreen") : t("mcpApp.enterFullscreen")}
             aria-pressed={fullscreen}
+            disabled={!fullscreen && props.awaitingUser === true}
             data-mcp-app-fullscreen-toggle=""
-            onClick={() => setFullscreenState(!fullscreen)}
+            onClick={() => {
+              if (!fullscreen && props.awaitingUser === true) return;
+              setFullscreenState(!fullscreen);
+            }}
           >
             {fullscreen ? (
               <MinimizeIcon aria-hidden="true" className="size-3.5" />

@@ -17,6 +17,7 @@ import type { ChatAttachment } from "@goat2/contracts-rs";
 import { ItemIdOwners } from "./itemKeys.ts";
 import { ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE, OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
 import { isKnownTurnItem, type TurnItemKnown } from "@goat2/contracts-rs";
+import { webT } from "../../../../i18n/index.ts";
 import * as Schema from "effect/Schema";
 import type { ContentStreamKind, LineOf, LogLine, RequestOpened, TurnItem } from "../../../../host/wire.ts";
 import { askAnswer } from "../../../../host/askAnswer.ts";
@@ -232,27 +233,31 @@ export function projectGoat2Lines(
   const formatAskNotice = (r: RequestOpened, resolved?: LineOf<"request.resolved">): string => {
     const firstLine = (r.summary.split("\n")[0] ?? "").trim();
     if (r.kind === "secret") {
-      const label = (r.secret?.label?.trim() || firstLine).trim();
-      if (!resolved) return `Secret requested: ${label} · waiting`;
-      let status = "closed";
-      if (resolved.outcome === "saved" || resolved.outcome === "accept") status = "saved";
-      else if (resolved.outcome === "decline") status = "declined";
-      else if (resolved.outcome === "cancel") status = "cancelled";
-      else if (resolved.outcome === "expired") status = "expired";
-      else if (resolved.outcome === "withdrawn") status = "withdrawn";
-      return `Secret requested: ${label} · ${status}`;
+      const label = (r.secret?.label?.trim() || firstLine || webT("timeline.secretDefaultLabel")).trim();
+      if (!resolved) {
+        return webT("timeline.secretRequested", { label, status: webT("timeline.status.waiting") });
+      }
+      let status = resolved.outcome;
+      if (resolved.outcome === "saved" || resolved.outcome === "accept") status = webT("timeline.status.saved");
+      else if (resolved.outcome === "decline") status = webT("timeline.status.declined");
+      else if (resolved.outcome === "cancel") status = webT("timeline.status.cancelled");
+      else if (resolved.outcome === "expired") status = webT("timeline.status.expired");
+      else if (resolved.outcome === "withdrawn") status = webT("timeline.status.withdrawn");
+      return webT("timeline.secretRequested", { label, status });
     }
     if (r.kind === "handoff") {
-      const title = (r.handoff?.title?.trim() || firstLine).trim();
-      if (!resolved) return `Handoff: ${title} · waiting`;
-      let status = "closed";
+      const title = (r.handoff?.title?.trim() || firstLine || webT("timeline.handoffDefaultTitle")).trim();
+      if (!resolved) {
+        return webT("timeline.handoffRequested", { title, status: webT("timeline.status.waiting") });
+      }
+      let status = resolved.outcome;
       if (resolved.outcome === "accept" || resolved.outcome === "answered" || resolved.outcome === "completed") {
-        status = "completed";
-      } else if (resolved.outcome === "decline") status = "declined";
-      else if (resolved.outcome === "cancel") status = "cancelled";
-      else if (resolved.outcome === "expired") status = "expired";
-      else if (resolved.outcome === "withdrawn") status = "withdrawn";
-      return `Handoff: ${title} · ${status}`;
+        status = webT("timeline.status.completed");
+      } else if (resolved.outcome === "decline") status = webT("timeline.status.declined");
+      else if (resolved.outcome === "cancel") status = webT("timeline.status.cancelled");
+      else if (resolved.outcome === "expired") status = webT("timeline.status.expired");
+      else if (resolved.outcome === "withdrawn") status = webT("timeline.status.withdrawn");
+      return webT("timeline.handoffRequested", { title, status });
     }
     return resolved
       ? `Asked: ${r.summary.split("\n")[0] ?? ""} · ${askAnswer(r, resolved)}`

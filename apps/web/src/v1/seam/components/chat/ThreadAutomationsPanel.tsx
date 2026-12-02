@@ -230,7 +230,8 @@ export function extractThreadAutomationsFromLines(
         const taskRec = asRecord(list[i]);
         if (!taskRec) continue;
         const bound = readString(taskRec.boundThreadId);
-        if (threadId && bound && bound !== threadId) continue;
+        // Only surface schedules explicitly bound to this thread so global/other-thread schedules never bleed across threads.
+        if (threadId && bound !== threadId) continue;
         const mapped = taskRecordToItem(taskRec, null, `${item.id}:${i}`);
         if (mapped) byId.set(mapped.id, mapped);
       }

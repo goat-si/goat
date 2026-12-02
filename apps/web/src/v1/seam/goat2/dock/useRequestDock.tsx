@@ -414,12 +414,18 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   };
 
   const submitSecretAnswer = async (answer: SecretRequestAnswer) => {
+    const failureMessage =
+      answer.type === "decline" ? t("secret.error.decline") : t("dock.error.secretUnavailable");
     if (!userInput || !secretEntry || disabled) {
-      throw new Error(t("dock.error.secretUnavailable"));
+      throw new Error(failureMessage);
     }
     if (!threadId || !hostClient) {
-      throw new Error(t("dock.error.secretUnavailable"));
+      throw new Error(failureMessage);
     }
+    if (inFlight.current.has(userInput.requestId)) return;
+    inFlight.current.add(userInput.requestId);
+    setResponding((r) => [...r, userInput.requestId]);
+    setError(null);
     const result =
       typeof hostClient.answerSecretRequest === "function"
         ? await hostClient.answerSecretRequest({
@@ -434,18 +440,18 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
             answer,
           });
     if (!result.ok) {
-      throw new Error(t("dock.error.secretUnavailable"));
+      inFlight.current.delete(userInput.requestId);
+      setResponding((r) => r.filter((id) => id !== userInput.requestId));
+      const message = result.error?.message || failureMessage;
+      setError(message);
+      throw new Error(message);
     }
   };
 
   const declineSecretRequest = async () => {
-    if (!userInput || !secretEntry || disabled) {
-      throw new Error(t("secret.error.decline"));
-    }
-    const ok = await send({ requestId: userInput.requestId, outcome: "cancel" });
-    if (!ok) {
-      throw new Error(t("secret.error.decline"));
-    }
+    // Secret requests are declined exclusively via answer_secret_request { type: "decline" };
+    // the host rejects all resolve_request outcomes for RequestKind::Secret.
+    await submitSecretAnswer({ type: "decline" });
   };
 
   const takeOverHandoff = async () => {
@@ -491,13 +497,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
           void hostClient.command({ type: "stop_thread", threadId });
         }
       : undefined);
-  const effectiveImplementPlanInNewThread =
-    input.onImplementPlanInNewThread ??
-    (threadId !== null && hostClient !== null && typeof hostClient.command === "function"
-      ? () => {
-          void hostClient.command({ type: "fork_thread", threadId });
-        }
-      : undefined);
+  const effectiveImplementPlanInNewThread = input.onImplementPlanInNewThread;
 
   const threadRef = threadId ? scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)) : null;
   const signinPrompt = activeQuestion?.question ?? t("dock.signin.defaultPrompt");
@@ -619,6 +619,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
         density="spacious"
       >
         <SecretRequestCard
+          key={userInput.requestId}
           environmentId={GOAT2_ENVIRONMENT_ID}
           item={toDockSecretItem(threadId ?? "pending", secretEntry, t("dock.secret.header"))}
           visibility="local"
@@ -638,6 +639,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
         density="spacious"
       >
         <HandoffCard
+          key={userInput.requestId}
           environmentId={GOAT2_ENVIRONMENT_ID}
           handoff={toDockHandoff(threadId ?? "pending", handoffEntry, t("dock.handoff.header"))}
           inherited={false}

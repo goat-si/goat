@@ -208,7 +208,7 @@ export function V1ThreadPrChip({
       })
       .catch((error: unknown) => {
         if (cancelled) return;
-        setDetailError(error instanceof Error ? error.message : "Unable to load PR checks.");
+        setDetailError(error instanceof Error ? error.message : webT("threadPr.checksLoadError"));
       })
       .finally(() => {
         if (!cancelled) setDetailLoading(false);
@@ -252,14 +252,33 @@ export function V1ThreadPrChip({
       : (primaryChecksPresentation?.shortLabel ?? primaryStatePresentation.label);
   const openChipAriaLabel =
     extraCount > 0
-      ? `Open PR #${primaryEffective.number} (${linkedPullRequests.length} linked pull requests, ${worstStatus.label})`
-      : `Open PR #${primaryEffective.number}: ${primaryEffective.title} (${worstStatus.label})`;
+      ? webT("threadPr.chipOpenMultiAria", {
+          number: primaryEffective.number,
+          count: linkedPullRequests.length,
+          status: worstStatus.label,
+        })
+      : webT("threadPr.chipOpenSingleAria", {
+          number: primaryEffective.number,
+          title: primaryEffective.title,
+          status: worstStatus.label,
+        });
   const checksTriggerAriaLabel =
     extraCount > 0
-      ? `PR #${primaryEffective.number} and ${extraCount} more linked pull requests (${linkedPullRequests.length} total, ${worstStatus.label})`
+      ? webT("threadPr.chipChecksMultiAria", {
+          number: primaryEffective.number,
+          extra: extraCount,
+          count: linkedPullRequests.length,
+          status: worstStatus.label,
+        })
       : primaryChecksPresentation
-        ? `PR #${primaryEffective.number} ${primaryChecksPresentation.shortLabel}`
-        : `PR #${primaryEffective.number} status and checks (${worstStatus.label})`;
+        ? webT("threadPr.chipChecksSingleAria", {
+            number: primaryEffective.number,
+            status: primaryChecksPresentation.shortLabel,
+          })
+        : webT("threadPr.chipChecksFallbackAria", {
+            number: primaryEffective.number,
+            status: worstStatus.label,
+          });
 
   return (
     <V1Boundary style={{ display: "inline-flex", alignItems: "center", flexShrink: 0 }}>
@@ -297,8 +316,15 @@ export function V1ThreadPrChip({
           </TooltipTrigger>
           <TooltipPopup side="bottom">
             {extraCount > 0
-              ? `PR #${primaryEffective.number} + ${extraCount} more (${worstStatus.label})`
-              : `Open PR #${primaryEffective.number}: ${primaryEffective.title}`}
+              ? webT("threadPr.chipTooltipMulti", {
+                  number: primaryEffective.number,
+                  extra: extraCount,
+                  status: worstStatus.label,
+                })
+              : webT("threadPr.chipTooltipSingle", {
+                  number: primaryEffective.number,
+                  title: primaryEffective.title,
+                })}
           </TooltipPopup>
         </Tooltip>
 
@@ -402,7 +428,7 @@ export function V1ThreadPrChip({
                   href={activeSummary.url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  aria-label={`Open PR #${activeSummary.number} in browser`}
+                  aria-label={webT("threadPr.openInBrowserAria", { number: activeSummary.number })}
                   className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
                 >
                   <ExternalLinkIcon aria-hidden className="size-3.5" />
