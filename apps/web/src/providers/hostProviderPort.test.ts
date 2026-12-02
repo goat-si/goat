@@ -27,6 +27,13 @@ const setup = (opts: { providers?: boolean; connect?: "open" | "never" } = {}) =
 const LOCAL_KINDS = ["codex", "claudeAgent", "grok", "fx", "antigravity", "acpRegistry", "opencode", "cursor", "muse", "pi", "omo"];
 
 describe("hostProviderPort + fake host", () => {
+  it("forwards cwd and instance when refreshing a workspace", async () => {
+    const { port, fake } = setup();
+    await tick(5);
+    const result = await port.call("server.refreshProviders", { instanceId: "codex", cwd: "/work" }) as { providers: ServerProviderEntry[] };
+    expect(fake.received.at(-1)).toMatchObject({ type: "refresh_providers", instanceId: "codex", cwd: "/work" });
+    expect(result.providers.some((provider) => provider.instanceId === "codex")).toBe(true);
+  });
   it("streams the provider list: every local v1 driver kind", async () => {
     const { port } = setup();
     await tick(5);

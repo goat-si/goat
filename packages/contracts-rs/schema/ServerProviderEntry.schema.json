@@ -941,11 +941,23 @@
           },
           "type": "array"
         },
+        "skills": {
+          "items": {
+            "$ref": "#/$defs/ServerProviderSkill"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "slashCommands": {
           "items": {
             "$ref": "#/$defs/ServerProviderSlashCommand"
           },
-          "type": "array"
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "status": {
           "$ref": "#/$defs/ServerProviderState"
@@ -1290,6 +1302,62 @@
       ],
       "type": "object"
     },
+    "ServerProviderSkill": {
+      "description": "v1 provider skill metadata.",
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "displayName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "scope": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "shortDescription": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "userInvocable": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "userInvocationOnly": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "path",
+        "enabled"
+      ],
+      "type": "object"
+    },
     "ServerProviderSlashCommand": {
       "properties": {
         "description": {
@@ -1318,7 +1386,7 @@
       "type": "object"
     },
     "ServerProviderSlashCommandInput": {
-      "description": "A provider-advertised slash command, matching GOAT 1.",
+      "description": "One provider slash command, as advertised by v1 `ServerProvider`.",
       "properties": {
         "hint": {
           "type": "string"
@@ -1338,6 +1406,42 @@
         "disabled"
       ],
       "type": "string"
+    },
+    "ServerProviderWorkspaceSnapshot": {
+      "description": "Inventories observed for a provider instance in a working directory.",
+      "properties": {
+        "checkedAt": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "skills": {
+          "items": {
+            "$ref": "#/$defs/ServerProviderSkill"
+          },
+          "type": "array"
+        },
+        "slashCommands": {
+          "items": {
+            "$ref": "#/$defs/ServerProviderSlashCommand"
+          },
+          "type": "array"
+        },
+        "slashCommandsPending": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "cwd",
+        "checkedAt",
+        "slashCommands",
+        "skills"
+      ],
+      "type": "object"
     },
     "SessionCapabilities": {
       "description": "v1 `OrchestrationV2SessionCapabilities`. `sourceRestriction`, `executionLocation` and\n`followUp` decode with v1's defaults when missing and are always written.",
@@ -1651,6 +1755,12 @@
     "capabilities": {
       "$ref": "#/$defs/ProviderCapabilities"
     },
+    "catalogDigest": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "codeMode": {
       "anyOf": [
         {
@@ -1735,6 +1845,15 @@
     "usage": {
       "$ref": "#/$defs/ProviderWireUsage",
       "description": "Wire-only latest engine-reported usage for this instance, never persisted; absent until an\nengine reports (EngineEvent::ProviderUsage; drivers that never report leave it absent), and\nabsent again after a settings write, sign-in or sign-out until the next report (the host\nforgets it whenever the instance's account may have changed). The\nhost keeps the latest snapshot per account in memory and serves it here with account_id\ncleared (goat2 d85eb094216). The host publishes the entire providers frame on changes;\naccount identifiers stay off the wire."
+    },
+    "workspaceSnapshots": {
+      "items": {
+        "$ref": "#/$defs/ServerProviderWorkspaceSnapshot"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
     }
   },
   "required": [

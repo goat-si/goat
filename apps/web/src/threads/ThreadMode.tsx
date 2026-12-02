@@ -7,8 +7,10 @@ import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { openThreadFindForId } from "@v1/surfaces";
 import { addComposerFolders, notifyFileAttachmentsUnavailable } from "@v1/surfaces";
 import { ProviderGlyph } from "@goat2/provider-icons";
+import { useV1ProviderCommands } from "@v1/surfaces";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
+import { hasCompactableConversation } from "./compactAvailability.ts";
 import { QueuedMessages } from "./QueuedMessages.tsx";
 import { RAIL_WIDTH, SharedTitlebarControls, TITLEBAR_CONTROLS_LEFT, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
@@ -1249,17 +1251,21 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
       return true;
     });
   }, [sideChatOf, hidden, splitPane]);
-  const activeProviderDriver =
-    providerEntries?.find((p) => p.instanceId === displayedSelection.instanceId)?.driver ?? null;
+  const activeProvider = providerEntries?.find((p) => p.instanceId === displayedSelection.instanceId);
+  const activeProviderDriver = activeProvider?.driver ?? null;
+  const providerCwd = card?.engine.cwd ?? newTarget.cwd ?? null;
+  const workspaceCommands = useV1ProviderCommands(activeProvider, providerCwd);
   const engineSelection = card?.engine.modelSelection ?? displayedSelection;
   const engineProvider = providerEntries?.find((p) => p.instanceId === engineSelection.instanceId) ?? null;
   const contextFallbackMaxTokens = resolveContextWindowFallbackMaxTokens(engineSelection, providerEntries);
   const contextModelName = resolveContextWindowModelDisplayName(engineSelection, providerEntries);
   const triggers = useV1ComposerTriggers({
-    cwd: card?.engine.cwd ?? newTarget.cwd ?? null,
+    cwd: providerCwd,
     threadId: card?.id ?? null,
     providers: providerEntries,
     providerDriver: activeProviderDriver,
+    providerSlashCommands: workspaceCommands.commands,
+    compactSlashCommandAvailable: Boolean(hasCompactableConversation(view, card) && !fenced && !prepFailed && thread.openRequests.length === 0 && uploads.items.length === 0 && reviewComments.length === 0 && browserAnnotations.length === 0 && /^\s*\/\S*$/.test(draft)),
     sideChatAvailable,
     canFork,
     interactionModeEnabled: planModeEnabled,
@@ -1524,7 +1530,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
           stashMenu={!editing && dock.active !== "question" && composer.stashMenuOpen ? <V1ComposerStashMenu entries={composer.stashEntries} shortcutLabel={composer.stashShortcutLabel} onRestore={composer.restoreStashEntry} onDelete={composer.deleteStashEntry} onClose={() => composer.setStashMenuOpen(false)} /> : null}
           input={<>{card && reviewComments.length > 0 && <lineComments.Chips threadId={card.id} comments={reviewComments} />}{card && browserAnnotations.length > 0 && <previewAnnotations.Chips threadId={card.id} annotations={browserAnnotations} />}<V1ComposerEditor ref={inputRef} value={editing !== null ? editingDraft : draft} placeholder={dock.placeholder ?? "Ask anything. @ files, $ skills, / commands"} ariaLabel="Message" disabled={dock.inputDisabled} isRunning={runningPrimary && editing === null && dock.active !== "question"} largePastes={editing !== null ? [] : composer.largePastes}
             {...(editing === null ? { contextRecords: composer.contextRecords, onContextRecordsChange: composer.setContextRecords } : {})}
-            onChange={editing !== null ? setEditingDraft : dock.onInput} onSubmit={(opts) => void submit(opts)}
+            onChange={editing !== null ? setEditingDraft : (text) => { dock.onInput(text); workspaceCommands.refresh(); }} onSubmit={(opts) => void submit(opts)}
             onTriggerEvent={triggers.onTriggerEvent} onEditorKeyDown={triggers.onEditorKeyDown}
             onHistoryNavigate={(dir) => (editing !== null || dock.active === "question" ? false : composer.navigateHistory(dir))}
             onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}

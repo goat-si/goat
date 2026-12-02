@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use goat2_contracts::{
     ModelCapabilities, ProviderInstanceId, ProviderProbeResult, ServerProviderAuth,
     ServerProviderAuthStatus, ServerProviderCli, ServerProviderModel, ServerProviderSlashCommand,
-    ServerProviderState,
+    ServerProviderSlashCommandInput, ServerProviderState,
 };
 use goat2_engine_api::ProbeUsageUpdate;
 use serde_json::{Value, json};
@@ -400,7 +400,8 @@ async fn probe_core(options: &LaunchOptions) -> (ProviderProbeResult, bool) {
         _ => {
             return (
                 ProviderProbeResult {
-                    slash_commands: Vec::new(),
+                    slash_commands: None,
+                    skills: None,
                     installed: false,
                     version: None,
                     installed_version: None,
@@ -461,11 +462,8 @@ async fn probe_core(options: &LaunchOptions) -> (ProviderProbeResult, bool) {
     };
     (
         ProviderProbeResult {
-            slash_commands: vec![ServerProviderSlashCommand {
-                name: "compact".into(),
-                description: Some("Summarize the conversation and reduce context usage".into()),
-                input: None,
-            }],
+            slash_commands: Some(parse_initialization_commands(&Value::Null)),
+            skills: None,
             installed: true,
             models: manifest_models(version.as_deref()),
             version,
@@ -591,6 +589,84 @@ struct ControlProbeResult {
     usage: Option<Result<Value, UsageProbeError>>,
 }
 
+fn parse_initialization_commands(init: &Value) -> Vec<ServerProviderSlashCommand> {
+    let mut commands = vec![ServerProviderSlashCommand {
+        name: "compact".into(),
+        description: Some("Summarize the conversation and reduce context usage".into()),
+        input: None,
+    }];
+    for value in init
+        .get("commands")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(name) = value
+            .get("name")
+            .and_then(Value::as_str)
+            .map(|value| value.trim_matches(goat2_contracts::is_ecmascript_whitespace))
+            .filter(|v| !v.is_empty())
+        else {
+            continue;
+        };
+        let description = value
+            .get("description")
+            .and_then(Value::as_str)
+            .map(|value| value.trim_matches(goat2_contracts::is_ecmascript_whitespace))
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned);
+        let input = value
+            .get("argumentHint")
+            .and_then(Value::as_str)
+            .map(|value| value.trim_matches(goat2_contracts::is_ecmascript_whitespace))
+            .filter(|v| !v.is_empty())
+            .map(|hint| ServerProviderSlashCommandInput {
+                hint: hint.to_owned(),
+            });
+        if let Some(existing) = commands
+            .iter_mut()
+            .find(|item| item.name.to_lowercase() == name.to_lowercase())
+        {
+            if existing.description.is_none() {
+                existing.description = description;
+            }
+            if existing.input.is_none() {
+                existing.input = input;
+            }
+        } else {
+            commands.push(ServerProviderSlashCommand {
+                name: name.to_owned(),
+                description,
+                input,
+            });
+        }
+    }
+    commands
+}
+
+pub async fn probe_workspace(
+    options: &LaunchOptions,
+    cwd: &str,
+) -> goat2_engine_api::WorkspaceProbeResult {
+    let path = std::path::Path::new(cwd);
+    let missing = matches!(path.try_exists(), Ok(false));
+    let init = if missing {
+        None
+    } else {
+        probe_control_initialize_and_usage(options, false, MAX_CONTROL_BUDGET, Some(path))
+            .await
+            .init
+    };
+    goat2_engine_api::WorkspaceProbeResult {
+        slash_commands: Some(parse_initialization_commands(
+            init.as_ref().unwrap_or(&Value::Null),
+        )),
+        slash_commands_pending: !missing && init.is_none(),
+        skills: None,
+        checked_at: util::now_rfc3339(),
+    }
+}
+
 /// Short-lived stdio control probe: `initialize` (to read live `models` and `account`) and, when
 /// `include_usage` is true, `get_usage { skip_behaviors: true }` over the SAME isolated child
 /// (v1 `probeClaudeCapabilities`, `ClaudeProvider.ts:539-610`). Runs isolated in `temp_dir`, in
@@ -599,11 +675,15 @@ async fn probe_control_initialize_and_usage(
     options: &LaunchOptions,
     include_usage: bool,
     timeout: Duration,
+    cwd: Option<&std::path::Path>,
 ) -> ControlProbeResult {
     let mut command = Command::new(&options.binary);
     command
         .args(probe_args(crate::text_generation::has_managed_mcp_config()))
-        .current_dir(std::env::temp_dir())
+        .current_dir(
+            cwd.map(std::path::Path::to_path_buf)
+                .unwrap_or_else(std::env::temp_dir),
+        )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -862,7 +942,11 @@ pub(crate) async fn probe_with_usage_budget(
     }
     let control_budget = remaining.min(max_control_budget);
     let control =
-        probe_control_initialize_and_usage(options, supports_rate_limits, control_budget).await;
+        probe_control_initialize_and_usage(options, supports_rate_limits, control_budget, None)
+            .await;
+    probe.slash_commands = Some(parse_initialization_commands(
+        control.init.as_ref().unwrap_or(&Value::Null),
+    ));
     let model_routes = if let Some(init_response) = &control.init {
         if apply_init_account(&mut probe, init_response) {
             supports_rate_limits = false;
@@ -930,6 +1014,125 @@ pub(crate) async fn probe_with_usage_budget(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initialization_commands_keep_order_and_fill_duplicate_metadata() {
+        let input = json!({"commands": [
+            {"name": " Review "},
+            {"name": "review", "description": " Examine changes ", "argumentHint": " branch "},
+            {"name": "compact", "description": "duplicate"},
+            {"name": " "}
+        ]});
+        let commands = parse_initialization_commands(&input);
+        assert_eq!(commands.len(), 2);
+        assert_eq!(commands[0].name, "compact");
+        assert_eq!(commands[1].name, "Review");
+        assert_eq!(commands[1].description.as_deref(), Some("Examine changes"));
+        assert_eq!(
+            commands[1].input.as_ref().map(|v| v.hint.as_str()),
+            Some("branch")
+        );
+    }
+
+    #[tokio::test]
+    async fn workspace_initialization_failure_is_pending_but_deleted_cwd_settles() {
+        let cwd = std::env::current_dir().unwrap();
+        let missing = cwd.join(format!("goat2-missing-{}", util::uuid()));
+        assert!(!missing.exists());
+        let options = LaunchOptions {
+            binary: missing.clone(),
+            ..LaunchOptions::default()
+        };
+        let existing = probe_workspace(&options, cwd.to_str().unwrap()).await;
+        assert!(existing.slash_commands_pending);
+        assert_eq!(existing.slash_commands.unwrap()[0].name, "compact");
+        let deleted = probe_workspace(&options, missing.to_str().unwrap()).await;
+        assert!(!deleted.slash_commands_pending);
+        assert_eq!(deleted.slash_commands.unwrap()[0].name, "compact");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn workspace_probe_uses_requested_cwd_and_only_initializes() {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+            .join(".cache/goat2/scratch/pc");
+        std::fs::create_dir_all(&root).unwrap();
+        let scratch = Scratch(root.join(format!("claude-workspace-{}", util::uuid())));
+        std::fs::create_dir(&scratch.0).unwrap();
+        let fake = scratch.0.join("fake-claude");
+        let ready = scratch.0.join("ready");
+        let release = scratch.0.join("release");
+        let request = scratch.0.join("request");
+        std::fs::write(&fake, r#"#!/usr/bin/env python3
+import json, os, sys, time
+with open(os.environ['PC_TEST_READY'], 'w') as f:
+    f.write(os.getcwd())
+while not os.path.exists(os.environ['PC_TEST_RELEASE']):
+    time.sleep(0.005)
+line = sys.stdin.readline()
+with open(os.environ['PC_TEST_REQUEST'], 'w') as f:
+    f.write(line)
+frame = json.loads(line)
+response = {'type':'control_response','response':{'subtype':'success','request_id':frame['request_id'],'response':{'commands':[{'name':'review'}]}}}
+print(json.dumps(response), flush=True)
+"#).unwrap();
+        let mut permissions = std::fs::metadata(&fake).unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&fake, permissions).unwrap();
+        let options = LaunchOptions {
+            binary: fake,
+            env: vec![
+                ("PC_TEST_READY".into(), ready.display().to_string()),
+                ("PC_TEST_RELEASE".into(), release.display().to_string()),
+                ("PC_TEST_REQUEST".into(), request.display().to_string()),
+            ],
+            ..LaunchOptions::default()
+        };
+        tokio::time::pause();
+        let probe = probe_workspace(&options, scratch.0.to_str().unwrap());
+        tokio::pin!(probe);
+        let ready_by = Instant::now() + Duration::from_secs(10);
+        loop {
+            tokio::select! {
+                _ = &mut probe => panic!("workspace probe ended before the child was ready"),
+                _ = tokio::task::yield_now() => {}
+            }
+            if ready.exists() {
+                break;
+            }
+            assert!(Instant::now() < ready_by, "fake child did not start");
+        }
+        std::fs::write(release, b"continue").unwrap();
+        tokio::time::resume();
+        let result = probe.await;
+        assert!(!result.slash_commands_pending);
+        assert_eq!(
+            result
+                .slash_commands
+                .unwrap()
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>(),
+            ["compact", "review"]
+        );
+        assert_eq!(
+            std::fs::read_to_string(ready).unwrap(),
+            scratch.0.to_string_lossy()
+        );
+        let sent: Value = serde_json::from_str(&std::fs::read_to_string(request).unwrap()).unwrap();
+        assert_eq!(
+            sent,
+            protocol::control_request("probe_init", json!({"subtype": "initialize"}))
+        );
+    }
 
     /// Write an executable fake CLI script and wait (bounded, 10 s) until it runs. On Linux a file
     /// that another test thread's forked child still holds open for writing cannot be executed
@@ -1372,7 +1575,7 @@ for line in sys.stdin:
         // 1. Bedrock: canonical catalog + custom model + wire route + Amazon Bedrock auth.
         let bedrock = probe_with_usage(&make_opts("bedrock", &[]), &instance_id).await;
         assert_eq!(bedrock.probe.status, ServerProviderState::Ready);
-        assert_eq!(bedrock.probe.slash_commands[0].name, "compact");
+        assert_eq!(bedrock.probe.slash_commands.unwrap()[0].name, "compact");
         assert_eq!(bedrock.probe.auth.auth_type.as_deref(), Some("bedrock"));
         assert_eq!(bedrock.probe.auth.label.as_deref(), Some("Amazon Bedrock"));
         assert_eq!(bedrock.probe.auth.can_logout, Some(false));

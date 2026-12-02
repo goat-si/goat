@@ -1329,6 +1329,7 @@ async fn unbound_task_picks_enabled_non_codex_provider_and_refuses_zero_provider
     host1.start(&[]).await.unwrap();
     host1
         .command(ClientFrame::RefreshProviders {
+            cwd: None,
             req_id: "ref-1".into(),
             client_request_id: "ref-1".into(),
             instance_id: None,

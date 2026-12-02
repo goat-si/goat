@@ -9,6 +9,11 @@ import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts/settings";
 // entry of tsconfig.v1.json, so the v1 provider screens are checked even before a GOAT 2 frame mounts them.
 import type * as Api from "./surfaces.types.ts";
 export { addComposerFolders, notifyFileAttachmentsUnavailable } from "./composer/folderDrop.ts";
+import { ProviderInstanceId } from "@goat/contracts";
+import { resolveProviderSlashCommandsForCwd } from "../../packages/client-runtime/src/providerSkills.ts";
+import { useProviderWorkspaceSnapshotRefresh } from "../../components/chat/useProviderWorkspaceSnapshotRefresh.ts";
+import { GOAT2_ENVIRONMENT_ID } from "./environment.ts";
+import { toServerProvider } from "./providerPort.ts";
 export { useComposerAttachmentUploads } from "./useComposerAttachmentUploads.ts";
 import { toastManager } from "../../components/ui/toast";
 import { projectGroupTitleNeedsUpdate } from "../../components/settings/ProjectSettingsPanel.logic";
@@ -205,6 +210,11 @@ export const V1ComposerStashMenu: typeof Api.V1ComposerStashMenu = StashMenu;
 export const V1ComposerStashButton: typeof Api.V1ComposerStashButton = StashButton;
 export const useV1ThreadComposerState: typeof Api.useV1ThreadComposerState = useThreadComposerState;
 export const useV1ComposerTriggers: typeof Api.useV1ComposerTriggers = useComposerTriggers;
+export const useV1ProviderCommands: typeof Api.useV1ProviderCommands = (entry, cwd) => {
+  const { refresh } = useProviderWorkspaceSnapshotRefresh({ environmentId: GOAT2_ENVIRONMENT_ID,
+    gitCwd: cwd, instanceId: entry ? ProviderInstanceId.make(entry.instanceId) : undefined });
+  return { commands: entry ? resolveProviderSlashCommandsForCwd(toServerProvider(entry), cwd) : [], refresh };
+};
 export const V1BotFace: typeof Api.V1BotFace = BotFaceForCards;
 export const V1BotFaceAt: typeof Api.V1BotFaceAt = BotFaceDrawing;
 export const V1InboxScreen: typeof Api.V1InboxScreen = InboxScreen;

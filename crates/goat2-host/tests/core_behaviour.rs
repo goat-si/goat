@@ -3712,6 +3712,7 @@ fn ready_probe(version: &str) -> goat2_contracts::ProviderProbeResult {
 
 fn refresh(key: &str, instance: Option<&str>) -> ClientFrame {
     ClientFrame::RefreshProviders {
+        cwd: None,
         req_id: "r".into(),
         client_request_id: key.into(),
         instance_id: instance.map(Into::into),

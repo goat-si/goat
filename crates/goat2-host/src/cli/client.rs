@@ -1180,6 +1180,7 @@ async fn execute_provider_default(
             if candidate.is_none() {
                 let refresh_req_id = client.next_id("provider-refresh");
                 let refresh_frame = ClientFrame::RefreshProviders {
+                    cwd: None,
                     req_id: refresh_req_id.clone(),
                     client_request_id: client.next_id("req"),
                     instance_id: Some(entry.instance_id.clone()),
@@ -1262,6 +1263,7 @@ async fn execute_provider_check(
 
     let req_id = client.next_id("provider-check");
     let frame = ClientFrame::RefreshProviders {
+        cwd: None,
         req_id: req_id.clone(),
         client_request_id: client.next_id("req"),
         instance_id: instance_id.map(ProviderInstanceId::from),

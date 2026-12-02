@@ -222,6 +222,7 @@ fn uuid_like() -> u64 {
 
 fn refresh(instance: Option<&str>) -> ClientFrame {
     ClientFrame::RefreshProviders {
+        cwd: None,
         req_id: "r".into(),
         client_request_id: key(),
         instance_id: instance.map(Into::into),

@@ -4635,10 +4635,17 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "pattern": "\\S",
           "type": "string"
         },
         "instanceId": {

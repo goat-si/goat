@@ -909,7 +909,8 @@ mod tests {
         let mut a = built_in_model("a", "A");
         a.is_default = Some(true);
         let provider = ProviderProbeResult {
-            slash_commands: Vec::new(),
+            slash_commands: None,
+            skills: None,
             installed: true,
             version: None,
             installed_version: None,

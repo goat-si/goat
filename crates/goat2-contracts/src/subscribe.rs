@@ -1562,6 +1562,8 @@ pub enum ClientFrame {
         item_id: ItemId,
         request: crate::mcp_app::McpAppRequestBody,
     },
+    #[serde(deserialize_with = "closed_refresh_providers")]
+    #[schemars(extend("additionalProperties" = false))]
     RefreshProviders {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -1572,6 +1574,14 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         instance_id: Option<ProviderInstanceId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "provider_cwd"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 4096), regex(pattern = r"\S"))]
+        cwd: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         refresh_models: Option<bool>,
@@ -6299,6 +6309,16 @@ pub(crate) fn client_frame_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<
     Ok(id)
 }
 
+fn provider_cwd<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let value =
+        String::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    let trimmed = value.trim_matches(crate::serde_util::is_ecmascript_whitespace);
+    if trimmed.is_empty() || trimmed.encode_utf16().count() > 4096 {
+        return Err(serde::de::Error::custom("invalid client frame"));
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
 pub(crate) fn present_client_frame_id<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<Option<String>, D::Error> {
@@ -6385,6 +6405,13 @@ pub(crate) fn closed_optional_machine_ref<'de, D: serde::Deserializer<'de>>(
 closed_frame!(closed_open_machine, (String, String, crate::MachineRef), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, #[serde(deserialize_with = "closed_machine_ref")] machine: crate::MachineRef
 }, |r: Raw| (r.req_id, r.client_request_id, r.machine));
+closed_frame!(closed_refresh_providers, (String, String, Option<ProviderInstanceId>, Option<String>, Option<bool>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(default)] instance_id: Option<ProviderInstanceId>,
+    #[serde(default, deserialize_with = "provider_cwd")] cwd: Option<String>,
+    #[serde(default)] refresh_models: Option<bool>
+}, |r: Raw| (r.req_id, r.client_request_id, r.instance_id, r.cwd, r.refresh_models));
 closed_frame!(closed_set_machine_interest, (String, String, crate::MachineRef, MachineInterest), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, #[serde(deserialize_with = "closed_machine_ref")] machine: crate::MachineRef, level: MachineInterest
 }, |r: Raw| (r.req_id, r.client_request_id, r.machine, r.level));

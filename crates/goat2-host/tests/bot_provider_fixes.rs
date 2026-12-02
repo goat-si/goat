@@ -152,6 +152,7 @@ async fn setup_multi_provider_host(
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
     host.start(&[]).await.unwrap();
     host.command(ClientFrame::RefreshProviders {
+        cwd: None,
         req_id: "ref-init".into(),
         client_request_id: "ref-init".into(),
         instance_id: None,

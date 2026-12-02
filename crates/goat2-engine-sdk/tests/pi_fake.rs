@@ -1019,7 +1019,7 @@ async fn factory_probe_uses_fake_binary() {
     let factory = PiFactory::new(PiProfile::Pi).with_binary(env!("CARGO_BIN_EXE_goat2-fake-pi"));
     let probe = factory.probe().await.expect("probe");
     assert!(probe.installed);
-    assert_eq!(probe.slash_commands[0].name, "compact");
+    assert_eq!(probe.slash_commands.unwrap()[0].name, "compact");
     assert_eq!(probe.version.as_deref(), Some("0.0.0-fake"));
     assert!(!probe.models.is_empty());
 }
@@ -1626,7 +1626,7 @@ async fn probe_catalog_lists_pi_commands_and_skills_for_the_machine_and_a_folder
         .probe_instance(&target(&[]))
         .await
         .expect("provider probe");
-    assert_eq!(direct.slash_commands[0].name, "compact");
+    assert_eq!(direct.slash_commands.unwrap()[0].name, "compact");
     let ProbeCatalogUpdate::Listed(machine) = machine else {
         panic!("{machine:?}")
     };
