@@ -1371,3 +1371,168 @@ func TestGoodbyeHoldAndRequeryDefeatsSpoofedGoodbye(t *testing.T) {
 		t.Fatalf("expected peer evicted after 1s hold with no re-announcement, got %+v", evicted)
 	}
 }
+
+func TestMaxTTLClampingInParseAndCache(t *testing.T) {
+	t0 := time.Date(2026, 12, 2, 14, 0, 0, 0, time.UTC)
+
+	hugeTTL := uint32(0xFFFFFFFF)
+	rec := Record{
+		Instance:  "sticky",
+		NodeID:    "node-sticky",
+		MeshID:    "mesh-1",
+		HostName:  "sticky.local.",
+		Port:      51820,
+		Addresses: []netip.Addr{netip.MustParseAddr("192.168.10.30")},
+		TTL:       hugeTTL,
+	}
+
+	// ParseResponse must clamp TTL=0xFFFFFFFF down to MaxTTL (240s).
+	pkt, err := BuildAnnouncement(rec, ServiceType, hugeTTL)
+	if err != nil {
+		t.Fatalf("BuildAnnouncement: %v", err)
+	}
+	parsed, err := ParseResponse(pkt, ServiceType, t0)
+	if err != nil || len(parsed) != 1 {
+		t.Fatalf("ParseResponse: recs=%+v err=%v", parsed, err)
+	}
+	if parsed[0].TTL != MaxTTL {
+		t.Fatalf("expected ParseResponse TTL clamped to %d, got %d", MaxTTL, parsed[0].TTL)
+	}
+
+	// Direct Cache.Upsert must also clamp TTL=0xFFFFFFFF to MaxTTL and expire at t0 + MaxTTL.
+	cache := NewCache()
+	if !cache.Upsert(rec, t0) {
+		t.Fatalf("Cache.Upsert failed")
+	}
+	beforeExpiry := cache.Peers(t0.Add(time.Duration(MaxTTL-1)*time.Second), "mesh-1")
+	if len(beforeExpiry) != 1 || beforeExpiry[0].TTL != MaxTTL {
+		t.Fatalf("expected peer alive with clamped TTL=%d before expiry, got %+v", MaxTTL, beforeExpiry)
+	}
+	atExpiry := cache.Peers(t0.Add(time.Duration(MaxTTL)*time.Second), "mesh-1")
+	if len(atExpiry) != 0 {
+		t.Fatalf("expected peer expired at t0+%ds, got %+v", MaxTTL, atExpiry)
+	}
+}
+
+func TestCacheInsertTimeMeshFilterDefeatsForeignFlood(t *testing.T) {
+	t0 := time.Date(2026, 12, 2, 15, 0, 0, 0, time.UTC)
+	cache := NewCache()
+	cache.SetMeshFilter("mesh-a")
+
+	// Flood 300 foreign-mesh peers (> MaxCachedPeers) -> all rejected at insert time.
+	for i := 0; i < 300; i++ {
+		foreignMesh := "mesh-foreign"
+		if i%3 == 0 {
+			foreignMesh = ""
+		}
+		rec := Record{
+			Instance:  fmt.Sprintf("foreign-%03d", i),
+			NodeID:    fmt.Sprintf("node-foreign-%03d", i),
+			MeshID:    foreignMesh,
+			HostName:  fmt.Sprintf("foreign-%03d.local.", i),
+			Port:      50000 + uint16(i),
+			Addresses: []netip.Addr{netip.MustParseAddr("10.0.1.10")},
+			TTL:       120,
+		}
+		if cache.Upsert(rec, t0) {
+			t.Fatalf("expected foreign-mesh peer %d (mesh=%q) to be rejected at insert time", i, foreignMesh)
+		}
+	}
+	if cache.Len() != 0 {
+		t.Fatalf("expected empty cache after foreign-mesh flood, got %d", cache.Len())
+	}
+
+	// Valid mesh-a peer is still admitted with full capacity available.
+	validA := Record{
+		Instance:  "alpha",
+		NodeID:    "node-alpha",
+		MeshID:    "mesh-a",
+		HostName:  "alpha.local.",
+		Port:      51820,
+		Addresses: []netip.Addr{netip.MustParseAddr("192.168.1.10")},
+		TTL:       120,
+	}
+	if !cache.Upsert(validA, t0) {
+		t.Fatalf("expected valid mesh-a peer to be admitted after foreign flood")
+	}
+	if got := cache.Peers(t0, "mesh-a"); len(got) != 1 || got[0].NodeID != "node-alpha" {
+		t.Fatalf("unexpected mesh-a peers: %+v", got)
+	}
+
+	// Switching mesh filter immediately prunes entries from the old mesh.
+	cache.SetMeshFilter("mesh-b")
+	if cache.Len() != 0 {
+		t.Fatalf("expected SetMeshFilter(mesh-b) to prune old mesh-a entries, got len %d", cache.Len())
+	}
+
+	// NewCacheWithMeshFilter enforces filter from construction.
+	cacheB := NewCacheWithMeshFilter("mesh-b")
+	if cacheB.Upsert(validA, t0) {
+		t.Fatalf("expected NewCacheWithMeshFilter(mesh-b) to reject mesh-a peer")
+	}
+	validB := validA
+	validB.NodeID = "node-beta"
+	validB.MeshID = "mesh-b"
+	if !cacheB.Upsert(validB, t0) {
+		t.Fatalf("expected NewCacheWithMeshFilter(mesh-b) to admit mesh-b peer")
+	}
+}
+
+func TestBrowserDropsOffLinkResponses(t *testing.T) {
+	bus := NewMemoryBus()
+	browserTransport := bus.JoinWithAddr(&net.UDPAddr{IP: net.IPv4(192, 168, 10, 10), Port: Port})
+	offLinkTransport := bus.JoinWithAddr(&net.UDPAddr{IP: net.IPv4(8, 8, 8, 8), Port: Port})
+	onLinkTransport := bus.JoinWithAddr(&net.UDPAddr{IP: net.IPv4(192, 168, 10, 20), Port: Port})
+	defer browserTransport.Close()
+	defer offLinkTransport.Close()
+	defer onLinkTransport.Close()
+
+	offLinkRec := Record{
+		Instance:  "offlink-peer",
+		NodeID:    "node-offlink",
+		MeshID:    "mesh-alpha",
+		HostName:  "offlink.local.",
+		Port:      51820,
+		Addresses: []netip.Addr{netip.MustParseAddr("192.168.10.99")},
+		TTL:       120,
+	}
+	onLinkRec := Record{
+		Instance:  "onlink-peer",
+		NodeID:    "node-onlink",
+		MeshID:    "mesh-alpha",
+		HostName:  "onlink.local.",
+		Port:      51821,
+		Addresses: []netip.Addr{netip.MustParseAddr("192.168.10.20")},
+		TTL:       120,
+	}
+
+	offPkt, err := BuildAnnouncement(offLinkRec, ServiceType, 120)
+	if err != nil {
+		t.Fatalf("BuildAnnouncement(offlink): %v", err)
+	}
+	onPkt, err := BuildAnnouncement(onLinkRec, ServiceType, 120)
+	if err != nil {
+		t.Fatalf("BuildAnnouncement(onlink): %v", err)
+	}
+
+	mcast, _ := net.ResolveUDPAddr("udp4", MulticastAddrV4)
+	if _, err := offLinkTransport.SendTo(offPkt, mcast); err != nil {
+		t.Fatalf("offLink SendTo: %v", err)
+	}
+	if _, err := onLinkTransport.SendTo(onPkt, mcast); err != nil {
+		t.Fatalf("onLink SendTo: %v", err)
+	}
+
+	browser := &Browser{
+		Transport:     browserTransport,
+		Cache:         NewCache(),
+		LocalPrefixes: []netip.Prefix{netip.MustParsePrefix("192.168.10.0/24")},
+	}
+	peers, err := browser.Browse(context.Background(), 150*time.Millisecond, "mesh-alpha")
+	if err != nil {
+		t.Fatalf("Browse: %v", err)
+	}
+	if len(peers) != 1 || peers[0].NodeID != "node-onlink" {
+		t.Fatalf("expected only on-link peer (off-link 8.8.8.8:5353 dropped), got %+v", peers)
+	}
+}

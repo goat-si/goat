@@ -13,6 +13,9 @@ import (
 )
 
 const (
+	// MaxTTL caps accepted mDNS record TTLs (240s) so an attacker cannot pin
+	// cache entries with TTL=0xFFFFFFFF.
+	MaxTTL uint32 = 2 * DefaultTTL
 	// MaxCachedPeers caps the number of distinct peer entries held by Cache.
 	MaxCachedPeers = 256
 	// MaxAddrsPerPeer caps the number of IP addresses stored per peer record.
@@ -235,6 +238,9 @@ func ParseResponse(pkt []byte, service string, now time.Time) ([]Record, error) 
 			parseTXTIntoRecord(te.values, &rec)
 		}
 		if ttlSet {
+			if minTTL > MaxTTL {
+				minTTL = MaxTTL
+			}
 			rec.TTL = minTTL
 		}
 
@@ -321,10 +327,11 @@ type cacheEntry struct {
 }
 
 // Cache tracks discovered LAN peers with secure keying, bounded memory caps,
-// TTL expiry, and RFC 6762 §10.1 1-second goodbye hold.
+// insert-time mesh filtering, TTL expiry, and RFC 6762 §10.1 1-second goodbye hold.
 type Cache struct {
 	mu            sync.Mutex
 	entries       map[string]cacheEntry
+	meshFilter    string
 	requeryNeeded bool
 }
 
@@ -332,6 +339,29 @@ type Cache struct {
 func NewCache() *Cache {
 	return &Cache{
 		entries: make(map[string]cacheEntry),
+	}
+}
+
+// NewCacheWithMeshFilter creates an empty peer cache that admits only records matching meshID.
+func NewCacheWithMeshFilter(meshID string) *Cache {
+	return &Cache{
+		entries:    make(map[string]cacheEntry),
+		meshFilter: meshID,
+	}
+}
+
+// SetMeshFilter updates the cache's insert-time mesh filter. When meshID is non-empty,
+// existing cached entries not matching meshID are pruned immediately.
+func (c *Cache) SetMeshFilter(meshID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.meshFilter = meshID
+	if meshID != "" {
+		for k, entry := range c.entries {
+			if entry.rec.MeshID != meshID {
+				delete(c.entries, k)
+			}
+		}
 	}
 }
 
@@ -425,6 +455,9 @@ func (c *Cache) Upsert(rec Record, now time.Time) bool {
 	if rec.TTL == 0 {
 		c.mu.Lock()
 		defer c.mu.Unlock()
+		if c.meshFilter != "" && rec.MeshID != "" && rec.MeshID != c.meshFilter {
+			return false
+		}
 		c.pruneLocked(now)
 		existing, ok := c.entries[key]
 		if !ok {
@@ -451,9 +484,17 @@ func (c *Cache) Upsert(rec Record, now time.Time) bool {
 	if allAddrsInvalid {
 		return false
 	}
+	if next.TTL > MaxTTL {
+		next.TTL = MaxTTL
+	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// Insert-time mesh filtering BEFORE capacity check so foreign-mesh floods cannot
+	// consume the MaxCachedPeers table.
+	if c.meshFilter != "" && next.MeshID != c.meshFilter {
+		return false
+	}
 	c.pruneLocked(now)
 
 	// Never allow an empty-NodeID update to overwrite or shadow an existing node-keyed peer
@@ -771,11 +812,9 @@ type Advertiser struct {
 	// Now, when set, overrides time.Now for query rate limiting (tests).
 	Now func() time.Time
 
-	mu               sync.Mutex
-	cancel           context.CancelFunc
-	stopped          chan struct{}
-	cachedPrefixes   []netip.Prefix
-	cachedPrefixesAt time.Time
+	mu      sync.Mutex
+	cancel  context.CancelFunc
+	stopped chan struct{}
 }
 
 type tokenBucket struct {
@@ -894,36 +933,30 @@ func localInterfacePrefixes() []netip.Prefix {
 	return prefixes
 }
 
-func (a *Advertiser) now() time.Time {
-	if a.Now != nil {
-		return a.Now()
-	}
-	return time.Now()
-}
+var (
+	localPrefixMu       sync.Mutex
+	localPrefixCached   []netip.Prefix
+	localPrefixCachedAt time.Time
+)
 
-func (a *Advertiser) effectiveTTL() uint32 {
-	if a.Record.TTL == 0 {
-		return DefaultTTL
-	}
-	return a.Record.TTL
-}
-
-func (a *Advertiser) effectiveLocalPrefixes() []netip.Prefix {
-	if len(a.LocalPrefixes) > 0 {
-		return a.LocalPrefixes
-	}
+func cachedLocalInterfacePrefixes() []netip.Prefix {
 	now := time.Now()
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if !a.cachedPrefixesAt.IsZero() && now.Sub(a.cachedPrefixesAt) < localPrefixCacheTTL {
-		return a.cachedPrefixes
+	localPrefixMu.Lock()
+	defer localPrefixMu.Unlock()
+	if !localPrefixCachedAt.IsZero() && now.Sub(localPrefixCachedAt) < localPrefixCacheTTL {
+		return localPrefixCached
 	}
-	a.cachedPrefixes = localInterfacePrefixes()
-	a.cachedPrefixesAt = now
-	return a.cachedPrefixes
+	localPrefixCached = localInterfacePrefixes()
+	localPrefixCachedAt = now
+	return localPrefixCached
 }
 
-func (a *Advertiser) isAllowedSource(src net.Addr) bool {
+// IsValidOnLinkSource reports whether src is a valid RFC 6762 §6.7 / §11 on-link
+// mDNS packet source. Non-UDP test transports (such as MemoryBus) are allowed.
+// For *net.UDPAddr, invalid, unspecified, 0.0.0.0/8, multicast, broadcast, and cloud
+// metadata IPs are rejected, and the IP must belong to fe80::/10 or one of localPrefixes
+// (or active host interface subnets when localPrefixes is empty).
+func IsValidOnLinkSource(src net.Addr, localPrefixes []netip.Prefix) bool {
 	if src == nil {
 		return true
 	}
@@ -942,7 +975,11 @@ func (a *Advertiser) isAllowedSource(src net.Addr) bool {
 	if ipv6LinkLocalPfx.Contains(ip) {
 		return true
 	}
-	for _, pfx := range a.effectiveLocalPrefixes() {
+	prefixes := localPrefixes
+	if len(prefixes) == 0 {
+		prefixes = cachedLocalInterfacePrefixes()
+	}
+	for _, pfx := range prefixes {
 		if pfx.Contains(ip) {
 			return true
 		}
@@ -950,11 +987,33 @@ func (a *Advertiser) isAllowedSource(src net.Addr) bool {
 	return false
 }
 
-func (a *Advertiser) isKnownAnswerSuppressed(msg *Message, matched []Question, wantSvc, fullInst string) bool {
+func (a *Advertiser) now() time.Time {
+	if a.Now != nil {
+		return a.Now()
+	}
+	return time.Now()
+}
+
+func (a *Advertiser) currentRecord() Record {
+	a.mu.Lock()
+	rec := a.Record.Clone()
+	a.mu.Unlock()
+	return rec
+}
+
+func (a *Advertiser) isAllowedSource(src net.Addr) bool {
+	return IsValidOnLinkSource(src, a.LocalPrefixes)
+}
+
+func isKnownAnswerSuppressed(rec Record, msg *Message, matched []Question, wantSvc, fullInst string) bool {
 	if len(msg.Answers) == 0 || len(matched) == 0 {
 		return false
 	}
-	minKnownTTL := a.effectiveTTL() / 2
+	effTTL := rec.TTL
+	if effTTL == 0 {
+		effTTL = DefaultTTL
+	}
+	minKnownTTL := effTTL / 2
 	var wantPTR, wantSRV, wantTXT bool
 	for _, q := range matched {
 		switch {
@@ -984,7 +1043,7 @@ func (a *Advertiser) isKnownAnswerSuppressed(msg *Message, matched []Question, w
 				knownPTR = true
 			}
 		case TypeSRV:
-			if rrName == fullInst && (rr.SRV == nil || rr.SRV.Port == 0 || rr.SRV.Port == a.Record.Port) {
+			if rrName == fullInst && (rr.SRV == nil || rr.SRV.Port == 0 || rr.SRV.Port == rec.Port) {
 				knownSRV = true
 			}
 		case TypeTXT:
@@ -1020,12 +1079,50 @@ func NewAdvertiser(rec Record, transport Transport, targetAddr net.Addr) (*Adver
 	}, nil
 }
 
+// SetRecord updates the advertised record at runtime. If the advertiser is running and the
+// previous record had a different MeshID or Instance, a TTL=0 goodbye is broadcast for the
+// old record before announcing the new record.
+func (a *Advertiser) SetRecord(rec Record) error {
+	if strings.TrimSpace(rec.Instance) == "" {
+		return ErrEmptyInstance
+	}
+	next := rec.Clone()
+	a.mu.Lock()
+	old := a.Record.Clone()
+	running := a.cancel != nil
+	a.Record = next
+	a.mu.Unlock()
+
+	if !running {
+		return nil
+	}
+	if strings.TrimSpace(old.Instance) != "" && (old.MeshID != next.MeshID || !strings.EqualFold(old.Instance, next.Instance)) {
+		_ = a.goodbyeRecord(old)
+	}
+	return a.announceRecordTo(next, a.TargetAddr)
+}
+
 func (a *Advertiser) replyLegacyUnicast(dst net.Addr, queryID uint16, questions []Question) error {
-	ttl := a.Record.TTL
+	rec := a.currentRecord()
+	ttl := rec.TTL
 	if ttl == 0 {
 		ttl = DefaultTTL
 	}
-	pkt, err := BuildLegacyUnicastReply(queryID, questions, a.Record, a.serviceName(), ttl)
+	pkt, err := BuildLegacyUnicastReply(queryID, questions, rec, a.serviceName(), ttl)
+	if err != nil {
+		return err
+	}
+	_, err = a.Transport.WriteTo(pkt, dst)
+	return err
+}
+
+func (a *Advertiser) announceRecordTo(rec Record, dst net.Addr) error {
+	ttl := rec.TTL
+	if ttl == 0 {
+		ttl = DefaultTTL
+	}
+	svc := a.serviceName()
+	pkt, err := BuildAnnouncement(rec, svc, ttl)
 	if err != nil {
 		return err
 	}
@@ -1034,17 +1131,7 @@ func (a *Advertiser) replyLegacyUnicast(dst net.Addr, queryID uint16, questions 
 }
 
 func (a *Advertiser) announceTo(dst net.Addr) error {
-	ttl := a.Record.TTL
-	if ttl == 0 {
-		ttl = DefaultTTL
-	}
-	svc := a.serviceName()
-	pkt, err := BuildAnnouncement(a.Record, svc, ttl)
-	if err != nil {
-		return err
-	}
-	_, err = a.Transport.WriteTo(pkt, dst)
-	return err
+	return a.announceRecordTo(a.currentRecord(), dst)
 }
 
 // Announce broadcasts a single announcement packet for the configured record.
@@ -1052,9 +1139,8 @@ func (a *Advertiser) Announce() error {
 	return a.announceTo(a.TargetAddr)
 }
 
-// Goodbye broadcasts a TTL=0 goodbye packet for the configured record.
-func (a *Advertiser) Goodbye() error {
-	pkt, err := BuildGoodbye(a.Record, a.serviceName())
+func (a *Advertiser) goodbyeRecord(rec Record) error {
+	pkt, err := BuildGoodbye(rec, a.serviceName())
 	if err != nil {
 		return err
 	}
@@ -1062,11 +1148,17 @@ func (a *Advertiser) Goodbye() error {
 	return err
 }
 
+// Goodbye broadcasts a TTL=0 goodbye packet for the configured record.
+func (a *Advertiser) Goodbye() error {
+	return a.goodbyeRecord(a.currentRecord())
+}
+
 func (a *Advertiser) effectiveReannounceInterval() time.Duration {
 	if a.ReannounceInterval > 0 {
 		return a.ReannounceInterval
 	}
-	ttl := a.Record.TTL
+	rec := a.currentRecord()
+	ttl := rec.TTL
 	if ttl == 0 {
 		ttl = DefaultTTL
 	}
@@ -1094,17 +1186,19 @@ func isUnicastQuerySource(src net.Addr) bool {
 
 // Start sends an initial announcement and responds to incoming PTR queries until ctx or Stop cancels it.
 func (a *Advertiser) Start(ctx context.Context) error {
-	if strings.TrimSpace(a.Record.Instance) == "" {
-		return ErrEmptyInstance
-	}
 	if a.Transport == nil {
 		return errors.New("mdns: advertiser requires a transport")
 	}
 	a.mu.Lock()
+	if strings.TrimSpace(a.Record.Instance) == "" {
+		a.mu.Unlock()
+		return ErrEmptyInstance
+	}
 	if a.cancel != nil {
 		a.mu.Unlock()
 		return errors.New("mdns: advertiser already started")
 	}
+	a.Record = a.Record.Clone()
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	a.cancel = cancel
@@ -1112,6 +1206,10 @@ func (a *Advertiser) Start(ctx context.Context) error {
 	a.mu.Unlock()
 
 	if err := a.Announce(); err != nil {
+		a.mu.Lock()
+		a.cancel = nil
+		a.stopped = nil
+		a.mu.Unlock()
 		cancel()
 		close(done)
 		return err
@@ -1125,7 +1223,6 @@ func (a *Advertiser) serveLoop(runCtx context.Context, done chan struct{}) {
 	defer close(done)
 	buf := make([]byte, 4096)
 	wantSvc := NormalizeName(a.serviceName())
-	fullInst := FullInstanceName(a.Record.Instance, wantSvc)
 	reannounceInterval := a.effectiveReannounceInterval()
 	nextReannounce := time.Now().Add(reannounceInterval)
 	limiter := newSourceLimiter(rateLimitMaxSources, rateLimitBurst, rateLimitRefillPerSec)
@@ -1173,6 +1270,9 @@ func (a *Advertiser) serveLoop(runCtx context.Context, done chan struct{}) {
 			continue
 		}
 
+		rec := a.currentRecord()
+		fullInst := FullInstanceName(rec.Instance, wantSvc)
+
 		limit := min(len(msg.Questions), MaxQuestionsPerPacket)
 		var matched []Question
 		seenQ := make(map[qKey]struct{}, limit)
@@ -1197,7 +1297,7 @@ func (a *Advertiser) serveLoop(runCtx context.Context, done chan struct{}) {
 		}
 
 		unicast := isUnicastQuerySource(src)
-		if !unicast && a.isKnownAnswerSuppressed(msg, matched, wantSvc, fullInst) {
+		if !unicast && isKnownAnswerSuppressed(rec, msg, matched, wantSvc, fullInst) {
 			continue
 		}
 
@@ -1251,6 +1351,13 @@ type Browser struct {
 	TargetAddr  net.Addr
 	Cache       *Cache
 	Now         func() time.Time
+	// LocalPrefixes, when non-empty, overrides active host interface subnets for
+	// RFC 6762 §11 on-link response source validation (tests).
+	LocalPrefixes []netip.Prefix
+}
+
+func (b *Browser) localPrefixes() []netip.Prefix {
+	return b.LocalPrefixes
 }
 
 func (b *Browser) serviceName() string {
@@ -1318,7 +1425,7 @@ func (b *Browser) Browse(ctx context.Context, timeout time.Duration, meshFilter 
 			step = 50 * time.Millisecond
 		}
 		_ = b.Transport.SetReadDeadline(time.Now().Add(step))
-		n, _, err := b.Transport.ReadFrom(buf)
+		n, src, err := b.Transport.ReadFrom(buf)
 		if err != nil {
 			var ne net.Error
 			if errors.As(err, &ne) && ne.Timeout() {
@@ -1327,6 +1434,9 @@ func (b *Browser) Browse(ctx context.Context, timeout time.Duration, meshFilter 
 			if errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) {
 				break
 			}
+			continue
+		}
+		if !IsValidOnLinkSource(src, b.localPrefixes()) {
 			continue
 		}
 		records, err := ParseResponse(buf[:n], svc, b.now())

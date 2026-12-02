@@ -261,6 +261,11 @@ func (d *Daemon) handleControl(ctx context.Context, c net.Conn) {
 		fail(err)
 		return
 	}
+	if req.Op == "stop" {
+		if err := d.st.WriteAtomic(DownMarker, nil, 0o600); err != nil {
+			d.opt.Logf("down marker: %v", err)
+		}
+	}
 	reply(res)
 	if req.Op == "stop" || req.Op == "leave" {
 		d.Stop()

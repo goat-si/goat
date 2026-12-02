@@ -183,6 +183,7 @@ func addrsPublished(self mesh.Member, rec signedAddrs, ok bool) ([]string, uint6
 func (d *Daemon) checkAddrs(ctx context.Context) {
 	if d.signAddrs() {
 		d.viewChanged()
+		d.refreshMDNS()
 		d.pushAll(ctx)
 	}
 }

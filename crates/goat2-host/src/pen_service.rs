@@ -135,11 +135,18 @@ pub fn supervisor_config(data_dir: &Path) -> Option<crate::pen_supervisor::Super
     ))
 }
 
+/// Pen's `down` marker: the user explicitly stopped the Pen daemon (`goat2-pen down`), so the
+/// host supervisor must not respawn it while this marker is present.
+fn down_marker_present(node: &PenNode) -> bool {
+    node.dir.join("down").exists()
+}
+
 /// Starts a host-managed `goat2-pen` supervisor for `data_dir` when the Pen node directory is
-/// initialized for this host's channel, has not left its mesh, and the binary is installed.
+/// initialized for this host's channel, has not left its mesh or been marked down, and the
+/// binary is installed.
 pub fn spawn_supervisor(data_dir: &Path) -> Option<crate::pen_supervisor::PenSupervisor> {
     let node = pen_node(data_dir);
-    if node.check_channel().is_err() || node.left_mesh() {
+    if node.check_channel().is_err() || node.left_mesh() || down_marker_present(&node) {
         return None;
     }
     let config = supervisor_config(data_dir)?;
@@ -150,9 +157,10 @@ pub fn spawn_supervisor(data_dir: &Path) -> Option<crate::pen_supervisor::PenSup
 /// lifecycle loop for `data_dir`.
 ///
 /// The supervisor starts only when `<data_dir>/pen` is initialized for this host's channel and
-/// has not left its mesh, checks periodically so a node initialized later is picked up and a node
-/// that leaves stops cleanly, and tears down both the supervisor and the service task when the
-/// returned [`tokio::task::JoinHandle`] is aborted on host shutdown.
+/// has neither left its mesh nor been marked down, checks periodically so a node initialized
+/// later is picked up and a node that leaves or is marked down stops cleanly, and tears down
+/// both the supervisor and the service task when the returned [`tokio::task::JoinHandle`] is
+/// aborted on host shutdown.
 pub fn spawn_managed(
     host: Arc<dyn WsHost>,
     data_dir: PathBuf,
@@ -164,7 +172,8 @@ pub fn spawn_managed(
         let node = pen_node(&data_dir);
         let mut supervisor: Option<crate::pen_supervisor::PenSupervisor> = None;
         loop {
-            let should_supervise = node.check_channel().is_ok() && !node.left_mesh();
+            let should_supervise =
+                node.check_channel().is_ok() && !node.left_mesh() && !down_marker_present(&node);
             if !should_supervise {
                 if let Some(sup) = supervisor.take() {
                     tracing::info!(
@@ -357,7 +366,7 @@ async fn run_lan_discovery_loop(
     interval: Duration,
 ) {
     let mut transport = injected_transport;
-    let mut cache = DiscoveryCache::new();
+    let mut cache = DiscoveryCache::with_mesh_filter(mesh_id.clone());
 
     loop {
         if transport.is_none() {
@@ -1663,6 +1672,13 @@ mod tests {
         std::fs::create_dir_all(wrong_channel.path().join("pen")).unwrap();
         std::fs::write(wrong_channel.path().join("pen/channel"), "dev\n").unwrap();
         assert!(spawn_supervisor(wrong_channel.path()).is_none());
+
+        // 4. Initialized node marked down (`pen/down` present) never spawns a supervisor.
+        let down = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(down.path().join("pen")).unwrap();
+        std::fs::write(down.path().join("pen/channel"), "release\n").unwrap();
+        std::fs::write(down.path().join("pen/down"), "").unwrap();
+        assert!(spawn_supervisor(down.path()).is_none());
     }
 
     #[tokio::test]
@@ -1865,7 +1881,7 @@ mod tests {
             goat2_mesh::pen::encode_announcement(&ssrf_member, svc, 120).unwrap(),
         ];
         let transport = MockMdnsTransport::new(packets);
-        let mut cache = DiscoveryCache::new();
+        let mut cache = DiscoveryCache::with_mesh_filter(mesh_id);
         let (peers_tx, peers_rx) = watch::channel(Vec::new());
         let change_count = Arc::new(AtomicUsize::new(0));
         let hook: crate::pen_links::ChangeHook = {

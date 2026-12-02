@@ -286,8 +286,9 @@ func (d *Daemon) startMDNS(ctx context.Context) {
 	}
 
 	mux := newMDNSMux(tr)
-	cache := mdns.NewCache()
-	adv, err := mdns.NewAdvertiser(d.mdnsRecord(), mux.adv, target)
+	rec := d.mdnsRecord()
+	cache := mdns.NewCacheWithMeshFilter(rec.MeshID)
+	adv, err := mdns.NewAdvertiser(rec, mux.adv, target)
 	if err != nil {
 		d.opt.Logf("mdns: advertiser init failed: %v; continuing without LAN discovery", err)
 		_ = mux.Close()
@@ -357,7 +358,7 @@ func (d *Daemon) mdnsBrowseLoop(ctx context.Context, st *mdnsState, browseEvery,
 				step = 50 * time.Millisecond
 			}
 			_ = st.mux.brw.SetReadDeadline(time.Now().Add(step))
-			n, _, err := st.mux.brw.ReadFrom(buf)
+			n, src, err := st.mux.brw.ReadFrom(buf)
 			if err != nil {
 				var ne net.Error
 				if errors.As(err, &ne) && ne.Timeout() {
@@ -366,6 +367,9 @@ func (d *Daemon) mdnsBrowseLoop(ctx context.Context, st *mdnsState, browseEvery,
 				if errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) {
 					return
 				}
+				continue
+			}
+			if !mdns.IsValidOnLinkSource(src, nil) {
 				continue
 			}
 			records, err := mdns.ParseResponse(buf[:n], mdns.ServiceType, d.now())
@@ -387,6 +391,29 @@ func (d *Daemon) mdnsBrowseLoop(ctx context.Context, st *mdnsState, browseEvery,
 			return
 		}
 		_, _ = st.browser.Browse(ctx, browseWindow, "")
+	}
+}
+
+// refreshMDNS updates the insert-time cache mesh filter and re-advertises this node's
+// current mDNS record (e.g. after switching meshes or updating direct addresses).
+func (d *Daemon) refreshMDNS() {
+	d.mdnsMu.Lock()
+	st := d.mdns
+	d.mdnsMu.Unlock()
+	if st == nil {
+		return
+	}
+	rec := d.mdnsRecord()
+	if st.cache != nil {
+		st.cache.SetMeshFilter(rec.MeshID)
+	}
+	if st.adv != nil {
+		if err := st.adv.SetRecord(rec); err != nil {
+			d.opt.Logf("mdns: refresh failed: %v", err)
+		}
+	}
+	if st.browser != nil {
+		_ = st.browser.QueryOnce()
 	}
 }
 

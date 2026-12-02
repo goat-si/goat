@@ -53,9 +53,49 @@ impl ControlSocketProbe {
 impl HealthProbe for ControlSocketProbe {
     fn check(&self) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
-            match tokio::time::timeout(self.timeout, goat2_mesh::pen::connect(&self.node)).await {
-                Ok(Ok(_stream)) => Ok(()),
-                Ok(Err(err)) => Err(err.to_string()),
+            let probe_fut = async {
+                use tokio::io::{
+                    AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader,
+                };
+
+                let mut stream = goat2_mesh::pen::connect(&self.node)
+                    .await
+                    .map_err(|err| err.to_string())?;
+                stream
+                    .write_all(b"{\"op\":\"status\"}\n")
+                    .await
+                    .map_err(|err| format!("control socket probe write failed: {err}"))?;
+                stream
+                    .flush()
+                    .await
+                    .map_err(|err| format!("control socket probe flush failed: {err}"))?;
+
+                let mut reader = BufReader::new(stream).take(64 * 1024);
+                let mut line = String::new();
+                let n = reader
+                    .read_line(&mut line)
+                    .await
+                    .map_err(|err| format!("control socket probe read failed: {err}"))?;
+                if n == 0 {
+                    return Err("control socket closed before status reply".to_owned());
+                }
+                let value: serde_json::Value = serde_json::from_str(line.trim())
+                    .map_err(|err| format!("control socket status reply invalid JSON: {err}"))?;
+                let obj = value
+                    .as_object()
+                    .ok_or_else(|| "control socket status reply is not a JSON object".to_owned())?;
+                for key in ["err", "error"] {
+                    if let Some(msg) = obj.get(key).and_then(serde_json::Value::as_str)
+                        && !msg.trim().is_empty()
+                    {
+                        return Err(format!("control socket status error: {msg}"));
+                    }
+                }
+                Ok(())
+            };
+
+            match tokio::time::timeout(self.timeout, probe_fut).await {
+                Ok(res) => res,
                 Err(_) => Err("control socket probe timed out".to_owned()),
             }
         })
@@ -90,6 +130,9 @@ pub struct SupervisorConfig {
     pub unhealthy_threshold: u32,
     /// Maximum time to wait for graceful termination before force-killing the child.
     pub graceful_stop_timeout: Duration,
+    /// Whether an OS service manager (launchd/systemd) manages the local Pen daemon, preventing
+    /// the supervisor from spawning a competing unmanaged child when the daemon is stopped.
+    pub external_service_managed: bool,
 }
 
 impl SupervisorConfig {
@@ -108,6 +151,7 @@ impl SupervisorConfig {
             health_probe_timeout: Duration::from_secs(2),
             unhealthy_threshold: 2,
             graceful_stop_timeout: Duration::from_secs(5),
+            external_service_managed: false,
         }
     }
 
@@ -234,7 +278,7 @@ pub struct RealProcessSpawner {
 }
 
 impl RealProcessSpawner {
-    /// Production spawner invoking `<binary> up --foreground --no-service <extra_args...>`.
+    /// Production spawner invoking `<binary> up --foreground --service <extra_args...>`.
     pub fn pen() -> Self {
         Self {
             pen_subcommand: true,
@@ -259,7 +303,7 @@ impl ProcessSpawner for RealProcessSpawner {
     fn spawn(&self, config: &SupervisorConfig) -> Result<Box<dyn PenProcess>, String> {
         let mut cmd = tokio::process::Command::new(&config.binary);
         if self.pen_subcommand {
-            cmd.args(["up", "--foreground", "--no-service"]);
+            cmd.args(["up", "--foreground", "--service"]);
         }
         cmd.args(&config.extra_args)
             .env(config.channel.home_env(), &config.pen_home)
@@ -490,6 +534,55 @@ async fn run_probe(probe: &dyn HealthProbe, timeout: Duration) -> Result<(), Str
     }
 }
 
+fn stop_marker_present(pen_home: &Path) -> bool {
+    pen_home.join("down").exists() || pen_home.join("left").exists()
+}
+
+fn external_service_installed(config: &SupervisorConfig) -> bool {
+    if config.external_service_managed {
+        return true;
+    }
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return false;
+    };
+    let default_pen_home = home
+        .join(match config.channel {
+            PenChannel::Release => ".goat2",
+            PenChannel::Dev => ".goat2-dev",
+        })
+        .join("pen");
+    if config.pen_home != default_pen_home {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let plist = match config.channel {
+            PenChannel::Release => "si.goat.goat2.pen.plist",
+            PenChannel::Dev => "si.goat.goat2.dev.pen.plist",
+        };
+        home.join("Library")
+            .join("LaunchAgents")
+            .join(plist)
+            .exists()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let unit = match config.channel {
+            PenChannel::Release => "goat2-pen.service",
+            PenChannel::Dev => "goat2-dev-pen.service",
+        };
+        home.join(".config")
+            .join("systemd")
+            .join("user")
+            .join(unit)
+            .exists()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        false
+    }
+}
+
 async fn run_supervisor_loop(
     config: SupervisorConfig,
     spawner: Arc<dyn ProcessSpawner>,
@@ -624,6 +717,77 @@ async fn run_supervisor_loop(
                     return;
                 }
             }
+        }
+
+        // Respect deliberate stop (`down`/`left` markers) and OS service managers (launchd/systemd):
+        // stay Stopped in standby rather than spawning a competing unmanaged child.
+        if stop_marker_present(&config.pen_home) || external_service_installed(&config) {
+            consecutive_failures = 0;
+            backoff.reset();
+            publish(PenHealthSnapshot {
+                state: PenHealthState::Stopped,
+                pid: None,
+                external: false,
+                restart_count,
+                consecutive_failures: 0,
+                last_exit: last_exit.clone(),
+                next_retry_ms: None,
+                uptime_ms: None,
+            });
+            let mut standby_timer = tokio::time::interval(probe_interval);
+            standby_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            standby_timer.tick().await;
+            loop {
+                tokio::select! {
+                    _ = shutdown_rx.changed() => {
+                        if *shutdown_rx.borrow() {
+                            publish(PenHealthSnapshot {
+                                state: PenHealthState::Stopped,
+                                pid: None,
+                                external: false,
+                                restart_count,
+                                consecutive_failures: 0,
+                                last_exit,
+                                next_retry_ms: None,
+                                uptime_ms: None,
+                            });
+                            return;
+                        }
+                    }
+                    _ = standby_timer.tick() => {
+                        if let Some(ref health_probe) = probe {
+                            let external_alive = tokio::select! {
+                                _ = shutdown_rx.changed() => {
+                                    if *shutdown_rx.borrow() {
+                                        publish(PenHealthSnapshot {
+                                            state: PenHealthState::Stopped,
+                                            pid: None,
+                                            external: false,
+                                            restart_count,
+                                            consecutive_failures: 0,
+                                            last_exit,
+                                            next_retry_ms: None,
+                                            uptime_ms: None,
+                                        });
+                                        return;
+                                    }
+                                    false
+                                }
+                                res = run_probe(health_probe.as_ref(), config.health_probe_timeout) => res.is_ok(),
+                            };
+                            if external_alive {
+                                break;
+                            }
+                        }
+                        if !stop_marker_present(&config.pen_home)
+                            && !external_service_installed(&config)
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+            continue;
         }
 
         publish(PenHealthSnapshot {
@@ -876,6 +1040,91 @@ async fn run_supervisor_loop(
             }
         };
 
+        // A clean exit 0 signals a deliberate stop (`goat2-pen down` / `leave` or `--service`
+        // refused start). Stay Stopped rather than crash-looping or undoing the user's stop.
+        if exit_info.code == Some(0) {
+            consecutive_failures = 0;
+            backoff.reset();
+            last_exit = Some(exit_info);
+            publish(PenHealthSnapshot {
+                state: PenHealthState::Stopped,
+                pid: None,
+                external: false,
+                restart_count,
+                consecutive_failures: 0,
+                last_exit: last_exit.clone(),
+                next_retry_ms: None,
+                uptime_ms: None,
+            });
+            if *shutdown_rx.borrow() {
+                return;
+            }
+            let mut saw_marker = stop_marker_present(&config.pen_home);
+            let mut standby_timer = tokio::time::interval(probe_interval);
+            standby_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            standby_timer.tick().await;
+            loop {
+                tokio::select! {
+                    _ = shutdown_rx.changed() => {
+                        if *shutdown_rx.borrow() {
+                            publish(PenHealthSnapshot {
+                                state: PenHealthState::Stopped,
+                                pid: None,
+                                external: false,
+                                restart_count,
+                                consecutive_failures: 0,
+                                last_exit,
+                                next_retry_ms: None,
+                                uptime_ms: None,
+                            });
+                            return;
+                        }
+                    }
+                    _ = standby_timer.tick() => {
+                        let marker_now = stop_marker_present(&config.pen_home);
+                        if marker_now {
+                            saw_marker = true;
+                        }
+                        if let Some(ref health_probe) = probe {
+                            let external_alive = tokio::select! {
+                                _ = shutdown_rx.changed() => {
+                                    if *shutdown_rx.borrow() {
+                                        publish(PenHealthSnapshot {
+                                            state: PenHealthState::Stopped,
+                                            pid: None,
+                                            external: false,
+                                            restart_count,
+                                            consecutive_failures: 0,
+                                            last_exit,
+                                            next_retry_ms: None,
+                                            uptime_ms: None,
+                                        });
+                                        return;
+                                    }
+                                    false
+                                }
+                                res = run_probe(health_probe.as_ref(), config.health_probe_timeout) => res.is_ok(),
+                            };
+                            if external_alive {
+                                break;
+                            }
+                        }
+                        if saw_marker && !marker_now && !external_service_installed(&config) {
+                            break;
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
+        if stop_marker_present(&config.pen_home) || external_service_installed(&config) {
+            consecutive_failures = 0;
+            backoff.reset();
+            last_exit = Some(exit_info);
+            continue;
+        }
+
         let effective_run_for_backoff = if stable_achieved {
             config.stable_run_threshold
         } else {
@@ -967,6 +1216,11 @@ mod tests {
             healthy: Arc<AtomicBool>,
             terminated: Arc<AtomicBool>,
         },
+        RunUntilExit {
+            pid: u32,
+            exit_rx: oneshot::Receiver<PenExitInfo>,
+            terminated: Arc<AtomicBool>,
+        },
     }
 
     struct MockProcess {
@@ -984,12 +1238,14 @@ mod tests {
 
         fn wait(&mut self) -> Pin<Box<dyn Future<Output = PenExitInfo> + Send + '_>> {
             Box::pin(async move {
-                if let Some(rx) = self.exit_rx.take() {
-                    rx.await.unwrap_or(PenExitInfo {
+                if let Some(rx) = self.exit_rx.as_mut() {
+                    let info = rx.await.unwrap_or(PenExitInfo {
                         code: None,
                         reason: "channel closed".into(),
                         stderr_tail: None,
-                    })
+                    });
+                    self.exit_rx = None;
+                    info
                 } else {
                     std::future::pending().await
                 }
@@ -1059,6 +1315,17 @@ mod tests {
                         exit_tx: Some(tx),
                     }))
                 }
+                Some(MockBehavior::RunUntilExit {
+                    pid,
+                    exit_rx,
+                    terminated,
+                }) => Ok(Box::new(MockProcess {
+                    pid: Some(pid),
+                    healthy: Arc::new(AtomicBool::new(true)),
+                    terminated,
+                    exit_rx: Some(exit_rx),
+                    exit_tx: None,
+                })),
                 None => {
                     let (tx, rx) = oneshot::channel();
                     Ok(Box::new(MockProcess {
@@ -1726,5 +1993,265 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), sup.stop())
             .await
             .expect("supervisor stop completes within deadline");
+    }
+
+    #[tokio::test]
+    async fn clean_exit_zero_stays_stopped_and_does_not_respawn() {
+        let dir = tempfile::tempdir().unwrap();
+        let spawner = Arc::new(MockSpawner::new(vec![MockBehavior::ExitImmediately(
+            PenExitInfo {
+                code: Some(0),
+                reason: "exited cleanly".into(),
+                stderr_tail: None,
+            },
+        )]));
+
+        let mut cfg = SupervisorConfig::new(
+            PathBuf::from("/nonexistent/goat2-pen"),
+            dir.path().join("pen"),
+            PenChannel::Release,
+        );
+        cfg.initial_backoff = Duration::from_millis(15);
+        cfg.max_backoff = Duration::from_millis(60);
+        cfg.health_probe_interval = Duration::from_millis(15);
+
+        let sup = PenSupervisor::start_with_spawner(cfg, spawner.clone());
+        let mut rx = sup.subscribe();
+
+        let stopped = wait_for_snapshot(&mut rx, Duration::from_secs(5), |s| {
+            s.state == PenHealthState::Stopped && s.last_exit.is_some()
+        })
+        .await;
+        assert_eq!(stopped.pid, None);
+        assert_eq!(stopped.restart_count, 0);
+        assert_eq!(stopped.consecutive_failures, 0);
+        assert_eq!(stopped.last_exit.as_ref().and_then(|e| e.code), Some(0));
+        assert_eq!(spawner.spawns.load(Ordering::SeqCst), 1);
+
+        // Stay Stopped across multiple probe/backoff intervals without respawning.
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let still_stopped = sup.snapshot();
+        assert_eq!(still_stopped.state, PenHealthState::Stopped);
+        assert_eq!(still_stopped.pid, None);
+        assert_eq!(still_stopped.restart_count, 0);
+        assert_eq!(spawner.spawns.load(Ordering::SeqCst), 1);
+
+        sup.stop().await;
+        assert_eq!(rx.borrow().state, PenHealthState::Stopped);
+    }
+
+    #[tokio::test]
+    async fn down_and_left_markers_prevent_spawn_and_resume_when_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let pen_home = dir.path().join("pen");
+        std::fs::create_dir_all(&pen_home).unwrap();
+        std::fs::write(pen_home.join("down"), "manual\n").unwrap();
+
+        let (exit_tx, exit_rx) = oneshot::channel();
+        let terminated = Arc::new(AtomicBool::new(false));
+        let spawner = Arc::new(MockSpawner::new(vec![MockBehavior::RunUntilExit {
+            pid: 5101,
+            exit_rx,
+            terminated,
+        }]));
+
+        let mut cfg = SupervisorConfig::new(
+            PathBuf::from("/nonexistent/goat2-pen"),
+            pen_home.clone(),
+            PenChannel::Release,
+        );
+        cfg.initial_backoff = Duration::from_millis(15);
+        cfg.max_backoff = Duration::from_millis(60);
+        cfg.health_probe_interval = Duration::from_millis(15);
+
+        let sup = PenSupervisor::start_with_spawner(cfg, spawner.clone());
+        let mut rx = sup.subscribe();
+
+        // `down` marker present at startup -> starts into Stopped with 0 spawns.
+        let stopped = wait_for_snapshot(&mut rx, Duration::from_secs(5), |s| {
+            s.state == PenHealthState::Stopped
+        })
+        .await;
+        assert_eq!(stopped.pid, None);
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(sup.snapshot().state, PenHealthState::Stopped);
+        assert_eq!(spawner.spawns.load(Ordering::SeqCst), 0);
+
+        // Removing `down` resumes supervision and spawns the managed child.
+        std::fs::remove_file(pen_home.join("down")).unwrap();
+        let healthy = wait_for_snapshot(&mut rx, Duration::from_secs(5), |s| {
+            s.state == PenHealthState::Healthy && s.pid == Some(5101)
+        })
+        .await;
+        assert_eq!(healthy.restart_count, 0);
+        assert_eq!(spawner.spawns.load(Ordering::SeqCst), 1);
+
+        // Writing `left` before the child crashes/exits stops immediately with zero crash-loop respawns.
+        std::fs::write(pen_home.join("left"), "left mesh\n").unwrap();
+        exit_tx
+            .send(PenExitInfo {
+                code: Some(1),
+                reason: "exited after leaving mesh".into(),
+                stderr_tail: None,
+            })
+            .expect("send child exit");
+
+        let left_stopped = wait_for_snapshot(&mut rx, Duration::from_secs(5), |s| {
+            s.state == PenHealthState::Stopped && s.last_exit.is_some()
+        })
+        .await;
+        assert_eq!(left_stopped.pid, None);
+        assert_eq!(left_stopped.restart_count, 0);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(sup.snapshot().state, PenHealthState::Stopped);
+        assert_eq!(sup.snapshot().restart_count, 0);
+        assert_eq!(spawner.spawns.load(Ordering::SeqCst), 1);
+
+        sup.stop().await;
+        assert_eq!(rx.borrow().state, PenHealthState::Stopped);
+    }
+
+    #[tokio::test]
+    async fn external_service_managed_does_not_spawn_unmanaged_child_after_external_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let spawner = Arc::new(MockSpawner::new(vec![]));
+        let probe = Arc::new(ToggleProbe::new(ProbeMode::Healthy));
+
+        let mut cfg = SupervisorConfig::new(
+            PathBuf::from("/nonexistent/goat2-pen"),
+            dir.path().join("pen"),
+            PenChannel::Release,
+        );
+        cfg.external_service_managed = true;
+        cfg.health_probe_interval = Duration::from_millis(15);
+        cfg.health_probe_timeout = Duration::from_millis(40);
+        cfg.unhealthy_threshold = 2;
+
+        let sup = PenSupervisor::start_with_spawner_and_probe(cfg, spawner.clone(), probe.clone());
+        let mut rx = sup.subscribe();
+
+        // Attaches to the externally managed daemon without spawning a child.
+        let attached = wait_for_snapshot(&mut rx, Duration::from_secs(5), |s| {
+            s.state == PenHealthState::Healthy && s.external
+        })
+        .await;
+        assert_eq!(attached.pid, None);
+        assert_eq!(spawner.spawns.load(Ordering::SeqCst), 0);
+
+        // External daemon stops (e.g. launchctl/systemctl stop) -> transitions to Stopped with 0 spawns.
+        probe.set(ProbeMode::Failing);
+        let stopped = wait_for_snapshot(&mut rx, Duration::from_secs(5), |s| {
+            s.state == PenHealthState::Stopped && !s.external
+        })
+        .await;
+        assert_eq!(stopped.pid, None);
+        assert_eq!(stopped.restart_count, 0);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(sup.snapshot().state, PenHealthState::Stopped);
+        assert_eq!(spawner.spawns.load(Ordering::SeqCst), 0);
+
+        // External daemon comes back -> re-attaches without ever spawning an unmanaged child.
+        probe.set(ProbeMode::Healthy);
+        let reattached = wait_for_snapshot(&mut rx, Duration::from_secs(5), |s| {
+            s.state == PenHealthState::Healthy && s.external
+        })
+        .await;
+        assert_eq!(reattached.pid, None);
+        assert_eq!(spawner.spawns.load(Ordering::SeqCst), 0);
+
+        sup.stop().await;
+        assert_eq!(rx.borrow().state, PenHealthState::Stopped);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn control_socket_probe_rejects_wedged_accept_only_socket_and_accepts_status_reply() {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+        use tokio::net::UnixListener;
+
+        let dir = tempfile::Builder::new()
+            .prefix("penp")
+            .tempdir_in("/tmp")
+            .expect("short /tmp tempdir for unix socket");
+        std::fs::write(dir.path().join("channel"), "release\n").expect("write channel marker");
+
+        let node = PenNode {
+            dir: dir.path().to_path_buf(),
+            channel: PenChannel::Release,
+        };
+        let sock_path = node.socket_path();
+
+        // 1. Accept-only silent server (simulating a wedged control handler) must time out.
+        let listener = UnixListener::bind(&sock_path).expect("bind wedged socket");
+        let wedged_server = tokio::spawn(async move {
+            if let Ok((_stream, _addr)) = listener.accept().await {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        });
+
+        let probe = ControlSocketProbe::new(node.clone(), Duration::from_millis(80));
+        let err = probe
+            .check()
+            .await
+            .expect_err("accept-only silent socket must fail status probe");
+        assert!(
+            err.contains("timed out"),
+            "expected timeout error for wedged socket, got: {err}"
+        );
+        wedged_server.abort();
+        let _ = wedged_server.await;
+        let _ = std::fs::remove_file(&sock_path);
+
+        // 2. Responsive server replying with status JSON must succeed.
+        let listener = UnixListener::bind(&sock_path).expect("bind healthy socket");
+        let healthy_server = tokio::spawn(async move {
+            let (stream, _addr) = listener.accept().await.expect("accept status probe");
+            let (read_half, mut write_half) = stream.into_split();
+            let mut reader = BufReader::new(read_half);
+            let mut req = String::new();
+            let n = reader.read_line(&mut req).await.expect("read status req");
+            assert!(n > 0);
+            let parsed: serde_json::Value =
+                serde_json::from_str(req.trim()).expect("valid json request");
+            assert_eq!(parsed.get("op").and_then(|v| v.as_str()), Some("status"));
+            write_half
+                .write_all(b"{\"pid\":123}\n")
+                .await
+                .expect("write status reply");
+            write_half.flush().await.expect("flush status reply");
+        });
+
+        let probe = ControlSocketProbe::new(node, Duration::from_secs(2));
+        probe
+            .check()
+            .await
+            .expect("responsive status server must pass probe");
+        healthy_server.await.expect("healthy server task");
+        let _ = std::fs::remove_file(&sock_path);
+
+        // 3. Server returning a non-empty error field must fail.
+        let listener = UnixListener::bind(&sock_path).expect("bind error socket");
+        let err_server = tokio::spawn(async move {
+            let (stream, _addr) = listener.accept().await.expect("accept error probe");
+            let (read_half, mut write_half) = stream.into_split();
+            let mut reader = BufReader::new(read_half);
+            let mut req = String::new();
+            let _ = reader.read_line(&mut req).await;
+            write_half
+                .write_all(b"{\"err\":\"daemon wedged\"}\n")
+                .await
+                .expect("write err reply");
+            write_half.flush().await.expect("flush err reply");
+        });
+
+        let err = probe
+            .check()
+            .await
+            .expect_err("non-empty err field must fail probe");
+        assert!(
+            err.contains("daemon wedged"),
+            "expected status error message, got: {err}"
+        );
+        err_server.await.expect("error server task");
     }
 }

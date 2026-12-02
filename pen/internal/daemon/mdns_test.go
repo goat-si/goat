@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"os"
 	"runtime"
 	"slices"
 	"testing"
@@ -257,4 +258,98 @@ func TestDaemonMDNSGracefulDegradationOnTransportError(t *testing.T) {
 	if urls := n.d.directURLsForMember(memberNamed(t, n, "a")); len(urls) != 0 {
 		t.Fatalf("expected no direct URLs, got %v", urls)
 	}
+}
+
+func TestStopOpWritesDownMarkerBeforeStopping(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+
+	a := founder(t, ctx, rs, "a", nil)
+
+	var out struct{ OK bool }
+	if err := Call(a.st, Request{Op: "stop"}, &out); err != nil {
+		t.Fatalf("stop op: %v", err)
+	}
+	if _, err := os.Stat(a.st.Path(DownMarker)); err != nil {
+		t.Fatalf("expected DownMarker %q to be written on op stop: %v", DownMarker, err)
+	}
+	select {
+	case err := <-a.done:
+		if err != nil {
+			t.Fatalf("daemon Run returned error after stop op: %v", err)
+		}
+		a.done <- nil
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for daemon to exit after op stop")
+	}
+}
+
+func TestDaemonMDNSRefreshOnMeshSwitch(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+
+	bus := mdns.NewMemoryBus()
+
+	startSlowBrowse := func(st *state.Store, label, ip string) *node {
+		return startWith(t, ctx, rs, st, func(o *Options) {
+			o.MDNSDisabled = false
+			o.MDNSBrowseEvery = 10 * time.Second
+			o.MDNSBrowseWindow = 80 * time.Millisecond
+			o.MDNSTransport = func() (mdns.Transport, net.Addr, error) {
+				return bus.Join(label), nil, nil
+			}
+			o.DirectListen = "127.0.0.1:0"
+			o.InterfaceAddrs = func() []IfaceAddr {
+				return []IfaceAddr{{Name: "en0", MTU: 1500, Addr: netip.MustParseAddr(ip)}}
+			}
+		})
+	}
+
+	// Node A founds mesh-1; node B starts as a solo founder on mesh-2.
+	stA := shortDir(t)
+	idA := identity(t, stA, rs.URL, "a")
+	if _, err := mesh.Found(stA, idA, "a", 1); err != nil {
+		t.Fatal(err)
+	}
+	a := startSlowBrowse(stA, "node-a", "192.168.60.10")
+
+	stB := shortDir(t)
+	idB := identity(t, stB, rs.URL, "b")
+	if _, err := mesh.Found(stB, idB, "b", 1); err != nil {
+		t.Fatal(err)
+	}
+	b := startSlowBrowse(stB, "node-b", "192.168.60.11")
+
+	// Initially on separate meshes -> neither sees the other via mDNS.
+	time.Sleep(150 * time.Millisecond)
+	if peers := a.d.MDNSPeers(); len(peers) != 0 {
+		t.Fatalf("expected A to see 0 peers before mesh switch, got %+v", peers)
+	}
+	if peers := b.d.MDNSPeers(); len(peers) != 0 {
+		t.Fatalf("expected B to see 0 peers before mesh switch, got %+v", peers)
+	}
+
+	// Node B joins A's mesh at runtime via op "join" (replaceMesh -> refreshMDNS) without restarting.
+	var ls LsReply
+	if err := Call(b.st, Request{Op: "join", Token: a.invite(t, time.Minute).String(), Name: "b"}, &ls); err != nil {
+		t.Fatalf("b join a: %v", err)
+	}
+	wantMeshID := a.ls(t).MeshID
+	if ls.MeshID != wantMeshID {
+		t.Fatalf("expected B to join mesh %s, got %s", wantMeshID, ls.MeshID)
+	}
+
+	// Both A and B must discover each other promptly (well before the 10s browse interval).
+	waitForCondition(t, 2*time.Second, "node A to discover node B after runtime mesh switch", func() bool {
+		peers := a.d.MDNSPeers()
+		return len(peers) == 1 && peers[0].NodeID == b.d.NodeID() && peers[0].MeshID == wantMeshID
+	})
+	waitForCondition(t, 2*time.Second, "node B to discover node A after runtime mesh switch", func() bool {
+		peers := b.d.MDNSPeers()
+		return len(peers) == 1 && peers[0].NodeID == a.d.NodeID() && peers[0].MeshID == wantMeshID
+	})
 }

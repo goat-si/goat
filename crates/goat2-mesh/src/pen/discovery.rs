@@ -19,6 +19,8 @@ pub const MDNS_PORT: u16 = 5353;
 pub const MDNS_MULTICAST_V4: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
 /// Default TTL advertised for mDNS records (seconds).
 pub const DEFAULT_TTL_SECS: u32 = 120;
+/// Maximum TTL accepted from mDNS responses (`2 * DEFAULT_TTL_SECS`, 240s) to prevent cache pinning.
+pub const MAX_TTL_SECS: u32 = 2 * DEFAULT_TTL_SECS;
 /// Maximum number of peers retained simultaneously in [`DiscoveryCache`].
 pub const MAX_CACHED_PEERS: usize = 256;
 /// Maximum number of TXT key-value records retained per peer.
@@ -125,6 +127,41 @@ pub fn is_valid_peer_addr(ip: IpAddr) -> bool {
     }
 }
 
+/// Returns `true` when `ip` is a valid on-link/local source address for an incoming mDNS
+/// response (RFC 6762 §11).
+///
+/// Canonicalizes IPv4-mapped IPv6 addresses first; rejects unspecified (`0.0.0.0/8`, `::`),
+/// multicast, IPv4 broadcast (`255.255.255.255`), cloud metadata (`169.254.169.254`,
+/// `fd00:ec2::254`), and off-link public/global routable addresses. Allows RFC 1918 private,
+/// CGNAT (`100.64.0.0/10`), link-local (`169.254.0.0/16` excluding `.169.254`, `fe80::/10`),
+/// IPv6 ULA (`fc00::/7`), and loopback (`127.0.0.0/8`, `::1`) for local host responders.
+pub fn is_valid_response_source(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => {
+            if v4.is_unspecified()
+                || v4.octets()[0] == 0
+                || v4.is_multicast()
+                || v4.is_broadcast()
+                || v4 == CLOUD_METADATA_V4
+            {
+                return false;
+            }
+            let octets = v4.octets();
+            let is_cgnat = octets[0] == 100 && (octets[1] & 0xC0) == 64;
+            v4.is_loopback() || v4.is_private() || v4.is_link_local() || is_cgnat
+        }
+        IpAddr::V6(v6) => {
+            if v6.is_unspecified() || v6.is_multicast() || v6 == CLOUD_METADATA_V6 {
+                return false;
+            }
+            let first_seg = v6.segments()[0];
+            let is_link_local = (first_seg & 0xffc0) == 0xfe80;
+            let is_ula = (first_seg & 0xfe00) == 0xfc00;
+            v6.is_loopback() || is_link_local || is_ula
+        }
+    }
+}
+
 fn sanitize_addrs(addrs: impl IntoIterator<Item = IpAddr>) -> Vec<IpAddr> {
     let mut out = Vec::new();
     for ip in addrs {
@@ -172,11 +209,31 @@ struct CachedPeer {
 pub struct DiscoveryCache {
     entries: BTreeMap<String, CachedPeer>,
     requery_needed: bool,
+    mesh_filter: Option<String>,
 }
 
 impl DiscoveryCache {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Creates a cache that rejects peers outside `mesh_id` at insert time (before capacity checks).
+    pub fn with_mesh_filter(mesh_id: impl Into<String>) -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            requery_needed: false,
+            mesh_filter: Some(mesh_id.into()),
+        }
+    }
+
+    /// Sets or clears the insert-time mesh filter. When set to `Some(mesh)`, existing cached
+    /// entries from other meshes are immediately removed.
+    pub fn set_mesh_filter(&mut self, mesh_filter: Option<String>) {
+        if let Some(ref want) = mesh_filter {
+            self.entries
+                .retain(|_, cached| cached.peer.mesh_id == *want);
+        }
+        self.mesh_filter = mesh_filter;
     }
 
     fn key_for(peer: &DiscoveredPeer) -> String {
@@ -196,6 +253,12 @@ impl DiscoveryCache {
     pub fn upsert(&mut self, mut peer: DiscoveredPeer) -> bool {
         let key = Self::key_for(&peer);
         if key.is_empty() {
+            return false;
+        }
+
+        if let Some(ref want_mesh) = self.mesh_filter
+            && peer.mesh_id != *want_mesh
+        {
             return false;
         }
 
@@ -223,6 +286,11 @@ impl DiscoveryCache {
                 return true;
             }
             return false;
+        }
+
+        let max_ttl = Duration::from_secs(u64::from(MAX_TTL_SECS));
+        if peer.ttl > max_ttl {
+            peer.ttl = max_ttl;
         }
 
         // An unauthenticated update with empty `node_id` must never overwrite, shadow, or evict
@@ -897,6 +965,7 @@ pub fn decode_response(
         if ttl_secs > 0 && all_addrs_invalid {
             continue;
         }
+        let clamped_ttl_secs = ttl_secs.min(MAX_TTL_SECS);
         if ttl_secs == 0 || port > 0 || !node_id.is_empty() {
             peers.push(DiscoveredPeer {
                 node_id,
@@ -908,7 +977,7 @@ pub fn decode_response(
                 version,
                 txt,
                 observed_at: now,
-                ttl: Duration::from_secs(u64::from(ttl_secs)),
+                ttl: Duration::from_secs(u64::from(clamped_ttl_secs)),
             });
         }
     }
@@ -981,8 +1050,12 @@ impl MdnsTransport for UdpMdnsTransport {
         buf: &'a mut [u8],
     ) -> Pin<Box<dyn Future<Output = Result<usize, MdnsError>> + Send + 'a>> {
         Box::pin(async move {
-            let (n, _) = self.socket.recv_from(buf).await?;
-            Ok(n)
+            loop {
+                let (n, src) = self.socket.recv_from(buf).await?;
+                if is_valid_response_source(src.ip()) {
+                    return Ok(n);
+                }
+            }
         })
     }
 }
@@ -993,7 +1066,10 @@ pub async fn discover_peers(
     timeout: Duration,
     mesh_filter: Option<&str>,
 ) -> Result<Vec<DiscoveredPeer>, MdnsError> {
-    let mut cache = DiscoveryCache::new();
+    let mut cache = match mesh_filter {
+        Some(mesh) => DiscoveryCache::with_mesh_filter(mesh),
+        None => DiscoveryCache::new(),
+    };
     discover_peers_into_cache(transport, &mut cache, timeout, mesh_filter).await
 }
 
@@ -1706,5 +1782,111 @@ mod tests {
             Some("mesh-1"),
         );
         assert!(after_hold_end.is_empty());
+    }
+
+    #[test]
+    fn clamps_excessive_ttl_to_max_ttl_secs() {
+        let t0 = Instant::now();
+        let mut peer = sample_peer("long-ttl", "node-ttl", "mesh-a", 42420);
+        peer.observed_at = t0;
+        peer.ttl = Duration::from_secs(u64::from(u32::MAX));
+
+        // 1. decode_response clamps u32::MAX TTL to MAX_TTL_SECS (240s).
+        let pkt = encode_announcement(&peer, MDNS_SERVICE_TYPE, u32::MAX).unwrap();
+        let decoded = decode_response(&pkt, MDNS_SERVICE_TYPE, t0).unwrap();
+        assert_eq!(decoded.len(), 1);
+        assert_eq!(decoded[0].ttl, Duration::from_secs(u64::from(MAX_TTL_SECS)));
+
+        // 2. DiscoveryCache::upsert also clamps programmatic u32::MAX TTL and expires at t0 + 240s.
+        let mut cache = DiscoveryCache::new();
+        assert!(cache.upsert(peer));
+        let active = cache.peers(
+            t0 + Duration::from_secs(u64::from(MAX_TTL_SECS) - 1),
+            Some("mesh-a"),
+        );
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].ttl, Duration::from_secs(u64::from(MAX_TTL_SECS)));
+
+        let expired = cache.peers(
+            t0 + Duration::from_secs(u64::from(MAX_TTL_SECS)),
+            Some("mesh-a"),
+        );
+        assert!(expired.is_empty());
+        assert!(cache.is_empty());
+    }
+
+    #[test]
+    fn insert_time_mesh_filter_blocks_foreign_mesh_flood() {
+        let t0 = Instant::now();
+        let mut cache = DiscoveryCache::with_mesh_filter("mesh-a");
+
+        // 300 foreign-mesh flood peers (> MAX_CACHED_PEERS) are rejected before capacity checks.
+        for i in 0..300 {
+            let mut foreign = sample_peer(
+                &format!("foreign-{i}"),
+                &format!("node-foreign-{i:04}"),
+                "mesh-evil",
+                40000 + (i as u16),
+            );
+            foreign.observed_at = t0;
+            assert!(!cache.upsert(foreign));
+        }
+        assert!(cache.is_empty());
+
+        // Valid mesh-a peer is still admitted cleanly.
+        let mut good = sample_peer("studio-a", "node-good", "mesh-a", 42420);
+        good.observed_at = t0;
+        assert!(cache.upsert(good));
+        assert_eq!(cache.len(), 1);
+
+        // set_mesh_filter evicts entries that no longer match the new filter.
+        cache.set_mesh_filter(Some("mesh-b".to_owned()));
+        assert!(cache.is_empty());
+    }
+
+    #[test]
+    fn response_source_validation_rejects_off_link_and_invalid_sources() {
+        let rejected: &[&str] = &[
+            "8.8.8.8",
+            "203.0.113.5",
+            "0.0.0.0",
+            "0.1.2.3",
+            "224.0.0.251",
+            "255.255.255.255",
+            "169.254.169.254",
+            "::ffff:8.8.8.8",
+            "::ffff:169.254.169.254",
+            "2001:db8::1",
+            "fd00:ec2::254",
+            "ff02::1",
+            "::",
+        ];
+        for raw in rejected {
+            let ip: IpAddr = raw.parse().unwrap();
+            assert!(
+                !is_valid_response_source(ip),
+                "expected source {raw} to be rejected"
+            );
+        }
+
+        let accepted: &[&str] = &[
+            "192.168.1.50",
+            "10.0.0.5",
+            "172.16.0.1",
+            "100.64.1.2",
+            "169.254.1.2",
+            "fe80::1",
+            "fd00::1",
+            "127.0.0.1",
+            "::1",
+            "::ffff:192.168.1.50",
+        ];
+        for raw in accepted {
+            let ip: IpAddr = raw.parse().unwrap();
+            assert!(
+                is_valid_response_source(ip),
+                "expected source {raw} to be accepted"
+            );
+        }
     }
 }

@@ -276,6 +276,10 @@ type seenInfo struct {
 // LeftMarker is written by goat2-pen leave; goat2-pen up --foreground (a service restart) then refuses to start.
 const LeftMarker = "left"
 
+// DownMarker is written when the daemon receives op "stop" (goat2-pen down); supervisors check it before
+// restarting the daemon so it stays down until goat2-pen up clears it.
+const DownMarker = "down"
+
 // ErrNoIdentity means goat2-pen up has not run in this state directory.
 var ErrNoIdentity = errors.New("no identity in this state directory; run goat2-pen up")
 
