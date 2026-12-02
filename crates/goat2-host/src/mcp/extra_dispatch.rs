@@ -3899,6 +3899,9 @@ fn build_cua_foreground_approval_request_opened(
         expires_at,
         secret: None,
         handoff: None,
+        response_mode: None,
+        restart_questions: None,
+        resumed_after_restart: None,
     };
     (opened, summary)
 }
