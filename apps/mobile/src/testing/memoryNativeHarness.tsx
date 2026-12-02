@@ -65,6 +65,7 @@ vi.mock("../i18n/I18nProvider", () => ({
   I18nProvider: ({ children }: { children: ReactNode }) => children,
   useGT: () => (source: string, variables?: Readonly<Record<string, unknown>>) =>
     source.replace(/\{(\w+)\}/g, (_, key: string) => String(variables?.[key] ?? `{${key}}`)),
+  useFormattingLocale: () => "en-US",
 }));
 vi.mock("react-native", async () => {
   const { createElement } = await import("react");
@@ -133,6 +134,8 @@ vi.mock("react-native", async () => {
     useWindowDimensions: () => ({ width: 393, height: 852 }),
     AccessibilityInfo: {
       announceForAccessibility: (message: string) => bridge.announcements.push(message),
+      isScreenReaderEnabled: () => Promise.resolve(true),
+      addEventListener: () => ({ remove: () => {} }),
     },
     Platform: {
       get OS() {
@@ -215,6 +218,8 @@ vi.mock("../state/session", () => ({
     sessionStateAtom: (id: EnvironmentId) => (bridge.current as NativeMemoryHarness).grants(id),
     preparedConnectionValueAtom: (id: EnvironmentId) =>
       (bridge.current as NativeMemoryHarness).prepared(id),
+    transportSessionValueAtom: (id: EnvironmentId) =>
+      (bridge.current as NativeMemoryHarness).transport(id),
   },
 }));
 vi.mock("@goat/client-runtime/state/session", () => ({
@@ -518,6 +523,7 @@ export function createNativeMemoryHarness(
   const prepared = Atom.family((_id: EnvironmentId | null) =>
     Atom.make(Option.some({} as PreparedConnection)),
   );
+  const transport = Atom.family((_id: EnvironmentId | null) => Atom.make<Option.Option<RpcSession>>(Option.none()));
   const calls: Array<{ method: string; input: unknown; environmentId: EnvironmentId }> = [];
   const waiters: Array<{ method: string; count: number; resolve: () => void }> = [];
   const queue = Effect.runSync(Queue.unbounded<MemoryChangeSignal>());
@@ -673,6 +679,7 @@ export function createNativeMemoryHarness(
     configs,
     grants,
     prepared,
+    transport,
     calls,
     responses,
     deferred: <A,>() => {

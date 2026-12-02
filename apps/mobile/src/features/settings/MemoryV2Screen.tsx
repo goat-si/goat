@@ -44,8 +44,8 @@ export interface MemoryV2FileItem {
 
 export interface MemoryV2SearchHit {
   readonly path: string;
-  readonly line: number;
-  readonly endLine: number;
+  readonly line?: number;
+  readonly endLine?: number;
   readonly excerpt: string;
 }
 
@@ -621,6 +621,16 @@ function MemoryV2ConnectedScreen({
     const file = visibleFiles.find((entry) => entry.path === hit.path);
     return file ? fileMatchesScope(file, scope) : false;
   });
+  const query = submittedQuery.toLowerCase();
+  if (query) {
+    for (const file of visibleFiles) {
+      if (fileMatchesScope(file, scope) &&
+          (file.path.toLowerCase().includes(query) || file.title.toLowerCase().includes(query)) &&
+          !searchState.hits.some((hit) => hit.path === file.path)) {
+        searchHits.push({ path: file.path, excerpt: "" });
+      }
+    }
+  }
   const selectedFileBase = visibleFiles.find((file) => file.path === selectedPath) ?? visibleFiles[0] ?? null;
   const [historyFile, setHistoryFile] = useState<MemoryV2FileItem | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -702,10 +712,9 @@ function MemoryV2ConnectedScreen({
       // GOAT writers are serialized; an external process can still create the path between
       // the host's revision check and atomic rename, which can overwrite that external file.
       const result = await actions.onUndoRemove(undo.path, undo.content);
+      setRemovedPaths((previous) => previous.filter((path) => path !== undo.path));
       if (result === "conflict") {
         setNotice(gt("A file with that name exists again; nothing was overwritten."));
-      } else {
-        setRemovedPaths((previous) => previous.filter((path) => path !== undo.path));
       }
       setUndo(null);
     } catch {
@@ -784,9 +793,6 @@ function MemoryV2ConnectedScreen({
     return (
       <ScreenScrollView contentInsetAdjustmentBehavior="automatic">
         <View className="gap-3 px-4 py-4">
-          <Text textRole="footnote" className="text-foreground-muted">
-            {gt("Reconnect this environment to manage its memory.")}
-          </Text>
           {undoToast}
         </View>
       </ScreenScrollView>
@@ -857,7 +863,7 @@ function MemoryV2ConnectedScreen({
                     <SettingsRow
                       key={`${hit.path}:${hit.line}:${hit.endLine}:${index}`}
                       icon="magnifyingglass"
-                      label={`${hit.path}:${hit.line}${hit.endLine !== hit.line ? `-${hit.endLine}` : ""}`}
+                      label={hit.line === undefined ? hit.path : `${hit.path}:${hit.line}${hit.endLine !== undefined && hit.endLine !== hit.line ? `-${hit.endLine}` : ""}`}
                       value={hit.excerpt}
                       valuePosition="below"
                       onPress={() => setSelectedPath(hit.path)}
