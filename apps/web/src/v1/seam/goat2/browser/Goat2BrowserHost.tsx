@@ -9,7 +9,7 @@ import {
   type PreviewForwardedShortcut,
   type ScopedThreadRef,
 } from "@goat/contracts";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 
@@ -218,12 +218,84 @@ function handleAgentTab(request: Goat2AgentTabRequest): void {
   markShown([runtimeTabId]);
 }
 
-/** App-lifetime subscriptions: shown tabs, closed tabs, guest links, agent tabs, and host cursor frames. */
+interface HostCardLifecycle {
+  readonly status: string;
+  readonly activeRunId?: unknown;
+  readonly archivedAt?: string | null;
+  readonly machine?: unknown;
+}
+
+/** Closes unprotected background agent-owned browser surfaces when a local thread finishes or archives. */
+function closeFinishedAgentBrowserTabs(
+  before: Readonly<Record<string, HostCardLifecycle>>,
+  after: Readonly<Record<string, HostCardLifecycle>>,
+): void {
+  const byThreadKey = useGoat2BrowserTabsStore.getState().byThreadKey;
+  const shown = useShownBrowserTabs.getState().shown;
+  const tabs = hostedBrowserTabs(byThreadKey, shown, openBrowserTabIds);
+  if (tabs.length === 0) return;
+  const surfaceState = useBrowserSurfaceStore.getState();
+  const recordings = readActiveBrowserRecordingTabIds();
+  for (const entry of tabs) {
+    if (!agentOwnedTabs.has(entry.runtimeTabId)) continue;
+    const old = before[entry.threadRef.threadId];
+    const current = after[entry.threadRef.threadId];
+    const finished =
+      !!old &&
+      !!current &&
+      !old.machine &&
+      !current.machine &&
+      (((!!old.activeRunId || old.status === "running") &&
+        !current.activeRunId &&
+        (current.status === "idle" || current.status === "failed")) ||
+        (!old.archivedAt && !!current.archivedAt));
+    if (!finished) continue;
+    const overlay = byThreadKey[scopedThreadKey(entry.threadRef)]?.desktopByTabId[entry.tab.tabId];
+    const updated = overlay?.updatedAt ? Date.parse(overlay.updatedAt) : NaN;
+    const knownIdle =
+      !!overlay &&
+      overlay.hasWebContents &&
+      overlay.captureKnown &&
+      overlay.responsivenessKnown &&
+      Number.isFinite(updated) &&
+      !current.machine &&
+      (current.status === "idle" || current.status === "failed") &&
+      !current.activeRunId;
+    if (!knownIdle) continue;
+    const isProtected =
+      surfaceState.byTabId[entry.runtimeTabId]?.visible === true ||
+      (surfaceState.activityByTabId[entry.runtimeTabId] ?? 0) > 0 ||
+      recordings.has(entry.runtimeTabId) ||
+      overlay.loading ||
+      overlay.audible ||
+      overlay.downloading === true ||
+      overlay.pictureInPicture ||
+      overlay.unresponsive ||
+      overlay.capturing ||
+      overlay.controller !== "none";
+    if (isProtected) continue;
+    const panel = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, entry.threadRef);
+    const surface = panel.surfaces.find(
+      (item) => item.kind === "preview" && item.resourceId === entry.tab.tabId,
+    );
+    if (surface) useRightPanelStore.getState().closeSurface(entry.threadRef, surface.id);
+  }
+}
+
+/** App-lifetime subscriptions: shown tabs, closed tabs, guest links, agent tabs, finished-run cleanup, and host cursor frames. */
 function useBrowserHostLifetime(): void {
   const client = useOptionalHostClient();
 
-  // ratchet-allow react-effect-hooks -- wires app-lifetime browser surface, right-panel close, desktop link/agent-tab, forwarded shortcuts, host cursor settings, and host agent_cursor/settings subscriptions
+  // ratchet-allow react-effect-hooks -- wires app-lifetime browser surface, right-panel close, desktop link/agent-tab, forwarded shortcuts, host card-finish cleanup, and host agent_cursor/settings subscriptions
   useEffect(() => {
+    let previousCards = (client?.getSnapshot().state.cards ?? NO_CARDS) as Readonly<Record<string, HostCardLifecycle>>;
+    const unsubscribeCards = client?.subscribe(() => {
+      const after = (client.getSnapshot().state.cards ?? NO_CARDS) as Readonly<Record<string, HostCardLifecycle>>;
+      if (after === previousCards) return;
+      const before = previousCards;
+      previousCards = after;
+      closeFinishedAgentBrowserTabs(before, after);
+    });
     const unsubscribeCursors = client ? subscribeHostAgentCursors(client) : undefined;
     const unsubscribeSettings = client?.watchSettings((settings) => {
       if (!settings) return;
@@ -249,6 +321,7 @@ function useBrowserHostLifetime(): void {
     if (!bridge) {
       return () => {
         window.removeEventListener("keydown", onWindowKeyDown);
+        unsubscribeCards?.();
         unsubscribeSettings?.();
         unsubscribeCursors?.();
         unsubscribeCursorSettings?.();
@@ -310,6 +383,7 @@ function useBrowserHostLifetime(): void {
     const unsubscribeAgentTabs = bridge.onAgentTab?.(handleAgentTab) ?? (() => undefined);
     return () => {
       window.removeEventListener("keydown", onWindowKeyDown);
+      unsubscribeCards?.();
       unsubscribeSettings?.();
       unsubscribeCursors?.();
       unsubscribeCursorSettings?.();
@@ -337,7 +411,7 @@ function Goat2BrowserHostContent() {
     Object.entries(state.byTabId).map(([tabId, presentation]) => [tabId, presentation?.visible === true]),
   )));
   const activities = useBrowserSurfaceStore((state) => state.activityByTabId);
-  const [, setClock] = useState(0);
+  const [clockTick, setClockTick] = useState(0);
   // Re-render when surfaces open or close so a closed tab's guest unmounts cleanly.
   useRightPanelStore((state) => state.byThreadKey);
   const defaultProfileId = useBrowserDefaults().profileId;
@@ -353,32 +427,18 @@ function Goat2BrowserHostContent() {
     const known = !!overlay && overlay.hasWebContents && overlay.captureKnown && overlay.responsivenessKnown && Number.isFinite(updated) && !!card && !card.machine && (card.status === "idle" || card.status === "failed") && !card.activeRunId;
     return { runtimeTabId, requestVersion: request.version, requestedAt: request.at, lastActivityAt: Math.max(request.at, Number.isFinite(updated) ? updated : 0), readiness: known ? "knownIdle" as const : "unknown" as const, agentOwned: agentOwnedTabs.has(runtimeTabId), protected: surface === true || (activities[runtimeTabId] ?? 0) > 0 || recordings.has(runtimeTabId) || !!overlay && (overlay.loading || overlay.audible || overlay.downloading === true || overlay.pictureInPicture || overlay.unresponsive || overlay.capturing || overlay.controller !== "none") };
   });
-  const previousCards = useRef(cards);
-  useEffect(() => {
-    const before = previousCards.current as Record<string, { status: string; activeRunId?: unknown; archivedAt?: string | null; machine?: unknown }>;
-    const after = cards as typeof before;
-    previousCards.current = cards;
-    for (const entry of tabs) {
-      if (!agentOwnedTabs.has(entry.runtimeTabId)) continue;
-      const old = before[entry.threadRef.threadId], current = after[entry.threadRef.threadId];
-      const finished = !!old && !!current && !old.machine && !current.machine &&
-        ((!!old.activeRunId || old.status === "running") && !current.activeRunId && (current.status === "idle" || current.status === "failed") || (!old.archivedAt && !!current.archivedAt));
-      const candidate = candidates.find((value) => value.runtimeTabId === entry.runtimeTabId);
-      const overlay = byThreadKey[scopedThreadKey(entry.threadRef)]?.desktopByTabId[entry.tab.tabId];
-      if (!finished || !candidate || candidate.readiness !== "knownIdle" || candidate.protected || !overlay) continue;
-      const panel = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, entry.threadRef);
-      const surface = panel.surfaces.find((item) => item.kind === "preview" && item.resourceId === entry.tab.tabId);
-      if (surface) useRightPanelStore.getState().closeSurface(entry.threadRef, surface.id);
-    }
-  }, [cards]);
   const warm = selectWarmBrowserTabIds({ now, candidates });
   const deadlines = candidates.flatMap((candidate) => candidate.readiness === "knownIdle" && !candidate.protected && !candidate.agentOwned ? [candidate.lastActivityAt + DEFAULT_BROWSER_IDLE_TTL_MS, ...(candidates.length > 12 ? [candidate.requestedAt + BROWSER_REQUEST_GRACE_MS] : [])].filter((deadline) => deadline > now) : []);
   const deadline = deadlines.length ? Math.min(...deadlines) : null;
+  // ratchet-allow react-effect-hooks -- schedules a window timer to re-evaluate warm browser tab deadlines for idle hibernation
   useEffect(() => {
     if (deadline === null) return;
-    const timer = window.setTimeout(() => setClock((value) => value + 1), Math.max(0, deadline - Date.now()));
+    const timer = window.setTimeout(
+      () => setClockTick((value) => value + 1),
+      Math.min(2_147_483_647, Math.max(0, deadline - Date.now())),
+    );
     return () => window.clearTimeout(timer);
-  }, [deadline]);
+  }, [deadline, clockTick]);
   if (!previewBridge) return null;
   return (
     <div className="contents" data-electron-browser-host data-goat2-browser-host>

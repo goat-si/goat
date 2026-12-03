@@ -47,6 +47,7 @@ const NOOP_SUBSCRIBE = () => () => undefined;
 const FLOATING_OFFSET_PX = 12;
 const CHIP_HEIGHT_PX = 28;
 const INLINE_CHIP_Z_INDEX = 45;
+const CLOSE_RESULT_TTL_MS = 5_000;
 
 export function SpacesChip(props: SpacesChipProps) {
   const { currentThreadId, activeSurfaceKind, mode = "inline", onOpenThread } = props;
@@ -57,9 +58,15 @@ export function SpacesChip(props: SpacesChipProps) {
   const cardRef = useRef<HTMLDivElement | null>(null);
   const [anchorRect, setAnchorRect] = useState<HoverAnchorRect | null>(null);
   const [lifted, setLifted] = useState<LiftedSheetAnchor | null>(null);
-  const [, setClock] = useState(() => Date.now());
+  const [clockTick, setClockTick] = useState(0);
   const clock = Date.now();
-  const [closeResult, setCloseResult] = useState<{ closed: number; skipped: number } | null>(null);
+  const [closeResultState, setCloseResultState] = useState<{
+    readonly closed: number;
+    readonly skipped: number;
+    readonly expiresAt: number;
+  } | null>(null);
+  const closeResult =
+    closeResultState !== null && closeResultState.expiresAt > clock ? closeResultState : null;
 
   const liveHostCards = useSyncExternalStore(
     client ? client.subscribe : NOOP_SUBSCRIBE,
@@ -90,16 +97,24 @@ export function SpacesChip(props: SpacesChipProps) {
   const spaces = collectActiveSpaces(selection);
   const manageable = collectManageableSpaces(selection);
   const candidates = manageable.filter((space) => isIdleSpaceCloseEligible(space, clock));
-  const nextDeadline = manageable.reduce<number | null>((earliest, space) => {
+  const nextSpaceDeadline = manageable.reduce<number | null>((earliest, space) => {
     if (space.isActiveThread || space.statusKind !== "idle" || space.lastActivityAt === null) return earliest;
     const deadline = space.lastActivityAt + DEFAULT_SPACE_IDLE_TTL_MS;
     return deadline > clock && (earliest === null || deadline < earliest) ? deadline : earliest;
   }, null);
+  const nextDeadline =
+    closeResult !== null && (nextSpaceDeadline === null || closeResult.expiresAt < nextSpaceDeadline)
+      ? closeResult.expiresAt
+      : nextSpaceDeadline;
+  // ratchet-allow react-effect-hooks -- schedules a window timer to expire idle spaces and close-result banners at their wall-clock deadlines
   useEffect(() => {
     if (nextDeadline === null) return;
-    const timer = window.setTimeout(() => setClock(Date.now()), Math.min(2_147_483_647, Math.max(0, nextDeadline - Date.now())));
+    const timer = window.setTimeout(
+      () => setClockTick((value) => value + 1),
+      Math.min(2_147_483_647, Math.max(0, nextDeadline - Date.now())),
+    );
     return () => window.clearTimeout(timer);
-  }, [nextDeadline]);
+  }, [nextDeadline, clockTick]);
 
   const isBrowserTab = activeSurfaceKind === "preview";
   const waitingSpaces = spaces.filter(
@@ -123,12 +138,6 @@ export function SpacesChip(props: SpacesChipProps) {
     enabled: visible,
     dismissKey: `${currentThreadId ?? ""}:${activeSurfaceKind ?? ""}`,
   });
-
-  useEffect(() => {
-    if (closeResult === null) return;
-    const timer = window.setTimeout(() => setCloseResult(null), 5_000);
-    return () => window.clearTimeout(timer);
-  }, [closeResult, currentThreadId, activeSurfaceKind]);
 
   // ratchet-allow react-effect-hooks -- lifts the floating browser-tab chip out of a sheet stacking context so it never hides behind HostedBrowserWebview
   useLayoutEffect(() => {
@@ -252,7 +261,7 @@ export function SpacesChip(props: SpacesChipProps) {
       else removeGoat2BrowserTabs(scopedThreadKey(ref), [latest.tabId]);
       closed += 1;
     }
-    setCloseResult({ closed, skipped });
+    setCloseResultState({ closed, skipped, expiresAt: Date.now() + CLOSE_RESULT_TTL_MS });
   };
 
   const hoverCard = hover.open ? (

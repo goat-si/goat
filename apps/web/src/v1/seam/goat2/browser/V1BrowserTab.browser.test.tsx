@@ -39,6 +39,10 @@ const fakePreview = Object.freeze({
     return () => listeners.delete(listener);
   },
   onOpenLink: () => () => undefined,
+  recording: {
+    onInput: () => () => undefined,
+    onPrivate: () => () => undefined,
+  },
   onAgentTab: (listener: AgentTabListener) => {
     agentTabListeners.add(listener);
     return () => agentTabListeners.delete(listener);

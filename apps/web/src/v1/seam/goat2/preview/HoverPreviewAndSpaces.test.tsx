@@ -352,6 +352,49 @@ describe("SpacesChip anchored at bottom-left of V1ThreadRightPanel", () => {
     act(() => removeGoat2BrowserTabs(scopedThreadKey(refB), ["old-tab"]));
     act(() => vi.advanceTimersByTime(5_000));
     expect(host.querySelector("[data-spaces-chip]")).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it("expires close-result feedback after an earlier space deadline and clears its timer on unmount", () => {
+    vi.useFakeTimers();
+    const now = Date.parse("2026-12-02T12:00:00Z");
+    vi.setSystemTime(now);
+    const refC = rightPanelThreadRef("hover-preview-c");
+    cleanups.push(() => {
+      useRightPanelStore.getState().removeThread(refC);
+      removeGoat2BrowserTabs(scopedThreadKey(refC), Object.keys(readGoat2ThreadBrowser(refC).tabs));
+    });
+    openGoat2BrowserTab(refB, "old-tab", "https://old.example.test/");
+    useRightPanelStore.getState().openBrowser(refB, "old-tab");
+    openGoat2BrowserTab(refC, "soon-tab", "https://soon.example.test/");
+    useRightPanelStore.getState().openBrowser(refC, "soon-tab");
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    cleanups.push(() => { act(() => root.unmount()); host.remove(); });
+    const cards = {
+      [THREAD_B]: { title: "Old", status: "idle", updatedAt: "2026-01-01T00:00:00Z" },
+      "hover-preview-c": { title: "Soon", status: "idle", updatedAt: new Date(now - 86_400_000 + 2_000).toISOString() },
+    } as unknown as React.ComponentProps<typeof SpacesChip>["cards"];
+    act(() => root.render(<SpacesChip currentThreadId={THREAD_A} activeSurfaceKind="terminal" cards={cards} />));
+    act(() => host.querySelector<HTMLButtonElement>("[data-spaces-chip]")?.click());
+    act(() => document.querySelector<HTMLButtonElement>("[data-close-idle-tabs]")?.click());
+    act(() => removeGoat2BrowserTabs(scopedThreadKey(refB), ["old-tab"]));
+    expect(document.querySelector("[data-thread-hover-preview-card]")?.textContent).toContain("1 closed");
+
+    // Earlier space deadline fires at +2s without discarding the remaining 3s of closeResult feedback.
+    act(() => vi.advanceTimersByTime(2_000));
+    expect(document.querySelector("[data-thread-hover-preview-card]")?.textContent).toContain("1 closed");
+    expect(document.querySelector("[data-close-idle-tabs]")).not.toBeNull();
+
+    // At +5s total, closeResult feedback expires cleanly while the newly expired space remains manageable.
+    act(() => vi.advanceTimersByTime(3_000));
+    expect(document.querySelector("[data-thread-hover-preview-card]")?.textContent).not.toContain("1 closed");
+
+    // Clicking close again and unmounting mid-TTL leaves zero pending timers.
+    act(() => document.querySelector<HTMLButtonElement>("[data-close-idle-tabs]")?.click());
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    act(() => root.unmount());
+    expect(vi.getTimerCount()).toBe(0);
   });
   it("closes an expired registry-only tab and protects live tabs with unknown capture state", () => {
     vi.useFakeTimers();
