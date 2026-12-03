@@ -119,6 +119,8 @@ windows-sys.workspace = true
 [dev-dependencies]
 goat2-host-testkit.workspace = true
 goat2-host-store = { workspace = true, features = ["test-support"] }
+# providers::settings::save_hook for the facade provider tests.
+goat2-host-engines = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 jsonschema.workspace = true
 tempfile.workspace = true

@@ -21,7 +21,7 @@ const EPOCH_MILLIS_THRESHOLD: i64 = 1_000_000_000_000;
 
 /// Parse a Gemini CLI chat/session `.json` document (either a chat transcript with
 /// `messages[]` or a standalone usage JSON object).
-pub(crate) fn parse_gemini_chat_json(
+pub fn parse_gemini_chat_json(
     value: &Value,
     session_fallback: &str,
     fallback_mtime: Option<DateTime<Utc>>,
@@ -74,7 +74,7 @@ pub(crate) fn parse_gemini_chat_json(
 }
 
 /// Parse a single Gemini CLI `.jsonl` usage line.
-pub(crate) fn parse_gemini_line(
+pub fn parse_gemini_line(
     value: &Value,
     parser: &mut FileParserState,
     session_fallback: &str,
@@ -263,7 +263,7 @@ fn parse_gemini_tokens(obj: &Map<String, Value>, is_metadata_style: bool) -> Opt
 }
 
 /// Parse a single Antigravity `.jsonl` usage line.
-pub(crate) fn parse_antigravity_line(
+pub fn parse_antigravity_line(
     value: &Value,
     parser: &mut FileParserState,
     session_fallback: &str,
@@ -426,7 +426,7 @@ pub(crate) fn parse_antigravity_line(
 }
 
 /// Parse a single Cursor `.jsonl` usage line.
-pub(crate) fn parse_cursor_line(
+pub fn parse_cursor_line(
     value: &Value,
     parser: &mut FileParserState,
     session_fallback: &str,
@@ -545,7 +545,7 @@ pub(crate) fn parse_cursor_line(
 /// Dynamically inspects tables and columns for either JSON payload columns containing
 /// token usage objects or explicit token count columns. Completely fail-safe on missing
 /// tables, unknown schemas, binary blobs, or corrupt files.
-pub(crate) fn scan_cursor_sqlite_db(
+pub fn scan_cursor_sqlite_db(
     path: &Path,
     fallback_mtime: Option<DateTime<Utc>>,
 ) -> Result<Vec<UsageEvent>, String> {
@@ -727,7 +727,7 @@ pub(crate) fn scan_cursor_sqlite_db(
 }
 
 /// Parse a single Grok CLI `.jsonl` usage line into a normalized [`UsageEvent`].
-pub(crate) fn parse_grok_line(
+pub fn parse_grok_line(
     value: &Value,
     parser: &mut FileParserState,
     session_fallback: &str,
@@ -938,7 +938,7 @@ fn read_sqlite_non_neg_f64(val: Option<ValueRef<'_>>) -> Option<f64> {
 }
 
 /// Parse an OpenCode legacy JSON message file (`<opencode_dir>/storage/message/**/*.json`).
-pub(crate) fn parse_opencode_message_file(
+pub fn parse_opencode_message_file(
     value: &Value,
     file_stem_id: &str,
     fallback_mtime: Option<DateTime<Utc>>,
@@ -952,7 +952,7 @@ pub(crate) fn parse_opencode_message_file(
 ///
 /// Returns `Ok(events)` when the database opened and at least one recognized message table
 /// (`message` or `session_message`) was queried, or `Err` on non-SQLite / corrupt / locked DBs.
-pub(crate) fn scan_opencode_sqlite_db(
+pub fn scan_opencode_sqlite_db(
     path: &Path,
     fallback_mtime: Option<DateTime<Utc>>,
 ) -> Result<Vec<UsageEvent>, String> {
@@ -1092,7 +1092,7 @@ fn read_sqlite_timestamp(val: Option<ValueRef<'_>>) -> Option<DateTime<Utc>> {
 }
 
 /// Parse an OpenCode assistant message payload into a normalized [`UsageEvent`].
-pub(crate) fn parse_opencode_message_value(
+pub fn parse_opencode_message_value(
     value: &Value,
     fallback_id: Option<&str>,
     fallback_session_id: Option<&str>,

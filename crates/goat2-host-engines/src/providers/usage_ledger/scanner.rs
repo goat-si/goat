@@ -65,7 +65,7 @@ pub fn scan_all(config: &UsageLedgerConfig, store: &mut CursorStore) -> ScanStat
 
 /// Discover and incrementally scan all configured provider logs, also reporting whether
 /// cursor metadata changed (e.g. a renamed file was migrated or a disappeared file was archived).
-pub(crate) fn scan_all_with_pricing(
+pub fn scan_all_with_pricing(
     config: &UsageLedgerConfig,
     store: &mut CursorStore,
     pricing: Option<&PricingCatalog>,
@@ -2226,7 +2226,7 @@ fn read_u64_field(map: &Map<String, Value>, snake_key: &str, camel_key: &str) ->
     Ok(read_optional_u64_field(map, snake_key, camel_key)?.unwrap_or(0))
 }
 
-pub(crate) fn read_optional_u64_field(
+pub fn read_optional_u64_field(
     map: &Map<String, Value>,
     snake_key: &str,
     camel_key: &str,
@@ -2245,14 +2245,14 @@ fn get_session_id_field(value: &Value) -> Option<&str> {
         .and_then(non_empty_str)
 }
 
-pub(crate) fn non_empty_str(value: &Value) -> Option<&str> {
+pub fn non_empty_str(value: &Value) -> Option<&str> {
     value
         .as_str()
         .map(str::trim)
         .filter(|text| !text.is_empty())
 }
 
-pub(crate) fn extract_cost_usd(value: &Value) -> Option<f64> {
+pub fn extract_cost_usd(value: &Value) -> Option<f64> {
     let keys = [
         "costUSD",
         "costUsd",
@@ -2273,7 +2273,7 @@ pub(crate) fn extract_cost_usd(value: &Value) -> Option<f64> {
     None
 }
 
-pub(crate) fn parse_timestamp(value: &Value) -> Option<DateTime<Utc>> {
+pub fn parse_timestamp(value: &Value) -> Option<DateTime<Utc>> {
     match value {
         Value::String(s) => DateTime::parse_from_rfc3339(s.trim())
             .ok()

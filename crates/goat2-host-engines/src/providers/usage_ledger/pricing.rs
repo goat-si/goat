@@ -318,7 +318,7 @@ pub fn normalize_model_slug(raw: &str) -> String {
     slug.to_string()
 }
 
-pub(crate) fn canonical_display_alias(slug: &str) -> Option<&'static str> {
+pub fn canonical_display_alias(slug: &str) -> Option<&'static str> {
     match slug {
         "orchestrator" => Some("gemini-pro-orchestrator"),
         "orchestrator-neon" => Some("gemini-pro-orchestrator-neon"),
@@ -347,11 +347,11 @@ fn strip_bedrock_version_suffix(slug: &str) -> Option<&str> {
     None
 }
 
-pub(crate) fn pinned_model_pricing() -> &'static [ModelPricing] {
+pub fn pinned_model_pricing() -> &'static [ModelPricing] {
     MODEL_PRICING
 }
 
-pub(crate) fn strip_date_suffix(slug: &str) -> &str {
+pub fn strip_date_suffix(slug: &str) -> &str {
     let bytes = slug.as_bytes();
     if bytes.len() > 11 {
         let start = bytes.len() - 11;
@@ -378,7 +378,7 @@ pub(crate) fn strip_date_suffix(slug: &str) -> &str {
     slug
 }
 
-pub(crate) fn normalize_claude_version_dots(slug: &str) -> Option<String> {
+pub fn normalize_claude_version_dots(slug: &str) -> Option<String> {
     if !slug.starts_with("claude-") || !slug.contains('.') {
         return None;
     }
@@ -442,7 +442,7 @@ const DISALLOWED_FALLBACK_SUFFIX_TOKENS: &[&str] = &[
     "opus",
 ];
 
-pub(crate) fn is_safe_prefix_suffix(rest: &str) -> bool {
+pub fn is_safe_prefix_suffix(rest: &str) -> bool {
     let Some(first) = rest.as_bytes().first() else {
         return false;
     };
@@ -541,7 +541,7 @@ pub fn sanitize_reported_cost(cost: Option<f64>) -> Option<f64> {
     cost.filter(|c| c.is_finite() && *c >= 0.0).map(|c| c + 0.0)
 }
 
-pub(crate) fn tokens_to_usd(tokens: u64, rate_per_million: f64) -> Option<f64> {
+pub fn tokens_to_usd(tokens: u64, rate_per_million: f64) -> Option<f64> {
     if !rate_per_million.is_finite() || rate_per_million < 0.0 {
         return None;
     }

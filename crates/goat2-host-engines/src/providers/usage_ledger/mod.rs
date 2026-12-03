@@ -229,7 +229,7 @@ impl UsageLedger {
     }
 
     #[cfg(test)]
-    pub(crate) fn cursor_store_archived_len(&self) -> usize {
+    pub fn cursor_store_archived_len(&self) -> usize {
         self.store.archived_files.len()
     }
 

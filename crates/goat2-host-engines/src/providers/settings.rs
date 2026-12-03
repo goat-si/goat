@@ -34,14 +34,14 @@ pub const READ_MINIMAX_CODE_QUOTA: &str = "readMiniMaxCodeQuota";
 pub const CODE_MODE: &str = "codeMode";
 /// Namespace prefix inside `provider-secrets.json` (0600) for secret config values so they are
 /// never stored in `provider-instances.json` and never passed to child process environments.
-pub(crate) const SECRET_CONFIG_PREFIX: &str = "__config__:";
+pub const SECRET_CONFIG_PREFIX: &str = "__config__:";
 /// Environment variables per instance.
 const MAX_VARIABLES: usize = 32;
 
 /// Config keys whose values are write-only secrets stored in `provider-secrets.json` (0600)
 /// rather than `provider-instances.json`, and always digested in command dedupe caches
 /// (v1 `providerConfigSecrets.ts:9-15`).
-pub(crate) fn is_secret_config_key(driver: &str, key: &str) -> bool {
+pub fn is_secret_config_key(driver: &str, key: &str) -> bool {
     matches!(
         (driver, key),
         ("opencode", SERVER_PASSWORD) | ("antigravity", API_KEY)
@@ -474,7 +474,7 @@ fn write_private_new(dest: &Path, body: &[u8]) -> std::io::Result<()> {
 /// Write `value` as JSON to `path`, readable by this user only (0600): a unique exclusively
 /// created temporary file, synced, renamed over the old one, then the folder synced.
 pub fn save_private(path: &Path, value: &impl serde::Serialize) -> std::io::Result<()> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     save_hook::run(path);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -954,15 +954,15 @@ mod tests {
 
 /// Tests park a save here (as a disk stalled in fsync would) to check what may run meanwhile.
 /// The hook gets the path, so a test parks only saves under its own data dir.
-#[cfg(test)]
-pub(crate) mod save_hook {
+#[cfg(any(test, feature = "test-support"))]
+pub mod save_hook {
     use std::path::Path;
     use std::sync::Arc;
 
     type Hook = Arc<dyn Fn(&Path) + Send + Sync>;
     static HOOK: std::sync::Mutex<Option<Hook>> = std::sync::Mutex::new(None);
 
-    pub(crate) fn set(hook: Option<Hook>) {
+    pub fn set(hook: Option<Hook>) {
         *HOOK.lock().unwrap() = hook;
     }
 

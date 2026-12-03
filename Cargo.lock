@@ -1358,6 +1358,27 @@ version = "0.0.0"
 [[package]]
 name = "goat2-host-engines"
 version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "goat2-contracts",
+ "goat2-engine-acp",
+ "goat2-engine-api",
+ "goat2-engine-claude",
+ "goat2-engine-codex",
+ "goat2-engine-sdk",
+ "goat2-host-kit",
+ "libc",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+]
 
 [[package]]
 name = "goat2-host-forge"

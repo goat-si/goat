@@ -23,7 +23,7 @@ use super::pricing_catalog::{
     DEFAULT_LITELLM_PRICING_URL, DEFAULT_PRICING_CACHE_TTL, ModelPriceOverride,
 };
 
-pub(crate) mod rfc3339 {
+pub mod rfc3339 {
     use super::*;
 
     pub fn serialize<S: Serializer>(dt: &DateTime<Utc>, serializer: S) -> Result<S::Ok, S::Error> {
@@ -40,7 +40,7 @@ pub(crate) mod rfc3339 {
     }
 }
 
-pub(crate) mod rfc3339_opt {
+pub mod rfc3339_opt {
     use super::*;
 
     pub fn serialize<S: Serializer>(

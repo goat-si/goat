@@ -755,7 +755,7 @@ pub fn to_wire_snapshot(snapshot: &UsageLedgerSnapshot) -> WireSnapshot {
 }
 
 /// Helper to build a local-timezone snapshot from an existing [`UsageLedger`].
-pub(crate) fn snapshot_in_local_tz(ledger: &UsageLedger) -> UsageLedgerSnapshot {
+pub fn snapshot_in_local_tz(ledger: &UsageLedger) -> UsageLedgerSnapshot {
     super::aggregate::build_snapshot_from_iter_with_tz_and_catalog(
         ledger.raw_events(),
         Utc::now(),

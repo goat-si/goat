@@ -64,8 +64,8 @@ fn short_secret(name: &str, value: &str) -> Option<String> {
     })
 }
 
-pub(crate) mod settings;
-pub mod usage_ledger;
+pub(crate) use goat2_host_engines::providers::settings;
+pub use goat2_host_engines::providers::usage_ledger;
 
 /// v1 `ProviderDriverKind` of registry agents: an instance names its agent with `acpAgentId`.
 const ACP_REGISTRY: &str = "acpRegistry";
