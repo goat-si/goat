@@ -750,6 +750,8 @@ describe("Memory v2 constants, readMemoryStatusDetail, and v2 command wrappers",
         downloadPercent: 100,
         indexedChunks: 48,
         staleFiles: 2,
+        lastBuiltAt: "2026-12-02T04:00:00Z",
+        vectorBuild: { reason: "changed_files", provider: "bekko", outcome: "committed", items: 2, chunks: 48, durationMs: 12 },
         ramBytes: 93_000_000,
       },
     };
@@ -762,6 +764,8 @@ describe("Memory v2 constants, readMemoryStatusDetail, and v2 command wrappers",
     expect(camelDetail.hasGitDir).toBe(true);
     expect(camelDetail.semantic.state).toBe("ready_warm");
     expect(camelDetail.semantic.indexedChunks).toBe(48);
+    expect(camelDetail.semantic.lastBuiltAt).toBe("2026-12-02T04:00:00Z");
+    expect(camelDetail.semantic.vectorBuild).toEqual({ reason: "changed_files", provider: "bekko", outcome: "committed", items: 2, chunks: 48, durationMs: 12 });
 
     // Supports snake_case wire payloads defensively
     const snakeRaw = {
@@ -782,6 +786,7 @@ describe("Memory v2 constants, readMemoryStatusDetail, and v2 command wrappers",
         download_percent: 64,
         indexed_chunks: 12,
         stale_files: 1,
+        last_built_at: "2026-12-01T23:00:00Z",
         ram_bytes: 0,
       },
     } as unknown as MemoryStatusSnapshot;
@@ -794,6 +799,7 @@ describe("Memory v2 constants, readMemoryStatusDetail, and v2 command wrappers",
     expect(snakeDetail.hasGitDir).toBe(true);
     expect(snakeDetail.semantic.state).toBe("downloading");
     expect(snakeDetail.semantic.downloadPercent).toBe(64);
+    expect(snakeDetail.semantic.lastBuiltAt).toBe("2026-12-01T23:00:00Z");
   });
 
   it("sends v2 commands and parses camelCase/snake_case responses cleanly", async () => {

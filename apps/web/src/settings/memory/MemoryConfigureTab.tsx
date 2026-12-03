@@ -16,6 +16,17 @@ import {
   formatRelativeMemoryTime,
 } from "./memoryViewModel.ts";
 
+const VECTOR_BUILD_OUTCOMES: Record<string, WebTranslationKey> = {
+  building: "settings.memory.config.vectorBuilding", committed: "settings.memory.config.vectorCompleted",
+  failed: "settings.memory.config.vectorFailed", cancelled: "settings.memory.config.vectorCancelled",
+  superseded: "settings.memory.config.vectorSuperseded", up_to_date: "settings.memory.config.vectorUpToDate",
+};
+const VECTOR_BUILD_REASONS: Record<string, WebTranslationKey> = {
+  version_bump: "settings.memory.config.vectorVersion", missing_or_invalid_index: "settings.memory.config.vectorMissing",
+  changed_files: "settings.memory.config.vectorChanged", provider_changed: "settings.memory.config.vectorProvider",
+  requested: "settings.memory.config.vectorRequested",
+};
+
 export interface MemoryConfigureBotItem {
   readonly botId: string;
   readonly name: string;
@@ -422,7 +433,25 @@ export function MemoryConfigureTab({
             <span style={{ ...text(12, FAINT), fontVariantNumeric: "tabular-nums" }}>
               {webT("settings.memory.config.semanticChunks", { count: detail.semantic.indexedChunks })}
             </span>
+            <span aria-hidden="true" style={text(12, FAINT)}>·</span>
+            <span data-memory-last-built="" style={text(12, FAINT)}>{webT("settings.memory.config.lastBuilt", { time: detail.semantic.lastBuiltAt ? formatRelativeMemoryTime(detail.semantic.lastBuiltAt, nowMs) : webT("settings.memory.time.unknown") })}</span>
           </div>
+
+          {detail.semantic.vectorBuild ? (
+            <div role="status" data-memory-vector-build="" style={text(12, MUTED)}>
+              {webT("settings.memory.config.vectorBuild", {
+                outcome: webT(VECTOR_BUILD_OUTCOMES[detail.semantic.vectorBuild.outcome] ?? "settings.memory.config.vectorOther"),
+                reason: webT(VECTOR_BUILD_REASONS[detail.semantic.vectorBuild.reason] ?? "settings.memory.config.vectorOther"),
+                provider: detail.semantic.vectorBuild.provider,
+                items: detail.semantic.vectorBuild.items,
+                chunks: detail.semantic.vectorBuild.chunks,
+              })}
+              {detail.semantic.vectorBuild.durationMs !== undefined
+                ? webT("settings.memory.config.vectorBuildDuration", { duration: detail.semantic.vectorBuild.durationMs })
+                : ""}
+              {detail.semantic.vectorBuild.error ? ` · ${detail.semantic.vectorBuild.error}` : ""}
+            </div>
+          ) : null}
 
           {semanticProgress !== null ? (
             <div

@@ -2554,7 +2554,7 @@ impl MemoryStore {
     pub fn commit_rebuilt_vector_index(
         &mut self,
         expected_epoch: u64,
-        index: VectorIndex,
+        mut index: VectorIndex,
     ) -> Result<Option<u32>, MemoryError> {
         if self.mutation_epoch != expected_epoch {
             return Ok(None);
@@ -3405,6 +3405,10 @@ impl MemoryStore {
 
         let semantic = MemorySemanticStatus {
             indexed_chunks: self.vector_index.chunk_count(),
+            last_built_at: self
+                .vector_index
+                .meta()
+                .and_then(|m| m.last_built_at.clone()),
             model_id: self
                 .vector_index
                 .model_id()

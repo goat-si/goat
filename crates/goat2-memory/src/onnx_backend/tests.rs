@@ -3,6 +3,12 @@ use super::*;
 use crate::semantic::{BekkoOnnxConfig, BekkoOnnxEmbedder, Embedder};
 use goat2_contracts::MemorySemanticState;
 
+#[test]
+fn ort_backend_reports_cpu_provider() {
+    let backend = OrtBekkoInferenceBackend::new();
+    assert_eq!(backend.execution_provider(), Some("CPU"));
+}
+
 // --- Minimal pure-Rust ONNX ModelProto protobuf encoder for offline unit tests ---
 
 const ONNX_TENSOR_FLOAT: i64 = 1;

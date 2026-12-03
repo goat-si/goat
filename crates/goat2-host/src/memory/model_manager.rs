@@ -391,6 +391,7 @@ pub struct BekkoModelManager {
     cancel_tx: Mutex<watch::Sender<bool>>,
     status_tx: watch::Sender<MemorySemanticStatus>,
     status_state: Mutex<MemorySemanticStatus>,
+    pub(super) vector_build_lock: Mutex<()>,
     /// Attached ONNX inference backend, if configured via [`Self::set_inference_backend`].
     backend: Mutex<Option<Arc<dyn BekkoInferenceBackend>>>,
     /// M1 ONNX embedder over `model_dir`; it only reaches `ReadyWarm` once an inference backend
@@ -449,6 +450,8 @@ impl BekkoModelManager {
             download_percent: if installed { Some(100) } else { None },
             indexed_chunks: 0,
             stale_files: 0,
+            last_built_at: None,
+            vector_build: None,
             ram_bytes: 0,
             error: None,
         };
@@ -476,6 +479,7 @@ impl BekkoModelManager {
             cancel_tx: Mutex::new(cancel_tx),
             status_tx,
             status_state: Mutex::new(initial_status),
+            vector_build_lock: Mutex::new(()),
             backend: Mutex::new(None),
             embedder: Mutex::new(BekkoOnnxEmbedder::new(embedder_config)),
         })
@@ -706,6 +710,10 @@ impl BekkoModelManager {
             st.indexed_chunks = indexed_chunks;
             st.stale_files = stale_files;
         });
+    }
+
+    pub fn update_vector_build(&self, build: goat2_contracts::MemoryVectorBuildStatus) {
+        self.update_status(|st| st.vector_build = Some(build));
     }
 
     /// Increments the stale-file counter when markdown memory files change on disk without a

@@ -34,6 +34,10 @@ pub const VECTOR_INDEX_META_FILE: &str = "bekko-vectors.meta.json";
 
 /// Pluggable text embedding backend (production ONNX runner or deterministic test embedder).
 pub trait Embedder: Send + Sync {
+    /// Execution provider when the backend can identify it.
+    fn execution_provider(&self) -> Option<&str> {
+        None
+    }
     fn model_id(&self) -> &str;
     fn model_sha256(&self) -> &str {
         ""
@@ -95,6 +99,10 @@ impl BekkoOnnxConfig {
 /// Without an attached backend, the embedder reports `FallbackFtsOnly` and hybrid search runs its
 /// Exact + FTS5 lanes.
 pub trait BekkoInferenceBackend: Send + Sync {
+    /// Execution provider when known; custom backends may leave it unspecified.
+    fn execution_provider(&self) -> Option<&str> {
+        None
+    }
     /// Loads the verified ONNX model and `tokenizer.json`, returning estimated resident RAM bytes.
     fn load(&self, model_path: &Path, tokenizer_path: &Path) -> Result<u64, MemoryError>;
     /// Unloads the in-memory session (used by the 10-minute idle auto-unload lifecycle).
@@ -354,6 +362,8 @@ impl BekkoOnnxEmbedder {
             download_percent: None,
             indexed_chunks,
             stale_files,
+            last_built_at: None,
+            vector_build: None,
             ram_bytes: self.ram_bytes,
             error: self.last_error.clone(),
         }
@@ -361,6 +371,12 @@ impl BekkoOnnxEmbedder {
 }
 
 impl Embedder for BekkoOnnxEmbedder {
+    fn execution_provider(&self) -> Option<&str> {
+        self.backend
+            .as_ref()
+            .and_then(|backend| backend.execution_provider())
+    }
+
     fn model_id(&self) -> &str {
         &self.config.model_id
     }
@@ -707,6 +723,8 @@ pub struct VectorIndexMeta {
     pub model_sha256: String,
     pub chunker_version: u32,
     pub dimension: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_built_at: Option<String>,
     #[serde(default)]
     pub entries: Vec<VectorChunkEntry>,
 }
@@ -726,6 +744,7 @@ pub struct VectorIndex {
     meta_path: PathBuf,
     meta: Option<VectorIndexMeta>,
     vectors: Vec<i8>,
+    version_mismatch: bool,
 }
 
 impl VectorIndex {
@@ -745,6 +764,7 @@ impl VectorIndex {
             meta_path,
             meta: None,
             vectors: Vec::new(),
+            version_mismatch: false,
         };
 
         let Ok(resolved_bin) = resolve_no_symlinks(root, &bin_rel) else {
@@ -763,8 +783,11 @@ impl VectorIndex {
 
         if meta.format_version != VECTOR_INDEX_FORMAT_VERSION
             || meta.chunker_version != CHUNKER_VERSION
-            || meta.dimension == 0
         {
+            idx.version_mismatch = true;
+            return idx;
+        }
+        if meta.dimension == 0 {
             return idx;
         }
 
@@ -806,6 +829,11 @@ impl VectorIndex {
     /// Returns `true` when the vector index is loaded and its on-disk files still exist.
     pub fn is_available(&self) -> bool {
         self.meta.is_some() && self.files_present_on_disk()
+    }
+
+    /// Whether opening the index found an obsolete format or chunker version.
+    pub fn version_mismatch(&self) -> bool {
+        self.version_mismatch
     }
 
     /// Returns `true` when the loaded index matches the given `embedder`'s model, checksum,
@@ -920,6 +948,7 @@ impl VectorIndex {
             model_sha256: model_sha256.to_owned(),
             chunker_version: CHUNKER_VERSION,
             dimension,
+            last_built_at: None,
             entries,
         };
 
@@ -931,18 +960,23 @@ impl VectorIndex {
             meta_path: root.join(&meta_rel),
             meta: Some(meta),
             vectors,
+            version_mismatch: false,
         })
     }
 
     /// Atomically persists an in-memory built [`VectorIndex`] to `.index/bekko-vectors.{bin,meta.json}`.
     /// Must be called under the owning `MemoryStore` lock after verifying `mutation_epoch`.
-    pub fn commit_to_disk(&self) -> Result<(), MemoryError> {
-        let Some(meta) = self.meta.as_ref() else {
+    pub fn commit_to_disk(&mut self) -> Result<(), MemoryError> {
+        let Some(mut meta) = self.meta.clone() else {
             return Err(MemoryError::IndexUnavailable(
                 "cannot commit empty vector index".to_owned(),
             ));
         };
-        self.persist_atomic(meta, &self.vectors)
+        meta.last_built_at =
+            Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+        self.persist_atomic(&meta, &self.vectors)?;
+        self.meta = Some(meta);
+        Ok(())
     }
 
     /// Rebuilds `.index/bekko-vectors.{bin,meta.json}` from scratch for `chunks` using `embedder`.
@@ -958,7 +992,7 @@ impl VectorIndex {
                 embedder.semantic_state()
             )));
         }
-        let built = Self::build_in_memory_batched(
+        let mut built = Self::build_in_memory_batched(
             &self.root,
             embedder.model_id(),
             embedder.model_sha256(),
@@ -971,6 +1005,7 @@ impl VectorIndex {
         let count = built.meta.as_ref().map_or(0, |m| m.entries.len() as u32);
         self.meta = built.meta;
         self.vectors = built.vectors;
+        self.version_mismatch = false;
         Ok(count)
     }
 
@@ -1046,6 +1081,7 @@ impl VectorIndex {
             model_sha256: existing_meta.model_sha256.clone(),
             chunker_version: existing_meta.chunker_version,
             dimension: dim,
+            last_built_at: existing_meta.last_built_at.clone(),
             entries: new_entries,
         };
 
@@ -1093,6 +1129,7 @@ impl VectorIndex {
             model_sha256: existing_meta.model_sha256.clone(),
             chunker_version: existing_meta.chunker_version,
             dimension: dim,
+            last_built_at: existing_meta.last_built_at.clone(),
             entries: new_entries,
         };
 
@@ -1279,9 +1316,59 @@ mod tests {
         let mut reopened = VectorIndex::open(dir.path());
         assert!(reopened.is_available());
         assert_eq!(reopened.chunk_count(), 2);
+        let built_at = idx.meta().unwrap().last_built_at.clone().unwrap();
+        assert!(chrono::DateTime::parse_from_rfc3339(&built_at).is_ok());
+        assert_eq!(
+            reopened.meta().unwrap().last_built_at.as_ref(),
+            Some(&built_at)
+        );
+
+        // Old formats must be distinguishable from a missing index for rebuild reporting.
+        let meta_path = dir.path().join(INDEX_DIR).join(VECTOR_INDEX_META_FILE);
+        let original_meta = fs::read(&meta_path).unwrap();
+        let mut legacy: serde_json::Value = serde_json::from_slice(&original_meta).unwrap();
+        legacy.as_object_mut().unwrap().remove("lastBuiltAt");
+        fs::write(&meta_path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let legacy_index = VectorIndex::open(dir.path());
+        assert!(legacy_index.is_available());
+        assert_eq!(legacy_index.meta().unwrap().last_built_at, None);
+        fs::write(&meta_path, &original_meta).unwrap();
+        let failed = VectorIndex::build_in_memory_batched(
+            dir.path(),
+            "test",
+            "",
+            2,
+            &all_chunks,
+            None,
+            |_| Err(MemoryError::IndexUnavailable("failed".into())),
+        );
+        assert!(failed.is_err());
+        assert_eq!(
+            VectorIndex::open(dir.path())
+                .meta()
+                .unwrap()
+                .last_built_at
+                .as_ref(),
+            Some(&built_at)
+        );
+        let mut old_meta: VectorIndexMeta = serde_json::from_slice(&original_meta).unwrap();
+        old_meta.format_version = VECTOR_INDEX_FORMAT_VERSION + 1;
+        fs::write(&meta_path, serde_json::to_vec(&old_meta).unwrap()).unwrap();
+        let old = VectorIndex::open(dir.path());
+        assert!(!old.is_available());
+        assert!(old.version_mismatch());
+        fs::write(&meta_path, original_meta).unwrap();
 
         // remove_path must permanently remove vectors for the forgotten path.
         reopened.remove_path("projects/goat2.md").unwrap();
+        assert_eq!(
+            VectorIndex::open(dir.path())
+                .meta()
+                .unwrap()
+                .last_built_at
+                .as_ref(),
+            Some(&built_at)
+        );
         assert_eq!(reopened.chunk_count(), 1);
         let after_remove = reopened.search(&q, 5);
         assert_eq!(after_remove.len(), 1);
