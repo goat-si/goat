@@ -60,6 +60,15 @@ export interface Instructions {
   readonly firstMessagePreamble?: string | null;
 }
 
+/** goat2-engine-api `SessionSkills`: host-resolved skill roots and materialized built-in skill paths. */
+export interface InitializeSkills {
+  readonly skillDirs?: ReadonlyArray<string>;
+  readonly builtInSkills?: ReadonlyArray<string>;
+  readonly screenCodeSkillPath?: string | null;
+  readonly browserSkillPath?: string | null;
+  readonly computerUseSkillPath?: string | null;
+}
+
 export interface InitializeParams {
   readonly protocol: number;
   readonly engine: EngineKind;
@@ -85,6 +94,8 @@ export interface InitializeParams {
   readonly serverUrl?: string | null;
   /** Optional external server password (secret; never logged). */
   readonly serverPassword?: string | null;
+  /** Optional host-resolved skills configuration (readable skill dirs and built-in skill paths). */
+  readonly skills?: InitializeSkills | null;
 }
 
 /** `probe`: install, version, sign-in state and models without a session. */

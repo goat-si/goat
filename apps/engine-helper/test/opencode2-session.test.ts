@@ -1915,3 +1915,34 @@ test("OpenCode 2 external server mode skips all external MCP servers on unowned 
     await session.shutdown();
   }
 });
+
+test("OpenCode 2 never grants external_directory allow for skills.skillDirs in auto-accept-edits mode", async () => {
+  const fake = scriptedRuntime();
+  const session = await OpenCode2Session.fromRuntime(
+    fake.runtime,
+    {
+      ...params,
+      runtimeMode: "auto-accept-edits",
+      skills: {
+        skillDirs: ["/tmp/builtin-skills/screen-code", "/opt/extra-skills"],
+        builtInSkills: ["screen-code"],
+      },
+    },
+    hostFor([]),
+  );
+  try {
+    const createCall = fake.calls.find((call) => call.method === "session.create")?.input as {
+      permissions: Array<{ action: string; resource: string; effect: string }>;
+    };
+    assert.equal(
+      createCall.permissions.some((r) => r.action === "external_directory" && r.effect === "allow" && r.resource.includes("builtin-skills")),
+      false,
+    );
+    assert.equal(
+      createCall.permissions.some((r) => r.action === "external_directory" && r.effect === "allow" && r.resource.includes("extra-skills")),
+      false,
+    );
+  } finally {
+    await session.shutdown();
+  }
+});

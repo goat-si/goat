@@ -191,7 +191,7 @@ class MuseSession implements EngineSession {
   private wake: { id: string; offer: string; events: Array<[string, Native]> } | undefined;
   /** The thread's latest usage snapshot (v1 thread.contextUsage, merged as adapter.ts:1268-1289, 1461-1480 do). */
   private usage: ThreadTokenUsageSnapshot | undefined;
-  private first: boolean;
+  private preamble: string;
   private model: string;
   private readonly deltaKinds = new Map<string, "assistant_text" | "reasoning_text" | "command_output">();
   private readonly native: Host;
@@ -206,7 +206,12 @@ class MuseSession implements EngineSession {
       preserveEnvelope: preserveMuseEnvelope,
     });
     this.engineRef = id;
-    this.first = params.resume === null;
+    // Muse has no separate system-prompt slot on session/start or session/resume, so preserve
+    // appendSystemPrompt on the first turn after resume while gating firstMessagePreamble to new sessions.
+    this.preamble = (params.resume !== null
+      ? [params.instructions?.appendSystemPrompt]
+      : [params.instructions?.appendSystemPrompt, params.instructions?.firstMessagePreamble]
+    ).filter(Boolean).join("\n\n");
     this.model = params.modelSelection.model;
     const connection = native.host.connection;
     connection.onNotification(({ method, params }) => this.notify(method, params ?? {}));
@@ -492,7 +497,7 @@ class MuseSession implements EngineSession {
     // unknown (fail() on a timeout clears this.active, which must not read as "never sent").
     let sent = false;
     try {
-      const preamble = this.first ? [this.params.instructions?.appendSystemPrompt, this.params.instructions?.firstMessagePreamble].filter(Boolean).join("\n\n") : "";
+      const preamble = this.preamble;
       const built = inputs.some((input) => input.attachments.length > 0)
         ? await buildMuseInputParts(inputs, { preamble })
         : buildMuseTextParts(inputs, preamble);
@@ -508,10 +513,11 @@ class MuseSession implements EngineSession {
       if (wake) { this.withdrawWake(); turn.joined.add(wake.id); turn.queue.push(...wake.events); }
       const effort = settings.modelSelection.options?.find((option) => option.id === "reasoningEffort")?.value;
       sent = true;
+      // Pin workspaceRoots to [cwd] (v1 adapter.ts:2010-2011) so skillDirs never widen Muse's edit scope.
       const result = await this.command("turn/start", { input: built.parts, displayText: textInput(inputs) || "Image attachment", workspaceRoots: [this.params.cwd], ifBusy: "queue", ...(typeof effort === "string" ? { reasoningEffort: effort } : {}) }, id);
       if (result.turnId !== id) { this.fail("Muse admitted an unowned turn"); return { status: "unknown", reason: "Muse admitted an unowned turn" }; }
       if (this.closed || this.active !== turn) return { status: "unknown", reason: "Muse host exited during turn admission" };
-      this.first = false;
+      this.preamble = "";
       turn.admitted = true;
       setImmediate(() => { if (this.active !== turn) return; turn.draining = false; for (const [method, params] of turn.queue.splice(0)) this.notify(method, params); });
       return { status: "accepted", turnId: id };

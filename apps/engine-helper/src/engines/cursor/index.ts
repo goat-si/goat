@@ -224,7 +224,13 @@ class CursorSession implements EngineSession {
     this.checkpointStore = checkpointStore;
     this.recoverAbandoned = params.resume !== null;
     this.engineRef = agent.agentId;
-    this.preamble = params.resume ? "" : [params.instructions?.appendSystemPrompt, params.instructions?.firstMessagePreamble].filter(Boolean).join("\n\n");
+    // Cursor has no separate persistent system-prompt slot on resumed sessions, so always preserve
+    // appendSystemPrompt on the first turn of both fresh and resumed sessions while gating
+    // firstMessagePreamble strictly to brand-new sessions.
+    this.preamble = (params.resume !== null
+      ? [params.instructions?.appendSystemPrompt]
+      : [params.instructions?.appendSystemPrompt, params.instructions?.firstMessagePreamble]
+    ).filter(Boolean).join("\n\n");
   }
   startTurn(inputs: ReadonlyArray<EngineInput>, settings: TurnSettings) {
     // Refused before anything changes, so an overlapping start never replaces the admission shutdown waits for.

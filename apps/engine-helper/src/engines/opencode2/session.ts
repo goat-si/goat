@@ -113,6 +113,7 @@ export class OpenCode2Session implements EngineSession {
     const runtime = await startOpenCode2Runtime({
       cwd: params.cwd,
       launch: params.launch,
+      ...(params.skills?.skillDirs?.length ? { skillDirs: params.skills.skillDirs } : {}),
       ...(params.serverUrl !== undefined ? { serverUrl: params.serverUrl } : {}),
       ...(params.serverPassword !== undefined ? { serverPassword: params.serverPassword } : {}),
     });
