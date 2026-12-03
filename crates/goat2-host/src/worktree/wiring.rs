@@ -332,7 +332,7 @@ pub(crate) async fn cleanup_orphan_forks(host: &crate::core::Host) {
         }
         // Only admission checks and claim insertion hold the command lock; all file and Git
         // operations happen outside it. A same-key fork waits on this claim.
-        let admission_guard = host.inner.command_lock.lock().await;
+        let admission_guard = host.inner.command_lock.lock("fork_cleanup").await;
         if !matches!(host.inner.store.card_checked(&id), Ok(None))
             || host
                 .inner
@@ -620,7 +620,7 @@ async fn cleanup_unreferenced_refs(host: &crate::core::Host) -> (usize, usize) {
                 skipped += 1;
                 continue;
             }
-            let _admission = host.inner.command_lock.lock().await;
+            let _admission = host.inner.command_lock.lock("fork_cleanup").await;
             if !host.inner.in_flight.lock().expect("in flight").is_empty() {
                 skipped += 1;
                 continue;
