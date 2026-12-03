@@ -75,7 +75,7 @@ afterEach(() => {
 });
 
 describe("V1ThreadDetailsPopover and NewThreadDetailsToggle live panel controls", () => {
-  it("hides local editor and Finder actions for a remote thread", () => {
+  it("hides local editor, Finder, and computer-use actions for a remote thread while unblocking remote Version control", () => {
     const fixture = thread_card__example as unknown as ThreadCard;
     const card: ThreadCard = { ...fixture, id: "remote-details", machine: { nodeId: "remote-node", name: "mac-studio" }, engine: { ...fixture.engine, cwd: "/tmp/repo" } };
     const container = document.createElement("div");
@@ -84,9 +84,10 @@ describe("V1ThreadDetailsPopover and NewThreadDetailsToggle live panel controls"
     act(() => root.render(startedDetails(card)));
     cleanup = () => { act(() => root.unmount()); container.remove(); };
     act(() => capturedControls.at(-1)!.onToggleThreadPanel());
-    expect(document.body.textContent).toContain("Version control on mac-studio isn't available yet · Local threads only for now");
+    expect(document.body.textContent).not.toContain("Version control on mac-studio isn't available yet");
     expect(document.body.textContent).not.toContain("Open in Finder");
     expect(document.body.textContent).not.toContain("Open in editor");
+    expect(document.body.textContent).toContain("Version control");
   });
 
   it("shows writable.disabledReason instead of GitActionsControl for a legacy worktree card without effectiveCwd", () => {

@@ -32,21 +32,25 @@ pub(crate) fn require_local_thread_for_command(
     host: &dyn WsHost,
     frame: &Command,
 ) -> Result<(), CommandError> {
-    let machine = match frame {
-        Command::WorkspaceListEntries { machine, .. }
-        | Command::WorkspaceReadFile { machine, .. }
-        | Command::WorkspaceWriteFile { machine, .. }
-        | Command::WorkspaceAssetUrl { machine, .. }
-        | Command::WorkspaceSearchEntries { machine, .. }
-        | Command::WorkspaceSearchContents { machine, .. } => machine.as_ref(),
-        _ => None,
-    };
+    let machine = crate::ws::remote_panel::panel_machine(frame);
     let thread_id = match frame {
         Command::WorkspaceListEntries { thread_id, .. }
         | Command::WorkspaceReadFile { thread_id, .. }
         | Command::WorkspaceAssetUrl { thread_id, .. }
+        | Command::WorkspaceGitStatus { thread_id, .. }
         | Command::WorkspaceSearchEntries { thread_id, .. }
-        | Command::WorkspaceSearchContents { thread_id, .. } => thread_id.as_ref(),
+        | Command::WorkspaceSearchContents { thread_id, .. }
+        | Command::SubscribeWorkspace { thread_id, .. }
+        | Command::TerminalClose { thread_id, .. }
+        | Command::TerminalClear { thread_id, .. }
+        | Command::TerminalRestart { thread_id, .. }
+        | Command::SubscribeTerminal { thread_id, .. }
+        | Command::TerminalInput { thread_id, .. }
+        | Command::TerminalResize { thread_id, .. }
+        | Command::ListRefs { thread_id, .. }
+        | Command::ForgeProviders { thread_id, .. }
+        | Command::PullRequestList { thread_id, .. }
+        | Command::PullRequestGet { thread_id, .. } => thread_id.as_ref(),
         Command::GitStatus { thread_id, .. }
         | Command::GitRunAction { thread_id, .. }
         | Command::GitCreateBranch { thread_id, .. }
@@ -7898,6 +7902,13 @@ impl WsHost for Host {
     fn peer_dialer(&self) -> Option<Arc<dyn crate::mcp::remote_dispatch::PeerDialer>> {
         self.inner.remote_dispatch.current_dialer()
     }
+    async fn remote_panel_rpc(
+        &self,
+        machine: &goat2_contracts::MachineRef,
+        frame: goat2_contracts::ClientFrame,
+    ) -> Result<(serde_json::Value, goat2_contracts::MachineRef), CommandError> {
+        crate::mcp::remote_dispatch::ui_thread_panel(self, machine, frame).await
+    }
     fn files_internal_dir(&self) -> Option<std::path::PathBuf> {
         Some(self.inner.opts.data_dir.clone())
     }
@@ -8180,7 +8191,7 @@ impl WsHost for Host {
         &self,
         peer: &crate::ws::peer::Peer,
         request: crate::mcp::remote_dispatch::PeerRpcRequest,
-        access: &crate::ws::peer::PeerAccess,
+        access: &Arc<crate::ws::peer::PeerAccess>,
     ) -> crate::mcp::remote_dispatch::PeerRpcResponse {
         crate::mcp::remote_dispatch::handle_peer_rpc_with_access(self, peer, request, Some(access))
             .await

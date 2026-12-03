@@ -1,4 +1,5 @@
-export { useTimelineThreadId } from "../goat2/timeline/threadContext.ts";
+import { useTimelineThreadId } from "../goat2/timeline/threadContext.ts";
+export { useTimelineThreadId };
 // Seam (lane F): replaces v1 apps/web/src/state/queries.ts @916b5cc. v1 queries.ts holds the environment query atoms. Lifted code imports
 // this type (copied verbatim) and, since P3-R 2b, useTurnItemDetail for v1's expanded inspector, read through GOAT 2's get_turn_item.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
@@ -40,20 +41,31 @@ import {
 // when the target or query changes; the same return shape.
 const VCS_REF_LIST_LIMIT = 100;
 const NO_REFS: ReadonlyArray<VcsRef> = [];
-export function usePaginatedBranches(target: { readonly environmentId: EnvironmentId | null; readonly cwd: string | null; readonly query?: string }) {
+export function usePaginatedBranches(target: { readonly environmentId: EnvironmentId | null; readonly cwd: string | null; readonly query?: string; readonly threadId?: string | null }) {
+  const contextThreadId = useTimelineThreadId();
+  const effectiveThreadId = target.threadId ?? contextThreadId ?? undefined;
   const query = target.query?.trim() ?? "";
   // The refs revision (vcs.ts) reads again after a reconnect and when the picker opens.
   const revision = useSyncExternalStore(subscribeGoat2Refs, goat2RefsRevision);
   // base: what is listed (folder and query); key: one read of it. A new revision reads the same list again and keeps the
   // refs shown until the answer comes; a new folder or query starts empty.
-  const base = target.environmentId !== null && target.cwd !== null ? JSON.stringify([target.environmentId, target.cwd, query]) : null;
+  const base = target.environmentId !== null && target.cwd !== null ? JSON.stringify([target.environmentId, target.cwd, query, effectiveThreadId ?? null]) : null;
   const key = base === null ? null : base + "#" + revision;
   const [state, setState] = useState<{ key: string | null; base: string | null; pages: ReadonlyArray<VcsListRefsResult>; error: string | null; pending: boolean; nextPending: boolean; generation: number }>({ key: null, base: null, pages: [], error: null, pending: false, nextPending: false, generation: 0 });
   const load = (cursor: number | undefined, generation: number) => {
     if (key === null || target.cwd === null || target.environmentId === null) return;
     const cwd = target.cwd;
     const environmentId = target.environmentId;
-    void listGoat2Refs({ cwd, ...(query.length > 0 ? { query } : {}), ...(cursor === undefined ? {} : { cursor }), limit: VCS_REF_LIST_LIMIT } as VcsListRefsInput, environmentId)
+    void listGoat2Refs(
+      {
+        cwd,
+        ...(query.length > 0 ? { query } : {}),
+        ...(cursor === undefined ? {} : { cursor }),
+        ...(effectiveThreadId ? { threadId: effectiveThreadId } : {}),
+        limit: VCS_REF_LIST_LIMIT,
+      } as VcsListRefsInput & { readonly threadId?: string },
+      environmentId,
+    )
       .then((page) => setState((s) => (s.key !== key || s.generation !== generation ? s : { ...s, pages: cursor === undefined ? [page] : [...s.pages, page], error: null, pending: false, nextPending: false })))
       .catch((e: unknown) => setState((s) => (s.key !== key || s.generation !== generation ? s : { ...s, error: e instanceof Error && e.message.trim() ? e.message : "Failed to load refs.", pending: false, nextPending: false })));
   };

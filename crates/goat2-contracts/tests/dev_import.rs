@@ -69,6 +69,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         },
         phones: None,
         workspace_files_thread_scope: false,
+        remote_panels: false,
         remote_mark_read: false,
         keep_awake_while_agents_work: false,
         computer_use_apps: false,

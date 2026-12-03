@@ -2597,6 +2597,7 @@ async fn ws_link_and_unlink_thread_pull_request_roundtrip() {
                     number: NonZeroU32::new(42).unwrap(),
                 },
                 url: Some((*bad_url).to_owned()),
+                machine: None,
             })
             .await
             .expect_err("in-process LinkThreadPullRequest must reject invalid URL");

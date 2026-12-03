@@ -156,7 +156,7 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly onResumeComputerUse?: (() => void | Promise<unknown>) | undefined;
 }
 
-import { DefaultHtmlRenderRow, NO_OPTIMISTIC_MESSAGES, NO_SUBSCRIBE, READ_FALSE, READ_NULL_CARD } from "./timelineHelpers.tsx";
+import { DefaultHtmlRenderRow, NO_OPTIMISTIC_MESSAGES, NO_SUBSCRIBE, READ_FALSE, READ_NULL_CARD, remotePanelsSubscriber } from "./timelineHelpers.tsx";
 import { cachedScreenCellImagesByToolItem, latestRunOf, noop, renderComputerUseHistoryEntry, reportedUndecodable } from "./timelineHelpers.tsx";
 export { renderComputerUseHistoryEntry };
 export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
@@ -334,11 +334,16 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   };
 
   const isRemoteThread = threadKeyParts(threadId) !== null || card?.machine != null;
+  const remotePanelsSupported = useSyncExternalStore(
+    isRemoteThread ? remotePanelsSubscriber(client) : NO_SUBSCRIBE,
+    isRemoteThread && client ? () => client.hasRemotePanelsCapability() : READ_FALSE,
+    READ_FALSE,
+  );
+  const canWriteWorkspace = !isRemoteThread || (remotePanelsSupported && card?.machine != null);
   // v1 ChatView.tsx:3481 / useChatTerminalActions.ts:308-315: run fenced shell blocks in a drawer terminal.
-  const canRunShell = !isRemoteThread && (onRunShellCommand !== undefined || (client !== null && Boolean(cwd) && !stopped));
+  const canRunShell = onRunShellCommand !== undefined || (client !== null && Boolean(cwd) && !stopped);
   const runShellCommand = useCallback(
     (command: string) => {
-      if (isRemoteThread) return;
       if (onRunShellCommand) return onRunShellCommand(command);
       if (!client || !cwd) return;
       setProjectScriptRunError(threadId, null);
@@ -354,7 +359,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
         }
       });
     },
-    [isRemoteThread, client, cwd, onRunShellCommand, threadId],
+    [client, cwd, onRunShellCommand, threadId],
   );
 
   // Lines project once per new line; a streamed delta only decodes the streaming items (perf budget: 5k tokens at
@@ -805,7 +810,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   return (
     // P3-R / Wave 2C / G25-5 / Wave B-2: rows that load a thread's kept files, workspace assets, item support, or conversation:// links read context here.
     <TimelineThreadContext.Provider value={threadId}>
-      <TimelineWorkspaceContext.Provider value={isRemoteThread ? null : cwd ?? null}>
+      <TimelineWorkspaceContext.Provider value={cwd ?? null}>
         <TimelineIsGitRepoContext.Provider value={isGitRepoProp === false ? false : hostCheckpoints.loaded ? hostCheckpoints.isGitRepo : rollbackSurfaceEligible ? false : null}>
         <TimelineCopyToComposerContext.Provider value={isConfirmedNonGit ? applyMessageToComposer : null}>
         <TimelineProjectedItemsContext.Provider value={projectedItemsById}>
@@ -866,10 +871,10 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
             isRevertingCheckpoint={isRevertingCheckpoint}
             onImageExpand={setExpandedImage}
             activeThreadEnvironmentId={GOAT2_ENVIRONMENT_ID}
-            markdownCwd={isRemoteThread ? undefined : cwd}
+            markdownCwd={!isRemoteThread || card?.machine != null ? cwd : undefined}
             resolvedTheme={resolvedTheme}
             timestampFormat={timestampFormat}
-            workspaceRoot={isRemoteThread ? undefined : cwd}
+            workspaceRoot={canWriteWorkspace ? cwd : undefined}
             anchorMessageId={null}
             onAnchorReady={noop}
             onAnchorSizeChanged={noop}

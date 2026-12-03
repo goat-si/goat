@@ -1,4 +1,3 @@
-import { useRemoteThreadMachine } from "../remote/RemoteSurfaceNotice";
 // GOAT 2 seam: thread header PR status chip (`#123` or `#123 · +2`) with single worst-state dot,
 // multi-PR popover switcher, lazy checks loading, and live `subscribe_pull_request` updates.
 // Strictly gated on host forge capability (`host_status.forge === true`).
@@ -73,12 +72,7 @@ function replaceSummaryInList(
   return replaced ? next : [updated, ...next];
 }
 
-export function V1ThreadPrChip(props: V1ThreadPrChipProps) {
-  const machine = useRemoteThreadMachine(props.threadId);
-  return machine ? null : <LocalThreadPrChip {...props} />;
-}
-
-function LocalThreadPrChip({
+export function V1ThreadPrChip({
   threadId,
   cwd,
   currentBranch: explicitCurrentBranch,
@@ -216,7 +210,7 @@ function LocalThreadPrChip({
     setDetailLoading(true);
     setDetailError(null);
     void port
-      .getPullRequest({ cwd, pullRequest: reference, includeDetail: true })
+      .getPullRequest({ cwd, pullRequest: reference, includeDetail: true, threadId })
       .then((loaded) => {
         if (cancelled) return;
         const loadedKey = pullRequestKey(summaryToRef(loaded.summary));
@@ -241,7 +235,7 @@ function LocalThreadPrChip({
     return () => {
       cancelled = true;
     };
-  }, [enabled, activePopoverOpen, cwd, currentScope, inspectedHost, inspectedRepo, inspectedNumber, port]);
+  }, [enabled, activePopoverOpen, cwd, threadId, currentScope, inspectedHost, inspectedRepo, inspectedNumber, port]);
 
   if (!enabled || !primarySummary || !inspectedSummary) return null;
 

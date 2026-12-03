@@ -1,4 +1,4 @@
-import { useRemoteThreadMachine } from "../goat2/remote/RemoteSurfaceNotice";
+import { findThreadCard } from "../../../host/threadIdentity.ts";
 import { effectiveWritableThreadCwd } from "../../../host/threadCwd.ts";
 // v1 ChatTerminalDrawers' per-thread mount. GOAT 2 opens terminals explicitly
 // and places the IDs returned by the host in v1's persisted drawer layout.
@@ -74,19 +74,14 @@ function useTerminalChords(owner: TerminalFocusOwner, enabled: boolean, keybindi
   }, [enabled]);
 }
 
-export function PersistentThreadTerminalDrawer(props: Props) {
-  const machine = useRemoteThreadMachine(props.threadId);
-  return machine ? null : <LocalThreadTerminalDrawer {...props} />;
-}
-
-function LocalThreadTerminalDrawer({
+export function PersistentThreadTerminalDrawer({
   threadRef, threadId, active, composerHeight, launchContext, keybindings,
   splitShortcutLabel, splitVerticalShortcutLabel, newShortcutLabel, closeShortcutLabel,
   onAddTerminalContext,
 }: Props) {
   const client = useClient();
   const connection = useHostSelector((snapshot) => snapshot.connection);
-  const threadCwd = useHostSelector((snapshot) => effectiveWritableThreadCwd(snapshot.state.cards[threadId]).cwd);
+  const threadCwd = useHostSelector((snapshot) => effectiveWritableThreadCwd(findThreadCard(snapshot.state.cards, threadId)).cwd);
   const cwd = launchContext?.cwd ?? threadCwd;
   const layout = useTerminalUiStateStore((state) => selectThreadTerminalUiState(state.terminalUiStateByThreadKey, threadRef));
   const visible = active && layout.terminalOpen;

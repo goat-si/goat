@@ -49,6 +49,7 @@ export type HostCapabilityField =
   | "desktopApps"
   | "keepAwakeWhileAgentsWork"
   | "forge"
+  | "remotePanels"
   | "remoteThreadContext"
   | "hostStatus";
 
@@ -63,6 +64,7 @@ const EMPTY_CAPABILITIES: Record<HostCapabilityField, boolean | null> = {
   desktopApps: null,
   keepAwakeWhileAgentsWork: null,
   forge: null,
+  remotePanels: null,
   remoteThreadContext: null,
   hostStatus: null,
 };
@@ -162,6 +164,7 @@ export class HostCapabilityFeed {
       desktopApps: value === null ? null : value.desktopApps === true,
       keepAwakeWhileAgentsWork: value === null ? null : value.keepAwakeWhileAgentsWork === true,
       forge: value === null ? null : value.forge === true,
+      remotePanels: value === null ? null : value.remotePanels === true,
       remoteThreadContext: value === null ? (errored ? false : null) : value.remoteThreadContext === true,
       hostStatus: value === null ? null : true,
     };

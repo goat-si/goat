@@ -72,6 +72,11 @@ phones?: PhoneCapacity,
  */
 workspaceFilesThreadScope?: boolean,
 /**
+ * This host routes remote-thread Files, terminal and Git/Version Control frames to the
+ * thread's owning machine over authenticated peer links.
+ */
+remotePanels?: boolean,
+/**
  * This host forwards `mark_read` naming another machine to that machine (a host before this
  * field ignores `machine` and would mark a same-id local thread). Omitted when false.
  */

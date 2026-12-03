@@ -18,6 +18,7 @@ import type {
   GitActionResult,
   GitStackedAction,
   GitStatusResult,
+  MachineRef,
   PullRequestDetail,
   PullRequestRef,
   PullRequestSummary,
@@ -25,7 +26,8 @@ import type {
   ThreadId,
   ThreadPullRequestStatus,
 } from "@goat2/contracts-rs";
-import type { HostClient } from "../../../../host/client.ts";
+import type { HostClient, WorkspaceFileScope } from "../../../../host/client.ts";
+import { findThreadCard, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import type { CommandBody, CommandError } from "../../../../host/wire.ts";
 
 export const WORKSPACE_MUTATION_DEBOUNCE_MS = 250;
@@ -46,20 +48,49 @@ const clientSubscribeCache = new WeakMap<HostClient, Map<string, SubscribeFn>>()
 const localSubscribeCache = new Map<string, SubscribeFn>();
 const noopMutationSubscribe: SubscribeFn = () => () => {};
 
-function normalizeWorkspaceKey(cwd: string): string {
-  return cwd.length > 1 ? cwd.replace(/\/+$/, "") : cwd;
+function normalizeWorkspaceKey(cwd: string, machineNodeId?: string | null): string {
+  const normalized = cwd.length > 1 ? cwd.replace(/\/+$/, "") : cwd;
+  return machineNodeId ? `remote:${machineNodeId}:${normalized}` : normalized;
+}
+
+function resolveScopeMachineNodeId(
+  client: HostClient | null | undefined,
+  scope?: string | WorkspaceFileScope | null,
+): { readonly scopeObj?: WorkspaceFileScope; readonly machineNodeId?: string } {
+  if (!scope) return {};
+  const scopeObj: WorkspaceFileScope = typeof scope === "string" ? { threadId: scope } : scope;
+  if (scopeObj.machine?.nodeId) {
+    return { scopeObj, machineNodeId: scopeObj.machine.nodeId };
+  }
+  const threadId = scopeObj.threadId;
+  if (!threadId) return { scopeObj };
+  const parts = threadKeyParts(threadId);
+  if (parts) return { scopeObj, machineNodeId: parts.nodeId };
+  if (client && typeof client.getSnapshot === "function") {
+    const card = findThreadCard(client.getSnapshot().state.cards, threadId);
+    if (card?.machine?.nodeId) {
+      return { scopeObj: { threadId, machine: card.machine }, machineNodeId: card.machine.nodeId };
+    }
+  }
+  return { scopeObj };
 }
 
 /** Current monotonic workspace mutation revision for `cwd` (0 before any save, git action, or workspace_changed). */
-export function getWorkspaceMutationRevision(cwd: string | null | undefined): number {
+export function getWorkspaceMutationRevision(
+  cwd: string | null | undefined,
+  machineNodeId?: string | null,
+): number {
   if (!cwd) return 0;
-  return mutationRevisions.get(normalizeWorkspaceKey(cwd)) ?? 0;
+  return mutationRevisions.get(normalizeWorkspaceKey(cwd, machineNodeId)) ?? 0;
 }
 
 /** Bumps the workspace mutation revision for `cwd` and notifies Changes/Git subscribers. */
-export function notifyWorkspaceMutation(cwd: string | null | undefined): number {
+export function notifyWorkspaceMutation(
+  cwd: string | null | undefined,
+  machineNodeId?: string | null,
+): number {
   if (!cwd) return 0;
-  const key = normalizeWorkspaceKey(cwd);
+  const key = normalizeWorkspaceKey(cwd, machineNodeId);
   const next = (mutationRevisions.get(key) ?? 0) + 1;
   mutationRevisions.set(key, next);
   const listeners = mutationListeners.get(key);
@@ -69,8 +100,13 @@ export function notifyWorkspaceMutation(cwd: string | null | undefined): number 
   return next;
 }
 
-function retainClientWatch(client: HostClient, cwd: string): () => void {
-  const key = normalizeWorkspaceKey(cwd);
+function retainClientWatch(
+  client: HostClient,
+  cwd: string,
+  scope?: WorkspaceFileScope,
+  machineNodeId?: string,
+): () => void {
+  const key = normalizeWorkspaceKey(cwd, machineNodeId);
   let byKey = clientWatches.get(client);
   if (byKey === undefined) {
     byKey = new Map();
@@ -83,19 +119,24 @@ function retainClientWatch(client: HostClient, cwd: string): () => void {
       entry.timer = setTimeout(() => {
         if (!entry) return;
         entry.timer = null;
-        notifyWorkspaceMutation(cwd);
+        notifyWorkspaceMutation(cwd, machineNodeId);
       }, WORKSPACE_MUTATION_DEBOUNCE_MS);
     };
     const watch =
       typeof client.watchWorkspace === "function"
-        ? client.watchWorkspace(cwd, [""], (frame) => {
-            if (frame.type === "workspace_changed") scheduleBump();
-          })
+        ? client.watchWorkspace(
+            cwd,
+            [""],
+            (frame) => {
+              if (frame.type === "workspace_changed") scheduleBump();
+            },
+            scope,
+          )
         : null;
     const stopAny =
       typeof client.onWorkspaceChanged === "function"
-        ? client.onWorkspaceChanged((changedCwd) => {
-            if (normalizeWorkspaceKey(changedCwd) === key) scheduleBump();
+        ? client.onWorkspaceChanged((changedCwd, changedScope) => {
+            if (normalizeWorkspaceKey(changedCwd, changedScope?.machine?.nodeId) === key) scheduleBump();
           })
         : null;
     entry = {
@@ -131,15 +172,17 @@ export function subscribeWorkspaceMutation(
   cwd: string,
   listener: MutationListener,
   client?: HostClient | null,
+  scope?: string | WorkspaceFileScope | null,
 ): () => void {
-  const key = normalizeWorkspaceKey(cwd);
+  const { scopeObj, machineNodeId } = resolveScopeMachineNodeId(client, scope);
+  const key = normalizeWorkspaceKey(cwd, machineNodeId);
   let listeners = mutationListeners.get(key);
   if (listeners === undefined) {
     listeners = new Set();
     mutationListeners.set(key, listeners);
   }
   listeners.add(listener);
-  const releaseWatch = client ? retainClientWatch(client, cwd) : null;
+  const releaseWatch = client ? retainClientWatch(client, cwd, scopeObj, machineNodeId) : null;
   return () => {
     listeners.delete(listener);
     if (listeners.size === 0 && mutationListeners.get(key) === listeners) {
@@ -149,13 +192,18 @@ export function subscribeWorkspaceMutation(
   };
 }
 
-function stableMutationSubscriber(client: HostClient | null, cwd: string | null): SubscribeFn {
+function stableMutationSubscriber(
+  client: HostClient | null,
+  cwd: string | null,
+  scope?: string | WorkspaceFileScope | null,
+): SubscribeFn {
   if (!cwd) return noopMutationSubscribe;
-  const key = normalizeWorkspaceKey(cwd);
+  const { scopeObj, machineNodeId } = resolveScopeMachineNodeId(client, scope);
+  const key = `${normalizeWorkspaceKey(cwd, machineNodeId)}\0${scopeObj?.threadId ?? ""}`;
   if (client === null) {
     const existing = localSubscribeCache.get(key);
     if (existing !== undefined) return existing;
-    const sub: SubscribeFn = (listener) => subscribeWorkspaceMutation(cwd, listener, null);
+    const sub: SubscribeFn = (listener) => subscribeWorkspaceMutation(cwd, listener, null, scopeObj);
     localSubscribeCache.set(key, sub);
     return sub;
   }
@@ -166,16 +214,21 @@ function stableMutationSubscriber(client: HostClient | null, cwd: string | null)
   }
   const existing = byKey.get(key);
   if (existing !== undefined) return existing;
-  const sub: SubscribeFn = (listener) => subscribeWorkspaceMutation(cwd, listener, client);
+  const sub: SubscribeFn = (listener) => subscribeWorkspaceMutation(cwd, listener, client, scopeObj);
   byKey.set(key, sub);
   return sub;
 }
 
 /** Reactive workspace mutation counter for `cwd`: bumps on Files tab saves, git actions, and debounced `workspace_changed`. */
-export function useWorkspaceMutationRevision(client: HostClient | null, cwd: string | null): number {
+export function useWorkspaceMutationRevision(
+  client: HostClient | null,
+  cwd: string | null,
+  scope?: string | WorkspaceFileScope | null,
+): number {
+  const { machineNodeId } = resolveScopeMachineNodeId(client, scope);
   return useSyncExternalStore(
-    stableMutationSubscriber(client, cwd),
-    () => getWorkspaceMutationRevision(cwd),
+    stableMutationSubscriber(client, cwd, scope),
+    () => getWorkspaceMutationRevision(cwd, machineNodeId),
     () => 0,
   );
 }
@@ -209,6 +262,7 @@ export interface ForgePullRequestSubscribeInput {
   readonly cwd: string;
   readonly pullRequest: PullRequestRef;
   readonly threadId?: ThreadId;
+  readonly machine?: MachineRef;
 }
 
 /** Structured error for read-only forge/Git queries, distinguishing retryable startup/timeout delays from true failures. */
@@ -247,11 +301,12 @@ export function toForgeReadError(
     });
   }
   const retryable =
-    error?.retryable === true ||
-    reason === "not_connected" ||
-    reason === "disconnected" ||
-    reason === "busy" ||
-    code === "resource_exhausted";
+    reason !== "remote_unreachable" &&
+    (error?.retryable === true ||
+      reason === "not_connected" ||
+      reason === "disconnected" ||
+      reason === "busy" ||
+      code === "resource_exhausted");
   return new ForgeReadError(error?.message || fallbackMessage, { code, reason, retryable });
 }
 
@@ -272,7 +327,7 @@ export interface ForgePort {
     cb: (detail: PullRequestDetail) => void,
     onError?: (error: Error) => void,
   ): () => void;
-  listProviders?(cwd?: string): Promise<ReadonlyArray<ForgeProviderStatus>>;
+  listProviders?(cwd?: string, scope?: WorkspaceFileScope): Promise<ReadonlyArray<ForgeProviderStatus>>;
 }
 
 export function pullRequestKey(ref: PullRequestRef): string {
@@ -289,7 +344,7 @@ export function resolveThreadCurrentBranch(
   threadId: string | null | undefined,
 ): string | null {
   if (!client || !threadId || typeof client.getSnapshot !== "function") return null;
-  const branch = client.getSnapshot().state.cards[threadId]?.workspace?.branch;
+  const branch = findThreadCard(client.getSnapshot().state.cards, threadId)?.workspace?.branch;
   return typeof branch === "string" && branch.trim().length > 0 ? branch.trim() : null;
 }
 
@@ -428,22 +483,33 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     return promise;
   }
 
+  function scopedPrCacheKey(refKey: string, machineNodeId?: string): string {
+    return `${machineNodeId ?? "local"}\u0000${refKey}`;
+  }
+
+  function scopedThreadCacheKey(threadId: ThreadId, machineNodeId?: string): string {
+    return `${machineNodeId ?? "local"}\u0000${threadId}`;
+  }
+
   function updateCachedThreadsForSummary(
     summary: PullRequestSummary,
     detail?: PullRequestDetail,
-    explicitThreadId?: ThreadId,
+    explicitThreadCacheKey?: string,
+    machineNodeId?: string,
   ) {
     const key = pullRequestKey(summaryToRef(summary));
+    const scopePrefix = `${machineNodeId ?? "local"}\u0000`;
     const now = Date.now();
-    if (explicitThreadId !== undefined) {
-      const existing = threadCache.get(explicitThreadId)?.value;
-      threadCache.set(explicitThreadId, {
+    if (explicitThreadCacheKey !== undefined) {
+      const existing = threadCache.get(explicitThreadCacheKey)?.value;
+      threadCache.set(explicitThreadCacheKey, {
         value: mergeSummaryIntoThreadStatus(existing, summary, detail),
         expiresAt: now + PR_CHECKS_CACHE_TTL_MS,
       });
     }
     for (const [cachedThreadId, entry] of threadCache.entries()) {
-      if (cachedThreadId === explicitThreadId) continue;
+      if (cachedThreadId === explicitThreadCacheKey) continue;
+      if (!cachedThreadId.startsWith(scopePrefix)) continue;
       const list = resolveThreadPullRequests(entry.value);
       if (!list.some((item) => pullRequestKey(summaryToRef(item)) === key)) continue;
       threadCache.set(cachedThreadId, {
@@ -453,15 +519,15 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     }
   }
 
-  function cachePrDetail(detail: PullRequestDetail, threadId?: ThreadId) {
-    const key = pullRequestKey(summaryToRef(detail.summary));
+  function cachePrDetail(detail: PullRequestDetail, explicitThreadCacheKey?: string, machineNodeId?: string) {
+    const key = scopedPrCacheKey(pullRequestKey(summaryToRef(detail.summary)), machineNodeId);
     const ttl =
       detail.summary.state === "merged" ? PR_MERGED_DETAIL_CACHE_TTL_MS : PR_DETAIL_CACHE_TTL_MS;
     prCache.set(key, {
       value: { summary: detail.summary, detail },
       expiresAt: Date.now() + ttl,
     });
-    updateCachedThreadsForSummary(detail.summary, detail, threadId);
+    updateCachedThreadsForSummary(detail.summary, detail, explicitThreadCacheKey, machineNodeId);
   }
 
   return {
@@ -477,11 +543,12 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     },
     async getGitStatus(input) {
       if (!enabled) throw unavailableError();
+      const { machineNodeId } = resolveScopeMachineNodeId(client, input);
       // Include the cwd's mutation revision so a post-mutation refresh never joins a stale
       // pre-mutation in-flight read; omit threadId on local-only reads so panel + toolbar coalesce.
-      const mutRev = getWorkspaceMutationRevision(input.cwd);
-      const scopeThread = input.includePr ? (input.threadId ?? "") : "";
-      const key = `git_status:${input.cwd}:${scopeThread}:${input.includePr ? "1" : "0"}:m${mutRev}`;
+      const mutRev = getWorkspaceMutationRevision(input.cwd, machineNodeId);
+      const scopeThread = machineNodeId || input.includePr ? (input.threadId ?? "") : "";
+      const key = `git_status:${machineNodeId ?? "local"}:${input.cwd}:${scopeThread}:${input.includePr ? "1" : "0"}:m${mutRev}`;
       return coalesced(key, async () => {
         const result = await client.gitStatus(input);
         if (!result.ok) {
@@ -500,6 +567,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     },
     async runGitAction(input) {
       if (!enabled) throw unavailableError();
+      const { machineNodeId } = resolveScopeMachineNodeId(client, input);
       const result = await client.gitRunAction(input);
       if (!result.ok) {
         throw new Error(result.error?.message ?? "Git action failed.");
@@ -509,24 +577,32 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         throw new Error("Invalid git_run_action response from host.");
       }
       if (input.action !== "commit") {
-        if (input.threadId !== undefined) threadCache.delete(input.threadId);
-        else threadCache.clear();
+        if (input.threadId !== undefined) {
+          threadCache.delete(scopedThreadCacheKey(input.threadId, machineNodeId));
+        } else {
+          const scopePrefix = `${machineNodeId ?? "local"}\u0000`;
+          for (const cachedKey of [...threadCache.keys()]) {
+            if (cachedKey.startsWith(scopePrefix)) threadCache.delete(cachedKey);
+          }
+        }
         if (gitAction.pr.summary) {
-          prCache.delete(pullRequestKey(summaryToRef(gitAction.pr.summary)));
+          prCache.delete(scopedPrCacheKey(pullRequestKey(summaryToRef(gitAction.pr.summary)), machineNodeId));
         }
       }
       notify();
-      notifyWorkspaceMutation(input.cwd);
+      notifyWorkspaceMutation(input.cwd, machineNodeId);
       return gitAction;
     },
     async getThreadPullRequest(input) {
       if (!enabled) return { pullRequest: null };
+      const { machineNodeId } = resolveScopeMachineNodeId(client, input);
+      const cacheKey = scopedThreadCacheKey(input.threadId, machineNodeId);
       const now = Date.now();
-      const cached = threadCache.get(input.threadId);
+      const cached = threadCache.get(cacheKey);
       if (!input.refresh && cached && cached.expiresAt > now) {
         return cached.value;
       }
-      const flightKey = `thread_pull_request:${input.threadId}:${input.refresh ? "1" : "0"}`;
+      const flightKey = `thread_pull_request:${cacheKey}:${input.refresh ? "1" : "0"}`;
       return coalesced(flightKey, async () => {
         const result = await client.threadPullRequest(input);
         if (!result.ok) {
@@ -541,20 +617,21 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
           ...(rawStatus.detail !== undefined ? { detail: rawStatus.detail } : {}),
           ...(mergedList.length > 0 ? { pullRequests: mergedList } : {}),
         };
-        threadCache.set(input.threadId, {
+        threadCache.set(cacheKey, {
           value: status,
           expiresAt: Date.now() + PR_CHECKS_CACHE_TTL_MS,
         });
         if (status.detail) {
-          cachePrDetail(status.detail);
+          cachePrDetail(status.detail, cacheKey, machineNodeId);
         }
         return status;
       });
     },
     async listPullRequests(input) {
       if (!enabled) throw unavailableError();
+      const { machineNodeId } = resolveScopeMachineNodeId(client, input);
       const cursor = input.cursor;
-      const key = JSON.stringify([input.cwd, input.host ?? null, input.repository ?? null, input.query ?? null,
+      const key = JSON.stringify([machineNodeId ?? null, input.threadId ?? null, input.cwd, input.host ?? null, input.repository ?? null, input.query ?? null,
         input.state, input.involvement, input.limit, cursor ? [cursor.updatedBefore, cursor.delivered, cursor.seenAt ?? null, cursor.resumeAfter ?? null, cursor.scopeHash] : null]);
       return coalesced(`pull_request_list:${key}`, async () => {
         const result = await client.pullRequestList(input);
@@ -565,7 +642,8 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     },
     async getPullRequest(input) {
       if (!enabled) throw unavailableError();
-      const key = pullRequestKey(input.pullRequest);
+      const { machineNodeId } = resolveScopeMachineNodeId(client, input);
+      const key = scopedPrCacheKey(pullRequestKey(input.pullRequest), machineNodeId);
       const now = Date.now();
       const cached = prCache.get(key);
       if (
@@ -594,16 +672,17 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         const ttl =
           summary.state === "merged" ? PR_MERGED_DETAIL_CACHE_TTL_MS : PR_DETAIL_CACHE_TTL_MS;
         prCache.set(key, { value: answer, expiresAt: Date.now() + ttl });
-        updateCachedThreadsForSummary(summary, detail);
+        updateCachedThreadsForSummary(summary, detail, undefined, machineNodeId);
         return answer;
       });
     },
     subscribePullRequest(input, cb, onError) {
       if (!enabled) return () => {};
+      const { machineNodeId } = resolveScopeMachineNodeId(client, input);
       return client.subscribePullRequest(
         input,
         (detail) => {
-          cachePrDetail(detail, input.threadId);
+          cachePrDetail(detail, undefined, machineNodeId);
           cb(detail);
           notify();
         },
@@ -612,9 +691,13 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         },
       );
     },
-    async listProviders(cwd) {
+    async listProviders(cwd, scope) {
       if (!enabled) return [];
-      const result = await client.forgeProviders(cwd ? { cwd } : {});
+      const result = await client.forgeProviders({
+        ...(cwd ? { cwd } : {}),
+        ...(scope?.threadId ? { threadId: scope.threadId } : {}),
+        ...(scope?.machine ? { machine: scope.machine } : {}),
+      });
       if (!result.ok) {
         throw new Error(result.error?.message ?? "Could not load forge providers.");
       }

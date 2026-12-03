@@ -97,7 +97,7 @@ export function useDirectoryEntries(environmentId: EnvironmentId, cwd: string) {
         askGitStatus();
       }
     };
-    void client.workspaceGitStatus(cwd).then(
+    void client.workspaceGitStatus(cwd, threadId ? { threadId } : undefined).then(
       (result) => settle(result.ok ? result.value?.workspaceGitStatus : undefined),
       () => settle(undefined),
     );
@@ -240,7 +240,12 @@ export function useDirectoryEntries(environmentId: EnvironmentId, cwd: string) {
 
   const subscribe = () => {
     watch.current?.close();
-    watch.current = client.watchWorkspace(cwd, watched.current, (frame) => receiveRef.current(frame));
+    watch.current = client.watchWorkspace(
+      cwd,
+      watched.current,
+      (frame) => receiveRef.current(frame),
+      threadId ? { threadId } : undefined,
+    );
   };
   useEffect(() => {
     active.current = true;

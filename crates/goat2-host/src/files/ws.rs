@@ -473,6 +473,7 @@ pub(crate) fn handle(
             sub_id,
             cwd,
             directories,
+            ..
         } => {
             if directories.len() > limits::WORKSPACE_WATCH_DIRS_MAX {
                 send(

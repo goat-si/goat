@@ -12,6 +12,8 @@ import { toastManager } from "../components/ui/toast";
 import { readLocalApi } from "./localApi";
 import { shellEnvironment, useDesktopAvailableEditors } from "./state/shell";
 import { useAtomCommand } from "../state/use-atom-command";
+import { useRemoteThreadMachine } from "./goat2/remote/RemoteSurfaceNotice";
+import { useTimelineThreadId } from "./goat2/timeline/threadContext";
 
 export type FileContextMenuAction =
   | "copy-relative"
@@ -94,16 +96,19 @@ export function buildFileContextMenuItems(input: {
 export function useFileContextMenu(environmentId: EnvironmentId | null) {
   const openInEditor = useAtomCommand(shellEnvironment.openInEditor, { reportFailure: false });
   const { editors: availableEditors, revealKind } = useDesktopAvailableEditors();
+  const threadId = useTimelineThreadId();
+  const isRemoteThread = useRemoteThreadMachine(threadId) !== null;
 
   const capabilities: FileContextMenuCapabilities = {
     revealLabel:
+      !isRemoteThread &&
       environmentId !== null &&
       revealKind !== null &&
       availableEditors.includes("file-manager")
         ? revealInFileExplorerLabelForKind(revealKind)
         : undefined,
-    canOpenDefault: environmentId !== null && availableEditors.includes("file-manager"),
-    editorIds: environmentId !== null ? availableEditors : [],
+    canOpenDefault: !isRemoteThread && environmentId !== null && availableEditors.includes("file-manager"),
+    editorIds: !isRemoteThread && environmentId !== null ? availableEditors : [],
   };
 
   const activate = async (

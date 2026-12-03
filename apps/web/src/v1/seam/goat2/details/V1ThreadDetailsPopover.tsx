@@ -1,4 +1,3 @@
-import { RemoteSurfaceNotice } from "../remote/RemoteSurfaceNotice";
 import { effectiveThreadCwd, effectiveWritableThreadCwd } from "../../../../host/threadCwd.ts";
 import { PreviewSessionStack } from "../preview-sessions/PreviewSessionStack.tsx";
 import { AgentScreenCardsToggle } from "../preview-sessions/AgentScreenCardsToggle.tsx";
@@ -147,15 +146,17 @@ function Details({ card, threadId, agents, density }: {
   const { hostProjects, projectsUnavailable } = useNewThreadDraft();
   const projects = projectsForFeed(hostProjects);
   const [gitSnapshot, setGitSnapshot] = useState<GitStatusSnapshot | null>(null);
-  const byFolder = card.projectId == null ? projectOfFolder(card.engine.cwd, projects) : null;
+  const byFolder = !card.machine && card.projectId == null ? projectOfFolder(card.engine.cwd, projects) : null;
   const projectId = ProjectId.make(card.projectId ?? byFolder?.id ?? GOAT2_SCRATCH_PROJECT_ID);
-  const project = projects.find((item) => item.id === projectId) ?? null;
+  const project = card.machine ? null : (projects.find((item) => item.id === projectId) ?? null);
   const writable = effectiveWritableThreadCwd(card);
-  const offersGit = card.machine != null || (projectId !== GOAT2_SCRATCH_PROJECT_ID && (!!effectiveThreadCwd(card) || !!writable.disabledReason));
+  const offersGit = card.machine != null
+    ? (!!effectiveThreadCwd(card) || !!writable.disabledReason)
+    : (projectId !== GOAT2_SCRATCH_PROJECT_ID && (!!effectiveThreadCwd(card) || !!writable.disabledReason));
   const worktreePath = card.workspace?.mode === "worktree" ? card.workspace.worktreePath : null;
   const workspacePath = effectiveThreadCwd(card);
   const currentScope = `${threadId}\u0000${effectiveThreadCwd(card)}`;
-  const showBranch = project && gitSnapshot?.scope === currentScope && gitSnapshot.enabled && !gitSnapshot.pending && !gitSnapshot.error && gitSnapshot.status?.isRepo;
+  const showBranch = !card.machine && project && gitSnapshot?.scope === currentScope && gitSnapshot.enabled && !gitSnapshot.pending && !gitSnapshot.error && gitSnapshot.status?.isRepo;
   const envMode: "worktree" | "local" = worktreePath ? "worktree" : "local";
   const toolbar = {
     environmentId: GOAT2_ENVIRONMENT_ID, threadId: id, projectId,
@@ -168,7 +169,7 @@ function Details({ card, threadId, agents, density }: {
   return <>
     <ThreadDetailsSection headingId="thread-details-workspace-heading" title="Workspace" separated={false} showHeading={false}>
       {density === "full" ? (project && !card.machine ? <BranchToolbar layout="panel" panelSection="workspace" {...toolbar} /> :
-        <div><div className={`${THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS} flex h-auto items-center break-all`}><FolderIcon className="mr-2 size-4 shrink-0 text-muted-foreground" aria-hidden />{workspacePath || writable.disabledReason || "Workspace folder unavailable"}</div><div className="mx-2 my-2 text-xs text-muted-foreground">Project details unavailable{projectsUnavailable ? `: ${projectsUnavailable}` : ""}</div></div>) : null}
+        <div><div className={`${THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS} flex h-auto items-center break-all`}><FolderIcon className="mr-2 size-4 shrink-0 text-muted-foreground" aria-hidden />{workspacePath || writable.disabledReason || "Workspace folder unavailable"}</div>{card.machine ? <div className="mx-2 my-2 text-xs text-muted-foreground">Remote workspace on {card.machine.name.trim() || card.machine.nodeId}</div> : <div className="mx-2 my-2 text-xs text-muted-foreground">Project details unavailable{projectsUnavailable ? `: ${projectsUnavailable}` : ""}</div>}</div>) : null}
       {density !== "essential" && !card.machine ? <OpenInPicker keybindings={keybindings} environmentId={GOAT2_ENVIRONMENT_ID}
         availableEditors={availableEditors} openInCwd={effectiveThreadCwd(card)} enableShortcut={availableEditors.length > 0} displayMode="panel" /> : null}
       {!card.machine && project && offersGit && (writable.disabledReason ? (
@@ -184,12 +185,12 @@ function Details({ card, threadId, agents, density }: {
       ))}
     </ThreadDetailsSection>
     {offersGit && <ThreadDetailsSection headingId="thread-details-version-control-heading" title="Version Control" showHeading={false} separated={density === "full"}>
-      {card.machine ? <RemoteSurfaceNotice surface="Version control" machine={card.machine} /> : writable.disabledReason ? (
+      {writable.disabledReason ? (
         <div className="mx-2 my-1 text-xs text-muted-foreground" role="status">{writable.disabledReason}</div>
       ) : <>{showBranch ? <BranchToolbar layout="panel" panelSection="branch" {...toolbar} /> : null}
       <GitActionsControl displayMode="panel" compact={density !== "full"} gitCwd={writable.cwd} workspaceMutationId={null}
         onStatusChange={setGitSnapshot}
-        onOpenProjectSettings={project ? () => { void navigate({ to: "/settings/projects", search: { projectId: project.id } }); } : undefined}
+        onOpenProjectSettings={!card.machine && project ? () => { void navigate({ to: "/settings/projects", search: { projectId: project.id } }); } : undefined}
         activeThreadRef={{ environmentId: GOAT2_ENVIRONMENT_ID, threadId: id }}
         onOpenChanges={() => useRightPanelStore.getState().open(rightPanelThreadRef(threadId), "diff")}
         onOpenPullRequest={(summary) => openThreadPullRequest(threadId, summary)} /></>}

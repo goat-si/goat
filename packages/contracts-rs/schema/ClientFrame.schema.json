@@ -5387,6 +5387,9 @@
             "null"
           ]
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -5432,6 +5435,9 @@
             "boolean",
             "null"
           ]
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
         },
         "paths": {
           "items": {
@@ -5486,6 +5492,9 @@
             "null"
           ]
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -5538,6 +5547,9 @@
           "minimum": 0,
           "type": "integer"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -5575,6 +5587,9 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -5604,6 +5619,9 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -5611,6 +5629,9 @@
         },
         "terminalId": {
           "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
         },
         "type": {
           "const": "terminal_close",
@@ -5633,6 +5654,9 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -5640,6 +5664,9 @@
         },
         "terminalId": {
           "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
         },
         "type": {
           "const": "terminal_clear",
@@ -5668,6 +5695,9 @@
           "minimum": 0,
           "type": "integer"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -5681,6 +5711,9 @@
         },
         "terminalId": {
           "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
         },
         "type": {
           "const": "terminal_restart",
@@ -5751,6 +5784,9 @@
           "minLength": 1,
           "type": "string"
         },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
         "type": {
           "const": "list_refs",
           "type": "string"
@@ -5781,6 +5817,9 @@
         "includePr": {
           "description": "When true, also consult the linked/open PR for the current branch (default false: zero\nforge I/O on passive status reads).",
           "type": "boolean"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
         },
         "reqId": {
           "maxLength": 256,
@@ -5843,6 +5882,9 @@
           "maxItems": 4096,
           "minItems": 1,
           "type": "array"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
         },
         "prBaseBranch": {
           "maxLength": 256,
@@ -5908,6 +5950,9 @@
         "cwdOnlyIntent": {
           "$ref": "#/$defs/GitCwdOnlyIntent"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -5957,6 +6002,9 @@
         "cwdOnlyIntent": {
           "$ref": "#/$defs/GitCwdOnlyIntent"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -6004,6 +6052,9 @@
         "force": {
           "type": "boolean"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -6040,10 +6091,16 @@
           "pattern": "\\S",
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
         },
         "type": {
           "const": "forge_providers",
@@ -6087,6 +6144,9 @@
           "minimum": 1,
           "type": "integer"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "query": {
           "pattern": "^\\s*(?:\\S(?:[\\s\\S]{0,198}\\S)?)?\\s*$",
           "type": "string"
@@ -6103,6 +6163,9 @@
         },
         "state": {
           "$ref": "#/$defs/PullRequestListState"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
         },
         "type": {
           "const": "pull_request_list",
@@ -6137,6 +6200,9 @@
         "includeDetail": {
           "type": "boolean"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "pullRequest": {
           "$ref": "#/$defs/PullRequestRef"
         },
@@ -6147,6 +6213,9 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
         },
         "type": {
           "const": "pull_request_get",
@@ -6170,6 +6239,9 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
         },
         "refresh": {
           "type": "boolean"
@@ -6203,6 +6275,9 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
         },
         "pullRequest": {
           "$ref": "#/$defs/PullRequestRef"
@@ -6243,6 +6318,9 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "pullRequest": {
           "$ref": "#/$defs/PullRequestRef"
         },
@@ -6276,6 +6354,9 @@
           "minLength": 1,
           "pattern": "\\S",
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
         },
         "pullRequest": {
           "$ref": "#/$defs/PullRequestRef"
@@ -6401,6 +6482,9 @@
           "minimum": 0,
           "type": "integer"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "rows": {
           "format": "uint16",
           "maximum": 65535,
@@ -6414,6 +6498,9 @@
         },
         "terminalId": {
           "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
         },
         "type": {
           "const": "subscribe_terminal",
@@ -6435,8 +6522,14 @@
         "data": {
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "terminalId": {
           "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
         },
         "type": {
           "const": "terminal_input",
@@ -6459,6 +6552,9 @@
           "minimum": 0,
           "type": "integer"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "rows": {
           "format": "uint16",
           "maximum": 65535,
@@ -6467,6 +6563,9 @@
         },
         "terminalId": {
           "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
         },
         "type": {
           "const": "terminal_resize",
@@ -6761,10 +6860,16 @@
           "pattern": "\\S",
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
         },
         "type": {
           "const": "workspace_git_status",
@@ -6863,10 +6968,16 @@
           },
           "type": "array"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "subId": {
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
         },
         "type": {
           "const": "subscribe_workspace",

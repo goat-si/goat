@@ -1,4 +1,4 @@
-import { RemoteSurfaceNotice, useRemoteThreadMachine } from "../remote/RemoteSurfaceNotice";
+import { RemoteSurfaceNotice } from "../remote/RemoteSurfaceNotice";
 // GOAT 2 seam (P3-G / S12): lifted from GOAT 1 `apps/web/src/components/GitActionsControl.tsx`
 // (:147-1345) @ 916b5ccc1b2, bound 1:1 to `@goat2/contracts-rs` `GitStatusResult`,
 // `GitStackedAction`, and `GitActionResult`. Provides the split quick-action button,
@@ -41,6 +41,7 @@ import { toastManager } from "../../../components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { cn } from "../../../lib/utils";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { findThreadCard } from "../../../../host/threadIdentity.ts";
 import { useQuietThreadShell } from "../../state/entities";
 import { V1Boundary } from "../../V1Boundary";
 import {
@@ -110,10 +111,9 @@ interface PendingDefaultBranchAction {
 }
 
 export function V1GitActionsControl(props: V1GitActionsControlProps) {
-  const machine = useRemoteThreadMachine(props.draftId ? null : props.threadId ?? props.activeThreadRef?.threadId ?? null);
   const draft = useNewThreadDraft();
-  const remote = machine ?? (props.draftId ? draft.machine : null);
-  return remote ? (props.displayMode === "panel" ? <RemoteSurfaceNotice surface="Version control" machine={remote} /> : null) : <LocalGitActionsControl {...props} />;
+  const remoteDraft = props.draftId ? draft.machine : null;
+  return remoteDraft ? (props.displayMode === "panel" ? <RemoteSurfaceNotice surface="Version control" machine={remoteDraft} /> : null) : <LocalGitActionsControl {...props} />;
 }
 
 function LocalGitActionsControl({
@@ -131,12 +131,12 @@ function LocalGitActionsControl({
 }: V1GitActionsControlProps) {
   const client = useOptionalHostClient();
   const { port, enabled, version } = useForgePort(client);
-  const workspaceMutationRevision = useWorkspaceMutationRevision(client, gitCwd);
   const draftWorkspace = useNewThreadDraft().workspace;
   const serverThread = useQuietThreadShell(toScopedThreadRef(draftId, activeThreadRef));
   const draftWriteBlocked = draftId === GOAT2_NEW_THREAD_DRAFT_ID && draftWorkspace.envMode === "worktree" && !draftWorkspace.worktreePath;
   const draftWriteReason = "Start the worktree thread before changing Git.";
   const resolvedThreadId = draftId ? null : threadId ?? activeThreadRef?.threadId ?? null;
+  const workspaceMutationRevision = useWorkspaceMutationRevision(client, gitCwd, resolvedThreadId);
   const isPanel = displayMode === "panel";
   const panelAnchorRef = useRef<HTMLDivElement | null>(null);
 
@@ -442,7 +442,7 @@ function LocalGitActionsControl({
       } else {
         toastManager.add({ type: "success", title: "Git action completed" });
       }
-      notifyWorkspaceMutation(gitCwd);
+      notifyWorkspaceMutation(gitCwd, resolvedThreadId && client && typeof client.getSnapshot === "function" ? findThreadCard(client.getSnapshot().state.cards, resolvedThreadId)?.machine?.nodeId : undefined);
       setReloadTick((tick) => tick + 1);
     } catch (error: unknown) {
       toastManager.add({

@@ -2104,23 +2104,48 @@ pub async fn serve_diff(
             });
         }
     };
-    // The latest run from the durable log first, then the active one: a run starting in between
-    // reads as active (waiting), never as missing.
-    let latest = store.latest_run_started(thread_id).ok().flatten();
-    let active = store.fold(thread_id).and_then(|f| f.active_run_id);
     Some(
-        svc.diff_list_with(
+        serve_diff_in_cwd(
+            store,
+            svc,
             thread_id,
             &cwd,
             scope,
             run_id,
             ignore_whitespace,
-            active.as_ref(),
-            latest.as_ref(),
             base_ref,
         )
         .await,
     )
+}
+
+/// `vcs_diff` executed against an already-validated canonical workspace directory.
+#[allow(clippy::too_many_arguments)]
+pub async fn serve_diff_in_cwd(
+    store: &dyn crate::store::ThreadStore,
+    svc: &CheckpointService,
+    thread_id: &ThreadId,
+    cwd: &str,
+    scope: &DiffScope,
+    run_id: Option<&RunId>,
+    ignore_whitespace: bool,
+    base_ref: Option<&str>,
+) -> DiffList {
+    // The latest run from the durable log first, then the active one: a run starting in between
+    // reads as active (waiting), never as missing.
+    let latest = store.latest_run_started(thread_id).ok().flatten();
+    let active = store.fold(thread_id).and_then(|f| f.active_run_id);
+    svc.diff_list_with(
+        thread_id,
+        cwd,
+        scope,
+        run_id,
+        ignore_whitespace,
+        active.as_ref(),
+        latest.as_ref(),
+        base_ref,
+    )
+    .await
 }
 
 /// `vcs_patch` for the WebSocket; errors are (`error` frame code, message).
@@ -2138,7 +2163,20 @@ pub async fn serve_patch(
     };
     let cwd = crate::worktree::wiring::resolve_existing_thread_cwd(&card)
         .map_err(|err| ("worktree_missing", err.to_string()))?;
-    svc.patch(thread_id, &cwd, from, to, paths, ignore_whitespace)
+    serve_patch_in_cwd(svc, thread_id, &cwd, from, to, paths, ignore_whitespace).await
+}
+
+/// `vcs_patch` executed against an already-validated canonical workspace directory.
+pub async fn serve_patch_in_cwd(
+    svc: &CheckpointService,
+    thread_id: &ThreadId,
+    cwd: &str,
+    from: &str,
+    to: &str,
+    paths: &[String],
+    ignore_whitespace: bool,
+) -> Result<DiffPatch, (&'static str, String)> {
+    svc.patch(thread_id, cwd, from, to, paths, ignore_whitespace)
         .await
         .map_err(|e| match e {
             PatchError::Invalid(m) => ("bad_frame", m.to_owned()),

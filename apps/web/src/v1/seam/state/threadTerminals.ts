@@ -1,4 +1,3 @@
-import { findThreadCard } from "../../../host/threadIdentity";
 // P3-T panel move: one registry per thread for its host terminals, shared by the drawer (PersistentThreadTerminals.tsx)
 // and the right-panel terminal tabs. It holds what the drawer seam held before (the host's terminal list, terminal_open /
 // terminal_close with their in-flight guards, the v1 metadata summaries) so a terminal keeps its session when it moves
@@ -257,8 +256,6 @@ export class ThreadTerminals {
       if (!(await this.ready())) return null;
     }
     if (!this.state.summaries || this.listing || this.opening || this.client.getSnapshot().connection !== "open") return null;
-    const machine = findThreadCard(this.client.getSnapshot().state.cards, this.threadId)?.machine;
-    if (machine) { this.setError(place, `Terminal on ${machine.name.trim() || machine.nodeId} isn't available yet · Local threads only for now`); return null; }
     this.opening = true;
     this.update({ opening: true });
     this.setError(place, null);
@@ -291,7 +288,7 @@ export class ThreadTerminals {
     this.setError(place, null);
     let refused = false;
     try {
-      terminalCommandValue(await this.client.terminalClose(terminalId));
+      terminalCommandValue(await this.client.terminalClose(terminalId, { threadId: this.threadId }));
       this.closedHere.add(terminalId);
       this.openedDuringList.delete(terminalId);
       const current = this.state.summaries;
@@ -308,7 +305,7 @@ export class ThreadTerminals {
 
   /** v1 useThreadTerminalActions closeTerminalSession's fallback after a failed close: type exit into the terminal. */
   async typeExit(terminalId: string): Promise<void> {
-    await this.client.writeTerminal(terminalId, "exit\n");
+    await this.client.writeTerminal(terminalId, "exit\n", { threadId: this.threadId });
   }
 }
 

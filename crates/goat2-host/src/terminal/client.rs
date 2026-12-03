@@ -59,8 +59,20 @@ struct State {
     early: HashMap<u32, Vec<StreamEvent>>,
 }
 
+/// Authorization predicate evaluated by the socket writer right before writing a frame to `hc`.
+pub type FrameGuard = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// Optional callback invoked by the writer only after `allow()` succeeds and `write_all` completes.
+pub type FrameCommit = Box<dyn FnOnce() + Send>;
+
+struct OutboundFrame {
+    bytes: Vec<u8>,
+    allow: Option<FrameGuard>,
+    on_sent: Option<FrameCommit>,
+}
+
 struct Inner {
-    out: mpsc::Sender<Vec<u8>>,
+    out: mpsc::Sender<OutboundFrame>,
     state: Mutex<State>,
     next_id: AtomicU64,
     closed: AtomicBool,
@@ -142,20 +154,14 @@ impl HcClient {
             )));
         }
 
-        let (out, mut out_rx) = mpsc::channel::<Vec<u8>>(WRITE_QUEUE);
+        let (out, out_rx) = mpsc::channel::<OutboundFrame>(WRITE_QUEUE);
         let inner = Arc::new(Inner {
             out,
             state: Mutex::new(State::default()),
             next_id: AtomicU64::new(1),
             closed: AtomicBool::new(false),
         });
-        let writer = tokio::spawn(async move {
-            while let Some(bytes) = out_rx.recv().await {
-                if write.write_all(&bytes).await.is_err() {
-                    break;
-                }
-            }
-        });
+        let writer = spawn_writer(write, out_rx);
         let reader_inner = inner.clone();
         let reader = tokio::spawn(async move {
             while let Ok(Some(f)) = frame::read_frame(&mut reader).await {
@@ -239,20 +245,61 @@ impl HcClient {
     }
 
     pub async fn send_frame(&self, channel: u32, kind: u8, payload: &[u8]) -> Result<(), HcError> {
+        self.send_frame_guarded(channel, kind, payload, None).await
+    }
+
+    pub async fn send_frame_guarded(
+        &self,
+        channel: u32,
+        kind: u8,
+        payload: &[u8],
+        allow: Option<FrameGuard>,
+    ) -> Result<(), HcError> {
+        self.send_frame_guarded_with_commit(channel, kind, payload, allow, None)
+            .await
+    }
+
+    pub async fn send_frame_guarded_with_commit(
+        &self,
+        channel: u32,
+        kind: u8,
+        payload: &[u8],
+        allow: Option<FrameGuard>,
+        on_sent: Option<FrameCommit>,
+    ) -> Result<(), HcError> {
         if self.is_closed() {
             return Err(HcError::Closed);
         }
+        if let Some(ref check) = allow
+            && !check()
+        {
+            return Ok(());
+        }
         self.inner
             .out
-            .send(frame::encode(channel, kind, payload))
+            .send(OutboundFrame {
+                bytes: frame::encode(channel, kind, payload),
+                allow,
+                on_sent,
+            })
             .await
             .map_err(|_| HcError::Closed)
     }
 
     /// Keys or pasted text for a stream, split to stay under the frame limit.
     pub async fn send_input(&self, channel: u32, bytes: &[u8]) -> Result<(), HcError> {
+        self.send_input_guarded(channel, bytes, None).await
+    }
+
+    pub async fn send_input_guarded(
+        &self,
+        channel: u32,
+        bytes: &[u8],
+        allow: Option<FrameGuard>,
+    ) -> Result<(), HcError> {
         for chunk in bytes.chunks(1 << 20) {
-            self.send_frame(channel, frame::DATA, chunk).await?;
+            self.send_frame_guarded(channel, frame::DATA, chunk, allow.clone())
+                .await?;
         }
         Ok(())
     }
@@ -331,5 +378,114 @@ fn shut(inner: &Inner) {
     }
     for (_, tx) in state.streams.drain() {
         let _ = tx.send(StreamEvent::Closed(json!({"reason": "core_disconnected"})));
+    }
+}
+
+fn spawn_writer<W: AsyncWriteExt + Unpin + Send + 'static>(
+    mut write: W,
+    mut out_rx: mpsc::Receiver<OutboundFrame>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Some(frame) = out_rx.recv().await {
+            if let Some(allow) = frame.allow
+                && !allow()
+            {
+                continue;
+            }
+            if write.write_all(&frame.bytes).await.is_err() {
+                break;
+            }
+            if let Some(on_sent) = frame.on_sent {
+                on_sent();
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod writer_guard_tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+
+    #[tokio::test]
+    async fn writer_skips_already_queued_frames_after_guard_revokes() {
+        // Tiny duplex buffer (64 bytes) so the first large frame blocks write_all while
+        // subsequent frames sit already queued in `out_rx`.
+        let (mut reader, writer_half) = tokio::io::duplex(64);
+        let (tx, rx) = mpsc::channel::<OutboundFrame>(16);
+        let handle = spawn_writer(writer_half, rx);
+
+        let allowed = Arc::new(AtomicBool::new(true));
+        let guard: FrameGuard = {
+            let allowed = allowed.clone();
+            Arc::new(move || allowed.load(Ordering::Acquire))
+        };
+        let committed_revoked = Arc::new(AtomicBool::new(false));
+        let committed_local = Arc::new(AtomicBool::new(false));
+
+        // Frame 1 (256 bytes) fills the 64-byte duplex pipe and parks the writer inside write_all.
+        let blocking_payload = vec![b'A'; 256];
+        tx.send(OutboundFrame {
+            bytes: blocking_payload.clone(),
+            allow: Some(guard.clone()),
+            on_sent: None,
+        })
+        .await
+        .unwrap();
+        // Deterministically wait until the writer has started writing Frame 1 into the pipe
+        // (1 byte read leaves 63 bytes buffered and 192 bytes of Frame 1 still blocked in write_all).
+        let mut first_byte = [0u8; 1];
+        reader.read_exact(&mut first_byte).await.unwrap();
+        assert_eq!(first_byte[0], b'A');
+
+        // Frame 2 is accepted into HcClient's outbound queue BEFORE revocation.
+        let committed_revoked_clone = committed_revoked.clone();
+        tx.send(OutboundFrame {
+            bytes: b"REVOKED_SECRET_CMD\n".to_vec(),
+            allow: Some(guard.clone()),
+            on_sent: Some(Box::new(move || {
+                committed_revoked_clone.store(true, Ordering::Release);
+            })),
+        })
+        .await
+        .unwrap();
+        // Frame 3 (unguarded / local) must still be delivered after revocation.
+        let committed_local_clone = committed_local.clone();
+        tx.send(OutboundFrame {
+            bytes: b"LOCAL_OK\n".to_vec(),
+            allow: None,
+            on_sent: Some(Box::new(move || {
+                committed_local_clone.store(true, Ordering::Release);
+            })),
+        })
+        .await
+        .unwrap();
+
+        // Revoke the peer while Frame 2 is sitting in the outbound writer queue!
+        allowed.store(false, Ordering::Release);
+        drop(tx);
+
+        let mut rest = Vec::new();
+        reader.read_to_end(&mut rest).await.unwrap();
+        handle.await.unwrap();
+
+        let mut received = Vec::with_capacity(1 + rest.len());
+        received.push(first_byte[0]);
+        received.extend_from_slice(&rest);
+        assert!(received.starts_with(&blocking_payload));
+        let tail = String::from_utf8_lossy(&received[blocking_payload.len()..]);
+        assert!(
+            !tail.contains("REVOKED_SECRET_CMD"),
+            "already-queued frame must be dropped by writer after revocation, got: {tail:?}"
+        );
+        assert_eq!(tail, "LOCAL_OK\n");
+        assert!(
+            !committed_revoked.load(Ordering::Acquire),
+            "on_sent must not fire for a revoked frame"
+        );
+        assert!(
+            committed_local.load(Ordering::Acquire),
+            "on_sent must fire for delivered frames"
+        );
     }
 }

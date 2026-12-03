@@ -887,10 +887,23 @@ impl TerminalService {
         rows: u16,
         env_for: impl FnOnce(&str) -> BTreeMap<String, String>,
     ) -> Result<(TerminalInfo, bool), TerminalError> {
+        self.restart_once_in_cwd(client_request_id, address, cols, rows, None, env_for)
+            .await
+    }
+
+    pub async fn restart_once_in_cwd(
+        &self,
+        client_request_id: &str,
+        address: &str,
+        cols: u16,
+        rows: u16,
+        cwd_override: Option<&str>,
+        env_for: impl FnOnce(&str) -> BTreeMap<String, String>,
+    ) -> Result<(TerminalInfo, bool), TerminalError> {
         let args = serde_json::to_string(&json!(["restart", address, cols, rows])).expect("json");
         let (cell, repeat) = self.request_cell(client_request_id, args)?;
         let result = cell
-            .get_or_init(|| self.restart(address, cols, rows, env_for))
+            .get_or_init(|| self.restart_in_cwd(address, cols, rows, cwd_override, env_for))
             .await
             .clone();
         result.map(|info| (info, repeat))
@@ -911,6 +924,18 @@ impl TerminalService {
         rows: u16,
         env_for: impl FnOnce(&str) -> BTreeMap<String, String>,
     ) -> Result<TerminalInfo, TerminalError> {
+        self.restart_in_cwd(address, cols, rows, None, env_for)
+            .await
+    }
+
+    async fn restart_in_cwd(
+        &self,
+        address: &str,
+        cols: u16,
+        rows: u16,
+        cwd_override: Option<&str>,
+        env_for: impl FnOnce(&str) -> BTreeMap<String, String>,
+    ) -> Result<TerminalInfo, TerminalError> {
         check_address(address)?;
         let client = self.client().await?;
         let record = client
@@ -923,7 +948,8 @@ impl TerminalService {
         if tui_record(&record) {
             return Err(TerminalError::NotRestartable(address.to_string()));
         }
-        check_cwd(&info.cwd).await?;
+        let target_cwd = cwd_override.unwrap_or(&info.cwd);
+        check_cwd(target_cwd).await?;
         self.close(address).await?;
         // Every label is copied, GOAT's own owner labels (thread, data folder) included on purpose:
         // the new terminal belongs to the same thread and GOAT, and open_with sets them again anyway.
@@ -938,7 +964,7 @@ impl TerminalService {
             labels,
             env: env_for(&info.thread_id),
         };
-        self.open_with(&info.thread_id, &info.cwd, (cols, rows), options)
+        self.open_with(&info.thread_id, target_cwd, (cols, rows), options)
             .await
             .map_err(|e| TerminalError::RestartFailed(address.to_string(), Box::new(e)))
     }
@@ -1151,6 +1177,23 @@ impl TerminalService {
         Ok(())
     }
 
+    pub async fn write_guarded(
+        &self,
+        address: &str,
+        bytes: &[u8],
+        allow: super::client::FrameGuard,
+    ) -> Result<(), TerminalError> {
+        if !allow() {
+            return Ok(());
+        }
+        let attached = self.live(address)?;
+        attached
+            .client
+            .send_input_guarded(attached.channel, bytes, Some(allow))
+            .await?;
+        Ok(())
+    }
+
     pub async fn resize(&self, address: &str, cols: u16, rows: u16) -> Result<(), TerminalError> {
         let attached = self.live(address)?;
         {
@@ -1166,6 +1209,41 @@ impl TerminalService {
                 attached.channel,
                 frame::RESIZE,
                 &frame::resize_payload(cols, rows),
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn resize_guarded(
+        &self,
+        address: &str,
+        cols: u16,
+        rows: u16,
+        allow: super::client::FrameGuard,
+    ) -> Result<(), TerminalError> {
+        if !allow() {
+            return Ok(());
+        }
+        let attached = self.live(address)?;
+        {
+            let state = attached.state.lock().expect("terminal state");
+            if state.size == (cols, rows) {
+                return Ok(());
+            }
+        }
+        let attached_commit = attached.clone();
+        let on_sent: super::client::FrameCommit = Box::new(move || {
+            let mut state = attached_commit.state.lock().expect("terminal state");
+            state.size = (cols, rows);
+        });
+        attached
+            .client
+            .send_frame_guarded_with_commit(
+                attached.channel,
+                frame::RESIZE,
+                &frame::resize_payload(cols, rows),
+                Some(allow),
+                Some(on_sent),
             )
             .await?;
         Ok(())

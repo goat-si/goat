@@ -278,6 +278,10 @@ pub struct TakenRead {
 }
 
 impl TakenRead {
+    pub(crate) fn key(&self) -> &str {
+        &self.key
+    }
+
     pub(crate) fn args(&self) -> Value {
         self.args.clone()
     }
@@ -307,6 +311,7 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
             cwd,
             thread_id,
             include_pr,
+            ..
         } => Ok(TakenRead {
             req_id,
             key: client_request_id,
@@ -321,6 +326,7 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
             req_id,
             client_request_id,
             cwd,
+            ..
         } => Ok(TakenRead {
             req_id,
             key: client_request_id,
@@ -340,6 +346,7 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
             involvement,
             limit,
             cursor,
+            ..
         } => Ok(TakenRead {
             req_id,
             key: client_request_id,
@@ -362,6 +369,7 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
             pull_request,
             include_detail,
             refresh,
+            ..
         } => Ok(TakenRead {
             req_id,
             key: client_request_id,
@@ -378,6 +386,7 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
             client_request_id,
             thread_id,
             refresh,
+            ..
         } => Ok(TakenRead {
             req_id,
             key: client_request_id,

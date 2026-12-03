@@ -1,0 +1,2188 @@
+//! Two-host integration tests for remote-thread Files, terminal, and Git/Version Control panels
+//! over authenticated Pen 2 peer RPC (`/mesh/rpc`) and streaming (`/mesh/panel_stream`).
+
+use std::collections::{BTreeSet, HashSet};
+use std::path::Path;
+use std::process::Command as StdCommand;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures_util::{SinkExt, StreamExt};
+use goat2_contracts::{
+    ClientFrame, CommandError, EngineConfig, FollowUpMode, HostFrame, MachineRef, MeshHello,
+    ModelSelection, RuntimeMode, ThreadCreated, ThreadEnvMode, ThreadId, ThreadKind,
+    ThreadWorkspace, TurnItem, WorktreePreparation,
+};
+use goat2_host::api::{
+    BotProfile, CardUpdate, Command, CommandReply, StreamingItem, ThreadLive, WsHost,
+};
+use goat2_host::checkpoint::CheckpointService;
+use goat2_host::core::{Host, HostOptions};
+use goat2_host::engine::fake::{FakeEngine, FakeScript};
+use goat2_host::files::FilesService;
+use goat2_host::forge::host::ForgeHost;
+use goat2_host::mcp::remote_dispatch::{
+    OpenedPeerStream, PeerDialer, PeerRpcRequest, PeerRpcResponse, RemoteDialError,
+};
+use goat2_host::stall::StallRecorder;
+use goat2_host::store::{LaneAStore, ThreadStore};
+use goat2_host::terminal::{TerminalConfig, TerminalService};
+use goat2_host::ws::peer::{Peer, PeerAccess, PeerIo, PeerRole, peer_io, peer_router, serve_peers};
+use goat2_host::ws::{WsOptions, router};
+use serde_json::{Value, json};
+use tokio::sync::{broadcast, mpsc};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
+
+#[cfg(unix)]
+use goat2_host::terminal::frame;
+#[cfg(unix)]
+mod tui {
+    pub const LAUNCH_SOCKET: &str = "GOAT2_TERMINAL_LAUNCH_SOCKET";
+
+    #[derive(serde::Deserialize)]
+    pub struct Payload {
+        pub args: Vec<std::ffi::OsString>,
+        pub env: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    }
+}
+#[cfg(unix)]
+#[allow(dead_code)]
+#[path = "../src/terminal/fake_core.rs"]
+mod fake_core;
+
+type UiSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+
+struct BoundHost {
+    host: Host,
+    binding: Mutex<Option<String>>,
+}
+
+#[async_trait]
+impl WsHost for BoundHost {
+    fn ui_token(&self) -> String {
+        self.host.ui_token()
+    }
+    fn store(&self) -> Arc<dyn ThreadStore> {
+        self.host.store().clone()
+    }
+    fn bots(&self) -> Vec<BotProfile> {
+        self.host.bots()
+    }
+    fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {
+        self.host.watch_cards()
+    }
+    fn watch_thread(&self, id: &ThreadId) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
+        self.host.watch_thread(id)
+    }
+    fn live_streams(&self, id: &ThreadId, streams: &[u64]) -> HashSet<u64> {
+        WsHost::live_streams(&self.host, id, streams)
+    }
+    fn running_items(&self, id: &ThreadId) -> Vec<Arc<TurnItem>> {
+        self.host.running_items(id)
+    }
+    fn item_is_running(&self, id: &ThreadId, item: &Arc<TurnItem>) -> bool {
+        self.host.item_is_running(id, item)
+    }
+    async fn command(&self, command: Command) -> CommandReply {
+        self.host.command(command).await
+    }
+    fn this_machine(&self) -> Option<MachineRef> {
+        self.host.this_machine()
+    }
+    fn peer_device_id(&self, node: &str) -> Option<String> {
+        if node == "node-a" {
+            self.binding.lock().unwrap().clone()
+        } else {
+            None
+        }
+    }
+    fn files(&self) -> Arc<FilesService> {
+        WsHost::files(&self.host)
+    }
+    fn files_internal_dir(&self) -> Option<std::path::PathBuf> {
+        WsHost::files_internal_dir(&self.host)
+    }
+    fn terminals(&self) -> Option<Arc<TerminalService>> {
+        WsHost::terminals(&self.host)
+    }
+    fn forge(&self) -> Option<Arc<ForgeHost>> {
+        WsHost::forge(&self.host)
+    }
+    fn checkpoints(&self) -> Option<Arc<CheckpointService>> {
+        WsHost::checkpoints(&self.host)
+    }
+    async fn reserve_read(&self, key: &str, args: Value) -> Result<(), CommandError> {
+        WsHost::reserve_read(&self.host, key, args).await
+    }
+    async fn handle_peer_rpc(&self, peer: &Peer, request: PeerRpcRequest) -> PeerRpcResponse {
+        WsHost::handle_peer_rpc(&self.host, peer, request).await
+    }
+    async fn handle_peer_rpc_with_access(
+        &self,
+        peer: &Peer,
+        request: PeerRpcRequest,
+        access: &Arc<PeerAccess>,
+    ) -> PeerRpcResponse {
+        WsHost::handle_peer_rpc_with_access(&self.host, peer, request, access).await
+    }
+}
+
+struct LoopbackDialer {
+    streams: mpsc::Sender<(PeerIo, Peer)>,
+    expected_device: Mutex<Option<String>>,
+    online: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait]
+impl PeerDialer for LoopbackDialer {
+    fn resolve_ui_device(&self, device_id: &str) -> Option<String> {
+        if device_id == "device-b" && self.online.load(std::sync::atomic::Ordering::SeqCst) {
+            Some("node-b".to_owned())
+        } else {
+            None
+        }
+    }
+
+    async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+        if (host != "device-b" && host != "node-b")
+            || !self.online.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(RemoteDialError::UnknownPeer(host.to_owned()));
+        }
+        let (client, server) = tokio::io::duplex(1 << 16);
+        self.streams
+            .send((
+                peer_io(Vec::new(), server),
+                Peer {
+                    node_id: "node-a".into(),
+                    name: "Mac A".into(),
+                },
+            ))
+            .await
+            .map_err(|_| RemoteDialError::Unreachable("peer closed".into()))?;
+        Ok(OpenedPeerStream {
+            stream: peer_io(Vec::new(), client),
+            peer_node_id: "node-b".into(),
+            peer_name: "Mac B".into(),
+            expect_device: self.expected_device.lock().unwrap().clone(),
+        })
+    }
+}
+
+struct TestHost {
+    host: Host,
+    _dir: tempfile::TempDir,
+    #[cfg(unix)]
+    core: Option<fake_core::FakeCore>,
+}
+
+async fn open_test_host(device: &str, name: &str, with_terminal: bool) -> TestHost {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into());
+    opts.memory_sample = Duration::from_secs(3600);
+    #[cfg(unix)]
+    let core = if with_terminal {
+        let c = fake_core::FakeCore::start(vec![]).await;
+        opts.terminal_config = Some(TerminalConfig {
+            data_dir: path.clone(),
+            socket: c.socket.clone(),
+            hc_program: None,
+            history_lines: 5_000,
+            history_bytes: 1 << 20,
+        });
+        Some(c)
+    } else {
+        None
+    };
+    #[cfg(not(unix))]
+    let _ = with_terminal;
+    let store = LaneAStore::open(&path).unwrap().0;
+    let host = Host::open(
+        opts,
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(&path).unwrap(),
+    )
+    .unwrap();
+    host.set_machine(serde_json::from_value(json!({"nodeId": device, "name": name})).unwrap());
+    host.start(&[]).await.unwrap();
+    TestHost {
+        host,
+        _dir: dir,
+        #[cfg(unix)]
+        core,
+    }
+}
+
+struct Mesh {
+    a: TestHost,
+    b: TestHost,
+    access: Arc<PeerAccess>,
+    dialer: Arc<LoopbackDialer>,
+    peer_server: tokio::task::JoinHandle<()>,
+    ui_server: tokio::task::JoinHandle<()>,
+    url: String,
+}
+
+impl Mesh {
+    async fn new(with_terminals: bool) -> Self {
+        let a = open_test_host("device-a", "Mac A", with_terminals).await;
+        let b = open_test_host("device-b", "Mac B", with_terminals).await;
+        let bound = Arc::new(BoundHost {
+            host: b.host.clone(),
+            binding: Mutex::new(Some("device-a".into())),
+        });
+        let access = PeerAccess::new("node-b");
+        access.set_members(
+            ["node-a".to_string(), "node-b".to_string()]
+                .into_iter()
+                .collect::<BTreeSet<_>>(),
+        );
+        let (streams, rx) = mpsc::channel(64);
+        let peer_server = tokio::spawn(serve_peers(
+            rx,
+            peer_router(bound.clone(), access.clone(), WsOptions::default()),
+        ));
+        let dialer = Arc::new(LoopbackDialer {
+            streams,
+            expected_device: Mutex::new(Some("device-b".into())),
+            online: std::sync::atomic::AtomicBool::new(true),
+        });
+        a.host.set_peer_dialer(dialer.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+        let app = router(Arc::new(a.host.clone()));
+        let ui_server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Self {
+            a,
+            b,
+            access,
+            dialer,
+            peer_server,
+            ui_server,
+            url,
+        }
+    }
+
+    async fn connect(&self) -> UiSocket {
+        tokio_tungstenite::connect_async(format!("{}?token=ui-token", self.url))
+            .await
+            .unwrap()
+            .0
+    }
+
+    async fn close(self) {
+        self.a.host.shutdown().await;
+        self.b.host.shutdown().await;
+        self.peer_server.abort();
+        self.ui_server.abort();
+    }
+}
+
+fn remote_machine() -> Value {
+    json!({"nodeId": "device-b", "name": "Mac B"})
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = StdCommand::new("git")
+        .current_dir(dir)
+        .env("GIT_AUTHOR_NAME", "Test User")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test User")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+async fn start_thread_in(host: &Host, cwd: &Path) -> ThreadId {
+    let reply = host
+        .command(ClientFrame::StartThread {
+            req_id: "start".into(),
+            client_request_id: format!("start-{}", cwd.display()),
+            kind: ThreadKind::User,
+            title: Some("remote panel thread".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "m".into(),
+                options: None,
+            }),
+            runtime_mode: None,
+            cwd: Some(cwd.to_str().unwrap().to_owned()),
+            project_id: None,
+            workspace_strategy: None,
+            text: None,
+            mode: None,
+            attachments: None,
+            context_records: None,
+            machine: None,
+            interaction_mode: None,
+        })
+        .await
+        .unwrap();
+    reply.thread_id.unwrap()
+}
+
+async fn send_json(ws: &mut UiSocket, frame: Value) {
+    ws.send(Message::Text(frame.to_string().into()))
+        .await
+        .unwrap();
+}
+
+async fn read_until(ws: &mut UiSocket, pred: impl Fn(&Value) -> bool) -> Value {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(Ok(Message::Text(text))) = ws.next().await {
+            let value: Value = serde_json::from_str(&text).unwrap();
+            if pred(&value) {
+                return value;
+            }
+        }
+        panic!("socket closed before matching frame");
+    })
+    .await
+    .expect("timed out waiting for frame")
+}
+
+#[tokio::test]
+async fn host_status_advertises_remote_panels_capability() {
+    let mesh = Mesh::new(false).await;
+    let mut ws = mesh.connect().await;
+    send_json(
+        &mut ws,
+        json!({"type": "subscribe_host_status", "subId": "hs"}),
+    )
+    .await;
+    let frame = read_until(&mut ws, |v| {
+        v["type"] == "host_status" && v["subId"] == "hs"
+    })
+    .await;
+    assert_eq!(frame["remotePanels"], true, "{frame}");
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn remote_files_list_read_write_search_watch_and_offline_refusal() {
+    let mesh = Mesh::new(false).await;
+    let remote_ws = tempfile::tempdir().unwrap();
+    let local_other = tempfile::tempdir().unwrap();
+    std::fs::write(remote_ws.path().join("hello.txt"), "from-mac-b\n").unwrap();
+    std::fs::write(local_other.path().join("hello.txt"), "from-mac-a\n").unwrap();
+
+    let remote_tid = start_thread_in(&mesh.b.host, remote_ws.path()).await;
+    let remote_cwd = remote_ws.path().to_str().unwrap();
+
+    let mut ws = mesh.connect().await;
+
+    // 1. List entries on remote host B
+    send_json(
+        &mut ws,
+        json!({
+            "type": "workspace_list_entries",
+            "reqId": "r-list",
+            "clientRequestId": "c-list",
+            "cwd": remote_cwd,
+            "directoryPath": "",
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let listed = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "r-list"
+    })
+    .await;
+    assert_eq!(listed["ok"], true, "{listed}");
+    let entries = listed["value"]["workspaceListing"]["entries"]
+        .as_array()
+        .unwrap();
+    assert!(entries.iter().any(|e| e["path"] == "hello.txt"), "{listed}");
+
+    // 2. Read file on remote host B
+    send_json(
+        &mut ws,
+        json!({
+            "type": "workspace_read_file",
+            "reqId": "r-read",
+            "clientRequestId": "c-read",
+            "cwd": remote_cwd,
+            "relativePath": "hello.txt",
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let read = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "r-read"
+    })
+    .await;
+    assert_eq!(read["ok"], true, "{read}");
+    assert_eq!(read["value"]["workspaceFile"]["contents"], "from-mac-b\n");
+    let version = read["value"]["workspaceFile"]["version"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // 3. Write file on remote host B (verifies remote file updated, local untouched)
+    send_json(
+        &mut ws,
+        json!({
+            "type": "workspace_write_file",
+            "reqId": "r-write",
+            "clientRequestId": "c-write",
+            "cwd": remote_cwd,
+            "relativePath": "hello.txt",
+            "contents": "edited-from-mac-a\n",
+            "expectedVersion": version,
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let written = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "r-write"
+    })
+    .await;
+    assert_eq!(written["ok"], true, "{written}");
+    assert_eq!(
+        std::fs::read_to_string(remote_ws.path().join("hello.txt")).unwrap(),
+        "edited-from-mac-a\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(local_other.path().join("hello.txt")).unwrap(),
+        "from-mac-a\n"
+    );
+
+    // 4. Search entries & contents on remote host B
+    send_json(
+        &mut ws,
+        json!({
+            "type": "workspace_search_entries",
+            "reqId": "r-se",
+            "clientRequestId": "c-se",
+            "input": {"cwd": remote_cwd, "query": "hello", "limit": 20},
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let se = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "r-se"
+    })
+    .await;
+    assert_eq!(se["ok"], true, "{se}");
+    assert!(
+        se["value"]["workspaceSearchEntries"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["path"] == "hello.txt")
+    );
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "workspace_search_contents",
+            "reqId": "r-sc",
+            "clientRequestId": "c-sc",
+            "input": {"cwd": remote_cwd, "query": "edited-from-mac-a", "limit": 20, "caseSensitive": false, "wholeWord": false, "useRegex": false},
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let sc = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "r-sc"
+    })
+    .await;
+    assert_eq!(sc["ok"], true, "{sc}");
+    assert_eq!(
+        sc["value"]["workspaceSearchContents"]["matches"][0]["path"],
+        "hello.txt"
+    );
+
+    // 5. Subscribe workspace watch on remote host B
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_workspace",
+            "subId": "sub-ws",
+            "cwd": remote_cwd,
+            "directories": [""],
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let watching = read_until(&mut ws, |v| {
+        v["type"] == "workspace_watching" && v["subId"] == "sub-ws"
+    })
+    .await;
+    assert_eq!(watching["directories"], json!([""]), "{watching}");
+    std::fs::write(remote_ws.path().join("added.txt"), "hi\n").unwrap();
+    let changed = read_until(&mut ws, |v| {
+        v["type"] == "workspace_changed" && v["subId"] == "sub-ws"
+    })
+    .await;
+    assert_eq!(changed["subId"], "sub-ws", "{changed}");
+    send_json(&mut ws, json!({"type": "unsubscribe", "subId": "sub-ws"})).await;
+
+    // 6. Confined cwd security check: requesting a folder outside remote_tid's workspace fails closed!
+    send_json(
+        &mut ws,
+        json!({
+            "type": "workspace_read_file",
+            "reqId": "r-escape",
+            "clientRequestId": "c-escape",
+            "cwd": local_other.path().to_str().unwrap(),
+            "relativePath": "hello.txt",
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let escaped = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "r-escape"
+    })
+    .await;
+    assert_eq!(escaped["ok"], false, "{escaped}");
+    assert_eq!(escaped["error"]["reason"], "not_allowed", "{escaped}");
+
+    // 7. Peer offline -> clear refusal naming Mac B, zero local disk touched
+    mesh.dialer
+        .online
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    send_json(
+        &mut ws,
+        json!({
+            "type": "workspace_read_file",
+            "reqId": "r-offline",
+            "clientRequestId": "c-offline",
+            "cwd": remote_cwd,
+            "relativePath": "hello.txt",
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let offline = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "r-offline"
+    })
+    .await;
+    assert_eq!(offline["ok"], false, "{offline}");
+    assert_eq!(
+        offline["error"]["reason"], "remote_unreachable",
+        "{offline}"
+    );
+    assert!(
+        offline["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Mac B"),
+        "{offline}"
+    );
+
+    mesh.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn remote_terminal_open_stream_input_resize_clear_restart_close_and_ownership() {
+    let mesh = Mesh::new(true).await;
+    let remote_ws = tempfile::tempdir().unwrap();
+    let other_ws = tempfile::tempdir().unwrap();
+    let remote_tid = start_thread_in(&mesh.b.host, remote_ws.path()).await;
+    let other_tid = start_thread_in(&mesh.b.host, other_ws.path()).await;
+    let remote_cwd = remote_ws.path().to_str().unwrap();
+
+    let mut ws = mesh.connect().await;
+
+    // 1. Open terminal on Host B -> Host A FakeCore stays completely empty!
+    send_json(
+        &mut ws,
+        json!({
+            "type": "terminal_open",
+            "reqId": "t-open",
+            "clientRequestId": "tc-open",
+            "threadId": remote_tid.as_str(),
+            "cwd": remote_cwd,
+            "cols": 80,
+            "rows": 24,
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let opened = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "t-open"
+    })
+    .await;
+    assert_eq!(opened["ok"], true, "{opened}");
+    let term_id = opened["value"]["terminal"]["terminalId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(mesh.a.core.as_ref().unwrap().run_envs().is_empty());
+    assert_eq!(mesh.b.core.as_ref().unwrap().run_envs().len(), 1);
+
+    // 2. List terminals on Host B
+    send_json(
+        &mut ws,
+        json!({
+            "type": "terminal_list",
+            "reqId": "t-list",
+            "clientRequestId": "tc-list",
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let listed = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "t-list"
+    })
+    .await;
+    assert_eq!(listed["ok"], true, "{listed}");
+    assert_eq!(listed["value"]["terminals"][0]["terminalId"], term_id);
+
+    // 3. Subscribe terminal stream + send input + verify output flows from Host B
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_terminal",
+            "subId": "sub-term",
+            "terminalId": term_id,
+            "cols": 80,
+            "rows": 24,
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    // Wait for initial PAINT proving FakeCore attached before emitting live bytes.
+    let paint = read_until(&mut ws, |v| {
+        v["type"] == "terminal_output"
+            && v["subId"] == "sub-term"
+            && v["data"]
+                .as_str()
+                .is_some_and(|d| d.contains(&format!("PAINT {term_id}")))
+    })
+    .await;
+    assert_eq!(paint["terminalId"], term_id);
+
+    mesh.b
+        .core
+        .as_ref()
+        .unwrap()
+        .emit(&term_id, b"hello from mac b\r\n");
+    let output = read_until(&mut ws, |v| {
+        v["type"] == "terminal_output"
+            && v["subId"] == "sub-term"
+            && v["data"]
+                .as_str()
+                .is_some_and(|d| d.contains("hello from mac b"))
+    })
+    .await;
+    assert_eq!(output["terminalId"], term_id);
+
+    // 4. Send input & resize through open stream -> reaches Host B's FakeCore!
+    send_json(
+        &mut ws,
+        json!({
+            "type": "terminal_input",
+            "terminalId": term_id,
+            "data": "pwd\n",
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    send_json(
+        &mut ws,
+        json!({
+            "type": "terminal_resize",
+            "terminalId": term_id,
+            "cols": 100,
+            "rows": 40,
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let typed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let log = mesh.b.core.as_ref().unwrap().log();
+            let has_input = log
+                .iter()
+                .any(|entry| entry == &format!("input {term_id} pwd\n"));
+            let has_resize = log
+                .iter()
+                .any(|entry| entry == &format!("resize {term_id} 100x40"));
+            if has_input && has_resize {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("remote terminal input/resize never reached Host B");
+    assert!(typed);
+
+    // 5. Cross-thread terminal ownership check: other_tid cannot close or restart remote_tid's terminal!
+    send_json(
+        &mut ws,
+        json!({
+            "type": "terminal_close",
+            "reqId": "t-wrong-owner",
+            "clientRequestId": "tc-wrong-owner",
+            "terminalId": term_id,
+            "threadId": other_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let refused = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "t-wrong-owner"
+    })
+    .await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["error"]["reason"], "not_allowed", "{refused}");
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "terminal_restart",
+            "reqId": "t-restart-wrong-owner",
+            "clientRequestId": "tc-restart-wrong-owner",
+            "terminalId": term_id,
+            "cols": 80,
+            "rows": 24,
+            "threadId": other_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let refused_restart = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "t-restart-wrong-owner"
+    })
+    .await;
+    assert_eq!(refused_restart["ok"], false, "{refused_restart}");
+    assert_eq!(
+        refused_restart["error"]["reason"], "not_allowed",
+        "{refused_restart}"
+    );
+
+    // 6. Clear, restart, then close restarted terminal on Host B
+    send_json(
+        &mut ws,
+        json!({
+            "type": "terminal_clear",
+            "reqId": "t-clear",
+            "clientRequestId": "tc-clear",
+            "terminalId": term_id,
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let cleared = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "t-clear"
+    })
+    .await;
+    assert_eq!(cleared["ok"], true, "{cleared}");
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "terminal_restart",
+            "reqId": "t-restart",
+            "clientRequestId": "tc-restart",
+            "terminalId": term_id,
+            "cols": 90,
+            "rows": 30,
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let restarted = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "t-restart"
+    })
+    .await;
+    assert_eq!(restarted["ok"], true, "{restarted}");
+    let new_term_id = restarted["value"]["terminal"]["terminalId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(
+        new_term_id, term_id,
+        "restart should allocate a fresh terminal on Host B"
+    );
+    assert!(mesh.a.core.as_ref().unwrap().run_envs().is_empty());
+    assert_eq!(mesh.b.core.as_ref().unwrap().run_envs().len(), 2);
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "terminal_close",
+            "reqId": "t-close",
+            "clientRequestId": "tc-close",
+            "terminalId": new_term_id,
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let closed = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "t-close"
+    })
+    .await;
+    assert_eq!(closed["ok"], true, "{closed}");
+
+    send_json(&mut ws, json!({"type": "unsubscribe", "subId": "sub-term"})).await;
+
+    // 7. Offline subscribe_terminal & subscribe_workspace fail closed with remote_unreachable naming Mac B
+    mesh.dialer
+        .online
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_terminal",
+            "subId": "sub-term-offline",
+            "terminalId": new_term_id,
+            "cols": 80,
+            "rows": 24,
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let term_err = read_until(&mut ws, |v| {
+        v["type"] == "error" && v["subId"] == "sub-term-offline"
+    })
+    .await;
+    assert_eq!(term_err["code"], "remote_unreachable", "{term_err}");
+    assert!(
+        term_err["message"].as_str().unwrap().contains("Mac B"),
+        "{term_err}"
+    );
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_workspace",
+            "subId": "sub-ws-offline",
+            "cwd": remote_cwd,
+            "directories": [""],
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let ws_err = read_until(&mut ws, |v| {
+        v["type"] == "error" && v["subId"] == "sub-ws-offline"
+    })
+    .await;
+    assert_eq!(ws_err["code"], "remote_unreachable", "{ws_err}");
+    assert!(
+        ws_err["message"].as_str().unwrap().contains("Mac B"),
+        "{ws_err}"
+    );
+
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn remote_git_status_actions_branches_refs_diff_and_role_authorization() {
+    let mesh = Mesh::new(false).await;
+    let remote_repo = tempfile::tempdir().unwrap();
+    git(remote_repo.path(), &["init", "-q", "-b", "main"]);
+    std::fs::write(remote_repo.path().join("README.md"), "base\n").unwrap();
+    git(remote_repo.path(), &["add", "."]);
+    git(remote_repo.path(), &["commit", "-q", "-m", "initial"]);
+    let base_head = git(remote_repo.path(), &["rev-parse", "HEAD"]);
+    std::fs::write(remote_repo.path().join("README.md"), "modified-on-b\n").unwrap();
+
+    let remote_tid = start_thread_in(&mesh.b.host, remote_repo.path()).await;
+    let remote_cwd = remote_repo.path().to_str().unwrap();
+
+    let mut ws = mesh.connect().await;
+
+    // 1. git_status on Host B
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_status",
+            "reqId": "g-status",
+            "clientRequestId": "gc-status",
+            "cwd": remote_cwd,
+            "threadId": remote_tid.as_str(),
+            "includePr": false,
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let status = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "g-status"
+    })
+    .await;
+    assert_eq!(status["ok"], true, "{status}");
+    assert_eq!(status["value"]["gitStatus"]["isRepo"], true);
+    assert_eq!(status["value"]["gitStatus"]["refName"], "main");
+    assert_eq!(status["value"]["gitStatus"]["hasWorkingTreeChanges"], true);
+
+    // 2. list_refs on Host B
+    send_json(
+        &mut ws,
+        json!({
+            "type": "list_refs",
+            "reqId": "g-refs",
+            "clientRequestId": "gc-refs",
+            "cwd": remote_cwd,
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let refs = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "g-refs"
+    })
+    .await;
+    assert_eq!(refs["ok"], true, "{refs}");
+    assert_eq!(refs["value"]["listRefs"]["isRepo"], true);
+    assert!(
+        refs["value"]["listRefs"]["refs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["name"] == "main")
+    );
+
+    // 3. git_create_branch + git_run_action (commit) on Host B
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_create_branch",
+            "reqId": "g-br",
+            "clientRequestId": "gc-br",
+            "cwd": remote_cwd,
+            "branch": "feature/remote-test",
+            "checkout": true,
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let br = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "g-br"
+    })
+    .await;
+    assert_eq!(br["ok"], true, "{br}");
+    assert_eq!(
+        git(remote_repo.path(), &["branch", "--show-current"]),
+        "feature/remote-test"
+    );
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_run_action",
+            "reqId": "g-commit",
+            "clientRequestId": "gc-commit",
+            "cwd": remote_cwd,
+            "action": "commit",
+            "commitMessage": "Remote commit from Mac A",
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let committed = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "g-commit"
+    })
+    .await;
+    assert_eq!(committed["ok"], true, "{committed}");
+    assert_ne!(git(remote_repo.path(), &["rev-parse", "HEAD"]), base_head);
+
+    // 4. vcs_diff on Host B (branch vs main)
+    send_json(
+        &mut ws,
+        json!({
+            "type": "vcs_diff",
+            "reqId": "g-diff",
+            "threadId": remote_tid.as_str(),
+            "scope": "branch",
+            "baseRef": "main",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let diff = read_until(&mut ws, |v| {
+        v["type"] == "vcs_diff" && v["reqId"] == "g-diff"
+    })
+    .await;
+    assert_eq!(diff["machine"]["nodeId"], "device-b", "{diff}");
+    assert_eq!(diff["diff"]["state"], "ready", "{diff}");
+    assert!(
+        diff["diff"]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["path"] == "README.md"),
+        "{diff}"
+    );
+
+    // 5. Authorization fail-closed: demote node-a to Worker -> ControlThreads denied!
+    mesh.access.set_member_role("node-a", PeerRole::Worker);
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_status",
+            "reqId": "g-worker-denied",
+            "clientRequestId": "gc-worker-denied",
+            "cwd": remote_cwd,
+            "threadId": remote_tid.as_str(),
+            "includePr": false,
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let denied = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "g-worker-denied"
+    })
+    .await;
+    assert_eq!(denied["ok"], false, "{denied}");
+
+    mesh.close().await;
+}
+
+/// Dialer serving a minimal peer speaking `MeshHello` WITHOUT `ui_remote_panels/1`.
+struct OutdatedPeerDialer;
+
+#[async_trait]
+impl PeerDialer for OutdatedPeerDialer {
+    async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+        if host != "device-b" {
+            return Err(RemoteDialError::UnknownPeer(host.to_owned()));
+        }
+        let (client, server) = tokio::io::duplex(1 << 16);
+        tokio::spawn(async move {
+            let Ok(mut ws) = tokio_tungstenite::accept_async(server).await else {
+                return;
+            };
+            let hello = HostFrame::MeshHello {
+                hello: MeshHello {
+                    protocol_version: 1,
+                    min_protocol_version: 1,
+                    capabilities: vec!["cards".into(), "remote_dispatch/1".into()],
+                    host_version: "0.1.0-old".into(),
+                },
+                machine: MachineRef {
+                    node_id: "device-b".into(),
+                    name: "Mac B".into(),
+                },
+            };
+            let _ = ws
+                .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                .await;
+            let _ = ws.next().await;
+        });
+        Ok(OpenedPeerStream {
+            stream: peer_io(Vec::new(), client),
+            peer_node_id: "node-b".into(),
+            peer_name: "Mac B".into(),
+            expect_device: Some("device-b".into()),
+        })
+    }
+}
+
+#[tokio::test]
+async fn outdated_peer_without_ui_remote_panels_returns_remote_outdated() {
+    let a = open_test_host("device-a", "Mac A", false).await;
+    a.host.set_peer_dialer(Arc::new(OutdatedPeerDialer));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+    let app = router(Arc::new(a.host.clone()));
+    let ui_server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut ws = tokio_tungstenite::connect_async(format!("{url}?token=ui-token"))
+        .await
+        .unwrap()
+        .0;
+
+    // 1. Unary panel RPC (workspace_read_file) -> remote_outdated with plain message
+    send_json(
+        &mut ws,
+        json!({
+            "type": "workspace_read_file",
+            "reqId": "old-read",
+            "clientRequestId": "c-old-read",
+            "cwd": "/repo",
+            "relativePath": "README.md",
+            "threadId": "thr-old",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let read_res = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "old-read"
+    })
+    .await;
+    assert_eq!(read_res["ok"], false, "{read_res}");
+    assert_eq!(read_res["error"]["reason"], "remote_outdated", "{read_res}");
+    let read_msg = read_res["error"]["message"].as_str().unwrap();
+    assert!(read_msg.contains("Mac B"), "{read_res}");
+    assert!(read_msg.contains("older GOAT 2"), "{read_res}");
+
+    // 2. Unary vcs_diff -> error frame with remote_outdated
+    send_json(
+        &mut ws,
+        json!({
+            "type": "vcs_diff",
+            "reqId": "old-diff",
+            "threadId": "thr-old",
+            "scope": "working",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let diff_err = read_until(&mut ws, |v| {
+        v["type"] == "error" && v["reqId"] == "old-diff"
+    })
+    .await;
+    assert_eq!(diff_err["code"], "remote_outdated", "{diff_err}");
+    assert!(
+        diff_err["message"]
+            .as_str()
+            .unwrap()
+            .contains("older GOAT 2"),
+        "{diff_err}"
+    );
+
+    // 3. Streaming subscribe_terminal and subscribe_workspace -> remote_outdated
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_terminal",
+            "subId": "old-sub-term",
+            "terminalId": "t1",
+            "cols": 80,
+            "rows": 24,
+            "threadId": "thr-old",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let sub_term_err = read_until(&mut ws, |v| {
+        v["type"] == "error" && v["subId"] == "old-sub-term"
+    })
+    .await;
+    assert_eq!(sub_term_err["code"], "remote_outdated", "{sub_term_err}");
+    assert!(
+        sub_term_err["message"].as_str().unwrap().contains("Mac B"),
+        "{sub_term_err}"
+    );
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_workspace",
+            "subId": "old-sub-ws",
+            "cwd": "/repo",
+            "directories": [""],
+            "threadId": "thr-old",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let sub_ws_err = read_until(&mut ws, |v| {
+        v["type"] == "error" && v["subId"] == "old-sub-ws"
+    })
+    .await;
+    assert_eq!(sub_ws_err["code"], "remote_outdated", "{sub_ws_err}");
+    assert!(
+        sub_ws_err["message"]
+            .as_str()
+            .unwrap()
+            .contains("older GOAT 2"),
+        "{sub_ws_err}"
+    );
+
+    a.host.shutdown().await;
+    ui_server.abort();
+}
+
+#[tokio::test]
+async fn remote_preparing_worktree_refuses_writes_git_and_terminal() {
+    let mesh = Mesh::new(cfg!(unix)).await;
+    let project_root = tempfile::tempdir().unwrap();
+    git(project_root.path(), &["init", "-q", "-b", "main"]);
+    std::fs::write(project_root.path().join("README.md"), "main-root\n").unwrap();
+    git(project_root.path(), &["add", "."]);
+    git(project_root.path(), &["commit", "-q", "-m", "initial"]);
+    let head_before = git(project_root.path(), &["rev-parse", "HEAD"]);
+    let root_str = project_root.path().to_str().unwrap();
+
+    // Seed a worktree thread on Host B whose worktree is still Preparing (never Ready).
+    let preparing_tid = ThreadId::new("thr-preparing-wt");
+    mesh.b
+        .host
+        .store()
+        .create(
+            &preparing_tid,
+            ThreadCreated {
+                kind: ThreadKind::User,
+                title: "Preparing worktree".into(),
+                project_id: None,
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                workspace: Some(ThreadWorkspace {
+                    mode: ThreadEnvMode::Worktree,
+                    root: root_str.to_owned(),
+                    worktree_path: None,
+                    branch: Some("goat/preparing".into()),
+                    base_ref: Some("main".into()),
+                    managed: true,
+                    preparation: Some(WorktreePreparation::Preparing),
+                    note: None,
+                    repository: None,
+                    same_repository: None,
+                }),
+                client_request_id: None,
+                request_hash: None,
+                engine: EngineConfig {
+                    provider_instance_id: "codex".into(),
+                    model_selection: ModelSelection {
+                        instance_id: "codex".into(),
+                        model: "m".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::ApprovalRequired,
+                    cwd: root_str.to_owned(),
+                    interaction_mode: None,
+                },
+                follow_up_mode: FollowUpMode::Followup,
+            },
+        )
+        .unwrap();
+
+    let mut ws = mesh.connect().await;
+
+    // 1. workspace_write_file refused, main checkout untouched
+    send_json(
+        &mut ws,
+        json!({
+            "type": "workspace_write_file",
+            "reqId": "p-write",
+            "clientRequestId": "pc-write",
+            "cwd": root_str,
+            "relativePath": "README.md",
+            "contents": "corrupted-main\n",
+            "threadId": preparing_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let write_res = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "p-write"
+    })
+    .await;
+    assert_eq!(write_res["ok"], false, "{write_res}");
+    assert_eq!(write_res["error"]["reason"], "not_available", "{write_res}");
+    assert_eq!(
+        std::fs::read_to_string(project_root.path().join("README.md")).unwrap(),
+        "main-root\n"
+    );
+
+    // 2. workspace_read_file & git_status refused
+    send_json(
+        &mut ws,
+        json!({
+            "type": "workspace_read_file",
+            "reqId": "p-read",
+            "clientRequestId": "pc-read",
+            "cwd": root_str,
+            "relativePath": "README.md",
+            "threadId": preparing_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let read_res = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "p-read"
+    })
+    .await;
+    assert_eq!(read_res["ok"], false, "{read_res}");
+    assert_eq!(read_res["error"]["reason"], "not_available", "{read_res}");
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_status",
+            "reqId": "p-gstatus",
+            "clientRequestId": "pc-gstatus",
+            "cwd": root_str,
+            "threadId": preparing_tid.as_str(),
+            "includePr": false,
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let gstatus = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "p-gstatus"
+    })
+    .await;
+    assert_eq!(gstatus["ok"], false, "{gstatus}");
+    assert_eq!(gstatus["error"]["reason"], "not_available", "{gstatus}");
+
+    // 3. git_create_branch & git_run_action refused, main repo HEAD & branch untouched
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_create_branch",
+            "reqId": "p-gbr",
+            "clientRequestId": "pc-gbr",
+            "cwd": root_str,
+            "branch": "should-not-exist",
+            "checkout": true,
+            "threadId": preparing_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let gbr = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "p-gbr"
+    })
+    .await;
+    assert_eq!(gbr["ok"], false, "{gbr}");
+    assert_eq!(gbr["error"]["reason"], "not_available", "{gbr}");
+    assert_eq!(
+        git(project_root.path(), &["branch", "--show-current"]),
+        "main"
+    );
+    assert_eq!(
+        git(project_root.path(), &["rev-parse", "HEAD"]),
+        head_before
+    );
+
+    // 4. terminal_open (both with explicit cwd and without cwd) and terminal_open_tui refused
+    for (req_id, cwd_field) in [("p-term-cwd", Some(root_str)), ("p-term-nocwd", None)] {
+        let mut frame = json!({
+            "type": "terminal_open",
+            "reqId": req_id,
+            "clientRequestId": format!("c-{req_id}"),
+            "threadId": preparing_tid.as_str(),
+            "cols": 80,
+            "rows": 24,
+            "machine": remote_machine()
+        });
+        if let Some(c) = cwd_field {
+            frame["cwd"] = json!(c);
+        }
+        send_json(&mut ws, frame).await;
+        let term_res = read_until(&mut ws, |v| {
+            v["type"] == "command_result" && v["reqId"] == req_id
+        })
+        .await;
+        assert_eq!(term_res["ok"], false, "{term_res}");
+        assert_eq!(term_res["error"]["reason"], "not_available", "{term_res}");
+    }
+    #[cfg(unix)]
+    assert!(mesh.b.core.as_ref().unwrap().run_envs().is_empty());
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "terminal_open_tui",
+            "reqId": "p-tui",
+            "clientRequestId": "pc-tui",
+            "threadId": preparing_tid.as_str(),
+            "cols": 80,
+            "rows": 24,
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let tui_res = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "p-tui"
+    })
+    .await;
+    assert_eq!(tui_res["ok"], false, "{tui_res}");
+    assert_eq!(tui_res["error"]["reason"], "not_available", "{tui_res}");
+
+    // 5. subscribe_workspace refused on /mesh/panel_stream
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_workspace",
+            "subId": "p-sub-ws",
+            "cwd": root_str,
+            "directories": [""],
+            "threadId": preparing_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let sub_ws_err = read_until(&mut ws, |v| {
+        v["type"] == "error" && v["subId"] == "p-sub-ws"
+    })
+    .await;
+    assert_eq!(sub_ws_err["code"], "not_available", "{sub_ws_err}");
+
+    // 6. vcs_diff is refused with not_available (never falls back to main checkout)
+    send_json(
+        &mut ws,
+        json!({
+            "type": "vcs_diff",
+            "reqId": "p-diff",
+            "threadId": preparing_tid.as_str(),
+            "scope": "working",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let diff = read_until(&mut ws, |v| v["type"] == "error" && v["reqId"] == "p-diff").await;
+    assert_eq!(diff["code"], "not_available", "{diff}");
+
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn missing_thread_id_and_revoked_peer_fail_closed() {
+    let mesh = Mesh::new(false).await;
+    let remote_ws = tempfile::tempdir().unwrap();
+    std::fs::write(remote_ws.path().join("note.txt"), "keep\n").unwrap();
+    let remote_tid = start_thread_in(&mesh.b.host, remote_ws.path()).await;
+    let remote_cwd = remote_ws.path().to_str().unwrap();
+
+    let mut ws = mesh.connect().await;
+
+    // 1. Remote workspace_write_file without threadId is refused at frame deserialization (DF3 required threadId)
+    send_json(
+        &mut ws,
+        json!({
+            "type": "workspace_write_file",
+            "reqId": "no-tid-write",
+            "clientRequestId": "c-no-tid-write",
+            "cwd": remote_cwd,
+            "relativePath": "note.txt",
+            "contents": "overwrite\n",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let no_tid_write = read_until(&mut ws, |v| {
+        v["type"] == "error" && v["code"] == "bad_frame"
+    })
+    .await;
+    assert_eq!(no_tid_write["code"], "bad_frame", "{no_tid_write}");
+    assert_eq!(
+        std::fs::read_to_string(remote_ws.path().join("note.txt")).unwrap(),
+        "keep\n"
+    );
+
+    // 1b. Remote workspace_read_file without threadId is refused before dialing peer
+    send_json(
+        &mut ws,
+        json!({
+            "type": "workspace_read_file",
+            "reqId": "no-tid-read",
+            "clientRequestId": "c-no-tid-read",
+            "cwd": remote_cwd,
+            "relativePath": "note.txt",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let no_tid = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "no-tid-read"
+    })
+    .await;
+    assert_eq!(no_tid["ok"], false, "{no_tid}");
+    assert_eq!(no_tid["error"]["reason"], "invalid_request", "{no_tid}");
+
+    // 2. Remote subscribe_workspace & subscribe_terminal without threadId fail closed
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_workspace",
+            "subId": "no-tid-ws",
+            "cwd": remote_cwd,
+            "directories": [""],
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let ws_err = read_until(&mut ws, |v| {
+        v["type"] == "error" && v["subId"] == "no-tid-ws"
+    })
+    .await;
+    assert_eq!(ws_err["code"], "bad_frame", "{ws_err}");
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_terminal",
+            "subId": "no-tid-term",
+            "terminalId": "t1",
+            "cols": 80,
+            "rows": 24,
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let term_err = read_until(&mut ws, |v| {
+        v["type"] == "error" && v["subId"] == "no-tid-term"
+    })
+    .await;
+    assert_eq!(term_err["code"], "bad_frame", "{term_err}");
+
+    // 3. Explicit revocation of node-a fails closed for both RPC and panel_stream
+    mesh.access.revoke_member("node-a");
+    send_json(
+        &mut ws,
+        json!({
+            "type": "workspace_read_file",
+            "reqId": "revoked-read",
+            "clientRequestId": "c-revoked-read",
+            "cwd": remote_cwd,
+            "relativePath": "note.txt",
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let revoked = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "revoked-read"
+    })
+    .await;
+    assert_eq!(revoked["ok"], false, "{revoked}");
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_workspace",
+            "subId": "revoked-ws",
+            "cwd": remote_cwd,
+            "directories": [""],
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let revoked_ws = read_until(&mut ws, |v| {
+        v["type"] == "error" && v["subId"] == "revoked-ws"
+    })
+    .await;
+    assert_eq!(revoked_ws["code"], "remote_unreachable", "{revoked_ws}");
+
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn workspaceless_bot_thread_refuses_remote_read_terminal_and_git() {
+    let mesh = Mesh::new(true).await;
+    let bot_tid = ThreadId::new("bot-no-ws");
+    mesh.b
+        .host
+        .store()
+        .create(
+            &bot_tid,
+            ThreadCreated {
+                kind: ThreadKind::Bot,
+                title: "bot without workspace".into(),
+                project_id: None,
+                bot_id: Some("bot-1".into()),
+                parent: None,
+                launched_by: None,
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                workspace: None,
+                client_request_id: None,
+                request_hash: None,
+                engine: EngineConfig {
+                    provider_instance_id: "codex".into(),
+                    model_selection: ModelSelection {
+                        instance_id: "codex".into(),
+                        model: "m".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::ApprovalRequired,
+                    cwd: String::new(),
+                    interaction_mode: None,
+                },
+                follow_up_mode: FollowUpMode::Followup,
+            },
+        )
+        .unwrap();
+
+    let probe_dir = tempfile::tempdir().unwrap();
+    let probe_cwd = probe_dir.path().to_str().unwrap();
+    let mut ws = mesh.connect().await;
+
+    for (req_id, frame) in [
+        (
+            "bot-read",
+            json!({
+                "type": "workspace_read_file",
+                "reqId": "bot-read",
+                "clientRequestId": "c-bot-read",
+                "cwd": probe_cwd,
+                "relativePath": "a.txt",
+                "threadId": bot_tid.as_str(),
+                "machine": remote_machine()
+            }),
+        ),
+        (
+            "bot-list",
+            json!({
+                "type": "workspace_list_entries",
+                "reqId": "bot-list",
+                "clientRequestId": "c-bot-list",
+                "cwd": probe_cwd,
+                "directoryPath": "",
+                "threadId": bot_tid.as_str(),
+                "machine": remote_machine()
+            }),
+        ),
+        (
+            "bot-term",
+            json!({
+                "type": "terminal_open",
+                "reqId": "bot-term",
+                "clientRequestId": "c-bot-term",
+                "threadId": bot_tid.as_str(),
+                "cols": 80,
+                "rows": 24,
+                "machine": remote_machine()
+            }),
+        ),
+        (
+            "bot-git",
+            json!({
+                "type": "git_status",
+                "reqId": "bot-git",
+                "clientRequestId": "c-bot-git",
+                "cwd": probe_cwd,
+                "threadId": bot_tid.as_str(),
+                "machine": remote_machine()
+            }),
+        ),
+    ] {
+        send_json(&mut ws, frame).await;
+        let reply = read_until(&mut ws, |v| {
+            v["type"] == "command_result" && v["reqId"] == req_id
+        })
+        .await;
+        assert_eq!(
+            reply["ok"], false,
+            "bot thread must refuse {req_id}: {reply}"
+        );
+        assert_eq!(
+            reply["error"]["reason"], "workspace_path_outside_root",
+            "expected workspace_path_outside_root for {req_id}: {reply}"
+        );
+    }
+
+    mesh.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn standalone_remote_terminal_input_before_subscribe_routes_via_rpc() {
+    let mesh = Mesh::new(true).await;
+    let ws_a = tempfile::tempdir().unwrap();
+    let ws_b = tempfile::tempdir().unwrap();
+    let remote_tid = start_thread_in(&mesh.b.host, ws_a.path()).await;
+    let other_tid = start_thread_in(&mesh.b.host, ws_b.path()).await;
+
+    let mut ws = mesh.connect().await;
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "terminal_open",
+            "reqId": "standalone-open",
+            "clientRequestId": "c-standalone-open",
+            "threadId": remote_tid.as_str(),
+            "cols": 80,
+            "rows": 24,
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let opened = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "standalone-open"
+    })
+    .await;
+    assert_eq!(opened["ok"], true, "{opened}");
+    let term_id = opened["value"]["terminal"]["terminalId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Send input and resize BEFORE calling subscribe_terminal (no panel_stream open yet).
+    send_json(
+        &mut ws,
+        json!({
+            "type": "terminal_input",
+            "terminalId": term_id,
+            "data": "echo early\n",
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    send_json(
+        &mut ws,
+        json!({
+            "type": "terminal_resize",
+            "terminalId": term_id,
+            "cols": 110,
+            "rows": 35,
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+
+    let delivered = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let log = mesh.b.core.as_ref().unwrap().log();
+            let has_input = log
+                .iter()
+                .any(|entry| entry == &format!("input {term_id} echo early\n"));
+            let has_resize = log
+                .iter()
+                .any(|entry| entry == &format!("resize {term_id} 110x35"));
+            if has_input && has_resize {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("standalone remote terminal input/resize never reached Host B via /mesh/rpc");
+    assert!(delivered);
+
+    // Cross-thread standalone terminal_input must be refused and emit terminal_error.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "terminal_input",
+            "terminalId": term_id,
+            "data": "should-not-deliver\n",
+            "threadId": other_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let denied = read_until(&mut ws, |v| {
+        v["type"] == "error" && v["code"] == "terminal_error"
+    })
+    .await;
+    assert!(
+        denied["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(&term_id),
+        "{denied}"
+    );
+    assert!(
+        !mesh
+            .b
+            .core
+            .as_ref()
+            .unwrap()
+            .log()
+            .iter()
+            .any(|entry| entry.contains("should-not-deliver")),
+        "cross-thread standalone input must not reach terminal"
+    );
+
+    mesh.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn remote_panel_refuses_symlink_cwd_escape_and_parent_git_repo_above_workspace() {
+    let mesh = Mesh::new(true).await;
+    let outer_repo = tempfile::tempdir().unwrap();
+    git(outer_repo.path(), &["init", "-q", "-b", "main"]);
+    std::fs::write(outer_repo.path().join("outer.txt"), "parent\n").unwrap();
+    let sub_ws = outer_repo.path().join("sub");
+    std::fs::create_dir_all(&sub_ws).unwrap();
+    std::fs::write(sub_ws.join("inside.txt"), "inside\n").unwrap();
+    git(outer_repo.path(), &["add", "."]);
+    git(outer_repo.path(), &["commit", "-q", "-m", "initial outer"]);
+    let head_before = git(outer_repo.path(), &["rev-parse", "HEAD"]);
+
+    let outside_dir = tempfile::tempdir().unwrap();
+    std::fs::write(outside_dir.path().join("secret.txt"), "secret\n").unwrap();
+    let escape_link = sub_ws.join("escape");
+    std::os::unix::fs::symlink(outside_dir.path(), &escape_link).unwrap();
+
+    // Thread's authorized workspace is strictly `outer_repo/sub`.
+    let sub_tid = start_thread_in(&mesh.b.host, &sub_ws).await;
+    let escape_str = escape_link.to_str().unwrap();
+    let sub_str = sub_ws.to_str().unwrap();
+    let mut ws = mesh.connect().await;
+
+    // 1. Symlink cwd escape under sub/escape -> outside_dir is refused for Files and Terminal.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "workspace_list_entries",
+            "reqId": "sym-list",
+            "clientRequestId": "c-sym-list",
+            "cwd": escape_str,
+            "directoryPath": "",
+            "threadId": sub_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let sym_list = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "sym-list"
+    })
+    .await;
+    assert_eq!(sym_list["ok"], false, "{sym_list}");
+    assert_eq!(sym_list["error"]["reason"], "not_allowed", "{sym_list}");
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "terminal_open",
+            "reqId": "sym-term",
+            "clientRequestId": "c-sym-term",
+            "threadId": sub_tid.as_str(),
+            "cwd": escape_str,
+            "cols": 80,
+            "rows": 24,
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let sym_term = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "sym-term"
+    })
+    .await;
+    assert_eq!(sym_term["ok"], false, "{sym_term}");
+    assert_eq!(sym_term["error"]["reason"], "not_allowed", "{sym_term}");
+    assert!(mesh.b.core.as_ref().unwrap().run_envs().is_empty());
+
+    // 2. Git operations in `sub` must refuse because the discovered repo root (`outer_repo`)
+    // is ABOVE the thread's authorized workspace (`outer_repo/sub`).
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_create_branch",
+            "reqId": "parent-git-branch",
+            "clientRequestId": "c-parent-git-branch",
+            "cwd": sub_str,
+            "branch": "escape-branch",
+            "checkout": true,
+            "threadId": sub_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let git_br = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "parent-git-branch"
+    })
+    .await;
+    assert_eq!(git_br["ok"], false, "{git_br}");
+    assert_eq!(git_br["error"]["reason"], "not_allowed", "{git_br}");
+    assert_eq!(
+        git(outer_repo.path(), &["branch", "--show-current"]),
+        "main"
+    );
+    assert_eq!(git(outer_repo.path(), &["rev-parse", "HEAD"]), head_before);
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "list_refs",
+            "reqId": "parent-list-refs",
+            "clientRequestId": "c-parent-list-refs",
+            "cwd": sub_str,
+            "threadId": sub_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let refs = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "parent-list-refs"
+    })
+    .await;
+    assert_eq!(refs["ok"], false, "{refs}");
+    assert_eq!(refs["error"]["reason"], "not_allowed", "{refs}");
+
+    // 3. Remote Changes (`vcs_diff` across staged/unstaged/uncommitted and `vcs_patch`) must
+    // ALSO refuse when the thread's workspace sits inside a parent git repo above `canonical_root` (R2-P1-3).
+    for scope in ["staged", "unstaged", "uncommitted"] {
+        let req_id = format!("parent-vcs-diff-{scope}");
+        send_json(
+            &mut ws,
+            json!({
+                "type": "vcs_diff",
+                "reqId": req_id,
+                "threadId": sub_tid.as_str(),
+                "scope": scope,
+                "machine": remote_machine()
+            }),
+        )
+        .await;
+        let diff_err = read_until(&mut ws, |v| v["type"] == "error" && v["reqId"] == req_id).await;
+        assert_eq!(diff_err["code"], "not_allowed", "{diff_err}");
+    }
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "vcs_patch",
+            "reqId": "parent-vcs-patch",
+            "threadId": sub_tid.as_str(),
+            "from": head_before,
+            "to": head_before,
+            "paths": ["README.md"],
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let patch_err = read_until(&mut ws, |v| {
+        v["type"] == "error" && v["reqId"] == "parent-vcs-patch"
+    })
+    .await;
+    assert_eq!(patch_err["code"], "not_allowed", "{patch_err}");
+
+    mesh.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn remote_terminal_restart_refuses_escaped_saved_cwd() {
+    let mesh = Mesh::new(true).await;
+    let ws_dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let sub_target = ws_dir.path().join("child");
+    std::fs::create_dir(&sub_target).unwrap();
+    let remote_tid = start_thread_in(&mesh.b.host, ws_dir.path()).await;
+    let mut ws = mesh.connect().await;
+
+    // Open terminal inside the authorized child directory first.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "terminal_open",
+            "reqId": "rst-open",
+            "clientRequestId": "c-rst-open",
+            "threadId": remote_tid.as_str(),
+            "cwd": sub_target.to_str().unwrap(),
+            "cols": 80,
+            "rows": 24,
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let opened = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "rst-open"
+    })
+    .await;
+    assert_eq!(opened["ok"], true, "{opened}");
+    let term_id = opened["value"]["terminal"]["terminalId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Now replace `child` with a symlink pointing outside the thread's workspace!
+    std::fs::remove_dir(&sub_target).unwrap();
+    std::os::unix::fs::symlink(outside.path(), &sub_target).unwrap();
+
+    // Remote `terminal_restart` must validate the terminal record's saved CWD and refuse BEFORE closing/reopening.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "terminal_restart",
+            "reqId": "rst-escape",
+            "clientRequestId": "c-rst-escape",
+            "terminalId": term_id,
+            "cols": 80,
+            "rows": 24,
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let rst = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "rst-escape"
+    })
+    .await;
+    assert_eq!(rst["ok"], false, "{rst}");
+    assert_eq!(rst["error"]["reason"], "not_allowed", "{rst}");
+    // Original terminal was never closed or relaunched.
+    let log = mesh.b.core.as_ref().unwrap().log();
+    assert!(
+        !log.iter()
+            .any(|entry| entry.contains("rm ") || entry.contains("kill ")),
+        "refused restart must not close original terminal: {log:?}"
+    );
+
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn n7_threadless_remote_list_refs_routes_over_real_ui_ws() {
+    let mesh = Mesh::new(false).await;
+    let repo = tempfile::tempdir().unwrap();
+    git(repo.path(), &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.path().join("README.md"), "hello\n").unwrap();
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-q", "-m", "initial"]);
+    git(repo.path(), &["checkout", "-q", "-b", "n7-base-branch"]);
+    git(repo.path(), &["checkout", "-q", "main"]);
+    let mut ws = mesh.connect().await;
+
+    // N7 remote worktree base picker sends `list_refs` with `machine` and NO `threadId`.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "list_refs",
+            "reqId": "n7-refs",
+            "clientRequestId": "c-n7-refs",
+            "cwd": repo.path().to_str().unwrap(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let reply = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "n7-refs"
+    })
+    .await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    let refs = reply["value"]["listRefs"]["refs"]
+        .as_array()
+        .expect("listRefs.refs array");
+    assert!(
+        refs.iter().any(|r| r["name"] == "n7-base-branch"),
+        "expected remote branch from Host B, got: {reply}"
+    );
+
+    mesh.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn revoking_peer_discards_queued_terminal_input_before_pty() {
+    let mesh = Mesh::new(true).await;
+    let ws_dir = tempfile::tempdir().unwrap();
+    let remote_tid = start_thread_in(&mesh.b.host, ws_dir.path()).await;
+    let mut ws = mesh.connect().await;
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "terminal_open",
+            "reqId": "rev-open",
+            "clientRequestId": "c-rev-open",
+            "threadId": remote_tid.as_str(),
+            "cols": 80,
+            "rows": 24,
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let opened = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "rev-open"
+    })
+    .await;
+    assert_eq!(opened["ok"], true, "{opened}");
+    let term_id = opened["value"]["terminal"]["terminalId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_terminal",
+            "subId": "rev-sub",
+            "terminalId": term_id,
+            "cols": 80,
+            "rows": 24,
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    send_json(
+        &mut ws,
+        json!({
+            "type": "terminal_input",
+            "terminalId": term_id,
+            "data": "before-revoke\n",
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if mesh
+                .b
+                .core
+                .as_ref()
+                .unwrap()
+                .log()
+                .iter()
+                .any(|e| e == &format!("input {term_id} before-revoke\n"))
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("initial input before revocation should reach Host B PTY");
+
+    // Revoke peer membership while the panel stream is active, then immediately send input.
+    mesh.access.revoke_member("node-a");
+    for i in 0..8 {
+        send_json(
+            &mut ws,
+            json!({
+                "type": "terminal_input",
+                "terminalId": term_id,
+                "data": format!("after-revoke-{i}\n"),
+                "threadId": remote_tid.as_str(),
+                "machine": remote_machine()
+            }),
+        )
+        .await;
+    }
+
+    let closed = read_until(&mut ws, |v| v["type"] == "error" && v["subId"] == "rev-sub").await;
+    assert_eq!(closed["code"], "remote_unreachable", "{closed}");
+
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let log = mesh.b.core.as_ref().unwrap().log();
+    assert!(
+        !log.iter().any(|entry| entry.contains("after-revoke-")),
+        "queued input sent after peer revocation must never reach PTY: {log:?}"
+    );
+
+    mesh.close().await;
+}

@@ -50,6 +50,17 @@ export const noop = () => {};
 export const NO_SUBSCRIBE = () => () => {};
 export const READ_NULL_CARD = (): ThreadCard | null => null;
 export const READ_FALSE = (): boolean => false;
+type RemotePanelsCapClient = { watchRemotePanelsCapability: (cb: (enabled: boolean | null) => void) => () => void };
+const remotePanelsSubscribers = new WeakMap<RemotePanelsCapClient, (cb: () => void) => () => void>();
+export function remotePanelsSubscriber(client: RemotePanelsCapClient | null): (cb: () => void) => () => void {
+  if (!client) return NO_SUBSCRIBE;
+  let sub = remotePanelsSubscribers.get(client);
+  if (!sub) {
+    sub = (cb) => client.watchRemotePanelsCapability(() => cb());
+    remotePanelsSubscribers.set(client, sub);
+  }
+  return sub;
+}
 export const NO_OPTIMISTIC_MESSAGES: ReadonlyArray<ChatMessage> = [];
 export const reportedUndecodable = new Set<string>();
 

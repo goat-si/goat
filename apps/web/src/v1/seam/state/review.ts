@@ -13,6 +13,7 @@ import { createJSONStorage, persist } from "zustand/middleware";
 import type { HostClient } from "../../../host/client.ts";
 import type { VcsListRefsResult } from "@goat2/contracts-rs";
 import type { DiffList, DiffScope } from "../../../host/wire.ts";
+import { useTimelineThreadId } from "../goat2/timeline/threadContext.ts";
 
 /** What GOAT 2 adds to a v1 preview input: which thread and which Changes scope (PRD part3/diff.md section 3). */
 export interface Goat2ReviewScope {
@@ -276,10 +277,12 @@ export const useChangesScopeStore = create<ChangesScopeState>()(
 /** v1 vcsEnvironment.listRefs for the branch base picker (DiffPanel.tsx): the folder's local or remote branches
  * through the host's list_refs (lane R-REF), read again when the folder, kind or query changes. */
 export function useGoat2BranchRefs(
-  input: { readonly cwd: string; readonly refKind: "local" | "remote"; readonly query: string } | null,
+  input: { readonly cwd: string; readonly refKind: "local" | "remote"; readonly query: string; readonly threadId?: string | null } | null,
 ): { readonly data: VcsListRefsResult | null } {
+  const contextThreadId = useTimelineThreadId();
+  const effectiveThreadId = input?.threadId ?? contextThreadId ?? undefined;
   const [data, setData] = useState<VcsListRefsResult | null>(null);
-  const key = input ? JSON.stringify(input) : null;
+  const key = input ? JSON.stringify({ ...input, threadId: effectiveThreadId ?? null }) : null;
   // A host installed after the panel mounted reads the refs then (the list atoms wait for it the same way; review r1).
   const [hostEpoch, setHostEpoch] = useState(0);
   useEffect(() => {
@@ -301,6 +304,7 @@ export function useGoat2BranchRefs(
         includeMatchingRemoteRefs: true,
         refKind: input.refKind,
         ...(input.query.trim().length > 0 ? { query: input.query.trim() } : {}),
+        ...(effectiveThreadId ? { threadId: effectiveThreadId } : {}),
         limit: 100,
       })
       .then((answer) => {

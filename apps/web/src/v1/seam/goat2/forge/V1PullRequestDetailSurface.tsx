@@ -96,6 +96,7 @@ export function V1PullRequestDetailSurface({
         cwd,
         pullRequest: reference,
         includeDetail: true,
+        ...(threadId ? { threadId } : {}),
         ...(forceRefresh ? { refresh: true } : {}),
       })
       .then((loaded) => {
@@ -118,6 +119,7 @@ export function V1PullRequestDetailSurface({
     enabled,
     visible,
     cwd,
+    threadId,
     refKey,
     reference.host,
     reference.repository,

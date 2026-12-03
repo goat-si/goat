@@ -55,7 +55,9 @@ pub const MESH_CAP_SEARCH_THREADS: &str = "search_threads/1";
 pub const MESH_CAP_UI_THREAD_VIEW: &str = "ui_thread_view/1";
 /// Peer populates host-owned `ThreadCard.effectiveCwd` and refuses missing worktrees fail-closed.
 pub const MESH_CAP_EFFECTIVE_CWD: &str = "effective_cwd/1";
-pub const MESH_CAPABILITIES: [&str; 16] = [
+/// Peer serves thread-scoped remote Files, terminal and Git/Version Control operations.
+pub const MESH_CAP_UI_REMOTE_PANELS: &str = "ui_remote_panels/1";
+pub const MESH_CAPABILITIES: [&str; 17] = [
     "cards",
     "host_status",
     "usage",
@@ -72,6 +74,7 @@ pub const MESH_CAPABILITIES: [&str; 16] = [
     MESH_CAP_SEARCH_THREADS,
     MESH_CAP_UI_THREAD_VIEW,
     MESH_CAP_EFFECTIVE_CWD,
+    MESH_CAP_UI_REMOTE_PANELS,
 ];
 
 /// This host's default `mesh_hello` (does not advertise `remote_update/1` unless a live
@@ -108,6 +111,8 @@ pub const MAX_PEER_MUX_IN_FLIGHT: usize = 32;
 pub const PEER_CARDS_PATH: &str = "/mesh/cards";
 /// The peer router's local-only thread stream path.
 pub const PEER_THREAD_PATH: &str = "/mesh/thread";
+/// The peer router's thread-scoped panel streaming path (terminals, workspace watches, PR leases).
+pub const PEER_PANEL_STREAM_PATH: &str = "/mesh/panel_stream";
 
 /// The peer router's live host status RPC path (Pen 2 authenticated members only; never on UI listener).
 pub const PEER_HOST_STATUS_PATH: &str = "/mesh/host_status";
@@ -894,6 +899,10 @@ pub fn peer_router(host: Arc<dyn WsHost>, access: Arc<PeerAccess>, options: WsOp
         .route(PEER_CARDS_PATH, axum::routing::get(upgrade))
         .route(PEER_THREAD_PATH, axum::routing::get(upgrade_thread))
         .route(
+            PEER_PANEL_STREAM_PATH,
+            axum::routing::get(upgrade_panel_stream),
+        )
+        .route(
             PEER_HOST_STATUS_PATH,
             axum::routing::get(upgrade_host_status),
         )
@@ -1214,6 +1223,599 @@ fn thread_peer_allowed(app: &PeerApp, peer: &Peer, device_id: &str) -> bool {
             .access
             .peer_may(&peer.node_id, PeerCapability::ReadThreads)
         && app.host.peer_device_id(&peer.node_id).as_deref() == Some(device_id)
+}
+
+fn panel_peer_allowed(app: &PeerApp, peer: &Peer, device_id: &str) -> bool {
+    !device_id.trim().is_empty()
+        && app
+            .access
+            .peer_may(&peer.node_id, PeerCapability::ControlThreads)
+        && app.host.peer_device_id(&peer.node_id).as_deref() == Some(device_id)
+}
+
+async fn upgrade_panel_stream(
+    State(app): State<PeerApp>,
+    ConnectInfo(PeerAddr(peer)): ConnectInfo<PeerAddr>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let Some(device_id) = app.host.peer_device_id(&peer.node_id) else {
+        return axum::http::StatusCode::FORBIDDEN.into_response();
+    };
+    if !panel_peer_allowed(&app, &peer, &device_id) {
+        return axum::http::StatusCode::FORBIDDEN.into_response();
+    }
+    ws.max_message_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
+        .max_frame_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
+        .on_upgrade(move |socket| panel_stream_connection(socket, app, peer, device_id))
+}
+
+struct PanelPeer<'a> {
+    app: &'a PeerApp,
+    peer: &'a Arc<Peer>,
+    device_id: &'a str,
+}
+
+enum PeerTerminalInput {
+    Write {
+        terminal_id: String,
+        data: Vec<u8>,
+    },
+    Resize {
+        terminal_id: String,
+        cols: u16,
+        rows: u16,
+    },
+}
+
+struct AbortGuard(tokio::task::JoinHandle<()>);
+impl Drop for AbortGuard {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Mirrors local `terminal::ws::Conn`'s stop-on-overflow state machine for `/mesh/panel_stream`:
+/// once the bounded peer input queue fills for a terminal, further writes/resizes for that terminal
+/// are dropped quietly (never delivering a partial command/paste) until a new `SubscribeTerminal`
+/// arrives AND the queue drains.
+struct PeerTerminalInputGate {
+    tx: mpsc::Sender<PeerTerminalInput>,
+    stopped: std::collections::HashSet<String>,
+    resume: std::collections::HashSet<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum PeerEnqueueOutcome {
+    Enqueued,
+    Suppressed,
+    Overflowed,
+}
+
+impl PeerTerminalInputGate {
+    fn new(tx: mpsc::Sender<PeerTerminalInput>) -> Self {
+        Self {
+            tx,
+            stopped: std::collections::HashSet::new(),
+            resume: std::collections::HashSet::new(),
+        }
+    }
+
+    fn drained(&self) -> bool {
+        self.tx.capacity() == self.tx.max_capacity()
+    }
+
+    fn resume_input(&mut self, terminal_id: &str) {
+        if !self.stopped.contains(terminal_id) {
+            return;
+        }
+        if self.drained() {
+            self.stopped.remove(terminal_id);
+            self.resume.remove(terminal_id);
+        } else {
+            self.resume.insert(terminal_id.to_owned());
+        }
+    }
+
+    fn enqueue(&mut self, item: PeerTerminalInput) -> PeerEnqueueOutcome {
+        let id = match &item {
+            PeerTerminalInput::Write { terminal_id, .. }
+            | PeerTerminalInput::Resize { terminal_id, .. } => terminal_id.clone(),
+        };
+        if self.stopped.contains(&id) {
+            if !(self.resume.contains(&id) && self.drained()) {
+                return PeerEnqueueOutcome::Suppressed;
+            }
+            self.stopped.remove(&id);
+            self.resume.remove(&id);
+        }
+        match self.tx.try_send(item) {
+            Ok(()) => PeerEnqueueOutcome::Enqueued,
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                self.stopped.insert(id);
+                PeerEnqueueOutcome::Overflowed
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => PeerEnqueueOutcome::Suppressed,
+        }
+    }
+}
+
+async fn peer_terminal_input_worker(
+    mut rx: mpsc::Receiver<PeerTerminalInput>,
+    app: PeerApp,
+    peer: Arc<Peer>,
+    device_id: String,
+    mut members: tokio::sync::watch::Receiver<BTreeSet<String>>,
+    ctrl_tx: mpsc::UnboundedSender<super::Tagged>,
+) {
+    let allow: crate::terminal::client::FrameGuard = {
+        let app = app.clone();
+        let peer = peer.clone();
+        let device_id = device_id.clone();
+        Arc::new(move || panel_peer_allowed(&app, &peer, &device_id))
+    };
+    loop {
+        if !allow() {
+            break;
+        }
+        let item = tokio::select! {
+            biased;
+            changed = members.changed() => {
+                if changed.is_err() || !allow() {
+                    break;
+                }
+                continue;
+            }
+            next = rx.recv() => match next {
+                Some(item) => item,
+                None => break,
+            },
+        };
+        if !allow() {
+            break;
+        }
+        let Some(service) = app.host.terminals() else {
+            let tid = match &item {
+                PeerTerminalInput::Write { terminal_id, .. }
+                | PeerTerminalInput::Resize { terminal_id, .. } => terminal_id,
+            };
+            let _ = ctrl_tx.send((
+                serde_json::json!({
+                    "type": "error",
+                    "code": "terminal_error",
+                    "message": format!("{tid}: terminals are not available in this host"),
+                }),
+                None,
+            ));
+            continue;
+        };
+        match item {
+            PeerTerminalInput::Write { terminal_id, data } => {
+                let write = service.write_guarded(&terminal_id, &data, allow.clone());
+                tokio::pin!(write);
+                let res = loop {
+                    tokio::select! {
+                        biased;
+                        changed = members.changed() => {
+                            if changed.is_err() || !allow() {
+                                return;
+                            }
+                        }
+                        res = &mut write => break res,
+                    }
+                };
+                if let Err(err) = res
+                    && !matches!(err, crate::terminal::TerminalError::Ended(_))
+                {
+                    let ce = crate::terminal::ws::command_err(err);
+                    let _ = ctrl_tx.send((
+                        serde_json::json!({
+                            "type": "error",
+                            "code": "terminal_error",
+                            "message": format!("{terminal_id}: {}", ce.message),
+                        }),
+                        None,
+                    ));
+                }
+            }
+            PeerTerminalInput::Resize {
+                terminal_id,
+                cols,
+                rows,
+            } => {
+                let resize = service.resize_guarded(&terminal_id, cols, rows, allow.clone());
+                tokio::pin!(resize);
+                let res = loop {
+                    tokio::select! {
+                        biased;
+                        changed = members.changed() => {
+                            if changed.is_err() || !allow() {
+                                return;
+                            }
+                        }
+                        res = &mut resize => break res,
+                    }
+                };
+                if let Err(err) = res
+                    && !matches!(err, crate::terminal::TerminalError::Ended(_))
+                {
+                    let ce = crate::terminal::ws::command_err(err);
+                    let _ = ctrl_tx.send((
+                        serde_json::json!({
+                            "type": "error",
+                            "code": "terminal_error",
+                            "message": format!("{terminal_id}: {}", ce.message),
+                        }),
+                        None,
+                    ));
+                }
+            }
+        }
+    }
+}
+
+async fn write_panel_frame(
+    sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    text: String,
+    target: &PanelPeer<'_>,
+    members: &mut tokio::sync::watch::Receiver<BTreeSet<String>>,
+    timer: &mut tokio::time::Interval,
+    last_seen: Instant,
+) -> bool {
+    let write = sink.send(Message::Text(text.into()));
+    let deadline = tokio::time::sleep(PEER_RPC_WRITE_TIMEOUT);
+    tokio::pin!(write);
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            biased;
+            changed = members.changed() => {
+                if changed.is_err() || !panel_peer_allowed(target.app, target.peer, target.device_id) {
+                    return false;
+                }
+            }
+            _ = &mut deadline => return false,
+            _ = timer.tick() => {
+                if !panel_peer_allowed(target.app, target.peer, target.device_id)
+                    || last_seen.elapsed() >= target.app.options.ping_interval.saturating_mul(3)
+                {
+                    return false;
+                }
+            }
+            result = &mut write => return result.is_ok(),
+        }
+    }
+}
+
+async fn panel_stream_connection(
+    socket: WebSocket,
+    app: PeerApp,
+    peer: Arc<Peer>,
+    device_id: String,
+) {
+    let mut members = app.access.members.subscribe();
+    let (mut sink, mut stream) = socket.split();
+    if !panel_peer_allowed(&app, &peer, &device_id) {
+        let _ = sink.close().await;
+        return;
+    }
+    let Some(machine) = app.host.this_machine() else {
+        let _ = sink.close().await;
+        return;
+    };
+    let (raw_tx, mut rx) = mpsc::unbounded_channel::<super::Outgoing>();
+    let tx = Tx::new(raw_tx, app.options.queue_cap_bytes);
+    send(
+        &tx,
+        HostFrame::MeshHello {
+            hello: hello_for_host(app.host.as_ref()),
+            machine,
+        },
+    );
+    let mut subs: HashMap<String, super::Sub> = HashMap::new();
+    let (terminal_tx, mut terminal_rx) =
+        mpsc::channel::<super::Tagged>(crate::terminal::ws::TERMINAL_FRAMES);
+    let mut terminal_conn = crate::terminal::ws::Conn::new(terminal_tx);
+    let mut files_conn = crate::files::ws::Conn::default();
+    let (terminal_ctrl_tx, mut terminal_ctrl_rx) = mpsc::unbounded_channel::<super::Tagged>();
+    let (peer_input_tx, peer_input_rx) =
+        mpsc::channel::<PeerTerminalInput>(crate::terminal::ws::INPUT_QUEUE);
+    let mut peer_input_gate = PeerTerminalInputGate::new(peer_input_tx);
+    let _peer_input_guard = AbortGuard(tokio::spawn(peer_terminal_input_worker(
+        peer_input_rx,
+        app.clone(),
+        peer.clone(),
+        device_id.clone(),
+        app.access.members.subscribe(),
+        terminal_ctrl_tx.clone(),
+    )));
+    let mut verified_terminals: HashMap<String, goat2_contracts::ThreadId> = HashMap::new();
+    let mut last_seen = Instant::now();
+    let mut timer = tokio::time::interval_at(
+        tokio::time::Instant::now() + app.options.ping_interval,
+        app.options.ping_interval,
+    );
+    let panel_peer = PanelPeer {
+        app: &app,
+        peer: &peer,
+        device_id: &device_id,
+    };
+    loop {
+        if !panel_peer_allowed(&app, &peer, &device_id) {
+            break;
+        }
+        tokio::select! {
+            biased;
+            changed = members.changed() => {
+                if changed.is_err() || !panel_peer_allowed(&app, &peer, &device_id) { break; }
+            }
+            incoming = stream.next() => {
+                let Some(Ok(msg)) = incoming else { break };
+                last_seen = Instant::now();
+                match msg {
+                    Message::Text(text) => match serde_json::from_str::<ClientFrame>(&text) {
+                        Ok(ClientFrame::SubscribeTerminal { sub_id, terminal_id, after, cols, rows, thread_id: Some(tid), machine: None }) => {
+                            if !subs.contains_key(&sub_id) && subs.len() >= MAX_PEER_SUBSCRIPTIONS {
+                                error(&tx, Some(sub_id), None, "bad_frame", "too many panel subscriptions on this stream");
+                                continue;
+                            }
+                            if let Err(err) = super::remote_panel::validate_peer_terminal_owner(&*app.host, &tid, &terminal_id).await {
+                                error(&tx, Some(sub_id), None, &err.reason, &err.message);
+                                continue;
+                            }
+                            verified_terminals.insert(terminal_id.clone(), tid);
+                            peer_input_gate.resume_input(&terminal_id);
+                            subs.remove(&sub_id);
+                            let mut spawn_sub = |id: String, handle: tokio::task::JoinHandle<()>, live: Option<Arc<std::sync::atomic::AtomicBool>>| {
+                                subs.insert(id, super::Sub::new(handle, None, live));
+                            };
+                            let _ = crate::terminal::ws::handle(
+                                ClientFrame::SubscribeTerminal { sub_id, terminal_id, after, cols, rows, thread_id: None, machine: None },
+                                &app.host,
+                                &terminal_ctrl_tx,
+                                &mut terminal_conn,
+                                &mut spawn_sub,
+                            );
+                        }
+                        Ok(ClientFrame::TerminalInput { terminal_id, data, thread_id: Some(tid), machine: None }) => {
+                            if let Some(problem) = crate::terminal::ws::input_problem(&data) {
+                                error(&tx, None, None, "terminal_error", format!("{terminal_id}: {problem}"));
+                                continue;
+                            }
+                            if verified_terminals.get(&terminal_id) != Some(&tid) {
+                                if let Err(err) = super::remote_panel::validate_peer_terminal_owner(&*app.host, &tid, &terminal_id).await {
+                                    error(&tx, None, None, "terminal_error", format!("{terminal_id}: {}", err.message));
+                                    continue;
+                                }
+                                verified_terminals.insert(terminal_id.clone(), tid);
+                            }
+                            if !panel_peer_allowed(&app, &peer, &device_id) {
+                                break;
+                            }
+                            if matches!(
+                                peer_input_gate.enqueue(PeerTerminalInput::Write {
+                                    terminal_id: terminal_id.clone(),
+                                    data: data.into_bytes(),
+                                }),
+                                PeerEnqueueOutcome::Overflowed
+                            ) {
+                                error(
+                                    &tx,
+                                    None,
+                                    None,
+                                    "terminal_error",
+                                    format!("{terminal_id}{}", crate::terminal::ws::INPUT_OVERFLOW),
+                                );
+                            }
+                        }
+                        Ok(ClientFrame::TerminalResize { terminal_id, cols, rows, thread_id: Some(tid), machine: None }) => {
+                            if let Some(problem) = crate::terminal::ws::grid_problem(cols, rows) {
+                                error(&tx, None, None, "terminal_error", format!("{terminal_id}: {problem}"));
+                                continue;
+                            }
+                            if verified_terminals.get(&terminal_id) != Some(&tid) {
+                                if let Err(err) = super::remote_panel::validate_peer_terminal_owner(&*app.host, &tid, &terminal_id).await {
+                                    error(&tx, None, None, "terminal_error", format!("{terminal_id}: {}", err.message));
+                                    continue;
+                                }
+                                verified_terminals.insert(terminal_id.clone(), tid);
+                            }
+                            if !panel_peer_allowed(&app, &peer, &device_id) {
+                                break;
+                            }
+                            if matches!(
+                                peer_input_gate.enqueue(PeerTerminalInput::Resize {
+                                    terminal_id: terminal_id.clone(),
+                                    cols,
+                                    rows,
+                                }),
+                                PeerEnqueueOutcome::Overflowed
+                            ) {
+                                error(
+                                    &tx,
+                                    None,
+                                    None,
+                                    "terminal_error",
+                                    format!("{terminal_id}{}", crate::terminal::ws::INPUT_OVERFLOW),
+                                );
+                            }
+                        }
+                        Ok(ClientFrame::SubscribeWorkspace { sub_id, cwd, directories, thread_id: Some(tid), machine: None }) => {
+                            if !subs.contains_key(&sub_id) && subs.len() >= MAX_PEER_SUBSCRIPTIONS {
+                                error(&tx, Some(sub_id), None, "bad_frame", "too many panel subscriptions on this stream");
+                                continue;
+                            }
+                            let ws = match super::remote_panel::validate_peer_thread_cwd(
+                                &*app.host,
+                                &tid,
+                                Some(&cwd),
+                                super::remote_panel::WorkspaceAccess::Read,
+                            )
+                            .await
+                            {
+                                Ok(Some(ws)) => ws,
+                                Ok(None) => {
+                                    error(&tx, Some(sub_id), None, "not_available", "Thread has no workspace folder.");
+                                    continue;
+                                }
+                                Err(err) => {
+                                    error(&tx, Some(sub_id), None, &err.reason, &err.message);
+                                    continue;
+                                }
+                            };
+                            let mut spawn_sub = |id: String, handle: tokio::task::JoinHandle<()>, live: Option<Arc<std::sync::atomic::AtomicBool>>| {
+                                subs.insert(id, super::Sub::new(handle, None, live));
+                            };
+                            let _ = crate::files::ws::handle(
+                                ClientFrame::SubscribeWorkspace { sub_id, cwd: ws.canonical_cwd, directories, thread_id: None, machine: None },
+                                &app.host,
+                                &terminal_ctrl_tx,
+                                &mut files_conn,
+                                &mut spawn_sub,
+                            );
+                        }
+                        Ok(ClientFrame::SubscribePullRequest { sub_id, cwd, pull_request, thread_id: Some(tid), machine: None }) => {
+                            if !subs.contains_key(&sub_id) && subs.len() >= MAX_PEER_SUBSCRIPTIONS {
+                                error(&tx, Some(sub_id), None, "bad_frame", "too many panel subscriptions on this stream");
+                                continue;
+                            }
+                            let ws = match super::remote_panel::validate_peer_thread_cwd(
+                                &*app.host,
+                                &tid,
+                                Some(cwd.as_str()),
+                                super::remote_panel::WorkspaceAccess::Read,
+                            )
+                            .await
+                            {
+                                Ok(Some(ws)) => ws,
+                                Ok(None) => {
+                                    error(&tx, Some(sub_id), None, "not_available", "Thread has no workspace folder.");
+                                    continue;
+                                }
+                                Err(err) => {
+                                    error(&tx, Some(sub_id), None, &err.reason, &err.message);
+                                    continue;
+                                }
+                            };
+                            if let Err(err) = super::remote_panel::validate_peer_git_repo_boundary(&ws).await {
+                                error(&tx, Some(sub_id), None, &err.reason, &err.message);
+                                continue;
+                            }
+                            subs.remove(&sub_id);
+                            match app.host.forge() {
+                                Some(forge) => {
+                                    let host = app.host.clone();
+                                    let sub_tx = tx.tagged();
+                                    let live = sub_tx.live.clone();
+                                    let id = sub_id.clone();
+                                    let cwd_path = std::path::PathBuf::from(ws.canonical_cwd);
+                                    let handle = tokio::spawn(async move {
+                                        crate::forge::ws::serve_pull_request_subscription(
+                                            host,
+                                            forge,
+                                            id,
+                                            cwd_path,
+                                            pull_request,
+                                            Some(tid),
+                                            move |frame| send(&sub_tx, frame),
+                                        )
+                                        .await
+                                    });
+                                    subs.insert(sub_id, super::Sub::new(handle, None, live));
+                                }
+                                None => error(&tx, Some(sub_id), None, "not_available", "forge is not available on this host"),
+                            }
+                        }
+                        Ok(ClientFrame::Unsubscribe { sub_id }) => {
+                            let mut spawn_sub = |_: String, _: tokio::task::JoinHandle<()>, _: Option<Arc<std::sync::atomic::AtomicBool>>| {};
+                            let _ = crate::files::ws::handle(
+                                ClientFrame::Unsubscribe { sub_id: sub_id.clone() },
+                                &app.host,
+                                &terminal_ctrl_tx,
+                                &mut files_conn,
+                                &mut spawn_sub,
+                            );
+                            subs.remove(&sub_id);
+                        }
+                        Ok(ClientFrame::Pong { .. }) => {}
+                        Ok(_) | Err(_) => error(&tx, None, None, "bad_frame", "not available to a peer"),
+                    },
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+            out = rx.recv() => {
+                let Some(out) = out else { break };
+                let len = out.len();
+                if out.retired() {
+                    tx.queued.fetch_sub(len, std::sync::atomic::Ordering::SeqCst);
+                    tx.sent.fetch_add(len as u64, std::sync::atomic::Ordering::SeqCst);
+                    continue;
+                }
+                let ok = write_panel_frame(
+                    &mut sink,
+                    out.into_text(),
+                    &panel_peer,
+                    &mut members,
+                    &mut timer,
+                    last_seen,
+                )
+                .await;
+                tx.queued.fetch_sub(len, std::sync::atomic::Ordering::SeqCst);
+                tx.sent.fetch_add(len as u64, std::sync::atomic::Ordering::SeqCst);
+                if !ok { break; }
+                last_seen = Instant::now();
+            }
+            Some((value, live)) = terminal_rx.recv() => {
+                if !super::retired(&live) {
+                    let ok = write_panel_frame(
+                        &mut sink,
+                        super::within_frame_cap(value.to_string()),
+                        &panel_peer,
+                        &mut members,
+                        &mut timer,
+                        last_seen,
+                    )
+                    .await;
+                    if !ok { break; }
+                    last_seen = Instant::now();
+                }
+            }
+            Some((value, live)) = terminal_ctrl_rx.recv() => {
+                if !super::retired(&live) {
+                    let ok = write_panel_frame(
+                        &mut sink,
+                        super::within_frame_cap(value.to_string()),
+                        &panel_peer,
+                        &mut members,
+                        &mut timer,
+                        last_seen,
+                    )
+                    .await;
+                    if !ok { break; }
+                    last_seen = Instant::now();
+                }
+            }
+            _ = timer.tick() => {
+                if last_seen.elapsed() >= app.options.ping_interval.saturating_mul(3) { break; }
+                let Ok(ping) = serde_json::to_string(&HostFrame::Ping { at: crate::util::now_rfc3339() }) else {
+                    break;
+                };
+                if !write_panel_frame(
+                    &mut sink,
+                    ping,
+                    &panel_peer,
+                    &mut members,
+                    &mut timer,
+                    last_seen,
+                )
+                .await {
+                    break;
+                }
+            }
+        }
+    }
+    drop(subs);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), sink.close()).await;
 }
 
 async fn upgrade_thread(
@@ -1558,7 +2160,7 @@ async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
         tokio::time::Instant::now() + app.options.ping_interval,
         app.options.ping_interval,
     );
-    let mut in_flight = Vec::<tokio::task::AbortHandle>::new();
+    let mut in_flight = Vec::<(tokio::task::AbortHandle, PeerCapability)>::new();
 
     loop {
         tokio::select! {
@@ -1589,9 +2191,20 @@ async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
                                 continue;
                             }
                         };
-                        // Person-origin thread control needs ControlThreads (full peers only);
+                        // Person-origin thread control and panel operations need ControlThreads (full peers only);
                         // agent-origin operations keep the remote-dispatch gate.
-                        let is_ui_control = matches!(&req.body, crate::mcp::remote_dispatch::PeerRpcBody::UiThreadControl { .. });
+                        let is_ui_control = matches!(
+                            &req.body,
+                            crate::mcp::remote_dispatch::PeerRpcBody::UiThreadControl { .. }
+                                | crate::mcp::remote_dispatch::PeerRpcBody::UiThreadPanel { .. }
+                        );
+                        let is_mutating_ui_control = match &req.body {
+                            crate::mcp::remote_dispatch::PeerRpcBody::UiThreadControl { .. } => true,
+                            crate::mcp::remote_dispatch::PeerRpcBody::UiThreadPanel { frame } => {
+                                super::remote_panel::is_mutating_panel_frame(frame)
+                            }
+                            _ => false,
+                        };
                         let capability = if is_ui_control {
                             PeerCapability::ControlThreads
                         } else {
@@ -1628,7 +2241,9 @@ async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
                         let tx = out_tx.clone();
                         let handle = tokio::spawn(async move {
                             let _permit = permit;
-                            let resp = host.handle_peer_rpc_with_access(&peer, req, &access).await;
+                            let resp =
+                                Box::pin(host.handle_peer_rpc_with_access(&peer, req, &access))
+                                    .await;
                             let encoded = match serde_json::to_string(&resp) {
                                 Ok(s) if s.len() <= goat2_contracts::limits::HOST_FRAME_MAX_BYTES => s,
                                 Ok(_) => serde_json::to_string(&PeerRpcResponse::err(
@@ -1643,12 +2258,12 @@ async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
                             };
                             let _ = tokio::time::timeout(PEER_RPC_WRITE_TIMEOUT, tx.send(encoded)).await;
                         }).abort_handle();
-                        in_flight.retain(|h| !h.is_finished());
+                        in_flight.retain(|(h, _)| !h.is_finished());
                         // A person command already admitted must finish its local dedupe record even
                         // if this stream closes before the reply. Otherwise a same-key retry of a
                         // stop or answer could execute twice after an uncertain outcome.
-                        if !is_ui_control {
-                            in_flight.push(handle);
+                        if !is_mutating_ui_control {
+                            in_flight.push((handle, capability));
                         }
                     }
                     Message::Close(_) => break,
@@ -1663,9 +2278,14 @@ async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
                     tracing::info!(node = %peer.node_id, "peer left the mesh: its rpc stream is closed");
                     break;
                 }
-                if !app.access.peer_may(&peer.node_id, PeerCapability::RemoteDispatch) {
-                    for handle in in_flight.drain(..) { handle.abort(); }
-                }
+                in_flight.retain(|(handle, cap)| {
+                    if app.access.peer_may(&peer.node_id, *cap) {
+                        true
+                    } else {
+                        handle.abort();
+                        false
+                    }
+                });
             }
             _ = timer.tick() => {
                 if last_seen.elapsed() >= app.options.ping_interval.saturating_mul(3) {
@@ -1679,7 +2299,7 @@ async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
             }
         }
     }
-    for h in in_flight {
+    for (h, _) in in_flight {
         h.abort();
     }
     writer.abort();
@@ -2194,5 +2814,70 @@ async fn search_connection(
             tracing::info!(node = %peer.node_id, "peer lost search_threads access mid-query: closing stream");
             let _ = tokio::time::timeout(std::time::Duration::from_secs(1), socket.close()).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod peer_terminal_gate_tests {
+    use super::*;
+
+    #[test]
+    fn peer_terminal_input_gate_stops_on_overflow_and_resumes_only_after_drain() {
+        let (tx, mut rx) = mpsc::channel::<PeerTerminalInput>(2);
+        let mut gate = PeerTerminalInputGate::new(tx);
+
+        assert_eq!(
+            gate.enqueue(PeerTerminalInput::Write {
+                terminal_id: "t1".into(),
+                data: b"part1".to_vec(),
+            }),
+            PeerEnqueueOutcome::Enqueued
+        );
+        assert_eq!(
+            gate.enqueue(PeerTerminalInput::Write {
+                terminal_id: "t1".into(),
+                data: b"part2".to_vec(),
+            }),
+            PeerEnqueueOutcome::Enqueued
+        );
+        // 3rd frame overflows: latches stopped state and triggers one INPUT_OVERFLOW notice.
+        assert_eq!(
+            gate.enqueue(PeerTerminalInput::Write {
+                terminal_id: "t1".into(),
+                data: b"part3".to_vec(),
+            }),
+            PeerEnqueueOutcome::Overflowed
+        );
+
+        // Even if one slot frees up, trailing newline MUST remain suppressed (never partial paste!).
+        let _ = rx.try_recv().unwrap();
+        assert_eq!(
+            gate.enqueue(PeerTerminalInput::Write {
+                terminal_id: "t1".into(),
+                data: b"\n".to_vec(),
+            }),
+            PeerEnqueueOutcome::Suppressed
+        );
+
+        // Resubscribe before full drain marks resume pending; still suppressed until fully drained.
+        gate.resume_input("t1");
+        assert_eq!(
+            gate.enqueue(PeerTerminalInput::Write {
+                terminal_id: "t1".into(),
+                data: b"still-blocked".to_vec(),
+            }),
+            PeerEnqueueOutcome::Suppressed
+        );
+
+        // Once completely drained, the next input after resume_input succeeds.
+        let _ = rx.try_recv().unwrap();
+        assert!(gate.drained());
+        assert_eq!(
+            gate.enqueue(PeerTerminalInput::Write {
+                terminal_id: "t1".into(),
+                data: b"fresh-cmd\n".to_vec(),
+            }),
+            PeerEnqueueOutcome::Enqueued
+        );
     }
 }

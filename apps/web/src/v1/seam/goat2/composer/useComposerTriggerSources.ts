@@ -567,7 +567,9 @@ export function useComposerTriggerSources(
   const cards = useOptionalHostCards(cardsOverride, trigger?.kind === "path");
   const threadMachine = useRemoteThreadMachine(threadId);
   const draft = useNewThreadDraft();
-  const machine = threadMachine ?? (threadId ? findThreadCard(cards, threadId)?.machine : draft.machine) ?? null;
+  const resolvedThreadMachine = threadMachine ?? (threadId ? findThreadCard(cards, threadId)?.machine : null) ?? null;
+  const draftMachine = threadId ? null : draft.machine;
+  const machine = resolvedThreadMachine ?? draftMachine;
   const resolvedPullRequestScope = resolvePullRequestSearchScope({
     pullRequestScope,
     pullRequestCwd,
@@ -584,6 +586,7 @@ export function useComposerTriggerSources(
     locale,
   });
   const localCwd = machine ? null : cwd;
+  const fileSearchScopeKey = resolvedThreadMachine?.nodeId;
   const { liveSettings } = useHostSettingsFeed({
     onLiveFrame: (next, activeClient) => {
       syncGlobalSkillsSettingsFromHost(activeClient, next);
@@ -612,18 +615,21 @@ export function useComposerTriggerSources(
   // Default host-backed search port wired to client.workspaceSearchEntries.
   const defaultPort = useMemo<WorkspacePathSearchPort | null>(() => {
     if (!client || typeof client.workspaceSearchEntries !== "function") return null;
+    const scope = threadId
+      ? { threadId, ...(resolvedThreadMachine ? { machine: resolvedThreadMachine } : {}) }
+      : undefined;
     return createHostWorkspacePathSearchPort(
-      (searchInput) => client.workspaceSearchEntries(searchInput, threadId ? { threadId } : undefined),
-      { throwOnError: true },
+      (searchInput) => client.workspaceSearchEntries(searchInput, scope),
+      { throwOnError: true, ...(fileSearchScopeKey ? { scopeKey: fileSearchScopeKey } : {}) },
     );
-  }, [client, threadId]);
+  }, [client, threadId, resolvedThreadMachine, fileSearchScopeKey]);
 
   const activePort = pathSearchPort ?? defaultPort;
 
   // `@` workspace files/folders async search state (debounced + cancellable).
   const [pathResult, setPathResult] = useState<{ entries: ReadonlyArray<WorkspacePathEntry>; target: { cwd: string; query: string } | null }>({ entries: [], target: null });
   const [pathLoading, setPathLoading] = useState(false);
-  const [pathError, setPathError] = useState(false);
+  const [pathError, setPathError] = useState<string | null>(null);
   const [pathRetryNonce, setPathRetryNonce] = useState(0);
   const pathRetryActiveRef = useRef(false);
 
@@ -642,7 +648,7 @@ export function useComposerTriggerSources(
     excludeSideChats: true,
   });
   const shouldSearchFiles =
-    !machine && isPathTrigger &&
+    !draftMachine && isPathTrigger &&
     (parsedAtQuery?.prefix === null || parsedAtQuery?.prefix === "file");
   const pathQuery = shouldSearchFiles ? (parsedAtQuery?.query ?? "") : "";
 
@@ -650,7 +656,7 @@ export function useComposerTriggerSources(
     if (!shouldSearchFiles || !cwd || !activePort) {
       setPathResult({ entries: [], target: null });
       setPathLoading(false);
-      setPathError(false);
+      setPathError(null);
       return;
     }
 
@@ -658,7 +664,7 @@ export function useComposerTriggerSources(
     const normalizedPathQuery = normalizePathSearchQuery(pathQuery);
     const isRetry = pathRetryActiveRef.current;
     pathRetryActiveRef.current = false;
-    const cachedEntry = hostWorkspaceSearchCache.get(hostSearchCacheKey(cwd, normalizedPathQuery));
+    const cachedEntry = hostWorkspaceSearchCache.get(hostSearchCacheKey(cwd, normalizedPathQuery, fileSearchScopeKey));
     const hasWarmCache =
       !isRetry &&
       cachedEntry !== undefined &&
@@ -666,7 +672,7 @@ export function useComposerTriggerSources(
     const delayMs = isRetry || hasWarmCache ? 0 : 80;
     setPathLoading(true);
     if (!isRetry) {
-      setPathError(false);
+      setPathError(null);
     }
 
     const timer = setTimeout(() => {
@@ -675,13 +681,14 @@ export function useComposerTriggerSources(
         .then((res) => {
           if (controller.signal.aborted) return;
           setPathResult({ entries: res.entries, target: { cwd, query: normalizedPathQuery } });
-          setPathError(false);
+          setPathError(null);
           setPathLoading(false);
         })
-        .catch(() => {
+        .catch((err: unknown) => {
           if (controller.signal.aborted) return;
           setPathResult({ entries: [], target: null });
-          setPathError(true);
+          const message = err instanceof Error && err.message.trim().length > 0 ? err.message.trim() : "";
+          setPathError(message && message !== "Workspace search failed." ? message : "__generic__");
           setPathLoading(false);
         });
     }, delayMs);
@@ -690,14 +697,14 @@ export function useComposerTriggerSources(
       clearTimeout(timer);
       controller.abort();
     };
-  }, [shouldSearchFiles, cwd, pathQuery, activePort, pathRetryNonce]);
+  }, [shouldSearchFiles, cwd, pathQuery, activePort, pathRetryNonce, fileSearchScopeKey]);
 
   const needsSkills =
     trigger?.kind === "skill" ||
     trigger?.kind === "path" ||
     (trigger?.kind === "slash-command" && showSkillsInSlashMenu);
   const needsComputerUseTargets =
-    isPathTrigger && shouldFetchComputerUseTargets(trigger.query);
+    !machine && isPathTrigger && shouldFetchComputerUseTargets(trigger.query);
 
   // Lazy-refresh skill catalogs (30s TTL) and CUA targets (5s TTL, NEVER on bare `@`).
   useEffect(() => {
@@ -755,7 +762,7 @@ export function useComposerTriggerSources(
     [];
 
   const items = useMemo<ReadonlyArray<ComposerTriggerItem>>(() => {
-    if (!trigger || (trigger.kind === "path" && machine)) return [];
+    if (!trigger || (trigger.kind === "path" && draftMachine)) return [];
     const usageLookup = (id: string) => mentionUsageSnapshot[id] ?? getMentionUsage(id);
     switch (trigger.kind) {
       case "path":
@@ -820,7 +827,7 @@ export function useComposerTriggerSources(
     }
   }, [
     trigger,
-    machine,
+    draftMachine,
     cwd,
     pathResult,
     browserTabs,
@@ -865,7 +872,7 @@ export function useComposerTriggerSources(
     resolvedPullRequestScope.kind === "local" &&
     (currentPr.showSearching || currentPr.retrying);
   const isLoading =
-    !(machine && isPathTrigger) &&
+    !(draftMachine && isPathTrigger) &&
     ((shouldSearchFiles && pathLoading) ||
       (needsSkills && skillsLoading) ||
       cuaLoading ||
@@ -880,8 +887,8 @@ export function useComposerTriggerSources(
           quietPending: pullRequests === undefined && currentPr.quietPending,
           locale,
         })
-      : machine && isPathTrigger
-        ? remoteSurfaceMessage("File search", machine)
+      : draftMachine && isPathTrigger
+        ? remoteSurfaceMessage("File search", draftMachine)
         : defaultEmptyMessage(
             trigger?.kind ?? null,
             trigger?.query ?? "",
@@ -893,11 +900,11 @@ export function useComposerTriggerSources(
     resolvedPullRequestScope.kind === "local" &&
     pullRequests === undefined &&
     currentPr.error !== undefined;
-  const fileSearchFailed = prQuery === null && !machine && shouldSearchFiles && pathError;
-  const threadSearchFailed = prQuery === null && !machine && threadSearch.failed;
+  const fileSearchFailed = prQuery === null && !draftMachine && shouldSearchFiles && pathError !== null;
+  const threadSearchFailed = prQuery === null && !draftMachine && threadSearch.failed;
   const threadSearchPartial =
     prQuery === null &&
-    !machine &&
+    !draftMachine &&
     !threadSearchFailed &&
     !threadSearch.loading &&
     threadSearch.unavailableHosts.length > 0;
@@ -907,7 +914,9 @@ export function useComposerTriggerSources(
         ? currentPr.error
         : undefined
       : fileSearchFailed
-        ? webT("composer.search.filesFailed", undefined, locale)
+        ? resolvedThreadMachine && pathError && pathError !== "__generic__"
+          ? pathError
+          : webT("composer.search.filesFailed", undefined, locale)
         : threadSearchFailed
           ? webT("composer.search.threadsFailed", undefined, locale)
           : threadSearchPartial
@@ -921,6 +930,7 @@ export function useComposerTriggerSources(
     threadSearchPartial,
     cwd,
     pathQuery,
+    fileSearchScopeKey,
     retryPullRequests: currentPr.retry,
     retryThreadSearch: threadSearch.retrySearch,
     retryFailedThreadPeers: threadSearch.retryFailedPeers,
@@ -932,6 +942,7 @@ export function useComposerTriggerSources(
     threadSearchPartial,
     cwd,
     pathQuery,
+    fileSearchScopeKey,
     retryPullRequests: currentPr.retry,
     retryThreadSearch: threadSearch.retrySearch,
     retryFailedThreadPeers: threadSearch.retryFailedPeers,
@@ -944,7 +955,7 @@ export function useComposerTriggerSources(
     if (ctx.fileSearchFailed) {
       if (ctx.cwd) {
         hostWorkspaceSearchCache.delete(
-          hostSearchCacheKey(ctx.cwd, normalizePathSearchQuery(ctx.pathQuery)),
+          hostSearchCacheKey(ctx.cwd, normalizePathSearchQuery(ctx.pathQuery), ctx.fileSearchScopeKey),
         );
       }
       pathRetryActiveRef.current = true;

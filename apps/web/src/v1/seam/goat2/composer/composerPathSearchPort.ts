@@ -36,14 +36,15 @@ interface CachedHostWorkspaceSearch {
 
 export const hostWorkspaceSearchCache = new Map<string, CachedHostWorkspaceSearch>();
 
-export function hostSearchCacheKey(cwd: string, trimmedQuery: string): string {
-  return `${cwd}\0${trimmedQuery}`;
+export function hostSearchCacheKey(cwd: string, trimmedQuery: string, scopeKey?: string): string {
+  return scopeKey ? `${scopeKey}\0${cwd}\0${trimmedQuery}` : `${cwd}\0${trimmedQuery}`;
 }
 
 export type WorkspaceSearchEntriesFn = (
   input: ProjectSearchEntriesInput,
 ) => Promise<{
   readonly ok: boolean;
+  readonly error?: { readonly message?: string };
   readonly value?: {
     readonly workspaceSearchEntries?: {
       readonly entries: ReadonlyArray<{
@@ -69,6 +70,7 @@ export function createHostWorkspacePathSearchPort(
     readonly maxCacheEntries?: number;
     readonly now?: () => number;
     readonly throwOnError?: boolean;
+    readonly scopeKey?: string;
   },
 ): WorkspacePathSearchPort {
   const limit = Math.max(1, options?.limit ?? HOST_WORKSPACE_SEARCH_LIMIT);
@@ -79,6 +81,7 @@ export function createHostWorkspacePathSearchPort(
   );
   const now = options?.now ?? (() => Date.now());
   const throwOnError = options?.throwOnError === true;
+  const scopeKey = options?.scopeKey;
 
   return {
     async search({ cwd, query, signal }): Promise<WorkspacePathSearchResult> {
@@ -88,7 +91,7 @@ export function createHostWorkspacePathSearchPort(
       }
 
       const trimmedQuery = query.trim().slice(0, HOST_WORKSPACE_SEARCH_MAX_QUERY_CHARS);
-      const cacheKey = hostSearchCacheKey(cwd, trimmedQuery);
+      const cacheKey = hostSearchCacheKey(cwd, trimmedQuery, scopeKey);
       const cached = hostWorkspaceSearchCache.get(cacheKey);
       if (cached && now() - cached.fetchedAt < cacheTtlMs) {
         return {
@@ -117,7 +120,7 @@ export function createHostWorkspacePathSearchPort(
       const payload = res.ok ? res.value?.workspaceSearchEntries : undefined;
       if (!payload || !Array.isArray(payload.entries)) {
         if (throwOnError) {
-          throw new Error("Workspace search failed.");
+          throw new Error(res.error?.message || "Workspace search failed.");
         }
         return { entries: [], truncated: false };
       }

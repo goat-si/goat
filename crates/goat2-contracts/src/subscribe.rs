@@ -1918,6 +1918,14 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "crate::GitRefName")]
         base_ref: Option<crate::GitRefName>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// The patch of some files between two commits a `vcs_diff` answer named (`from`, `to`);
     /// `paths` are repository-relative, a renamed file lists its old and new path. Answer:
@@ -1934,6 +1942,14 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         ignore_whitespace: Option<bool>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Start a terminal for a thread (lane P3-T). `cwd` defaults to the thread's folder, `shell`
     /// (program and arguments) to the machine's shell. Answer: `command_result` with `terminal`.
@@ -1953,6 +1969,14 @@ pub enum ClientFrame {
         shell: Option<Vec<String>>,
         cols: u16,
         rows: u16,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Hand an idle thread's engine session to its interactive CLI in a terminal.
     /// Answer: `command_result` with `terminal`.
@@ -1966,6 +1990,14 @@ pub enum ClientFrame {
         thread_id: ThreadId,
         cols: u16,
         rows: u16,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// A thread's terminals, live and ended. Answer: `command_result` with `terminals`. Reading and
     /// `terminal_close` are idempotent by nature; the open commands dedupe their `clientRequestId`.
@@ -1977,6 +2009,14 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// End a terminal this GOAT owns.
     TerminalClose {
@@ -1987,6 +2027,22 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         terminal_id: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Clear a terminal this GOAT owns (v1 `terminal.clear`): its buffered output is dropped and every
     /// view starts again from empty (`terminal_output` with `reset`); nothing is sent to the program.
@@ -1999,6 +2055,22 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         terminal_id: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Restart a terminal this GOAT owns (v1 `terminal.restart`): its program ends and starts again in
     /// the same folder with the same arguments at `cols`x`rows`, with empty history. herdr-core never
@@ -2015,6 +2087,22 @@ pub enum ClientFrame {
         terminal_id: String,
         cols: u16,
         rows: u16,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// List a folder's Git branches and remote-tracking refs (v1 `vcs.listRefs`; the fields after
     /// the ids are v1 `VcsListRefsInput`, git.ts:146-157 @ 916b5ccc1b2). Answer: `command_result`
@@ -2058,6 +2146,14 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "u32", range(min = 1, max = 200))]
         limit: Option<u32>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
         /// Target peer machine; omit (or name this machine) to list refs locally.
         #[serde(
             default,
@@ -2092,6 +2188,14 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "bool")]
         include_pr: Option<bool>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Run a local Git commit / push / create-PR stacked action (P3-G; v1 `git.runStackedAction`,
     /// `packages/contracts/src/git.ts:126-136,314-341` @ 916b5ccc1b2). Answer: `command_result`
@@ -2148,6 +2252,14 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "crate::GitCwdOnlyIntent")]
         cwd_only_intent: Option<crate::GitCwdOnlyIntent>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Create a local Git branch from an optional start point (default `HEAD`), optionally checking
     /// it out (default `true`; v1 `vcs.createRef`, `packages/contracts/src/git.ts:189-199`).
@@ -2181,6 +2293,14 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "crate::GitCwdOnlyIntent")]
         cwd_only_intent: Option<crate::GitCwdOnlyIntent>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Switch to an existing local Git branch or materialize & track a remote-tracking branch
     /// (v1 `vcs.switchRef`, `packages/contracts/src/git.ts:201-205,324-327`). Answer:
@@ -2206,6 +2326,14 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "crate::GitCwdOnlyIntent")]
         cwd_only_intent: Option<crate::GitCwdOnlyIntent>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Delete a local Git branch (`-d` by default, `-D` when `force: true`), refusing current,
     /// default, and worktree-checked-out branches. Answer: `command_result` with
@@ -2235,6 +2363,14 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "crate::GitCwdOnlyIntent")]
         cwd_only_intent: Option<crate::GitCwdOnlyIntent>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Probe forge providers and authentication status on this host (P3-G; `forge.providers`).
     /// Answer: `command_result` with `forgeProviders`. Read outside the command lock.
@@ -2251,6 +2387,22 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "crate::ProjectText")]
         cwd: Option<crate::ProjectText>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     #[serde(deserialize_with = "closed_pull_request_list")]
     #[schemars(extend("additionalProperties" = false))]
@@ -2285,6 +2437,22 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "crate::PullRequestListCursor")]
         cursor: Option<crate::PullRequestListCursor>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Read one pull request summary or full detail + checks through the host forge service
     /// (P3-G). Answer: `command_result` with `pullRequest` (and `pullRequestDetail` when
@@ -2308,6 +2476,22 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "bool")]
         refresh: Option<bool>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Read a thread's linked pull request summary (and optional detail), refreshing when asked
     /// (P3-G; PR chip in thread header). Answer: `command_result` with `threadPullRequest`.
@@ -2326,6 +2510,14 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "bool")]
         refresh: Option<bool>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Link a pull request to a thread without replacing sibling linked pull requests.
     /// Answer: `command_result` with `threadPullRequest`.
@@ -2344,6 +2536,14 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "String", length(min = 1, max = 2048))]
         url: Option<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Unlink one pull request from a thread, preserving any other linked pull requests.
     /// Answer: `command_result` with `threadPullRequest`.
@@ -2358,6 +2558,14 @@ pub enum ClientFrame {
         client_request_id: String,
         thread_id: ThreadId,
         pull_request: crate::PullRequestRef,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Open a visibility lease on a pull request surface (P3-G): emits `pull_request_changed` on
     /// initial read, on push/PR-create invalidation, and on the v1 check/detail polling cadence
@@ -2374,6 +2582,14 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "ThreadId")]
         thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Search thread titles and finished messages (P5-S; v1 `orchestration.searchThreads`,
     /// threadSearch.ts:15-53 @ 916b5ccc1b2). Answer: `command_result` with `searchThreads`,
@@ -2481,6 +2697,22 @@ pub enum ClientFrame {
         after: Option<crate::terminal::TerminalCursor>,
         cols: u16,
         rows: u16,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Keys or pasted text, terminal-encoded. No `command_result` (keystrokes are high-rate); a
     /// failure comes back as an `error` frame naming the terminal.
@@ -2490,6 +2722,22 @@ pub enum ClientFrame {
     TerminalInput {
         terminal_id: String,
         data: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// The view's size in cells (cols 1..=1000, rows 1..=500). No `command_result`, as
     /// `terminal_input`.
@@ -2497,6 +2745,22 @@ pub enum ClientFrame {
         terminal_id: String,
         cols: u16,
         rows: u16,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// List one folder of a workspace (lane P3-F; v1 `projects.listEntries` with `directoryPath`).
     /// `cwd` is the workspace root (absolute, `~` allowed); `directoryPath` is relative to it, `""`
@@ -2750,6 +3014,22 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         cwd: crate::ProjectText,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Search a workspace's file and folder names (lane P3-F; GOAT 1 `projects.searchEntries`,
     /// `WorkspaceEntries.search` @ 916b5ccc1b2): for the composer's `@` mentions and the Files tab's
@@ -2845,6 +3125,22 @@ pub enum ClientFrame {
         sub_id: String,
         cwd: String,
         directories: Vec<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     Pong {
         at: String,
@@ -5835,6 +6131,11 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         workspace_files_thread_scope: bool,
+        /// This host routes remote-thread Files, terminal and Git/Version Control frames to the
+        /// thread's owning machine over authenticated peer links.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_panels: bool,
         /// This host forwards `mark_read` naming another machine to that machine (a host before this
         /// field ignores `machine` and would mark a same-id local thread). Omitted when false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -7590,6 +7891,7 @@ type ListRefsFields = (
     Option<crate::VcsRefKind>,
     Option<bool>,
     Option<u32>,
+    Option<ThreadId>,
     Option<crate::MachineRef>,
 );
 /// `list_refs` is closed like the frames above, and `limit` must be 1..=200 (v1 git.ts:153-155).
@@ -7614,6 +7916,8 @@ fn closed_list_refs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ListRefsFi
         refresh: Option<bool>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         limit: Option<u32>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
         #[serde(default, deserialize_with = "closed_optional_machine_ref")]
         machine: Option<crate::MachineRef>,
     }
@@ -7634,6 +7938,7 @@ fn closed_list_refs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ListRefsFi
         r.ref_kind,
         r.refresh,
         r.limit,
+        r.thread_id,
         r.machine,
     ))
 }
@@ -7675,6 +7980,7 @@ type GitStatusFields = (
     crate::ProjectText,
     Option<ThreadId>,
     Option<bool>,
+    Option<crate::MachineRef>,
 );
 fn closed_git_status<'de, D: serde::Deserializer<'de>>(d: D) -> Result<GitStatusFields, D::Error> {
     #[derive(Deserialize)]
@@ -7689,6 +7995,8 @@ fn closed_git_status<'de, D: serde::Deserializer<'de>>(d: D) -> Result<GitStatus
         thread_id: Option<ThreadId>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         include_pr: Option<bool>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
     }
     let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
     Ok((
@@ -7697,6 +8005,7 @@ fn closed_git_status<'de, D: serde::Deserializer<'de>>(d: D) -> Result<GitStatus
         r.cwd,
         r.thread_id,
         r.include_pr,
+        r.machine,
     ))
 }
 
@@ -7716,6 +8025,7 @@ type GitRunActionFields = (
     Option<bool>,
     Option<ThreadId>,
     Option<crate::GitCwdOnlyIntent>,
+    Option<crate::MachineRef>,
 );
 fn closed_git_run_action<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -7749,6 +8059,8 @@ fn closed_git_run_action<'de, D: serde::Deserializer<'de>>(
         thread_id: Option<ThreadId>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         cwd_only_intent: Option<crate::GitCwdOnlyIntent>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
     }
     let invalid = || serde::de::Error::custom("invalid client frame");
     let r = Raw::deserialize(d).map_err(|_| invalid())?;
@@ -7804,6 +8116,7 @@ fn closed_git_run_action<'de, D: serde::Deserializer<'de>>(
         r.pr_draft,
         r.thread_id,
         r.cwd_only_intent,
+        r.machine,
     ))
 }
 
@@ -7817,6 +8130,7 @@ type GitCreateBranchFields = (
     Option<bool>,
     Option<ThreadId>,
     Option<crate::GitCwdOnlyIntent>,
+    Option<crate::MachineRef>,
 );
 fn closed_git_create_branch<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -7838,6 +8152,8 @@ fn closed_git_create_branch<'de, D: serde::Deserializer<'de>>(
         thread_id: Option<ThreadId>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         cwd_only_intent: Option<crate::GitCwdOnlyIntent>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
     }
     let invalid = || serde::de::Error::custom("invalid client frame");
     let r = Raw::deserialize(d).map_err(|_| invalid())?;
@@ -7855,6 +8171,7 @@ fn closed_git_create_branch<'de, D: serde::Deserializer<'de>>(
         r.checkout,
         r.thread_id,
         r.cwd_only_intent,
+        r.machine,
     ))
 }
 
@@ -7865,6 +8182,7 @@ type GitCheckoutBranchFields = (
     String,
     Option<ThreadId>,
     Option<crate::GitCwdOnlyIntent>,
+    Option<crate::MachineRef>,
 );
 fn closed_git_checkout_branch<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -7882,6 +8200,8 @@ fn closed_git_checkout_branch<'de, D: serde::Deserializer<'de>>(
         thread_id: Option<ThreadId>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         cwd_only_intent: Option<crate::GitCwdOnlyIntent>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
     }
     let invalid = || serde::de::Error::custom("invalid client frame");
     let r = Raw::deserialize(d).map_err(|_| invalid())?;
@@ -7893,6 +8213,7 @@ fn closed_git_checkout_branch<'de, D: serde::Deserializer<'de>>(
         branch,
         r.thread_id,
         r.cwd_only_intent,
+        r.machine,
     ))
 }
 
@@ -7904,6 +8225,7 @@ type GitDeleteBranchFields = (
     Option<bool>,
     Option<ThreadId>,
     Option<crate::GitCwdOnlyIntent>,
+    Option<crate::MachineRef>,
 );
 fn closed_git_delete_branch<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -7923,6 +8245,8 @@ fn closed_git_delete_branch<'de, D: serde::Deserializer<'de>>(
         thread_id: Option<ThreadId>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         cwd_only_intent: Option<crate::GitCwdOnlyIntent>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
     }
     let invalid = || serde::de::Error::custom("invalid client frame");
     let r = Raw::deserialize(d).map_err(|_| invalid())?;
@@ -7935,10 +8259,17 @@ fn closed_git_delete_branch<'de, D: serde::Deserializer<'de>>(
         r.force,
         r.thread_id,
         r.cwd_only_intent,
+        r.machine,
     ))
 }
 
-type ForgeProvidersFields = (String, String, Option<crate::ProjectText>);
+type ForgeProvidersFields = (
+    String,
+    String,
+    Option<crate::ProjectText>,
+    Option<ThreadId>,
+    Option<crate::MachineRef>,
+);
 fn closed_forge_providers<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<ForgeProvidersFields, D::Error> {
@@ -7951,11 +8282,16 @@ fn closed_forge_providers<'de, D: serde::Deserializer<'de>>(
         client_request_id: String,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         cwd: Option<crate::ProjectText>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
     }
     let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
-    Ok((r.req_id, r.client_request_id, r.cwd))
+    Ok((r.req_id, r.client_request_id, r.cwd, r.thread_id, r.machine))
 }
 
+#[allow(clippy::type_complexity)]
 type PullRequestListFields = (
     String,
     String,
@@ -7967,6 +8303,8 @@ type PullRequestListFields = (
     crate::PullRequestInvolvement,
     u8,
     Option<crate::PullRequestListCursor>,
+    Option<ThreadId>,
+    Option<crate::MachineRef>,
 );
 fn closed_pull_request_list<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -7990,6 +8328,10 @@ fn closed_pull_request_list<'de, D: serde::Deserializer<'de>>(
         limit: u8,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         cursor: Option<crate::PullRequestListCursor>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
     }
     let invalid = || serde::de::Error::custom("invalid client frame");
     let r = Raw::deserialize(d).map_err(|_| invalid())?;
@@ -8036,9 +8378,12 @@ fn closed_pull_request_list<'de, D: serde::Deserializer<'de>>(
         r.involvement,
         r.limit,
         r.cursor,
+        r.thread_id,
+        r.machine,
     ))
 }
 
+#[allow(clippy::type_complexity)]
 type PullRequestGetFields = (
     String,
     String,
@@ -8046,6 +8391,8 @@ type PullRequestGetFields = (
     crate::PullRequestRef,
     Option<bool>,
     Option<bool>,
+    Option<ThreadId>,
+    Option<crate::MachineRef>,
 );
 fn closed_pull_request_get<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -8070,6 +8417,10 @@ fn closed_pull_request_get<'de, D: serde::Deserializer<'de>>(
         include_detail: Option<bool>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         refresh: Option<bool>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
     }
     let invalid = || serde::de::Error::custom("invalid client frame");
     let r = Raw::deserialize(d).map_err(|_| invalid())?;
@@ -8088,10 +8439,18 @@ fn closed_pull_request_get<'de, D: serde::Deserializer<'de>>(
         pr,
         r.include_detail,
         r.refresh,
+        r.thread_id,
+        r.machine,
     ))
 }
 
-type ThreadPullRequestFields = (String, String, ThreadId, Option<bool>);
+type ThreadPullRequestFields = (
+    String,
+    String,
+    ThreadId,
+    Option<bool>,
+    Option<crate::MachineRef>,
+);
 fn closed_thread_pull_request<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<ThreadPullRequestFields, D::Error> {
@@ -8105,9 +8464,17 @@ fn closed_thread_pull_request<'de, D: serde::Deserializer<'de>>(
         thread_id: ThreadId,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         refresh: Option<bool>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
     }
     let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
-    Ok((r.req_id, r.client_request_id, r.thread_id, r.refresh))
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.thread_id,
+        r.refresh,
+        r.machine,
+    ))
 }
 
 /// Validate a client-supplied pull request URL against `pr`: requires `https://`, matching
@@ -8160,6 +8527,7 @@ type LinkThreadPullRequestFields = (
     ThreadId,
     crate::PullRequestRef,
     Option<String>,
+    Option<crate::MachineRef>,
 );
 fn closed_link_thread_pull_request<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -8182,6 +8550,8 @@ fn closed_link_thread_pull_request<'de, D: serde::Deserializer<'de>>(
         pull_request: RawPrRef,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         url: Option<String>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
     }
     let invalid = || serde::de::Error::custom("invalid client frame");
     let r = Raw::deserialize(d).map_err(|_| invalid())?;
@@ -8198,10 +8568,23 @@ fn closed_link_thread_pull_request<'de, D: serde::Deserializer<'de>>(
     {
         return Err(serde::de::Error::custom("invalid pull request url"));
     }
-    Ok((r.req_id, r.client_request_id, r.thread_id, pr, r.url))
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.thread_id,
+        pr,
+        r.url,
+        r.machine,
+    ))
 }
 
-type UnlinkThreadPullRequestFields = (String, String, ThreadId, crate::PullRequestRef);
+type UnlinkThreadPullRequestFields = (
+    String,
+    String,
+    ThreadId,
+    crate::PullRequestRef,
+    Option<crate::MachineRef>,
+);
 fn closed_unlink_thread_pull_request<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<UnlinkThreadPullRequestFields, D::Error> {
@@ -8221,6 +8604,8 @@ fn closed_unlink_thread_pull_request<'de, D: serde::Deserializer<'de>>(
         client_request_id: String,
         thread_id: ThreadId,
         pull_request: RawPrRef,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
     }
     let invalid = || serde::de::Error::custom("invalid client frame");
     let r = Raw::deserialize(d).map_err(|_| invalid())?;
@@ -8232,7 +8617,7 @@ fn closed_unlink_thread_pull_request<'de, D: serde::Deserializer<'de>>(
     if !valid_pr_ref(&pr) {
         return Err(invalid());
     }
-    Ok((r.req_id, r.client_request_id, r.thread_id, pr))
+    Ok((r.req_id, r.client_request_id, r.thread_id, pr, r.machine))
 }
 
 type SubscribePullRequestFields = (
@@ -8240,6 +8625,7 @@ type SubscribePullRequestFields = (
     crate::ProjectText,
     crate::PullRequestRef,
     Option<ThreadId>,
+    Option<crate::MachineRef>,
 );
 fn closed_subscribe_pull_request<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -8260,6 +8646,8 @@ fn closed_subscribe_pull_request<'de, D: serde::Deserializer<'de>>(
         pull_request: RawPrRef,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
     }
     let invalid = || serde::de::Error::custom("invalid client frame");
     let r = Raw::deserialize(d).map_err(|_| invalid())?;
@@ -8271,7 +8659,7 @@ fn closed_subscribe_pull_request<'de, D: serde::Deserializer<'de>>(
     if !valid_pr_ref(&pr) {
         return Err(invalid());
     }
-    Ok((r.sub_id, r.cwd, pr, r.thread_id))
+    Ok((r.sub_id, r.cwd, pr, r.thread_id, r.machine))
 }
 
 /// A workspace file path as v1 checks it: non-empty and at most
@@ -8477,9 +8865,17 @@ fn closed_workspace_asset_url<'de, D: serde::Deserializer<'de>>(
     ))
 }
 
+type WorkspaceGitStatusFields = (
+    String,
+    String,
+    crate::ProjectText,
+    Option<ThreadId>,
+    Option<crate::MachineRef>,
+);
+
 fn closed_workspace_git_status<'de, D: serde::Deserializer<'de>>(
     d: D,
-) -> Result<(String, String, crate::ProjectText), D::Error> {
+) -> Result<WorkspaceGitStatusFields, D::Error> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Raw {
@@ -8488,9 +8884,13 @@ fn closed_workspace_git_status<'de, D: serde::Deserializer<'de>>(
         #[serde(deserialize_with = "client_frame_id")]
         client_request_id: String,
         cwd: crate::ProjectText,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
     }
     let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
-    Ok((r.req_id, r.client_request_id, r.cwd))
+    Ok((r.req_id, r.client_request_id, r.cwd, r.thread_id, r.machine))
 }
 
 type WorkspaceSearchEntriesFields = (

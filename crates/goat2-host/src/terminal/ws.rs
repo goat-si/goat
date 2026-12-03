@@ -27,9 +27,9 @@ pub(crate) type Tx = mpsc::UnboundedSender<crate::ws::Tagged>;
 /// Bytes per `terminal_output` frame while replaying the buffer.
 const REPLAY_CHUNK: usize = 64 << 10;
 /// Keystroke and resize frames waiting for the core, per connection.
-const INPUT_QUEUE: usize = 1024;
+pub(crate) const INPUT_QUEUE: usize = 1024;
 /// The one notice of an overflow episode, after the terminal id (web `TERMINAL_INPUT_OVERFLOW`).
-const INPUT_OVERFLOW: &str =
+pub(crate) const INPUT_OVERFLOW: &str =
     ": input dropped: the terminal core is not keeping up; type or paste it again";
 /// How long a stream waits for a kept terminal's new shell before it looks again.
 const RESTART_WAIT: Duration = if cfg!(test) {
@@ -125,7 +125,7 @@ pub(crate) fn grid_problem(cols: u16, rows: u16) -> Option<&'static str> {
 
 /// v1's input bounds, counted in UTF-16 units like a JavaScript string. The message never
 /// repeats the data: it may be a password.
-fn input_problem(data: &str) -> Option<&'static str> {
+pub(crate) fn input_problem(data: &str) -> Option<&'static str> {
     if data.is_empty() {
         Some("terminal input is empty")
     } else if data.len() > limits::TERMINAL_INPUT_MAX_UTF16
@@ -150,7 +150,7 @@ pub(crate) fn summary(info: TerminalInfo) -> TerminalSummary {
     }
 }
 
-fn command_err(e: TerminalError) -> CommandError {
+pub(crate) fn command_err(e: TerminalError) -> CommandError {
     command_error(reason(&e), e.to_string())
 }
 
@@ -227,6 +227,7 @@ pub(crate) fn handle(
             shell,
             cols,
             rows,
+            ..
         } => {
             let (host, tx) = (host.clone(), tx.clone());
             tokio::spawn(async move {
@@ -287,6 +288,7 @@ pub(crate) fn handle(
             terminal_id,
             cols,
             rows,
+            ..
         } => {
             let (host, tx) = (host.clone(), tx.clone());
             tokio::spawn(async move {
@@ -314,6 +316,7 @@ pub(crate) fn handle(
             after,
             cols,
             rows,
+            ..
         } => {
             if let Some(problem) = grid_problem(cols, rows) {
                 error(tx, Some(sub_id), &terminal_id, problem);
@@ -335,7 +338,9 @@ pub(crate) fn handle(
             let handle = tokio::spawn(stream(service, out, after, cols, rows));
             spawn_sub(sub_id, handle, Some(live));
         }
-        ClientFrame::TerminalInput { terminal_id, data } => {
+        ClientFrame::TerminalInput {
+            terminal_id, data, ..
+        } => {
             if let Some(problem) = input_problem(&data) {
                 error(tx, None, &terminal_id, problem);
                 return None;
@@ -351,6 +356,7 @@ pub(crate) fn handle(
             terminal_id,
             cols,
             rows,
+            ..
         } => {
             if let Some(problem) = grid_problem(cols, rows) {
                 error(tx, None, &terminal_id, problem);
@@ -400,13 +406,34 @@ fn frame_req_id(frame: &ClientFrame) -> Option<String> {
 
 /// `terminal_restart`: the checks of `terminal_open`, then the restarted terminal (a new id) with
 /// the environment `terminal_open` gives its thread.
-async fn restart(
+pub(crate) async fn restart(
     host: &dyn WsHost,
     service: &TerminalService,
     client_request_id: &str,
     terminal_id: &str,
     cols: u16,
     rows: u16,
+) -> Result<CommandValue, CommandError> {
+    restart_in_cwd(
+        host,
+        service,
+        client_request_id,
+        terminal_id,
+        cols,
+        rows,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn restart_in_cwd(
+    host: &dyn WsHost,
+    service: &TerminalService,
+    client_request_id: &str,
+    terminal_id: &str,
+    cols: u16,
+    rows: u16,
+    cwd_override: Option<&str>,
 ) -> Result<CommandValue, CommandError> {
     if client_request_id.is_empty() {
         return Err(command_error(
@@ -418,10 +445,17 @@ async fn restart(
         return Err(command_error(Reason::InvalidRequest, problem));
     }
     let (info, deduped) = service
-        .restart_once(client_request_id, terminal_id, cols, rows, |thread_id| {
-            let card = host.store().card(&ThreadId::from(thread_id));
-            workspace_env_for_data_dir(card.and_then(|card| card.workspace), service.data_dir())
-        })
+        .restart_once_in_cwd(
+            client_request_id,
+            terminal_id,
+            cols,
+            rows,
+            cwd_override,
+            |thread_id| {
+                let card = host.store().card(&ThreadId::from(thread_id));
+                workspace_env_for_data_dir(card.and_then(|card| card.workspace), service.data_dir())
+            },
+        )
         .await
         .map_err(command_err)?;
     Ok(CommandValue {

@@ -755,6 +755,7 @@ pub fn take_frame(
             // Every call reads the repository now (no snapshot cache), so refresh changes nothing.
             refresh: _,
             client_request_id: _,
+            thread_id: _,
         } => Ok((
             req_id,
             machine,

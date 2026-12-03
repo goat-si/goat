@@ -576,6 +576,17 @@ pub trait WsHost: Send + Sync + 'static {
     fn peer_dialer(&self) -> Option<Arc<dyn crate::mcp::remote_dispatch::PeerDialer>> {
         None
     }
+    /// Forward one thread-scoped remote panel frame (Files, terminal, Git/VCS) to `machine`.
+    async fn remote_panel_rpc(
+        &self,
+        _machine: &goat2_contracts::MachineRef,
+        _frame: goat2_contracts::ClientFrame,
+    ) -> Result<(serde_json::Value, goat2_contracts::MachineRef), CommandError> {
+        Err(command_error(
+            Reason::NotAvailable,
+            "remote panels are not available on this host",
+        ))
+    }
     /// The live fleet snapshot (lane C's fleet frame; stage A: this device alone, lane R-E).
     /// None = not known yet (the feed waits); Err = the feed is off on this host, with the reason.
     /// Wakes with [WsHost::watch_host_status].
@@ -723,7 +734,7 @@ pub trait WsHost: Send + Sync + 'static {
         &self,
         peer: &crate::ws::peer::Peer,
         request: crate::mcp::remote_dispatch::PeerRpcRequest,
-        _access: &crate::ws::peer::PeerAccess,
+        _access: &Arc<crate::ws::peer::PeerAccess>,
     ) -> crate::mcp::remote_dispatch::PeerRpcResponse {
         self.handle_peer_rpc(peer, request).await
     }

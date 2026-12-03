@@ -238,6 +238,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // machine is missing for a moment and must show as opening, never as a new-thread draft.
   const snap = useHostSelector((s) => ({ cards: s.state.cards, cardsCaughtUp: cardsSettled(s.state), fromCache: s.fromCache, connection: s.connection }));
   const selected = ui.threadId ? snap.cards[ui.threadId] ?? null : null;
+  const selectedKey = selected ? threadKey(selected.id, selected.machine) : null;
   const manualUnread = useManualUnreadThreads();
   const markUnreadRef = useRef<(id: string) => void>(() => {});
   useEffect(() => {
@@ -422,7 +423,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const threadComposer = useMainComposer(ui.threadId ?? NEW_THREAD_COMPOSER);
   // P3-T: the header's terminal button is v1's "Toggle terminal drawer" (PanelLayoutControls) on the drawer state the
   // mod+j binding toggles (V1ThreadTerminal), with v1's shortcut label.
-  const terminalDrawer = useThreadTerminalDrawer(selected?.id ?? null, effectiveWritableThreadCwd(selected).cwd);
+  const terminalDrawer = useThreadTerminalDrawer(selectedKey, effectiveWritableThreadCwd(selected).cwd);
   const [workspaceRow, setWorkspaceRow] = useState<HTMLDivElement | null>(null);
   // G34: the open thread's composer area, measured by the terminal drawer for its height cap (v1 composerReservedHeight).
   const [composerArea, setComposerArea] = useState<HTMLDivElement | null>(null);
@@ -685,24 +686,24 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       })}
       panel={btn("Toggle right panel", rightPanel.toggle, { "aria-pressed": rightPanel.open, "data-right-panel-toggle": "", title: "Toggle right panel" })}
       sideChat={sideChatAvailable ? <V1SideChatToggle pressed={sideChatShown} onToggle={sideChats.toggleSideChat} shortcutLabel={sideChatShortcutLabel} /> : null}
-      threadPanel={selected ? <V1ThreadDetailsPopover key={selected.id} threadId={selected.id} card={selected} cards={snap.cards} /> : !opening ? <NewThreadDetailsToggle /> : undefined}
+      threadPanel={selected && selectedKey ? <V1ThreadDetailsPopover key={selectedKey} threadId={selectedKey} card={selected} cards={snap.cards} /> : !opening ? <NewThreadDetailsToggle /> : undefined}
       header={selected ? <ThreadHeaderBreadcrumb project={threadProjectLabel(selected, hostProjects.projects)} title={nativePlace ? (nativeAgent ? agentName(nativeAgent) : "Agent") : selected.title} parent={nativePlace ? { threadId: threadKey(selected.id, selected.machine), title: selected.title } : selected.parent ? { threadId: threadKey(selected.parent.threadId, selected.machine), title: snap.cards[threadKey(selected.parent.threadId, selected.machine)]?.title ?? "Parent thread" } : null} onOpenThread={open} /> : null}
-      headerActions={selected ? (
+      headerActions={selected && selectedKey ? (
         <>
           <V1ThreadPrChip
-            key={`pr-chip:${selected.id}:${effectiveThreadCwd(selected)}`}
-            threadId={selected.id}
+            key={`pr-chip:${selectedKey}:${effectiveThreadCwd(selected)}`}
+            threadId={selectedKey}
             cwd={effectiveThreadCwd(selected)}
-            onOpenPullRequest={(summary) => openThreadPullRequest(selected.id, summary)}
+            onOpenPullRequest={(summary) => openThreadPullRequest(selectedKey, summary)}
           />
           <V1GitActionsControl
-            key={`git-actions:${selected.id}:${effectiveWritableThreadCwd(selected).cwd}`}
-            threadId={selected.id}
+            key={`git-actions:${selectedKey}:${effectiveWritableThreadCwd(selected).cwd}`}
+            threadId={selectedKey}
             gitCwd={effectiveWritableThreadCwd(selected).cwd}
             displayMode="toolbar"
             workspaceMutationId={`${selected.activeRunId ?? selected.latestRunCompletedAt ?? ""}`}
-            onOpenChanges={() => toggleThreadDiffPanel(selected.id)}
-            onOpenPullRequest={(summary) => openThreadPullRequest(selected.id, summary)}
+            onOpenChanges={() => toggleThreadDiffPanel(selectedKey)}
+            onOpenPullRequest={(summary) => openThreadPullRequest(selectedKey, summary)}
           />
         </>
       ) : null}
@@ -723,11 +724,11 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           ? <div data-thread-opening="" role="status" style={{ alignItems: "center", color: "var(--goat2-faint, #8F8F8F)", display: "flex", flex: 1, fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, justifyContent: "center", minHeight: 0 }}>
               {snap.connection === "closed" ? "Not connected to GOAT host" : "Updating"}
             </div>
-          : selected === null
+          : selected === null || selectedKey === null
           ? <NewThreadCanvas key="new"><ThreadColumn card={null} cards={snap.cards} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} /></NewThreadCanvas>
-          : <V1StartedThreadCanvas key={threadKey(selected.id, selected.machine)} threadId={selected.id} card={selected} cards={snap.cards}
-              agents={<V1AgentsDetailsSection threadId={selected.id} card={selected} cards={snap.cards} onOpenThread={open} />}>
-            <ThreadColumn card={selected} cards={snap.cards} onStarted={open} onDeleteThread={() => deleteThread(selected.id)} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} hidden={nativePlace !== null} composerAreaRef={setComposerArea}
+          : <V1StartedThreadCanvas key={selectedKey} threadId={selectedKey} card={selected} cards={snap.cards}
+              agents={<V1AgentsDetailsSection threadId={selectedKey} card={selected} cards={snap.cards} onOpenThread={open} />}>
+            <ThreadColumn card={selected} cards={snap.cards} onStarted={open} onDeleteThread={() => deleteThread(selectedKey)} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} hidden={nativePlace !== null} composerAreaRef={setComposerArea}
             {...(sideChatAvailable ? { onSideCommand: (prompt: string, contextRecords?: ReadonlyArray<ComposerContextRecord>) => {
               // "/side <question>" asks in a new Side tab; plain "/side" goes to the last one (PRD part3/side-chat.md section 5).
               if (prompt === "") { sideChats.showSideChat(); return true; }
@@ -739,7 +740,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           </V1StartedThreadCanvas>}
         </div>
         {nativePlace && <div style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column" }}>{nativeAgent ? <NativeAgentView key={nativeAgent.key} initial={nativeAgent} client={client} providers={providers ?? []} onParent={() => setUi({ nativeAgent: null })} /> : <div role="status">{nativeHistoryError ?? (panelAgents.complete ? "Agent activity is unavailable" : "Loading agent activity…")}</div>}</div>}
-        <V1ThreadTerminal threadId={selected?.id ?? null} cwd={effectiveWritableThreadCwd(selected).cwd} composerArea={composerArea} />
+        <V1ThreadTerminal threadId={selectedKey} cwd={effectiveWritableThreadCwd(selected).cwd} composerArea={composerArea} />
       </div>} />
     </V1StartedThreadDetailsProvider>
   );
@@ -1400,7 +1401,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   const triggers = useV1ComposerTriggers({
     cwd: providerCwd,
     ...pullRequestSearchContext(card, newTarget.cwd ?? null),
-    threadId: card?.id ?? null,
+    threadId: viewId,
     providers: providerEntries,
     providerDriver: activeProviderDriver,
     providerSlashCommands: workspaceCommands.commands,

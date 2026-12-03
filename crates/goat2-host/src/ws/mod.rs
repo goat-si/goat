@@ -2,6 +2,7 @@
 
 pub mod peer;
 pub mod phone;
+pub(crate) mod remote_panel;
 mod remote_thread;
 #[cfg(test)]
 pub(crate) mod test_ping;
@@ -789,6 +790,8 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
     let search_gate = crate::search::ws::Gate::default();
     // Workspace listings and open-folder watches (lane P3-F); their frames share the control channel.
     let mut files_conn = crate::files::ws::Conn::default();
+    // Remote-thread Files, terminal and Git panel streams (lane N9).
+    let mut remote_panel_conn = remote_panel::RemotePanelConn::default();
     // Terminal command results and errors: small control frames, never dropped.
     let (terminal_ctrl_tx, mut terminal_ctrl_rx) = mpsc::unbounded_channel::<Tagged>();
     struct AbortOnDrop(JoinHandle<()>);
@@ -881,11 +884,43 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             phone::deny_frame(&tx, &frame, req_id, sub_id);
                             continue;
                         }
+                        // Remote-thread Files, terminal and Git/Version Control frames route to the
+                        // thread's owning machine over authenticated Pen 2 links before local guards run.
+                        let Some(frame) = remote_panel::handle_ui_frame(frame, &app.host, &tx, &mut remote_panel_conn, &mut subs) else { continue };
                         // Several filesystem/process frames bypass core command dispatch below.
                         // Apply the same thread ownership check before any of their handlers run.
-                        if matches!(frame, ClientFrame::TerminalOpen { .. } | ClientFrame::TerminalList { .. } | ClientFrame::VcsDiff { .. } | ClientFrame::VcsPatch { .. } | ClientFrame::GitStatus { .. } | ClientFrame::ThreadPullRequest { .. } | ClientFrame::SubscribePullRequest { .. } | ClientFrame::WorkspaceListEntries { .. } | ClientFrame::WorkspaceReadFile { .. } | ClientFrame::WorkspaceAssetUrl { .. } | ClientFrame::WorkspaceSearchEntries { .. } | ClientFrame::WorkspaceSearchContents { .. })
+                        if matches!(
+                            frame,
+                            ClientFrame::TerminalOpen { .. }
+                                | ClientFrame::TerminalList { .. }
+                                | ClientFrame::TerminalClose { .. }
+                                | ClientFrame::TerminalClear { .. }
+                                | ClientFrame::TerminalRestart { .. }
+                                | ClientFrame::SubscribeTerminal { .. }
+                                | ClientFrame::TerminalInput { .. }
+                                | ClientFrame::TerminalResize { .. }
+                                | ClientFrame::SubscribeWorkspace { .. }
+                                | ClientFrame::VcsDiff { .. }
+                                | ClientFrame::VcsPatch { .. }
+                                | ClientFrame::GitStatus { .. }
+                                | ClientFrame::ThreadPullRequest { .. }
+                                | ClientFrame::SubscribePullRequest { .. }
+                                | ClientFrame::WorkspaceListEntries { .. }
+                                | ClientFrame::WorkspaceReadFile { .. }
+                                | ClientFrame::WorkspaceAssetUrl { .. }
+                                | ClientFrame::WorkspaceGitStatus { .. }
+                                | ClientFrame::WorkspaceSearchEntries { .. }
+                                | ClientFrame::WorkspaceSearchContents { .. }
+                                | ClientFrame::ListRefs {
+                                    thread_id: Some(_),
+                                    ..
+                                }
+                                | ClientFrame::ForgeProviders { .. }
+                                | ClientFrame::PullRequestList { .. }
+                                | ClientFrame::PullRequestGet { .. }
+                        )
                             && let Err(refusal) = crate::core::commands::require_local_thread_for_command(&*app.host, &frame) {
-                            if matches!(frame, ClientFrame::WorkspaceReadFile { .. } | ClientFrame::WorkspaceAssetUrl { .. } | ClientFrame::WorkspaceSearchEntries { .. } | ClientFrame::WorkspaceSearchContents { .. }) {
+                            if matches!(frame, ClientFrame::WorkspaceReadFile { .. } | ClientFrame::WorkspaceAssetUrl { .. } | ClientFrame::WorkspaceGitStatus { .. } | ClientFrame::WorkspaceSearchEntries { .. } | ClientFrame::WorkspaceSearchContents { .. }) {
                                 let mut args = serde_json::to_value(&frame).expect("serializable frame");
                                 args.as_object_mut().expect("frame object").remove("reqId");
                                 if let Err(error) = app.host.reserve_read(frame.client_request_id().expect("workspace read key"), args).await {
@@ -893,7 +928,14 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     continue;
                                 }
                             }
-                            if matches!(frame, ClientFrame::GitStatus { .. } | ClientFrame::ThreadPullRequest { .. }) {
+                            if matches!(
+                                frame,
+                                ClientFrame::GitStatus { .. }
+                                    | ClientFrame::ForgeProviders { .. }
+                                    | ClientFrame::PullRequestList { .. }
+                                    | ClientFrame::PullRequestGet { .. }
+                                    | ClientFrame::ThreadPullRequest { .. }
+                            ) {
                                 let taken = crate::forge::ws::take_read_frame(frame.clone()).expect("forge read");
                                 if let Err(error) = app.host.reserve_read(frame.client_request_id().expect("forge read key"), taken.args()).await {
                                     send(&tx, HostFrame::command_err(req_id.expect("forge read request"), error));
@@ -902,9 +944,14 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             }
                             if matches!(frame, ClientFrame::VcsDiff { .. } | ClientFrame::VcsPatch { .. }) {
                                 error(&tx, None, req_id, &refusal.reason, &refusal.message);
-                            } else if let ClientFrame::SubscribePullRequest { sub_id, .. } = &frame {
+                            } else if let ClientFrame::SubscribePullRequest { sub_id, .. }
+                                | ClientFrame::SubscribeWorkspace { sub_id, .. }
+                                | ClientFrame::SubscribeTerminal { sub_id, .. } = &frame
+                            {
                                 subs.remove(sub_id);
                                 error(&tx, Some(sub_id.clone()), None, &refusal.reason, &refusal.message);
+                            } else if matches!(frame, ClientFrame::TerminalInput { .. } | ClientFrame::TerminalResize { .. }) {
+                                error(&tx, None, None, &refusal.reason, &refusal.message);
                             } else if let Some(req_id) = req_id {
                                 send(&tx, HostFrame::command_err(req_id, refusal));
                             }
@@ -1040,7 +1087,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             }
                             ClientFrame::Pong { .. } => {}
                             // Changes tab lists and patches (lane P3-D): read-only, outside the command lock.
-                            ClientFrame::VcsDiff { req_id, thread_id, scope, run_id, ignore_whitespace, base_ref } => {
+                            ClientFrame::VcsDiff { req_id, thread_id, scope, run_id, ignore_whitespace, base_ref, .. } => {
                                 let Some(svc)=app.host.checkpoints() else { error(&tx,None,Some(req_id),"not_available","this host serves no diffs"); continue; };
                                 let Ok(slot)=vcs_slots.clone().try_acquire_owned() else { error(&tx,None,Some(req_id),"busy","too many diff reads in flight on this connection"); continue; };
                                 let store=app.host.store(); let tx=tx.clone(); tokio::spawn(async move {
@@ -1050,7 +1097,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     drop(slot);
                                 });
                             }
-                            ClientFrame::VcsPatch { req_id, thread_id, from, to, paths, ignore_whitespace } => {
+                            ClientFrame::VcsPatch { req_id, thread_id, from, to, paths, ignore_whitespace, .. } => {
                                 let Some(svc)=app.host.checkpoints() else { error(&tx,None,Some(req_id),"not_available","this host serves no diffs"); continue; };
                                 let Ok(slot)=vcs_slots.clone().try_acquire_owned() else { error(&tx,None,Some(req_id),"busy","too many diff reads in flight on this connection"); continue; };
                                 let store=app.host.store(); let tx=tx.clone(); tokio::spawn(async move {
@@ -1241,6 +1288,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 cwd,
                                 pull_request,
                                 thread_id,
+                                ..
                             } => {
                                 subs.remove(&sub_id);
                                 match app.host.forge() {
@@ -2089,6 +2137,7 @@ async fn host_status(
                             max: goat2_contracts::MAX_PHONES as u8,
                         }),
                         workspace_files_thread_scope: true,
+                        remote_panels: true,
                         remote_mark_read: true,
                         // v1 KeepAwake.ts:27: capability depends on the host platform.
                         keep_awake_while_agents_work: crate::keep_awake::supports_keep_awake(

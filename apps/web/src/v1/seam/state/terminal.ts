@@ -41,10 +41,10 @@ export function installTerminalHost(client: HostClient) {
   };
 }
 
-function asV1Summary(summary: HostTerminalSummary, updatedAt: string): TerminalSummary {
+function asV1Summary(summary: HostTerminalSummary, updatedAt: string, threadId: string): TerminalSummary {
   return {
     terminalId: summary.terminalId,
-    threadId: summary.threadId,
+    threadId,
     cwd: summary.cwd,
     worktreePath: null,
     status: summary.live ? "running" : "exited",
@@ -66,7 +66,7 @@ export function setTerminalMetadata(client: HostClient, threadId: string, summar
   const previous = old._tag === "Success" ? old.value.filter((entry) => entry.threadId !== threadId) : [];
   const updatedAt = new Date().toISOString();
   appAtomRegistry.set(metadata, AsyncResult.success([
-    ...previous, ...(summaries ?? []).map((summary) => asV1Summary(summary, updatedAt)),
+    ...previous, ...(summaries ?? []).map((summary) => asV1Summary(summary, updatedAt, threadId)),
   ]));
 }
 
@@ -194,7 +194,7 @@ const attachFamily = Atom.family((key: string) => {
           break;
       }
       publish();
-    });
+    }, { threadId });
     get.addFinalizer(() => {
       stop();
       listeners.delete(terminalId);
@@ -232,9 +232,9 @@ export const terminalEnvironment = {
   observe: attach,
   metadata: (_target: Target<null>) => metadata,
   write: command<TerminalWriteInput>("terminal:write", (client, input) =>
-    orderTerminalInput(() => client.writeTerminal(input.terminalId, input.data))),
+    orderTerminalInput(() => client.writeTerminal(input.terminalId, input.data, { threadId: input.threadId }))),
   resize: command<TerminalResizeInput>("terminal:resize", (client, { threadId, terminalId, cols, rows }) => {
-    client.resizeTerminal(terminalId, { cols, rows });
+    client.resizeTerminal(terminalId, { cols, rows }, { threadId });
     listenersByThread.get(threadId)?.get(terminalId)?.resize({ cols, rows });
   }),
 };

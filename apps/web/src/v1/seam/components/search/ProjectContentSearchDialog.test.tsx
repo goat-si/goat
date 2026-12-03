@@ -135,15 +135,40 @@ describe("ProjectContentSearchDialog", () => {
     return { onOpenChange };
   }
 
-  it("does not search the local host for a remote thread sharing its cwd", async () => {
+  it("routes workspace_search_contents with threadId and machine for a remote thread and surfaces offline errors", async () => {
     const machine = { nodeId: "remote-node", name: "mac-studio" };
     const card = { ...Object.values(demoWorld().threads)[0]!.card, id: "t-search", machine, engine: { ...Object.values(demoWorld().threads)[0]!.card.engine, cwd: "/repo/goat-app" } };
     installPalettePort(makePalettePort({ cards: () => ({ [threadKey(card.id, machine)]: card }) }));
-    const search = vi.fn(async () => ({ ok: true, value: { workspaceSearchContents: { matches: [], truncated: false } } }));
+    const search = vi.fn(async (): Promise<SearchContentsResponse> => ({
+      ok: true,
+      value: {
+        workspaceSearchContents: {
+          matches: [{ path: "remote/app.ts", lineNumber: 7, lineContent: "const remoteHit = 1;", matchRanges: [{ start: 6, end: 15 }] }],
+          truncated: false,
+        },
+      },
+    }));
     renderDialog(makeFakeHostClient(search));
-    await act(async () => { vi.advanceTimersByTime(500); });
-    expect(search).not.toHaveBeenCalled();
-    expect(container.textContent).toContain("Content search on mac-studio isn't available yet · Local threads only for now");
+    const input = container.querySelector<HTMLInputElement>("input[aria-label='Search workspace contents']");
+    expect(input).not.toBeNull();
+    act(() => setInputValue(input!, "remoteHit"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+    await flushMicrotasks();
+    expect(search).toHaveBeenCalledWith(
+      { cwd: "/repo/goat-app", query: "remoteHit", limit: 200, caseSensitive: false, wholeWord: false, useRegex: false },
+      { threadId: "t-search", machine },
+    );
+    expect(container.textContent).toContain("remote/app.ts:7");
+
+    const offlineSearch = vi.fn(async (): Promise<SearchContentsResponse> => ({
+      ok: false,
+      error: { message: "mac-studio is offline or unreachable" },
+    }));
+    renderDialog(makeFakeHostClient(offlineSearch));
+    act(() => setInputValue(input!, "remoteOffline"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+    await flushMicrotasks();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("mac-studio is offline or unreachable");
   });
 
   it("does not query on empty input, runs workspace_search_contents with flags, and highlights matchRanges", async () => {
