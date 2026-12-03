@@ -1,9 +1,7 @@
+import { useGT } from "gt-react";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
-import {
-  parseWebhookFilterDrafts,
-  webhookFilterDrafts,
-} from "@goat/client-runtime/scheduled-task-webhook";
+import { webhookFilterDrafts } from "@goat/client-runtime/scheduled-task-webhook";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -20,45 +18,56 @@ import { useProjects, useThreadShell } from "~/state/entities";
 import { serverEnvironment } from "~/state/server";
 import { useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
+import { localizedWebhookFilters } from "../settings/scheduledTasksSettings.logic";
 import { WebhookFiltersField } from "../settings/ScheduledTaskWebhookFiltersField";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 import { Textarea } from "../ui/textarea";
 
-const presets = [
-  {
-    id: "pr-opened",
-    title: "Pull request opened",
-    prompt: "Review the pull request at {{body.pull_request.html_url}} and report your findings.",
-    filters: [
-      { path: "headers.x-github-event", op: "equals", value: "pull_request" },
-      { path: "body.action", op: "equals", value: "opened" },
-    ],
-  },
-  {
-    id: "check-failed",
-    title: "Check failed",
-    prompt: "Investigate the failing check {{body.check_run.name}} on {{body.check_run.html_url}}.",
-    filters: [
-      { path: "headers.x-github-event", op: "equals", value: "check_run" },
-      { path: "body.check_run.conclusion", op: "equals", value: "failure" },
-    ],
-  },
-  {
-    id: "any-webhook",
-    title: "Any webhook",
-    prompt: "Triage this event and start work if needed. Event data: {{body}}",
-    filters: [],
-  },
-] as const satisfies ReadonlyArray<{
-  id: string;
-  title: string;
-  prompt: string;
-  filters: ReadonlyArray<ScheduledTaskWebhookFilter>;
-}>;
+function triggerPresets(gt: ReturnType<typeof useGT>) {
+  return [
+    {
+      id: "pr-opened",
+      title: gt("Pull request opened"),
+      prompt: gt("Review the pull request at {url} and report your findings.", {
+        url: "{{body.pull_request.html_url}}",
+      }),
+      filters: [
+        { path: "headers.x-github-event", op: "equals", value: "pull_request" },
+        { path: "body.action", op: "equals", value: "opened" },
+      ],
+    },
+    {
+      id: "check-failed",
+      title: gt("Check failed"),
+      prompt: gt("Investigate the failing check {name} on {url}.", {
+        name: "{{body.check_run.name}}",
+        url: "{{body.check_run.html_url}}",
+      }),
+      filters: [
+        { path: "headers.x-github-event", op: "equals", value: "check_run" },
+        { path: "body.check_run.conclusion", op: "equals", value: "failure" },
+      ],
+    },
+    {
+      id: "any-webhook",
+      title: gt("Any webhook"),
+      prompt: gt("Triage this event and start work if needed. Event data: {body}", {
+        body: "{{body}}",
+      }),
+      filters: [],
+    },
+  ] as const satisfies ReadonlyArray<{
+    id: string;
+    title: string;
+    prompt: string;
+    filters: ReadonlyArray<ScheduledTaskWebhookFilter>;
+  }>;
+}
 
 export function GoatBotTriggerOffer(props: { environmentId: EnvironmentId; threadId: ThreadId }) {
+  const gt = useGT();
   const [open, setOpen] = useState(false);
   const mayOperate = useAtomValue(
     serverEnvironment.upsertScheduledTask.permissionAtom(props.environmentId),
@@ -71,7 +80,7 @@ export function GoatBotTriggerOffer(props: { environmentId: EnvironmentId; threa
         <TriggerForm {...props} onClose={() => setOpen(false)} />
       ) : (
         <Button size="xs" variant="outline" onClick={() => setOpen(true)}>
-          New trigger
+          {gt("New trigger")}
         </Button>
       )}
     </div>
@@ -83,6 +92,8 @@ function TriggerForm(props: {
   threadId: ThreadId;
   onClose: () => void;
 }) {
+  const gt = useGT();
+  const presets = triggerPresets(gt);
   const formId = useId();
   const bot = useThreadShell(scopeThreadRef(props.environmentId, props.threadId));
   const projects = useProjects().filter(
@@ -91,9 +102,11 @@ function TriggerForm(props: {
       project.archivedAt == null &&
       project.id !== bot?.projectId,
   );
-  const [preset, setPreset] = useState<(typeof presets)[number]>(presets[0]);
+  const [presetId, setPresetId] = useState<(typeof presets)[number]["id"]>(presets[0].id);
+  const preset = presets.find((item) => item.id === presetId) ?? presets[0];
   const [projectId, setProjectId] = useState("");
-  const [prompt, setPrompt] = useState<string>(preset.prompt);
+  const [promptDraft, setPromptDraft] = useState<string | null>(null);
+  const prompt = promptDraft ?? preset.prompt;
   const [filters, setFilters] = useState(() => webhookFilterDrafts(preset.filters));
   const [secret, setSecret] = useState("");
   const [allowChecksWithoutPullRequest, setAllowChecksWithoutPullRequest] = useState(false);
@@ -107,7 +120,7 @@ function TriggerForm(props: {
 
   const save = async () => {
     if (saving || bot == null || project === undefined || !prompt.trim()) return;
-    const parsed = parseWebhookFilterDrafts(filters);
+    const parsed = localizedWebhookFilters(filters, gt);
     if ("error" in parsed) {
       setError(parsed.error);
       return;
@@ -155,7 +168,7 @@ function TriggerForm(props: {
 
   return (
     <form
-      aria-label="New trigger"
+      aria-label={gt("New trigger")}
       className="space-y-3"
       onSubmit={(event) => {
         event.preventDefault();
@@ -164,7 +177,7 @@ function TriggerForm(props: {
     >
       <HoldsNavigation />
       <div className="grid gap-1">
-        <Label htmlFor={formId + "-event"}>Event</Label>
+        <Label htmlFor={formId + "-event"}>{gt("Event")}</Label>
         <select
           className="h-8 w-full rounded-md border border-input bg-background px-2 text-sm"
           id={formId + "-event"}
@@ -172,8 +185,8 @@ function TriggerForm(props: {
           onChange={(event) => {
             const next = presets.find((item) => item.id === event.target.value);
             if (next === undefined) return;
-            setPreset(next);
-            setPrompt(next.prompt);
+            setPresetId(next.id);
+            setPromptDraft(null);
             setFilters(webhookFilterDrafts(next.filters));
             setAllowChecksWithoutPullRequest(false);
           }}
@@ -186,7 +199,7 @@ function TriggerForm(props: {
         </select>
       </div>
       <div className="grid gap-1">
-        <Label htmlFor={formId + "-project"}>Project</Label>
+        <Label htmlFor={formId + "-project"}>{gt("Project")}</Label>
         <select
           className="h-8 w-full rounded-md border border-input bg-background px-2 text-sm"
           id={formId + "-project"}
@@ -195,7 +208,7 @@ function TriggerForm(props: {
           onChange={(event) => setProjectId(event.target.value)}
         >
           {projects.length === 0 ? (
-            <option value="">Add a project to create a trigger</option>
+            <option value="">{gt("Add a project to create a trigger")}</option>
           ) : null}
           {projects.map((item) => (
             <option key={item.id} value={item.id}>
@@ -205,16 +218,16 @@ function TriggerForm(props: {
         </select>
       </div>
       <div className="grid gap-1">
-        <Label htmlFor={formId + "-prompt"}>Instructions</Label>
+        <Label htmlFor={formId + "-prompt"}>{gt("Instructions")}</Label>
         <Textarea
           id={formId + "-prompt"}
           value={prompt}
           required
-          onChange={(event) => setPrompt(event.target.value)}
+          onChange={(event) => setPromptDraft(event.target.value)}
         />
       </div>
       <div className="grid gap-1">
-        <Label htmlFor={formId + "-secret"}>Signing secret</Label>
+        <Label htmlFor={formId + "-secret"}>{gt("Signing secret")}</Label>
         <Input
           id={formId + "-secret"}
           type="password"
@@ -223,12 +236,12 @@ function TriggerForm(props: {
           onChange={(event) => setSecret(event.target.value)}
         />
         <p className="text-xs text-muted-foreground">
-          Sign requests with HMAC-SHA256. Leave the secret blank to save paused.
+          {gt("Sign requests with HMAC-SHA256. Leave the secret blank to save paused.")}
         </p>
       </div>
-      <p className="text-xs text-muted-foreground">Webhook URL appears after saving.</p>
+      <p className="text-xs text-muted-foreground">{gt("Webhook URL appears after saving.")}</p>
       <details className="space-y-2">
-        <summary className="cursor-pointer text-sm">Event filters</summary>
+        <summary className="cursor-pointer text-sm">{gt("Event filters")}</summary>
         <WebhookFiltersField filters={filters} onChange={setFilters} />
       </details>
       {preset.id !== "pr-opened" ? (
@@ -238,7 +251,7 @@ function TriggerForm(props: {
             checked={allowChecksWithoutPullRequest}
             onChange={(event) => setAllowChecksWithoutPullRequest(event.target.checked)}
           />
-          Allow checks without a pull request
+          {gt("Allow checks without a pull request")}
         </label>
       ) : null}
       {error ? (
@@ -248,14 +261,14 @@ function TriggerForm(props: {
       ) : null}
       <div className="flex justify-end gap-2">
         <Button type="button" variant="ghost" size="sm" onClick={props.onClose} disabled={saving}>
-          Cancel
+          {gt("Cancel")}
         </Button>
         <Button
           type="submit"
           size="sm"
           disabled={saving || bot == null || project === undefined || !prompt.trim()}
         >
-          Save trigger
+          {gt("Save trigger")}
         </Button>
       </div>
     </form>
