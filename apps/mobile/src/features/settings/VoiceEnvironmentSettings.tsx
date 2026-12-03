@@ -1,3 +1,4 @@
+import { useFormattingLocale, useGT } from "../../i18n/I18nProvider";
 import { useAtomValue } from "@effect/atom-react";
 import {
   AuthOrchestrationOperateScope,
@@ -38,24 +39,25 @@ import { SettingsActionRow } from "./components/SettingsActionRow";
 import { SettingsSection } from "./components/SettingsSection";
 
 export function VoiceEnvironmentSettings() {
+  const gt = useGT();
   const { environments } = useEnvironments();
   const grant = useAtomValue(voiceGrantAtom);
-  const [error, setError] = useState<string | null>(null);
+  const [saveFailed, setSaveFailed] = useState(false);
   const choose = (environmentId: EnvironmentId | null) => {
     try {
       chooseVoiceEnvironment(environmentId);
-      setError(null);
+      setSaveFailed(false);
     } catch {
-      setError("Could not save the voice choice on this device.");
+      setSaveFailed(true);
     }
   };
   return (
     <>
-      <SettingsSection title="Voice transcription">
+      <SettingsSection title={gt("Voice transcription")}>
         <SettingsActionRow
           icon="iphone"
-          label="Use existing voice input"
-          detail={grant === null ? "Selected" : undefined}
+          label={gt("Use existing voice input")}
+          detail={grant === null ? gt("Selected") : undefined}
           onPress={() => choose(null)}
         />
         {environments.map((environment) => (
@@ -68,12 +70,13 @@ export function VoiceEnvironmentSettings() {
         ))}
       </SettingsSection>
       <Text className="px-2 text-sm text-foreground-muted">
-        Choosing an environment sends this device's recordings there for transcription. This choice
-        stays on this device.
+        {gt(
+          "Choosing an environment sends this device's recordings there for transcription. This choice stays on this device.",
+        )}
       </Text>
-      {error ? (
+      {saveFailed ? (
         <Text accessibilityRole="alert" className="px-2 text-sm text-danger-foreground">
-          {error}
+          {gt("Could not save the voice choice on this device.")}
         </Text>
       ) : null}
       {grant ? <VoiceModels key={grant.environmentId} environmentId={grant.environmentId} /> : null}
@@ -90,6 +93,7 @@ function EnvironmentRow({
   selected: boolean;
   onChoose: () => void;
 }) {
+  const gt = useGT();
   const hasScope = useEnvironmentScope(environment.environmentId, AuthOrchestrationOperateScope);
   const connection = usePreparedConnection(environment.environmentId);
   const allowed =
@@ -99,8 +103,8 @@ function EnvironmentRow({
   return (
     <SettingsActionRow
       icon="server.rack"
-      label={`Transcribe on ${environment.label}`}
-      detail={selected ? "Selected" : undefined}
+      label={gt("Transcribe on {environment}", { environment: environment.label })}
+      detail={selected ? gt("Selected") : undefined}
       disabled={!allowed}
       onPress={() => {
         if (
@@ -115,11 +119,12 @@ function EnvironmentRow({
 
 type Model = (typeof SpeechModelList.Type.models)[number];
 export function VoiceModelManagementSettings() {
+  const gt = useGT();
   const { environments } = useEnvironments();
   const [selected, setSelected] = useState<EnvironmentId | null>(null);
   return (
     <>
-      <SettingsSection title="Environment voice models">
+      <SettingsSection title={gt("Environment voice models")}>
         {environments.map((environment) => (
           <ManagementEnvironmentRow
             key={environment.environmentId}
@@ -143,6 +148,7 @@ function ManagementEnvironmentRow({
   selected: boolean;
   onChoose: () => void;
 }) {
+  const gt = useGT();
   const canManage = useAtomValue(
     serverEnvironment.updateSettings.permissionAtom(environment.environmentId, {
       patch: { speech: DEFAULT_SPEECH_CONFIGURATION },
@@ -156,8 +162,8 @@ function ManagementEnvironmentRow({
   return (
     <SettingsActionRow
       icon="server.rack"
-      label={`Manage models on ${environment.label}`}
-      detail={selected ? "Selected" : undefined}
+      label={gt("Manage models on {environment}", { environment: environment.label })}
+      detail={selected ? gt("Selected") : undefined}
       disabled={!allowed}
       onPress={() => {
         if (
@@ -171,6 +177,8 @@ function ManagementEnvironmentRow({
 }
 
 function VoiceModels({ environmentId }: { environmentId: EnvironmentId }) {
+  const locale = useFormattingLocale();
+  const gt = useGT();
   const canManage = useAtomValue(
     serverEnvironment.updateSettings.permissionAtom(environmentId, {
       patch: { speech: DEFAULT_SPEECH_CONFIGURATION },
@@ -184,7 +192,9 @@ function VoiceModels({ environmentId }: { environmentId: EnvironmentId }) {
   const [serverLinks, setServerLinks] = useState(false);
   const [config, setConfig] = useState<SpeechConfiguration | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<
+    Error | "load" | "connection" | "configuration" | "update" | null
+  >(null);
   const active = useRef<AbortController | null>(null);
   const tier =
     config?.acceleration === "cpu"
@@ -226,7 +236,7 @@ function VoiceModels({ environmentId }: { environmentId: EnvironmentId }) {
       (cause: unknown) => {
         if (!controller.signal.aborted) {
           setBusy(false);
-          setError(cause instanceof Error ? cause.message : "Could not load voice models.");
+          setError(cause instanceof Error ? cause : "load");
         }
       },
     );
@@ -249,7 +259,7 @@ function VoiceModels({ environmentId }: { environmentId: EnvironmentId }) {
       return;
     const current = appAtomRegistry.get(voiceRequestContextsAtom).get(environmentId);
     if (!current) {
-      setError("The environment is not connected.");
+      setError("connection");
       return;
     }
     const operation =
@@ -263,7 +273,7 @@ function VoiceModels({ environmentId }: { environmentId: EnvironmentId }) {
               ? configureEnvironmentSpeechEffect(current, { ...config, modelId })
               : null;
     if (!operation) {
-      setError("The voice configuration is unavailable.");
+      setError("configuration");
       return;
     }
     setBusy(true);
@@ -283,66 +293,71 @@ function VoiceModels({ environmentId }: { environmentId: EnvironmentId }) {
         setConfig(nextConfig);
         return null;
       })
-      .catch((cause: unknown) => cause ?? new Error("Could not update voice models."));
+      .catch((cause: unknown) => (cause instanceof Error ? cause : ("update" as const)));
     if (signal.aborted) return;
-    if (failure !== null)
-      setError(failure instanceof Error ? failure.message : "Could not update voice models.");
+    if (failure !== null) setError(failure);
     setBusy(false);
   }
   if (!canManage)
     return (
       <Text className="px-2 text-sm text-foreground-muted">
-        Voice management permission is required to install a model.
+        {gt("Voice management permission is required to install a model.")}
       </Text>
     );
   return (
     <View className="gap-2">
       {canReadFiles && serverLinks ? (
-        <SettingsSection title="Use an existing model">
+        <SettingsSection title={gt("Use an existing model")}>
           <TextInput
-            accessibilityLabel="Model file or folder on the environment"
+            accessibilityLabel={gt("Model file or folder on the environment")}
             value={linkPath}
             onChangeText={setLinkPath}
-            placeholder="Model file or folder on the environment"
+            placeholder={gt("Model file or folder on the environment")}
             className="px-2 text-foreground"
           />
           <SettingsActionRow
-            label="Use existing models"
+            label={gt("Use existing models")}
             disabled={busy || !linkPath.trim()}
             onPress={() => void change("link", linkPath.trim())}
           />
         </SettingsSection>
       ) : null}
-      <SettingsSection title="Voice models">
+      <SettingsSection title={gt("Voice models")}>
         {sortedModels.map((model) => (
           <View key={model.id}>
             <SettingsActionRow
               label={model.name}
-              description={`${model.description} · ${(model.size / 1_000_000_000).toFixed(1)} GB`}
-              detail={model.selected ? "Selected" : model.installed ? "Installed" : undefined}
+              description={`${model.description} · ${new Intl.NumberFormat(locale, { style: "unit", unit: "gigabyte", minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(model.size / 1_000_000_000)}`}
+              detail={
+                model.selected ? gt("Selected") : model.installed ? gt("Installed") : undefined
+              }
               disabled={busy || (model.selected && model.installed)}
               onPress={() => void change(model.installed ? "select" : "download", model.id)}
             />
             {model.linkedFrom ? (
-              <Text className="px-2 text-sm text-foreground-muted">Using {model.linkedFrom}</Text>
+              <Text className="px-2 text-sm text-foreground-muted">
+                {gt("Using {path}", { path: model.linkedFrom })}
+              </Text>
             ) : null}
             {model.benchmark ? (
               <Text className="px-2 text-sm text-foreground-muted">
-                Reference time for 30 s:{" "}
+                {gt("Reference time for 30 s:")}{" "}
                 {speechBenchmarkTiers(config?.acceleration).map((tier, index) => (
                   <Text key={tier}>
                     {index ? " · " : ""}
                     {tier === "cpu" ? "CPU" : "GPU"}{" "}
                     {model.benchmark?.[tier] == null
-                      ? "not benchmarked"
-                      : `${model.benchmark[tier]} s`}
+                      ? gt("not benchmarked")
+                      : new Intl.NumberFormat(locale, { style: "unit", unit: "second" }).format(
+                          model.benchmark[tier],
+                        )}
                   </Text>
                 ))}
               </Text>
             ) : null}
             {model.installed ? (
               <SettingsActionRow
-                label={`Remove ${model.name}`}
+                label={gt("Remove {model}", { model: model.name })}
                 disabled={busy}
                 onPress={() => void change("remove", model.id)}
               />
@@ -350,8 +365,19 @@ function VoiceModels({ environmentId }: { environmentId: EnvironmentId }) {
           </View>
         ))}
       </SettingsSection>
-      {busy ? <Text>Updating voice model…</Text> : null}
-      {error ? <Text accessibilityRole="alert">{error}</Text> : null}
+      {busy ? <Text>{gt("Updating voice model…")}</Text> : null}
+      {error ? (
+        <Text accessibilityRole="alert">
+          {error instanceof Error
+            ? error.message
+            : {
+                load: gt("Could not load voice models."),
+                connection: gt("The environment is not connected."),
+                configuration: gt("The voice configuration is unavailable."),
+                update: gt("Could not update voice models."),
+              }[error]}
+        </Text>
+      ) : null}
     </View>
   );
 }
