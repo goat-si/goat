@@ -710,10 +710,19 @@ async fn notes_are_in_the_brief_and_a_changed_note_rotates_the_session() {
     notes::append(&path, "The person's name is Jun", "2026-11-28", None, None).unwrap();
     say(&t, &id, "n-1", "who am I?").await;
     eventually("running", || running(&t, &id)).await;
+    let first_sys = t
+        .fake
+        .start_instructions()
+        .first()
+        .and_then(|o| o.as_ref())
+        .and_then(|i| i.append_system_prompt.clone())
+        .unwrap_or_default();
+    let first_turn = &t.fake.turn_texts(&id)[0];
     assert!(
-        t.fake.turn_texts(&id)[0].contains("## Standing notes\nA note line ending in (replaces")
+        first_sys.contains("- 2026-11-28: The person's name is Jun")
+            || first_turn.contains("- 2026-11-28: The person's name is Jun"),
+        "expected note delivered via canonical L1 or Standing notes:\nsys={first_sys}\nturn={first_turn}"
     );
-    assert!(t.fake.turn_texts(&id)[0].contains("- 2026-11-28: The person's name is Jun"));
     reply(&t, &id, "You are Jun.").await;
     t.fake.finish_turn(&id, "You are Jun.");
     settled(&t, &id).await;
@@ -732,8 +741,19 @@ async fn notes_are_in_the_brief_and_a_changed_note_rotates_the_session() {
     let s = starts(&t, &id);
     assert_eq!(s.len(), 2, "{s:?}");
     assert_eq!(s[1], None, "rotation starts without resume");
+    let third_sys = t
+        .fake
+        .start_instructions()
+        .get(1)
+        .and_then(|o| o.as_ref())
+        .and_then(|i| i.append_system_prompt.clone())
+        .unwrap_or_default();
     let third = &t.fake.turn_texts(&id)[2];
-    assert!(third.contains("Jun prefers short answers"));
+    assert!(
+        third_sys.contains("Jun prefers short answers")
+            || third.contains("Jun prefers short answers"),
+        "expected new note in rotated session L1 or brief:\nsys={third_sys}\nturn={third}"
+    );
     assert!(third.contains("## Recent conversation\nPerson: who am I?\nGOAT Bot: You are Jun.\nPerson: thanks\nGOAT Bot: Any time."), "{third}");
 }
 
@@ -3926,8 +3946,12 @@ async fn started_bots_switch_providers_seamlessly_without_double_wrapping_or_pol
         1,
         "exactly one Current message section"
     );
+    let claude_prompt_without_recall = claude_prompt
+        .split("\n\n<recalled_memories ")
+        .next()
+        .unwrap_or(&claude_prompt);
     assert!(
-        claude_prompt.ends_with("## Current message\nRun quasar verification now"),
+        claude_prompt_without_recall.ends_with("## Current message\nRun quasar verification now"),
         "raw user message preserved cleanly at the end: {claude_prompt}"
     );
     assert!(
@@ -3947,20 +3971,35 @@ async fn started_bots_switch_providers_seamlessly_without_double_wrapping_or_pol
         claude_prompt.contains("Person: Check zephyr status"),
         "recent conversation preserved"
     );
-    // BM25 note recall used ONLY the raw user query ("quasar"), NOT turn 1's "zephyr"!
+    // Recall used ONLY the raw user query ("quasar"), NOT turn 1's "zephyr" (delivered via
+    // Standing notes or canonical Memory v2 L1 / per-turn recall without polluting with zephyr)!
     let notes_section = claude_prompt
         .split("## Standing notes\n")
         .nth(1)
         .and_then(|s| s.split("\n\n## Journal\n").next())
         .unwrap();
+    let claude_sys = claude
+        .start_instructions()
+        .last()
+        .and_then(|o| o.as_ref())
+        .and_then(|i| i.append_system_prompt.clone())
+        .unwrap_or_default();
     assert!(
-        notes_section.contains("quasar-target-note"),
-        "BM25 recalled note matching raw user query: {notes_section}"
+        notes_section.contains("quasar-target-note")
+            || claude_prompt.contains("quasar-target-note")
+            || claude_sys.contains("quasar-target-note"),
+        "recalled note matching raw user query must be delivered: {claude_prompt}"
     );
     assert!(
         !notes_section.contains("zephyr-history-only"),
         "BM25 must NOT be polluted by earlier turn history: {notes_section}"
     );
+    if let Some(recalled_block) = claude_prompt.split("<recalled_memories ").nth(1) {
+        assert!(
+            !recalled_block.contains("zephyr-history-only"),
+            "per-turn recall must NOT be polluted by earlier turn history: {recalled_block}"
+        );
+    }
 
     // Pending handoff settled cleanly and notes file on disk is untouched.
     assert!(

@@ -36,6 +36,7 @@ import type { MemoryFileDocument } from "./MemoryFileDocument.ts";
 import type { MemoryFileEntry } from "./MemoryFileEntry.ts";
 import type { MemoryForgetResult } from "./MemoryForgetResult.ts";
 import type { MemoryHistoryRun } from "./MemoryHistoryRun.ts";
+import type { MemoryPendingL1ActionResult } from "./MemoryPendingL1ActionResult.ts";
 import type { MemoryRebuildIndexResult } from "./MemoryRebuildIndexResult.ts";
 import type { MemoryRemoveResult } from "./MemoryRemoveResult.ts";
 import type { MemoryRevertResult } from "./MemoryRevertResult.ts";
@@ -300,6 +301,10 @@ memoryDreamResolved?: boolean,
  * Result of `memory_turn_receipt`: the receipt, or absent when none was recorded.
  */
 memoryTurnReceipt?: TurnMemoryReceipt,
+/**
+ * Result of `memory_approve_pending_l1` or `memory_reject_pending_l1`.
+ */
+memoryPendingL1?: MemoryPendingL1ActionResult,
 /**
  * Result of `memory_list_history_runs`.
  */

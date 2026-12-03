@@ -370,7 +370,10 @@ pub(crate) async fn update_bot_with_memory_isolation(
 fn notes_path(host: &Host, bot_id: &BotId) -> Result<std::path::PathBuf, crate::api::CommandError> {
     host.bot(bot_id)
         .ok_or_else(|| command_error(Reason::BotNotFound, "bot not found"))?;
-    Ok(notes::notes_path(&host.options().data_dir, bot_id.as_str()))
+    Ok(notes::resolved_notes_path(
+        &host.options().data_dir,
+        bot_id.as_str(),
+    ))
 }
 
 pub(crate) async fn list_bot_notes(host: &Host, bot_id: &BotId) -> CommandReply {
@@ -401,7 +404,7 @@ pub(crate) async fn write_bot_notes(
             "this bot is archived; restore it before editing its notes",
         ));
     }
-    let path = notes::notes_path(&host.options().data_dir, bot_id.as_str());
+    let path = notes::resolved_notes_path(&host.options().data_dir, bot_id.as_str());
     // Synchronous under the lock: a dropped request cannot leave the write running unlocked.
     let written = {
         let _writer = NOTES_LOCK.lock().expect("notes lock");
@@ -695,7 +698,54 @@ pub(crate) async fn delete_bot(host: &Host, bot_id: &BotId) -> CommandReply {
         return Err(command_error(refusal.code, refusal.message));
     }
 
-    // Remove profile file, bot directory (notes, session record, archived routines), memory
+    // Permanently purge the bot's canonical Memory v2 files (`bots/<botId>/*`) via MemoryService
+    // so whole-path tombstones replicate to Pen 2 peers, indexes/receipts are scrubbed, and the
+    // derived bot-notes SQLite partition is removed cleanly.
+    let bot_mem_prefix = format!("bots/{}/", bot_id.as_str());
+    let mut bot_mem_paths: std::collections::BTreeSet<String> = host
+        .inner
+        .memory
+        .list_files(Some(bot_mem_prefix.clone()), true)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|entry| entry.path)
+        .collect();
+    let canonical_rel = format!("bots/{}/MEMORY.md", bot_id.as_str());
+    if notes::canonical_notes_path(&host.options().data_dir, bot_id.as_str()).exists() {
+        bot_mem_paths.insert(canonical_rel);
+    }
+    for rel_path in bot_mem_paths {
+        if let Err(err) = host
+            .inner
+            .memory
+            .forget(goat2_memory::ForgetRequest {
+                memory_id: None,
+                sentence: None,
+                source_id: None,
+                path: Some(rel_path.clone()),
+                actor: "bot-delete".to_owned(),
+                caller_thread_id: None,
+            })
+            .await
+        {
+            tracing::warn!(bot = %bot_id, path = %rel_path, %err, "failed to purge deleted bot memory file");
+        }
+    }
+    let _ = host
+        .inner
+        .memory
+        .remove_bot_notes_index(bot_id.as_str().to_owned())
+        .await;
+    if let Ok(bot_mem_dir) = goat2_memory::paths::resolve_no_symlinks(
+        host.inner.memory.memory_root(),
+        std::path::Path::new("bots").join(bot_id.as_str()).as_path(),
+    ) && bot_mem_dir.exists()
+    {
+        let _ = std::fs::remove_dir_all(&bot_mem_dir);
+    }
+
+    // Remove profile file, legacy bot directory (session record, archived routines), memory
     // entry, and broadcast BotRemoved.
     registry::delete_bot(host, bot_id)
         .map_err(|e| command_error(Reason::Internal, e.to_string()))?
@@ -1322,6 +1372,25 @@ mod tests {
             })
             .expect("create task");
 
+        // Seed canonical bot notes so delete_bot proves canonical `<dataDir>/memory/bots/<id>/MEMORY.md`
+        // is permanently purged (not left behind syncing to peers).
+        let existing_rev = super::list_bot_notes(&host, &bot_id)
+            .await
+            .expect("list bot notes before seed")
+            .notes
+            .expect("notes")
+            .revision;
+        super::write_bot_notes(
+            &host,
+            &bot_id,
+            "- 2026-12-01: Temporary bot note that must be purged on delete.\n".to_owned(),
+            existing_rev,
+        )
+        .await
+        .expect("seed bot notes before delete");
+        let canonical_notes = crate::bot::notes::canonical_notes_path(dir.path(), bot_id.as_str());
+        assert!(canonical_notes.exists());
+
         // Active member bot CANNOT be deleted directly (archive-first guard).
         let direct_delete_err = run_cmd(
             &host,
@@ -1378,6 +1447,18 @@ mod tests {
                 .exists()
         );
         assert!(!dir.path().join("bots").join(bot_id.as_str()).exists());
+        assert!(
+            !canonical_notes.exists(),
+            "delete_bot must purge canonical memory/bots/<id>/MEMORY.md"
+        );
+        assert!(
+            !dir.path()
+                .join("memory")
+                .join("bots")
+                .join(bot_id.as_str())
+                .exists(),
+            "delete_bot must remove canonical memory/bots/<id>/ directory"
+        );
         assert!(host.inner.store.card(&thread_id).is_none());
         assert!(
             host.scheduled_tasks()
@@ -1794,5 +1875,92 @@ mod tests {
         assert_eq!(missing.reason, "bot_not_found");
 
         host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn legacy_bot_notes_migrate_and_ui_list_write_delete_survives_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = open_test_host(dir.path()).await;
+        let member = create_member_bot(&host, "member-mig-restart", "Migrated Bot").await;
+        let bot_id = member.bot_id.clone();
+        host.shutdown().await;
+        drop(host);
+
+        // Seed a legacy `<dataDir>/bots/<botId>/MEMORY.md` file before host restart.
+        let legacy_path = crate::bot::notes::legacy_notes_path(dir.path(), bot_id.as_str());
+        std::fs::create_dir_all(legacy_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &legacy_path,
+            "- 2026-12-01: Keep this note across restart.\n- 2026-12-01: Delete this note permanently.\n",
+        )
+        .unwrap();
+
+        // Reopen host -> UnifiedBotNotesStore::open auto-migrates legacy file to canonical path.
+        let host2 = open_test_host(dir.path()).await;
+        assert!(!legacy_path.exists());
+        let listed = super::list_bot_notes(&host2, &bot_id)
+            .await
+            .expect("list_bot_notes after restart migration")
+            .notes
+            .expect("notes payload");
+        assert!(
+            listed
+                .notes
+                .iter()
+                .any(|n| n.text.contains("Keep this note across restart."))
+        );
+        assert!(
+            listed
+                .notes
+                .iter()
+                .any(|n| n.text.contains("Delete this note permanently."))
+        );
+
+        // Delete one note via UI `write_bot_notes` with optimistic revision check.
+        let updated = super::write_bot_notes(
+            &host2,
+            &bot_id,
+            "- 2026-12-01: Keep this note across restart.\n".to_owned(),
+            listed.revision,
+        )
+        .await
+        .expect("write_bot_notes delete")
+        .notes
+        .expect("updated notes");
+        assert!(
+            updated
+                .notes
+                .iter()
+                .any(|n| n.text.contains("Keep this note across restart."))
+        );
+        assert!(
+            !updated
+                .notes
+                .iter()
+                .any(|n| n.text.contains("Delete this note permanently."))
+        );
+        host2.shutdown().await;
+        drop(host2);
+
+        // Reopen host again -> deleted note must NEVER come back!
+        let host3 = open_test_host(dir.path()).await;
+        let listed_after = super::list_bot_notes(&host3, &bot_id)
+            .await
+            .expect("list_bot_notes after second restart")
+            .notes
+            .expect("notes payload");
+        assert!(
+            listed_after
+                .notes
+                .iter()
+                .any(|n| n.text.contains("Keep this note across restart."))
+        );
+        assert!(
+            !listed_after
+                .notes
+                .iter()
+                .any(|n| n.text.contains("Delete this note permanently."))
+        );
+        host3.shutdown().await;
     }
 }

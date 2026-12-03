@@ -626,6 +626,18 @@ pub fn episodic_date_from_path(path: &str) -> Option<&str> {
     }
 }
 
+/// Returns `true` if `path` is a shared episodic path (`episodic/YYYY-MM-DD.md` or
+/// `episodic/YYYY-MM-DD/<device>.{md,jsonl}`).
+pub fn is_shared_episodic_path(path: &str) -> bool {
+    path.starts_with("episodic/") && episodic_date_from_path(path).is_some()
+}
+
+/// Returns `true` if `path` is a bot-scoped episodic shard
+/// (`bots/<botId>/episodic/YYYY-MM-DD/<device>.{md,jsonl}`).
+pub fn is_bot_episodic_path(path: &str) -> bool {
+    path.starts_with("bots/") && episodic_date_from_path(path).is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

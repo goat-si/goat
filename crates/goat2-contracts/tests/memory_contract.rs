@@ -95,6 +95,8 @@ fn sample_status() -> MemoryStatusSnapshot {
         dream_last_run_at: Some("2026-12-01T08:00:00Z".into()),
         dream_stage: None,
         has_git_dir: false,
+        pending_l1_approval: None,
+        tombstone_purge_progress: Vec::new(),
     }
 }
 
@@ -679,7 +681,7 @@ fn memory_client_and_host_frames_roundtrip_and_command_values_validate() {
         HostFrame::command_ok(
             "r6",
             CommandValue {
-                memory_status: Some(sample_status()),
+                memory_status: Some(Box::new(sample_status())),
                 ..Default::default()
             },
         ),
@@ -876,4 +878,96 @@ fn memory_v2_limits_types_and_backward_compat_status_snapshot() {
     );
     assert_eq!(legacy_status.memory_root_path, "");
     assert!(!legacy_status.has_git_dir);
+    assert!(legacy_status.pending_l1_approval.is_none());
+    assert!(legacy_status.tombstone_purge_progress.is_empty());
+}
+
+#[test]
+fn memory_status_snapshot_serializes_false_booleans_and_default_v2_fields_explicitly() {
+    let mut snap = sample_status();
+    snap.dream_enabled = false;
+    snap.dream_require_l1_approval = false;
+    snap.has_git_dir = false;
+    snap.dream_pending_sessions = 0;
+    snap.semantic = MemorySemanticStatus::default();
+    snap.episodic_retention = MemoryEpisodicRetention::Days90;
+
+    let encoded = assert_roundtrip_and_schema(&snap);
+    assert_eq!(encoded.get("dreamEnabled"), Some(&json!(false)));
+    assert_eq!(encoded.get("dreamRequireL1Approval"), Some(&json!(false)));
+    assert_eq!(encoded.get("hasGitDir"), Some(&json!(false)));
+    assert_eq!(encoded.get("dreamPendingSessions"), Some(&json!(0)));
+    assert_eq!(encoded.get("episodicRetention"), Some(&json!("90d")));
+    assert_eq!(
+        encoded.get("semantic").and_then(|s| s.get("enabled")),
+        Some(&json!(false))
+    );
+    assert_eq!(
+        encoded.get("semantic").and_then(|s| s.get("state")),
+        Some(&json!("not_downloaded"))
+    );
+    assert!(encoded.get("pendingL1Approval").is_none());
+
+    snap.dream_enabled = true;
+    snap.dream_require_l1_approval = true;
+    snap.has_git_dir = true;
+    snap.pending_l1_approval = Some(MemoryPendingL1Approval {
+        run_id: "dream-run-42".into(),
+        at: "2026-12-02T10:00:00Z".into(),
+        base_sha256: "abc123".into(),
+        proposed_content: "# Global Operating Rules\n\n- Always run cargo check.\n".into(),
+        unified_diff: "--- a/MEMORY.md\n+++ b/MEMORY.md\n+- Always run cargo check.\n".into(),
+    });
+    snap.tombstone_purge_progress = vec![MemoryTombstonePurgeProgress {
+        tombstone_id: "tomb-1".into(),
+        acked_devices: vec!["dev-mac-studio".into()],
+        total_devices: 2,
+        pending_devices: vec!["dev-laptop".into()],
+    }];
+    let encoded_true = assert_roundtrip_and_schema(&snap);
+    assert_eq!(encoded_true.get("dreamEnabled"), Some(&json!(true)));
+    assert_eq!(
+        encoded_true.get("dreamRequireL1Approval"),
+        Some(&json!(true))
+    );
+    assert_eq!(encoded_true.get("hasGitDir"), Some(&json!(true)));
+    assert_eq!(
+        encoded_true
+            .get("pendingL1Approval")
+            .and_then(|p| p.get("runId")),
+        Some(&json!("dream-run-42"))
+    );
+    assert_eq!(
+        encoded_true
+            .get("tombstonePurgeProgress")
+            .and_then(|arr| arr.as_array())
+            .and_then(|arr| arr.first())
+            .and_then(|item| item.get("tombstoneId")),
+        Some(&json!("tomb-1"))
+    );
+
+    let approve_frame = ClientFrame::MemoryApprovePendingL1 {
+        req_id: "req-1".into(),
+        client_request_id: "creq-1".into(),
+        run_id: Some("dream-run-42".into()),
+    };
+    let approve_json = assert_roundtrip_and_schema(&approve_frame);
+    assert_eq!(approve_json["type"], "memory_approve_pending_l1");
+
+    let reject_frame = ClientFrame::MemoryRejectPendingL1 {
+        req_id: "req-2".into(),
+        client_request_id: "creq-2".into(),
+        run_id: None,
+    };
+    let reject_json = assert_roundtrip_and_schema(&reject_frame);
+    assert_eq!(reject_json["type"], "memory_reject_pending_l1");
+    assert!(reject_json.get("runId").is_none());
+
+    let action_res = MemoryPendingL1ActionResult {
+        approved: true,
+        applied: true,
+        run_id: Some("dream-run-42".into()),
+        revision: Some("sha256:deadbeef".into()),
+    };
+    assert_roundtrip_and_schema(&action_res);
 }

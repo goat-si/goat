@@ -41,5 +41,18 @@
       }
     ]
   },
-  "updatedAt": "2026-12-01T12:10:00Z"
+  "updatedAt": "2026-12-01T12:10:00Z",
+  "semantic": {
+    "enabled": false,
+    "state": "not_downloaded",
+    "modelId": "hotchpotch/bekko-embedding-v1-a8m",
+    "indexedChunks": 0,
+    "staleFiles": 0,
+    "ramBytes": 0
+  },
+  "episodicRetention": "90d",
+  "dreamEnabled": false,
+  "dreamRequireL1Approval": false,
+  "dreamPendingSessions": 0,
+  "hasGitDir": false
 }

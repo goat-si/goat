@@ -328,7 +328,7 @@ pub fn l1_carries_bot_memory(host: &Host, bot: &BotProfile) -> bool {
 /// The standing notes a new brief would carry now; None when the notes cannot be read (a
 /// failed read never rotates, v1 sessionRotationReason).
 pub fn current_standing_notes(host: &Host, bot: &BotProfile) -> Option<String> {
-    let path = notes::notes_path(&host.options().data_dir, bot.bot_id.as_str());
+    let path = notes::resolved_notes_path(&host.options().data_dir, bot.bot_id.as_str());
     notes::snapshot(&path, "").ok().map(|s| s.standing)
 }
 
@@ -541,7 +541,7 @@ pub fn build_with_handoff_options(
     handoff: Option<&HandoffContext>,
     l1_delivered_lines: &[String],
 ) -> (String, SessionRecord) {
-    let path = notes::notes_path(&host.options().data_dir, bot.bot_id.as_str());
+    let path = notes::resolved_notes_path(&host.options().data_dir, bot.bot_id.as_str());
     let snap = notes_or_warn(&path, query, bot);
     let bot_memory_revision =
         notes::v2_bot_memory_revision(host.inner.memory.memory_root(), bot.bot_id.as_str());
@@ -661,7 +661,7 @@ pub const FINISH: &str = "When you finish, end with a short summary of the resul
 /// where it came from, the bot's notes in force, and the worker rules. Adapted: no notes file
 /// path or skills folder (the bot's notes are given inline; GOAT 2 has no skills folder yet).
 pub fn worker_prefix(host: &Host, bot: &BotProfile, task: &str, worker: &ThreadId) -> String {
-    let path = notes::notes_path(&host.options().data_dir, bot.bot_id.as_str());
+    let path = notes::resolved_notes_path(&host.options().data_dir, bot.bot_id.as_str());
     let snap = notes_or_warn(&path, task, bot);
     let notes_rule = if snap.section().is_empty() {
         String::new()
@@ -784,8 +784,10 @@ mod tests {
         host.start(&[]).await.unwrap();
 
         let bot = host.bots_snapshot()[0].clone();
-        // Write BOTH a duplicated note (in legacy + v2 L1) and a distinct legacy-only note.
-        let legacy_path = notes::notes_path(dir.path(), bot.bot_id.as_str());
+        // Write BOTH a legacy `<dataDir>/bots/<id>/MEMORY.md` note and a canonical v2 note to
+        // verify lossless auto-migration onto `<dataDir>/memory/bots/<id>/MEMORY.md`, zero
+        // double-injection for lines already delivered by L1, and preservation of notes not in L1.
+        let legacy_path = notes::legacy_notes_path(dir.path(), bot.bot_id.as_str());
         notes::append(
             &legacy_path,
             "Always run canary check.",
@@ -800,6 +802,8 @@ mod tests {
 
         assert!(l1_carries_bot_memory(&host, &bot));
         let (prefix, mut record) = build(&host, &bot, "deploy now", &[]);
+        // Legacy file was transparently migrated into canonical path and cleaned up.
+        assert!(!legacy_path.exists());
         // Identical standing note already delivered by L1 is omitted (zero double-injection).
         assert!(
             prefix.contains("## Standing notes\n(none)"),
@@ -807,19 +811,30 @@ mod tests {
         );
         assert!(record.bot_memory_revision.is_some());
 
-        // A distinct legacy note saved via goat_bot_notes_change NOT in v2 L1 is STILL preserved!
+        // A distinct note saved via `notes_path` (canonical) that is NOT in `l1_delivered_lines`
+        // (e.g. when L1 didn't carry it) is still delivered in `## Standing notes`, while notes
+        // already in `l1_delivered_lines` are deduplicated cleanly.
+        let canonical = notes::notes_path(dir.path(), bot.bot_id.as_str());
         notes::append(
-            &legacy_path,
-            "Distinct legacy note PRESERVED_V1_NOTE",
+            &canonical,
+            "Distinct note PRESERVED_V1_NOTE",
             "2026-12-01",
             None,
             None,
         )
         .unwrap();
-        let (prefix_mixed, record_mixed) = build(&host, &bot, "deploy now", &[]);
+        let (prefix_mixed, record_mixed) = build_with_handoff_options(
+            &host,
+            &bot,
+            "deploy now",
+            "deploy now",
+            &[],
+            None,
+            &["Always run canary check.".to_owned()],
+        );
         assert!(
-            prefix_mixed.contains("Distinct legacy note PRESERVED_V1_NOTE"),
-            "distinct legacy note must NOT be silently dropped: {prefix_mixed}"
+            prefix_mixed.contains("Distinct note PRESERVED_V1_NOTE"),
+            "distinct note not in L1 must NOT be dropped: {prefix_mixed}"
         );
         assert!(
             !prefix_mixed.contains("Always run canary check."),

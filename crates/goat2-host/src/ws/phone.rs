@@ -954,6 +954,8 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::MemoryDreamPending { .. }
         | ClientFrame::MemoryDreamResolve { .. }
         | ClientFrame::MemoryTurnReceipt { .. }
+        | ClientFrame::MemoryApprovePendingL1 { .. }
+        | ClientFrame::MemoryRejectPendingL1 { .. }
         | ClientFrame::MemoryRevertRun { .. }
         | ClientFrame::MemorySemanticAction { .. }
         // Denied: git branch create/checkout/delete (no phone consumer yet; allow explicitly once
@@ -1276,6 +1278,8 @@ mod tests {
             json!({"type": "memory_dream_pending", "reqId": "r-mdp", "clientRequestId": "c-mdp"}),
             json!({"type": "memory_dream_resolve", "reqId": "r-mdr", "clientRequestId": "c-mdr", "approve": true}),
             json!({"type": "memory_turn_receipt", "reqId": "r-mtr", "clientRequestId": "c-mtr", "threadId": "thread-1", "turnId": "turn-1"}),
+            json!({"type": "memory_approve_pending_l1", "reqId": "r-mapl", "clientRequestId": "c-mapl"}),
+            json!({"type": "memory_reject_pending_l1", "reqId": "r-mrpl", "clientRequestId": "c-mrpl"}),
             json!({"type": "memory_revert_run", "reqId": "r-mrr", "clientRequestId": "c-mrr", "runId": "run-1"}),
             json!({"type": "memory_semantic_action", "reqId": "r-msa", "clientRequestId": "c-msa", "action": "rebuild"}),
             json!({

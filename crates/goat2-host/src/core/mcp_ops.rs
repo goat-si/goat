@@ -69,6 +69,35 @@ impl Drop for CloseSecretOnDrop<'_> {
     }
 }
 
+fn caller_bot_memory_scope(host: &Host, caller: &Caller) -> crate::memory::access::BotMemoryScope {
+    let Some(card) = host.inner.store.card(&caller.thread_id) else {
+        // Fail closed if a Bot/Worker caller's card cannot be loaded.
+        return crate::memory::access::BotMemoryScope {
+            bot_id: None,
+            exclude_shared_memory: matches!(caller.kind, ThreadKind::Bot | ThreadKind::Worker),
+        };
+    };
+    match super::actor::resolve_owning_bot_status(host, &card) {
+        super::actor::OwningBotResolution::Found(bot) => {
+            crate::memory::access::BotMemoryScope::for_bot(
+                bot.bot_id.as_str(),
+                bot.exclude_shared_memory,
+            )
+        }
+        super::actor::OwningBotResolution::OrphanedBot => {
+            // Fail closed for orphaned/deleted bot threads or workers whose bot lineage no longer
+            // resolves to a live BotProfile.
+            crate::memory::access::BotMemoryScope {
+                bot_id: None,
+                exclude_shared_memory: true,
+            }
+        }
+        super::actor::OwningBotResolution::NotABot => {
+            crate::memory::access::BotMemoryScope::default()
+        }
+    }
+}
+
 fn command_surface(reply: crate::api::CommandReply) -> SurfaceResult {
     match reply {
         Ok(value) => SurfaceResult::ok(value),
@@ -5322,7 +5351,9 @@ impl McpHost for Host {
         caller: &Caller,
         args: crate::api::MemorySearchArgs,
     ) -> SurfaceResult {
-        crate::memory::mcp::handle_search(&self.inner.memory, caller, args).await
+        let bot_scope = caller_bot_memory_scope(self, caller);
+        crate::memory::mcp::handle_search_with_scope(&self.inner.memory, caller, args, &bot_scope)
+            .await
     }
 
     async fn memory_read(
@@ -5330,7 +5361,9 @@ impl McpHost for Host {
         caller: &Caller,
         args: crate::api::MemoryReadArgs,
     ) -> SurfaceResult {
-        crate::memory::mcp::handle_read(&self.inner.memory, caller, args).await
+        let bot_scope = caller_bot_memory_scope(self, caller);
+        crate::memory::mcp::handle_read_with_scope(&self.inner.memory, caller, args, &bot_scope)
+            .await
     }
 
     async fn memory_edit(
@@ -5338,7 +5371,9 @@ impl McpHost for Host {
         caller: &Caller,
         args: crate::api::MemoryEditArgs,
     ) -> SurfaceResult {
-        crate::memory::mcp::handle_edit(&self.inner.memory, caller, args).await
+        let bot_scope = caller_bot_memory_scope(self, caller);
+        crate::memory::mcp::handle_edit_with_scope(&self.inner.memory, caller, args, &bot_scope)
+            .await
     }
 
     async fn memory_remember(
@@ -5353,7 +5388,15 @@ impl McpHost for Host {
             card.as_ref().map(|c| c.engine.cwd.as_str()),
             &caller.thread_id,
         ));
-        crate::memory::mcp::handle_remember(&self.inner.memory, caller, args, default_project).await
+        let bot_scope = caller_bot_memory_scope(self, caller);
+        crate::memory::mcp::handle_remember_with_scope(
+            &self.inner.memory,
+            caller,
+            args,
+            default_project,
+            &bot_scope,
+        )
+        .await
     }
 
     async fn memory_forget(
@@ -5361,7 +5404,9 @@ impl McpHost for Host {
         caller: &Caller,
         args: crate::api::MemoryForgetArgs,
     ) -> SurfaceResult {
-        crate::memory::mcp::handle_forget(&self.inner.memory, caller, args).await
+        let bot_scope = caller_bot_memory_scope(self, caller);
+        crate::memory::mcp::handle_forget_with_scope(&self.inner.memory, caller, args, &bot_scope)
+            .await
     }
 
     async fn memory_source(
@@ -5369,7 +5414,9 @@ impl McpHost for Host {
         caller: &Caller,
         args: crate::api::MemorySourceArgs,
     ) -> SurfaceResult {
-        crate::memory::mcp::handle_source(&self.inner.memory, caller, args).await
+        let bot_scope = caller_bot_memory_scope(self, caller);
+        crate::memory::mcp::handle_source_with_scope(&self.inner.memory, caller, args, &bot_scope)
+            .await
     }
 
     async fn memory_status(
@@ -5377,7 +5424,8 @@ impl McpHost for Host {
         caller: &Caller,
         _args: crate::api::MemoryStatusArgs,
     ) -> SurfaceResult {
-        crate::memory::mcp::handle_status(&self.inner.memory, caller).await
+        let bot_scope = caller_bot_memory_scope(self, caller);
+        crate::memory::mcp::handle_status_with_scope(&self.inner.memory, caller, &bot_scope).await
     }
 
     async fn authorize_schedule_write(

@@ -12,6 +12,8 @@
 //! - `memory_cancel_dream`
 //! - `memory_dream_pending` / `memory_dream_resolve`
 //! - `memory_turn_receipt`
+//! - `memory_approve_pending_l1`
+//! - `memory_reject_pending_l1`
 //! - `memory_list_history_runs`
 //! - `memory_revert_run`
 //! - `memory_semantic_action`
@@ -288,7 +290,7 @@ pub async fn sync_now(service: &MemoryService, device_id: Option<String>) -> Com
     service.request_sync_now(device_id);
     let status = service.refresh_status_now().await.map_err(map_cmd_err)?;
     Ok(CommandValue {
-        memory_status: Some(status),
+        memory_status: Some(Box::new(status)),
         ..CommandValue::default()
     })
 }
@@ -400,6 +402,28 @@ pub async fn turn_receipt(
 ) -> CommandReply {
     Ok(CommandValue {
         memory_turn_receipt: service.turn_receipt(&thread_id, &turn_id).map(Box::new),
+        ..CommandValue::default()
+    })
+}
+
+pub async fn approve_pending_l1(service: &MemoryService, run_id: Option<String>) -> CommandReply {
+    let res = service
+        .approve_pending_l1_approval(run_id)
+        .await
+        .map_err(map_cmd_err)?;
+    Ok(CommandValue {
+        memory_pending_l1: Some(Box::new(res)),
+        ..CommandValue::default()
+    })
+}
+
+pub async fn reject_pending_l1(service: &MemoryService, run_id: Option<String>) -> CommandReply {
+    let res = service
+        .reject_pending_l1_approval(run_id)
+        .await
+        .map_err(map_cmd_err)?;
+    Ok(CommandValue {
+        memory_pending_l1: Some(Box::new(res)),
         ..CommandValue::default()
     })
 }
