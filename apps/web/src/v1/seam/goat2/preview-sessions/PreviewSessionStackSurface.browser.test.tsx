@@ -21,3 +21,19 @@ it("anchors to the header toggle when the workspace and details layout change wi
     expect(host.querySelector<HTMLElement>("[data-composer]")!.getBoundingClientRect().top).toBe(composerTop);
   } finally { await act(async () => root.unmount()); host.remove(); }
 });
+
+it("reanchors when a toggle appears, disappears and returns after a thread is already open", async () => {
+  const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
+  const view = (toggle: boolean) => <div data-chat-column style={{ width: 800 }}><header data-chat-header style={{ display: "flex", justifyContent: "flex-end", width: 700, height: 40 }}>{toggle && <button data-agent-screen-toggle>Agents</button>}</header><PreviewSessionStackSurface anchorKey="same-thread"><aside>Calendar</aside></PreviewSessionStackSurface></div>;
+  const right = (selector: string) => host.querySelector<HTMLElement>(selector)!.getBoundingClientRect().right;
+  try {
+    await act(async () => root.render(view(false)));
+    expect(Math.abs(right("[data-agent-screen-stack-position]") - right("[data-chat-header]"))).toBeLessThanOrEqual(1);
+    await act(async () => root.render(view(true)));
+    await expect.poll(() => Math.abs(right("[data-agent-screen-stack-position]") - right("[data-agent-screen-toggle]"))).toBeLessThanOrEqual(1);
+    await act(async () => root.render(view(false)));
+    await expect.poll(() => Math.abs(right("[data-agent-screen-stack-position]") - right("[data-chat-header]"))).toBeLessThanOrEqual(1);
+    await act(async () => root.render(view(true)));
+    await expect.poll(() => Math.abs(right("[data-agent-screen-stack-position]") - right("[data-agent-screen-toggle]"))).toBeLessThanOrEqual(1);
+  } finally { await act(async () => root.unmount()); host.remove(); }
+});

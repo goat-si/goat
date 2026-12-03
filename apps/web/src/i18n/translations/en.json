@@ -2110,5 +2110,6 @@
   "previewSessions.stopAllHint": "Stops every agent using the screen now",
   "previewSessions.hide": "Hide agents on screen",
   "previewSessions.show": "Show agents on screen",
-  "previewSessions.close": "Close"
+  "previewSessions.close": "Close",
+  "previewSessions.noPreview": "No preview"
 }

@@ -8,20 +8,27 @@ export function PreviewSessionStackSurface({ children, anchorKey }: { readonly c
   // ratchet-allow react-effect-hooks -- Observe the header control and viewport to anchor a floating surface.
   useLayoutEffect(() => {
     const column = probe.current?.closest("[data-chat-column]");
-    const anchor = column?.querySelector<HTMLElement>("[data-agent-screen-toggle]");
-    if (!column || !anchor) { setPosition((old) => old?.top === 56 && old.right === 12 ? old : { top: 56, right: 12 }); return; }
+    if (!column) { setPosition((old) => old?.top === 56 && old.right === 12 ? old : { top: 56, right: 12 }); return; }
     const measure = () => {
+      const anchor = column.querySelector<HTMLElement>("[data-agent-screen-toggle]") ?? column.querySelector<HTMLElement>("[data-chat-header]");
+      if (!anchor || !anchor.isConnected) return;
       const rect = anchor.getBoundingClientRect();
       const obstacle = column.querySelector<HTMLElement>("[data-thread-details-card]")?.getBoundingClientRect();
-      const overlaps = obstacle && obstacle.width > 0 && obstacle.height > 0 && obstacle.right > rect.right - 240 && obstacle.left < rect.right && obstacle.bottom > rect.bottom;
+      const overlaps = obstacle && obstacle.width > 0 && obstacle.height > 0 && obstacle.right > rect.right - 480 && obstacle.left < rect.right && obstacle.bottom > rect.bottom;
       const top = overlaps ? Math.max(rect.bottom, obstacle.bottom + 8) : rect.bottom;
       const right = window.innerWidth - rect.right;
       setPosition((old) => old?.top === top && old.right === right ? old : { top, right });
     };
-    measure();
-    const stopObserving = observeResize([column, anchor, ...column.querySelectorAll("[data-thread-details-card]")], measure);
-    const changes = new MutationObserver(measure);
-    changes.observe(column, { childList: true, subtree: true, attributes: true, attributeFilter: ["style", "class", "data-thread-details-panel"] });
+    let stopObserving = () => {};
+    const refresh = () => {
+      stopObserving();
+      const targets = [column, ...column.querySelectorAll("[data-agent-screen-toggle], [data-chat-header], [data-thread-details-card]")];
+      stopObserving = observeResize(targets, measure);
+      measure();
+    };
+    const changes = new MutationObserver(refresh);
+    changes.observe(column, { childList: true, subtree: true });
+    refresh();
     window.addEventListener("resize", measure);
     window.addEventListener("scroll", measure, true);
     return () => { changes.disconnect(); stopObserving(); window.removeEventListener("resize", measure); window.removeEventListener("scroll", measure, true); };

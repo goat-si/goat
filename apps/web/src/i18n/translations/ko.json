@@ -2110,5 +2110,6 @@
   "previewSessions.stopAllHint": "지금 화면을 사용하는 모든 에이전트를 중지해요",
   "previewSessions.hide": "화면의 에이전트 숨기기",
   "previewSessions.show": "화면의 에이전트 보기",
-  "previewSessions.close": "닫기"
+  "previewSessions.close": "닫기",
+  "previewSessions.noPreview": "미리보기가 없어요"
 }

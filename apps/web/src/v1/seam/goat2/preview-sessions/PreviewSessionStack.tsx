@@ -4,17 +4,15 @@ import { selectActiveRightPanel } from "../../../rightPanelStore.ts";
 import { PreviewSessionStackSurface } from "./PreviewSessionStackSurface.tsx";
 import { usePreviewSessionStack } from "./previewSessionStackStore.ts";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
-import { ThreadId, type AssetResource } from "@goat/contracts";
+import { ThreadId } from "@goat/contracts";
 import type { ScreenCellImageRef } from "@goat2/contracts-rs";
 import { useWebT } from "../../../../i18n/index.ts";
 import { useRightPanelStore } from "../../../rightPanelStore.ts";
-import { buildNativeAppIconRef, NativeAppLogo } from "../../assets/NativeAppLogo.tsx";
-import { useAssetUrls } from "../../assets/assetUrls.ts";
 import { readGoat2ThreadBrowser } from "../../previewStateStore.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
-import { sanitizeMediaUrl } from "../timeline/assetUrl.ts";
 import { TimelineThreadContext } from "../timeline/threadContext.ts";
 import { useComputerUseSessions } from "./useComputerUseSessions.ts";
+import { PreviewSessionPicture } from "./PreviewSessionPicture.tsx";
 
 export interface PreviewCard {
   readonly id: string;
@@ -36,15 +34,6 @@ interface CardsProps {
   readonly onTakeOver: (card: PreviewCard) => void;
   readonly onResume: () => void;
   readonly threadId?: string | undefined;
-}
-
-function CardImage({ card }: { readonly card: PreviewCard }) {
-  const resources: AssetResource[] = card.imageRef ? [{ _tag: "attachment", attachmentId: card.imageRef.attachmentId, fileName: "screen.png", mimeType: card.imageRef.mimeType } as AssetResource] : [];
-  const [url] = useAssetUrls(GOAT2_ENVIRONMENT_ID, resources);
-  const src = sanitizeMediaUrl(card.image ?? url);
-  if (src) return <img src={src} alt={card.target} className="h-full w-full object-contain" />;
-  const fallback = <span aria-hidden="true" className="text-2xl">{card.kind === "browser" ? "◎" : "▣"}</span>;
-  return card.kind === "desktop" ? <NativeAppLogo app={buildNativeAppIconRef({ bundleId: card.bundleId, name: card.target })} className="size-10" fallback={fallback} /> : fallback;
 }
 
 export function PreviewSessionCards({ cards, stopped, onStop, onTakeOver, onResume, threadId }: CardsProps) {
@@ -89,7 +78,7 @@ export function PreviewSessionCards({ cards, stopped, onStop, onTakeOver, onResu
           {threadId && <button type="button" className="rounded focus-visible:outline focus-visible:outline-2" aria-label={t("previewSessions.close")} onClick={() => dismiss(threadId, card.id)}>×</button>}
         </div>
         <div className={`relative aspect-[16/10] overflow-hidden rounded-xl bg-muted/70 ring-1 ring-inset ring-border ${large ? "p-4" : "p-2"}`}>
-          <div className="flex size-full items-center justify-center overflow-hidden text-muted-foreground"><TimelineThreadContext.Provider value={card.threadId ?? null}><CardImage card={card} /></TimelineThreadContext.Provider></div>
+          <div className="flex size-full items-center justify-center overflow-hidden text-muted-foreground"><TimelineThreadContext.Provider value={card.threadId ?? null}><PreviewSessionPicture card={card} /></TimelineThreadContext.Provider></div>
           {card.status !== "stopped" && <button className={`${buttonClass} right-2 top-2`} type="button" aria-label={t("previewSessions.stop")} onClick={() => onStop(card)}>■</button>}
           {stopped ? <button className={`${buttonClass} bottom-2 left-2`} type="button" aria-label={t("previewSessions.resume")} onClick={onResume}>↩</button> : card.status !== "stopped" ? <button className={`${buttonClass} bottom-2 left-2`} type="button" aria-label={t("handoff.action.takeOver")} onClick={() => onTakeOver(card)}>↖</button> : null}
           <button className={`${buttonClass} bottom-2 right-2`} type="button" aria-label={t(large ? "previewSessions.collapse" : "previewSessions.expand")} aria-expanded={large} onClick={() => setExpanded(large ? null : card.id)}>{large ? "−" : "+"}</button>
