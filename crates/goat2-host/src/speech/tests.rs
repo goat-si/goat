@@ -1598,6 +1598,16 @@ async fn speech_http_transcribe_enforces_auth_bounds_honest_503_and_gpu_fallback
         .expect("413 response header/body split");
     let status_line = head.lines().next().expect("413 status line");
     assert_eq!(status_line, "HTTP/1.1 413 Payload Too Large");
+    let has_connection_close = head.lines().skip(1).any(|line| {
+        line.split_once(':').is_some_and(|(name, value)| {
+            name.trim().eq_ignore_ascii_case("connection")
+                && value.trim().eq_ignore_ascii_case("close")
+        })
+    });
+    assert!(
+        has_connection_close,
+        "early 413 response must include Connection: close, got headers:\n{head}"
+    );
     let too_large_json: serde_json::Value = serde_json::from_str(body).expect("413 json");
     assert_eq!(too_large_json["ok"], false);
     assert_eq!(too_large_json["code"], "payload_too_large");
@@ -2255,5 +2265,156 @@ async fn speech_router_with_tickets_and_guard_allows_bound_port_and_dev_origins_
         Some("Origin")
     );
 
+    server.abort();
+}
+
+#[tokio::test]
+async fn speech_http_transcribe_oversized_body_returns_clean_413_without_tcp_rst() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let service = SpeechService::with_components(
+        tmp.path().to_path_buf(),
+        "tok-oversized".to_owned(),
+        MockSpeechBackend::simple(),
+        AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
+    );
+    let (port, server) = spawn_speech_server(service.clone()).await;
+    let client = reqwest::Client::new();
+    let url = format!("http://127.0.0.1:{port}{SPEECH_TRANSCRIBE_PATH}");
+
+    // 1. Real reqwest oversized Content-Length body (> 22 MiB, no Expect: 100-continue):
+    //    8 sequential POSTs reusing a single Bytes allocation must each receive a clean 413
+    //    with `Connection: close` and JSON error body rather than EPIPE/ECONNRESET.
+    let oversized_len = SPEECH_HTTP_TRANSCRIBE_MAX_BODY_BYTES + 128;
+    let oversized_body = axum::body::Bytes::from(vec![b'A'; oversized_len]);
+    for attempt in 0..8 {
+        let resp = client
+            .post(&url)
+            .bearer_auth("tok-oversized")
+            .header("Content-Type", "audio/pcm")
+            .body(oversized_body.clone())
+            .send()
+            .await
+            .unwrap_or_else(|err| {
+                panic!(
+                    "oversized Content-Length request #{attempt} failed with transport error: {err}"
+                )
+            });
+        assert_eq!(
+            resp.status(),
+            reqwest::StatusCode::PAYLOAD_TOO_LARGE,
+            "oversized Content-Length request #{attempt} must return 413"
+        );
+        assert_eq!(
+            resp.headers()
+                .get(axum::http::header::CONNECTION)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.eq_ignore_ascii_case("close")),
+            Some(true),
+            "oversized Content-Length request #{attempt} must include Connection: close"
+        );
+        let err_json: serde_json::Value = resp.json().await.unwrap_or_else(|err| {
+            panic!("oversized Content-Length request #{attempt} json: {err}")
+        });
+        assert_eq!(err_json["ok"], false);
+        assert_eq!(err_json["code"], "payload_too_large");
+    }
+
+    // 2. Real reqwest chunked/streaming oversized body (no Content-Length, 24 MiB in 64 KiB chunks).
+    let chunk = axum::body::Bytes::from(vec![b'B'; 64 * 1024]);
+    let stream =
+        futures_util::stream::iter((0..384).map(move |_| Ok::<_, std::io::Error>(chunk.clone())));
+    let chunked_resp = client
+        .post(&url)
+        .bearer_auth("tok-oversized")
+        .header("Content-Type", "audio/pcm")
+        .body(reqwest::Body::wrap_stream(stream))
+        .send()
+        .await
+        .unwrap_or_else(|err| {
+            panic!("oversized chunked request failed with transport error: {err}")
+        });
+    assert_eq!(
+        chunked_resp.status(),
+        reqwest::StatusCode::PAYLOAD_TOO_LARGE
+    );
+    assert_eq!(
+        chunked_resp
+            .headers()
+            .get(axum::http::header::CONNECTION)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.eq_ignore_ascii_case("close")),
+        Some(true),
+        "oversized chunked 413 response must include Connection: close"
+    );
+    let chunked_json: serde_json::Value = chunked_resp.json().await.expect("chunked 413 json");
+    assert_eq!(chunked_json["ok"], false);
+    assert_eq!(chunked_json["code"], "payload_too_large");
+
+    // 3. Raw TCP Expect: 100-continue with oversized Content-Length (0 body bytes, write half open):
+    //    must reject immediately with 413 (no `100 Continue` prefix), `Connection: close`, and EOF.
+    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect("connect for Expect: 100-continue oversized body");
+    let raw_req = format!(
+        "POST {SPEECH_TRANSCRIBE_PATH} HTTP/1.1\r\n\
+         Host: 127.0.0.1:{port}\r\n\
+         Authorization: Bearer tok-oversized\r\n\
+         Content-Type: audio/pcm\r\n\
+         Content-Length: {oversized_len}\r\n\
+         Expect: 100-continue\r\n\
+         \r\n"
+    );
+    tcp.write_all(raw_req.as_bytes())
+        .await
+        .expect("write Expect: 100-continue headers");
+    tcp.flush()
+        .await
+        .expect("flush Expect: 100-continue headers");
+    let mut raw_resp = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), tcp.read_to_end(&mut raw_resp))
+        .await
+        .expect("timed out waiting for immediate 413 + EOF on Expect: 100-continue")
+        .expect("read Expect: 100-continue 413 response");
+    let resp_str = String::from_utf8(raw_resp).expect("Expect: 100-continue 413 response utf8");
+    assert!(
+        resp_str.starts_with("HTTP/1.1 413 Payload Too Large\r\n"),
+        "expected direct HTTP/1.1 413 without 100 Continue prefix, got: {resp_str:?}"
+    );
+    let (head, body) = resp_str
+        .split_once("\r\n\r\n")
+        .expect("Expect: 100-continue 413 header/body split");
+    let has_connection_close = head.lines().skip(1).any(|line| {
+        line.split_once(':').is_some_and(|(name, value)| {
+            name.trim().eq_ignore_ascii_case("connection")
+                && value.trim().eq_ignore_ascii_case("close")
+        })
+    });
+    assert!(
+        has_connection_close,
+        "Expect: 100-continue 413 response must include Connection: close, got headers:\n{head}"
+    );
+    let expect_json: serde_json::Value =
+        serde_json::from_str(body).expect("Expect: 100-continue 413 json");
+    assert_eq!(expect_json["ok"], false);
+    assert_eq!(expect_json["code"], "payload_too_large");
+
+    // 4. Post-rejection health & permit release: a valid small PCM16 request succeeds immediately.
+    let pcm16 = vec![0x2Au8; 1600];
+    let ok_resp = client
+        .post(format!("{url}?sampleRateHz=16000&locale=en"))
+        .bearer_auth("tok-oversized")
+        .header("Content-Type", "audio/pcm")
+        .body(pcm16)
+        .send()
+        .await
+        .expect("post-rejection valid transcribe");
+    assert_eq!(ok_resp.status(), reqwest::StatusCode::OK);
+    let ok_json: serde_json::Value = ok_resp.json().await.expect("post-rejection 200 json");
+    assert_eq!(ok_json["ok"], true);
+    assert_eq!(ok_json["text"], "final:1600b:16000:en:cpu");
+    assert_eq!(ok_json["accelerator"], "cpu");
+    assert_eq!(ok_json["totalBytes"], 1600);
+
+    assert_eq!(service.active_session_count(), 0);
     server.abort();
 }

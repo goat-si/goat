@@ -205,6 +205,8 @@ pub struct MemoryFsReconciler {
     suppression_window: Duration,
     tracked: HashMap<String, TrackedFile>,
     pending_internal: HashMap<String, PendingInternalOp>,
+    in_flight_internal_ops: usize,
+    deferred_reconcile: bool,
 }
 
 impl MemoryFsReconciler {
@@ -216,6 +218,8 @@ impl MemoryFsReconciler {
             suppression_window: Duration::from_millis(MEMORY_WATCHER_DEBOUNCE_MS.saturating_mul(2)),
             tracked: HashMap::new(),
             pending_internal: HashMap::new(),
+            in_flight_internal_ops: 0,
+            deferred_reconcile: false,
         }
     }
 
@@ -341,6 +345,99 @@ impl MemoryFsReconciler {
         }
         for path in written_paths {
             self.record_internal_sync_from_disk(path);
+        }
+    }
+
+    /// Marks the start of an in-flight internal disk mutation so watcher reconciliation is
+    /// deferred until the mutation finishes and updates tracked state post-I/O.
+    pub fn begin_internal_mutation(&mut self) {
+        self.in_flight_internal_ops = self.in_flight_internal_ops.saturating_add(1);
+    }
+
+    /// Marks the end of an in-flight internal disk mutation.
+    ///
+    /// Returns `true` when the last in-flight mutation finished and a watcher reconciliation was
+    /// deferred while it was running (so the caller should reschedule an `FsDirty` reconcile).
+    pub fn end_internal_mutation(&mut self) -> bool {
+        self.in_flight_internal_ops = self.in_flight_internal_ops.saturating_sub(1);
+        if self.in_flight_internal_ops == 0 && self.deferred_reconcile {
+            self.deferred_reconcile = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Reconciles disk only when no internal mutations are currently in flight.
+    ///
+    /// If one or more internal mutations are active, records `deferred_reconcile = true` and
+    /// returns an empty change list so the deferred reconcile runs once the last guard drops.
+    pub fn reconcile_disk_if_idle(&mut self, now: Instant) -> Vec<ExternalMemoryChange> {
+        if self.in_flight_internal_ops > 0 {
+            self.deferred_reconcile = true;
+            return Vec::new();
+        }
+        self.deferred_reconcile = false;
+        self.reconcile_disk(now)
+    }
+
+    /// Updates tracked state directly after a durable internal write completed on disk, clearing
+    /// any pending pre-I/O suppression entry without creating a new suppression window.
+    pub fn record_post_io_write(&mut self, rel_path: &str, content: &str) {
+        let Some(norm) = normalize_rel_path_str(rel_path) else {
+            return;
+        };
+        if should_ignore_memory_rel_path(Path::new(&norm)) {
+            return;
+        }
+        let sha256 = sha256_lf_hex(content);
+        if let Some(existing) = self.tracked.get_mut(&norm) {
+            existing.sha256 = sha256;
+        } else {
+            self.tracked.insert(
+                norm.clone(),
+                TrackedFile {
+                    sha256,
+                    last_snapshot_at: None,
+                },
+            );
+        }
+        self.pending_internal.remove(&norm);
+    }
+
+    /// Updates tracked state directly after a durable internal removal completed on disk,
+    /// clearing any pending pre-I/O suppression entry without creating a new suppression window.
+    pub fn record_post_io_remove(&mut self, rel_path: &str) {
+        let Some(norm) = normalize_rel_path_str(rel_path) else {
+            return;
+        };
+        self.tracked.remove(&norm);
+        self.pending_internal.remove(&norm);
+    }
+
+    /// Syncs tracked state for `rel_path` directly from its durable on-disk bytes (or removes
+    /// tracking if absent), without creating a `PendingInternalOp` window.
+    pub fn record_post_io_sync_from_disk(&mut self, rel_path: &str) {
+        let Some(norm) = normalize_rel_path_str(rel_path) else {
+            return;
+        };
+        if should_ignore_memory_rel_path(Path::new(&norm)) {
+            return;
+        }
+        match read_regular_file_no_symlinks(&self.memory_root, &norm) {
+            Some(content) => self.record_post_io_write(&norm, &content),
+            None => self.record_post_io_remove(&norm),
+        }
+    }
+
+    /// Syncs tracked state for a batch of completed internal writes and removals directly from
+    /// durable on-disk state.
+    pub fn record_post_io_batch(&mut self, written_paths: &[String], removed_paths: &[String]) {
+        for path in removed_paths {
+            self.record_post_io_remove(path);
+        }
+        for path in written_paths {
+            self.record_post_io_sync_from_disk(path);
         }
     }
 
@@ -680,11 +777,78 @@ fn is_relevant_fs_event(raw_root: &Path, canonical_root: &Path, event: &notify::
 /// Automatically shuts down the watcher thread and releases OS watches on drop.
 pub struct MemoryWatcherHandle {
     reconciler: Arc<Mutex<MemoryFsReconciler>>,
-    tx: Mutex<Option<mpsc::Sender<WatcherMsg>>>,
+    tx: Arc<Mutex<Option<mpsc::Sender<WatcherMsg>>>>,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
+/// RAII guard bracketing an internal `MemoryService` disk mutation.
+///
+/// While at least one guard is live, watcher reconciliation is deferred instead of racing
+/// partial or in-flight disk I/O. Call `record_*` strictly AFTER durable disk I/O completes;
+/// dropping the last guard triggers a deferred reconciliation if any FS event arrived in flight.
+pub struct InternalMutationGuard {
+    reconciler: Arc<Mutex<MemoryFsReconciler>>,
+    tx: Arc<Mutex<Option<mpsc::Sender<WatcherMsg>>>>,
+}
+
+impl InternalMutationGuard {
+    /// Records a completed durable internal write directly into tracked state.
+    pub fn record_write(&self, rel_path: &str, content: &str) {
+        let mut guard = self.reconciler.lock().unwrap_or_else(|p| p.into_inner());
+        guard.record_post_io_write(rel_path, content);
+    }
+
+    /// Records a completed durable internal removal directly into tracked state.
+    pub fn record_remove(&self, rel_path: &str) {
+        let mut guard = self.reconciler.lock().unwrap_or_else(|p| p.into_inner());
+        guard.record_post_io_remove(rel_path);
+    }
+
+    /// Syncs tracked state for `rel_path` directly from its durable on-disk state.
+    pub fn record_sync_from_disk(&self, rel_path: &str) {
+        let mut guard = self.reconciler.lock().unwrap_or_else(|p| p.into_inner());
+        guard.record_post_io_sync_from_disk(rel_path);
+    }
+
+    /// Syncs tracked state for a batch of completed internal writes and removals.
+    pub fn record_batch(&self, written_paths: &[String], removed_paths: &[String]) {
+        if written_paths.is_empty() && removed_paths.is_empty() {
+            return;
+        }
+        let mut guard = self.reconciler.lock().unwrap_or_else(|p| p.into_inner());
+        guard.record_post_io_batch(written_paths, removed_paths);
+    }
+}
+
+impl Drop for InternalMutationGuard {
+    fn drop(&mut self) {
+        let should_reschedule = {
+            let mut guard = self.reconciler.lock().unwrap_or_else(|p| p.into_inner());
+            guard.end_internal_mutation()
+        };
+        if should_reschedule {
+            let tx_guard = self.tx.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(tx) = tx_guard.as_ref() {
+                let _ = tx.send(WatcherMsg::FsDirty);
+            }
+        }
+    }
+}
+
 impl MemoryWatcherHandle {
+    /// Begins a bracketed internal disk mutation, deferring watcher reconciliation until the
+    /// returned [`InternalMutationGuard`] is dropped.
+    pub fn begin_internal_mutation(&self) -> InternalMutationGuard {
+        {
+            let mut guard = self.reconciler.lock().unwrap_or_else(|p| p.into_inner());
+            guard.begin_internal_mutation();
+        }
+        InternalMutationGuard {
+            reconciler: Arc::clone(&self.reconciler),
+            tx: Arc::clone(&self.tx),
+        }
+    }
+
     /// Suppresses external-change emission for an internal write performed by `MemoryService`.
     pub fn notify_internal_write(&self, rel_path: &str, content: &str) {
         let mut guard = self.reconciler.lock().unwrap_or_else(|p| p.into_inner());
@@ -712,6 +876,18 @@ impl MemoryWatcherHandle {
         }
         let mut guard = self.reconciler.lock().unwrap_or_else(|p| p.into_inner());
         guard.record_internal_batch(written_paths, removed_paths);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reconcile_now_for_test(&self) -> Vec<ExternalMemoryChange> {
+        let mut guard = self.reconciler.lock().unwrap_or_else(|p| p.into_inner());
+        guard.reconcile_disk_if_idle(Instant::now())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tracked_sha256_for_test(&self, rel_path: &str) -> Option<String> {
+        let guard = self.reconciler.lock().unwrap_or_else(|p| p.into_inner());
+        guard.tracked_sha256(rel_path).map(str::to_owned)
     }
 
     /// Stops the live watcher and waits for its background debounce worker to exit.
@@ -808,7 +984,7 @@ pub fn spawn_memory_watcher(
                             let changes = {
                                 let mut guard =
                                     worker_reconciler.lock().unwrap_or_else(|p| p.into_inner());
-                                guard.reconcile_disk(Instant::now())
+                                guard.reconcile_disk_if_idle(Instant::now())
                             };
                             if !changes.is_empty() {
                                 on_changes(changes);
@@ -822,7 +998,7 @@ pub fn spawn_memory_watcher(
                                 let changes = {
                                     let mut guard =
                                         worker_reconciler.lock().unwrap_or_else(|p| p.into_inner());
-                                    guard.reconcile_disk(Instant::now())
+                                    guard.reconcile_disk_if_idle(Instant::now())
                                 };
                                 if !changes.is_empty() {
                                     on_changes(changes);
@@ -845,7 +1021,7 @@ pub fn spawn_memory_watcher(
 
     Ok(MemoryWatcherHandle {
         reconciler,
-        tx: Mutex::new(Some(tx)),
+        tx: Arc::new(Mutex::new(Some(tx))),
         worker: Mutex::new(Some(worker)),
     })
 }
@@ -1182,11 +1358,14 @@ mod tests {
         .expect("spawn watcher");
 
         // 1. Internal remove suppresses delete over the full debounce window.
-        fs::remove_file(&alpha).expect("remove alpha");
-        handle.notify_internal_remove("./projects/alpha.md");
+        {
+            let mutation = handle.begin_internal_mutation();
+            fs::remove_file(&alpha).expect("remove alpha");
+            mutation.record_remove("./projects/alpha.md");
+        }
         assert!(
             rx.recv_timeout(Duration::from_millis(300)).is_err(),
-            "notify_internal_remove must suppress live external removal"
+            "internal remove must suppress live external removal"
         );
 
         // 2. Calling notify_internal_write(path, "") on a deleted file emits Removed!
@@ -1209,24 +1388,27 @@ mod tests {
 
         // 3. Batch suppression for remote sync / forget / retention prune writes + deletes.
         let synced_new = root.join("projects/from-peer.md");
-        fs::write(&synced_new, "# From Peer\n- synced content\n").expect("write peer");
-        fs::write(
-            &old_ep,
-            "# Episodic Log — 2026-10-01 (pruned 2026-12-02)\n<!-- pruned:2026-12-02 retention:30d original_entries:1 -->\n",
-        )
-        .expect("write stub");
-        fs::remove_file(&beta).expect("forget remove beta");
+        {
+            let mutation = handle.begin_internal_mutation();
+            fs::write(&synced_new, "# From Peer\n- synced content\n").expect("write peer");
+            fs::write(
+                &old_ep,
+                "# Episodic Log — 2026-10-01 (pruned 2026-12-02)\n<!-- pruned:2026-12-02 retention:30d original_entries:1 -->\n",
+            )
+            .expect("write stub");
+            fs::remove_file(&beta).expect("forget remove beta");
 
-        handle.notify_internal_batch(
-            &[
-                "projects/from-peer.md".to_owned(),
-                "episodic/2026-10-01/dev-a.md".to_owned(),
-            ],
-            &["projects/beta.md".to_owned()],
-        );
+            mutation.record_batch(
+                &[
+                    "projects/from-peer.md".to_owned(),
+                    "episodic/2026-10-01/dev-a.md".to_owned(),
+                ],
+                &["projects/beta.md".to_owned()],
+            );
+        }
         assert!(
             rx.recv_timeout(Duration::from_millis(300)).is_err(),
-            "notify_internal_batch must suppress remote sync, forget, and prune mutations"
+            "internal batch must suppress remote sync, forget, and prune mutations"
         );
 
         // 4. Subsequent genuine external edit on a previously-removed path is STILL detected!
@@ -1303,6 +1485,119 @@ mod tests {
             vec![ExternalMemoryChange::Removed {
                 path: "concepts/cloud-note.md".to_owned(),
             }]
+        );
+    }
+
+    #[test]
+    fn internal_mutation_guard_defers_reconcile_until_post_io_sync_and_preserves_concurrent_external_edits()
+     {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("memory");
+        fs::create_dir_all(root.join("projects")).expect("mkdir");
+        let internal_path = root.join("projects/internal.md");
+        let external_path = root.join("projects/external.md");
+        let after_abort_path = root.join("projects/after-abort.md");
+
+        let (tx, rx) = std_mpsc::channel::<Vec<ExternalMemoryChange>>();
+        let handle = spawn_memory_watcher(
+            root.clone(),
+            MemoryWatcherConfig {
+                debounce: Duration::from_millis(60),
+                history_coalesce: Duration::from_secs(MEMORY_HISTORY_AUTOSAVE_COALESCE_SECS),
+            },
+            Arc::new(move |changes| {
+                let _ = tx.send(changes);
+            }),
+        )
+        .expect("spawn watcher");
+
+        // (a) Holding `InternalMutationGuard` defers watcher reconciliation past debounce so no
+        // notification is emitted while the internal mutation is in flight.
+        let guard = handle.begin_internal_mutation();
+        let internal_body = "# Internal\n\nDurable internal write.\n";
+        let external_body = "# External\n\nConcurrent external edit.\n";
+        fs::write(&internal_path, internal_body).expect("write internal");
+        fs::write(&external_path, external_body).expect("write external");
+        assert!(
+            rx.recv_timeout(Duration::from_millis(220)).is_err(),
+            "watcher must defer reconciliation past debounce while InternalMutationGuard is held"
+        );
+        assert!(
+            handle.reconcile_now_for_test().is_empty(),
+            "reconcile_disk_if_idle must defer while InternalMutationGuard is held"
+        );
+
+        // (b) Recording post-I/O sync for `projects/internal.md` and dropping `guard` triggers the
+        // deferred reconcile, which emits ONLY the concurrent external edit `projects/external.md`.
+        guard.record_sync_from_disk("projects/internal.md");
+        drop(guard);
+
+        let batch = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("dropping InternalMutationGuard must trigger deferred reconciliation");
+        assert_eq!(
+            batch,
+            vec![ExternalMemoryChange::Modified {
+                path: "projects/external.md".to_owned(),
+                sha256: sha256_lf_hex(external_body),
+                content: external_body.to_owned(),
+                record_history_snapshot: true,
+            }]
+        );
+        assert_eq!(
+            handle
+                .tracked_sha256_for_test("projects/internal.md")
+                .as_deref(),
+            Some(sha256_lf_hex(internal_body).as_str())
+        );
+
+        // (c1) Dropping a guard without recording (e.g., failed internal op) releases deferral cleanly.
+        let aborted_guard = handle.begin_internal_mutation();
+        let after_abort_body = "# After Abort\n\nWritten during aborted internal op.\n";
+        fs::write(&after_abort_path, after_abort_body).expect("write after-abort");
+        assert!(
+            handle.reconcile_now_for_test().is_empty(),
+            "reconcile must defer while aborted_guard is held"
+        );
+        drop(aborted_guard);
+
+        let after_abort_batch = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("dropping guard without recording must release deferral cleanly");
+        assert_eq!(
+            after_abort_batch,
+            vec![ExternalMemoryChange::Modified {
+                path: "projects/after-abort.md".to_owned(),
+                sha256: sha256_lf_hex(after_abort_body),
+                content: after_abort_body.to_owned(),
+                record_history_snapshot: true,
+            }]
+        );
+
+        handle.shutdown();
+
+        // (c2) An immediate external revert back to previous content after `record_post_io_write`
+        // is detected immediately (not swallowed by a stale `PendingInternalOp`).
+        let mut rec = MemoryFsReconciler::with_default_coalesce(root);
+        assert_eq!(rec.seed_from_disk().expect("seed"), 3);
+
+        let internal_v2 = "# Internal\n\nSecond internal write.\n";
+        fs::write(&internal_path, internal_v2).expect("write internal v2");
+        rec.record_post_io_write("projects/internal.md", internal_v2);
+        assert!(rec.reconcile_disk_if_idle(Instant::now()).is_empty());
+
+        // Immediately revert `projects/internal.md` externally back to `internal_body`.
+        fs::write(&internal_path, internal_body).expect("external revert to previous content");
+        let revert_changes = rec.reconcile_disk_if_idle(Instant::now());
+        assert_eq!(
+            revert_changes,
+            vec![ExternalMemoryChange::Modified {
+                path: "projects/internal.md".to_owned(),
+                sha256: sha256_lf_hex(internal_body),
+                content: internal_body.to_owned(),
+                record_history_snapshot: true,
+            }],
+            "immediate external revert after record_post_io_write must not be swallowed"
         );
     }
 }

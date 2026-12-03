@@ -111,6 +111,8 @@ pub struct MemoryService {
     prewarm_in_flight: Arc<AtomicBool>,
     rebuild_cancel: Arc<AtomicBool>,
     auto_download_on_startup: AtomicBool,
+    #[cfg(test)]
+    after_blocking_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 struct AtomicFlagResetGuard(Arc<AtomicBool>);
@@ -398,6 +400,8 @@ impl MemoryService {
             prewarm_in_flight: Arc::new(AtomicBool::new(false)),
             rebuild_cancel: Arc::new(AtomicBool::new(false)),
             auto_download_on_startup: AtomicBool::new(false),
+            #[cfg(test)]
+            after_blocking_hook: Mutex::new(None),
         }))
     }
 
@@ -638,11 +642,7 @@ impl MemoryService {
             {
                 if let Ok(abs) = resolve_no_symlinks(svc.memory_root(), Path::new(shard_path))
                     && let Ok(content) = fs::read_to_string(&abs)
-                    && let Some(w) = svc
-                        .watcher
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .as_ref()
+                    && let Some(w) = svc.watcher_handle()
                 {
                     w.notify_internal_write(shard_path, &content);
                 }
@@ -866,16 +866,29 @@ impl MemoryService {
         run_id: String,
         target_path: Option<String>,
     ) -> Result<MemoryRevertResult, MemoryError> {
+        let watcher = self.watcher_handle();
         let res = self
-            .run_blocking(move |s| s.revert_run(&run_id, target_path.as_deref(), "ui-revert"))
+            .run_blocking(move |s| {
+                let mutation = watcher.as_ref().map(|w| w.begin_internal_mutation());
+                let res = s.revert_run(&run_id, target_path.as_deref(), "ui-revert")?;
+                if let Some(guard) = mutation.as_ref() {
+                    for path in &res.restored_files {
+                        guard.record_sync_from_disk(path);
+                    }
+                    if !res.merged_with_later_edits.is_empty()
+                        && let Ok(conflicts) = s.list_files(Some("conflicts"), true)
+                    {
+                        let revert_suffix = format!("-0-revert-{}.md", sanitize_slug(&run_id));
+                        for entry in conflicts {
+                            if entry.path.ends_with(&revert_suffix) {
+                                guard.record_sync_from_disk(&entry.path);
+                            }
+                        }
+                    }
+                }
+                Ok(res)
+            })
             .await?;
-        for path in &res.restored_files {
-            match self.read_file(path.clone(), false).await {
-                Ok(doc) => self.notify_watcher_internal_write(path, &doc.content),
-                Err(MemoryError::NotFound { .. }) => self.notify_watcher_internal_remove(path),
-                Err(_) => {}
-            }
-        }
         if !res.restored_files.is_empty() {
             self.model_manager
                 .mark_files_stale(u32::try_from(res.restored_files.len()).unwrap_or(u32::MAX));
@@ -894,15 +907,10 @@ impl MemoryService {
         actor: &str,
     ) -> Result<MemoryHistoryRun, MemoryError> {
         let actor = actor.to_owned();
-        let removed_path = path.clone();
-        let watcher = self
-            .watcher
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .cloned();
+        let watcher = self.watcher_handle();
         let run = self
             .run_blocking(move |s| {
+                let mutation = watcher.as_ref().map(|w| w.begin_internal_mutation());
                 if let Some(expected) = base_revision.as_deref() {
                     let current = s.read_file(&path, false)?;
                     if current.revision != expected {
@@ -912,15 +920,13 @@ impl MemoryService {
                         });
                     }
                 }
-                // Suppress before the filesystem mutation. A watcher pass may otherwise win the
-                // race with the later post-operation notification and record an external delete.
-                if let Some(watcher) = watcher.as_ref() {
-                    watcher.notify_internal_remove(&path);
+                let run = s.remove_file(&path, &actor)?;
+                if let Some(guard) = mutation.as_ref() {
+                    guard.record_remove(&path);
                 }
-                s.remove_file(&path, &actor)
+                Ok(run)
             })
             .await?;
-        self.notify_watcher_internal_remove(&removed_path);
         self.model_manager.mark_files_stale(1);
         self.mark_status_dirty();
         let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
@@ -1578,15 +1584,36 @@ impl MemoryService {
         self.status_dirty.notify_one();
     }
 
+    #[cfg(test)]
+    fn set_after_blocking_hook(&self, hook: Option<Arc<dyn Fn() + Send + Sync>>) {
+        *self
+            .after_blocking_hook
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = hook;
+    }
+
     async fn run_blocking<F, T>(&self, f: F) -> Result<T, MemoryError>
     where
         F: FnOnce(&mut MemoryStore) -> Result<T, MemoryError> + Send + 'static,
         T: Send + 'static,
     {
         let store = self.store.clone();
+        #[cfg(test)]
+        let after_blocking_hook = self
+            .after_blocking_hook
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
         tokio::task::spawn_blocking(move || {
-            let mut guard = store.lock().unwrap_or_else(|p| p.into_inner());
-            f(&mut guard)
+            let res = {
+                let mut guard = store.lock().unwrap_or_else(|p| p.into_inner());
+                f(&mut guard)
+            };
+            #[cfg(test)]
+            if let Some(hook) = after_blocking_hook {
+                hook();
+            }
+            res
         })
         .await
         .map_err(|e| MemoryError::Io(std::io::Error::other(format!("memory worker failed: {e}"))))?
@@ -1681,58 +1708,34 @@ impl MemoryService {
     }
 
     /// Writes through `MemoryStore::write_file_v2` (history options, pinned pre-images, and the
-    /// typed `.history/runs.jsonl` record), then notifies the watcher and sync links.
+    /// typed `.history/runs.jsonl` record), then updates watcher tracking post-I/O and notifies sync links.
     pub async fn write_file_v2(
         &self,
         req: EditRequest,
         opts: WriteV2Options,
     ) -> Result<(MemoryEditResult, Option<MemoryHistoryRun>), MemoryError> {
-        let path_for_watcher = req.path.clone();
-        let content_for_watcher = req.content.clone();
+        let watcher = self.watcher_handle();
         let res = self
-            .run_blocking(move |s| s.write_file_v2(req, opts))
+            .run_blocking(move |s| {
+                let mutation = watcher.as_ref().map(|w| w.begin_internal_mutation());
+                let out = s.write_file_v2(req, opts)?;
+                if let Some(guard) = mutation.as_ref() {
+                    guard.record_sync_from_disk(&out.0.path);
+                }
+                Ok(out)
+            })
             .await?;
-        self.notify_watcher_internal_write(&path_for_watcher, &content_for_watcher);
         self.model_manager.mark_files_stale(1);
         self.mark_status_dirty();
         let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
         Ok(res)
     }
 
-    fn notify_watcher_internal_write(&self, path: &str, content: &str) {
-        if let Some(w) = self
-            .watcher
+    fn watcher_handle(&self) -> Option<Arc<MemoryWatcherHandle>> {
+        self.watcher
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-        {
-            w.notify_internal_write(path, content);
-        }
-    }
-
-    fn notify_watcher_internal_remove(&self, path: &str) {
-        if let Some(w) = self
-            .watcher
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-        {
-            w.notify_internal_remove(path);
-        }
-    }
-
-    fn notify_watcher_internal_batch(&self, written: &[String], removed: &[String]) {
-        if written.is_empty() && removed.is_empty() {
-            return;
-        }
-        if let Some(w) = self
-            .watcher
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-        {
-            w.notify_internal_batch(written, removed);
-        }
+            .clone()
     }
 
     /// Runs `f` against the store synchronously (for callbacks already off the async runtime).
@@ -1748,16 +1751,17 @@ impl MemoryService {
         &self,
         req: RememberRequest,
     ) -> Result<MemoryRememberResult, MemoryError> {
-        let res = self.run_blocking(move |s| s.remember(req)).await?;
-        if let Ok(doc) = self.read_file(res.path.clone(), false).await
-            && let Some(w) = self
-                .watcher
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .as_ref()
-        {
-            w.notify_internal_write(&res.path, &doc.content);
-        }
+        let watcher = self.watcher_handle();
+        let res = self
+            .run_blocking(move |s| {
+                let mutation = watcher.as_ref().map(|w| w.begin_internal_mutation());
+                let out = s.remember(req)?;
+                if let Some(guard) = mutation.as_ref() {
+                    guard.record_sync_from_disk(&out.path);
+                }
+                Ok(out)
+            })
+            .await?;
         self.model_manager.mark_files_stale(1);
         self.mark_status_dirty();
         let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
@@ -1779,44 +1783,26 @@ impl MemoryService {
     ) -> Result<MemoryForgetResult, MemoryError> {
         let forgotten_memory_id = req.memory_id.clone();
         let forgotten_sentence = req.sentence.clone();
-        let pre_remove_path = req.path.clone().filter(|_| {
-            req.memory_id.is_none() && req.sentence.is_none() && req.source_id.is_none()
-        });
-        let watcher = self
-            .watcher
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .cloned();
+        let watcher = self.watcher_handle();
         let (res, local_seq) = self
             .run_blocking(move |s| {
-                if let (Some(path), Some(watcher)) = (pre_remove_path.as_deref(), watcher.as_ref())
-                {
-                    watcher.notify_internal_remove(path);
-                }
-                let result = if restrict_bots {
+                let mutation = watcher.as_ref().map(|w| w.begin_internal_mutation());
+                let res = if restrict_bots {
                     let bot_scope = match allowed_bot_id.as_deref() {
                         Some(bid) => goat2_memory::forget::BotPurgeScope::OnlyBot(bid),
                         None => goat2_memory::forget::BotPurgeScope::None,
                     };
-                    s.forget_with_bot_scope(req, bot_scope)
+                    s.forget_with_bot_scope(req, bot_scope)?
                 } else {
-                    s.forget(req)
+                    s.forget(req)?
                 };
-                if result.is_err()
-                    && let (Some(path), Some(watcher)) =
-                        (pre_remove_path.as_deref(), watcher.as_ref())
-                {
-                    // A refused forget did not intentionally mutate the path; re-arm from the
-                    // actual disk state instead of leaving the pre-mutation suppression behind.
-                    watcher.notify_internal_sync_from_disk(path);
+                if let Some(guard) = mutation.as_ref() {
+                    guard.record_batch(&res.updated_files, &res.removed_files);
                 }
-                let res = result?;
                 let seq = s.version_vector()?.get(s.device_id());
                 Ok((res, seq))
             })
             .await?;
-        self.notify_watcher_internal_batch(&res.updated_files, &res.removed_files);
         if !res.noop || forgotten_memory_id.is_some() || forgotten_sentence.is_some() {
             let receipts = Arc::clone(&self.receipts);
             let removed = res.removed_files.clone();
@@ -1848,15 +1834,21 @@ impl MemoryService {
         retention: MemoryEpisodicRetention,
         now: DateTime<Utc>,
     ) -> Result<goat2_memory::PruneExpiredEpisodicResult, MemoryError> {
+        let watcher = self.watcher_handle();
         let (res, local_seq) = self
             .run_blocking(move |s| {
+                let mutation = watcher.as_ref().map(|w| w.begin_internal_mutation());
                 let res = s.prune_expired_episodic(retention, now)?;
+                if res.pruned_shards > 0
+                    && let Some(guard) = mutation.as_ref()
+                {
+                    guard.record_batch(&res.modified_paths, &[]);
+                }
                 let seq = s.version_vector()?.get(s.device_id());
                 Ok((res, seq))
             })
             .await?;
         if res.pruned_shards > 0 {
-            self.notify_watcher_internal_batch(&res.modified_paths, &[]);
             let receipts = Arc::clone(&self.receipts);
             let modified = res.modified_paths.clone();
             let _ = tokio::task::spawn_blocking(move || {
@@ -1948,14 +1940,18 @@ impl MemoryService {
                 })
             })
             .collect();
+        let watcher = self.watcher_handle();
         let res = self
             .run_blocking(move |s| {
+                let mutation = watcher.as_ref().map(|w| w.begin_internal_mutation());
                 let outcome = s.apply_remote_ops(&ops, now)?;
+                if let Some(guard) = mutation.as_ref() {
+                    guard.record_batch(&outcome.written_paths, &outcome.removed_paths);
+                }
                 let vec = s.version_vector()?;
                 Ok((outcome, vec))
             })
             .await?;
-        self.notify_watcher_internal_batch(&res.0.written_paths, &res.0.removed_paths);
         if !forget_targets.is_empty() {
             let receipts = Arc::clone(&self.receipts);
             let mut removed = res.0.removed_paths.clone();
@@ -2098,15 +2094,19 @@ impl MemoryService {
                 })
             })
             .collect();
+        let watcher = self.watcher_handle();
         let (outcome, vec) = self
             .run_blocking(move |s| {
+                let mutation = watcher.as_ref().map(|w| w.begin_internal_mutation());
                 let outcome =
                     s.apply_snapshot_chunk(&files, &forgotten_lines, &vector, is_final, now)?;
+                if let Some(guard) = mutation.as_ref() {
+                    guard.record_batch(&outcome.written_paths, &outcome.removed_paths);
+                }
                 let vec = s.version_vector()?;
                 Ok((outcome, vec))
             })
             .await?;
-        self.notify_watcher_internal_batch(&outcome.written_paths, &outcome.removed_paths);
         if !snapshot_tombstones.is_empty() {
             let receipts = Arc::clone(&self.receipts);
             let mut removed = outcome.removed_paths.clone();
@@ -4365,5 +4365,371 @@ mod tests {
             "wire tombstone_purge_progress must stay bounded (got {})",
             status.tombstone_purge_progress.len()
         );
+    }
+
+    #[tokio::test]
+    async fn watcher_post_io_suppression_beats_reconcile_before_await_for_write_revert_and_prune() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, true)
+            .expect("open service");
+
+        // Seed an expired episodic shard BEFORE starting the watcher so `seed_from_disk()` tracks
+        // it cleanly and Step 4 exercises only `prune_expired_episodic`.
+        let old_dir = svc.memory_root().join("episodic/2025-01-01");
+        fs::create_dir_all(&old_dir).expect("mkdir episodic");
+        fs::write(
+            old_dir.join("home-mac.md"),
+            "# Episodic Log — 2025-01-01\n- Old entry to retire.\n",
+        )
+        .expect("seed episodic shard");
+
+        svc.start_watcher(MemoryWatcherConfig {
+            debounce: Duration::from_millis(60),
+            history_coalesce: Duration::from_secs(300),
+        })
+        .expect("start watcher");
+
+        let watcher = svc
+            .watcher
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .expect("watcher started");
+        let captured: Arc<Mutex<Vec<ExternalMemoryChange>>> = Arc::new(Mutex::new(Vec::new()));
+        let in_hook = Arc::new(AtomicBool::new(false));
+        let weak_svc = Arc::downgrade(&svc);
+        let captured_for_hook = Arc::clone(&captured);
+        let watcher_for_hook = Arc::clone(&watcher);
+        svc.set_after_blocking_hook(Some(Arc::new(move || {
+            if in_hook
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                return;
+            }
+            let _reset = AtomicFlagResetGuard(Arc::clone(&in_hook));
+            let changes = watcher_for_hook.reconcile_now_for_test();
+            if !changes.is_empty() {
+                captured_for_hook
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .extend(changes.clone());
+                if let Some(svc_ref) = weak_svc.upgrade() {
+                    svc_ref.handle_external_fs_changes(changes);
+                }
+            }
+        })));
+
+        // 1. write_file_v2 without ULID injection.
+        svc.write_file_v2(
+            EditRequest {
+                path: "concepts/post-io-plain.md".to_owned(),
+                content: "# Post-IO Plain\n\nWritten without ULID frontmatter.\n".to_owned(),
+                base_revision: None,
+                require_base_if_exists: false,
+                allow_shrink: false,
+                actor: "ui".to_owned(),
+                source: None,
+            },
+            WriteV2Options {
+                ensure_ulid: false,
+                ..WriteV2Options::default()
+            },
+        )
+        .await
+        .expect("write_file_v2 plain");
+
+        // 2. write_file_v2 with ULID frontmatter injection.
+        svc.write_file_v2(
+            EditRequest {
+                path: "concepts/post-io-ulid.md".to_owned(),
+                content: "# Post-IO ULID\n\nWritten with ULID frontmatter.\n".to_owned(),
+                base_revision: None,
+                require_base_if_exists: false,
+                allow_shrink: false,
+                actor: "ui".to_owned(),
+                source: None,
+            },
+            WriteV2Options {
+                ensure_ulid: true,
+                ..WriteV2Options::default()
+            },
+        )
+        .await
+        .expect("write_file_v2 ulid");
+
+        // 3. remove_file -> revert_run (restore) -> revert_run (remove again).
+        let remove_run = svc
+            .remove_file("concepts/post-io-plain.md".to_owned(), None, "ui")
+            .await
+            .expect("remove_file");
+        let revert_restore = svc
+            .revert_run(remove_run.run_id.clone(), None)
+            .await
+            .expect("revert restore");
+        let revert_remove = svc
+            .revert_run(revert_restore.revert_run_id.clone(), None)
+            .await
+            .expect("revert back to removed");
+        assert!(
+            revert_remove
+                .restored_files
+                .iter()
+                .any(|p| p == "concepts/post-io-plain.md"),
+            "expected revert_remove to include concepts/post-io-plain.md"
+        );
+
+        // 4. prune_expired_episodic.
+        let prune_res = svc
+            .prune_expired_episodic(MemoryEpisodicRetention::Days30, Utc::now())
+            .await
+            .expect("prune expired episodic");
+        assert_eq!(prune_res.pruned_shards, 1);
+
+        svc.set_after_blocking_hook(None);
+
+        let captured_changes = captured.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let runs = svc.list_history_runs(Some(50), None).await.expect("runs");
+        let external_runs: Vec<&MemoryHistoryRun> = runs
+            .iter()
+            .filter(|r| r.actor == "external-editor")
+            .collect();
+
+        svc.shutdown();
+
+        assert!(
+            captured_changes.is_empty(),
+            "post-I/O watcher suppression must beat reconcile before .await returns; captured: {captured_changes:?}"
+        );
+        assert!(
+            external_runs.is_empty(),
+            "internal write_file_v2/remove/revert/prune must not record external-editor history runs: {external_runs:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn watcher_notifications_and_tracked_state_never_precede_durable_io_or_pollute_on_error()
+    {
+        use crate::memory::watcher::sha256_lf_hex;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, true)
+            .expect("open service");
+
+        let old_dir = svc.memory_root().join("episodic/2025-01-01");
+        fs::create_dir_all(&old_dir).expect("mkdir episodic");
+        fs::write(
+            old_dir.join("home-mac.md"),
+            "# Episodic Log — 2025-01-01\n- Old entry to retire.\n",
+        )
+        .expect("seed episodic shard");
+
+        svc.start_watcher(MemoryWatcherConfig::default())
+            .expect("start watcher");
+        let watcher = svc
+            .watcher
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .expect("watcher started");
+        let mut sync_rx = svc.subscribe_sync_triggers();
+
+        // Write baseline file cleanly.
+        let (baseline_edit, baseline_run) = svc
+            .write_file_v2(
+                EditRequest {
+                    path: "concepts/durable.md".to_owned(),
+                    content: "# Durable\n\nBaseline content.\n".to_owned(),
+                    base_revision: None,
+                    require_base_if_exists: false,
+                    allow_shrink: false,
+                    actor: "ui".to_owned(),
+                    source: None,
+                },
+                WriteV2Options::default(),
+            )
+            .await
+            .expect("write baseline");
+        let baseline_run = baseline_run.expect("baseline write should record history run");
+        assert!(matches!(sync_rx.try_recv(), Ok(SyncTrigger::LocalWrite)));
+        let durable_abs = svc.memory_root().join("concepts/durable.md");
+        let baseline_disk = fs::read_to_string(&durable_abs).expect("read baseline from disk");
+        let baseline_sha = sha256_lf_hex(&baseline_disk);
+        assert_eq!(
+            watcher
+                .tracked_sha256_for_test("concepts/durable.md")
+                .as_deref(),
+            Some(baseline_sha.as_str())
+        );
+
+        // Failing write_file_v2 (Conflict) must not emit SyncTrigger or pollute tracked state.
+        let conflict_write = svc
+            .write_file_v2(
+                EditRequest {
+                    path: "concepts/durable.md".to_owned(),
+                    content: "# Durable\n\nStale overwrite attempt.\n".to_owned(),
+                    base_revision: Some("wrong-revision".to_owned()),
+                    require_base_if_exists: true,
+                    allow_shrink: false,
+                    actor: "ui".to_owned(),
+                    source: None,
+                },
+                WriteV2Options::default(),
+            )
+            .await;
+        assert!(
+            matches!(conflict_write, Err(MemoryError::Conflict { .. })),
+            "expected Conflict on wrong base_revision, got {conflict_write:?}"
+        );
+        assert!(
+            sync_rx.try_recv().is_err(),
+            "failing write_file_v2 must not emit SyncTrigger"
+        );
+        assert_eq!(
+            watcher
+                .tracked_sha256_for_test("concepts/durable.md")
+                .as_deref(),
+            Some(baseline_sha.as_str()),
+            "failing write_file_v2 must not pollute tracked SHA-256"
+        );
+
+        // Failing revert_run (NotFound) must not emit SyncTrigger or pollute tracked state.
+        let bogus_revert = svc.revert_run("run-does-not-exist".to_owned(), None).await;
+        assert!(
+            matches!(bogus_revert, Err(MemoryError::NotFound { .. })),
+            "expected NotFound on bogus run_id, got {bogus_revert:?}"
+        );
+        assert!(
+            sync_rx.try_recv().is_err(),
+            "failing revert_run must not emit SyncTrigger"
+        );
+        assert_eq!(
+            watcher
+                .tracked_sha256_for_test("concepts/durable.md")
+                .as_deref(),
+            Some(baseline_sha.as_str()),
+            "failing revert_run must not pollute tracked SHA-256"
+        );
+
+        // Failing remove_file (Conflict) must not emit SyncTrigger or pollute tracked state.
+        let conflict_remove = svc
+            .remove_file(
+                "concepts/durable.md".to_owned(),
+                Some("wrong-revision".to_owned()),
+                "ui",
+            )
+            .await;
+        assert!(
+            matches!(conflict_remove, Err(MemoryError::Conflict { .. })),
+            "expected Conflict on remove_file with wrong base_revision, got {conflict_remove:?}"
+        );
+        assert!(
+            sync_rx.try_recv().is_err(),
+            "failing remove_file must not emit SyncTrigger"
+        );
+        assert_eq!(
+            watcher
+                .tracked_sha256_for_test("concepts/durable.md")
+                .as_deref(),
+            Some(baseline_sha.as_str()),
+            "failing remove_file must not pollute tracked SHA-256"
+        );
+
+        // Succeeding write_file_v2 (with ensure_ulid: true): when LocalWrite arrives, disk already
+        // holds the durable new bytes and watcher tracked SHA-256 matches disk.
+        let (_, updated_run) = svc
+            .write_file_v2(
+                EditRequest {
+                    path: "concepts/durable.md".to_owned(),
+                    content: "# Durable\n\nUpdated durable content.\n".to_owned(),
+                    base_revision: Some(baseline_edit.revision),
+                    require_base_if_exists: true,
+                    allow_shrink: false,
+                    actor: "ui".to_owned(),
+                    source: None,
+                },
+                WriteV2Options {
+                    ensure_ulid: true,
+                    ..WriteV2Options::default()
+                },
+            )
+            .await
+            .expect("write_file_v2 update");
+        let updated_run = updated_run.expect("update write should record history run");
+        assert!(matches!(sync_rx.try_recv(), Ok(SyncTrigger::LocalWrite)));
+        let updated_disk = fs::read_to_string(&durable_abs).expect("read updated durable.md");
+        assert!(updated_disk.contains("Updated durable content."));
+        assert_eq!(
+            watcher
+                .tracked_sha256_for_test("concepts/durable.md")
+                .as_deref(),
+            Some(sha256_lf_hex(&updated_disk).as_str()),
+            "tracked SHA-256 after write_file_v2 must match durable on-disk bytes"
+        );
+
+        // Succeeding revert_run (restore): when LocalWrite arrives, disk already holds the restored
+        // bytes and watcher tracked SHA-256 matches disk.
+        let revert_restore = svc
+            .revert_run(updated_run.run_id, None)
+            .await
+            .expect("revert update to restore baseline");
+        assert!(
+            revert_restore
+                .restored_files
+                .iter()
+                .any(|p| p == "concepts/durable.md")
+        );
+        assert!(matches!(sync_rx.try_recv(), Ok(SyncTrigger::LocalWrite)));
+        let restored_disk = fs::read_to_string(&durable_abs).expect("read restored durable.md");
+        assert_eq!(restored_disk, baseline_disk);
+        assert_eq!(
+            watcher
+                .tracked_sha256_for_test("concepts/durable.md")
+                .as_deref(),
+            Some(sha256_lf_hex(&restored_disk).as_str()),
+            "tracked SHA-256 after revert_run restore must match durable on-disk bytes"
+        );
+
+        // Succeeding revert_run (revert-removal): when LocalWrite arrives, disk returns NotFound
+        // and watcher tracked SHA-256 is None.
+        let revert_remove = svc
+            .revert_run(baseline_run.run_id, None)
+            .await
+            .expect("revert baseline creation to remove file");
+        assert!(
+            revert_remove
+                .restored_files
+                .iter()
+                .any(|p| p == "concepts/durable.md")
+        );
+        assert!(matches!(sync_rx.try_recv(), Ok(SyncTrigger::LocalWrite)));
+        let removed_err = fs::read_to_string(&durable_abs).expect_err("file should be removed");
+        assert_eq!(removed_err.kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(
+            watcher.tracked_sha256_for_test("concepts/durable.md"),
+            None,
+            "tracked SHA-256 after revert-removal must be None"
+        );
+
+        // Succeeding prune_expired_episodic: when LocalWrite arrives, disk already holds the
+        // pruned provenance stub and watcher tracked SHA-256 matches disk.
+        let prune_res = svc
+            .prune_expired_episodic(MemoryEpisodicRetention::Days30, Utc::now())
+            .await
+            .expect("prune expired episodic");
+        assert_eq!(prune_res.pruned_shards, 1);
+        assert!(matches!(sync_rx.try_recv(), Ok(SyncTrigger::LocalWrite)));
+        let pruned_disk = fs::read_to_string(old_dir.join("home-mac.md"))
+            .expect("read pruned episodic shard from disk");
+        assert!(pruned_disk.contains("<!-- pruned:"));
+        assert_eq!(
+            watcher
+                .tracked_sha256_for_test("episodic/2025-01-01/home-mac.md")
+                .as_deref(),
+            Some(sha256_lf_hex(&pruned_disk).as_str()),
+            "tracked SHA-256 after prune_expired_episodic must match durable on-disk bytes"
+        );
+
+        svc.shutdown();
     }
 }

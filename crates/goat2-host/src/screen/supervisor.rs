@@ -352,7 +352,48 @@ mod tests {
 
     #[tokio::test]
     async fn cancellation_drops_waiter_and_kills_running_child() {
-        let s = Arc::new(Supervisor::new(path()));
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::screen::app_port::{
+            AppCallCtx, AppEngine, AppError, AppMethod, AppReadiness, AppReply,
+        };
+
+        // Block each running cell on an awaited host call rather than a synchronous
+        // `while(true) {}` spin loop: `goat2-screen-cell` intentionally enforces
+        // `SYNC_CPU_SLICE` (60 ms thread CPU) on synchronous JS, which races with
+        // spawning `next` under CPU load, whereas an awaited host call disarms the
+        // sync CPU slice while keeping the child process genuinely in-flight.
+        struct BlockingApp {
+            entered: AtomicUsize,
+            entered_notify: Notify,
+        }
+
+        #[async_trait::async_trait]
+        impl AppEngine for BlockingApp {
+            async fn readiness(&self, _thread: &goat2_contracts::ThreadId) -> AppReadiness {
+                AppReadiness::Ready
+            }
+
+            async fn call(
+                &self,
+                _ctx: AppCallCtx,
+                _method: AppMethod,
+                _args: Value,
+            ) -> Result<AppReply, AppError> {
+                self.entered.fetch_add(1, Ordering::SeqCst);
+                self.entered_notify.notify_waiters();
+                std::future::pending().await
+            }
+        }
+
+        let blocking_app = Arc::new(BlockingApp {
+            entered: AtomicUsize::new(0),
+            entered_notify: Notify::new(),
+        });
+        let s = Arc::new(Supervisor::with_app_engine(
+            path(),
+            Some(blocking_app.clone()),
+        ));
         // Boot each child before testing the running-cell cancellation.
         for thread in ["a", "b", "c", "d"] {
             cell(&s, thread, "ready", "1", false).await;
@@ -362,26 +403,35 @@ mod tests {
             let ticket = s.admit(thread).unwrap();
             let s = s.clone();
             handles.push(tokio::spawn(async move {
-                s.run(ticket, request("loop", "while(true) {}", false))
-                    .await
+                s.run(
+                    ticket,
+                    request("blocked", "await screen.list_apps()", false),
+                )
+                .await
             }));
         }
         tokio::time::timeout(Duration::from_secs(10), async {
-            while s.slots.available_permits() != 0
-                || ["a", "b", "c", "d"].iter().any(|id| {
-                    s.threads.lock().unwrap()[*id]
-                        .state
-                        .lock()
-                        .unwrap()
-                        .child
-                        .is_some()
-                })
-            {
-                tokio::task::yield_now().await;
+            loop {
+                let notified = blocking_app.entered_notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if blocking_app.entered.load(Ordering::SeqCst) == 4 {
+                    break;
+                }
+                notified.await;
             }
         })
         .await
         .unwrap();
+        assert_eq!(s.slots.available_permits(), 0);
+        assert!(["a", "b", "c", "d"].iter().all(|id| {
+            s.threads.lock().unwrap()[*id]
+                .state
+                .lock()
+                .unwrap()
+                .child
+                .is_none()
+        }));
         assert!(matches!(s.admit("a"), Err(SupervisorError::PendingLimit)));
         let ticket = s.admit("waiting").unwrap();
         let s2 = s.clone();
@@ -410,11 +460,18 @@ mod tests {
         for thread in ["b", "c", "d"] {
             s.cancel(thread);
         }
-        for handle in handles {
-            assert!(matches!(
-                handle.await.unwrap(),
-                Err(SupervisorError::Stopped)
-            ));
+        for (idx, handle) in handles.into_iter().enumerate() {
+            let res = handle.await.unwrap();
+            match res {
+                Err(SupervisorError::Stopped) => {}
+                Ok(cell) => panic!(
+                    "expected Err(SupervisorError::Stopped) for handle[{idx}], got Ok(frame={}, poisoned={})",
+                    cell.frame, cell.poisoned
+                ),
+                Err(err) => panic!(
+                    "expected Err(SupervisorError::Stopped) for handle[{idx}], got Err({err:?})"
+                ),
+            }
         }
         assert!(
             cell(&s, "waiting", "after", "return screen.state.ran", false)

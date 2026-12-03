@@ -4,20 +4,21 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::Json;
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, BodyDataStream};
 use axum::extract::DefaultBodyLimit;
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use axum::extract::{Path, Query, State, WebSocketUpgrade};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Version, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, watch};
 
 use crate::http_guard::{HttpGuard, HttpGuardConfig, constant_time_token_eq};
 use crate::speech::{
@@ -35,6 +36,19 @@ pub(crate) const MAX_SAMPLE_RATE_HZ: u32 = 48_000;
 pub(crate) const MAX_WS_FRAME_BYTES: usize = 256 * 1024;
 /// Maximum allowed length for a BCP-47 locale tag.
 const MAX_LOCALE_LEN: usize = 64;
+/// Maximum number of concurrent background tasks draining rejected oversized HTTP/1.x bodies.
+const REJECTED_BODY_DRAIN_MAX_CONCURRENT: usize = 64;
+/// Maximum bytes drained from a rejected oversized HTTP/1.x request body before pausing.
+const REJECTED_BODY_DRAIN_MAX_BYTES: usize = 32 * 1024 * 1024;
+/// Idle timeout per chunk while draining a rejected HTTP/1.x request body.
+const REJECTED_BODY_DRAIN_IDLE_TIMEOUT: Duration = Duration::from_millis(75);
+/// Total wall-clock budget for draining and lingering on a rejected HTTP/1.x request body.
+const REJECTED_BODY_DRAIN_TOTAL_TIMEOUT: Duration = Duration::from_millis(500);
+/// Maximum linger duration after hitting `REJECTED_BODY_DRAIN_MAX_BYTES` so TCP flow control lets
+/// the client read the `413` response before the connection closes.
+const REJECTED_BODY_PAUSE_LINGER: Duration = Duration::from_millis(200);
+/// Upper bound on initial `Vec::with_capacity` reservation when streaming a transcription body.
+const BODY_RESERVE_CAP_BYTES: usize = 64 * 1024;
 
 #[derive(Deserialize)]
 struct AuthQuery {
@@ -53,6 +67,7 @@ struct SpeechRouteState {
     service: Arc<SpeechService>,
     ws_tickets: Option<crate::auth::ws_ticket::WsTicketStore>,
     http_guard: HttpGuard,
+    rejected_body_drain_semaphore: Arc<Semaphore>,
 }
 
 #[derive(Deserialize)]
@@ -179,6 +194,9 @@ fn router_inner(
             service,
             ws_tickets,
             http_guard,
+            rejected_body_drain_semaphore: Arc::new(Semaphore::new(
+                REJECTED_BODY_DRAIN_MAX_CONCURRENT,
+            )),
         })
 }
 
@@ -381,14 +399,139 @@ fn extract_pcm16_audio<'a>(
     Ok((raw, rate))
 }
 
+enum ReadBodyError {
+    TooLarge(BodyDataStream),
+    StreamIo,
+}
+
+fn has_expect_100_continue(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::EXPECT)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .any(|v| v.trim().eq_ignore_ascii_case("100-continue"))
+}
+
+async fn drain_rejected_body(
+    mut stream: BodyDataStream,
+    mut shutdown_rx: watch::Receiver<bool>,
+    _permit: OwnedSemaphorePermit,
+) {
+    let deadline = tokio::time::Instant::now() + REJECTED_BODY_DRAIN_TOTAL_TIMEOUT;
+    let mut drained: usize = 0;
+
+    loop {
+        if *shutdown_rx.borrow() {
+            return;
+        }
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        tokio::select! {
+            biased;
+            _ = shutdown_rx.changed() => return,
+            next = tokio::time::timeout(
+                remaining.min(REJECTED_BODY_DRAIN_IDLE_TIMEOUT),
+                stream.next(),
+            ) => {
+                match next {
+                    Ok(Some(Ok(chunk))) => {
+                        drained = drained.saturating_add(chunk.len());
+                        if drained >= REJECTED_BODY_DRAIN_MAX_BYTES {
+                            break;
+                        }
+                    }
+                    Ok(None) | Ok(Some(Err(_))) | Err(_) => return,
+                }
+            }
+        }
+    }
+
+    if drained >= REJECTED_BODY_DRAIN_MAX_BYTES {
+        let linger = deadline
+            .saturating_duration_since(tokio::time::Instant::now())
+            .min(REJECTED_BODY_PAUSE_LINGER);
+        if !linger.is_zero() {
+            tokio::select! {
+                biased;
+                _ = shutdown_rx.changed() => {}
+                _ = tokio::time::sleep(linger) => {}
+            }
+        }
+    }
+}
+
+fn reject_oversized_body(
+    service: &Arc<SpeechService>,
+    drain_sem: &Arc<Semaphore>,
+    version: Version,
+    headers: &HeaderMap,
+    stream: BodyDataStream,
+    message: String,
+) -> Response {
+    let mut resp = json_error(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large", message);
+    if version != Version::HTTP_2 {
+        resp.headers_mut()
+            .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    }
+    if version != Version::HTTP_2
+        && !has_expect_100_continue(headers)
+        && let Ok(permit) = drain_sem.clone().try_acquire_owned()
+    {
+        tokio::spawn(drain_rejected_body(
+            stream,
+            service.subscribe_shutdown(),
+            permit,
+        ));
+    }
+    resp
+}
+
+async fn read_bounded_body(
+    body: Body,
+    declared_len: Option<u64>,
+    max_bytes: usize,
+) -> Result<axum::body::Bytes, ReadBodyError> {
+    let mut stream = body.into_data_stream();
+    let reserve = declared_len
+        .map_or(0, |n| usize::try_from(n).unwrap_or(BODY_RESERVE_CAP_BYTES))
+        .min(BODY_RESERVE_CAP_BYTES);
+    let mut buf = Vec::with_capacity(reserve);
+    while let Some(item) = stream.next().await {
+        match item {
+            Ok(chunk) => {
+                if buf.len().saturating_add(chunk.len()) > max_bytes {
+                    drop(buf);
+                    return Err(ReadBodyError::TooLarge(stream));
+                }
+                buf.extend_from_slice(&chunk);
+            }
+            Err(_) => return Err(ReadBodyError::StreamIo),
+        }
+    }
+    Ok(axum::body::Bytes::from(buf))
+}
+
 async fn transcribe_http(
     State(state): State<SpeechRouteState>,
+    version: Version,
     query: Result<Query<TranscribeQuery>, axum::extract::rejection::QueryRejection>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
     let mut response = match query {
-        Ok(Query(query)) => transcribe_http_inner(&state.service, query, &headers, body).await,
+        Ok(Query(query)) => {
+            transcribe_http_inner(
+                &state.service,
+                &state.rejected_body_drain_semaphore,
+                version,
+                query,
+                &headers,
+                body,
+            )
+            .await
+        }
         Err(_) => {
             if !is_bearer_authorized(&state.service, &headers) {
                 json_error(
@@ -411,6 +554,8 @@ async fn transcribe_http(
 
 async fn transcribe_http_inner(
     service: &Arc<SpeechService>,
+    drain_sem: &Arc<Semaphore>,
+    version: Version,
     query: TranscribeQuery,
     headers: &HeaderMap,
     body: Body,
@@ -447,15 +592,19 @@ async fn transcribe_http_inner(
         );
     };
 
-    if let Some(len) = headers
+    let declared_len = headers
         .get(axum::http::header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.parse::<usize>().ok())
-        && len > SPEECH_HTTP_TRANSCRIBE_MAX_BODY_BYTES
+        .and_then(|s| s.trim().parse::<u64>().ok());
+    if let Some(len) = declared_len
+        && len > SPEECH_HTTP_TRANSCRIBE_MAX_BODY_BYTES as u64
     {
-        return json_error(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "payload_too_large",
+        return reject_oversized_body(
+            service,
+            drain_sem,
+            version,
+            headers,
+            body.into_data_stream(),
             format!(
                 "request body exceeds maximum {} bytes",
                 SPEECH_HTTP_TRANSCRIBE_MAX_BODY_BYTES
@@ -463,19 +612,30 @@ async fn transcribe_http_inner(
         );
     }
 
-    let raw_body = match axum::body::to_bytes(body, SPEECH_HTTP_TRANSCRIBE_MAX_BODY_BYTES).await {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            return json_error(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "payload_too_large",
-                format!(
-                    "request body exceeds maximum {} bytes",
-                    SPEECH_HTTP_TRANSCRIBE_MAX_BODY_BYTES
-                ),
-            );
-        }
-    };
+    let raw_body =
+        match read_bounded_body(body, declared_len, SPEECH_HTTP_TRANSCRIBE_MAX_BODY_BYTES).await {
+            Ok(bytes) => bytes,
+            Err(ReadBodyError::TooLarge(stream)) => {
+                return reject_oversized_body(
+                    service,
+                    drain_sem,
+                    version,
+                    headers,
+                    stream,
+                    format!(
+                        "request body exceeds maximum {} bytes",
+                        SPEECH_HTTP_TRANSCRIBE_MAX_BODY_BYTES
+                    ),
+                );
+            }
+            Err(ReadBodyError::StreamIo) => {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "failed to read transcription request body",
+                );
+            }
+        };
 
     let content_type = headers
         .get(axum::http::header::CONTENT_TYPE)
