@@ -13,11 +13,11 @@ use super::git::{Git, GitError, Overflow};
 /// Max output bytes for workspace file listings.
 const WORKSPACE_FILES_MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 /// Prefix for 30-day rescue refs preserving pre-revert trees across undo invalidation and GC.
-pub(crate) const RESCUE_REF_PREFIX: &str = "refs/goat/revert-rescue/";
+pub const RESCUE_REF_PREFIX: &str = "refs/goat/revert-rescue/";
 /// Retention window for revert rescue refs (30 days in milliseconds).
-pub(crate) const RESCUE_RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+pub const RESCUE_RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 /// Maximum external-edit paths included inline in `CheckpointRestoreSafety`.
-pub(crate) const RESTORE_SAFETY_MAX_PATHS: usize = 50;
+pub const RESTORE_SAFETY_MAX_PATHS: usize = 50;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RestoredCheckpoint {
@@ -68,7 +68,7 @@ fn long_paths() -> Vec<String> {
 
 /// Update (or create) the thread's undo ref to point at `commit` using durable writes and a
 /// reflog so prior snapshots remain recoverable if overwritten.
-pub(crate) async fn update_undo_ref(
+pub async fn update_undo_ref(
     cwd: &Path,
     undo_ref_name: &str,
     commit: &str,
@@ -86,7 +86,7 @@ pub(crate) async fn update_undo_ref(
 }
 
 /// Delete the thread's undo ref (e.g. when a new turn starts so stale undo cannot wipe later work).
-pub(crate) async fn delete_undo_ref(cwd: &Path, undo_ref_name: &str) {
+pub async fn delete_undo_ref(cwd: &Path, undo_ref_name: &str) {
     let _ = Git::new(cwd, ["update-ref", "-d", "--no-deref", undo_ref_name])
         .allow_nonzero()
         .run()
@@ -94,7 +94,7 @@ pub(crate) async fn delete_undo_ref(cwd: &Path, undo_ref_name: &str) {
 }
 
 /// Current wall-clock time as Unix milliseconds.
-pub(crate) fn now_unix_ms() -> u64 {
+pub fn now_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -123,11 +123,7 @@ fn parse_rescue_ref_ts_ms(suffix: &str) -> Option<u64> {
 
 /// Persist a create-only rescue ref `refs/goat/revert-rescue/<unix_ms>` (or `<unix_ms>-<seq>` on
 /// millisecond collision) pointing to `commit`, using durable writes and a reflog.
-pub(crate) async fn write_rescue_ref(
-    cwd: &Path,
-    commit: &str,
-    now_ms: u64,
-) -> Result<String, GitError> {
+pub async fn write_rescue_ref(cwd: &Path, commit: &str, now_ms: u64) -> Result<String, GitError> {
     let durable = capture::durable_write();
     for seq in 0u32..=1_000 {
         let ref_name = if seq == 0 {
@@ -166,7 +162,7 @@ pub(crate) async fn write_rescue_ref(
 }
 
 /// True if any existing `refs/goat/revert-rescue/*` ref already points to `commit`.
-pub(crate) async fn has_rescue_ref_for_commit(cwd: &Path, commit: &str) -> bool {
+pub async fn has_rescue_ref_for_commit(cwd: &Path, commit: &str) -> bool {
     let Ok(out) = Git::new(
         cwd,
         ["for-each-ref", "--format=%(objectname)", RESCUE_REF_PREFIX],
@@ -186,7 +182,7 @@ pub(crate) async fn has_rescue_ref_for_commit(cwd: &Path, commit: &str) -> bool 
 /// Preserve `undo_ref_name`'s target commit under `refs/goat/revert-rescue/<ts>` if it is not
 /// already rescued, then delete `undo_ref_name` so active Undo expires on the new turn while the
 /// pre-revert tree stays reachable for 30 days.
-pub(crate) async fn archive_and_delete_undo_ref(cwd: &Path, undo_ref_name: &str) {
+pub async fn archive_and_delete_undo_ref(cwd: &Path, undo_ref_name: &str) {
     if let Ok(Some(commit)) = capture::resolve_commit(cwd, undo_ref_name).await
         && !has_rescue_ref_for_commit(cwd, &commit).await
         && let Err(err) = write_rescue_ref(cwd, &commit, now_unix_ms()).await
@@ -203,7 +199,7 @@ pub(crate) async fn archive_and_delete_undo_ref(cwd: &Path, undo_ref_name: &str)
 
 /// Best-effort pruning of `refs/goat/revert-rescue/*` refs strictly older than 30 days.
 /// Never deletes unexpired or unparseable refs. Returns the number of pruned refs.
-pub(crate) async fn prune_expired_rescue_refs(cwd: &Path, now_ms: u64) -> usize {
+pub async fn prune_expired_rescue_refs(cwd: &Path, now_ms: u64) -> usize {
     let Ok(out) = Git::new(
         cwd,
         ["for-each-ref", "--format=%(refname)", RESCUE_REF_PREFIX],
@@ -242,7 +238,7 @@ pub(crate) async fn prune_expired_rescue_refs(cwd: &Path, now_ms: u64) -> usize 
 
 /// Compare the working folder against `baseline_commit` using a private temporary index and build
 /// the bounded `CheckpointRestoreSafety` summary.
-pub(crate) async fn compute_restore_safety(
+pub async fn compute_restore_safety(
     cwd: &Path,
     baseline_commit: &str,
 ) -> Result<CheckpointRestoreSafety, RestoreCheckpointError> {
@@ -263,7 +259,7 @@ pub(crate) async fn compute_restore_safety(
 }
 
 /// Resolve the tree OID of `commit` (used to reuse unchanged live mid-turn snapshot commits).
-pub(crate) async fn commit_tree_oid(cwd: &Path, commit: &str) -> Option<String> {
+pub async fn commit_tree_oid(cwd: &Path, commit: &str) -> Option<String> {
     let out = Git::new(
         cwd,
         ["rev-parse", "--verify", &format!("{commit}^{{tree}}")],
@@ -426,7 +422,7 @@ async fn restore_checkpoint_files(
 /// Lowest-level directory boundary check for checkpoint file restore and cleanup (`git restore`
 /// and `git clean -fd`). Refuses to modify or delete files unless `cwd` resolves to `expected_root`
 /// or a subfolder inside it using canonical component-wise path matching (never string prefixes).
-pub(crate) fn validate_restore_directory(
+pub fn validate_restore_directory(
     cwd: &Path,
     expected_root: &Path,
 ) -> Result<(), RestoreCheckpointError> {
@@ -458,7 +454,7 @@ pub(crate) fn validate_restore_directory(
 }
 
 /// Restores `cwd` to the exact tree of `commit_oid` (v1 `GitVcsDriver.ts:1519-1580`).
-pub(crate) async fn restore_worktree_to_commit(
+pub async fn restore_worktree_to_commit(
     cwd: &Path,
     expected_root: &Path,
     commit_oid: &str,

@@ -1,0 +1,109 @@
+//! Moved to goat2-host-checkpoint (PART_HOT Wave 1a); `crate::checkpoint::...` keeps resolving.
+
+pub use goat2_host_checkpoint::*;
+
+// Glue that reads the thread store and resolves the thread's folder through worktree wiring stays in
+// the facade (PART_HOT section 2 and 4.4); the rest of `vcs_diff` / `vcs_patch` is in the crate.
+
+use goat2_contracts::{
+    CheckpointFileTotals, DiffList, DiffListState, DiffPatch, DiffScope, RunId, ThreadId,
+};
+
+/// `vcs_diff` for the WebSocket: the thread's folder and running run from the store. `None`: no
+/// such thread.
+pub async fn serve_diff(
+    store: &dyn crate::store::ThreadStore,
+    svc: &CheckpointService,
+    thread_id: &ThreadId,
+    scope: &DiffScope,
+    run_id: Option<&RunId>,
+    ignore_whitespace: bool,
+    base_ref: Option<&str>,
+) -> Option<DiffList> {
+    let card = store.card(thread_id)?;
+    let cwd = match crate::worktree::wiring::resolve_existing_thread_cwd(&card) {
+        Ok(cwd) => cwd,
+        Err(err) => {
+            return Some(DiffList {
+                scope: scope.clone(),
+                state: DiffListState::Unavailable,
+                run_id: run_id.cloned(),
+                turn: None,
+                from: None,
+                to: None,
+                files: Vec::new(),
+                totals: CheckpointFileTotals {
+                    count: 0,
+                    additions: 0,
+                    deletions: 0,
+                },
+                base_ref: base_ref.map(str::to_owned),
+                head_ref: None,
+                turns: Vec::new(),
+                message: Some(err.to_string()),
+                has_undo: None,
+                restore_safety: None,
+            });
+        }
+    };
+    Some(
+        serve_diff_in_cwd(
+            store,
+            svc,
+            thread_id,
+            &cwd,
+            scope,
+            run_id,
+            ignore_whitespace,
+            base_ref,
+        )
+        .await,
+    )
+}
+
+/// `vcs_diff` executed against an already-validated canonical workspace directory.
+#[allow(clippy::too_many_arguments)]
+pub async fn serve_diff_in_cwd(
+    store: &dyn crate::store::ThreadStore,
+    svc: &CheckpointService,
+    thread_id: &ThreadId,
+    cwd: &str,
+    scope: &DiffScope,
+    run_id: Option<&RunId>,
+    ignore_whitespace: bool,
+    base_ref: Option<&str>,
+) -> DiffList {
+    // The latest run from the durable log first, then the active one: a run starting in between
+    // reads as active (waiting), never as missing.
+    let latest = store.latest_run_started(thread_id).ok().flatten();
+    let active = store.fold(thread_id).and_then(|f| f.active_run_id);
+    svc.diff_list_with(
+        thread_id,
+        cwd,
+        scope,
+        run_id,
+        ignore_whitespace,
+        active.as_ref(),
+        latest.as_ref(),
+        base_ref,
+    )
+    .await
+}
+
+/// `vcs_patch` for the WebSocket; errors are (`error` frame code, message).
+pub async fn serve_patch(
+    store: &dyn crate::store::ThreadStore,
+    svc: &CheckpointService,
+    thread_id: &ThreadId,
+    from: &str,
+    to: &str,
+    paths: &[String],
+    ignore_whitespace: bool,
+) -> Result<DiffPatch, (&'static str, String)> {
+    let Some(card) = store.card(thread_id) else {
+        return Err(("thread_not_found", "no such thread".to_owned()));
+    };
+    let cwd = crate::worktree::wiring::resolve_existing_thread_cwd(&card)
+        .map_err(|err| ("worktree_missing", err.to_string()))?;
+    serve_patch_in_cwd(svc, thread_id, &cwd, from, to, paths, ignore_whitespace).await
+}

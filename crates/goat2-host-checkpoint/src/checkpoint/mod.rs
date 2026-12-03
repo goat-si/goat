@@ -49,9 +49,9 @@ pub const BASELINE_CAPTURE_BUDGET: Duration = Duration::from_secs(5);
 /// that must succeed never times out on a loaded machine (a Mac gate at load 80-117 timed out
 /// git past 5 s, 2026-11-30); a test that wants a timeout sets a short budget and holds a lock,
 /// so its start times out every time.
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 const INITIAL_BASELINE_BUDGET: Duration = BASELINE_CAPTURE_BUDGET;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 const INITIAL_BASELINE_BUDGET: Duration = Duration::from_secs(60);
 /// v1 `CheckpointService.ts:351-356`: baselines are skipped after this many timeouts in a row.
 const BASELINE_TIMEOUTS_BEFORE_SKIP: u32 = 2;
@@ -197,7 +197,7 @@ pub struct CheckpointService {
     restoring: Mutex<HashMap<PathBuf, tokio::sync::watch::Receiver<bool>>>,
     /// Test-only barrier invoked inside `restore_ref` after `RestoringGuard` + `check_idle` and
     /// before `restore_worktree_to_commit`, to prove run starts block until restore completes.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     test_restore_pause: Mutex<
         Option<(
             tokio::sync::oneshot::Sender<()>,
@@ -321,7 +321,7 @@ impl CheckpointService {
             live_inflight: Mutex::new(HashMap::new()),
             last_restored: Mutex::new(HashMap::new()),
             restoring: Mutex::new(HashMap::new()),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             test_restore_pause: Mutex::new(None),
             #[cfg(test)]
             live_capture_count: std::sync::atomic::AtomicUsize::new(0),
@@ -330,13 +330,13 @@ impl CheckpointService {
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_baseline_budget_for_test(&self, budget: Duration) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_baseline_budget_for_test(&self, budget: Duration) {
         self.set_baseline_budget(budget);
     }
 
-    #[cfg(test)]
-    pub(crate) fn arm_restore_pause(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn arm_restore_pause(
         &self,
     ) -> (
         tokio::sync::oneshot::Receiver<()>,
@@ -382,7 +382,7 @@ impl CheckpointService {
 
     /// Tests: a start the test holds up (a held lock) times out after 'budget'; a start that must
     /// succeed keeps the long test budget (INITIAL_BASELINE_BUDGET), so load never times it out.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn set_baseline_budget(&self, budget: Duration) {
         *self.baseline_budget.lock().unwrap() = budget;
     }
@@ -1975,7 +1975,7 @@ impl CheckpointService {
         // Re-check busy state under both locks to close TOCTOU races (R1 P1-2).
         check_idle()?;
 
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             let pause = self
                 .test_restore_pause
@@ -2065,105 +2065,6 @@ impl CheckpointService {
             undo_available: true,
         })
     }
-}
-
-/// `vcs_diff` for the WebSocket: the thread's folder and running run from the store. `None`: no
-/// such thread.
-pub async fn serve_diff(
-    store: &dyn crate::store::ThreadStore,
-    svc: &CheckpointService,
-    thread_id: &ThreadId,
-    scope: &DiffScope,
-    run_id: Option<&RunId>,
-    ignore_whitespace: bool,
-    base_ref: Option<&str>,
-) -> Option<DiffList> {
-    let card = store.card(thread_id)?;
-    let cwd = match crate::worktree::wiring::resolve_existing_thread_cwd(&card) {
-        Ok(cwd) => cwd,
-        Err(err) => {
-            return Some(DiffList {
-                scope: scope.clone(),
-                state: DiffListState::Unavailable,
-                run_id: run_id.cloned(),
-                turn: None,
-                from: None,
-                to: None,
-                files: Vec::new(),
-                totals: CheckpointFileTotals {
-                    count: 0,
-                    additions: 0,
-                    deletions: 0,
-                },
-                base_ref: base_ref.map(str::to_owned),
-                head_ref: None,
-                turns: Vec::new(),
-                message: Some(err.to_string()),
-                has_undo: None,
-                restore_safety: None,
-            });
-        }
-    };
-    Some(
-        serve_diff_in_cwd(
-            store,
-            svc,
-            thread_id,
-            &cwd,
-            scope,
-            run_id,
-            ignore_whitespace,
-            base_ref,
-        )
-        .await,
-    )
-}
-
-/// `vcs_diff` executed against an already-validated canonical workspace directory.
-#[allow(clippy::too_many_arguments)]
-pub async fn serve_diff_in_cwd(
-    store: &dyn crate::store::ThreadStore,
-    svc: &CheckpointService,
-    thread_id: &ThreadId,
-    cwd: &str,
-    scope: &DiffScope,
-    run_id: Option<&RunId>,
-    ignore_whitespace: bool,
-    base_ref: Option<&str>,
-) -> DiffList {
-    // The latest run from the durable log first, then the active one: a run starting in between
-    // reads as active (waiting), never as missing.
-    let latest = store.latest_run_started(thread_id).ok().flatten();
-    let active = store.fold(thread_id).and_then(|f| f.active_run_id);
-    svc.diff_list_with(
-        thread_id,
-        cwd,
-        scope,
-        run_id,
-        ignore_whitespace,
-        active.as_ref(),
-        latest.as_ref(),
-        base_ref,
-    )
-    .await
-}
-
-/// `vcs_patch` for the WebSocket; errors are (`error` frame code, message).
-pub async fn serve_patch(
-    store: &dyn crate::store::ThreadStore,
-    svc: &CheckpointService,
-    thread_id: &ThreadId,
-    from: &str,
-    to: &str,
-    paths: &[String],
-    ignore_whitespace: bool,
-) -> Result<DiffPatch, (&'static str, String)> {
-    let Some(card) = store.card(thread_id) else {
-        return Err(("thread_not_found", "no such thread".to_owned()));
-    };
-    let cwd = crate::worktree::wiring::resolve_existing_thread_cwd(&card)
-        .map_err(|err| ("worktree_missing", err.to_string()))?;
-    serve_patch_in_cwd(svc, thread_id, &cwd, from, to, paths, ignore_whitespace).await
 }
 
 /// `vcs_patch` executed against an already-validated canonical workspace directory.

@@ -1368,6 +1368,18 @@ dependencies = [
 [[package]]
 name = "goat2-host-checkpoint"
 version = "0.0.0"
+dependencies = [
+ "chrono",
+ "goat2-contracts",
+ "goat2-engine-api",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+]
 
 [[package]]
 name = "goat2-host-cua"

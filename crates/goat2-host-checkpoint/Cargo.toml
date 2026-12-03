@@ -1,7 +1,7 @@
 [package]
 name = "goat2-host-checkpoint"
 version = "0.0.0"
-description = "GOAT 2 host: checkpoint. Planned (PART_HOT Wave 1a); empty until its lane moves the code."
+description = "GOAT 2 host: checkpoint (turn checkpoints and diffs), moved out of goat2-host (PART_HOT Wave 1a)."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -13,3 +13,22 @@ workspace = true
 # Layer check (docs/structure/41_host_crates.md, scripts/check-layers.py).
 [package.metadata.goat2]
 layer = 2
+
+[features]
+# Test hooks (baseline budget, restore pause) and the long test baseline budget for goat2-host's tests;
+# turned on only from goat2-host's dev-dependencies.
+test-support = []
+
+[dependencies]
+goat2-contracts.workspace = true
+goat2-engine-api.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

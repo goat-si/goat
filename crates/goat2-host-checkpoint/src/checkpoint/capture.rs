@@ -616,7 +616,7 @@ async fn stage_folder_into_temp_index(
 /// `baseline_commit`) against `baseline_commit` using a private temporary index seeded from
 /// `.git/index` via `reuse_index` so stat-clean tracked files are not rehashed and the user's
 /// real `.git/index` is never modified.
-pub(crate) async fn diff_working_tree_paths(
+pub async fn diff_working_tree_paths(
     cwd: &Path,
     baseline_commit: &str,
 ) -> Result<(Vec<String>, bool), CaptureError> {
