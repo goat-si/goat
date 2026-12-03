@@ -281,6 +281,14 @@ describe("Web-S2 — optional providerSkills, providerSlashCommands & driver/del
     ).toEqual(["slash-command", "skill"]);
   });
 
+  it("hides compact when unavailable and keeps the other provider commands in order", () => {
+    const items = buildSlashMenuItems({ query: "", rangeStart: 0, sideChatAvailable: false, canFork: false,
+      showSkillsInSlashMenu: false, globalSkills: [], disabledGlobalSkills: [], disabledBuiltInSkills: [],
+      providerDriver: "claudeAgent", providerSlashCommands, compactSlashCommandAvailable: false });
+    expect(items.filter((item) => item.kind === "provider-slash-command").map((item) => item.command.name))
+      .toEqual(["repo-audit", "review-branch"]);
+  });
+
   it("deduplicates duplicate providerSlashCommands names case-insensitively to prevent duplicate React keys", () => {
     const duplicateCommands: ServerProviderSlashCommand[] = [
       { name: "compact", description: "First compact" },

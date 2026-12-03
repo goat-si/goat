@@ -31,6 +31,35 @@ use goat2_contracts::{
 };
 use tokio::sync::mpsc;
 
+/// A provider command starts at byte zero and ends at the composer's ASCII whitespace boundary.
+/// The returned suffix contains its optional arguments, without leading or trailing whitespace.
+pub fn codex_compact_arguments(text: &str) -> Option<&str> {
+    let command = text.get(..8)?;
+    if !command.eq_ignore_ascii_case("/compact") {
+        return None;
+    }
+    let rest = &text[8..];
+    if !rest.is_empty() && !rest.starts_with([' ', '\n', '\t', '\r']) {
+        return None;
+    }
+    Some(rest.trim_matches([' ', '\n', '\t', '\r']))
+}
+
+#[cfg(test)]
+mod compact_command_tests {
+    use super::codex_compact_arguments;
+
+    #[test]
+    fn compact_requires_a_position_zero_token_and_preserves_arguments() {
+        assert_eq!(codex_compact_arguments("/compact"), Some(""));
+        assert_eq!(codex_compact_arguments("/COMPACT  notes"), Some("notes"));
+        assert_eq!(codex_compact_arguments("  /compact"), None);
+        assert_eq!(codex_compact_arguments("please /compact"), None);
+        assert_eq!(codex_compact_arguments("/compacted"), None);
+        assert_eq!(codex_compact_arguments("/compact/file"), None);
+    }
+}
+
 /// Where the engine reaches the GOAT MCP server for this thread and process generation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpEndpoint {
@@ -680,6 +709,16 @@ pub struct SubagentDetail {
     pub duration_ms: Option<u64>,
 }
 
+/// Inventories discovered for one provider instance in a working directory.
+/// `None` means the field was not requested, not an empty inventory.
+#[derive(Debug, Clone)]
+pub struct WorkspaceProbeResult {
+    pub slash_commands: Option<Vec<goat2_contracts::ServerProviderSlashCommand>>,
+    pub slash_commands_pending: bool,
+    pub skills: Option<Vec<goat2_contracts::ServerProviderSkill>>,
+    pub checked_at: String,
+}
+
 /// Starts engine processes. One process per thread.
 #[async_trait]
 pub trait EngineFactory: Send + Sync + 'static {
@@ -738,6 +777,15 @@ pub trait EngineFactory: Send + Sync + 'static {
     ) -> Result<ProviderProbeResult, EngineError> {
         let _ = target;
         self.probe().await
+    }
+    /// Discover cwd-specific inventories. Unsupported drivers retain machine inventories.
+    async fn probe_workspace(
+        &self,
+        target: &ProviderTarget,
+        cwd: &str,
+    ) -> Result<WorkspaceProbeResult, EngineError> {
+        let _ = (target, cwd);
+        Err(EngineError::Unsupported("probe_workspace".into()))
     }
     /// [Self::probe_instance] with what the person asked of this check ([ProbeOptions]). The
     /// host probes through this, so a driver that honours an option overrides it; one without

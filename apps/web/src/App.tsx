@@ -5,6 +5,7 @@ import { openPaletteProject } from "./v1/seam/goat2/palette/openPaletteProject.t
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { ProviderGlyph } from "@goat2/provider-icons";
+import { useV1ProviderCommands } from "@v1/surfaces";
 import * as P from "./paper/parts.tsx";
 import { useClient, useHostContext, useHostSelector, useThread, useThreadView } from "./host/HostProvider.tsx";
 import { useHostProjects } from "./host/useHostProjects.ts";
@@ -47,6 +48,7 @@ import { pullRequestSearchContext } from "./composer/pullRequestSearchContext.ts
 import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
 import { resolveContextWindowFallbackMaxTokens, resolveContextWindowModelDisplayName } from "./threads/contextWindowCatalog.ts";
 import { useManualCompaction } from "./threads/useManualCompaction.ts";
+import { hasCompactableConversation, trimComposerMessage } from "./threads/compactAvailability.ts";
 import { deriveStatusBanners, StatusBanners } from "./threads/StatusBanners.tsx";
 import { useProviderUsage } from "./agents/useProviderUsage.ts";
 import { InboxBridge } from "./inbox/InboxBridge.tsx";
@@ -1079,14 +1081,18 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
   const engineProvider = providerEntries?.find((p) => p.instanceId === modelSelection.instanceId) ?? null;
   const contextFallbackMaxTokens = resolveContextWindowFallbackMaxTokens(modelSelection, providerEntries);
   const contextModelName = resolveContextWindowModelDisplayName(modelSelection, providerEntries);
-  const activeProviderDriver =
-    providerEntries?.find((p) => p.instanceId === modelSelection.instanceId)?.driver ?? null;
+  const activeProvider = providerEntries?.find((p) => p.instanceId === modelSelection.instanceId);
+  const activeProviderDriver = activeProvider?.driver ?? null;
+  const providerCwd = effectiveThreadCwd(bot.card);
+  const workspaceCommands = useV1ProviderCommands(activeProvider, providerCwd);
   const triggers = useV1ComposerTriggers({
-    cwd: effectiveThreadCwd(bot.card),
+    cwd: providerCwd,
     ...pullRequestSearchContext(bot.card, null),
     threadId: bot.threadId,
     providers: providerEntries,
     providerDriver: activeProviderDriver,
+    providerSlashCommands: workspaceCommands.commands,
+    compactSlashCommandAvailable: Boolean(hasCompactableConversation(view, bot.card ?? null) && thread.openRequests.length === 0 && uploads.items.length === 0 && composer.contextRecords.length === 0 && /^\s*\/\S*$/.test(draft)),
     sideChatAvailable: false,
     canFork: false,
     suspended: editing !== null || dock.active === "question" || dock.inputDisabled,
@@ -1169,7 +1175,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
   const send = async (options?: { readonly alternateModifier?: boolean }) => {
     if (fenced) return;
     if (editing && bot.threadId) {
-      const rawText = (inputRef.current?.getValue() ?? editingDraft).trim();
+      const rawText = trimComposerMessage(inputRef.current?.getValue() ?? editingDraft);
       if (!rawText) return;
       const text = expandV1CapabilityChipsForSend(rawText);
       const r = await runCommand({ type: "edit_queued", threadId: bot.threadId, inputId: editing, text });
@@ -1180,7 +1186,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
     // A question in the dock: Enter answers it (Next question / Submit).
     if (dock.active === "question") { await dock.beforeSend(snapshot.text); return; }
     if (uploads.pending || uploads.hasFailed) return;
-    const expanded = composer.buildSubmitPayload(snapshot.text).trim();
+    const expanded = trimComposerMessage(composer.buildSubmitPayload(snapshot.text));
     const sentAttachments = uploads.attachments;
     const outgoingText = appendSnapShotContextToMessage(expanded, uploads.items);
     // While a model change is pending the message stays in the composer (sending would race the change); an open
@@ -1393,7 +1399,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
               isRunning={running && editing === null && dock.active !== "question"}
               largePastes={editing !== null ? [] : composer.largePastes}
               {...(editing === null ? { contextRecords: composer.contextRecords, onContextRecordsChange: composer.setContextRecords } : {})}
-              onChange={editing !== null ? setEditingDraft : dock.onInput}
+              onChange={editing !== null ? setEditingDraft : (text) => { dock.onInput(text); workspaceCommands.refresh(); }}
               onSubmit={(opts) => void send(opts)}
               onTriggerEvent={triggers.onTriggerEvent}
               onEditorKeyDown={triggers.onEditorKeyDown}

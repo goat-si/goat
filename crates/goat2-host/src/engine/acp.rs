@@ -2011,7 +2011,7 @@ mod tests {
         assert_eq!(id.as_deref(), Some("antigravity-work"));
         assert_eq!(accounts.commands(&profile)[0].name, "compact");
         assert_eq!(
-            factory.probe().await.unwrap().slash_commands[0].name,
+            factory.probe().await.unwrap().slash_commands.unwrap()[0].name,
             "compact"
         );
         accounts.set_commands(&profile, "antigravity-work", &[]);
@@ -2023,7 +2023,15 @@ mod tests {
             Some("antigravity-work")
         );
         assert!(accounts.commands(&profile).is_empty());
-        assert!(factory.probe().await.unwrap().slash_commands.is_empty());
+        assert!(
+            factory
+                .probe()
+                .await
+                .unwrap()
+                .slash_commands
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(
             factory.probe_config().antigravity_managed,
             Some(managed_directory(dir.path()))
@@ -2603,7 +2611,8 @@ for line in sys.stdin:
             server_password: None,
         };
         let base_provider = ProviderProbeResult {
-            slash_commands: Vec::new(),
+            slash_commands: None,
+            skills: None,
             installed: true,
             version: Some("1.0.0".into()),
             installed_version: None,

@@ -635,6 +635,7 @@ export interface UseComposerTriggerSourcesInput {
   readonly providerSkills?: ReadonlyArray<ServerProviderSkill> | null | undefined;
   /** Optional provider-discovered slash commands (Web-S2, deduplicated against visible skills & gated to rangeStart === 0). */
   readonly providerSlashCommands?: ReadonlyArray<ServerProviderSlashCommand> | null | undefined;
+  readonly compactSlashCommandAvailable?: boolean | undefined;
   /** Optional host-advertised delivered built-in skills (Web-S2). */
   readonly deliveredBuiltInSkills?: ReadonlyArray<string> | null | undefined;
   /** Optional pluggable workspace path search port (defaults to host `workspace_search_entries` RPC). */
@@ -707,6 +708,7 @@ export function useComposerTriggerSources(
     providerDriver,
     providerSkills,
     providerSlashCommands,
+    compactSlashCommandAvailable,
     deliveredBuiltInSkills,
     pathSearchPort,
     pullRequests,
@@ -940,6 +942,7 @@ export function useComposerTriggerSources(
           providerDriver,
           providerSkills,
           providerSlashCommands,
+          compactSlashCommandAvailable,
           deliveredBuiltInSkills,
         });
       case "pull-request":
@@ -964,6 +967,7 @@ export function useComposerTriggerSources(
     providerDriver,
     providerSkills,
     providerSlashCommands,
+    compactSlashCommandAvailable,
     deliveredBuiltInSkills,
     sideChatAvailable,
     canFork,
@@ -983,16 +987,13 @@ export function useComposerTriggerSources(
     computerUseTargetsOverride !== undefined
       ? false
       : needsComputerUseTargets && computerUseFeed.loading;
-
   const isLoading =
     !(machine && isPathTrigger) && ((shouldSearchFiles && pathLoading) || (needsSkills && skillsLoading) || cuaLoading || threadSearch.loading || (prQuery !== null && pullRequests === undefined && currentPr.loading));
-
   const emptyMessage = machine && isPathTrigger ? remoteSurfaceMessage("File search", machine) : defaultEmptyMessage(
     trigger?.kind ?? null,
     trigger?.query ?? "",
     effectivePullRequests !== null && (pullRequests !== undefined || activePrPort !== null),
     showSkillsInSlashMenu,
   );
-
   return { items, isLoading, emptyMessage: prQuery !== null && !pullRequestCwd ? "Open a repository to search pull requests." : emptyMessage, errorText: prQuery !== null ? (pullRequests === undefined ? currentPr.error : undefined) : !machine && threadSearch.failed ? "Couldn't search threads." : undefined };
 }

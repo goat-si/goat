@@ -5711,6 +5711,7 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
         }
         Command::RefreshProviders {
             instance_id,
+            cwd,
             refresh_models,
             ..
         } => {
@@ -5721,6 +5722,25 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             // A full refresh claims the initial probe once it holds the providers state (inside
             // refresh_for_command), so a refresh that answers without probing never claims it.
             let only = instance_id.map(|i| i.to_string());
+            if let Some(cwd) = cwd {
+                let id = only.as_deref().ok_or_else(|| {
+                    provider_refusal_passing(crate::providers::ProviderRefusal::Invalid(
+                        "A workspace refresh requires an instance id.".into(),
+                    ))
+                })?;
+                host.inner
+                    .providers
+                    .refresh_workspace_for_command(
+                        host,
+                        id,
+                        cwd,
+                        arrived + host.inner.opts.refresh_answer_within,
+                        arrived + host.inner.opts.refresh_busy_within,
+                    )
+                    .await
+                    .map_err(provider_refusal_passing)?;
+                return Ok(CommandValue::default());
+            }
             let options = crate::engine::ProbeOptions::default()
                 .with_refresh_models(refresh_models.unwrap_or(false));
             host.inner
@@ -10718,6 +10738,7 @@ mod dedupe_tests {
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
         host.command(ClientFrame::RefreshProviders {
+            cwd: None,
             req_id: "r".into(),
             client_request_id: "rp-sanitize".into(),
             instance_id: None,

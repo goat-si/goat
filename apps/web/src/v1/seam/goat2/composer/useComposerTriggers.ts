@@ -79,6 +79,7 @@ export interface UseComposerTriggersInput {
   readonly providerDriver?: string | null | undefined;
   readonly providerSkills?: ReadonlyArray<ServerProviderSkill> | null | undefined;
   readonly providerSlashCommands?: ReadonlyArray<ServerProviderSlashCommand> | null | undefined;
+  readonly compactSlashCommandAvailable?: boolean | undefined;
   readonly deliveredBuiltInSkills?: ReadonlyArray<string> | null | undefined;
   /** Optional pluggable ports / overrides for testing or future WS sources. */
   readonly pathSearchPort?: WorkspacePathSearchPort | undefined;
@@ -131,6 +132,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     providerDriver,
     providerSkills,
     providerSlashCommands,
+    compactSlashCommandAvailable,
     deliveredBuiltInSkills,
     pathSearchPort,
     pullRequests,
@@ -166,6 +168,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     ...(providerDriver !== undefined ? { providerDriver } : {}),
     ...(providerSkills !== undefined ? { providerSkills } : {}),
     ...(providerSlashCommands !== undefined ? { providerSlashCommands } : {}),
+    ...(compactSlashCommandAvailable !== undefined ? { compactSlashCommandAvailable } : {}),
     ...(deliveredBuiltInSkills !== undefined ? { deliveredBuiltInSkills } : {}),
     ...(pathSearchPort ? { pathSearchPort } : {}),
     ...(pullRequests !== undefined ? { pullRequests } : {}),

@@ -164,7 +164,7 @@ impl PiFactory {
         if self.profile == PiProfile::Pi
             && let crate::catalog::ProbeCatalogUpdate::Listed(catalog) = catalog
         {
-            probe.slash_commands = catalog.slash_commands.clone();
+            probe.slash_commands = Some(catalog.slash_commands.clone());
         }
         probe
     }

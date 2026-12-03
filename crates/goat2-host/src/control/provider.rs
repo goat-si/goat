@@ -288,6 +288,7 @@ pub(crate) async fn set_default(
             } else {
                 // Re-enabled providers have an empty probe until refreshed.
                 let refresh_frame = ClientFrame::RefreshProviders {
+                    cwd: None,
                     req_id: "mcp".to_owned(),
                     client_request_id: crate::control::command_key(
                         caller,
@@ -394,6 +395,7 @@ pub(crate) async fn check(host: &Host, caller: &Caller, args: ProviderCheckArgs)
         };
 
     let frame = ClientFrame::RefreshProviders {
+        cwd: None,
         req_id: "mcp".to_owned(),
         client_request_id: crate::control::command_key(caller, PATH, &args.client_request_id),
         instance_id: args.instance_id.as_deref().map(ProviderInstanceId::from),

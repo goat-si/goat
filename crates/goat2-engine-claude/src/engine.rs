@@ -289,6 +289,15 @@ impl EngineFactory for ClaudeEngineFactory {
         Ok(crate::probe::probe(&launch).await)
     }
 
+    async fn probe_workspace(
+        &self,
+        target: &ProviderTarget,
+        cwd: &str,
+    ) -> Result<goat2_engine_api::WorkspaceProbeResult, EngineError> {
+        let (launch, _) = instance_launch(&self.options.launch, Some(target));
+        Ok(crate::probe::probe_workspace(&launch, cwd).await)
+    }
+
     async fn probe_instance_full(
         &self,
         target: &ProviderTarget,

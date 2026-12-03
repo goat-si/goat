@@ -96,21 +96,14 @@ pub(crate) fn redact_handoff_text(values: &ApprovalValues, text: &str) -> String
     crate::secrets::redact::redact_text(&without_live)
 }
 
-fn js_whitespace(c: char) -> bool {
-    c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace())
-}
-
 /// v1 `isSlashCommandMessage` (`ContextHandoffDelivery.ts:39-48`): only bare `/compact` (with no
 /// attachments) defers inline handoff delivery so path-led prompts are never misclassified.
 pub(crate) fn is_deferred_slash_command(batch: &[QueuedInput]) -> bool {
-    if batch.len() != 1 || !batch[0].attachments.is_empty() {
+    if batch.len() != 1 || !batch[0].attachments.is_empty() || !batch[0].context_records.is_empty()
+    {
         return false;
     }
-    let trimmed = batch[0].text.trim_matches(js_whitespace);
-    let Some(first) = trimmed.split(js_whitespace).next() else {
-        return false;
-    };
-    first.eq_ignore_ascii_case("/compact")
+    goat2_engine_api::codex_compact_arguments(&batch[0].text).is_some()
 }
 
 /// Deterministic item id for this run's handoff turn item (v1 `ContextHandoffTurnItem.ts:29-32`).
@@ -1080,10 +1073,8 @@ mod tests {
             sender_thread_id: None,
         };
         assert!(is_deferred_slash_command(&[mk("/compact", false)]));
-        assert!(is_deferred_slash_command(&[mk(
-            " \u{feff}/COMPACT focus",
-            false
-        )]));
+        assert!(is_deferred_slash_command(&[mk("/COMPACT focus", false)]));
+        assert!(!is_deferred_slash_command(&[mk("  /compact", false)]));
         assert!(!is_deferred_slash_command(&[mk("/compact", true)]));
         assert!(!is_deferred_slash_command(&[mk(
             "/Users/me/file.rs",

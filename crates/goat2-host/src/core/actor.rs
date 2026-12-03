@@ -1587,7 +1587,26 @@ impl Actor {
                 .filter(|q| q.input_id == *only)
                 .cloned()
                 .collect(),
-            None => super::queue_policy::take_batch(pending),
+            None => {
+                let batch = super::queue_policy::take_batch(pending);
+                let codex = self
+                    .host
+                    .inner
+                    .store
+                    .card(&self.id)
+                    .and_then(|card| {
+                        self.host
+                            .inner
+                            .providers
+                            .instance(card.engine.provider_instance_id.as_str())
+                    })
+                    .is_some_and(|instance| instance.driver == "codex");
+                if codex {
+                    super::queue_policy::split_codex_controls(batch)
+                } else {
+                    batch
+                }
+            }
         }
     }
 
@@ -2542,6 +2561,18 @@ impl Actor {
             .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
         let mut mode = crate::bot::input_mode(&self.host, &card, &input.from, input.mode)
             .unwrap_or_else(|| input_mode_for(card.follow_up_mode.clone()));
+        // Native Codex compaction runs as its own turn (v1 Orchestrator.ts:4192-4202).
+        // Record the follow-up mode before admission so it survives restarts and queue edits.
+        if mode == InputMode::Steer
+            && matches!(self.phase, Phase::Running(_))
+            && self.is_codex_compact(
+                &input.text,
+                input.attachments.is_empty(),
+                input.context_records.is_empty(),
+            )
+        {
+            mode = InputMode::Followup;
+        }
         // When a bot provider switch is queued behind an active run, queue new user messages
         // as follow-ups rather than steering them into the old provider's finishing turn.
         if self.deferred_bot_switch.is_some()
@@ -2795,6 +2826,16 @@ impl Actor {
         Ok(InputAck { input_id, run_id })
     }
 
+    fn is_codex_compact(&self, text: &str, no_attachments: bool, no_context: bool) -> bool {
+        no_attachments
+            && no_context
+            && goat2_engine_api::codex_compact_arguments(text).is_some()
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.driver == goat2_contracts::EngineDriver::Codex)
+    }
+
     /// Steer a queued input into the running turn. `Ok(Some(run))` = joined that run;
     /// `Ok(None)` = stays queued for the next turn (not running, or declined after admission,
     /// v1 `EffectWorker.ts:310-360`); `Err` = refused, fails closed (v1
@@ -2803,6 +2844,16 @@ impl Actor {
         let Phase::Running(run) = &self.phase else {
             return Ok(None); // Not running: it starts the next turn.
         };
+        if self.is_codex_compact(
+            &q.text,
+            q.attachments.is_empty(),
+            q.context_records.is_empty(),
+        ) {
+            return Err(Refusal::new(
+                Reason::SteerRefused,
+                "Context compaction must run as a separate turn. Queue it or wait for the active turn to finish.",
+            ));
+        }
         // A Stop reached this turn: it starts the next run once the engine answers.
         if run.stopping || self.resend_blocked() || run.turn_id.is_empty() {
             return Ok(None);
@@ -4935,6 +4986,13 @@ impl Actor {
             model_selection: card.engine.model_selection.clone(),
             runtime_mode: card.engine.runtime_mode.clone(),
         };
+        // A native Codex compaction has no prompt payload. Keep a pending bot/worker brief for
+        // the next regular turn instead of turning the command into ordinary model text.
+        let native_compact = continuation.is_none()
+            && driver == goat2_contracts::EngineDriver::Codex
+            && matches!(batch.as_slice(), [input] if input.attachments.is_empty()
+                && input.context_records.is_empty()
+                && goat2_engine_api::codex_compact_arguments(&input.text).is_some());
         // A completed run proves the engine accepted this fork's context before this start.
         // Other outcomes may be declines, so retain the log check for those cases.
         let portable = if !self.portable_delivered
@@ -5091,17 +5149,20 @@ impl Actor {
         } else {
             None
         };
-        let brief = self.brief_due.take().and_then(|engine_ref| {
-            crate::bot::apply_brief(
-                &self.host,
-                &card,
-                &engine_ref,
-                &mut inputs,
-                raw_user_query.as_deref(),
-                bot_handoff_ctx.as_ref(),
-            )
-            .map(|b| (engine_ref, b))
-        });
+        let brief = (!native_compact)
+            .then(|| self.brief_due.take())
+            .flatten()
+            .and_then(|engine_ref| {
+                crate::bot::apply_brief(
+                    &self.host,
+                    &card,
+                    &engine_ref,
+                    &mut inputs,
+                    raw_user_query.as_deref(),
+                    bot_handoff_ctx.as_ref(),
+                )
+                .map(|b| (engine_ref, b))
+            });
         if brief.is_none()
             && let Some(prompt_context) = &fallback_handoff_prompt
         {
@@ -5306,6 +5367,12 @@ impl Actor {
         }
         let result = match portable {
             Err(reason) => TurnStartResult::Declined { reason },
+            // The fork history must reach the engine before it can be marked delivered. Native
+            // compaction carries no prompt, so do not send the history and command as model text
+            // or record the history as delivered without sending it.
+            Ok(Some(_)) if native_compact => TurnStartResult::Declined {
+                reason: "Send a regular message to deliver the fork history before compacting this thread.".into(),
+            },
             Ok(_) => match &continuation {
                 Some(key) => session.start_continuation(key, inputs, &settings).await,
                 None => session.start_turn(inputs, &settings).await,
@@ -9262,6 +9329,7 @@ mod switch_blocker_tests {
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
         host.command(ClientFrame::RefreshProviders {
+            cwd: None,
             req_id: "r".into(),
             client_request_id: "rp-drop".into(),
             instance_id: None,

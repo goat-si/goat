@@ -33,6 +33,7 @@ fn main() {
     let mut lines = stdin.lock().lines();
     let mut stdout = std::io::stdout().lock();
     let mut ids: HashMap<String, Value> = HashMap::new();
+    let mut pending: Vec<Value> = Vec::new();
 
     for (index, entry) in transcript.entries.iter().enumerate() {
         match entry {
@@ -41,7 +42,14 @@ fn main() {
                 wildcards,
                 label,
             } => {
-                let line = loop {
+                let expected_rules = rules.with_extra_wildcards(wildcards);
+                let actual = loop {
+                    if let Some(position) = pending
+                        .iter()
+                        .position(|actual| frames_match(frame, actual, &expected_rules).is_ok())
+                    {
+                        break pending.remove(position);
+                    }
                     let line = match lines.next() {
                         Some(Ok(line)) => line,
                         _ => fail(
@@ -52,28 +60,53 @@ fn main() {
                             ),
                         ),
                     };
-                    if frame.get("method").and_then(Value::as_str) != Some(USAGE_READ)
-                        && answer_usage_read(&line, &mut stdout)
+                    let actual: Value = serde_json::from_str(&line).unwrap_or_else(|e| {
+                        fail(
+                            3,
+                            &format!("entry {index}: outbound line is not JSON: {e}: {line}"),
+                        )
+                    });
+                    if frames_match(frame, &actual, &expected_rules).is_ok() {
+                        break actual;
+                    }
+                    // These two independent reads are issued concurrently by the probe. Hold
+                    // an early request only when the recording explicitly expects that request
+                    // later; every other transcript ordering remains strict.
+                    let expected_method = frame.get("method").and_then(Value::as_str);
+                    let actual_method = actual.get("method").and_then(Value::as_str);
+                    let concurrent_pair = matches!(
+                        (expected_method, actual_method),
+                        (Some("model/list"), Some(USAGE_READ))
+                            | (Some(USAGE_READ), Some("model/list"))
+                    );
+                    let recorded_later = transcript.entries[index + 1..]
+                        .iter()
+                        .take_while(|entry| !matches!(entry, Entry::RuntimeExit { .. }))
+                        .any(|entry| match entry {
+                            Entry::ExpectOutbound {
+                                frame, wildcards, ..
+                            } => {
+                                frames_match(frame, &actual, &rules.with_extra_wildcards(wildcards))
+                                    .is_ok()
+                            }
+                            _ => false,
+                        });
+                    if concurrent_pair && recorded_later {
+                        pending.push(actual);
+                        continue;
+                    }
+                    if expected_method != Some(USAGE_READ) && answer_usage_read(&line, &mut stdout)
                     {
                         continue;
                     }
-                    break line;
-                };
-                let actual: Value = serde_json::from_str(&line).unwrap_or_else(|e| {
-                    fail(
-                        3,
-                        &format!("entry {index}: outbound line is not JSON: {e}: {line}"),
-                    )
-                });
-                let rules = rules.with_extra_wildcards(wildcards);
-                if let Err(mismatch) = frames_match(frame, &actual, &rules) {
+                    let mismatch = frames_match(frame, &actual, &expected_rules).unwrap_err();
                     fail(
                         3,
                         &format!(
                             "entry {index}: {mismatch}\nexpected: {frame}\nactual:   {actual}"
                         ),
                     );
-                }
+                };
                 // Optional test handshake: publish only after this request was received and checked.
                 if let (Ok(method), Some(path)) = (
                     std::env::var("GOAT2_FAKE_CODEX_READY_METHOD"),
@@ -82,6 +115,15 @@ fn main() {
                 {
                     std::fs::write(path, b"ready\n")
                         .unwrap_or_else(|e| fail(2, &format!("write ready marker: {e}")));
+                    if let Some(release) = std::env::var_os("GOAT2_FAKE_CODEX_RELEASE_PATH") {
+                        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                        while !std::path::Path::new(&release).exists() {
+                            if std::time::Instant::now() >= until {
+                                fail(2, "release marker timed out");
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                    }
                 }
                 if frame.get("method").is_some()
                     && let (Some(recorded), Some(live)) = (frame.get("id"), actual.get("id"))
@@ -118,9 +160,18 @@ fn main() {
                 }
             }
             Entry::RuntimeExit { status, .. } => {
+                if !pending.is_empty() {
+                    fail(3, "buffered outbound frames remained at runtime exit");
+                }
                 std::process::exit(if *status == ExitKind::Success { 0 } else { 1 });
             }
         }
+    }
+    if !pending.is_empty() {
+        fail(
+            3,
+            "buffered outbound frames remained after the transcript ended",
+        );
     }
     // Done: wait for GOAT to close stdin.
     for line in lines {

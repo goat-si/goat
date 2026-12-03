@@ -1122,6 +1122,7 @@ export declare function useV1ComposerTriggers(input: {
   readonly providerDriver?: string | null;
   readonly providerSkills?: ReadonlyArray<V1ProviderSkill> | null;
   readonly providerSlashCommands?: ReadonlyArray<V1ProviderSlashCommand> | null;
+  readonly compactSlashCommandAvailable?: boolean;
   readonly deliveredBuiltInSkills?: ReadonlyArray<string> | null;
 }): {
   readonly open: boolean;
@@ -1136,6 +1137,11 @@ export declare function useV1ComposerTriggers(input: {
   readonly onEditorKeyDown: (event: KeyboardEvent) => boolean;
   readonly selectItem: (item: V1ComposerTriggerItem) => void;
   readonly dismiss: () => void;
+};
+
+export declare function useV1ProviderCommands(entry: import("@goat2/contracts-rs").ServerProviderEntry | undefined, cwd: string | null): {
+  readonly commands: ReadonlyArray<V1ProviderSlashCommand>;
+  readonly refresh: () => void;
 };
 
 /** Prompt Stash badge, drawer menu, and footer stash button (W5-S1). */

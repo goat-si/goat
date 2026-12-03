@@ -167,7 +167,7 @@ export interface AuthMethodsResult {
  * (`usage` -> Snapshot, `usageClear: true` -> Clear, both absent -> Unchanged), plus the engine's
  * skills and slash commands (see ./catalog.ts `ProbeCatalog`; absent = not reported).
  */
-export type ProbeResult = ProviderProbeResult & {
+export type ProbeResult = Omit<ProviderProbeResult, "skills" | "slashCommands"> & {
   readonly capabilities?: ProviderCapabilities | null;
   readonly usage?: ProviderUsageSnapshot | null;
   readonly usageClear?: boolean;

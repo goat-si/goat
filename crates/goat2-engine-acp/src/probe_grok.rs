@@ -390,7 +390,8 @@ impl Snapshot {
         models: Option<Vec<ServerProviderModel>>,
     ) -> ProviderProbeResult {
         ProviderProbeResult {
-            slash_commands: Vec::new(),
+            slash_commands: None,
+            skills: None,
             installed,
             version,
             installed_version: None,

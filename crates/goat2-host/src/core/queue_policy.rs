@@ -30,6 +30,20 @@ pub(super) fn take_batch(pending: &[QueuedInput]) -> Vec<QueuedInput> {
     }
 }
 
+/// Native Codex control commands must occupy a run on their own, including in collect mode.
+pub(super) fn split_codex_controls(mut batch: Vec<QueuedInput>) -> Vec<QueuedInput> {
+    let at = batch.iter().position(|q| {
+        if !q.attachments.is_empty() || !q.context_records.is_empty() {
+            return false;
+        }
+        goat2_engine_api::codex_compact_arguments(&q.text).is_some()
+    });
+    if let Some(at) = at {
+        batch.truncate(if at == 0 { 1 } else { at });
+    }
+    batch
+}
+
 pub(super) fn editable(q: &QueuedInput, text: Option<&str>) -> Result<(), Refusal> {
     if child(q) {
         return Err(Refusal::new(
@@ -171,6 +185,35 @@ mod tests {
             steerable: true,
             turn_ready: true,
         }
+    }
+
+    #[test]
+    fn codex_control_commands_split_collect_runs_without_losing_order() {
+        let a = input("a", InputMode::Collect, false);
+        let compact = input("/compact", InputMode::Collect, false);
+        let b = input("b", InputMode::Collect, false);
+        assert_eq!(
+            ids(&split_codex_controls(vec![
+                a.clone(),
+                compact.clone(),
+                b.clone()
+            ])),
+            ids(std::slice::from_ref(&a))
+        );
+        assert_eq!(
+            ids(&split_codex_controls(vec![compact.clone(), b.clone()])),
+            ids(&[compact])
+        );
+        assert_eq!(
+            ids(&split_codex_controls(vec![a.clone(), b.clone()])),
+            ids(&[a, b])
+        );
+        let prompt = input("/compact extra", InputMode::Collect, false);
+        let next = input("after", InputMode::Collect, false);
+        assert_eq!(
+            ids(&split_codex_controls(vec![prompt.clone(), next.clone()])),
+            ids(&[prompt])
+        );
     }
 
     #[test]
