@@ -47,6 +47,7 @@ import {
   type ComposerPullRequestSuggestion,
   type ComposerPullRequestPort,
   type ComposerTriggerItem,
+  type PullRequestSearchScope,
   type WorkspacePathSearchPort,
 } from "./useComposerTriggerSources.ts";
 import type { ComposerPathSearchTarget } from "./composerUnifiedMentions.ts";
@@ -61,6 +62,7 @@ export interface UseComposerTriggersInput {
   readonly cwd: string | null;
   readonly pullRequestCwd?: string | null | undefined;
   readonly remoteThread?: boolean | undefined;
+  readonly pullRequestScope?: PullRequestSearchScope | undefined;
   readonly threadId: string | null;
   readonly providers?: ReadonlyArray<ServerProviderEntry> | null | undefined;
   readonly sideChatAvailable: boolean;
@@ -117,6 +119,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     cwd,
     pullRequestCwd,
     remoteThread = false,
+    pullRequestScope,
     threadId,
     providers,
     sideChatAvailable,
@@ -149,17 +152,19 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
 
   const client = useOptionalHostClient();
   const triggerState = useComposerTriggerState<EditorTriggerMatch>(null);
-  const activeTrigger = suspended || (remoteThread && triggerState.trigger?.kind === "pull-request") ? null : triggerState.trigger;
+  const activeTrigger = suspended ? null : triggerState.trigger;
   const open = activeTrigger !== null;
 
   const [expandedOtherHarnesses, setExpandedOtherHarnesses] = useState<ReadonlySet<SkillSourceKind>>(
     () => EMPTY_EXPANDED_HARNESSES,
   );
 
-  const { items, isLoading, emptyMessage, errorText, onRetrySearch } = useComposerTriggerSources({
+  const { items, itemsStaleForQuery, isLoading, emptyMessage, errorText, onRetrySearch } = useComposerTriggerSources({
     trigger: activeTrigger,
     cwd,
-    pullRequestCwd: remoteThread ? null : pullRequestCwd,
+    pullRequestCwd,
+    remoteThread,
+    ...(pullRequestScope !== undefined ? { pullRequestScope } : {}),
     threadId,
     providers,
     sideChatAvailable,
@@ -183,7 +188,46 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     ...(showSkillsInSlashMenuOverride !== undefined ? { showSkillsInSlashMenuOverride } : {}),
   });
 
-  const [highlightedIndex, setHighlightedIndex] = useState(0);
+  const triggerKey = activeTrigger
+    ? `${activeTrigger.kind}:${activeTrigger.pmFrom}:${activeTrigger.query}`
+    : "";
+  const highlightScopeKey = `${triggerKey}:${itemsStaleForQuery ? "stale" : "fresh"}`;
+  const hasRetryAction = Boolean(errorText && onRetrySearch);
+  const [highlightTarget, setHighlightTarget] = useState<
+    | { readonly kind: "item"; readonly index: number; readonly key: string }
+    | { readonly kind: "retry"; readonly key: string }
+    | null
+  >(null);
+  const setHighlightedIndex = (index: number) => {
+    // Hover over retained stale PR rows must not arm Enter/Tab insertion; explicit click or arrow keys still work.
+    if (itemsStaleForQuery) return;
+    if (index < 0) {
+      setHighlightTarget(null);
+      return;
+    }
+    if (hasRetryAction && index === items.length) {
+      setHighlightTarget({ kind: "retry", key: highlightScopeKey });
+      return;
+    }
+    setHighlightTarget({ kind: "item", index, key: highlightScopeKey });
+  };
+  const effectiveHighlight = highlightTarget?.key === highlightScopeKey ? highlightTarget : null;
+  const highlightedIndex =
+    items.length === 0
+      ? hasRetryAction && !isLoading && effectiveHighlight?.kind === "retry"
+        ? 0
+        : -1
+      : effectiveHighlight?.kind === "retry"
+        ? hasRetryAction && !isLoading
+          ? items.length
+          : itemsStaleForQuery
+            ? -1
+            : 0
+        : effectiveHighlight?.kind === "item"
+          ? Math.min(effectiveHighlight.index, items.length - 1)
+          : itemsStaleForQuery
+            ? -1
+            : 0;
 
   // Reset trigger and ephemeral status sheet on thread switch or when composer becomes suspended.
   useEffect(() => {
@@ -193,7 +237,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
       : null;
     const scopeKey = composerStatusScopeKey(threadId, activeCard?.kind === "bot");
     triggerState.resetTrigger(null);
-    setHighlightedIndex(0);
+    setHighlightTarget(null);
     setExpandedOtherHarnesses((prev) => (prev.size === 0 ? prev : EMPTY_EXPANDED_HARNESSES));
     if (suspended) {
       closeComposerStatusSheet(scopeKey);
@@ -204,21 +248,22 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reset active trigger only on thread switch or suspend toggle
   }, [threadId, suspended]);
 
-  // Reset highlight to 0 when trigger kind or query changes, and clamp when item count shrinks.
-  const triggerKey = activeTrigger
-    ? `${activeTrigger.kind}:${activeTrigger.pmFrom}:${activeTrigger.query}`
-    : "";
+  // Reset expanded skill groups and stale highlight state when trigger kind or query changes.
   useEffect(() => {
-    setHighlightedIndex(0);
+    setHighlightTarget(null);
     setExpandedOtherHarnesses((prev) => (prev.size === 0 ? prev : EMPTY_EXPANDED_HARNESSES));
   }, [triggerKey]);
 
   useEffect(() => {
-    setHighlightedIndex((prev) => {
-      if (items.length === 0) return 0;
-      return prev >= items.length ? items.length - 1 : prev < 0 ? 0 : prev;
+    setHighlightTarget((prev) => {
+      if (prev === null) return null;
+      if (prev.kind === "retry") {
+        return hasRetryAction && !isLoading ? prev : null;
+      }
+      if (items.length === 0) return null;
+      return prev.index >= items.length ? { kind: "item", index: items.length - 1, key: prev.key } : prev;
     });
-  }, [items.length]);
+  }, [items.length, hasRetryAction, isLoading]);
 
   const sectionStarts: number[] = [];
   for (let i = 0; i < items.length; i += 1) {
@@ -238,9 +283,14 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     suspended,
     open,
     activeTrigger,
+    highlightScopeKey,
     items,
+    itemsStaleForQuery,
     sectionStarts,
     highlightedIndex,
+    hasRetryAction,
+    isLoading,
+    onRetrySearch,
     onOpenModelPicker,
     onForkThread,
     onInteractionModeChange,
@@ -257,9 +307,14 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     suspended,
     open,
     activeTrigger,
+    highlightScopeKey,
     items,
+    itemsStaleForQuery,
     sectionStarts,
     highlightedIndex,
+    hasRetryAction,
+    isLoading,
+    onRetrySearch,
     onOpenModelPicker,
     onForkThread,
     onInteractionModeChange,
@@ -294,7 +349,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
             appendSpace: false,
             keepTriggerOpen: true,
           });
-          setHighlightedIndex(0);
+          setHighlightTarget(null);
           return;
         case "cua-notice":
           editor?.clearTrigger(current);
@@ -425,7 +480,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
       }
 
       triggerState.resetTrigger(null);
-      setHighlightedIndex(0);
+      setHighlightTarget(null);
       setExpandedOtherHarnesses((prev) => (prev.size === 0 ? prev : EMPTY_EXPANDED_HARNESSES));
     },
     [editorRef, triggerState],
@@ -489,12 +544,15 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
           return true;
         }
       }
+      const retryNavigable = s.hasRetryAction && !s.isLoading;
       const action = routeTriggerMenuKeyDown({
         open: isOpen,
         event,
         itemCount: s.items.length,
         highlightedIndex: s.highlightedIndex,
         sectionStarts: s.sectionStarts,
+        hasRetryAction: retryNavigable,
+        requireExplicitSelection: s.itemsStaleForQuery,
       });
       if (!action) return false;
 
@@ -506,7 +564,20 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
         return true;
       }
       if (action.type === "highlight") {
-        setHighlightedIndex(action.nextIndex);
+        if (action.nextIndex < 0) {
+          setHighlightTarget(null);
+        } else if (retryNavigable && action.nextIndex === s.items.length) {
+          setHighlightTarget({ kind: "retry", key: s.highlightScopeKey });
+        } else {
+          setHighlightTarget({ kind: "item", index: action.nextIndex, key: s.highlightScopeKey });
+        }
+        return true;
+      }
+      if (action.type === "retry") {
+        if (!s.isLoading && s.onRetrySearch) {
+          setHighlightTarget(null);
+          s.onRetrySearch();
+        }
         return true;
       }
       if (action.type === "accept") {

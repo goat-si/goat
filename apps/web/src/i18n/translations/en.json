@@ -2157,5 +2157,21 @@
   "search.messagesFailed": "Couldn't search thread messages.",
   "search.messagesFailedLocalFallback": "Couldn't search thread messages. Showing local matches.",
   "composer.search.filesFailed": "Couldn't search files.",
-  "composer.search.threadsFailed": "Couldn't search threads."
+  "composer.search.threadsFailed": "Couldn't search threads.",
+  "composer.pr.groupHeader": "Pull requests",
+  "composer.pr.ariaLabel": "Mention pull request",
+  "composer.pr.openRepository": "Open a repository to search pull requests.",
+  "composer.pr.remoteUnavailable": "Pull request search on {machine} isn't available yet.",
+  "composer.pr.remoteMachineFallback": "another machine",
+  "composer.pr.searching": "Searching pull requests…",
+  "composer.pr.empty": "No pull requests found.",
+  "composer.pr.emptyQuery": "No pull requests matching \"#{query}\".",
+  "composer.pr.error.network": "Couldn't reach GitHub to search pull requests.",
+  "composer.pr.error.authRequired": "Sign in to GitHub to search pull requests.",
+  "composer.pr.error.forbidden": "You don't have access to search pull requests in this repository.",
+  "composer.pr.error.rateLimited": "GitHub search is rate limited. Try again in a moment.",
+  "composer.pr.error.noRepository": "No GitHub remote found for this repository.",
+  "composer.pr.error.tooLarge": "Too many pull requests to list. Type a title or number to narrow the search.",
+  "composer.pr.error.unavailable": "Pull request search isn't available for this repository.",
+  "composer.pr.error.generic": "Couldn't search pull requests."
 }

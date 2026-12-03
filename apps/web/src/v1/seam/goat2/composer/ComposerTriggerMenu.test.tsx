@@ -81,25 +81,27 @@ const SAMPLE_PROVIDERS = [
 ] as unknown as ServerProviderEntry[];
 
 it.each([
-  ["no_repository", "No repository origin found."],
-  ["authentication_required", "Sign in to search pull requests."],
-  ["forbidden", "You don't have access to these pull requests."],
-  ["not_available", "Pull request search is unavailable."],
-  ["rate_limited", "Pull request search is rate limited."],
-  ["payload_too_large", "Pull request list is too large. Narrow your search."],
-  ["transport", "Couldn't search pull requests."],
-])("shows the %s PR search state", async (reason, text) => {
+  ["no_repository", "No GitHub remote found for this repository.", false],
+  ["authentication_required", "Sign in to GitHub to search pull requests.", false],
+  ["forbidden", "You don't have access to search pull requests in this repository.", false],
+  ["not_available", "Pull request search isn't available for this repository.", false],
+  ["rate_limited", "GitHub search is rate limited. Try again in a moment.", false],
+  ["payload_too_large", "Too many pull requests to list. Type a title or number to narrow the search.", false],
+  ["transport", "Couldn't reach GitHub to search pull requests.", true],
+])("shows the %s PR search state with retry", async (reason, text, silentRetry) => {
   vi.useFakeTimers();
-  const port = { listPullRequests: async () => { throw Object.assign(new Error("fixture"), { reason }); }, getPullRequest: vi.fn() };
+  const port = { listPullRequests: vi.fn(async () => { throw Object.assign(new Error("fixture"), { reason }); }), getPullRequest: vi.fn() };
   function Harness() {
     const source = useComposerTriggerSources({ trigger: { kind: "pull-request", query: "search", rangeStart: 0, rangeEnd: 7, pmFrom: 0, pmTo: 7, hasTrailingSpace: false }, cwd: "/repo", threadId: null, sideChatAvailable: false, canFork: false, pullRequestPort: port });
-    return createElement(ComposerTriggerMenu, { open: true, triggerKind: "pull-request", items: source.items, highlightedIndex: 0, isLoading: source.isLoading, emptyMessage: source.emptyMessage, errorText: source.errorText, onHighlightIndex: () => {}, onSelect: () => {}, onDismiss: () => {} });
+    return createElement(ComposerTriggerMenu, { open: true, triggerKind: "pull-request", items: source.items, highlightedIndex: -1, isLoading: source.isLoading, emptyMessage: source.emptyMessage, errorText: source.errorText, onRetrySearch: source.onRetrySearch, onHighlightIndex: () => {}, onSelect: () => {}, onDismiss: () => {} });
   }
   try {
     act(() => root.render(createElement(Harness)));
-    expect(document.body.textContent).toContain("Searching");
-    await act(async () => vi.advanceTimersByTimeAsync(180));
+    expect(document.body.textContent).not.toContain("Searching pull requests");
+    await act(async () => vi.advanceTimersByTimeAsync(silentRetry ? 450 : 180));
     expect(document.body.textContent).toContain(text);
+    expect(document.querySelector('[data-testid="composer-search-retry-button"]')).not.toBeNull();
+    expect(port.listPullRequests).toHaveBeenCalledTimes(silentRetry ? 2 : 1);
   } finally { vi.useRealTimers(); }
 });
 

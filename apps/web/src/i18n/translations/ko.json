@@ -2157,5 +2157,21 @@
   "search.messagesFailed": "스레드 메시지를 검색하지 못했습니다.",
   "search.messagesFailedLocalFallback": "스레드 메시지를 검색하지 못했습니다. 이 기기의 결과만 표시합니다.",
   "composer.search.filesFailed": "파일을 검색하지 못했습니다.",
-  "composer.search.threadsFailed": "스레드를 검색하지 못했습니다."
+  "composer.search.threadsFailed": "스레드를 검색하지 못했습니다.",
+  "composer.pr.groupHeader": "풀 리퀘스트",
+  "composer.pr.ariaLabel": "풀 리퀘스트 멘션",
+  "composer.pr.openRepository": "풀 리퀘스트를 검색하려면 저장소를 열어 주세요.",
+  "composer.pr.remoteUnavailable": "{machine}에서는 아직 풀 리퀘스트를 검색할 수 없어요.",
+  "composer.pr.remoteMachineFallback": "다른 기기",
+  "composer.pr.searching": "풀 리퀘스트를 검색하는 중이에요…",
+  "composer.pr.empty": "풀 리퀘스트를 찾지 못했어요.",
+  "composer.pr.emptyQuery": "\"#{query}\"와 일치하는 풀 리퀘스트가 없어요.",
+  "composer.pr.error.network": "GitHub에 연결하지 못해 풀 리퀘스트를 검색할 수 없어요.",
+  "composer.pr.error.authRequired": "풀 리퀘스트를 검색하려면 GitHub에 로그인해 주세요.",
+  "composer.pr.error.forbidden": "이 저장소의 풀 리퀘스트에 접근할 권한이 없어요.",
+  "composer.pr.error.rateLimited": "GitHub 검색 요청 한도에 도달했어요. 잠시 후 다시 시도해 주세요.",
+  "composer.pr.error.noRepository": "이 저장소에서 GitHub 원격을 찾지 못했어요.",
+  "composer.pr.error.tooLarge": "풀 리퀘스트가 너무 많아요. 제목이나 번호를 입력해 범위를 좁혀 주세요.",
+  "composer.pr.error.unavailable": "이 저장소에서는 풀 리퀘스트를 검색할 수 없어요.",
+  "composer.pr.error.generic": "풀 리퀘스트를 검색하지 못했어요."
 }

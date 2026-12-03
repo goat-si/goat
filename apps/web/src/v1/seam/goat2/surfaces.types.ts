@@ -1110,6 +1110,10 @@ export declare function useV1ComposerTriggers(input: {
   readonly cwd: string | null;
   readonly pullRequestCwd?: string | null;
   readonly remoteThread?: boolean;
+  readonly pullRequestScope?:
+    | { readonly kind: "local"; readonly cwd: string }
+    | { readonly kind: "remote"; readonly machine: string; readonly cwd: string | null }
+    | { readonly kind: "none" };
   readonly threadId: string | null;
   readonly providers?: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null;
   readonly sideChatAvailable: boolean;

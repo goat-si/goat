@@ -129,7 +129,7 @@ apps/web/src/projectIdentity.ts
 apps/web/src/projectIconColors.ts
 # wp7 (owner 2026-11-29 direction: the whole thread view from v1): MessagesTimeline and its message rows
 adapted:apps/web/src/components/chat/MessagesTimeline.tsx 9390c751c58f6e3c3acfb08814f19b0016a912a04b14407f8d93e3be5dd004f9  # GOAT 2: memory activity in timeline work
-adapted:apps/web/src/components/chat/TimelineAssistantRows.tsx c88c38654fc9f5cd0d5f314d0b6fbd855bfb723f3714366fc4c4d777ef293b2f  # GOAT 2: show the final-answer card with run-specific host diff statistics
+adapted:apps/web/src/components/chat/TimelineAssistantRows.tsx 94bc3948d5598e39f4b1ce322f1d25c968fd5020b1a3f9af8491246272f66242  # GOAT 2: show the final-answer card with run-specific host diff statistics and checkpoint-reverted badge
 adapted:apps/web/src/components/chat/TimelineUserMessageRow.tsx 76aa8a3b87c266b755390647b1ac155bd17f382cc5dacb120d0a64413e450112  # GOAT 2: composer action in the message footer; memory rendered as timeline work
 apps/web/src/components/chat/TimelineUserMessageRow.logic.ts
 apps/web/src/components/chat/MessageCopyButton.tsx
@@ -170,4 +170,4 @@ packages/client-runtime/src/state/threadWorkflows.ts
 apps/web/src/hooks/useIncrementalTimelineEntries.ts
 # L5 a0364d2e17c (owner 2026-12-03 changed-files card, review APPROVE 5a1c255bc): transitive lifts with recorded adaptations
 adapted:apps/web/src/sessionRevert.ts dbca92a31abcccc2f7d9d75122f7fa5e99da8fa0b85dcb24583b89aa36c54ea1  # GOAT 2: revert mapping skips unresolved summaries (checkpointTurnCount -1); type narrowed for optional stats
-adapted:apps/web/src/types.ts 326e0022383c230af0921ac47556f77f69988ba3750dcd9c1ab9a253f572b648  # GOAT 2: TurnDiffFileChange/turn totals additions and deletions optional so unknown stats stay unknown (no fabricated zeros)
+adapted:apps/web/src/types.ts f1ea2184dbc241867f5e75c2227ad6a40a8368dd7bcc76f83dc52b9e3d6f2c66  # GOAT 2: TurnDiffFileChange/turn totals additions and deletions optional so unknown stats stay unknown, plus optional TurnDiffSummary.reverted

@@ -89,7 +89,16 @@ import {
 import { useHostSettingsFeed } from "../hostSettingsFeed.ts";
 import { resolveHostThreadSearcher, usePaletteRemoteThreadSearch } from "../palette/search.ts";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel.tsx";
-import { useComposerPullRequestSource, type ComposerPullRequestPort, type ComposerPullRequestSuggestion } from "./useComposerPullRequestSource.ts";
+import {
+  buildPullRequestItems,
+  formatPullRequestEmptyMessage,
+  resolvePullRequestSearchScope,
+  useComposerPullRequestSource,
+  type ComposerPullRequestPort,
+  type ComposerPullRequestSuggestion,
+  type ComposerPullRequestTriggerItem,
+  type PullRequestSearchScope,
+} from "./useComposerPullRequestSource.ts";
 import { basenameForChipPath } from "./composerChipNodes.tsx";
 import {
   buildUnifiedAtMentionItems,
@@ -116,24 +125,19 @@ import { normalizeTriggerQuery, scoreTriggerMatch, scoreWeightedFields, slashCom
 export { buildProviderSlashCommandItems, buildSkillTriggerItems, buildSlashCommandItems, buildSlashMenuItems, MESSAGE_INVOCABLE_BUILTIN_SKILLS, scoreTriggerMatch, slashCommandItemsForPromptPosition };
 export type { BuildSkillTriggerItemsInput, ComposerSkillCategory, ComposerSkillHarnessGroupItem, ComposerSlashCommandName, ProviderSkillSourceKind };
 
-export type { ComposerPullRequestPort, ComposerPullRequestSuggestion } from "./useComposerPullRequestSource.ts";
+export { buildPullRequestItems } from "./useComposerPullRequestSource.ts";
+export type {
+  ComposerPullRequestPort,
+  ComposerPullRequestSuggestion,
+  PullRequestSearchScope,
+} from "./useComposerPullRequestSource.ts";
 
 export type ComposerTriggerItem =
   | UnifiedMentionItem
   | ComposerSkillHarnessGroupItem
   | ComposerSlashCommandTriggerItem
   | ComposerProviderSlashCommandTriggerItem
-  | {
-      readonly id: string;
-      readonly kind: "pull-request";
-      readonly category: "Pull requests";
-      readonly number: number;
-      readonly title: string;
-      readonly url: string;
-      readonly state?: "open" | "draft" | "merged" | "closed";
-      readonly label: string;
-      readonly description: string;
-    };
+  | ComposerPullRequestTriggerItem;
 
 export const WORKSPACE_CACHE_TTL_MS = 30_000;
 export const MIN_MODEL_MENTION_QUERY_LENGTH = 2;
@@ -144,7 +148,7 @@ const MAX_THREAD_RESULTS = 6;
 const MAX_MODEL_RESULTS = 8;
 
 export const PULL_REQUESTS_UNCONNECTED_MESSAGE =
-  "Pull request search is unavailable.";
+  "Pull request search isn't available for this repository.";
 
 export function __resetComposerTriggerCachesForTests(): void {
   hostWorkspaceSearchCache.clear();
@@ -425,55 +429,6 @@ export function buildBrowserTabMentionItems(
   return matches.slice(0, MAX_TAB_RESULTS).map((m) => m.item);
 }
 
-/** Builds `#` pull request suggestions when a pluggable source is supplied. */
-export function buildPullRequestItems(
-  pullRequests: ReadonlyArray<ComposerPullRequestSuggestion> | null | undefined,
-  query: string,
-): ReadonlyArray<Extract<ComposerTriggerItem, { kind: "pull-request" }>> {
-  if (!pullRequests || pullRequests.length === 0) return [];
-  const q = normalizeTriggerQuery(query);
-  const scored: Array<{
-    item: Extract<ComposerTriggerItem, { kind: "pull-request" }>;
-    score: number;
-  }> = [];
-  for (const pr of pullRequests) {
-    const score = scoreWeightedFields(q, [
-      {
-        value: String(pr.number),
-        exactBase: 0,
-        prefixBase: 2,
-        includesBase: 6,
-      },
-      {
-        value: pr.title,
-        exactBase: 10,
-        prefixBase: 12,
-        boundaryBase: 14,
-        includesBase: 16,
-        fuzzyBase: 100,
-        boundaryMarkers: [" ", "-", "_", "/", ":"],
-      },
-    ]);
-    if (score === null) continue;
-    scored.push({
-      score,
-      item: {
-        id: `pr:${pr.number}`,
-        kind: "pull-request",
-        category: "Pull requests",
-        number: pr.number,
-        title: pr.title,
-        url: pr.url,
-        ...(pr.state ? { state: pr.state } : {}),
-        label: `#${pr.number} ${pr.title}`,
-        description: pr.url,
-      },
-    });
-  }
-  scored.sort((a, b) => a.score - b.score || b.item.number - a.item.number);
-  return scored.map((entry) => entry.item);
-}
-
 const EMPTY_CARDS: Readonly<Record<string, ThreadCard>> = {};
 const NOOP_SUBSCRIBE = () => () => {};
 const GET_EMPTY_CARDS = () => EMPTY_CARDS;
@@ -502,6 +457,8 @@ export interface UseComposerTriggerSourcesInput {
   readonly trigger: ComposerTrigger | null;
   readonly cwd: string | null;
   readonly pullRequestCwd?: string | null | undefined;
+  readonly remoteThread?: boolean | undefined;
+  readonly pullRequestScope?: PullRequestSearchScope | undefined;
   readonly threadId: string | null;
   readonly providers?: ReadonlyArray<ServerProviderEntry> | null | undefined;
   readonly sideChatAvailable: boolean;
@@ -534,6 +491,7 @@ export interface UseComposerTriggerSourcesInput {
 
 export interface ComposerTriggerSourcesResult {
   readonly items: ReadonlyArray<ComposerTriggerItem>;
+  readonly itemsStaleForQuery: boolean;
   readonly isLoading: boolean;
   readonly emptyMessage: string;
   readonly errorText?: string | undefined;
@@ -579,6 +537,8 @@ export function useComposerTriggerSources(
     trigger,
     cwd,
     pullRequestCwd = cwd,
+    remoteThread = false,
+    pullRequestScope,
     threadId,
     providers,
     sideChatAvailable,
@@ -603,11 +563,26 @@ export function useComposerTriggerSources(
   } = input;
 
   const client = useOptionalHostClient();
-  const { activePrPort, prQuery, currentPr, effectivePullRequests } = useComposerPullRequestSource({ trigger, pullRequestCwd, pullRequests, pullRequestPort });
+  const locale = useWebLocale();
   const cards = useOptionalHostCards(cardsOverride, trigger?.kind === "path");
   const threadMachine = useRemoteThreadMachine(threadId);
   const draft = useNewThreadDraft();
   const machine = threadMachine ?? (threadId ? findThreadCard(cards, threadId)?.machine : draft.machine) ?? null;
+  const resolvedPullRequestScope = resolvePullRequestSearchScope({
+    pullRequestScope,
+    pullRequestCwd,
+    cwd,
+    remoteThread,
+    machine,
+    locale,
+  });
+  const { activePrPort, prQuery, currentPr, effectivePullRequests } = useComposerPullRequestSource({
+    trigger,
+    pullRequestScope: resolvedPullRequestScope,
+    pullRequests,
+    pullRequestPort,
+    locale,
+  });
   const localCwd = machine ? null : cwd;
   const { liveSettings } = useHostSettingsFeed({
     onLiveFrame: (next, activeClient) => {
@@ -644,7 +619,6 @@ export function useComposerTriggerSources(
   }, [client, threadId]);
 
   const activePort = pathSearchPort ?? defaultPort;
-  const locale = useWebLocale();
 
   // `@` workspace files/folders async search state (debounced + cancellable).
   const [pathResult, setPathResult] = useState<{ entries: ReadonlyArray<WorkspacePathEntry>; target: { cwd: string; query: string } | null }>({ entries: [], target: null });
@@ -839,7 +813,10 @@ export function useComposerTriggerSources(
           deliveredBuiltInSkills,
         });
       case "pull-request":
-        return buildPullRequestItems(effectivePullRequests, trigger.query);
+        return buildPullRequestItems(
+          effectivePullRequests,
+          pullRequests === undefined && currentPr.inFlight ? currentPr.itemsQuery : trigger.query,
+        );
     }
   }, [
     trigger,
@@ -869,6 +846,8 @@ export function useComposerTriggerSources(
     expandedOtherHarnesses,
     pullRequests,
     effectivePullRequests,
+    currentPr.inFlight,
+    currentPr.itemsQuery,
     mentionUsageSnapshot,
   ]);
 
@@ -880,14 +859,40 @@ export function useComposerTriggerSources(
     computerUseTargetsOverride !== undefined
       ? false
       : needsComputerUseTargets && computerUseFeed.loading;
+  const prLoading =
+    prQuery !== null &&
+    pullRequests === undefined &&
+    resolvedPullRequestScope.kind === "local" &&
+    (currentPr.showSearching || currentPr.retrying);
   const isLoading =
-    !(machine && isPathTrigger) && ((shouldSearchFiles && pathLoading) || (needsSkills && skillsLoading) || cuaLoading || threadSearch.loading || (prQuery !== null && pullRequests === undefined && currentPr.loading));
-  const emptyMessage = machine && isPathTrigger ? remoteSurfaceMessage("File search", machine) : defaultEmptyMessage(
-    trigger?.kind ?? null,
-    trigger?.query ?? "",
-    effectivePullRequests !== null && (pullRequests !== undefined || activePrPort !== null),
-    showSkillsInSlashMenu,
-  );
+    !(machine && isPathTrigger) &&
+    ((shouldSearchFiles && pathLoading) ||
+      (needsSkills && skillsLoading) ||
+      cuaLoading ||
+      threadSearch.loading ||
+      prLoading);
+  const emptyMessage =
+    trigger?.kind === "pull-request"
+      ? formatPullRequestEmptyMessage({
+          scope: resolvedPullRequestScope,
+          query: trigger.query,
+          hasSource: effectivePullRequests !== null && (pullRequests !== undefined || activePrPort !== null),
+          quietPending: pullRequests === undefined && currentPr.quietPending,
+          locale,
+        })
+      : machine && isPathTrigger
+        ? remoteSurfaceMessage("File search", machine)
+        : defaultEmptyMessage(
+            trigger?.kind ?? null,
+            trigger?.query ?? "",
+            effectivePullRequests !== null && (pullRequests !== undefined || activePrPort !== null),
+            showSkillsInSlashMenu,
+          );
+  const prSearchFailed =
+    prQuery !== null &&
+    resolvedPullRequestScope.kind === "local" &&
+    pullRequests === undefined &&
+    currentPr.error !== undefined;
   const fileSearchFailed = prQuery === null && !machine && shouldSearchFiles && pathError;
   const threadSearchFailed = prQuery === null && !machine && threadSearch.failed;
   const threadSearchPartial =
@@ -898,7 +903,7 @@ export function useComposerTriggerSources(
     threadSearch.unavailableHosts.length > 0;
   const errorText =
     prQuery !== null
-      ? pullRequests === undefined
+      ? prSearchFailed
         ? currentPr.error
         : undefined
       : fileSearchFailed
@@ -910,25 +915,32 @@ export function useComposerTriggerSources(
             : undefined;
 
   const retryContextRef = useRef({
+    prSearchFailed,
     fileSearchFailed,
     threadSearchFailed,
     threadSearchPartial,
     cwd,
     pathQuery,
+    retryPullRequests: currentPr.retry,
     retryThreadSearch: threadSearch.retrySearch,
     retryFailedThreadPeers: threadSearch.retryFailedPeers,
   });
   retryContextRef.current = {
+    prSearchFailed,
     fileSearchFailed,
     threadSearchFailed,
     threadSearchPartial,
     cwd,
     pathQuery,
+    retryPullRequests: currentPr.retry,
     retryThreadSearch: threadSearch.retrySearch,
     retryFailedThreadPeers: threadSearch.retryFailedPeers,
   };
   const retrySearchRef = useRef<() => void>(() => {
     const ctx = retryContextRef.current;
+    if (ctx.prSearchFailed) {
+      ctx.retryPullRequests();
+    }
     if (ctx.fileSearchFailed) {
       if (ctx.cwd) {
         hostWorkspaceSearchCache.delete(
@@ -945,16 +957,20 @@ export function useComposerTriggerSources(
     }
   });
 
+  const itemsStaleForQuery =
+    trigger?.kind === "pull-request" &&
+    pullRequests === undefined &&
+    currentPr.inFlight &&
+    currentPr.itemsQuery !== trigger.query.trim();
+
   return {
     items,
+    itemsStaleForQuery,
     isLoading: isLoading || threadSearch.retryingHosts,
-    emptyMessage:
-      prQuery !== null && !pullRequestCwd
-        ? "Open a repository to search pull requests."
-        : emptyMessage,
+    emptyMessage,
     errorText,
     onRetrySearch:
-      fileSearchFailed || threadSearchFailed || threadSearchPartial
+      prSearchFailed || fileSearchFailed || threadSearchFailed || threadSearchPartial
         ? retrySearchRef.current
         : undefined,
   };

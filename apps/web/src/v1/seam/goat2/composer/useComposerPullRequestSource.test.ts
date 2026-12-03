@@ -40,7 +40,9 @@ it("routes PR searches to the thread worktree, blocks remote searches, and keeps
     remote = true;
     act(() => root.render(createElement(Harness)));
     await act(async () => vi.advanceTimersByTimeAsync(500));
-    expect(current.open).toBe(false);
+    expect(current.open).toBe(true);
+    expect(current.items).toHaveLength(0);
+    expect(current.emptyMessage).toBe("Pull request search on Remote isn't available yet.");
     expect(port.listPullRequests).not.toHaveBeenCalled();
     expect(port.getPullRequest).not.toHaveBeenCalled();
     expect(container.querySelector('[role="textbox"]')?.getAttribute("title")).toBe("Pull request search is unavailable for threads on another machine.");
@@ -101,7 +103,9 @@ it("does not start the numeric lookup after the thread becomes remote", async ()
     act(() => root.render(createElement(Harness)));
     await act(async () => resolvePage({ scopeId: "s", host: "github.com", repository: "a/b", items: [], truncated: false, continues: false }));
     expect(port.getPullRequest).not.toHaveBeenCalled();
-    expect(current.open).toBe(false);
+    expect(current.open).toBe(true);
+    expect(current.items).toHaveLength(0);
+    expect(current.emptyMessage).toBe("Pull request search on another machine isn't available yet.");
   } finally { act(() => root.unmount()); container.remove(); vi.useRealTimers(); }
 });
 
