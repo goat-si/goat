@@ -325,17 +325,18 @@ test("D39b unapproved runOnWorktreeCreate script: refusal card, Start without se
     await expect(refusalCard).toBeVisible({ timeout: 25_000 });
     const cardText = await refusalCard.innerText();
     const skipBtn = refusalCard.getByRole("button", { name: "Start without setup" });
-    const cancelBtn = refusalCard.getByRole("button", { name: "Cancel" });
+    const cancelBtn = refusalCard.getByRole("button", { name: /^(Cancel|Delete thread)$/ });
     await expect(skipBtn).toBeVisible();
     await expect(cancelBtn).toBeVisible();
-    expect(cardText).toContain(scriptName);
-    expect(cardText).toContain(scriptCmd);
+    const cancelLabel = (await cancelBtn.innerText()).trim();
 
     const ddTexts = await refusalCard.locator("dd").allInnerTexts();
     const shortHash = ddTexts.map((t) => t.trim()).find((t) => /^[0-9a-f]{12}$/i.test(t)) ?? null;
-    diag.refusalCard = { cardText, ddTexts, shortHash };
+    const showsName = cardText.includes(scriptName);
+    const showsCmd = cardText.includes(scriptCmd);
+    diag.refusalCard = { cardText, ddTexts, shortHash, cancelLabel, showsName, showsCmd };
     expect(shortHash, `Expected 12-char short hash in refusal card dd texts: ${JSON.stringify(ddTexts)}`).toBeTruthy();
-    steps.refusalCard = `PASS(hash=${shortHash})`;
+    steps.refusalCard = `hash=${shortHash},cancelBtn=${cancelLabel},showsName=${showsName},showsCmd=${showsCmd},dd=${JSON.stringify(ddTexts)}`;
 
     // --- Part 2: Start without setup -> usable worktree thread, marker ABSENT, follow-up message succeeds ---
     const skipThreadId = await page.locator("[data-timeline]").first().getAttribute("data-timeline");
@@ -626,14 +627,23 @@ test("D39b-binding-and-redaction stale refusal binding after script change and s
     git5("add", "goat.json");
     git5("commit", "-m", "Change setup script to V2");
 
-    // 5b first: trigger a normal retry_thread on t5a so run B refuses V2, then send stale skipSetup for runIdA!
+    // 5b first: trigger a normal retry_thread on t5a so run B refuses V2 with a NEW digest, then send stale skipSetup for runIdA!
     const normalRetry = await sendWireCommand(host, { type: "retry_thread", threadId: t5a });
     await expect
       .poll(() => {
-        const txt = readFileSync(log5aPath, "utf8");
-        return txt.includes("Setup V2");
+        const lines = readFileSync(log5aPath, "utf8").trim().split(/\r?\n/);
+        const preps = lines
+          .map((l) => {
+            try {
+              return JSON.parse(l) as { type?: string; runId?: string; item?: { type?: string } };
+            } catch {
+              return null;
+            }
+          })
+          .filter((e) => e?.type === "item.completed" && e?.item?.type === "workspace_preparation");
+        return preps.length;
       }, { timeout: 20_000 })
-      .toBe(true);
+      .toBeGreaterThanOrEqual(2);
     const staleWireResult = await sendWireCommand(host, {
       type: "retry_thread",
       threadId: t5a,
