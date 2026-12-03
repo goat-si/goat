@@ -326,6 +326,7 @@ describe("useForkPaletteItems parity with GOAT 1 & host fork_thread command", ()
     const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
 
     let items: ReadonlyArray<CommandPaletteActionItem> = [];
+    const commandSpy = vi.spyOn(client, "command");
     function Harness({ threadId }: { threadId: string }) {
       items = useForkPaletteItems({
         environmentId: GOAT2_ENVIRONMENT_ID,
@@ -344,6 +345,10 @@ describe("useForkPaletteItems parity with GOAT 1 & host fork_thread command", ()
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
     expect(items.map((item) => item.value)).toEqual(["action:fork-thread"]);
+    expect(items[0]?.disabled).toBe(true);
+    expect(items[0]?.description).toBe("Fork thread in same worktree on Remote Mac isn't available yet · Local threads only for now");
+    await act(async () => { await items[0]!.run(); });
+    expect(commandSpy).not.toHaveBeenCalled();
 
     await act(async () => {
       root.render(

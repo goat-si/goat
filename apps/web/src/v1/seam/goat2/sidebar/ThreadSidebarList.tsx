@@ -46,10 +46,12 @@ import { foldLaunchedThreadsByFamily, shownLaunchChildrenWithAttention } from ".
 import { resolveSidebarRowVariant, useSidebarRowLayout } from "./sidebarRowLayout.ts";
 import { InThreadSidebar } from "./inThreadSidebar.ts";
 import { showContextMenuFallback } from "../../../contextMenuFallback.ts";
+import { toastManager } from "../../../components/ui/toast.tsx";
 import { CustomSnoozeDialogHost } from "../../../components/CustomSnoozeDialog.tsx";
 import { useClientSettings } from "../../hooks/useSettings.ts";
 import { useNavigate } from "../../npm/tanstack-react-router";
 import { delegatedChildMenuItems, openSidebarThreadMenu, stopDelegatedChildThread } from "./threadMenu.ts";
+import { remoteActionDetail } from "../../../../host/remoteAction.ts";
 import { openSubagent } from "./subagentIndex.ts";
 import { ThreadSidebarProjectsView } from "./ThreadSidebarProjectsView.tsx";
 import { SidebarThreadHoverPreview } from "../preview/SidebarThreadHoverPreview.tsx";
@@ -586,7 +588,6 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   cardByKeyRef.current = cardByKey;
   const openMenuRef = useRef(openMenu);
   openMenuRef.current = openMenu;
-
   // Stable row callbacks (perf.md #12): useListProps already wraps props.on* stably, so memoized SortableThreadRow
   // instances keep referential equality across unrelated row updates instead of re-rendering every row per card frame.
   const handleOpenThreadRef = useCallback((ref: ScopedThreadRef) => {
@@ -598,14 +599,17 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     props.onOpenThread(threadKey(threadIdOf(ref), card?.machine));
   }, [props.onOpenThread]);
   const handleStartRename = useCallback((ref: ScopedThreadRef, title: string) => {
+    const card = cardByKeyRef.current.get(scopedThreadKey(ref));
+    if (card?.machine) { toastManager.add({ type: "error", title: remoteActionDetail("Rename thread", card.machine) }); return; }
     setRenaming({ key: scopedThreadKey(ref), title });
   }, []);
   const handleRenameTitleChange = useCallback((title: string) => setRenaming((r) => (r ? { ...r, title } : r)), []);
   const handleCommitRename = useCallback((ref: ScopedThreadRef, title: string) => {
     setRenaming(null);
     const next = title.trim();
-    const current = cardByKeyRef.current.get(scopedThreadKey(ref))?.title;
-    if (next && next !== current) props.onRename(threadIdOf(ref), next);
+    const card = cardByKeyRef.current.get(scopedThreadKey(ref));
+    if (card?.machine) { toastManager.add({ type: "error", title: remoteActionDetail("Rename thread", card.machine) }); return; }
+    if (next && next !== card?.title) props.onRename(threadIdOf(ref), next);
   }, [props.onRename]);
   const handleCancelRename = useCallback(() => setRenaming(null), []);
   const handleRowContextMenu = useCallback((ref: ScopedThreadRef, position: { x: number; y: number }) => {

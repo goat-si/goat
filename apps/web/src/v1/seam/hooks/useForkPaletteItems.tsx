@@ -6,6 +6,7 @@ import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { ThreadId, type EnvironmentId } from "@goat/contracts";
 import type { ForkWorktreeOptions, ThreadCard } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
+import { remoteActionDetail } from "../../../host/remoteAction.ts";
 import { ITEM_ICON_CLASS, type CommandPaletteActionItem } from "../../components/CommandPalette.logic";
 import { GitBranchIcon, GitForkIcon } from "../../components/solar";
 import { toastManager } from "../../components/ui/toast";
@@ -52,12 +53,14 @@ export function useForkPaletteItems(
   if (card === null || card.sideChatOf || card.kind === "bot") return EMPTY;
 
   const connected = client !== null ? hostConnected : (port?.connected ?? false);
-  const disabled = forking
+  const forkLabel = card.workspace?.worktreePath ? "Fork thread in same worktree" : "Fork thread";
+  const disabled = card.machine
+    ? { disabled: true as const, description: remoteActionDetail(forkLabel, card.machine) }
+    : forking
     ? { disabled: true as const, description: "Forking thread…" }
     : !connected || client === null
       ? { disabled: true as const, description: "Not connected to GOAT host." }
       : {};
-  const inWorktree = Boolean(card.workspace?.worktreePath);
   const isRemoteThread = card.machine != null;
   const canForkIntoWorktree =
     !isRemoteThread &&
@@ -66,7 +69,7 @@ export function useForkPaletteItems(
       : Boolean(card.workspace?.branch || card.workspace?.worktreePath));
 
   const runFork = async (worktree?: ForkWorktreeOptions) => {
-    if (inFlightRef.current) return;
+    if (card.machine || inFlightRef.current) return;
     if (!client) {
       toastManager.add({
         type: "error",
@@ -100,7 +103,7 @@ export function useForkPaletteItems(
   const current: CommandPaletteActionItem = {
     kind: "action",
     value: "action:fork-thread",
-    title: inWorktree ? "Fork thread in same worktree" : "Fork thread",
+    title: forkLabel,
     searchTerms: SEARCH_TERMS,
     icon: createElement(GitForkIcon, { className: ITEM_ICON_CLASS }),
     ...disabled,

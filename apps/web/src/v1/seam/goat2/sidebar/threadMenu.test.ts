@@ -73,6 +73,28 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
     expect(flat(byId(items, "copy")?.children ?? []).map((item) => item.id)).toEqual(["copy-path", "copy-thread", "copy-thread-id"]);
   });
 
+  it("disables remote host actions and their children while keeping local actions live", () => {
+    const remote = card({ machine: { nodeId: "remote", name: "Remote Mac" }, workspace: { branch: "main", worktreePath: null, preparation: null } });
+    const options = { fork: { canFork: true, canForkIntoWorktree: true, inWorktree: false, needsServerUpdate: false }, projectFilter: { label: "Project", isActive: false } };
+    const { items, snoozePresets } = threadMenuItems(remote, NOW, options);
+    for (const id of ["new-thread-on-branch", "fork", "fork:current", "fork:worktree", "pin", "settle", "snooze", "snooze:custom", "rename", "regenerate-title", "auto-settle", "auto-settle:enabled", "auto-settle:disabled", "archive", "delete"]) {
+      const item = byId(items, id);
+      expect(item, id).toBeDefined();
+      expect(item?.disabled, id).toBe(true);
+      expect(item?.detail).toBe(`${item?.label} on Remote Mac isn't available yet · Local threads only for now`);
+    }
+    for (const item of byId(items, "snooze")!.children!) expect(item.disabled).toBe(true);
+    for (const id of ["find", "mark-unread", "filter-by-project", "copy", "copy-path", "copy-branch", "copy-thread", "copy-thread-id"]) live(items, id);
+    const alternate = threadMenuItems(card({ ...remote, pinnedAt: "2026-11-30T07:00:00Z", settledOverride: "settled", snoozedUntil: "2026-11-30T10:00:00Z" }), NOW).items;
+    for (const id of ["unpin", "unsettle", "unsnooze"]) expect(byId(alternate, id)?.disabled).toBe(true);
+    const invoked: string[] = [];
+    const actions = new Proxy({}, { get: (_target, name) => () => invoked.push(String(name)) }) as ThreadMenuActions;
+    for (const id of ["pin", "unpin", "settle", "unsettle", "snooze:custom", "snooze:after:45", "unsnooze", "auto-settle:enabled", "rename", "regenerate-title", "archive", "delete", "fork:current", "fork:worktree", "new-thread-on-branch"]) runThreadMenuPick(id, remote, snoozePresets, NOW, actions);
+    expect(invoked).toEqual([]);
+    runThreadMenuPick("mark-unread", remote, snoozePresets, NOW, actions);
+    expect(invoked).toEqual(["markUnread"]);
+  });
+
   it("enables Mark unread on idle threads, hides it while running, and keeps snooze presets + Custom… live", () => {
     const { items } = threadMenuItems(card(), NOW);
     const markUnread = byId(items, "mark-unread");

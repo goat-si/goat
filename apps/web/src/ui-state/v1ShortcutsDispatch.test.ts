@@ -8,6 +8,7 @@ import {
   type DispatchableKeyboardEvent,
 } from "./v1ShortcutsDispatch.ts";
 import type { ShortcutKeyEventLike } from "./shortcuts.ts";
+import { demoWorld } from "../host/demoWorld.ts";
 
 function makeEvent(
   key: string,
@@ -97,4 +98,19 @@ describe("open_favorite_editor target (verdict 44a)", () => {
     expect(resolveFavoriteEditorTarget(local, [])).toEqual({ cwd: "/Users/jun/Developer/goat" });
     expect(resolveFavoriteEditorTarget(remote, [])).toBeNull();
   });
+});
+
+it("blocks remote pin and settle shortcuts with an explanation", () => {
+  const { pinnedAt: _pinnedAt, ...base } = Object.values(demoWorld().threads)[0]!.card;
+  const card = { ...base, id: "remote", machine: { nodeId: "peer", name: "Mac Studio" }, kind: "user" as const, archivedAt: null, settledOverride: "active" as const };
+  const deps = makeDeps("threads");
+  const command = vi.fn();
+  const notifyError = vi.fn();
+  for (const [key, label] of [["p", "Pin thread"], ["s", "Mark done"]]) {
+    const event = makeEvent(key!, { metaKey: true, shiftKey: true });
+    expect(dispatchDailyShortcut(event, { ...deps, client: { command } as never, state: { ...deps.state, ui: { ...deps.state.ui, threadId: card.id }, cards: { [card.id]: card } }, notifyError })).toBe(true);
+    expect(event.prevented()).toBe(true);
+    expect(notifyError).toHaveBeenCalledWith(`${label} on Mac Studio isn't available yet · Local threads only for now`);
+  }
+  expect(command).not.toHaveBeenCalled();
 });

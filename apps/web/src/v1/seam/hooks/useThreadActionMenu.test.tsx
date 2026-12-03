@@ -114,7 +114,7 @@ describe("useThreadActionMenu Command Palette actions & remote thread support", 
     expect(document.querySelector("[data-rename-thread-dialog]")).toBeNull();
   });
 
-  it("exposes full palette actions for remote linked-peer threads (non-local environmentId)", async () => {
+  it("disables host actions for remote linked-peer threads and refuses direct invocation", async () => {
     const world = demoWorld();
     const remoteCard = makeCard("t-remote-peer", {
       machine: { nodeId: "node-mac-studio", name: "Mac Studio" },
@@ -151,13 +151,15 @@ describe("useThreadActionMenu Command Palette actions & remote thread support", 
     expect(ids).toContain("pin");
     expect(ids).toContain("rename");
     expect(ids).toContain("archive");
+    for (const item of menu!.items.filter((entry) => ["pin", "settle", "snooze", "rename", "regenerate-title", "auto-settle", "archive", "delete"].includes(entry.id))) {
+      expect(item.disabled, item.id).toBe(true);
+      expect(item.detail).toBe(`${item.label} on Mac Studio isn't available yet · Local threads only for now`);
+    }
+    expect(menu!.items.find((item) => item.id === "mark-unread")?.disabled).not.toBe(true);
 
     await act(async () => {
-      await menu?.run("settle");
+      for (const id of ["pin", "settle", "snooze:custom", "rename", "regenerate-title", "auto-settle:disabled", "archive", "delete"] as const) await menu?.run(id);
     });
-    expect(commandSpy).toHaveBeenCalledWith({
-      type: "settle_thread",
-      threadId: "t-remote-peer",
-    });
+    expect(commandSpy).not.toHaveBeenCalled();
   });
 });

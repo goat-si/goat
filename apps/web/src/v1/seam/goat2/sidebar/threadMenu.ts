@@ -9,6 +9,7 @@ import type { TimestampFormat } from "@goat/contracts/settings";
 import { scopeProjectRef } from "@goat/client-runtime/environment";
 import { threadRuntimeCanArchive, type EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import type { HostClient } from "../../../../host/client.ts";
+import { remoteActionDetail } from "../../../../host/remoteAction.ts";
 import type { Goat2SidebarCard as ThreadCard } from "./cardShell.ts";
 import { cardSnoozed } from "../../../../host/cardSnooze.ts";
 import { canSnooze, pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "@goat/client-runtime/state/thread-settled";
@@ -33,6 +34,21 @@ import { getSnoozeSettings } from "../generalSnoozePrefs.ts";
 
 /** GOAT 2's note on a menu item whose host command comes later (settings/MachinesSettingsPage.tsx wording). */
 export const LATER_UPDATE = "Comes with a later update";
+
+const REMOTE_ACTIONS = new Set<string>([
+  "pin", "unpin", "settle", "unsettle", "snooze", "unsnooze", "auto-settle",
+  "rename", "regenerate-title", "archive", "delete", "fork", "fork:current",
+  "fork:worktree", "new-thread-on-branch",
+]);
+const isRemoteAction = (id: string) => REMOTE_ACTIONS.has(id) || id.startsWith("snooze:") || id.startsWith("auto-settle:");
+
+function disableRemoteActions(items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>, machine: { readonly name: string }): ContextMenuItem<ThreadActionMenuId>[] {
+  return items.map((item) => ({
+    ...item,
+    ...(isRemoteAction(item.id) ? { disabled: true, detail: remoteActionDetail(item.label, machine) } : {}),
+    ...(item.children ? { children: disableRemoteActions(item.children, machine) } : {}),
+  }));
+}
 
 /** v1 menu items without a live GOAT 2 handler yet (all sidebar thread actions are now wired). */
 const LATER: ReadonlySet<ThreadActionMenuId> = new Set();
@@ -171,7 +187,7 @@ export function threadMenuItems(
     supports: { settlement: true, autoSettleOptOut: true, snooze: true, pinning: true, titleRegeneration: true },
     snoozePresets,
   });
-  return { items: laterDisabled(items), snoozePresets };
+  return { items: card.machine ? disableRemoteActions(laterDisabled(items), card.machine) : laterDisabled(items), snoozePresets };
 }
 
 /** goat-thread link markdown for "Copy > Thread" (GOAT's thread link form). */
@@ -215,6 +231,7 @@ export function runThreadMenuPick(
     readonly timestampFormat?: TimestampFormat;
   } = {},
 ): void {
+  if (card.machine && isRemoteAction(picked)) return;
   if (picked.startsWith("snooze:")) {
     if (picked === "snooze:custom") return actions.customSnooze();
     const presetSettings = options.presets ?? getSnoozeSettings().snoozePresets;

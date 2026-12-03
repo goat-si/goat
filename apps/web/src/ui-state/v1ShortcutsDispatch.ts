@@ -21,6 +21,7 @@ import type { HostClient } from "../host/client.ts";
 import type { BotRowData } from "../host/store.ts";
 import { SETTINGS_GENERAL_PATH } from "../settings/SettingsMode.tsx";
 import { runWithThreadConfirmation, type ConfirmDialogFn, type ThreadConfirmationSettings } from "../threads/threadConfirmations.ts";
+import { remoteActionDetail } from "../host/remoteAction.ts";
 import {
   deriveSidebarThreadIds,
   hasMountedSidebarThreadList,
@@ -286,6 +287,10 @@ export function dispatchDailyShortcut(
       }
       event.preventDefault();
       const unpinning = activeCard.pinnedAt != null;
+      if (activeCard.machine) {
+        notifyError(remoteActionDetail(unpinning ? "Unpin thread" : "Pin thread", activeCard.machine));
+        return true;
+      }
       if (unpinning) {
         runWithThreadConfirmation({
           action: "unpin",
@@ -323,6 +328,10 @@ export function dispatchDailyShortcut(
       }
       event.preventDefault();
       const settled = activeCard.settledOverride === "settled";
+      if (activeCard.machine) {
+        notifyError(remoteActionDetail(settled ? "Reopen" : "Mark done", activeCard.machine));
+        return true;
+      }
       const cmd = settled
         ? ({ type: "unsettle_thread", threadId: activeCard.id } as const)
         : ({ type: "settle_thread", threadId: activeCard.id } as const);
