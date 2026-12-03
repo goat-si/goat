@@ -202,6 +202,17 @@ fn preparation(t: &T, id: &ThreadId) -> Option<WorktreePreparation> {
         .and_then(|w| w.preparation)
 }
 
+fn indexed_active_run(data: &Path, id: &ThreadId) -> i64 {
+    rusqlite::Connection::open(data.join("cards.sqlite"))
+        .unwrap()
+        .query_row(
+            "SELECT active_run FROM cards WHERE id = ?1",
+            [id.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
 fn turns(t: &T, id: &ThreadId) -> Vec<Vec<String>> {
     t.fake
         .calls()
@@ -524,6 +535,130 @@ async fn criterion_2_three_threads_get_their_own_prepared_worktree_before_the_ag
 }
 
 #[tokio::test]
+async fn unapproved_setup_leaves_no_active_start_or_busy_thread() {
+    if std::env::var_os("GOAT2_TEST_SETUP_STRICT_CHILD").is_none() {
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "unapproved_setup_leaves_no_active_start_or_busy_thread",
+                "--exact",
+            ])
+            .env("GOAT2_TEST_SETUP_STRICT_CHILD", "1")
+            .env("GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST", "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let root = project(dir.path());
+    let t = open(&data).await;
+    goat2_host::worktree::setup_script::ApprovedScriptDigests::default()
+        .save_to_data_dir(&data)
+        .unwrap();
+    let frame: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "start_thread", "reqId": "refused", "clientRequestId": "refused-setup",
+        "kind": "user", "title": "refused setup", "cwd": root,
+        "modelSelection": {"instanceId": "codex", "model": "test-model"},
+        "text": "do work", "workspaceStrategy": {"type": "worktree", "baseRef": "main", "startFromOrigin": false}
+    })).unwrap();
+    let id = t.host.command(frame).await.unwrap().thread_id.unwrap();
+    eventually("setup refusal withdraws admission", 30, || {
+        preparation(&t, &id) == Some(WorktreePreparation::Failed)
+            && t.host
+                .store()
+                .fold(&id)
+                .is_some_and(|f| f.starting_input_ids.is_empty())
+            && t.host.busy_threads() == 0
+    })
+    .await;
+    let fold = t.host.store().fold(&id).unwrap();
+    assert!(fold.active_run_id.is_none());
+    assert_eq!(fold.queued_inputs.len(), 1);
+    assert_eq!(indexed_active_run(&data, &id), 0);
+    let lifecycle = goat2_host::lifecycle::Lifecycle::new(
+        Arc::new(goat2_host::server::HostJsonSnapshots::new(
+            data.join("host.json"),
+            goat2_host::server::HostJson::default(),
+        )),
+        goat2_host::config::HostOwner::App,
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = goat2_host::lifecycle::router(t.host.clone(), lifecycle);
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let status: serde_json::Value = reqwest::Client::new()
+        .get(format!("http://{addr}/lifecycle"))
+        .bearer_auth("ui-token")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status["busyThreads"], 0);
+    server.abort();
+    assert!(turns(&t, &id).is_empty());
+    let path = PathBuf::from(workspace(&t, &id).worktree_path.unwrap());
+    assert!(!path.join(".setup-done").exists());
+    assert!(
+        !events(&t, &id)
+            .iter()
+            .any(|e| matches!(e, LogEvent::RunStarted(_) | LogEvent::RunFinished(_)))
+    );
+    t.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn failed_missing_base_allows_cancelling_the_unsent_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let root = project(dir.path());
+    let t = open(&data).await;
+    let id = start(
+        &t,
+        "missing-base",
+        &root,
+        strategy(serde_json::json!({
+            "type": "worktree", "baseRef": "no-such-base", "startFromOrigin": false
+        })),
+    )
+    .await;
+    eventually("missing base fails and withdraws admission", 30, || {
+        preparation(&t, &id) == Some(WorktreePreparation::Failed)
+            && t.host
+                .store()
+                .fold(&id)
+                .is_some_and(|f| f.starting_input_ids.is_empty())
+            && t.host.busy_threads() == 0
+    })
+    .await;
+    let fold = t.host.store().fold(&id).unwrap();
+    assert!(fold.active_run_id.is_none());
+    let input_id = fold.queued_inputs[0].input_id.clone();
+    t.host
+        .command(ClientFrame::CancelQueued {
+            req_id: "cancel".into(),
+            client_request_id: "cancel-missing".into(),
+            thread_id: id.clone(),
+            input_id,
+        })
+        .await
+        .unwrap();
+    assert!(t.host.store().fold(&id).unwrap().queued_inputs.is_empty());
+    assert!(turns(&t, &id).is_empty());
+    assert!(!root.join(".setup-done").exists());
+    assert!(
+        !events(&t, &id)
+            .iter()
+            .any(|e| matches!(e, LogEvent::RunStarted(_) | LogEvent::RunFinished(_)))
+    );
+    t.host.shutdown().await;
+}
+
+#[tokio::test]
 async fn criterion_3_a_failed_preparation_waits_for_retry_and_runs_the_same_input() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
@@ -566,6 +701,22 @@ async fn criterion_3_a_failed_preparation_waits_for_retry_and_runs_the_same_inpu
         preparation(&t, &id) == Some(WorktreePreparation::Failed)
     })
     .await;
+    eventually(
+        "failed preparation withdraws its start and is idle",
+        30,
+        || {
+            t.host
+                .store()
+                .fold(&id)
+                .is_some_and(|f| f.starting_input_ids.is_empty())
+                && t.host.busy_threads() == 0
+        },
+    )
+    .await;
+    let fold = t.host.store().fold(&id).unwrap();
+    assert_eq!(fold.queued_inputs.len(), 1);
+    let original_input = fold.queued_inputs[0].input_id.to_string();
+    assert!(fold.active_run_id.is_none());
     let evs = events(&t, &id);
     let item = evs
         .iter()
@@ -608,6 +759,24 @@ async fn criterion_3_a_failed_preparation_waits_for_retry_and_runs_the_same_inpu
     };
     assert_eq!(accepted(&t), 1);
 
+    t.host.shutdown().await;
+    drop(t);
+    let t = open(&data).await;
+    eventually("failed queue remains idle after restart", 30, || {
+        t.host.busy_threads() == 0
+    })
+    .await;
+    let fold = t.host.store().fold(&id).unwrap();
+    assert!(fold.starting_input_ids.is_empty());
+    assert!(fold.active_run_id.is_none());
+    assert_eq!(fold.queued_inputs.len(), 1);
+    assert_eq!(indexed_active_run(&data, &id), 0);
+    assert!(
+        !events(&t, &id)
+            .iter()
+            .any(|e| matches!(e, LogEvent::RunFinished(_)))
+    );
+
     // the network is back; Retry continues the same run without a new message
     std::fs::rename(&away, &remote).unwrap();
     t.host
@@ -632,6 +801,7 @@ async fn criterion_3_a_failed_preparation_waits_for_retry_and_runs_the_same_inpu
         "Retry leaves the failed state"
     );
     assert_eq!(turns(&t, &id).len(), 1);
+    assert_eq!(turns(&t, &id)[0], vec![original_input]);
     // Retry is refused when nothing failed
     let refused = t
         .host
@@ -714,6 +884,117 @@ fn gated_setup(root: &Path, gate: &Path, before: &str, then: &str) {
 
 fn workspace(t: &T, id: &ThreadId) -> goat2_contracts::ThreadWorkspace {
     t.host.store().card(id).unwrap().workspace.unwrap()
+}
+
+#[tokio::test]
+async fn stopped_preparation_settles_idle_and_retry_keeps_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let root = project(dir.path());
+    let ready = dir.path().join("ready");
+    let gate = dir.path().join("gate");
+    gated_setup(
+        &root,
+        &gate,
+        &format!(
+            "echo partial >> partial.txt; echo $$ > '{}.tmp'; mv '{}.tmp' '{}'; ",
+            ready.display(),
+            ready.display(),
+            ready.display()
+        ),
+        "true",
+    );
+    let t = open(&data).await;
+    let id = start(
+        &t,
+        "stopped-prep",
+        &root,
+        strategy(serde_json::json!({
+            "type": "worktree", "baseRef": "main", "startFromOrigin": false
+        })),
+    )
+    .await;
+    eventually("setup starts", 30, || ready.exists()).await;
+    let pid: i32 = std::fs::read_to_string(&ready)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let input = t.host.store().fold(&id).unwrap().queued_inputs[0]
+        .input_id
+        .clone();
+    let path = workspace(&t, &id).worktree_path.unwrap();
+    t.host
+        .command(ClientFrame::StopThread {
+            machine: None,
+            req_id: "stop".into(),
+            client_request_id: "stop".into(),
+            thread_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    eventually("stopped setup settles", 30, || {
+        preparation(&t, &id) == Some(WorktreePreparation::Failed)
+    })
+    .await;
+    assert!(!gate.exists());
+    assert!(
+        !std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    );
+    eventually("held input is idle", 5, || t.host.busy_threads() == 0).await;
+    let lifecycle = goat2_host::lifecycle::Lifecycle::new(
+        Arc::new(goat2_host::server::HostJsonSnapshots::new(
+            data.join("host.json"),
+            goat2_host::server::HostJson::default(),
+        )),
+        goat2_host::config::HostOwner::App,
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = goat2_host::lifecycle::router(t.host.clone(), lifecycle);
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let status: serde_json::Value = reqwest::Client::new()
+        .get(format!("http://{addr}/lifecycle"))
+        .bearer_auth("ui-token")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status["busyThreads"], 0);
+    server.abort();
+    assert_eq!(
+        t.host.store().fold(&id).unwrap().queued_inputs[0].input_id,
+        input
+    );
+    assert!(turns(&t, &id).is_empty());
+    std::fs::write(&gate, "").unwrap();
+    t.host
+        .command(ClientFrame::RetryThread {
+            skip_setup: None,
+            expected_run_id: None,
+            req_id: "retry".into(),
+            client_request_id: "retry".into(),
+            thread_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    eventually("original input starts", 30, || !turns(&t, &id).is_empty()).await;
+    assert_eq!(turns(&t, &id), vec![vec![input.to_string()]]);
+    assert_eq!(
+        workspace(&t, &id).worktree_path.as_deref(),
+        Some(path.as_str())
+    );
+    assert!(Path::new(&path).join("partial.txt").exists());
+    t.host.shutdown().await;
 }
 
 /// `git worktree list --porcelain` blocks: (path, locked).
@@ -860,12 +1141,27 @@ async fn a_parent_stopping_a_child_while_its_worktree_is_prepared_keeps_the_chil
         "{:?}",
         serde_json::to_value(&stopped)
     );
-    std::fs::write(&gate, "").unwrap();
+    let cancelled = t
+        .host
+        .task_cancel(
+            &caller,
+            goat2_host::api::TaskCancelArgs {
+                task_id: child.clone(),
+                reason: None,
+                client_request_id: None,
+            },
+        )
+        .await;
+    let cancelled = serde_json::to_value(&cancelled).unwrap();
+    assert!(
+        cancelled["value"]["cancelled"].is_boolean(),
+        "{cancelled:?}"
+    );
     eventually("the preparation finishes", 60, || {
-        preparation(&t, &child) == Some(WorktreePreparation::Ready)
+        preparation(&t, &child) == Some(WorktreePreparation::Failed)
     })
     .await;
-    // The finished preparation does not start the stopped child; resuming its queue does.
+    // The stopped preparation does not start the child; retrying it does.
     for _ in 0..20 {
         tokio::task::yield_now().await;
     }
@@ -874,15 +1170,18 @@ async fn a_parent_stopping_a_child_while_its_worktree_is_prepared_keeps_the_chil
         turns(&t, &child).is_empty(),
         "the stopped child did not start"
     );
+    std::fs::write(&gate, "").unwrap();
     t.host
-        .command(ClientFrame::ResumeQueue {
+        .command(ClientFrame::RetryThread {
+            skip_setup: None,
+            expected_run_id: None,
             req_id: "r-resume".into(),
             client_request_id: "resume".into(),
             thread_id: child.clone(),
         })
         .await
         .unwrap();
-    eventually("the child runs after resume", 30, || {
+    eventually("the child runs after retry", 30, || {
         !turns(&t, &child).is_empty()
     })
     .await;

@@ -81,6 +81,93 @@ fn collect() -> (Arc<Mutex<PreparationLog>>, impl Fn(&str) + Send + Sync) {
     (log, sink)
 }
 
+#[tokio::test]
+#[cfg(unix)]
+async fn cancelling_during_worktree_add_records_and_unlocks_checkout() {
+    use super::prepare::{PrepareExtras, PrepareProgress, PrepareRequest, prepare_cancellable};
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo(dir.path(), "cancel-fence");
+    let branch = "cancel-during-add-fence";
+    let ready = dir.path().join("hook-ready");
+    let gate = dir.path().join("hook-gate");
+    let hook = root.join(".git/hooks/post-checkout");
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\ntouch '{}'\nwhile [ ! -f '{}' ]; do sleep 0.05; done\n",
+            ready.display(),
+            gate.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let request = PrepareRequest {
+        project_title: "cancel-fence".into(),
+        project_root: root.clone(),
+        strategy: serde_json::from_value(serde_json::json!({
+            "type": "worktree", "baseRef": "main", "branch": branch, "startFromOrigin": false
+        }))
+        .unwrap(),
+        default_dir: dir.path().join("worktrees"),
+        worktrees_directory: String::new(),
+        home: None,
+        shell: super::setup_script::default_shell(),
+        extras: PrepareExtras::default(),
+        resume: None,
+        planned_branch: None,
+    };
+    let events = Mutex::new(Vec::new());
+    let progress = |event| {
+        events.lock().unwrap().push(event);
+        Ok(())
+    };
+    let (cancel, receiver) = tokio::sync::watch::channel(false);
+    let git = Git::default();
+    let preparation = prepare_cancellable(&git, &request, &progress, receiver);
+    tokio::pin!(preparation);
+    let reached = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            tokio::select! {
+                result = &mut preparation => panic!("preparation finished before the fence: {result:?}"),
+                _ = tokio::time::sleep(std::time::Duration::from_millis(25)) => {
+                    if ready.exists() { break; }
+                }
+            }
+        }
+    })
+    .await;
+    cancel.send_replace(true);
+    std::fs::write(&gate, "").unwrap();
+    reached.expect("git never reached the creation fence");
+    let failure = tokio::time::timeout(std::time::Duration::from_secs(30), &mut preparation)
+        .await
+        .expect("cancelled preparation did not settle")
+        .unwrap_err();
+    assert!(failure.can_retry);
+    let checkout = *failure.created.expect("created checkout must be retained");
+    assert_eq!(checkout.branch, branch);
+    let events = events.lock().unwrap();
+    assert!(matches!(&events[0], PrepareProgress::Planned { branch: b } if b == branch));
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, PrepareProgress::Created(c) if c == &checkout))
+    );
+    drop(events);
+    assert!(Path::new(&checkout.path).join("README.md").exists());
+    let records = list_worktrees(&git, "t", &root).await.unwrap();
+    let record = records
+        .iter()
+        .find(|r| r.branch.as_deref() == Some(branch))
+        .unwrap();
+    assert!(
+        record.locked.is_none(),
+        "checkout must be unlocked after cancellation"
+    );
+}
+
 #[test]
 fn folder_names_follow_v1() {
     assert_eq!(folder_name_for("feature/login", false), "feature-login");
@@ -6076,6 +6163,36 @@ mod worktree_safety_tests {
                 },
             )
             .unwrap();
+        for (index, (name, expected)) in [
+            ("Setup Worktree", "Setup Worktree"),
+            ("Setup password=synthetic-name-secret-5829", "***"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let command = "node scripts/setup-worktree.ts";
+            std::fs::write(
+                root.join("goat.json"),
+                serde_json::json!({"scripts":[{
+                    "name": name, "command": command, "runOnWorktreeCreate": true, "async": false
+                }]})
+                .to_string(),
+            )
+            .unwrap();
+            sh(&root, &["add", "goat.json"]);
+            sh(&root, &["commit", "-qm", "setup name test"]);
+            let failure = strict_prepare(&Git::default(), &mk_req(&format!("gate-name-{index}")))
+                .await
+                .unwrap_err();
+            let details = failure.setup_script_approval.as_ref().unwrap();
+            assert_eq!(&details.name, expected);
+            assert_eq!(details.command, "***");
+            let events = crate::worktree::wiring::prepared_events(&thread_id, None, Err(failure));
+            let emitted = store.append(&thread_id, events).unwrap();
+            let payload = serde_json::to_string(&emitted.lines).unwrap();
+            assert!(!payload.contains("synthetic-name-secret-5829"));
+            assert!(!payload.contains(command));
+        }
         let cases = [
             (
                 "REDISCLI_AUTH=synthetic-redis-5829 redis-cli ping",

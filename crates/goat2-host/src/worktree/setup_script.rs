@@ -1413,8 +1413,8 @@ const PARTIAL_LINE_MAX: usize = 4_096;
 const EXIT_DRAIN: Duration = Duration::from_secs(1);
 
 /// Runs the script until its shell exits. Each output line goes to `on_line`. Dropping the
-/// future kills the script's process group; once the shell has exited, anything it left running
-/// in the background is left alone.
+/// future kills the script's process group until the output drain completes; after that, anything
+/// the shell left running in the background is left alone.
 #[cfg(unix)]
 pub async fn run_setup_script(
     shell: &Path,
@@ -1447,6 +1447,25 @@ pub async fn run_setup_script_with_options(
     opts: &SetupScriptEnvOptions<'_>,
     on_line: Arc<dyn Fn(&str) + Send + Sync>,
 ) -> std::io::Result<SetupCompletion> {
+    run_setup_script_cancellable(shell, script, project_root, worktree, opts, on_line, None).await
+}
+
+#[cfg(unix)]
+pub async fn run_setup_script_cancellable(
+    shell: &Path,
+    script: &ProjectScriptSpec,
+    project_root: &Path,
+    worktree: &Path,
+    opts: &SetupScriptEnvOptions<'_>,
+    on_line: Arc<dyn Fn(&str) + Send + Sync>,
+    mut cancel: Option<tokio::sync::watch::Receiver<bool>>,
+) -> std::io::Result<SetupCompletion> {
+    if cancel.as_ref().is_some_and(|c| *c.borrow()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Interrupted,
+            "Setup stopped",
+        ));
+    }
     if let Some(scratch) = opts.scratch_dir {
         std::fs::create_dir_all(scratch)?;
     }
@@ -1488,14 +1507,67 @@ pub async fn run_setup_script_with_options(
         state.clone(),
         forward.clone(),
     )));
-    let status = child.wait().await?;
-    guard.disarm();
+    // Keep the exited shell waitable until the drain ends. Its unreaped PID reserves the process
+    // group ID, so cancellation or dropping the future cannot signal an unrelated reused group.
+    let pid = child.id().expect("spawned setup shell has a pid") as libc::pid_t;
+    let exited = tokio::task::spawn_blocking(move || {
+        loop {
+            // SAFETY: waitid writes to this valid siginfo and WNOWAIT leaves the child waitable.
+            let mut info = unsafe { std::mem::zeroed::<libc::siginfo_t>() };
+            let rc = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    pid as libc::id_t,
+                    &mut info,
+                    libc::WEXITED | libc::WNOWAIT,
+                )
+            };
+            if rc == 0 {
+                break Ok(());
+            }
+            let err = std::io::Error::last_os_error();
+            if err.kind() != std::io::ErrorKind::Interrupted {
+                break Err(err);
+            }
+        }
+    });
+    tokio::select! {
+        result = exited => result.map_err(std::io::Error::other)??,
+        _ = async {
+            match cancel.as_mut() {
+                Some(c) => {
+                    if !*c.borrow() { let _ = c.changed().await; }
+                }
+                None => std::future::pending().await,
+            }
+        } => {
+            guard.kill_now();
+            child.wait().await?;
+            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "Setup stopped"));
+        }
+    };
     let drain = async {
         for r in &mut readers {
             let _ = r.await;
         }
     };
-    let _ = tokio::time::timeout(EXIT_DRAIN, drain).await;
+    tokio::select! {
+        biased;
+        _ = async {
+            match cancel.as_mut() {
+                Some(c) => { if !*c.borrow() { let _ = c.changed().await; } }
+                None => std::future::pending().await,
+            }
+        } => {
+            guard.kill_now();
+            child.wait().await?;
+            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "Setup stopped"));
+        }
+        _ = tokio::time::timeout(EXIT_DRAIN, drain) => {}
+    }
+    // No await between disarming and reaping: after reaping the numeric group ID is not ours.
+    guard.disarm();
+    let status = child.wait().await?;
     // A background child the script started may still hold the pipe: keep reading (and
     // discarding) until it closes it, so it never gets SIGPIPE; the readers end on their own.
     drop(stop_logging);
@@ -1539,6 +1611,19 @@ pub async fn run_setup_script_with_options(
         std::io::ErrorKind::Unsupported,
         "Setup scripts run on macOS and Linux for now; this host cannot run them yet.",
     ))
+}
+
+#[cfg(not(unix))]
+pub async fn run_setup_script_cancellable(
+    shell: &Path,
+    script: &ProjectScriptSpec,
+    project_root: &Path,
+    worktree: &Path,
+    opts: &SetupScriptEnvOptions<'_>,
+    on_line: Arc<dyn Fn(&str) + Send + Sync>,
+    _cancel: Option<tokio::sync::watch::Receiver<bool>>,
+) -> std::io::Result<SetupCompletion> {
+    run_setup_script_with_options(shell, script, project_root, worktree, opts, on_line).await
 }
 
 /// Ends logging for a run when dropped, under the state lock every logged line holds, so no line
