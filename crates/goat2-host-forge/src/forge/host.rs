@@ -56,7 +56,7 @@ const INVALIDATE_CHANNEL_CAP: usize = 64;
 const THREAD_PRS_FILE: &str = "thread-prs.json";
 const LOCAL_EXECUTION_CONTEXT: &str = "local";
 
-pub(crate) struct PullRequestListInput {
+pub struct PullRequestListInput {
     pub cwd: PathBuf,
     pub host: Option<String>,
     pub repository: Option<String>,
@@ -102,10 +102,10 @@ fn parse_origin(remote: &str) -> Option<(String, String)> {
     Some((host, repository))
 }
 /// Maximum number of linked pull request detail fetches executed concurrently.
-pub(crate) const THREAD_PR_FETCH_CONCURRENCY: usize = 4;
+pub const THREAD_PR_FETCH_CONCURRENCY: usize = 4;
 /// Default TTL for per-(repo, branch) open-PR discovery cache entries
 /// (v1 `PR_LOOKUP_CACHE_TTL`, `apps/server/src/git/gitManagerLimits.ts:6`).
-pub(crate) const DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(60);
+pub const DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(60);
 /// Upper bound on cached `(canonical_cwd, branch)` discovery entries.
 const DISCOVERY_CACHE_CAPACITY: usize = 256;
 
@@ -314,7 +314,7 @@ fn primary_linked_pr(entries: &[LinkedPullRequest]) -> Option<&LinkedPullRequest
 }
 
 impl LinkedPullRequest {
-    pub(crate) fn identity_key(&self) -> (String, String, NonZeroU32) {
+    pub fn identity_key(&self) -> (String, String, NonZeroU32) {
         pr_identity_key(
             &self.summary.host,
             &self.summary.repository,
@@ -464,7 +464,7 @@ impl ForgeHost {
         (canonical, branch.to_owned())
     }
 
-    pub(crate) fn invalidate_discovery_cache(&self, cwd: &Path, branch: Option<&str>) {
+    pub fn invalidate_discovery_cache(&self, cwd: &Path, branch: Option<&str>) {
         let canonical = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
         let mut cache = self.discovery_cache.lock().expect("forge discovery cache");
         let next_epoch = cache
@@ -1100,7 +1100,7 @@ impl ForgeHost {
         }
     }
 
-    pub(crate) async fn pull_request_list(
+    pub async fn pull_request_list(
         &self,
         input: PullRequestListInput,
     ) -> Result<goat2_contracts::PullRequestListResult, ForgeError> {

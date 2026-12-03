@@ -539,7 +539,7 @@ async fn resolve_primary_remote(git: &Git, cwd: &Path) -> Result<Option<String>,
 const MAX_SCOPED_DIFF_INDEX_PATHS: usize = 256;
 const MAX_SCOPED_DIFF_INDEX_BYTES: usize = 16 * 1024;
 
-pub(crate) fn should_scope_diff_index(paths: &BTreeSet<String>) -> bool {
+pub fn should_scope_diff_index(paths: &BTreeSet<String>) -> bool {
     if paths.is_empty() || paths.len() > MAX_SCOPED_DIFF_INDEX_PATHS {
         return false;
     }

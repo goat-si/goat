@@ -26,7 +26,6 @@ pub mod git_actions;
 pub mod helper;
 pub mod host;
 pub mod protocol;
-pub mod ws;
 
 use protocol::{ForgeProviderStatus, PullRequestActivity, PullRequestDetail};
 
