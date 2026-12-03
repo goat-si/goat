@@ -217,6 +217,66 @@ fn turns(t: &T, id: &ThreadId) -> Vec<Vec<String>> {
 }
 
 #[tokio::test]
+async fn delayed_duplicate_start_replays_one_thread_and_real_worktree() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let root = project(dir.path());
+    let t = open(&data).await;
+    let existing_ids: std::collections::HashSet<_> = t
+        .host
+        .store()
+        .cards()
+        .into_iter()
+        .map(|card| card.id)
+        .collect();
+    approve_goat_json_setup(&data, &root);
+    let frame: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "start_thread", "reqId": "first", "clientRequestId": "worktree-replay",
+        "kind": "user", "title": "worktree replay", "cwd": root,
+        "modelSelection": {"instanceId": "codex", "model": "test-model"},
+        "text": "do work",
+        "workspaceStrategy": {"type": "worktree", "baseRef": "main", "startFromOrigin": false}
+    }))
+    .unwrap();
+    let first = t.host.command(frame.clone()).await.unwrap();
+    let id = first.thread_id.clone().unwrap();
+    eventually("real worktree prepared", 30, || {
+        preparation(&t, &id) == Some(WorktreePreparation::Ready)
+    })
+    .await;
+    let card = t.host.store().card(&id).unwrap();
+    let path = PathBuf::from(card.workspace.unwrap().worktree_path.unwrap());
+    assert!(path.join(".git").is_file());
+    assert_eq!(
+        git(&path, &["rev-parse", "--show-toplevel"]),
+        path.to_string_lossy()
+    );
+
+    let replay = t.host.command(frame).await.unwrap();
+    assert_eq!(replay.thread_id, Some(id.clone()));
+    assert_eq!(replay.deduped, Some(true));
+    let added: Vec<_> = t
+        .host
+        .store()
+        .cards()
+        .into_iter()
+        .filter(|card| !existing_ids.contains(&card.id))
+        .map(|card| card.id)
+        .collect();
+    assert_eq!(added, vec![id]);
+    let worktrees = git(&root, &["worktree", "list", "--porcelain"]);
+    assert_eq!(
+        worktrees
+            .lines()
+            .filter(|line| line.starts_with("worktree "))
+            .count(),
+        2,
+        "{worktrees}"
+    );
+    t.host.shutdown().await;
+}
+
+#[tokio::test]
 async fn criterion_2_three_threads_get_their_own_prepared_worktree_before_the_agent_starts() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");

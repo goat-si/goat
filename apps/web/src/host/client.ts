@@ -1315,8 +1315,10 @@ export class HostClient {
       return Promise.resolve({ type: "command_result", reqId, ok: false, error: { code: "unavailable", reason: "not_connected", message: "Not connected to the host.", retryable: true } });
     }
     return new Promise((resolve) => {
-      // Forks stay pending while connected; other commands report an unknown outcome after a bound.
-      const timer = body.type === "fork_thread" ? null : setTimeout(() => {
+      // These mutations can legitimately take longer than the ordinary read deadline.
+      // Keep their result waiter until the host answers or the connection closes.
+      const longMutation = body.type === "fork_thread" || body.type === "start_thread";
+      const timer = longMutation ? null : setTimeout(() => {
         if (!this.pending.delete(reqId)) return;
         resolve({ type: "command_result", reqId, ok: false, error: { code: "unknown_outcome", reason: "no_answer", message: "No answer from the host yet; it may still apply. Check before trying again.", retryable: false } });
       }, this.commandTimeoutMs);
@@ -1720,6 +1722,39 @@ export class HostClient {
 
   listWorktrees(input: { repo?: string } = {}): Promise<CommandResult> {
     return this.command({ type: "list_worktrees", ...input });
+  }
+
+  private startAttempt: { fingerprint: string; id: string; pending: Promise<CommandResult> | null; uncertain: boolean } | null = null;
+  private startListeners = new Set<() => void>();
+  subscribeStart = (listener: () => void) => { this.startListeners.add(listener); return () => { this.startListeners.delete(listener); }; };
+  isStartPending = () => this.startAttempt?.pending != null;
+
+  startThread(body: CommandBody<"start_thread">): Promise<CommandResult> {
+    const fingerprint = JSON.stringify(body);
+    let attempt = this.startAttempt;
+    // The wire does not identify a host process, so even a reconnected host with the
+    // same card epoch cannot prove it still has this in-memory reservation.
+    if (attempt?.uncertain) {
+      return Promise.resolve({ type: "command_result", reqId: newId(), ok: false, error: { code: "unknown_outcome", reason: "unknown_outcome", message: `The previous thread start may have completed. Check the host's threads and reconcile manually before starting another. Request key: ${attempt.id}`, retryable: false } });
+    }
+    if (attempt && attempt.fingerprint !== fingerprint) {
+      return Promise.resolve({ type: "command_result", reqId: newId(), ok: false, error: { code: "unknown_outcome", reason: "unknown_outcome", message: "The previous thread start is still pending. Wait for its result before starting another.", retryable: false } });
+    }
+    if (attempt?.pending) return attempt.pending;
+    attempt ??= { fingerprint, id: newId(), pending: null, uncertain: false };
+    this.startAttempt = attempt;
+    const current = attempt;
+    current.pending = this.command(body, current.id).then(result => {
+      current.pending = null;
+      if (!result.ok && (result.error?.code === "unknown_outcome" || result.error?.reason === "unknown_outcome")) {
+        current.uncertain = true;
+        result = { ...result, error: { ...result.error!, code: "unknown_outcome", message: `The thread start may have completed. Check the host's threads and reconcile manually before starting another. Request key: ${current.id}`, retryable: false } };
+      } else this.startAttempt = null;
+      for (const listener of this.startListeners) listener();
+      return result;
+    });
+    for (const listener of this.startListeners) listener();
+    return current.pending;
   }
 
   removeWorktree(target: { path: string; threadId?: never } | { threadId: string; path?: never }, opts: Pick<CommandBody<"remove_worktree">, "force" | "deleteBranch" | "deleteUnsavedBranch"> = {}): Promise<CommandResult> {
