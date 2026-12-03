@@ -190,6 +190,14 @@ none. At most two rounds; round 2 only after a P0/P1; only P0/P1 block, P2/P3 al
 does here that the slice doesn't (v1 `file:line`). Host changes get a post-merge run on the other OS. Features split across
 lanes ship behind a switch until the last piece lands. Details: `docs/lanes/PART1.md` "Fast merge" items 4-7.
 
+### Landing speed (owner 2026-12-04)
+
+The landing desk lands every READY branch in one batch train (`scripts/lane-merge.sh --batch`) with one CI run on
+the tip, and bisects by squash when it is red; docs-only and TS-only lanes land themselves. A lane whose work others
+depend on pushes its branch early so dependents start on it and rebase after it lands. Nobody waits for CI on a base
+already known red for a recorded reason. Details: `docs/lanes/PART1.md` "Merge v4" and
+`docs/operations/landing-speed.md`.
+
 ### Never print process command lines or environments (owner 2026-12-01)
 
 On 2026-12-01 a lane subagent's process listing on pen-cc-03 printed the Cursor Cloud VM exec-daemon's

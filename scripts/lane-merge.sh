@@ -5,6 +5,12 @@
 #   scripts/lane-merge.sh [--full-tests] goat2_<lane> "<what, one line; name the review PASS sha>"
 #   --full-tests (or GOAT2_MERGE_FULL=1): whole-workspace gate (fmt, clippy, cargo test --workspace); for the
 #   coordinator's periodic batch runs on lidge (Linux) and mac-studio (macOS), or when a lane wants it.
+# batch train (the desk, from any clean worktree; owner 2026-12-04):
+#   scripts/lane-merge.sh [--full-tests] --batch goat2_<a>@<sha> "<what a>" goat2_<b>@<sha> "<what b>" ...
+#   Squashes each approved commit, in the order given, as its own commit on top of origin/goat2, gates the combined
+#   tip once and pushes once (same lock and fast path as below). Gate red: it bisects by squash (gates on prefixes of
+#   the train) and names the first squash whose prefix is red; goat2 is left untouched (exit 1). A squash that does
+#   not apply stops the train the same way. Lane branches are not replanted: each lane resets onto goat2 itself.
 #
 # What it does:
 #  1. Squash candidate: detached origin/goat2 + `git merge --squash origin/goat2_<lane>` -> one commit
@@ -53,10 +59,24 @@ if [ -n "${GOAT2_MERGE_SELF_HOST_ENV_CHECK:-}" ]; then
   exit 0
 fi
 FULL=${GOAT2_MERGE_FULL:-}
+BATCH=""
 ARGS=()
-for a in "$@"; do case "$a" in --full-tests) FULL=1 ;; *) ARGS+=("$a") ;; esac; done
+for a in "$@"; do case "$a" in --full-tests) FULL=1 ;; --batch) BATCH=1 ;; *) ARGS+=("$a") ;; esac; done
+# The train: SRCS[i] is what squash i merges, SQBR[i] its branch, SPECS[i] its "<branch>@<sha>" (batch only).
+SRCS=(); SQBR=(); SPECS=(); WHATS=()
+if [ -n "$BATCH" ]; then
+  BR=""; WHAT=""
+  [ "${#ARGS[@]}" -ge 2 ] && [ $(( ${#ARGS[@]} % 2 )) -eq 0 ] ||
+    { echo "usage: scripts/lane-merge.sh [--full-tests] --batch goat2_<a>@<sha> \"<what a>\" [goat2_<b>@<sha> \"<what b>\" ...]"; exit 2; }
+  for ((i = 0; i < ${#ARGS[@]}; i += 2)); do
+    [[ "${ARGS[$i]}" =~ ^([A-Za-z0-9._/-]+)@([0-9a-f]{7,40})$ ]] && [ -n "${ARGS[$((i + 1))]}" ] ||
+      { echo "bad train entry '${ARGS[$i]}' \"${ARGS[$((i + 1))]}\": want <branch>@<sha, 7-40 hex> \"<what>\""; exit 2; }
+    SQBR+=("${BASH_REMATCH[1]}"); SPECS+=("${ARGS[$i]}"); WHATS+=("${ARGS[$((i + 1))]}")
+  done
+else
 BR=${ARGS[0]:-}; WHAT=${ARGS[1]:-}
 [ -n "$BR" ] && [ -n "$WHAT" ] || { echo "usage: scripts/lane-merge.sh [--full-tests] goat2_<lane> \"<what>\""; exit 2; }
+fi
 DRY=${GOAT2_MERGE_DRY:-}; SKIP=${GOAT2_MERGE_SKIP_GATES:-}
 # Owner test waivers only (named tests, space-separated): GOAT2_MERGE_SKIP_TESTS="mod::tests::a mod::tests::b".
 # Each is passed as `-- --skip <name>` (substring match, so use full paths) and written into the merge commit message.
@@ -64,12 +84,12 @@ WAIVED=${GOAT2_MERGE_SKIP_TESTS:-}
 SKIPARGS=()
 if [ -n "$WAIVED" ]; then SKIPARGS=(--); for t in $WAIVED; do SKIPARGS+=(--skip "$t"); done; fi
 ROOT=$(git rev-parse --show-toplevel) || exit 1
-cd "$ROOT"
+cd "$ROOT" || exit 1
 [ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "worktree not clean: commit or stash first"; exit 1; }
 ORIG_REF=$(git symbolic-ref -q --short HEAD || git rev-parse HEAD)
 [ -x scripts/disk-preflight.sh ] && { scripts/disk-preflight.sh || exit 1; }
 
-ME="$BR $$ $(hostname -s)"
+ME="$BR $$ $(hostname -s)"; [ -n "$BATCH" ] && ME="batch(${SQBR[*]}) $$ $(hostname -s)"
 L=/tmp/goat2-merge.lock; [ -n "${GOAT2_MERGE_DRY:-}" ] && L=/tmp/goat2-merge-dry.lock
 RL=refs/locks/goat2-merge; [ -n "$DRY" ] && RL=refs/locks/goat2-merge-dry
 RLV=""
@@ -202,25 +222,74 @@ release() {
 trap 'release; back' EXIT
 push_goat2() { if [ -n "$DRY" ]; then git push --dry-run origin HEAD:goat2; else git push -q origin HEAD:goat2; fi; }
 
-git fetch -q origin goat2 "$BR" || { echo "fetch failed (is $BR pushed?)"; exit 1; }
-HEAD_SHA=$(git rev-parse "origin/$BR")
-MSG="$BR: $WHAT (squash of $BR@${HEAD_SHA:0:11})"
-[ -n "$WAIVED" ] && MSG="$MSG
+WAIVER=""
+[ -n "$WAIVED" ] && WAIVER="
 
 Owner test waiver: skipped $WAIVED"
+MSGS=()
+if [ -z "$BATCH" ]; then
+git fetch -q origin goat2 "$BR" || { echo "fetch failed (is $BR pushed?)"; exit 1; }
+HEAD_SHA=$(git rev-parse "origin/$BR")
+MSG="$BR: $WHAT (squash of $BR@${HEAD_SHA:0:11})$WAIVER"
+SRCS=("origin/$BR"); SQBR=("$BR"); MSGS=("$MSG")
+else
+  git fetch -q origin goat2 "${SQBR[@]}" || { echo "fetch failed (are ${SQBR[*]} pushed?)"; exit 1; }
+  for i in "${!SPECS[@]}"; do
+    b=${SQBR[$i]}; s=${SPECS[$i]##*@}
+    full=$(git rev-parse -q --verify "$s^{commit}") && git merge-base --is-ancestor "$full" "origin/$b" ||
+      { echo "${SPECS[$i]}: $s is not a commit on origin/$b (approve and name a pushed sha)"; exit 1; }
+    [ "$full" = "$(git rev-parse "origin/$b")" ] ||
+      echo "note: origin/$b moved past the approved ${full:0:11}; the train squashes ${full:0:11}"
+    SRCS+=("$full"); MSGS+=("$b: ${WHATS[$i]} (squash of $b@${full:0:11})$WAIVER")
+  done
+fi
+
+# Gates went red on the train tip: binary search over prefixes of the train (squashes 1..k) for a k whose prefix is
+# red while 1..k-1 gated green. That is the first red squash when a breakage stays broken; if a later squash repairs
+# an earlier one, it is still a real green-to-red step, just not necessarily the earliest.
+# goat2 itself (k = 0) passed CI or was gated when it landed, so k = 0 counts as green.
+bisect_train() {
+  local lo=0 hi=${#SQUASHES[@]} mid
+  while [ $((hi - lo)) -gt 1 ]; do
+    mid=$(( (lo + hi) / 2 ))
+    git checkout -q --detach "${SQUASHES[$((mid - 1))]}" || return 1
+    echo "bisect: gating squashes 1..$mid (tip ${SQUASHES[$((mid - 1))]})"
+    if gates; then lo=$mid; else hi=$mid; fi
+  done
+  echo "BROKEN BY squash $hi of ${#SQUASHES[@]}: ${SQSPEC[$((hi - 1))]} (squashes 1..$((hi - 1)) gate green; 1..$hi is red, so it breaks alone or together with the squashes before it). goat2 untouched: drop or fix it and rerun the train."
+}
 
 for round in 1 2 3 4; do
   git fetch -q origin goat2 || exit 1   # every round starts from the current goat2
   git checkout -q --detach "${GOAT2_MERGE_TEST_BASE:-origin/goat2}" || exit 1
   BASE=$(git rev-parse HEAD)
-  if ! git merge --squash -q "origin/$BR" >/dev/null 2>&1; then
-    git reset -q --hard; echo "CONFLICT: $BR does not merge cleanly into goat2 $BASE. Merge origin/goat2 into your branch, fix, push, rerun."; exit 1
-  fi
-  if git diff --cached --quiet; then echo "nothing to merge: $BR is already in goat2"; exit 0; fi
-  G commit -q -m "$(printf "%b" "$MSG")" || exit 1
+  SQUASHES=(); SQSPEC=()
+  for i in "${!SRCS[@]}"; do
+    if ! git merge --squash -q "${SRCS[$i]}" >/dev/null 2>&1; then
+      git reset -q --hard
+      if [ -z "$BATCH" ]; then echo "CONFLICT: $BR does not merge cleanly into goat2 $BASE. Merge origin/goat2 into your branch, fix, push, rerun."
+      else echo "CONFLICT: squash $((i + 1)) of ${#SRCS[@]} (${SPECS[$i]}) does not apply on goat2 $BASE${SQUASHES[0]:+ plus squashes 1..${#SQUASHES[@]}}. goat2 untouched: that lane merges origin/goat2 (and the branches before it) into its branch, gets re-approved, then rerun the train."; fi
+      exit 1
+    fi
+    if git diff --cached --quiet; then
+      if [ -z "$BATCH" ]; then echo "nothing to merge: $BR is already in goat2"; exit 0; fi
+      echo "skip: ${SPECS[$i]} adds nothing on top of goat2 and the squashes before it"; continue
+    fi
+    G commit -q -m "$(printf "%b" "${MSGS[$i]}")" || exit 1
+    SQUASHES+=("$(git rev-parse HEAD)"); SQSPEC+=("${SPECS[$i]:-$BR}")
+  done
+  if [ "${#SQUASHES[@]}" -eq 0 ]; then echo "nothing to merge: every branch of the train is already in goat2"; exit 0; fi
   CAND=$(git rev-parse HEAD)
-  echo "round $round: gating squash $CAND on goat2 $BASE (no lock held)"
-  gates || { echo "GATE FAILED on $CAND"; git reset -q --hard "$BASE"; exit 1; }
+  if [ -z "$BATCH" ]; then echo "round $round: gating squash $CAND on goat2 $BASE (no lock held)"
+  else echo "round $round: gating ${#SQUASHES[@]} squashes (tip $CAND) on goat2 $BASE (no lock held)"; fi
+  if ! gates; then
+    echo "GATE FAILED on $CAND"
+    if [ -n "$BATCH" ]; then
+      if [ "${#SQUASHES[@]}" -gt 1 ]; then bisect_train
+      else echo "BROKEN BY squash 1 of 1: ${SQSPEC[0]}. goat2 untouched."; fi
+    fi
+    git reset -q --hard "$BASE"; exit 1
+  fi
 
   lock
   NEW=$(git rev-parse origin/goat2)
@@ -236,7 +305,8 @@ for round in 1 2 3 4; do
   RISK=""
   grep -Eq "$SHARED" <<<"$THEIRS" && grep -Eq "$SHARED" <<<"$MINE" && RISK="both touch a manifest/lockfile"
   grep -Eq '^crates/goat2-contracts/' <<<"$THEIRS" && grep -Eq '^crates/goat2-contracts/' <<<"$MINE" && RISK="both touch goat2-contracts"
-  if [ -z "$OVER" ] && [ -z "$RISK" ] && git checkout -q --detach "$NEW" && G cherry-pick "$CAND" >/dev/null && markers; then
+  # BASE..CAND is the whole train (one commit for a single branch); each squash keeps its own commit.
+  if [ -z "$OVER" ] && [ -z "$RISK" ] && git checkout -q --detach "$NEW" && G cherry-pick "$BASE..$CAND" >/dev/null && markers; then
     if push_goat2; then PUSHED=$(git rev-parse HEAD); FAST=1; release; break; fi
   fi
   git cherry-pick --abort 2>/dev/null; git reset -q --hard
@@ -245,13 +315,15 @@ for round in 1 2 3 4; do
 done
 [ -n "${PUSHED:-}" ] || { echo "gave up after 4 rounds; rerun"; exit 1; }
 # Owner rule 2026-11-30: host changes get a post-merge run on the other OS.
-# HEAD~1..HEAD is this squash alone: on the fast path $BASE is the old goat2, and BASE..HEAD would also count the commits
-# other lanes landed meanwhile (M-A 5c40cbd96a got a goat2-host reminder for 6 files it never touched).
-if grep -q '^crates/goat2-host/' <<<"$(git diff --name-only HEAD~1 HEAD 2>/dev/null)"; then
+# HEAD~N..HEAD is this merge's N squashes alone (N = 1 for a single branch): on the fast path $BASE is the old goat2,
+# and BASE..HEAD would also count the commits other lanes landed meanwhile (M-A 5c40cbd96a got a goat2-host reminder
+# for 6 files it never touched).
+if grep -q '^crates/goat2-host/' <<<"$(git diff --name-only "HEAD~${#SQUASHES[@]}" HEAD 2>/dev/null)"; then
   if [ "$(uname)" = Linux ]; then echo "REMINDER: this merge touched goat2-host from Linux: run 'cargo build -p goat2-screen-cell && cargo test -p goat2-host' on macbookpro2 at $(git rev-parse --short HEAD) within the hour (PART1 Fast merge item 5)."
   else echo "REMINDER: this merge touched goat2-host from macOS: run 'cargo build -p goat2-screen-cell && cargo test -p goat2-host' on lidge at $(git rev-parse --short HEAD) within the hour (PART1 Fast merge item 5)."; fi
 fi
-echo "MERGED $BR -> goat2 ${PUSHED:0:11}${FAST:+ (fast path: origin moved without overlap, not re-gated)}${DRY:+ [DRY RUN]}"
+if [ -z "$BATCH" ]; then echo "MERGED $BR -> goat2 ${PUSHED:0:11}${FAST:+ (fast path: origin moved without overlap, not re-gated)}${DRY:+ [DRY RUN]}"
+else echo "MERGED train of ${#SQUASHES[@]} squashes (${SQSPEC[*]}) -> goat2 ${PUSHED:0:11}${FAST:+ (fast path: origin moved without overlap, not re-gated)}${DRY:+ [DRY RUN]}"; fi
 
 if [ -n "$FAST" ] && [ -z "$SKIP" ]; then
   echo "post-push compile check on ${PUSHED:0:11}"
@@ -286,6 +358,8 @@ fi
 
 # Replant the lane branch: the squash left its commits behind.
 [ -n "$DRY" ] && exit 0
+# A train runs from the desk's worktree: lane branches stay as they are; each lane resets onto goat2 itself.
+[ -n "$BATCH" ] && { echo "lane branches not replanted: each lane resets its branch onto goat2 ${PUSHED:0:11} before its next commit"; exit 0; }
 git fetch -q origin goat2
 if [ "$ORIG_REF" = "$BR" ]; then
   LOCAL=$(git rev-parse "$BR")
