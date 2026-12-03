@@ -1476,6 +1476,11 @@ enum Internal {
         ticket: u64,
         result: Result<Value, CallError>,
     },
+    CompactAnswered {
+        attempt: u64,
+        ticket: u64,
+        result: Result<Value, CallError>,
+    },
     SteerAnswered {
         steer: u64,
         result: Result<Value, CallError>,
@@ -1519,11 +1524,14 @@ enum DispatchPhase {
     Configuring,
     /// turn/start sent.
     Sending,
+    /// Compaction was accepted but its turn id arrives only in turn/started.
+    CompactWaiting { ticket: u64, deadline: Instant },
 }
 
 struct Dispatch {
     attempt: u64,
     inputs: Vec<EngineInput>,
+    compact: bool,
     /// Codex input items, built before anything is sent.
     input: Vec<UserInput>,
     settings: TurnSettings,
@@ -1714,6 +1722,13 @@ impl Actor {
         take(self.stop_deadline);
         take(self.idle_deadline);
         if let Some(Dispatch {
+            phase: DispatchPhase::CompactWaiting { deadline: at, .. },
+            ..
+        }) = &self.dispatch
+        {
+            take(Some(*at));
+        }
+        if let Some(Dispatch {
             phase:
                 DispatchPhase::Guarding {
                     quiet_wait: Some((_, at)),
@@ -1873,9 +1888,13 @@ impl Actor {
         }
         self.runtime_mode = settings.runtime_mode.clone();
         self.next_attempt += 1;
+        let compact = inputs.len() == 1
+            && inputs[0].attachments.is_empty()
+            && inputs[0].text.trim().eq_ignore_ascii_case("/compact");
         self.dispatch = Some(Dispatch {
             attempt: self.next_attempt,
             inputs,
+            compact,
             input,
             settings,
             reply: Some(reply),
@@ -1897,7 +1916,11 @@ impl Actor {
         };
         let busy_turn = self.native_running.clone();
         if !self.thread_active && busy_turn.is_none() && !self.resume_busy {
-            self.send_turn_start();
+            if dispatch.compact {
+                self.send_compact_start();
+            } else {
+                self.send_turn_start();
+            }
             return;
         }
         match busy_turn {
@@ -2000,6 +2023,29 @@ impl Actor {
                 attempt,
                 summary,
                 native_code_mode,
+            });
+        });
+    }
+
+    fn send_compact_start(&mut self) {
+        let Some(dispatch) = self.dispatch.as_mut() else {
+            return;
+        };
+        dispatch.phase = DispatchPhase::Sending;
+        let attempt = dispatch.attempt;
+        let conn = self.conn.clone();
+        let internal = self.internal.clone();
+        let thread = self.codex_thread.clone();
+        let rejected = Arc::clone(&self.rejected);
+        tokio::spawn(async move {
+            let ticket = rejected.ticket();
+            let result = conn
+                .request_value("thread/compact/start", &json!({"threadId": thread}))
+                .await;
+            let _ = internal.send(Internal::CompactAnswered {
+                attempt,
+                ticket,
+                result,
             });
         });
     }
@@ -2265,6 +2311,25 @@ impl Actor {
     // ---- inbound ----
 
     async fn on_inbound(&mut self, inbound: Inbound) {
+        if let Some(Dispatch {
+            phase: DispatchPhase::CompactWaiting { ticket, .. },
+            ..
+        }) = &self.dispatch
+            && let Inbound::Notification(Notification::TurnStarted(n)) = &inbound
+            && n.thread_id == self.codex_thread
+        {
+            let ticket = *ticket;
+            let turn = n.turn.id.clone();
+            let attempt = self.dispatch.as_ref().unwrap().attempt;
+            self.early.push(inbound);
+            self.on_turn_start_answer(
+                attempt,
+                ticket,
+                Ok(json!({"turn":{"id":turn,"status":"inProgress"}})),
+            )
+            .await;
+            return;
+        }
         // While turn/start is unanswered, frames for turns not yet claimed wait for the answer.
         if matches!(
             self.dispatch,
@@ -3283,6 +3348,57 @@ impl Actor {
             } => {
                 self.on_turn_start_answer(attempt, ticket, result).await;
             }
+            Internal::CompactAnswered {
+                attempt,
+                ticket,
+                result,
+            } => {
+                if !self.dispatch.as_ref().is_some_and(|d| {
+                    d.attempt == attempt && d.compact && matches!(d.phase, DispatchPhase::Sending)
+                }) {
+                    return;
+                }
+                match result {
+                    Ok(_) => {
+                        let turn = self.early.iter().find_map(|inbound| match inbound {
+                            Inbound::Notification(Notification::TurnStarted(n))
+                                if n.thread_id == self.codex_thread =>
+                            {
+                                Some(n.turn.id.clone())
+                            }
+                            _ => None,
+                        });
+                        if let Some(turn) = turn {
+                            self.on_turn_start_answer(
+                                attempt,
+                                ticket,
+                                Ok(json!({"turn":{"id":turn,"status":"inProgress"}})),
+                            )
+                            .await;
+                        } else if let Some(dispatch) = self.dispatch.as_mut() {
+                            dispatch.phase = DispatchPhase::CompactWaiting {
+                                ticket,
+                                deadline: Instant::now() + Duration::from_secs(30),
+                            };
+                        }
+                    }
+                    Err(CallError::Rpc(error)) => {
+                        self.finish_dispatch(TurnStartResult::Declined {
+                            reason: error.message,
+                        });
+                        for inbound in std::mem::take(&mut self.early) {
+                            Box::pin(self.handle_inbound(inbound)).await;
+                        }
+                    }
+                    Err(error) => {
+                        self.finish_dispatch(TurnStartResult::Unknown {
+                            reason: error.to_string(),
+                        });
+                        self.exit("Codex compaction outcome is unknown", false)
+                            .await;
+                    }
+                }
+            }
             Internal::ConfigRead {
                 attempt,
                 summary,
@@ -3445,6 +3561,15 @@ impl Actor {
 
     async fn on_timer(&mut self) {
         let now = Instant::now();
+        if matches!(&self.dispatch, Some(Dispatch { phase: DispatchPhase::CompactWaiting { deadline, .. }, .. }) if now >= *deadline)
+        {
+            self.finish_dispatch(TurnStartResult::Unknown {
+                reason: "Codex accepted compaction but did not report its turn".into(),
+            });
+            self.exit("Codex did not report the compaction turn", false)
+                .await;
+            return;
+        }
         if self.stop_deadline.is_some_and(|at| now >= at) {
             self.stop_deadline = None;
             self.exit(
@@ -3516,7 +3641,7 @@ impl Actor {
         // reading its settings sent nothing (host: Declined holds the inputs for a safe retry).
         let sent = matches!(
             self.dispatch.as_ref().map(|d| &d.phase),
-            Some(DispatchPhase::Sending)
+            Some(DispatchPhase::Sending | DispatchPhase::CompactWaiting { .. })
         );
         self.finish_dispatch(if sent {
             TurnStartResult::Unknown {

@@ -4885,6 +4885,13 @@ impl Actor {
             model_selection: card.engine.model_selection.clone(),
             runtime_mode: card.engine.runtime_mode.clone(),
         };
+        // A native Codex compaction has no prompt payload. Keep a pending bot/worker brief for
+        // the next regular turn instead of turning the command into ordinary model text.
+        let native_compact = continuation.is_none()
+            && driver == goat2_contracts::EngineDriver::Codex
+            && matches!(batch.as_slice(), [input] if input.attachments.is_empty()
+                && input.context_records.is_empty()
+                && input.text.trim().eq_ignore_ascii_case("/compact"));
         // A completed run proves the engine accepted this fork's context before this start.
         // Other outcomes may be declines, so retain the log check for those cases.
         let portable = if !self.portable_delivered
@@ -5041,17 +5048,20 @@ impl Actor {
         } else {
             None
         };
-        let brief = self.brief_due.take().and_then(|engine_ref| {
-            crate::bot::apply_brief(
-                &self.host,
-                &card,
-                &engine_ref,
-                &mut inputs,
-                raw_user_query.as_deref(),
-                bot_handoff_ctx.as_ref(),
-            )
-            .map(|b| (engine_ref, b))
-        });
+        let brief = (!native_compact)
+            .then(|| self.brief_due.take())
+            .flatten()
+            .and_then(|engine_ref| {
+                crate::bot::apply_brief(
+                    &self.host,
+                    &card,
+                    &engine_ref,
+                    &mut inputs,
+                    raw_user_query.as_deref(),
+                    bot_handoff_ctx.as_ref(),
+                )
+                .map(|b| (engine_ref, b))
+            });
         if brief.is_none()
             && let Some(prompt_context) = &fallback_handoff_prompt
         {
@@ -5256,6 +5266,12 @@ impl Actor {
         }
         let result = match portable {
             Err(reason) => TurnStartResult::Declined { reason },
+            // The fork history must reach the engine before it can be marked delivered. Native
+            // compaction carries no prompt, so do not send the history and command as model text
+            // or record the history as delivered without sending it.
+            Ok(Some(_)) if native_compact => TurnStartResult::Declined {
+                reason: "Send a regular message to deliver the fork history before compacting this thread.".into(),
+            },
             Ok(_) => match &continuation {
                 Some(key) => session.start_continuation(key, inputs, &settings).await,
                 None => session.start_turn(inputs, &settings).await,
