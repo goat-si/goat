@@ -1015,6 +1015,10 @@ Source goat v1 `916b5ccc1b2`: `packages/contracts/src/{providerSetup,acpRegistry
 
 ## goat2-engine-claude (lane P2-A, 2026-11-28)
 
+| GOAT 2 path | v1 source | Treatment |
+|---|---|---|
+| `crates/goat2-engine-claude/src/skills.rs`, `tests/skill_discovery.rs` | `apps/server/src/provider/Drivers/ClaudeSkills.ts`, `ClaudePluginLaunchArgs.ts`, `apps/server/src/provider/claudeDiscoveryBudget.ts`, `apps/server/src/skills/SkillFrontmatter.ts` at `916b5ccc1b2` | Ported to Rust as an independent discovery module, with explicit instance home, environment and effective cwd inputs; not yet connected to the provider probe. |
+
 Source: `goat-si/goat` origin/dev `916b5ccc1b2`. `A/` = `apps/server/src/orchestration-v2/Adapters/`, `D/` = `apps/server/src/provider/Drivers/`. Wire shapes come from the TS Agent SDK v1 runs (`@anthropic-ai/claude-agent-sdk@0.3.276` `sdk.d.ts`/`sdk.mjs`) and lane D's `docs/parity/claude-stream-json.md`.
 
 | GOAT 2 path | Source | How |
