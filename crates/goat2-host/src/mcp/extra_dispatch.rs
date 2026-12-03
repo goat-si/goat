@@ -1584,7 +1584,17 @@ async fn handle_pr_link(host: &Host, caller: &Caller, args: Value) -> SurfaceRes
     if let Err(res) = enforce_extra_write_approval(host, caller, "pull_request.link").await {
         return res;
     }
-    let cwd = PathBuf::from(&card.engine.cwd);
+    let cwd = match crate::worktree::wiring::resolve_existing_thread_cwd(&card) {
+        Ok(path) => PathBuf::from(path),
+        Err(err) => {
+            return SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "worktree_missing",
+                err.to_string(),
+                false,
+            );
+        }
+    };
     let data_dir = host.options().data_dir.clone();
 
     // Check run liveness before any forge network I/O, then release the fence across the
@@ -1844,7 +1854,7 @@ async fn handle_pr_watch(host: &Host, caller: &Caller, args: Value) -> SurfaceRe
     };
     let (cwd, summary) = match args.url {
         Some(raw) => match parse_pr_url(&raw) {
-            Ok(parsed) => host
+            Ok(parsed) => match host
                 .forge()
                 .linked_thread_prs(&card.id)
                 .into_iter()
@@ -1863,13 +1873,20 @@ async fn handle_pr_watch(host: &Host, caller: &Caller, args: Value) -> SurfaceRe
                             && summary.repository.eq_ignore_ascii_case(&parsed.repository)
                             && summary.number == parsed.number
                     })
-                })
-                .unwrap_or_else(|| {
-                    (
-                        PathBuf::from(&card.engine.cwd),
-                        fallback_pr_summary(&parsed),
-                    )
-                }),
+                }) {
+                Some(found) => found,
+                None => match crate::worktree::wiring::resolve_existing_thread_cwd(&card) {
+                    Ok(path) => (PathBuf::from(path), fallback_pr_summary(&parsed)),
+                    Err(err) => {
+                        return SurfaceResult::err(
+                            ErrorCode::Unavailable,
+                            "worktree_missing",
+                            err.to_string(),
+                            false,
+                        );
+                    }
+                },
+            },
             Err(msg) => return invalid_params(msg),
         },
         None => match linked {
@@ -2054,10 +2071,20 @@ async fn handle_pr_detail(
             );
         }
     };
-    let cwd = linked
-        .as_ref()
-        .map(|(c, _)| c.clone())
-        .unwrap_or_else(|| PathBuf::from(&card.engine.cwd));
+    let cwd = match linked.as_ref().map(|(c, _)| c.clone()) {
+        Some(c) => c,
+        None => match crate::worktree::wiring::resolve_existing_thread_cwd(&card) {
+            Ok(path) => PathBuf::from(path),
+            Err(err) => {
+                return SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "worktree_missing",
+                    err.to_string(),
+                    false,
+                );
+            }
+        },
+    };
 
     let pr_ref = if let Some(raw_url) = url {
         match parse_pr_url(&raw_url) {
@@ -10477,6 +10504,328 @@ mod tests {
                         && error.reason == "interaction_mode_escalation_denied"
             ),
             "thread.fork of non-Plan thread from Plan caller must fail with interaction_mode_escalation_denied, got {fork_non_plan:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn skill_list_uses_worktree_cwd_and_ignores_main_checkout_when_removed() {
+        let (host, codex, _tmp) = make_host().await;
+        let scratch = tempfile::tempdir().unwrap();
+        let main_checkout = scratch.path().join("main-repo");
+        let worktree_dir = scratch.path().join("wt-repo");
+        std::fs::create_dir_all(main_checkout.join(".agents/skills/main-only-skill")).unwrap();
+        std::fs::write(
+            main_checkout.join(".agents/skills/main-only-skill/SKILL.md"),
+            "---\nname: Main Only Skill\ndescription: Lives only in main checkout\n---\nMAIN_BODY",
+        )
+        .unwrap();
+        std::fs::create_dir_all(worktree_dir.join(".agents/skills/wt-only-skill")).unwrap();
+        std::fs::write(
+            worktree_dir.join(".agents/skills/wt-only-skill/SKILL.md"),
+            "---\nname: Worktree Only Skill\ndescription: Lives only in worktree\n---\nWT_BODY",
+        )
+        .unwrap();
+
+        let main_cwd = main_checkout.to_string_lossy().into_owned();
+        let wt_cwd = worktree_dir.to_string_lossy().into_owned();
+        let (_main_tid, main_caller) =
+            start_thread_with_text(&host, &codex, "skill-main", &main_cwd, None, "hi").await;
+        let (wt_tid, wt_caller) =
+            start_thread_with_text(&host, &codex, "skill-wt", &main_cwd, None, "hi").await;
+        host.append(
+            &wt_tid,
+            vec![crate::worktree::wiring::workspace_changed(
+                goat2_contracts::ThreadWorkspace {
+                    mode: goat2_contracts::ThreadEnvMode::Worktree,
+                    root: main_cwd.clone(),
+                    worktree_path: Some(wt_cwd.clone()),
+                    branch: Some("goat/skill-wt".into()),
+                    base_ref: Some("HEAD".into()),
+                    managed: true,
+                    preparation: None,
+                    note: None,
+                    repository: None,
+                    same_repository: None,
+                },
+            )],
+        )
+        .unwrap();
+
+        let skill_names = |res: Option<SurfaceResult>| -> Vec<String> {
+            match res.expect("skill.list handled") {
+                SurfaceResult::Ok { value, .. } => value["globalSkills"]
+                    .as_array()
+                    .expect("globalSkills array")
+                    .iter()
+                    .filter_map(|entry| entry["name"].as_str().map(ToOwned::to_owned))
+                    .collect(),
+                other => panic!("expected Ok from skill.list, got {other:?}"),
+            }
+        };
+
+        let main_skills = skill_names(
+            crate::mcp::control_extended::handle_host(
+                &host,
+                &main_caller,
+                "skill.list",
+                json!({ "scope": "global", "includeBuiltIn": false }),
+            )
+            .await,
+        );
+        assert!(
+            main_skills.iter().any(|n| n == "main-only-skill"),
+            "main thread should see main-only-skill, got {main_skills:?}"
+        );
+        assert!(
+            !main_skills.iter().any(|n| n == "wt-only-skill"),
+            "main thread should not see wt-only-skill, got {main_skills:?}"
+        );
+
+        let wt_skills = skill_names(
+            crate::mcp::control_extended::handle_host(
+                &host,
+                &wt_caller,
+                "skill.list",
+                json!({ "scope": "global", "includeBuiltIn": false }),
+            )
+            .await,
+        );
+        assert!(
+            wt_skills.iter().any(|n| n == "wt-only-skill"),
+            "worktree thread should see wt-only-skill, got {wt_skills:?}"
+        );
+        assert!(
+            !wt_skills.iter().any(|n| n == "main-only-skill"),
+            "worktree thread should not see main-only-skill, got {wt_skills:?}"
+        );
+
+        // Removing the worktree directory must NOT fall back to main_checkout's skills.
+        std::fs::remove_dir_all(&worktree_dir).unwrap();
+        let after_remove = skill_names(
+            crate::mcp::control_extended::handle_host(
+                &host,
+                &wt_caller,
+                "skill.list",
+                json!({ "scope": "global", "includeBuiltIn": false }),
+            )
+            .await,
+        );
+        assert!(
+            !after_remove.iter().any(|n| n == "wt-only-skill"),
+            "removed worktree skill must not appear, got {after_remove:?}"
+        );
+        assert!(
+            !after_remove.iter().any(|n| n == "main-only-skill"),
+            "removed worktree must not leak main-only-skill from main checkout, got {after_remove:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn pr_link_watch_and_detail_refuse_missing_worktree_and_wiring_checks_preparing_and_unreadable()
+     {
+        let (host, codex, _tmp) = make_host().await;
+        let scratch = tempfile::tempdir().unwrap();
+        let main_checkout = scratch.path().join("main-repo");
+        let existing_wt = scratch.path().join("existing-wt");
+        let missing_wt = scratch.path().join("missing-wt");
+        std::fs::create_dir_all(&main_checkout).unwrap();
+        std::fs::create_dir_all(&existing_wt).unwrap();
+        std::fs::create_dir_all(&missing_wt).unwrap();
+
+        let main_cwd = main_checkout.to_string_lossy().into_owned();
+        let existing_wt_cwd = existing_wt.to_string_lossy().into_owned();
+        let missing_wt_cwd = missing_wt.to_string_lossy().into_owned();
+
+        // 1) Existing worktree thread links the PR with the worktree cwd, not main_checkout.
+        let (ok_tid, ok_caller) =
+            start_thread_with_text(&host, &codex, "pr-wt-ok", &main_cwd, None, "hi").await;
+        host.append(
+            &ok_tid,
+            vec![crate::worktree::wiring::workspace_changed(
+                goat2_contracts::ThreadWorkspace {
+                    mode: goat2_contracts::ThreadEnvMode::Worktree,
+                    root: main_cwd.clone(),
+                    worktree_path: Some(existing_wt_cwd.clone()),
+                    branch: Some("goat/pr-wt-ok".into()),
+                    base_ref: Some("HEAD".into()),
+                    managed: true,
+                    preparation: None,
+                    note: None,
+                    repository: None,
+                    same_repository: None,
+                },
+            )],
+        )
+        .unwrap();
+        let linked = handle_host(
+            &host,
+            &ok_caller,
+            "pull_request.link",
+            json!({ "url": "https://github.com/acme/repo/pull/42" }),
+        )
+        .await;
+        assert!(
+            matches!(linked, Some(SurfaceResult::Ok { .. })),
+            "pull_request.link should succeed for existing worktree, got {linked:?}"
+        );
+        let stored = lookup_linked_pr(&host, &ok_tid)
+            .await
+            .expect("lookup_linked_pr")
+            .expect("persisted link");
+        assert_eq!(stored.0, existing_wt);
+
+        // 2) Removed worktree thread refuses link, watch, read, checks, and activity fail-closed.
+        let (missing_tid, missing_caller) =
+            start_thread_with_text(&host, &codex, "pr-wt-missing", &main_cwd, None, "hi").await;
+        host.append(
+            &missing_tid,
+            vec![crate::worktree::wiring::workspace_changed(
+                goat2_contracts::ThreadWorkspace {
+                    mode: goat2_contracts::ThreadEnvMode::Worktree,
+                    root: main_cwd.clone(),
+                    worktree_path: Some(missing_wt_cwd.clone()),
+                    branch: Some("goat/pr-wt-missing".into()),
+                    base_ref: Some("HEAD".into()),
+                    managed: true,
+                    preparation: None,
+                    note: None,
+                    repository: None,
+                    same_repository: None,
+                },
+            )],
+        )
+        .unwrap();
+        std::fs::remove_dir_all(&missing_wt).unwrap();
+
+        for path in [
+            "pull_request.link",
+            "pull_request.watch",
+            "pull_request.read",
+            "pull_request.checks",
+            "pull_request.activity",
+        ] {
+            let res = handle_host(
+                &host,
+                &missing_caller,
+                path,
+                json!({ "url": "https://github.com/acme/repo/pull/43" }),
+            )
+            .await;
+            assert!(
+                matches!(
+                    res,
+                    Some(SurfaceResult::Error { ref error })
+                        if error.code == ErrorCode::Unavailable
+                            && error.reason == "worktree_missing"
+                ),
+                "{path} must fail closed with worktree_missing when worktree is removed, got {res:?}"
+            );
+        }
+
+        // 3) Direct resolver checks: WorktreePreparing and WorktreeUnreadable.
+        let mut card = host.store().card(&missing_tid).expect("missing_tid card");
+        card.workspace = Some(goat2_contracts::ThreadWorkspace {
+            mode: goat2_contracts::ThreadEnvMode::Worktree,
+            root: main_cwd.clone(),
+            worktree_path: None,
+            branch: None,
+            base_ref: Some("HEAD".into()),
+            managed: true,
+            preparation: Some(goat2_contracts::WorktreePreparation::Preparing),
+            note: None,
+            repository: None,
+            same_repository: None,
+        });
+        assert_eq!(
+            crate::worktree::wiring::resolve_existing_thread_cwd(&card),
+            Err(crate::worktree::wiring::WorktreeCwdError::WorktreePreparing)
+        );
+
+        let regular_file = scratch.path().join("not-a-dir.txt");
+        std::fs::write(&regular_file, "file").unwrap();
+        card.workspace = Some(goat2_contracts::ThreadWorkspace {
+            mode: goat2_contracts::ThreadEnvMode::Worktree,
+            root: main_cwd,
+            worktree_path: Some(regular_file.to_string_lossy().into_owned()),
+            branch: Some("goat/unreadable".into()),
+            base_ref: Some("HEAD".into()),
+            managed: true,
+            preparation: None,
+            note: None,
+            repository: None,
+            same_repository: None,
+        });
+        assert!(matches!(
+            crate::worktree::wiring::resolve_existing_thread_cwd(&card),
+            Err(crate::worktree::wiring::WorktreeCwdError::WorktreeUnreadable { .. })
+        ));
+
+        // 4) Sending a follow-up message while the worktree is removed refuses with the typed
+        //    missing-worktree reason rather than launching a turn that fails with "cwd unavailable".
+        let send_err = host
+            .command(ClientFrame::SendInput {
+                machine: None,
+                req_id: "send-missing-wt".into(),
+                client_request_id: "send-missing-wt-1".into(),
+                thread_id: missing_tid.clone(),
+                text: "follow up while worktree is gone".into(),
+                mode: InputMode::Followup,
+                workspace_strategy: None,
+                attachments: None,
+                context_records: None,
+            })
+            .await
+            .expect_err("SendInput must refuse when the worktree folder is missing");
+        assert_eq!(send_err.reason, "not_available");
+        assert!(
+            send_err.message.contains("no longer exists"),
+            "SendInput refusal should explain the missing worktree, got: {}",
+            send_err.message
+        );
+
+        // 5) Child results arriving while the parent's worktree is missing must still be recorded
+        //    (`LogEvent::ChildReported`) rather than silently dropped by the actor.
+        let child_id = ThreadId::new("child-done-while-parent-wt-missing");
+        host.send(
+            &missing_tid,
+            crate::core::actor::Msg::ChildResult {
+                outcome: crate::core::ChildOutcome {
+                    child_thread_id: child_id.clone(),
+                    child_run_id: None,
+                    status: goat2_contracts::ChildResultStatus::Completed,
+                    summary: "child finished cleanly".into(),
+                    cursor: goat2_contracts::ThreadCursor {
+                        epoch: goat2_contracts::Epoch::new("1"),
+                        seq: 1,
+                    },
+                },
+                delivered_in_wait: false,
+            },
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut recorded_child_report = false;
+        while Instant::now() < deadline {
+            if host
+                .store()
+                .read_after(&missing_tid, 0)
+                .unwrap()
+                .iter()
+                .any(|line| {
+                    matches!(
+                        &line.event,
+                        goat2_contracts::LogEvent::ChildReported(rep)
+                            if rep.child_thread_id == child_id
+                    )
+                })
+            {
+                recorded_child_report = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            recorded_child_report,
+            "ChildReported must be persisted on parent even when parent worktree is missing"
         );
     }
 }

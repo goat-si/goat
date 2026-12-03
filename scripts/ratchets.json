@@ -40,6 +40,10 @@
     "suppression-without-reason": {
       "max": 0,
       "description": "Lint/TS suppression directives without a reason (goat/require-suppression-reason)"
+    },
+    "raw-engine-cwd-reads": {
+      "max": 0,
+      "description": "Raw engine.cwd reads in goat2-host/web outside the resolver and explicit allowlist"
     }
   }
 }

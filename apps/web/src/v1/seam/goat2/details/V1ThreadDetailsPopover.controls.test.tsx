@@ -10,6 +10,7 @@ import type { PanelLayoutControlsProps } from "../../../components/chat/PanelLay
 import { selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../../terminalUiStateStore";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
+import { LEGACY_WORKTREE_UPDATE_REASON } from "../../../../host/threadCwd";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
 
 vi.mock("../preview-sessions/PreviewSessionStack.tsx", () => ({ PreviewSessionStack: () => createElement("aside", { "data-preview-session-stack": "" }) }));
@@ -83,6 +84,36 @@ describe("V1ThreadDetailsPopover and NewThreadDetailsToggle live panel controls"
     expect(document.body.textContent).toContain("Version control on mac-studio isn't available yet · Local threads only for now");
     expect(document.body.textContent).not.toContain("Open in Finder");
     expect(document.body.textContent).not.toContain("Open in editor");
+  });
+
+  it("shows writable.disabledReason instead of GitActionsControl for a legacy worktree card without effectiveCwd", () => {
+    const fixture = thread_card__example as unknown as ThreadCard;
+    const card: ThreadCard = {
+      ...fixture,
+      id: "legacy-wt-details",
+      projectId: "proj-legacy",
+      effectiveCwd: undefined,
+      engine: { ...fixture.engine, cwd: "/tmp/main-repo" },
+      workspace: {
+        mode: "worktree",
+        root: "/tmp/main-repo",
+        worktreePath: "/tmp/wt-legacy",
+        branch: "goat/legacy",
+        baseRef: "main",
+        managed: true,
+        preparation: null,
+      },
+    };
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => root.render(startedDetails(card)));
+    cleanup = () => { act(() => root.unmount()); container.remove(); };
+    act(() => capturedControls.at(-1)!.onToggleThreadPanel());
+    const statuses = [...document.querySelectorAll('[role="status"]')].map((el) => el.textContent ?? "");
+    expect(statuses).toContain(LEGACY_WORKTREE_UPDATE_REASON);
+    expect(document.body.textContent).not.toContain("Commit");
+    expect(document.body.textContent).not.toContain("Create PR");
   });
 
   it("wires live terminal drawer, right panel, and thread panel toggles in V1ThreadDetailsPopover", () => {

@@ -127,7 +127,19 @@ function WithProviders({ children }: { children: ReactNode }) {
     const p = hostProviderPort(client);
     installProviderPort(p);
     installDiskUsagePort({ watch: (cb) => client.watchHostStatus(cb) });
-    installWorkspaceRestorePort({ status: (threadId) => client.getThreadWorkspaceStatus(threadId), restore: (threadId, mode) => client.restoreThreadWorkspace(threadId, mode) });
+    installWorkspaceRestorePort({
+      status: (threadId) => client.getThreadWorkspaceStatus(threadId),
+      restore: (threadId, mode) => client.restoreThreadWorkspace(threadId, mode),
+      isOpen: () => client.getSnapshot().connection === "open",
+      subscribeOpen: (listener) => {
+        let prev = client.getSnapshot().connection;
+        return client.subscribe(() => {
+          const next = client.getSnapshot().connection;
+          if (next === "open" && prev !== "open") listener();
+          prev = next;
+        });
+      },
+    });
     installCleanupPort({
       watch: (cb) => client.watchStorageCleanup(cb),
       respond: async (input) => { const result = await client.respondWorktreeCleanupPreview(input); if (!result.ok) throw new Error(result.error?.message ?? "Worktree cleanup failed."); },

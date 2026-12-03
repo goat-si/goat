@@ -10,12 +10,23 @@ import { GOAT2_ENVIRONMENT_ID } from "./environment";
 export interface WorkspaceRestorePort {
   status(threadId: string): Promise<CommandResult>;
   restore(threadId: string, mode: WorkspaceRestoreMode): Promise<CommandResult>;
+  isOpen?: () => boolean;
+  subscribeOpen?: (listener: () => void) => () => void;
 }
 let port: WorkspaceRestorePort | null = null;
+let stopPortOpen: (() => void) | null = null;
 const listeners = new Set<() => void>();
-export function installWorkspaceRestorePort(next: WorkspaceRestorePort | null) {
-  port = next;
+const notifyListeners = () => {
   for (const listener of listeners) listener();
+};
+export function installWorkspaceRestorePort(next: WorkspaceRestorePort | null) {
+  stopPortOpen?.();
+  stopPortOpen = null;
+  port = next;
+  if (next?.subscribeOpen) {
+    stopPortOpen = next.subscribeOpen(notifyListeners);
+  }
+  notifyListeners();
 }
 
 export async function readWorkspaceStatus(client: WorkspaceRestorePort, threadId: string): Promise<ThreadWorkspaceStatus | null> {
@@ -45,6 +56,7 @@ const family = Atom.family((environmentId: string) => Atom.family((threadId: str
     const current = ++generation;
     const client = port;
     if (!client) { get.setSelf(AsyncResult.initial(false)); return; }
+    if (client.isOpen && !client.isOpen()) { get.setSelf(AsyncResult.initial(true)); return; }
     void readWorkspaceStatus(client, threadId).then(
       value => { if (generation === current) get.setSelf(AsyncResult.success(value)); },
       error => { if (generation === current) get.setSelf(AsyncResult.failure(Cause.fail(error instanceof Error ? error : new Error(String(error))))); },

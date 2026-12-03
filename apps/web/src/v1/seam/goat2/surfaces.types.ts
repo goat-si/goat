@@ -1425,6 +1425,8 @@ export declare function installStorageCleanupSettingsWrite(write: ((patch: impor
 export declare function installWorkspaceRestorePort(port: {
   status(threadId: string): Promise<import("../../../host/wire.ts").CommandResult>;
   restore(threadId: string, mode: import("@goat2/contracts-rs").WorkspaceRestoreMode): Promise<import("../../../host/wire.ts").CommandResult>;
+  isOpen?: () => boolean;
+  subscribeOpen?: (listener: () => void) => () => void;
 } | null): void;
 export declare const WorkspaceRestoreBanner: ComponentType<{ threadId: string; worktreePath: string; runKey: string }>;
 export declare const V1WorktreeCleanupNotice: ComponentType;

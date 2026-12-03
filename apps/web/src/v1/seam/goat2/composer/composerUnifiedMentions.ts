@@ -8,6 +8,7 @@ import type {
 } from "@goat2/contracts-rs";
 import { threadKeyParts } from "../../../../host/threadIdentity.ts";
 import type { PaletteThreadSearchMatch } from "../palette/search.ts";
+import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
 import type {
   ComposerSkillEntry,
   ComputerUseTargets,
@@ -493,7 +494,8 @@ export function buildUnifiedAtMentionItems(
       if (card.archivedAt) continue;
       if (card.sideChatOf) continue;
       const title = card.title?.trim() || card.id;
-      const cwdBase = card.engine?.cwd ? basenameForChipPath(card.engine.cwd) : "";
+      const cardCwd = effectiveThreadCwd(card);
+      const cwdBase = cardCwd ? basenameForChipPath(cardCwd) : "";
       const threadItem: UnifiedThreadItem = {
         id: card.machine ? `thread:${card.machine.nodeId}:${card.id}` : `thread:${card.id}`,
         kind: "thread",
@@ -507,7 +509,7 @@ export function buildUnifiedAtMentionItems(
       const updatedMs = card.updatedAt ? Date.parse(card.updatedAt) : NaN;
       const inCurrentProject = Boolean(
         (activeProjectId && card.projectId === activeProjectId) ||
-          (input.cwd && card.engine?.cwd === input.cwd),
+          (input.cwd && (cardCwd === input.cwd || card.workspace?.root === input.cwd)),
       );
       candidates.push({
         id: threadItem.id,

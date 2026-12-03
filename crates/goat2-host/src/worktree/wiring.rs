@@ -15,8 +15,9 @@ use super::prepare::{
 };
 use crate::core::HostOptions;
 
-/// Typed error returned when a worktree thread's directory is missing or unreadable on disk.
-/// Callers must never fall back to `workspace.root` or `engine.cwd` when this error is returned.
+/// Typed error returned when a worktree thread's directory is missing, unreadable, or still being
+/// prepared. Callers must never fall back to `workspace.root` or `engine.cwd` when this error is
+/// returned.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum WorktreeCwdError {
     #[error(
@@ -27,13 +28,15 @@ pub enum WorktreeCwdError {
         "The worktree for this thread is unreadable ({path}: {detail}); restore it from its snapshot or continue in the project folder."
     )]
     WorktreeUnreadable { path: String, detail: String },
+    #[error("The worktree for this thread is still being prepared.")]
+    WorktreePreparing,
 }
 
 /// Resolve a thread's execution directory on disk with fail-closed worktree semantics.
 ///
 /// When a thread has a worktree (`workspace.worktree_path` or `workspace.mode == Worktree`), that
-/// directory must exist and be readable; a missing or unreadable worktree returns a typed
-/// [`WorktreeCwdError`] and never falls back to `workspace.root` or `engine.cwd`.
+/// directory must exist and be readable; a missing, unreadable, or still-preparing worktree
+/// returns a typed [`WorktreeCwdError`] and never falls back to `workspace.root` or `engine.cwd`.
 pub fn resolve_existing_thread_cwd(card: &ThreadCard) -> Result<String, WorktreeCwdError> {
     if let Some(workspace) = &card.workspace {
         if let Some(wt) = workspace
@@ -43,7 +46,18 @@ pub fn resolve_existing_thread_cwd(card: &ThreadCard) -> Result<String, Worktree
             .filter(|s| !s.is_empty())
         {
             return match std::fs::metadata(wt) {
-                Ok(meta) if meta.is_dir() => Ok(wt.to_owned()),
+                Ok(meta) if meta.is_dir() => match std::fs::read_dir(wt) {
+                    Ok(_) => Ok(wt.to_owned()),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        Err(WorktreeCwdError::WorktreeMissing {
+                            path: wt.to_owned(),
+                        })
+                    }
+                    Err(err) => Err(WorktreeCwdError::WorktreeUnreadable {
+                        path: wt.to_owned(),
+                        detail: err.to_string(),
+                    }),
+                },
                 Ok(_) => Err(WorktreeCwdError::WorktreeUnreadable {
                     path: wt.to_owned(),
                     detail: "path is not a directory".to_owned(),
@@ -60,6 +74,9 @@ pub fn resolve_existing_thread_cwd(card: &ThreadCard) -> Result<String, Worktree
             };
         }
         if workspace.mode == goat2_contracts::ThreadEnvMode::Worktree {
+            if workspace.preparation == Some(WorktreePreparation::Preparing) {
+                return Err(WorktreeCwdError::WorktreePreparing);
+            }
             return Err(WorktreeCwdError::WorktreeMissing {
                 path: workspace.root.clone(),
             });
