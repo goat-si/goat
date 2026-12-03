@@ -680,6 +680,54 @@ fn starts(t: &T, id: &ThreadId) -> Vec<Option<String>> {
 }
 
 #[tokio::test]
+async fn pi_and_omo_compact_preserve_bot_and_worker_briefs() {
+    for driver in [
+        goat2_contracts::EngineDriver::Pi,
+        goat2_contracts::EngineDriver::Omo,
+    ] {
+        let t = setup_quiet().await;
+        t.fake.set_driver(driver.clone());
+        let (_, id) = bot(&t);
+        say(&t, &id, "bot-compact", "  /compact").await;
+        eventually("bot compact starts", || running(&t, &id)).await;
+        assert_eq!(t.fake.turn_texts(&id)[0], "  /compact");
+        t.fake.finish_turn(&id, "done");
+        settled(&t, &id).await;
+        say(&t, &id, "bot-after-compact", "hello").await;
+        eventually("bot regular turn starts", || {
+            t.fake.turn_texts(&id).len() == 2
+        })
+        .await;
+        assert!(t.fake.turn_texts(&id)[1].contains("## Identity\n"));
+        let me = caller(&t, &id).await;
+        let started = t
+            .host
+            .thread_start(
+                &me,
+                goat2_host::api::ThreadStartMcpInput {
+                    task: "/compact".into(),
+                    ..goat2_host::api::thread_start_input("")
+                },
+            )
+            .await;
+        let SurfaceResult::Ok { value, .. } = started else {
+            panic!("{started:?}")
+        };
+        let worker = ThreadId::new(value["started"]["childThreadId"].as_str().unwrap());
+        eventually("worker compact starts", || running(&t, &worker)).await;
+        assert_eq!(t.fake.turn_texts(&worker)[0], "/compact");
+        t.fake.finish_turn(&worker, "done");
+        settled(&t, &worker).await;
+        say(&t, &worker, "worker-after-compact", "continue").await;
+        eventually("worker regular turn starts", || {
+            t.fake.turn_texts(&worker).len() == 2
+        })
+        .await;
+        assert!(t.fake.turn_texts(&worker)[1].contains("goat_thread_report_result"));
+    }
+}
+
+#[tokio::test]
 async fn the_first_turn_of_a_bot_session_carries_the_brief() {
     let t = setup().await;
     let (_, id) = bot(&t);

@@ -508,6 +508,46 @@ async fn structured_compact_is_a_prompt_with_context_and_image() {
 }
 
 #[tokio::test]
+async fn omo_compact_classification_preserves_native_and_structured_inputs() {
+    let path = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join(".cache/goat2/scratch/pc_1535/omo-structured.png");
+    tokio::fs::create_dir_all(path.parent().unwrap())
+        .await
+        .unwrap();
+    tokio::fs::write(&path, [0, 1, 2, 255]).await.unwrap();
+    let resolved = path.clone();
+    let mut h = factory(PiProfile::Omo)
+        .with_attachment_resolver(Arc::new(move |_, _| Some(resolved.clone())))
+        .start(spec("omo-structured-compact"))
+        .await
+        .unwrap();
+    let mut compact = input(" /compact keep decisions ");
+    compact[0].kind =
+        goat2_engine_api::classify_input(&EngineDriver::Omo, " /compact keep decisions ", false);
+    accepted(h.session.start_turn(compact, &settings()).await);
+    let events = finished(&mut h).await;
+    assert!(events.iter().any(|e| matches!(e, EngineEvent::ItemCompleted { item, .. } if matches!(&item.body, TurnItemBody::Compaction { summary: Some(value), .. } if value == "keep decisions"))));
+    let mut structured = input("/compact\n\n<context>chosen tab</context>");
+    structured[0].kind = goat2_engine_api::classify_input(&EngineDriver::Omo, "/compact", true);
+    structured[0]
+        .attachments
+        .push(attachment("image", ChatAttachmentType::Image, "image/png"));
+    accepted(h.session.start_turn(structured, &settings()).await);
+    let payload: serde_json::Value = serde_json::from_str(&text(&finished(&mut h).await)).unwrap();
+    assert!(
+        payload["message"]
+            .as_str()
+            .unwrap()
+            .contains("/compact\n\n<context>chosen tab</context>")
+    );
+    assert_eq!(
+        payload["images"],
+        serde_json::json!([{"type":"image","data":"AAEC/w==","mimeType":"image/png"}])
+    );
+    h.session.shutdown().await;
+}
+
+#[tokio::test]
 async fn attachments_round_trip_prompt_and_steer() {
     let path = std::env::temp_dir().join(format!("goat2-pi-attachment-{}", std::process::id()));
     tokio::fs::write(&path, [0, 1, 2, 255]).await.unwrap();

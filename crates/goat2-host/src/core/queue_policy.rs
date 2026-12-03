@@ -226,40 +226,44 @@ mod tests {
     }
 
     #[test]
-    fn pi_compaction_splits_collect_but_structured_compact_does_not() {
-        let pi = goat2_contracts::EngineDriver::Pi;
-        let normal = input("first", InputMode::Collect, false);
-        let compact = input(" /compact notes", InputMode::Collect, false);
-        let after = input("after", InputMode::Collect, false);
-        assert_eq!(
-            ids(&split_compact_controls(
-                vec![normal.clone(), compact.clone(), after.clone()],
-                &pi
-            )),
-            ids(std::slice::from_ref(&normal))
-        );
-        assert_eq!(
-            ids(&split_compact_controls(
-                vec![compact.clone(), after.clone()],
-                &pi
-            )),
-            ids(std::slice::from_ref(&compact))
-        );
-        let mut structured = compact;
-        structured
-            .context_records
-            .push(goat2_contracts::ComposerContextRecord::App {
-                mention_id: "m".into(),
-                app_bundle_id: "test.app".into(),
-                name: None,
-            });
-        assert_eq!(
-            ids(&split_compact_controls(
-                vec![structured.clone(), after.clone()],
-                &pi
-            )),
-            ids(&[structured, after])
-        );
+    fn pi_and_omo_compaction_split_collect_but_structured_compact_does_not() {
+        for pi in [
+            goat2_contracts::EngineDriver::Pi,
+            goat2_contracts::EngineDriver::Omo,
+        ] {
+            let normal = input("first", InputMode::Collect, false);
+            let compact = input(" /compact notes", InputMode::Collect, false);
+            let after = input("after", InputMode::Collect, false);
+            assert_eq!(
+                ids(&split_compact_controls(
+                    vec![normal.clone(), compact.clone(), after.clone()],
+                    &pi
+                )),
+                ids(std::slice::from_ref(&normal))
+            );
+            assert_eq!(
+                ids(&split_compact_controls(
+                    vec![compact.clone(), after.clone()],
+                    &pi
+                )),
+                ids(std::slice::from_ref(&compact))
+            );
+            let mut structured = compact;
+            structured
+                .context_records
+                .push(goat2_contracts::ComposerContextRecord::App {
+                    mention_id: "m".into(),
+                    app_bundle_id: "test.app".into(),
+                    name: None,
+                });
+            assert_eq!(
+                ids(&split_compact_controls(
+                    vec![structured.clone(), after.clone()],
+                    &pi
+                )),
+                ids(&[structured, after])
+            );
+        }
     }
 
     #[test]

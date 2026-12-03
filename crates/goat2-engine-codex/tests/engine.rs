@@ -342,6 +342,29 @@ async fn compact_with_arguments_is_refused_without_sending_a_turn() {
 }
 
 #[tokio::test]
+async fn compact_with_context_only_is_sent_as_a_normal_turn() {
+    let rendered = "/compact\n\n<context>selected tab</context>";
+    let mut recording = load("codex-0.167.0/basic.json");
+    for entry in &mut recording.entries {
+        if let Entry::ExpectOutbound { frame, .. } = entry
+            && frame["method"] == "turn/start"
+        {
+            frame["params"]["input"][0]["text"] = json!(rendered);
+        }
+    }
+    let mut h = start(&recording, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    let mut inputs = input("goat-input-1", rendered);
+    inputs[0].kind = goat2_engine_api::classify_input(&EngineDriver::Codex, "/compact", true);
+    accepted(
+        h.session
+            .start_turn(inputs, &settings(RuntimeMode::ApprovalRequired))
+            .await,
+    );
+    until(&mut h, is_finished).await;
+    finish(h).await;
+}
+
+#[tokio::test]
 async fn compact_with_leading_whitespace_is_sent_as_literal_text() {
     let mut recording = load("codex-0.167.0/basic.json");
     for entry in &mut recording.entries {
