@@ -7793,6 +7793,29 @@ fn start_frame(
     }
 }
 
+#[tokio::test]
+async fn start_without_input_resent_after_restart_does_not_create_a_duplicate() {
+    let mut t = setup(manual()).await;
+    let frame = start_frame("restart-empty-start", ThreadKind::User, None, None);
+    let first = t.host.command(frame.clone()).await.unwrap().thread_id.unwrap();
+    let count_before = t.host.store().cards().len();
+
+    let dir = t._dir.take().unwrap();
+    let path = dir.path().to_path_buf();
+    t.host.shutdown().await;
+    drop(t);
+    let reopened = open_at(&path, Some(dir), FakeEngine::new(manual()), 2).await;
+    let replay = reopened.host.command(frame).await.unwrap();
+
+    assert_eq!(
+        reopened.host.store().cards().len(),
+        count_before,
+        "resending a start without input after restart created another thread"
+    );
+    assert_eq!(replay.thread_id, Some(first));
+    assert_eq!(replay.deduped, Some(true));
+}
+
 async fn mcp_child(t: &T, parent: &ThreadId, key: &str) -> ThreadId {
     send(t, parent, key, "work", InputMode::Followup).await;
     eventually("parent running", || running(t, parent)).await;
