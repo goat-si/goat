@@ -148,6 +148,11 @@ test("D40 Codex /compact and provider slash commands: menu scoping, empty guard 
     await box.click();
     await box.fill("/compact");
     await box.press("Enter");
+    // When /compact is highlighted in the slash menu, first Enter accepts the menu completion; second Enter submits.
+    await page.waitForTimeout(200);
+    if (/^\/compact\b/i.test((await box.innerText().catch(() => "")).trim())) {
+      await box.press("Enter");
+    }
     await page.waitForTimeout(1_500);
 
     const threadsAfterEmpty = listThreadDirs();
@@ -233,6 +238,11 @@ test("D40 Codex /compact and provider slash commands: menu scoping, empty guard 
     await box.click();
     await box.fill("/compact");
     await box.press("Enter");
+    // When /compact is highlighted in the slash menu, first Enter accepts the menu completion; second Enter submits.
+    await page.waitForTimeout(200);
+    if (/^\/compact\b/i.test((await box.innerText().catch(() => "")).trim())) {
+      await box.press("Enter");
+    }
 
     const stopBtn = page.getByRole("button", { name: "Stop", exact: true });
     const observedDuringCompact: string[] = [];
