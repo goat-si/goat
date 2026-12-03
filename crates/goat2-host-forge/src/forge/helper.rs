@@ -799,10 +799,13 @@ impl Inner {
             && lower_helper_priority(pid).is_err()
         {
             // A helper that runs but cannot be lowered is refused, as the old pre-exec hook did.
-            // SAFETY: the unreaped child is the leader of this helper's group; dropping it then
-            // kills and reaps the leader (kill_on_drop).
-            unsafe {
-                libc::kill(-(pid as i32), libc::SIGKILL);
+            // Signal only while waitid still sees our unreaped leader, as signal_then_reap does.
+            if child_exited_unreaped(pid).is_ok() {
+                // SAFETY: the unreaped child is the leader of this helper's group; dropping it
+                // then kills and reaps the leader (kill_on_drop).
+                unsafe {
+                    libc::kill(-(pid as i32), libc::SIGKILL);
+                }
             }
             return Err(ForgeError::Unavailable);
         }
@@ -843,6 +846,11 @@ impl Inner {
 /// thread). The helper's whole process group is set: on Linux that reaches every thread the helper
 /// started before this call, on macOS the value is per process. A helper that already exited has
 /// nothing left to lower; `child_task` observes its exit as before.
+///
+/// Linux edge: setpriority keeps an EACCES from any thread of the group whose nice is already
+/// above the target (the host lacks CAP_SYS_NICE), and the helper is then refused; as root the
+/// call would raise that thread back to the target. Both need the helper to renice a thread within
+/// microseconds of exec, which the Node helper does not do.
 #[cfg(unix)]
 fn lower_helper_priority(pid: u32) -> io::Result<()> {
     let lower = || {
