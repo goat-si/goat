@@ -1446,6 +1446,12 @@ version = "0.0.0"
 [[package]]
 name = "goat2-host-store"
 version = "0.0.0"
+dependencies = [
+ "goat2-contracts",
+ "goat2-thread-store",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "goat2-host-terminal"

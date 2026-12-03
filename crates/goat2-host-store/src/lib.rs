@@ -1,2 +1,10 @@
-//! GOAT 2 host: store/mod.rs (ThreadStore, LaneAStore). Planned home of that code from `crates/goat2-host/src` (PART_HOT Wave 0b,
-//! `docs/structure/41_host_crates.md`); empty until its lane moves it.
+//! GOAT 2 host thread store seam: `ThreadStore` and `LaneAStore` over `goat2-thread-store`, moved out of
+//! goat2-host (PART_HOT Wave 0b, `docs/structure/41_host_crates.md`). goat2-host re-exports it at
+//! `goat2_host::store`, so `crate::store::...` and `goat2_host::store::...` keep resolving.
+//!
+//! Feature `test-support` exposes the test-only openers (`LaneAStore::open_with_options`,
+//! `LaneAStore::open_unsynced`) to goat2-host's unit tests.
+
+mod store;
+
+pub use store::*;
