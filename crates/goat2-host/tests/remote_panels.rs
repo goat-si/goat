@@ -906,6 +906,13 @@ async fn remote_git_status_actions_branches_refs_diff_and_role_authorization() {
     let mesh = Mesh::new(false).await;
     let remote_repo = tempfile::tempdir().unwrap();
     git(remote_repo.path(), &["init", "-q", "-b", "main"]);
+    // Host B's `git_run_action` commits inside this fixture without the test helper's `GIT_*` env
+    // vars, so set repo-local identity for CI runners that have no global gitconfig or GECOS name.
+    git(remote_repo.path(), &["config", "user.name", "Test User"]);
+    git(
+        remote_repo.path(),
+        &["config", "user.email", "test@example.com"],
+    );
     std::fs::write(remote_repo.path().join("README.md"), "base\n").unwrap();
     git(remote_repo.path(), &["add", "."]);
     git(remote_repo.path(), &["commit", "-q", "-m", "initial"]);

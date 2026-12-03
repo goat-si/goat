@@ -22,6 +22,63 @@ fn context() -> AppCallCtx {
 }
 
 #[test]
+fn failed_open_keeps_the_directory_lock_for_the_next_attempt() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join(ACTIVE)).unwrap();
+    let status = Arc::new(Mutex::new(None));
+    let mut held = None;
+    let failure = AuditLog::open_detailed_with_status(dir.path(), status.clone(), &mut held)
+        .err()
+        .expect("an active path that is a directory must not open");
+    assert_eq!(failure.operation, "open_active");
+    assert!(
+        held.is_some(),
+        "a failed open hands its directory lock back"
+    );
+    // While the owner keeps it, no other writer can take the directory.
+    let other = AuditLog::open_detailed(dir.path()).err().unwrap();
+    assert_eq!(
+        (other.operation, other.io_kind),
+        ("lock", io::ErrorKind::WouldBlock)
+    );
+    // The repaired directory opens with the kept lock.
+    std::fs::remove_dir(dir.path().join(ACTIVE)).unwrap();
+    let log = AuditLog::open_detailed_with_status(dir.path(), status.clone(), &mut held).unwrap();
+    assert!(held.is_none());
+    assert!(status.lock().unwrap().is_none());
+    let other = AuditLog::open_detailed(dir.path()).err().unwrap();
+    assert_eq!(
+        (other.operation, other.io_kind),
+        ("lock", io::ErrorKind::WouldBlock)
+    );
+    drop(log);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_kept_lock_on_a_replaced_lock_file_is_not_reused() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join(ACTIVE)).unwrap();
+    let mut held = None;
+    AuditLog::open_detailed_with_status(dir.path(), Arc::new(Mutex::new(None)), &mut held)
+        .err()
+        .unwrap();
+    assert!(held.is_some());
+    std::fs::remove_file(dir.path().join("computer-audit.lock")).unwrap();
+    std::fs::remove_dir(dir.path().join(ACTIVE)).unwrap();
+    let log =
+        AuditLog::open_detailed_with_status(dir.path(), Arc::new(Mutex::new(None)), &mut held)
+            .unwrap();
+    // The writer took the new lock file, so a second writer is refused there.
+    let other = AuditLog::open_detailed(dir.path()).err().unwrap();
+    assert_eq!(
+        (other.operation, other.io_kind),
+        ("lock", io::ErrorKind::WouldBlock)
+    );
+    drop(log);
+}
+
+#[test]
 fn bounded_generations_keep_newest_records_and_lock_writer() {
     let dir = tempfile::tempdir().unwrap();
     let mut log = AuditLog::open(dir.path()).unwrap();

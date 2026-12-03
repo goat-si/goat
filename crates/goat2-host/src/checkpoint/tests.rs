@@ -426,12 +426,26 @@ async fn index_scopes_keep_conflicted_paths_out_of_staged_deletions() {
     git(&fx.repo, &["checkout", "-q", "-"]);
     write(&fx.repo, "a.txt", "main\n");
     git(&fx.repo, &["commit", "-qam", "main"]);
+    // The merge needs a committer identity like every other command here: without one (a CI
+    // runner has no global git identity) git refuses before merging and leaves no conflict.
     let status = Command::new("git")
         .current_dir(&fx.repo)
-        .args(["merge", "side"])
+        .args([
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.com",
+            "merge",
+            "side",
+        ])
         .output()
         .unwrap();
     assert!(!status.status.success());
+    assert!(
+        !git(&fx.repo, &["ls-files", "--unmerged", "--", "a.txt"]).is_empty(),
+        "merge must stop on the a.txt conflict: {}",
+        String::from_utf8_lossy(&status.stderr)
+    );
     let before = std::fs::read(fx.repo.join(".git/index")).unwrap();
     let staged = fx.list(DiffScope::Staged).await;
     let unstaged = fx.list(DiffScope::Unstaged).await;

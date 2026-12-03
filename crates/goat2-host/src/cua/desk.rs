@@ -26,7 +26,9 @@ enum DeskAuditState {
     #[default]
     Unattached,
     Open(std::sync::Arc<super::audit_log::AuditLog>),
-    Failed(std::path::PathBuf),
+    /// The audit could not open. The directory lock it already took (if any) stays here, so the
+    /// next attempt reuses it instead of releasing and retaking it (see `AuditDirLock`).
+    Failed(std::path::PathBuf, Option<super::audit_lock::AuditDirLock>),
 }
 
 /// The desk for the host it is attached to after the host opens (the engine is built first).
@@ -68,12 +70,14 @@ impl HostDesk {
         {
             let mut audit = self.audit.lock().unwrap_or_else(|e| e.into_inner());
             if matches!(*audit, DeskAuditState::Unattached) {
+                let mut lock = None;
                 *audit = match super::audit_log::AuditLog::open_detailed_with_status(
                     &host.inner.opts.data_dir,
                     self.audit_status.clone(),
+                    &mut lock,
                 ) {
                     Ok(log) => DeskAuditState::Open(std::sync::Arc::new(log)),
-                    Err(_) => DeskAuditState::Failed(host.inner.opts.data_dir.clone()),
+                    Err(_) => DeskAuditState::Failed(host.inner.opts.data_dir.clone(), lock),
                 };
             }
         }
@@ -91,6 +95,7 @@ impl HostDesk {
                 dir,
                 max_bytes,
                 self.audit_status.clone(),
+                &mut None,
             )
             .map_err(|failure| failure.into_io_error())?,
         );
@@ -957,14 +962,16 @@ impl ApprovalDesk for HostDesk {
         }
         let log = {
             let mut audit = self.audit.lock().unwrap_or_else(|e| e.into_inner());
-            match &*audit {
+            match &mut *audit {
                 DeskAuditState::Unattached => return Ok(()),
                 DeskAuditState::Open(log) => log.clone(),
-                DeskAuditState::Failed(dir) => {
+                DeskAuditState::Failed(dir, lock) => {
                     let dir = dir.clone();
+                    let mut lock = lock.take();
                     match super::audit_log::AuditLog::open_detailed_with_status(
                         &dir,
                         self.audit_status.clone(),
+                        &mut lock,
                     ) {
                         Ok(log) => {
                             let log = std::sync::Arc::new(log);
@@ -972,7 +979,7 @@ impl ApprovalDesk for HostDesk {
                             log
                         }
                         Err(failure) => {
-                            *audit = DeskAuditState::Failed(dir);
+                            *audit = DeskAuditState::Failed(dir, lock);
                             return Err(failure.into_io_error());
                         }
                     }
@@ -1288,6 +1295,15 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code(), "computer_audit_unavailable");
         assert!(error.nothing_sent());
+        // The failed desk still owns the audit directory: its retry reuses the lock it holds, so a
+        // child process that inherited a released lock can never block the host's own reopen.
+        let other = super::super::audit_log::AuditLog::open_detailed(dir.path())
+            .err()
+            .expect("a second writer must be refused while the desk owns the audit directory");
+        assert_eq!(
+            (other.operation, other.io_kind),
+            ("lock", std::io::ErrorKind::WouldBlock)
+        );
 
         // Repairing the directory lets the next audited call open the log without a host restart
         // and clears both CUA status surfaces.

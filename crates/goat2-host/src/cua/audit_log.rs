@@ -4,6 +4,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use super::audit_lock::AuditDirLock;
 use crate::screen::app_port::{AppCallCtx, AppMethod, Effect};
 use serde::{Deserialize, Serialize};
 
@@ -337,7 +338,7 @@ pub struct AuditLog {
     last_failure: Arc<Mutex<Option<AuditFailure>>>,
     dir: PathBuf,
     // The separate stable inode stays locked across renames and until the writer is dropped.
-    _lock: File,
+    _lock: AuditDirLock,
     max_bytes: u64,
     #[cfg(test)]
     fault: Mutex<Option<TestFault>>,
@@ -689,14 +690,15 @@ impl AuditLog {
     }
 
     pub fn open_detailed(dir: &Path) -> Result<Self, AuditFailure> {
-        Self::open_with_limit_and_status(dir, MAX_BYTES, Arc::new(Mutex::new(None)))
+        Self::open_with_limit_and_status(dir, MAX_BYTES, Arc::new(Mutex::new(None)), &mut None)
     }
 
     pub fn open_detailed_with_status(
         dir: &Path,
         status: Arc<Mutex<Option<AuditFailure>>>,
+        held: &mut Option<AuditDirLock>,
     ) -> Result<Self, AuditFailure> {
-        Self::open_with_limit_and_status(dir, MAX_BYTES, status)
+        Self::open_with_limit_and_status(dir, MAX_BYTES, status, held)
     }
 
     #[cfg(test)]
@@ -709,13 +711,15 @@ impl AuditLog {
         dir: &Path,
         max_bytes: u64,
     ) -> Result<Self, AuditFailure> {
-        Self::open_with_limit_and_status(dir, max_bytes, Arc::new(Mutex::new(None)))
+        Self::open_with_limit_and_status(dir, max_bytes, Arc::new(Mutex::new(None)), &mut None)
     }
 
+    /// `held` carries the directory lock between attempts (see `AuditDirLock`).
     pub(crate) fn open_with_limit_and_status(
         dir: &Path,
         max_bytes: u64,
         last_failure: Arc<Mutex<Option<AuditFailure>>>,
+        held: &mut Option<AuditDirLock>,
     ) -> Result<Self, AuditFailure> {
         let fail = |failure: AuditFailure| {
             failure.log_error();
@@ -733,17 +737,8 @@ impl AuditLog {
         }
         #[cfg(not(unix))]
         std::fs::create_dir_all(dir).map_err(|err| fail(AuditFailure::open("create_dir", &err)))?;
-        let lock = open_file(&dir.join("computer-audit.lock"))
-            .map_err(|err| fail(AuditFailure::open("open_lock", &err)))?;
-        if let Err(err) = lock.try_lock() {
-            let io_err = match err {
-                std::fs::TryLockError::WouldBlock => {
-                    io::Error::new(io::ErrorKind::WouldBlock, "audit lock busy")
-                }
-                std::fs::TryLockError::Error(io_err) => io_err,
-            };
-            return Err(fail(AuditFailure::open("lock", &io_err)));
-        }
+        AuditDirLock::keep_or_acquire(held, &dir.join("computer-audit.lock"), open_file)
+            .map_err(|(op, err)| fail(AuditFailure::open(op, &err)))?;
         prune_to(dir, GENERATIONS)
             .map_err(|prune_err| fail(AuditFailure::prune("open_prune", &prune_err.err)))?;
         let file = open_file(&dir.join(ACTIVE))
@@ -783,7 +778,7 @@ impl AuditLog {
             state: Mutex::new(state),
             last_failure,
             dir: dir.to_owned(),
-            _lock: lock,
+            _lock: held.take().expect("the directory lock was taken above"),
             max_bytes,
             #[cfg(test)]
             fault,

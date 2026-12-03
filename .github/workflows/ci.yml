@@ -26,6 +26,7 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -47,6 +48,18 @@ jobs:
       - name: Refresh ONNX Runtime download
         run: cargo clean -p ort-sys
 
+      # Host integration tests start the TypeScript helpers (tests/forge_helper.rs runs the forge
+      # helper with node), so this job needs the repo's Node and pnpm like the Web & Desktop job.
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26.12.1"
+          cache: pnpm
+
+      - name: Install Node dependencies for host tests
+        run: pnpm install --frozen-lockfile
+
       - name: Check formatting
         run: cargo fmt --check
 
@@ -60,8 +73,9 @@ jobs:
         run: cargo build --locked -p goat2-screen-cell
 
       - name: Run core Rust tests
+        # --no-fail-fast: every failing test binary shows up in one run (any failure still fails the job).
         run: >-
-          cargo test --locked
+          cargo test --locked --no-fail-fast
           -p goat2-contracts
           -p goat2-memory
           -p goat2-mesh
