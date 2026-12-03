@@ -5,6 +5,22 @@ import { projectShellSnapshot } from "./shellProjection.ts";
 const card = (id: string): ThreadCard => ({ id, kind: "human", title: id, projectId: null, botId: null, parent: null, engine: { providerInstanceId: "codex", modelSelection: { instanceId: "codex", model: "model" }, runtimeMode: "full-access", cwd: "/repo" }, engineRef: null, status: "idle", needsYou: null, latestAnswerExcerpt: "", children: { total: 0, running: 0, needsYou: 0 }, followUpMode: "steer", archivedAt: null, updatedAt: "2026-11-01T00:00:00Z", epoch: "epoch", appliedSeq: 1, cardSeq: 1 } as ThreadCard);
 
 describe("GOAT 2 shell method", () => {
+  it("projects the host cwd and worktree mode, and accepts older cards", () => {
+    const current = { ...card("current"), effectiveCwd: "/actual", workspace: { mode: "worktree", root: "/repo", worktreePath: null, branch: null, baseRef: null, managed: true, preparation: null } } as ThreadCard;
+    const [shell, old] = projectShellSnapshot([current, card("old")], [], "host").threads;
+    expect(shell).toMatchObject({ effectiveCwd: "/actual", workspaceMode: "worktree", worktreePath: null });
+    expect(old?.effectiveCwd).toBeUndefined();
+    expect(old?.workspaceMode).toBeUndefined();
+    const encoded = Schema.encodeSync(OrchestrationV2ThreadShellJson)(shell!);
+    expect(Schema.decodeUnknownSync(OrchestrationV2ThreadShellJson)(encoded)).toMatchObject({ effectiveCwd: "/actual", workspaceMode: "worktree" });
+    expect(presentThreadShell(EnvironmentId.make("host"), shell!).source.effectiveCwd).toBe("/actual");
+  });
+  it("keeps a thread whose host cwd is blank and leaves the cwd out", () => {
+    const blank = { ...card("blank"), effectiveCwd: "   " } as ThreadCard;
+    const [shell] = projectShellSnapshot([blank], [], "host").threads;
+    expect(shell?.id).toBe("blank");
+    expect(shell?.effectiveCwd).toBeUndefined();
+  });
   it("skips a card that v1 cannot decode", () => {
     const invalid = { ...card("invalid"), updatedAt: "not-a-date" };
     expect(projectShellSnapshot([invalid, card("valid")], [], "host").threads.map(t => t.id)).toEqual(["valid"]);
@@ -18,6 +34,7 @@ import * as Supervisor from "../connection/supervisor.ts";
 import * as Persistence from "../platform/persistence.ts";
 import * as Loader from "../state/shellSnapshotHttp.ts";
 import { makeEnvironmentShellState } from "../state/shell.ts";
+import { presentThreadShell } from "../state/models.ts";
 import { makeGoat2RpcSession } from "./session.ts";
 import { makeGoat2Wire } from "./wire.ts";
 import {

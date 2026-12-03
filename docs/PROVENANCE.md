@@ -1,5 +1,7 @@
 # Provenance
 
+`apps/mobile/src/state/use-selected-thread-worktree.ts` adapts GOAT 2 web's `apps/web/src/host/threadCwd.ts` at `7c42da712f`: prefer the host's effective cwd and never fall back to the project root for a worktree without a path. The original phone hook was lifted from GOAT 1 `apps/mobile/src/state/use-selected-thread-worktree.ts` @ `064e2b2814d05951c0493410f04582e56ea94243`.
+
 `apps/web/src/v1/components/chat/TimelineUserMessageRow.tsx` adapts GOAT 1 `apps/web/src/components/chat/TimelineUserMessageRow.tsx` @ `916b5ccc1b2`: the GOAT 2 non-git copy-to-composer action uses the existing hover/focus message footer and localized icon tooltip; turn memory is rendered as timeline work instead of below each user message.
 
 ## DF2 fleet update target count (2026-12-03)
