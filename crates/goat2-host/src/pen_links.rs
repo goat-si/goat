@@ -35,6 +35,7 @@ use goat2_fleet::{FleetMachineTelemetry, RelayTrafficCounters};
 use goat2_mesh::connect::DialRank;
 use goat2_mesh::link::{CardConn, CardSource, LinkError, SourceFrame};
 use goat2_mesh::pen::{PenChannel, PenNode, ServiceTarget, SnapshotMember, open_service};
+use goat2_mesh::remote::AttachError;
 use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -431,21 +432,36 @@ pub fn decide(
         Err(refusal) => {
             match &refusal {
                 Refusal::DeviceHeld { holder } => {
-                    tracing::warn!(node, holder = %holder, "mesh hello refused: its device id is bound to another Pen node")
-                }
-                Refusal::NodeChanged { .. } => {
                     tracing::warn!(
                         node,
+                        holder = %holder,
+                        device = %hello.machine.node_id,
+                        "mesh hello refused: device id is already bound to another Pen node"
+                    )
+                }
+                Refusal::NodeChanged { before } => {
+                    tracing::warn!(
+                        node,
+                        before = %before,
+                        device = %hello.machine.node_id,
                         "mesh hello refused: this Pen node presented another device id before"
                     )
                 }
                 Refusal::Full => {
-                    tracing::warn!(node, "mesh hello refused: the binding table is full")
+                    tracing::warn!(
+                        node,
+                        device = %hello.machine.node_id,
+                        "mesh hello refused: the binding table is full"
+                    )
                 }
                 // logged where they happen; not an identity problem, so no alert
                 Refusal::NotSaved => return Decision::Refused(refusal),
                 Refusal::Invalid => {
-                    tracing::warn!(node, "mesh hello refused: it does not make a valid binding");
+                    tracing::warn!(
+                        node,
+                        device = %hello.machine.node_id,
+                        "mesh hello refused: it does not make a valid binding"
+                    );
                     return Decision::Refused(refusal);
                 }
             }
@@ -550,7 +566,7 @@ pub struct PenCardSource {
     transport: Arc<dyn PeerTransport>,
     target: ServiceTarget,
     device: String,
-    alerts: Arc<IdentityAlerts>,
+    link_gen: u64,
     pen_links: Weak<PenLinks>,
 }
 
@@ -559,13 +575,14 @@ pub struct PenCardConn {
     inner: WsConn<PeerIo>,
     pen_links: Weak<PenLinks>,
     pen_node_id: String,
+    link_gen: u64,
     conn_gen: u64,
 }
 
 impl Drop for PenCardConn {
     fn drop(&mut self) {
         if let Some(links) = self.pen_links.upgrade() {
-            links.on_link_disconnected(&self.pen_node_id, self.conn_gen);
+            links.on_link_disconnected(&self.pen_node_id, self.link_gen, self.conn_gen);
         }
     }
 }
@@ -590,37 +607,42 @@ impl CardSource for PenCardSource {
         match read_hello(&mut socket, &check).await {
             Ok(hello) => {
                 let conn = start_cards(socket, after).await?;
-                let conn_gen = if let Some(links) = self.pen_links.upgrade() {
-                    links.on_link_connected(&self.target.node_id, &self.device, hello)
-                } else {
-                    0
+                let Some(links) = self.pen_links.upgrade() else {
+                    return Err(LinkError::Refused);
+                };
+                let Some(conn_gen) = links.on_link_connected(
+                    &self.target.node_id,
+                    &self.device,
+                    self.link_gen,
+                    hello,
+                ) else {
+                    return Err(LinkError::Refused);
                 };
                 Ok(PenCardConn {
                     inner: conn,
                     pen_links: self.pen_links.clone(),
                     pen_node_id: self.target.node_id.clone(),
+                    link_gen: self.link_gen,
                     conn_gen,
                 })
             }
             Err(HelloError::Identity) => {
-                tracing::warn!(node = %self.target.node_id, "mesh hello refused: the node named another device id");
-                self.alerts.raise(
-                    &self.target.node_id,
-                    &self.device,
-                    Refusal::NodeChanged {
-                        before: self.device.clone(),
-                    },
-                    None,
-                );
                 if let Some(links) = self.pen_links.upgrade() {
-                    links.on_link_identity_refused(&self.target.node_id);
+                    links.on_card_identity_refused(
+                        &self.target.node_id,
+                        &self.device,
+                        self.link_gen,
+                    );
                 }
                 Err(LinkError::Refused)
             }
             Err(HelloError::Version) => {
-                tracing::warn!(node = %self.target.node_id, "mesh hello refused: protocol version mismatch");
                 if let Some(links) = self.pen_links.upgrade() {
-                    links.on_link_version_mismatch(&self.target.node_id);
+                    links.on_card_version_mismatch(
+                        &self.target.node_id,
+                        &self.device,
+                        self.link_gen,
+                    );
                 }
                 Err(LinkError::Refused)
             }
@@ -819,6 +841,7 @@ impl Drop for PendingMuxGuard<'_> {
 /// One persistent multiplexed WebSocket stream to a remote peer's `/mesh/mux` endpoint.
 struct MuxPeerConn {
     hello: PeerHello,
+    member_gen: u64,
     req_tx: tokio::sync::mpsc::Sender<String>,
     pending: Arc<Mutex<PendingMuxMap>>,
     closed: Arc<AtomicBool>,
@@ -832,6 +855,7 @@ impl MuxPeerConn {
     fn from_socket(
         socket: tokio_tungstenite::WebSocketStream<PeerIo>,
         hello: PeerHello,
+        member_gen: u64,
         seq: u64,
     ) -> Arc<Self> {
         let (mut sink, mut stream) = socket.split();
@@ -888,6 +912,7 @@ impl MuxPeerConn {
 
         Arc::new(Self {
             hello,
+            member_gen,
             req_tx,
             pending,
             closed,
@@ -971,9 +996,13 @@ impl Drop for MuxPeerConn {
 struct MuxPoolState {
     conns: HashMap<String, Arc<MuxPeerConn>>,
     dial_locks: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
-    /// Active mesh member Pen node ids mirrored from `sync()` (cleared on `stop()`),
-    /// checked atomically under `mux_pool` lock before inserting a newly dialed mux stream.
-    active_members: HashSet<String>,
+    /// Per-peer monotonic generation bumped on close, departure, or stop so an in-flight dial
+    /// cannot insert a pre-invalidation stream into `conns`.
+    peer_gen: HashMap<String, u64>,
+    /// Active mesh member Pen node ids and their current `member_gen` mirrored from `sync()` /
+    /// `restart_members()` (cleared on `stop()`), checked atomically under `mux_pool` lock on
+    /// every pool read, removal, insertion, and `legacy_no_mux` update.
+    active_members: HashMap<String, u64>,
     /// Peers known not to support `/mesh/mux` (refused `/mesh/mux` or hello lacked `mux/1`),
     /// avoiding two dials per status refresh on older peers.
     legacy_no_mux: HashSet<String>,
@@ -994,6 +1023,9 @@ pub struct PenLinks {
     on_change: Option<ChangeHook>,
     config: PenLinksConfig,
     activity_seq: AtomicU64,
+    /// Monotonic generation counter shared across all member incarnations, link attachments,
+    /// and connections so leave/rejoin can never reuse an older generation tuple.
+    next_gen: AtomicU64,
     interests: Mutex<InterestState>,
     /// Folded wanted machines keyed by Pen node id (docs/design/remote-commands.md §1).
     wanted_tx: watch::Sender<BTreeMap<String, MachineInterest>>,
@@ -1011,12 +1043,24 @@ pub struct PenLinks {
     /// Live Pen peer capability access table for fail-closed outbound `/mesh/memory` gating.
     peer_access: Mutex<Option<Arc<crate::ws::peer::PeerAccess>>>,
     reaper_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Serializes link lifecycle transitions (`sync`, `reconcile_links`, `evict_idle_links`,
+    /// `forget`, `trust`, `stop`) so `has_link` checks, `wanted_tx` updates, detaches, and
+    /// `attach_link` calls never race across concurrent UI / phone / snapshot tasks.
+    reconcile_lock: Mutex<()>,
+    /// Set once `stop()` begins so late callers never attach zombie links into shared `RemoteLinks`.
+    stopped: AtomicBool,
 }
 
 struct Member {
     info: SnapshotMember,
     task: tokio::task::JoinHandle<()>,
     connected: bool,
+    /// Unique incarnation id allocated from `PenLinks::next_gen` whenever a member joins, rotates
+    /// its Noise key, or restarts after forget/trust, fencing stale probes and in-flight RPCs.
+    member_gen: u64,
+    /// Monotonic attachment generation allocated from `PenLinks::next_gen` on every attach/detach/
+    /// forget/trust so an aborted `PenCardSource` task can never clobber a newer link's state.
+    link_gen: u64,
     conn_gen: u64,
     last_hello: Option<PeerHello>,
     last_seen_at: Option<String>,
@@ -1102,6 +1146,7 @@ impl PenLinks {
             on_change,
             config,
             activity_seq: AtomicU64::new(1),
+            next_gen: AtomicU64::new(1),
             interests: Mutex::new(InterestState::default()),
             wanted_tx: watch::channel(BTreeMap::new()).0,
             state_tx: watch::channel(0u64).0,
@@ -1114,6 +1159,8 @@ impl PenLinks {
             lru_evictions: AtomicU64::new(0),
             peer_access: Mutex::new(None),
             reaper_task: Mutex::new(None),
+            reconcile_lock: Mutex::new(()),
+            stopped: AtomicBool::new(false),
         });
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let interval = config
@@ -1145,6 +1192,10 @@ impl PenLinks {
         self.activity_seq.fetch_add(1, Ordering::Relaxed)
     }
 
+    fn next_gen(&self) -> u64 {
+        self.next_gen.fetch_add(1, Ordering::Relaxed)
+    }
+
     fn touch_member_activity(&self, pen_node_id: &str) -> u64 {
         let seq = self.next_activity_seq();
         let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
@@ -1158,7 +1209,15 @@ impl PenLinks {
     fn close_mux_peer(&self, pen_node_id: &str) -> bool {
         let removed = {
             let mut pool = self.mux_pool.lock().unwrap_or_else(|p| p.into_inner());
-            pool.dial_locks.remove(pen_node_id);
+            let gen_entry = pool.peer_gen.entry(pen_node_id.to_owned()).or_insert(0);
+            *gen_entry = gen_entry.wrapping_add(1);
+            if pool
+                .dial_locks
+                .get(pen_node_id)
+                .is_some_and(|l| Arc::strong_count(l) == 1)
+            {
+                pool.dial_locks.remove(pen_node_id);
+            }
             pool.legacy_no_mux.remove(pen_node_id);
             pool.conns.remove(pen_node_id)
         };
@@ -1169,6 +1228,9 @@ impl PenLinks {
         let drained: Vec<_> = {
             let mut pool = self.mux_pool.lock().unwrap_or_else(|p| p.into_inner());
             pool.stopped = true;
+            for gen_entry in pool.peer_gen.values_mut() {
+                *gen_entry = gen_entry.wrapping_add(1);
+            }
             pool.active_members.clear();
             pool.legacy_no_mux.clear();
             pool.dial_locks.clear();
@@ -1402,76 +1464,118 @@ impl PenLinks {
     /// Follow the mesh's members: a new member gets its probe task, one that left loses its link and alert (its binding
     /// stays, see the module doc).
     pub fn sync(self: &Arc<Self>, members: &[SnapshotMember]) {
-        let (gone, current_nodes) = {
-            let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
-            let now: HashMap<&str, &SnapshotMember> = members
-                .iter()
-                .filter(|m| m.node_id != self.self_id)
-                .map(|m| (m.node_id.as_str(), m))
-                .collect();
-            let gone: Vec<String> = held
-                .keys()
-                .filter(|n| !now.contains_key(n.as_str()))
-                .cloned()
-                .collect();
-            for node in &gone {
-                if let Some(m) = held.remove(node) {
-                    m.task.abort();
-                    if let Some(st) = m.status_task {
-                        st.abort();
+        {
+            let _reconcile = self
+                .reconcile_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if self.stopped.load(Ordering::SeqCst) {
+                return;
+            }
+            let (gone, rotated, current_nodes) = {
+                let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+                let now: HashMap<&str, &SnapshotMember> = members
+                    .iter()
+                    .filter(|m| m.node_id != self.self_id)
+                    .map(|m| (m.node_id.as_str(), m))
+                    .collect();
+                let gone: Vec<String> = held
+                    .keys()
+                    .filter(|n| !now.contains_key(n.as_str()))
+                    .cloned()
+                    .collect();
+                for node in &gone {
+                    if let Some(m) = held.remove(node) {
+                        m.task.abort();
+                        if let Some(st) = m.status_task {
+                            st.abort();
+                        }
+                    }
+                    if let Some(device) = self.bindings.device_of(node) {
+                        self.links.remove(&device);
+                    }
+                    self.alerts.clear(node);
+                }
+                let mut rotated: Vec<String> = Vec::new();
+                for (node, info) in now {
+                    if let Some(existing) = held.get_mut(node) {
+                        let key_changed = existing.info.noise_pub != info.noise_pub;
+                        existing.info = info.clone();
+                        if key_changed {
+                            existing.member_gen = self.next_gen();
+                            existing.link_gen = self.next_gen();
+                            existing.connected = false;
+                            existing.task.abort();
+                            existing.task = tokio::spawn(member(
+                                Arc::downgrade(self),
+                                info.clone(),
+                                existing.member_gen,
+                            ));
+                            if let Some(device) = self.bindings.device_of(node) {
+                                self.links.remove(&device);
+                            }
+                            rotated.push(node.to_owned());
+                        }
+                    } else {
+                        let seq = self.next_activity_seq();
+                        let member_gen = self.next_gen();
+                        let link_gen = self.next_gen();
+                        let task =
+                            tokio::spawn(member(Arc::downgrade(self), info.clone(), member_gen));
+                        held.insert(
+                            node.to_owned(),
+                            Member {
+                                info: info.clone(),
+                                task,
+                                connected: false,
+                                member_gen,
+                                link_gen,
+                                conn_gen: 0,
+                                last_hello: None,
+                                last_seen_at: None,
+                                last_status: None,
+                                version_mismatch: false,
+                                status_task: None,
+                                last_activity_at: std::time::Instant::now(),
+                                last_activity_seq: seq,
+                            },
+                        );
                     }
                 }
-                if let Some(device) = self.bindings.device_of(node) {
-                    self.links.remove(&device);
+                let current_nodes: HashMap<String, u64> = held
+                    .iter()
+                    .map(|(k, m)| (k.clone(), m.member_gen))
+                    .collect();
+                (gone, rotated, current_nodes)
+            };
+            let mut dropped_conns: Vec<Arc<MuxPeerConn>> = Vec::new();
+            {
+                let mut pool = self.mux_pool.lock().unwrap_or_else(|p| p.into_inner());
+                if !pool.stopped {
+                    pool.active_members = current_nodes;
                 }
-                self.alerts.clear(node);
-            }
-            for (node, info) in now {
-                if let Some(existing) = held.get_mut(node) {
-                    existing.info = info.clone();
-                } else {
-                    let seq = self.next_activity_seq();
-                    let task = tokio::spawn(member(Arc::downgrade(self), info.clone()));
-                    held.insert(
-                        node.to_owned(),
-                        Member {
-                            info: info.clone(),
-                            task,
-                            connected: false,
-                            conn_gen: 0,
-                            last_hello: None,
-                            last_seen_at: None,
-                            last_status: None,
-                            version_mismatch: false,
-                            status_task: None,
-                            last_activity_at: std::time::Instant::now(),
-                            last_activity_seq: seq,
-                        },
-                    );
-                }
-            }
-            let current_nodes: HashSet<String> = held.keys().cloned().collect();
-            (gone, current_nodes)
-        };
-        let mut dropped_conns: Vec<Arc<MuxPeerConn>> = Vec::new();
-        {
-            let mut pool = self.mux_pool.lock().unwrap_or_else(|p| p.into_inner());
-            if !pool.stopped {
-                pool.active_members = current_nodes;
-            }
-            for node in &gone {
-                pool.dial_locks.remove(node);
-                pool.legacy_no_mux.remove(node);
-                if let Some(conn) = pool.conns.remove(node) {
-                    dropped_conns.push(conn);
+                for node in gone.iter().chain(rotated.iter()) {
+                    let gen_entry = pool.peer_gen.entry(node.clone()).or_insert(0);
+                    *gen_entry = gen_entry.wrapping_add(1);
+                    if pool
+                        .dial_locks
+                        .get(node)
+                        .is_some_and(|l| Arc::strong_count(l) == 1)
+                    {
+                        pool.dial_locks.remove(node);
+                    }
+                    pool.legacy_no_mux.remove(node);
+                    if let Some(conn) = pool.conns.remove(node) {
+                        dropped_conns.push(conn);
+                    }
                 }
             }
+            drop(dropped_conns);
+            for node in gone.iter().chain(rotated.iter()) {
+                self.record_connection_disconnected(node);
+            }
+            self.reconcile_links_locked();
         }
-        drop(dropped_conns);
-        for node in &gone {
-            self.record_connection_disconnected(node);
-        }
-        self.reconcile_links();
         self.notify_change();
     }
 
@@ -1486,7 +1590,6 @@ impl PenLinks {
         let (pen_node_id, _info) = self
             .resolve_authorized_member(device_id)
             .ok_or(MachineOpError::NotFound)?;
-        let already_linked = self.links.has_link(device_id);
         {
             let mut interests = self.interests.lock().unwrap_or_else(|p| p.into_inner());
             if conn_alive.is_some_and(|alive| !alive.load(Ordering::SeqCst)) {
@@ -1498,7 +1601,7 @@ impl PenLinks {
         // Subscribe to state changes BEFORE reconciling so we never miss a fast connect transition.
         let mut state_rx = self.state_tx.subscribe();
         state_rx.borrow_and_update();
-        self.reconcile_links();
+        let already_linked = self.reconcile_links_preserving_existing(device_id);
         self.notify_change();
 
         // Already connected -> reuse the authenticated link immediately; fetch status if missing.
@@ -1560,7 +1663,6 @@ impl PenLinks {
         let (pen_node_id, _info) = self
             .resolve_authorized_member(device_id)
             .ok_or(MachineOpError::NotFound)?;
-        let already_linked = self.links.has_link(device_id);
         {
             let mut interests = self.interests.lock().unwrap_or_else(|p| p.into_inner());
             if conn_alive.is_some_and(|alive| !alive.load(Ordering::SeqCst)) {
@@ -1571,7 +1673,7 @@ impl PenLinks {
         if matches!(level, MachineInterest::Focus | MachineInterest::Visible) {
             self.touch_member_activity(&pen_node_id);
         }
-        self.reconcile_links();
+        let already_linked = self.reconcile_links_preserving_existing(device_id);
         // If elevated and a link ALREADY existed but is backing off, wake it immediately without detaching.
         if already_linked
             && matches!(level, MachineInterest::Focus | MachineInterest::Visible)
@@ -1693,7 +1795,10 @@ impl PenLinks {
         device_id: &str,
         count_as_activity: bool,
     ) -> Result<PeerHostStatus, PeerStatusError> {
-        let (target, known_no_mux) = {
+        if self.stopped.load(Ordering::SeqCst) {
+            return Err(PeerStatusError::NotFound);
+        }
+        let (target, member_gen, known_no_mux) = {
             let held = self.members.lock().unwrap_or_else(|p| p.into_inner());
             let Some(m) = held.get(pen_node_id) else {
                 return Err(PeerStatusError::NotFound);
@@ -1707,10 +1812,13 @@ impl PenLinks {
                     node_id: m.info.node_id.clone(),
                     noise_pub: m.info.noise_pub.clone(),
                 },
+                m.member_gen,
                 known_no_mux,
             )
         };
-        if self.bindings.node_of(device_id).as_deref() != Some(pen_node_id) {
+        if self.bindings.node_of(device_id).as_deref() != Some(pen_node_id)
+            || self.alerts.claimed(pen_node_id).is_some()
+        {
             return Err(PeerStatusError::NotFound);
         }
         if count_as_activity {
@@ -1718,14 +1826,20 @@ impl PenLinks {
         }
         if known_no_mux {
             let mut pool = self.mux_pool.lock().unwrap_or_else(|p| p.into_inner());
-            if !pool.stopped && pool.active_members.contains(pen_node_id) {
+            if !pool.stopped && pool.active_members.get(pen_node_id).copied() == Some(member_gen) {
                 pool.legacy_no_mux.insert(pen_node_id.to_owned());
             }
         }
         let deadline = tokio::time::Instant::now() + HOST_STATUS_RPC_TIMEOUT;
         let run = async {
             match self
-                .fetch_host_status_via_mux(pen_node_id, device_id, &target, count_as_activity)
+                .fetch_host_status_via_mux(
+                    pen_node_id,
+                    device_id,
+                    member_gen,
+                    &target,
+                    count_as_activity,
+                )
                 .await
             {
                 Ok(status) => Ok(status),
@@ -1733,6 +1847,7 @@ impl PenLinks {
                     self.fetch_host_status_legacy(
                         pen_node_id,
                         device_id,
+                        member_gen,
                         &target,
                         count_as_activity,
                     )
@@ -1754,64 +1869,93 @@ impl PenLinks {
         self: &Arc<Self>,
         pen_node_id: &str,
         device_id: &str,
+        member_gen: u64,
         target: &ServiceTarget,
     ) -> Result<(Arc<MuxPeerConn>, bool), MuxFetchOutcome> {
         // Fast path: reuse an already open, healthy persistent mux stream without taking the dial lock.
         let dial_lock = {
             let mut pool = self.mux_pool.lock().unwrap_or_else(|p| p.into_inner());
-            if pool.stopped || !pool.active_members.contains(pen_node_id) {
+            if pool.stopped
+                || pool.active_members.get(pen_node_id).copied() != Some(member_gen)
+                || self.bindings.node_of(device_id).as_deref() != Some(pen_node_id)
+                || self.alerts.claimed(pen_node_id).is_some()
+            {
                 return Err(MuxFetchOutcome::Error(PeerStatusError::NotFound));
             }
             if pool.legacy_no_mux.contains(pen_node_id) {
                 return Err(MuxFetchOutcome::FallbackLegacy);
             }
+            let mut drop_stale: Option<Arc<MuxPeerConn>> = None;
             if let Some(existing) = pool.conns.get(pen_node_id) {
-                if !existing.is_closed() {
+                if !existing.is_closed()
+                    && existing.hello.machine.node_id == device_id
+                    && existing.member_gen == member_gen
+                {
                     let conn = existing.clone();
                     drop(pool);
                     self.mux_reuses.fetch_add(1, Ordering::Relaxed);
                     return Ok((conn, true));
                 }
-                pool.conns.remove(pen_node_id);
+                drop_stale = pool.conns.remove(pen_node_id);
             }
-            pool.dial_locks
+            let lock = pool
+                .dial_locks
                 .entry(pen_node_id.to_owned())
                 .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-                .clone()
+                .clone();
+            drop(pool);
+            drop(drop_stale);
+            lock
         };
 
         // Single-flight dial per peer so concurrent callers share ONE persistent stream.
         let _dial_guard = dial_lock.lock().await;
 
         // Re-check pool in case an earlier concurrent dialer already established the stream,
-        // marked the peer legacy, or membership/session ended.
-        {
+        // marked the peer legacy, or membership/generation/session ended.
+        let gen_before = {
             let mut pool = self.mux_pool.lock().unwrap_or_else(|p| p.into_inner());
-            if pool.stopped || !pool.active_members.contains(pen_node_id) {
+            if pool.stopped
+                || pool.active_members.get(pen_node_id).copied() != Some(member_gen)
+                || self.bindings.node_of(device_id).as_deref() != Some(pen_node_id)
+                || self.alerts.claimed(pen_node_id).is_some()
+            {
                 return Err(MuxFetchOutcome::Error(PeerStatusError::NotFound));
             }
             if pool.legacy_no_mux.contains(pen_node_id) {
                 return Err(MuxFetchOutcome::FallbackLegacy);
             }
+            let mut drop_stale: Option<Arc<MuxPeerConn>> = None;
             if let Some(existing) = pool.conns.get(pen_node_id) {
-                if !existing.is_closed() {
+                if !existing.is_closed()
+                    && existing.hello.machine.node_id == device_id
+                    && existing.member_gen == member_gen
+                {
                     let conn = existing.clone();
                     drop(pool);
                     self.mux_reuses.fetch_add(1, Ordering::Relaxed);
                     return Ok((conn, true));
                 }
-                pool.conns.remove(pen_node_id);
+                drop_stale = pool.conns.remove(pen_node_id);
             }
-        }
+            let gen_now = pool.peer_gen.get(pen_node_id).copied().unwrap_or(0);
+            drop(pool);
+            drop(drop_stale);
+            gen_now
+        };
 
         let _slot = self.links.gate().admit(DialRank::Direct).await;
         let mut socket = match dial_path(&self.transport, target, PEER_MUX_PATH).await {
             Ok(s) => s,
             Err(LinkError::Refused) => {
                 let mut pool = self.mux_pool.lock().unwrap_or_else(|p| p.into_inner());
-                if !pool.stopped && pool.active_members.contains(pen_node_id) {
-                    pool.legacy_no_mux.insert(pen_node_id.to_owned());
+                if pool.stopped
+                    || pool.active_members.get(pen_node_id).copied() != Some(member_gen)
+                    || pool.peer_gen.get(pen_node_id).copied().unwrap_or(0) != gen_before
+                {
+                    return Err(MuxFetchOutcome::Error(PeerStatusError::NotFound));
                 }
+                pool.legacy_no_mux.insert(pen_node_id.to_owned());
                 return Err(MuxFetchOutcome::FallbackLegacy);
             }
             Err(e) => {
@@ -1826,20 +1970,16 @@ impl PenLinks {
         let hello = match read_hello(&mut socket, &check).await {
             Ok(hello) => hello,
             Err(HelloError::Identity) => {
-                tracing::warn!(node = %pen_node_id, "mux peer hello refused: device id mismatch");
-                self.alerts.raise(
+                self.on_rpc_identity_refused(
                     pen_node_id,
                     device_id,
-                    Refusal::NodeChanged {
-                        before: device_id.to_owned(),
-                    },
-                    None,
+                    member_gen,
+                    "mux peer hello refused: device id mismatch",
                 );
-                self.on_link_identity_refused(pen_node_id);
                 return Err(MuxFetchOutcome::Error(PeerStatusError::IdentityMismatch));
             }
             Err(HelloError::Version) => {
-                self.on_link_version_mismatch(pen_node_id);
+                self.on_rpc_version_mismatch(pen_node_id, device_id, member_gen);
                 return Err(MuxFetchOutcome::Error(PeerStatusError::VersionMismatch));
             }
             Err(e) => {
@@ -1850,18 +1990,33 @@ impl PenLinks {
         };
 
         let seq = self.next_activity_seq();
-        let conn = MuxPeerConn::from_socket(socket, hello, seq);
+        let conn = MuxPeerConn::from_socket(socket, hello, member_gen, seq);
         let focus_nodes = self.focus_pen_nodes();
         let mut evicted_conns: Vec<Arc<MuxPeerConn>> = Vec::new();
         {
             let mut pool = self.mux_pool.lock().unwrap_or_else(|p| p.into_inner());
-            if pool.stopped || !pool.active_members.contains(pen_node_id) {
+            if pool.stopped
+                || pool.active_members.get(pen_node_id).copied() != Some(member_gen)
+                || pool.peer_gen.get(pen_node_id).copied().unwrap_or(0) != gen_before
+                || self.bindings.node_of(device_id).as_deref() != Some(pen_node_id)
+                || self.alerts.claimed(pen_node_id).is_some()
+            {
                 drop(pool);
                 drop(conn);
                 return Err(MuxFetchOutcome::Error(PeerStatusError::NotFound));
             }
             pool.legacy_no_mux.remove(pen_node_id);
-            pool.conns.retain(|_, c| !c.is_closed());
+            let closed_nodes: Vec<String> = pool
+                .conns
+                .iter()
+                .filter(|(_, c)| c.is_closed())
+                .map(|(k, _)| k.clone())
+                .collect();
+            for node in closed_nodes {
+                if let Some(removed) = pool.conns.remove(&node) {
+                    evicted_conns.push(removed);
+                }
+            }
             if self.config.max_active_links > 0 {
                 while pool.conns.len() >= self.config.max_active_links
                     && !pool.conns.contains_key(pen_node_id)
@@ -1885,10 +2040,12 @@ impl PenLinks {
                         evicted_conns.push(removed);
                     }
                 }
-                pool.conns.insert(pen_node_id.to_owned(), conn.clone());
+                if let Some(prev) = pool.conns.insert(pen_node_id.to_owned(), conn.clone()) {
+                    evicted_conns.push(prev);
+                }
             }
         }
-        let evicted_count = evicted_conns.len();
+        let evicted_count = evicted_conns.iter().filter(|c| !c.is_closed()).count();
         drop(evicted_conns);
         if evicted_count > 0 {
             self.lru_evictions
@@ -1902,12 +2059,13 @@ impl PenLinks {
         self: &Arc<Self>,
         pen_node_id: &str,
         device_id: &str,
+        member_gen: u64,
         target: &ServiceTarget,
         count_as_activity: bool,
     ) -> Result<PeerHostStatus, MuxFetchOutcome> {
         for attempt in 0..2 {
             let (conn, reused) = self
-                .get_or_dial_mux_conn(pen_node_id, device_id, target)
+                .get_or_dial_mux_conn(pen_node_id, device_id, member_gen, target)
                 .await?;
             let seq = if count_as_activity {
                 self.touch_member_activity(pen_node_id)
@@ -1933,28 +2091,26 @@ impl PenLinks {
                     };
                     // Defense-in-depth: payload machine id must match the bound device id verified in mesh_hello.
                     if status.machine.node_id != device_id {
-                        tracing::warn!(node = %pen_node_id, "mux host_status payload machine id did not match bound device id");
-                        self.close_mux_peer(pen_node_id);
-                        self.alerts.raise(
+                        self.on_rpc_identity_refused(
                             pen_node_id,
                             device_id,
-                            Refusal::NodeChanged {
-                                before: device_id.to_owned(),
-                            },
-                            None,
+                            member_gen,
+                            "mux host_status payload machine id did not match bound device id",
                         );
-                        self.on_link_identity_refused(pen_node_id);
                         return Err(MuxFetchOutcome::Error(PeerStatusError::IdentityMismatch));
                     }
-                    self.record_host_status(
+                    if !self.record_host_status(
                         pen_node_id,
                         device_id,
+                        member_gen,
                         conn.hello.clone(),
                         &status,
                         bytes_in,
                         bytes_out,
                         count_as_activity,
-                    );
+                    ) {
+                        return Err(MuxFetchOutcome::Error(PeerStatusError::NotFound));
+                    }
                     return Ok(status);
                 }
                 Err(PeerStatusError::Unreachable(reason)) => {
@@ -1989,6 +2145,7 @@ impl PenLinks {
         self: &Arc<Self>,
         pen_node_id: &str,
         device_id: &str,
+        member_gen: u64,
         target: &ServiceTarget,
         count_as_activity: bool,
     ) -> Result<PeerHostStatus, PeerStatusError> {
@@ -2002,20 +2159,16 @@ impl PenLinks {
         let hello = match read_hello(&mut socket, &check).await {
             Ok(hello) => hello,
             Err(HelloError::Identity) => {
-                tracing::warn!(node = %pen_node_id, "host_status peer hello refused: device id mismatch");
-                self.alerts.raise(
+                self.on_rpc_identity_refused(
                     pen_node_id,
                     device_id,
-                    Refusal::NodeChanged {
-                        before: device_id.to_owned(),
-                    },
-                    None,
+                    member_gen,
+                    "host_status peer hello refused: device id mismatch",
                 );
-                self.on_link_identity_refused(pen_node_id);
                 return Err(PeerStatusError::IdentityMismatch);
             }
             Err(HelloError::Version) => {
-                self.on_link_version_mismatch(pen_node_id);
+                self.on_rpc_version_mismatch(pen_node_id, device_id, member_gen);
                 return Err(PeerStatusError::VersionMismatch);
             }
             Err(e) => return Err(PeerStatusError::Unreachable(e.to_string())),
@@ -2041,28 +2194,58 @@ impl PenLinks {
         })?;
         // Defense-in-depth: payload machine id must match the bound device id verified in mesh_hello.
         if status.machine.node_id != device_id {
-            tracing::warn!(node = %pen_node_id, "host_status payload machine id did not match bound device id");
-            self.alerts.raise(
+            self.on_rpc_identity_refused(
                 pen_node_id,
                 device_id,
-                Refusal::NodeChanged {
-                    before: device_id.to_owned(),
-                },
-                None,
+                member_gen,
+                "host_status payload machine id did not match bound device id",
             );
-            self.on_link_identity_refused(pen_node_id);
             return Err(PeerStatusError::IdentityMismatch);
         }
-        self.record_host_status(
+        if !self.record_host_status(
             pen_node_id,
             device_id,
+            member_gen,
             hello,
             &status,
             payload_bytes,
             0,
             count_as_activity,
-        );
+        ) {
+            return Err(PeerStatusError::NotFound);
+        }
         Ok(status)
+    }
+
+    /// Caller must hold `self.reconcile_lock`.
+    fn is_valid_rpc_incarnation_locked(
+        &self,
+        pen_node_id: &str,
+        device_id: &str,
+        member_gen: u64,
+    ) -> bool {
+        !self.stopped.load(Ordering::SeqCst)
+            && self.bindings.node_of(device_id).as_deref() == Some(pen_node_id)
+            && self.alerts.claimed(pen_node_id).is_none()
+            && self
+                .members
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(pen_node_id)
+                .is_some_and(|m| m.member_gen == member_gen)
+    }
+
+    fn is_valid_rpc_incarnation(
+        &self,
+        pen_node_id: &str,
+        device_id: &str,
+        member_gen: u64,
+    ) -> bool {
+        let _reconcile = self
+            .reconcile_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        self.is_valid_rpc_incarnation_locked(pen_node_id, device_id, member_gen)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2070,33 +2253,28 @@ impl PenLinks {
         &self,
         pen_node_id: &str,
         device_id: &str,
+        member_gen: u64,
         hello: PeerHello,
         status: &PeerHostStatus,
         bytes_in: u64,
         bytes_out: u64,
         count_as_activity: bool,
-    ) {
-        let reported_relay_url = status
-            .relay_telemetry
-            .as_deref()
-            .and_then(|t| t.active_relay_url.clone());
-        // Record status frame bytes without trusting an unverified remote self-report to
-        // mark the local transport link as relayed.
-        self.record_relay_traffic(pen_node_id, bytes_in, bytes_out, None);
-        self.record_reported_relay_url(pen_node_id, reported_relay_url);
-        if let Some(reported_drain) = status.drain_state {
-            let mut map = self.drain_states.lock().unwrap_or_else(|p| p.into_inner());
-            if reported_drain == DrainState::Active {
-                map.remove(device_id);
-            } else {
-                map.insert(device_id.to_owned(), reported_drain);
-            }
-        }
+    ) -> bool {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let seq = count_as_activity.then(|| self.next_activity_seq());
-        {
-            let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(m) = held.get_mut(pen_node_id) {
+        let recorded = {
+            let _reconcile = self
+                .reconcile_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if !self.is_valid_rpc_incarnation_locked(pen_node_id, device_id, member_gen) {
+                return false;
+            }
+            {
+                let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+                let Some(m) = held.get_mut(pen_node_id) else {
+                    return false;
+                };
                 m.last_hello = Some(hello);
                 m.last_seen_at = Some(now);
                 m.last_status = Some(status.clone());
@@ -2106,8 +2284,28 @@ impl PenLinks {
                     m.last_activity_seq = seq;
                 }
             }
+            let reported_relay_url = status
+                .relay_telemetry
+                .as_deref()
+                .and_then(|t| t.active_relay_url.clone());
+            // Record status frame bytes without trusting an unverified remote self-report to
+            // mark the local transport link as relayed.
+            self.record_relay_traffic(pen_node_id, bytes_in, bytes_out, None);
+            self.record_reported_relay_url(pen_node_id, reported_relay_url);
+            if let Some(reported_drain) = status.drain_state {
+                let mut map = self.drain_states.lock().unwrap_or_else(|p| p.into_inner());
+                if reported_drain == DrainState::Active {
+                    map.remove(device_id);
+                } else {
+                    map.insert(device_id.to_owned(), reported_drain);
+                }
+            }
+            true
+        };
+        if recorded {
+            self.notify_change();
         }
-        self.notify_change();
+        recorded
     }
 
     fn focus_pen_nodes(&self) -> HashSet<String> {
@@ -2141,17 +2339,25 @@ impl PenLinks {
         device_id: &str,
         refresh: bool,
     ) -> Result<PeerHostUsage, PeerStatusError> {
-        let target = {
+        if self.stopped.load(Ordering::SeqCst) {
+            return Err(PeerStatusError::NotFound);
+        }
+        let (target, member_gen) = {
             let held = self.members.lock().unwrap_or_else(|p| p.into_inner());
             let Some(m) = held.get(pen_node_id) else {
                 return Err(PeerStatusError::NotFound);
             };
-            ServiceTarget {
-                node_id: m.info.node_id.clone(),
-                noise_pub: m.info.noise_pub.clone(),
-            }
+            (
+                ServiceTarget {
+                    node_id: m.info.node_id.clone(),
+                    noise_pub: m.info.noise_pub.clone(),
+                },
+                m.member_gen,
+            )
         };
-        if self.bindings.node_of(device_id).as_deref() != Some(pen_node_id) {
+        if self.bindings.node_of(device_id).as_deref() != Some(pen_node_id)
+            || self.alerts.claimed(pen_node_id).is_some()
+        {
             return Err(PeerStatusError::NotFound);
         }
         let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
@@ -2166,20 +2372,16 @@ impl PenLinks {
             let hello = match read_hello(&mut socket, &check).await {
                 Ok(hello) => hello,
                 Err(HelloError::Identity) => {
-                    tracing::warn!(node = %pen_node_id, "usage peer hello refused: device id mismatch");
-                    self.alerts.raise(
+                    self.on_rpc_identity_refused(
                         pen_node_id,
                         device_id,
-                        Refusal::NodeChanged {
-                            before: device_id.to_owned(),
-                        },
-                        None,
+                        member_gen,
+                        "usage peer hello refused: device id mismatch",
                     );
-                    self.on_link_identity_refused(pen_node_id);
                     return Err(PeerStatusError::IdentityMismatch);
                 }
                 Err(HelloError::Version) => {
-                    self.on_link_version_mismatch(pen_node_id);
+                    self.on_rpc_version_mismatch(pen_node_id, device_id, member_gen);
                     return Err(PeerStatusError::VersionMismatch);
                 }
                 Err(e) => return Err(PeerStatusError::Unreachable(e.to_string())),
@@ -2210,17 +2412,16 @@ impl PenLinks {
                 )
             })?;
             if usage.machine.node_id != device_id {
-                tracing::warn!(node = %pen_node_id, "usage payload machine id did not match bound device id");
-                self.alerts.raise(
+                self.on_rpc_identity_refused(
                     pen_node_id,
                     device_id,
-                    Refusal::NodeChanged {
-                        before: device_id.to_owned(),
-                    },
-                    None,
+                    member_gen,
+                    "usage payload machine id did not match bound device id",
                 );
-                self.on_link_identity_refused(pen_node_id);
                 return Err(PeerStatusError::IdentityMismatch);
+            }
+            if !self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) {
+                return Err(PeerStatusError::NotFound);
             }
             Ok(usage)
         };
@@ -2396,25 +2597,36 @@ impl PenLinks {
     /// node may bind it again for [FORGET_HOLD], which its next hello does. Never moves a device id to another node.
     /// False when no such device id is bound.
     pub fn forget(self: &Arc<Self>, device: &str) -> bool {
-        let Some(node) = self.bindings.forget_device(device) else {
-            return false;
-        };
-        self.links.remove(device);
-        self.close_mux_peer(&node);
         {
-            let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(m) = held.get_mut(&node) {
-                m.connected = false;
-                m.last_hello = None;
-                m.last_status = None;
-                m.version_mismatch = false;
-                if let Some(st) = m.status_task.take() {
-                    st.abort();
+            let _reconcile = self
+                .reconcile_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if self.stopped.load(Ordering::SeqCst) {
+                return false;
+            }
+            let Some(node) = self.bindings.forget_device(device) else {
+                return false;
+            };
+            self.links.remove(device);
+            self.close_mux_peer(&node);
+            {
+                let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(m) = held.get_mut(&node) {
+                    m.link_gen = self.next_gen();
+                    m.connected = false;
+                    m.last_hello = None;
+                    m.last_status = None;
+                    m.version_mismatch = false;
+                    if let Some(st) = m.status_task.take() {
+                        st.abort();
+                    }
                 }
             }
+            self.record_connection_disconnected(&node);
+            self.restart_members(&[node.as_str()]);
+            self.reconcile_links_locked();
         }
-        self.record_connection_disconnected(&node);
-        self.restart_members(&[node.as_str()]);
         self.notify_change();
         true
     }
@@ -2422,38 +2634,48 @@ impl PenLinks {
     /// trust_machine: bind the device id the person saw to the refused node, if that is still what the node claims
     /// and the device id is still bound to another node (else Changed; NoAlert without an alert for the node).
     pub fn trust(self: &Arc<Self>, pen_node: &str, device: &str) -> Trust {
-        let Some(claimed) = self.alerts.claimed(pen_node) else {
-            return Trust::NoAlert;
-        };
-        let holder = self.bindings.node_of(device);
-        if claimed != device || holder.is_none() || holder.as_deref() == Some(pen_node) {
-            return Trust::Changed;
-        }
-        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        self.bindings.rebind(device, pen_node, &now);
-        self.alerts.clear(pen_node);
-        self.links.remove(device);
-        self.close_mux_peer(pen_node);
-        if let Some(former) = holder.as_deref() {
-            self.close_mux_peer(former);
-            {
-                let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
-                for id in [pen_node, former] {
-                    if let Some(m) = held.get_mut(id) {
-                        m.connected = false;
-                        m.last_status = None;
-                        m.version_mismatch = false;
-                        if let Some(st) = m.status_task.take() {
-                            st.abort();
+        {
+            let _reconcile = self
+                .reconcile_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if self.stopped.load(Ordering::SeqCst) {
+                return Trust::Changed;
+            }
+            let Some(claimed) = self.alerts.claimed(pen_node) else {
+                return Trust::NoAlert;
+            };
+            let holder = self.bindings.node_of(device);
+            if claimed != device || holder.is_none() || holder.as_deref() == Some(pen_node) {
+                return Trust::Changed;
+            }
+            let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            self.bindings.rebind(device, pen_node, &now);
+            self.alerts.clear(pen_node);
+            self.links.remove(device);
+            self.close_mux_peer(pen_node);
+            if let Some(former) = holder.as_deref() {
+                self.close_mux_peer(former);
+                {
+                    let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+                    for id in [pen_node, former] {
+                        if let Some(m) = held.get_mut(id) {
+                            m.link_gen = self.next_gen();
+                            m.connected = false;
+                            m.last_status = None;
+                            m.version_mismatch = false;
+                            if let Some(st) = m.status_task.take() {
+                                st.abort();
+                            }
                         }
                     }
                 }
+                self.record_connection_disconnected(pen_node);
+                self.record_connection_disconnected(former);
+                self.restart_members(&[pen_node, former]);
             }
-            self.record_connection_disconnected(pen_node);
-            self.record_connection_disconnected(former);
-            self.restart_members(&[pen_node, former]);
+            self.reconcile_links_locked();
         }
-        self.reconcile_links();
         self.notify_change();
         Trust::Done
     }
@@ -2461,13 +2683,38 @@ impl PenLinks {
     /// Reconcile active [RemoteLinks] and status monitors against the folded UI interest table,
     /// enforcing R5 LRU `max_active_links` capacity eviction.
     fn reconcile_links(self: &Arc<Self>) {
+        let _reconcile = self
+            .reconcile_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        self.reconcile_links_locked();
+    }
+
+    /// Reconciles links under `reconcile_lock` and reports whether `device_id` already had an
+    /// active link prior to this reconcile and still has one afterward (eliminating TOCTOU on
+    /// `already_linked` before `nudge()`).
+    fn reconcile_links_preserving_existing(self: &Arc<Self>, device_id: &str) -> bool {
+        let _reconcile = self
+            .reconcile_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let existed = self.links.has_link(device_id);
+        self.reconcile_links_locked();
+        existed && self.links.has_link(device_id)
+    }
+
+    /// Caller must hold `self.reconcile_lock`.
+    fn reconcile_links_locked(self: &Arc<Self>) {
+        if self.stopped.load(Ordering::SeqCst) {
+            return;
+        }
         let folded_by_device = self
             .interests
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .folded();
         let mut wanted_by_node: BTreeMap<String, MachineInterest> = BTreeMap::new();
-        let mut to_attach: Vec<(String, SnapshotMember)> = Vec::new();
+        let mut to_attach: Vec<(String, SnapshotMember, u64)> = Vec::new();
         let mut to_detach: Vec<String> = Vec::new();
         let mut disconnected_nodes: Vec<String> = Vec::new();
         let mut capacity_evicted: Vec<(String, bool)> = Vec::new();
@@ -2521,7 +2768,8 @@ impl PenLinks {
                         wanted_by_node.insert(node_id.clone(), level.clone());
                     }
                     if !self.links.has_link(&device_id) {
-                        to_attach.push((device_id.clone(), m.info.clone()));
+                        m.link_gen = self.next_gen();
+                        to_attach.push((device_id.clone(), m.info.clone(), m.link_gen));
                     }
                     if m.status_task.is_none() {
                         let links = Arc::downgrade(self);
@@ -2536,6 +2784,7 @@ impl PenLinks {
                     }
                     let had_link = self.links.has_link(&device_id);
                     if had_link {
+                        m.link_gen = self.next_gen();
                         to_detach.push(device_id);
                     }
                     if m.connected {
@@ -2570,8 +2819,8 @@ impl PenLinks {
             self.lru_evictions
                 .fetch_add(evicted_count, Ordering::Relaxed);
         }
-        for (device_id, info) in to_attach {
-            self.attach_link(&device_id, &info);
+        for (device_id, info, link_gen) in to_attach {
+            self.attach_link(&device_id, &info, link_gen);
         }
     }
 
@@ -2581,103 +2830,118 @@ impl PenLinks {
     /// Never mutates client-held `InterestState` and never stops wanted-but-offline links from
     /// continuing to back off and reconnect when the peer returns.
     pub fn evict_idle_links(&self) -> usize {
-        let folded_by_device = self
-            .interests
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .folded();
-        let wanted_devices: HashSet<String> = folded_by_device
-            .iter()
-            .filter(|(_, level)| matches!(level, MachineInterest::Focus | MachineInterest::Visible))
-            .map(|(device_id, _)| device_id.clone())
-            .collect();
-        let focus_nodes: HashSet<String> = folded_by_device
-            .iter()
-            .filter(|(_, level)| matches!(level, MachineInterest::Focus))
-            .filter_map(|(device_id, _)| self.bindings.node_of(device_id))
-            .collect();
-
-        // Only detach card links that NO live client currently wants.
-        let mut detached_links: Vec<(String, String)> = Vec::new();
-        let mut disconnected_nodes: Vec<String> = Vec::new();
-        {
-            let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
-            for (node_id, m) in held.iter_mut() {
-                let Some(device_id) = self.bindings.device_of(node_id) else {
-                    continue;
-                };
-                if wanted_devices.contains(&device_id) {
-                    continue;
-                }
-                if m.last_activity_at.elapsed() < self.config.idle_evict_after {
-                    continue;
-                }
-                let had_active = self.links.has_link(&device_id) || m.status_task.is_some();
-                if had_active {
-                    if let Some(st) = m.status_task.take() {
-                        st.abort();
-                    }
-                    if m.connected {
-                        m.connected = false;
-                        disconnected_nodes.push(node_id.clone());
-                    }
-                    detached_links.push((node_id.clone(), device_id));
-                }
+        let count = {
+            let _reconcile = self
+                .reconcile_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if self.stopped.load(Ordering::SeqCst) {
+                return 0;
             }
-        }
-        for node_id in disconnected_nodes {
-            self.record_connection_disconnected(&node_id);
-        }
-
-        let detached_link_nodes: HashSet<String> =
-            detached_links.iter().map(|(n, _)| n.clone()).collect();
-        let mut evicted_mux_nodes: Vec<String> = Vec::new();
-        let mut dropped_conns: Vec<Arc<MuxPeerConn>> = Vec::new();
-        {
-            let mut pool = self.mux_pool.lock().unwrap_or_else(|p| p.into_inner());
-            pool.conns.retain(|_, c| !c.is_closed());
-            let candidates: Vec<String> = pool
-                .conns
+            let folded_by_device = self
+                .interests
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .folded();
+            let wanted_devices: HashSet<String> = folded_by_device
                 .iter()
-                .filter(|(node_id, conn)| {
-                    detached_link_nodes.contains(*node_id)
-                        || (!focus_nodes.contains(*node_id)
-                            && conn.last_used().0.elapsed() >= self.config.idle_evict_after)
+                .filter(|(_, level)| {
+                    matches!(level, MachineInterest::Focus | MachineInterest::Visible)
                 })
-                .map(|(node_id, _)| node_id.clone())
+                .map(|(device_id, _)| device_id.clone())
                 .collect();
-            for node_id in candidates {
-                if let Some(conn) = pool.conns.remove(&node_id) {
-                    dropped_conns.push(conn);
-                    evicted_mux_nodes.push(node_id);
+            let focus_nodes: HashSet<String> = folded_by_device
+                .iter()
+                .filter(|(_, level)| matches!(level, MachineInterest::Focus))
+                .filter_map(|(device_id, _)| self.bindings.node_of(device_id))
+                .collect();
+
+            // Only detach card links that NO live client currently wants.
+            let mut detached_links: Vec<(String, String)> = Vec::new();
+            let mut disconnected_nodes: Vec<String> = Vec::new();
+            {
+                let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+                for (node_id, m) in held.iter_mut() {
+                    let Some(device_id) = self.bindings.device_of(node_id) else {
+                        continue;
+                    };
+                    if wanted_devices.contains(&device_id) {
+                        continue;
+                    }
+                    if m.last_activity_at.elapsed() < self.config.idle_evict_after {
+                        continue;
+                    }
+                    let had_active = self.links.has_link(&device_id) || m.status_task.is_some();
+                    if had_active {
+                        m.link_gen = self.next_gen();
+                        if let Some(st) = m.status_task.take() {
+                            st.abort();
+                        }
+                        if m.connected {
+                            m.connected = false;
+                            disconnected_nodes.push(node_id.clone());
+                        }
+                        detached_links.push((node_id.clone(), device_id));
+                    }
                 }
             }
-        }
-        drop(dropped_conns);
-
-        if !detached_links.is_empty() {
-            for (_, device_id) in &detached_links {
-                self.links.remove(device_id);
+            for node_id in disconnected_nodes {
+                self.record_connection_disconnected(&node_id);
             }
-            self.wanted_tx.send_if_modified(|cur| {
-                let before = cur.len();
-                cur.retain(|node_id, _| !detached_link_nodes.contains(node_id));
-                cur.len() != before
-            });
-        }
 
-        let mut all_evicted = detached_link_nodes;
-        all_evicted.extend(evicted_mux_nodes);
-        let count = all_evicted.len();
+            let detached_link_nodes: HashSet<String> =
+                detached_links.iter().map(|(n, _)| n.clone()).collect();
+            let mut evicted_mux_nodes: Vec<String> = Vec::new();
+            let mut dropped_conns: Vec<Arc<MuxPeerConn>> = Vec::new();
+            {
+                let mut pool = self.mux_pool.lock().unwrap_or_else(|p| p.into_inner());
+                pool.conns.retain(|_, c| !c.is_closed());
+                let candidates: Vec<String> = pool
+                    .conns
+                    .iter()
+                    .filter(|(node_id, conn)| {
+                        detached_link_nodes.contains(*node_id)
+                            || (!focus_nodes.contains(*node_id)
+                                && conn.last_used().0.elapsed() >= self.config.idle_evict_after)
+                    })
+                    .map(|(node_id, _)| node_id.clone())
+                    .collect();
+                for node_id in candidates {
+                    if let Some(conn) = pool.conns.remove(&node_id) {
+                        dropped_conns.push(conn);
+                        evicted_mux_nodes.push(node_id);
+                    }
+                }
+            }
+            drop(dropped_conns);
+
+            if !detached_links.is_empty() {
+                for (_, device_id) in &detached_links {
+                    self.links.remove(device_id);
+                }
+                self.wanted_tx.send_if_modified(|cur| {
+                    let before = cur.len();
+                    cur.retain(|node_id, _| !detached_link_nodes.contains(node_id));
+                    cur.len() != before
+                });
+            }
+
+            let mut all_evicted = detached_link_nodes;
+            all_evicted.extend(evicted_mux_nodes);
+            let count = all_evicted.len();
+            if count > 0 {
+                self.lru_evictions
+                    .fetch_add(count as u64, Ordering::Relaxed);
+            }
+            count
+        };
         if count > 0 {
-            self.lru_evictions
-                .fetch_add(count as u64, Ordering::Relaxed);
             self.notify_change();
         }
         count
     }
 
-    fn attach_link(self: &Arc<Self>, device_id: &str, info: &SnapshotMember) {
+    fn attach_link(self: &Arc<Self>, device_id: &str, info: &SnapshotMember, link_gen: u64) {
         let Some(machine) = goat2_fleet::machine_ref(device_id, &info.name) else {
             return;
         };
@@ -2689,11 +2953,35 @@ impl PenLinks {
             transport: self.transport.clone(),
             target,
             device: device_id.to_owned(),
-            alerts: self.alerts.clone(),
+            link_gen,
             pen_links: Arc::downgrade(self),
         };
-        if self.links.add(machine, source, DialRank::Direct).is_err() {
-            tracing::warn!(node = %info.node_id, "a second link under one device id refused");
+        if let Err(err) = self.links.add(machine, source, DialRank::Direct) {
+            match err {
+                AttachError::Attached => tracing::warn!(
+                    node = %info.node_id,
+                    device = %device_id,
+                    "remote card link refused: device id already has an active link"
+                ),
+                AttachError::Full => tracing::warn!(
+                    node = %info.node_id,
+                    device = %device_id,
+                    cap = self.links.hub().machine_cap(),
+                    "remote card link refused: host reached its remote machine link cap"
+                ),
+            }
+        }
+    }
+
+    fn record_direct_if_not_relayed(&self, pen_node_id: &str) {
+        let mut map = self
+            .relay_counters
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let entry = map.entry(pen_node_id.to_owned()).or_default();
+        if entry.active_path != Some(MachinePath::Relay) {
+            entry.active_path = Some(MachinePath::Direct);
+            entry.active_relay_url = None;
         }
     }
 
@@ -2701,81 +2989,246 @@ impl PenLinks {
         self: &Arc<Self>,
         pen_node_id: &str,
         device_id: &str,
+        link_gen: u64,
         hello: PeerHello,
-    ) -> u64 {
+    ) -> Option<u64> {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let seq = self.next_activity_seq();
         let conn_gen = {
+            let _reconcile = self
+                .reconcile_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if self.stopped.load(Ordering::SeqCst) {
+                return None;
+            }
             let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(m) = held.get_mut(pen_node_id) else {
-                return 0;
-            };
-            m.conn_gen = m.conn_gen.wrapping_add(1);
+            let m = held.get_mut(pen_node_id)?;
+            if m.link_gen != link_gen
+                || self.bindings.node_of(device_id).as_deref() != Some(pen_node_id)
+            {
+                return None;
+            }
+            let conn_gen = self.next_gen();
+            m.conn_gen = conn_gen;
             m.connected = true;
             m.version_mismatch = false;
             m.last_hello = Some(hello);
             m.last_seen_at = Some(now);
             m.last_activity_at = std::time::Instant::now();
             m.last_activity_seq = seq;
-            m.conn_gen
+            drop(held);
+            self.record_direct_if_not_relayed(pen_node_id);
+            conn_gen
         };
-        if self.active_path_for_node(pen_node_id) != Some(MachinePath::Relay) {
-            self.record_connection_path(pen_node_id, false, None);
-        }
         self.notify_change();
         // Trigger a fresh status fetch on every connect/reconnect so FleetSnapshot updates live.
-        let this = self.clone();
+        // Hold only Weak<PenLinks> so a pending fetch never extends PenLinks past stop().
+        let weak = Arc::downgrade(self);
         let nid = pen_node_id.to_owned();
         let did = device_id.to_owned();
         tokio::spawn(async move {
-            let _ = this
-                .fetch_host_status_for_member_inner(&nid, &did, false)
-                .await;
+            if let Some(this) = weak.upgrade() {
+                let _ = this
+                    .fetch_host_status_for_member_inner(&nid, &did, false)
+                    .await;
+            }
         });
-        conn_gen
+        Some(conn_gen)
     }
 
-    fn on_link_disconnected(&self, pen_node_id: &str, conn_gen: u64) {
+    fn on_link_disconnected(&self, pen_node_id: &str, link_gen: u64, conn_gen: u64) {
         let changed = {
-            let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(m) = held.get_mut(pen_node_id)
-                && m.conn_gen == conn_gen
-                && m.connected
-            {
-                m.connected = false;
-                true
-            } else {
-                false
+            let _reconcile = self
+                .reconcile_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let matched = {
+                let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(m) = held.get_mut(pen_node_id)
+                    && m.link_gen == link_gen
+                    && m.conn_gen == conn_gen
+                    && m.connected
+                {
+                    m.connected = false;
+                    true
+                } else {
+                    false
+                }
+            };
+            if matched {
+                self.record_connection_disconnected(pen_node_id);
             }
+            matched
         };
         if changed {
-            self.record_connection_disconnected(pen_node_id);
             self.notify_change();
         }
     }
 
-    fn on_link_identity_refused(&self, pen_node_id: &str) {
-        self.close_mux_peer(pen_node_id);
-        {
-            let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(m) = held.get_mut(pen_node_id) {
-                m.connected = false;
+    fn on_card_identity_refused(&self, pen_node_id: &str, device_id: &str, link_gen: u64) {
+        let applied = {
+            let _reconcile = self
+                .reconcile_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if self.stopped.load(Ordering::SeqCst) {
+                return;
             }
+            let valid = {
+                let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(m) = held.get_mut(pen_node_id)
+                    && m.link_gen == link_gen
+                    && self.bindings.node_of(device_id).as_deref() == Some(pen_node_id)
+                {
+                    m.connected = false;
+                    true
+                } else {
+                    false
+                }
+            };
+            if !valid {
+                return;
+            }
+            tracing::warn!(
+                node = %pen_node_id,
+                device = %device_id,
+                "mesh hello refused: the node named another device id"
+            );
+            self.alerts.raise(
+                pen_node_id,
+                device_id,
+                Refusal::NodeChanged {
+                    before: device_id.to_owned(),
+                },
+                None,
+            );
+            self.close_mux_peer(pen_node_id);
+            self.record_connection_disconnected(pen_node_id);
+            true
+        };
+        if applied {
+            self.notify_change();
         }
-        self.record_connection_disconnected(pen_node_id);
-        self.notify_change();
     }
 
-    fn on_link_version_mismatch(&self, pen_node_id: &str) {
-        {
-            let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(m) = held.get_mut(pen_node_id) {
-                m.connected = false;
-                m.version_mismatch = true;
+    fn on_card_version_mismatch(&self, pen_node_id: &str, device_id: &str, link_gen: u64) {
+        let applied = {
+            let _reconcile = self
+                .reconcile_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if self.stopped.load(Ordering::SeqCst) {
+                return;
             }
+            let valid = {
+                let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(m) = held.get_mut(pen_node_id)
+                    && m.link_gen == link_gen
+                    && self.bindings.node_of(device_id).as_deref() == Some(pen_node_id)
+                {
+                    m.connected = false;
+                    m.version_mismatch = true;
+                    true
+                } else {
+                    false
+                }
+            };
+            if !valid {
+                return;
+            }
+            tracing::warn!(
+                node = %pen_node_id,
+                device = %device_id,
+                "mesh hello refused: protocol version mismatch"
+            );
+            self.record_connection_disconnected(pen_node_id);
+            true
+        };
+        if applied {
+            self.notify_change();
         }
-        self.record_connection_disconnected(pen_node_id);
-        self.notify_change();
+    }
+
+    fn on_rpc_identity_refused(
+        &self,
+        pen_node_id: &str,
+        device_id: &str,
+        member_gen: u64,
+        msg: &str,
+    ) {
+        let applied = {
+            let _reconcile = self
+                .reconcile_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if self.stopped.load(Ordering::SeqCst) {
+                return;
+            }
+            let valid = {
+                let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(m) = held.get_mut(pen_node_id)
+                    && m.member_gen == member_gen
+                    && self.bindings.node_of(device_id).as_deref() == Some(pen_node_id)
+                {
+                    m.connected = false;
+                    true
+                } else {
+                    false
+                }
+            };
+            if !valid {
+                return;
+            }
+            tracing::warn!(node = %pen_node_id, device = %device_id, "{msg}");
+            self.alerts.raise(
+                pen_node_id,
+                device_id,
+                Refusal::NodeChanged {
+                    before: device_id.to_owned(),
+                },
+                None,
+            );
+            self.close_mux_peer(pen_node_id);
+            self.record_connection_disconnected(pen_node_id);
+            true
+        };
+        if applied {
+            self.notify_change();
+        }
+    }
+
+    fn on_rpc_version_mismatch(&self, pen_node_id: &str, device_id: &str, member_gen: u64) {
+        let applied = {
+            let _reconcile = self
+                .reconcile_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if self.stopped.load(Ordering::SeqCst) {
+                return;
+            }
+            let valid = {
+                let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(m) = held.get_mut(pen_node_id)
+                    && m.member_gen == member_gen
+                    && self.bindings.node_of(device_id).as_deref() == Some(pen_node_id)
+                {
+                    m.connected = false;
+                    m.version_mismatch = true;
+                    true
+                } else {
+                    false
+                }
+            };
+            if !valid {
+                return;
+            }
+            self.record_connection_disconnected(pen_node_id);
+            true
+        };
+        if applied {
+            self.notify_change();
+        }
     }
 
     fn resolve_authorized_member(&self, device_id: &str) -> Option<(String, SnapshotMember)> {
@@ -2824,11 +3277,35 @@ impl PenLinks {
     }
 
     /// Restart only these members' tasks (the nodes a forget or trust changed); other linked members keep their link.
+    /// Caller must hold `self.reconcile_lock`.
     fn restart_members(self: &Arc<Self>, nodes: &[&str]) {
-        let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
-        for (_, m) in held.iter_mut().filter(|(n, _)| nodes.contains(&n.as_str())) {
-            m.task.abort();
-            m.task = tokio::spawn(member(Arc::downgrade(self), m.info.clone()));
+        let mut updated: Vec<(String, u64)> = Vec::new();
+        {
+            let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+            for (node_id, m) in held.iter_mut().filter(|(n, _)| nodes.contains(&n.as_str())) {
+                m.member_gen = self.next_gen();
+                m.task.abort();
+                m.task = tokio::spawn(member(Arc::downgrade(self), m.info.clone(), m.member_gen));
+                updated.push((node_id.clone(), m.member_gen));
+            }
+        }
+        if !updated.is_empty() {
+            let mut dropped_conns: Vec<Arc<MuxPeerConn>> = Vec::new();
+            {
+                let mut pool = self.mux_pool.lock().unwrap_or_else(|p| p.into_inner());
+                for (node_id, member_gen) in updated {
+                    if !pool.stopped {
+                        pool.active_members.insert(node_id.clone(), member_gen);
+                    }
+                    let gen_entry = pool.peer_gen.entry(node_id.clone()).or_insert(0);
+                    *gen_entry = gen_entry.wrapping_add(1);
+                    pool.legacy_no_mux.remove(&node_id);
+                    if let Some(conn) = pool.conns.remove(&node_id) {
+                        dropped_conns.push(conn);
+                    }
+                }
+            }
+            drop(dropped_conns);
         }
     }
 
@@ -2836,34 +3313,42 @@ impl PenLinks {
     /// all remote links held by this Pen session (called on session end in `pen_service::ClearOnDrop`
     /// and on [Drop]).
     pub fn stop(&self) {
-        if let Some(reaper) = self
-            .reaper_task
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .take()
         {
-            reaper.abort();
-        }
-        self.close_all_mux();
-        let drained: Vec<(String, Member)> = {
-            let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
-            held.drain().collect()
-        };
-        for (node, m) in drained {
-            m.task.abort();
-            if let Some(st) = m.status_task {
-                st.abort();
+            let _reconcile = self
+                .reconcile_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            self.stopped.store(true, Ordering::SeqCst);
+            if let Some(reaper) = self
+                .reaper_task
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take()
+            {
+                reaper.abort();
             }
-            if let Some(device) = self.bindings.device_of(&node) {
-                self.links.remove(&device);
+            self.close_all_mux();
+            let drained: Vec<(String, Member)> = {
+                let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+                held.drain().collect()
+            };
+            for (node, m) in drained {
+                m.task.abort();
+                if let Some(st) = m.status_task {
+                    st.abort();
+                }
+                if let Some(device) = self.bindings.device_of(&node) {
+                    self.links.remove(&device);
+                }
+                self.alerts.clear(&node);
+                self.record_connection_disconnected(&node);
             }
-            self.record_connection_disconnected(&node);
+            self.wanted_tx.send_if_modified(|cur| {
+                let changed = !cur.is_empty();
+                cur.clear();
+                changed
+            });
         }
-        self.wanted_tx.send_if_modified(|cur| {
-            let changed = !cur.is_empty();
-            cur.clear();
-            changed
-        });
         self.notify_change();
     }
 
@@ -2996,7 +3481,7 @@ async fn status_monitor(links: Weak<PenLinks>, pen_node_id: String, device_id: S
 /// One member: learn and check its machine (a probe dial through the gate, unless its binding is known);
 /// once bound, reconcile against UI interest (a refused member is tried again later and stays refused until forgotten).
 /// Holds only a [Weak] reference across sleeps so it never prevents [PenLinks] from dropping.
-async fn member(weak: Weak<PenLinks>, info: SnapshotMember) {
+async fn member(weak: Weak<PenLinks>, info: SnapshotMember, member_gen: u64) {
     let target = ServiceTarget {
         node_id: info.node_id.clone(),
         noise_pub: info.noise_pub.clone(),
@@ -3007,6 +3492,9 @@ async fn member(weak: Weak<PenLinks>, info: SnapshotMember) {
             let Some(links) = weak.upgrade() else {
                 return;
             };
+            if links.stopped.load(Ordering::SeqCst) {
+                return;
+            }
             if links.bindings.device_of(&info.node_id).is_some() {
                 links.reconcile_links();
                 links.notify_change();
@@ -3021,17 +3509,35 @@ async fn member(weak: Weak<PenLinks>, info: SnapshotMember) {
             };
             match probe.await {
                 Some(hello) => {
-                    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-                    let names = |node: &str| links.member_name(node);
-                    match decide(
-                        &links.bindings,
-                        &links.alerts,
-                        &info.node_id,
-                        &hello,
-                        &now,
-                        names,
-                    ) {
-                        Decision::Link(_) => {
+                    let decision = {
+                        let _reconcile = links
+                            .reconcile_lock
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner());
+                        let still_current = !links.stopped.load(Ordering::SeqCst)
+                            && links
+                                .members
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .get(&info.node_id)
+                                .is_some_and(|m| {
+                                    m.member_gen == member_gen && m.info.noise_pub == info.noise_pub
+                                });
+                        if !still_current {
+                            return;
+                        }
+                        let now =
+                            chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                        let names = |node: &str| links.member_name(node);
+                        let decision = decide(
+                            &links.bindings,
+                            &links.alerts,
+                            &info.node_id,
+                            &hello,
+                            &now,
+                            names,
+                        );
+                        if matches!(decision, Decision::Link(_)) {
                             {
                                 let mut held =
                                     links.members.lock().unwrap_or_else(|p| p.into_inner());
@@ -3040,7 +3546,12 @@ async fn member(weak: Weak<PenLinks>, info: SnapshotMember) {
                                     m.last_seen_at = Some(now);
                                 }
                             }
-                            links.reconcile_links();
+                            links.reconcile_links_locked();
+                        }
+                        decision
+                    };
+                    match decision {
+                        Decision::Link(_) => {
                             links.notify_change();
                             return;
                         }

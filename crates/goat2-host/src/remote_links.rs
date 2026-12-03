@@ -64,12 +64,18 @@ impl RemoteLinks {
     }
 
     /// Start the machine's link (dials through the gate, jittered).
+    /// Holds the links map lock across `hub.attach` and map insertion so `has_link`, `add`, and
+    /// `remove` are atomic with respect to `RemoteCards`.
     pub fn add<S: CardSource>(
         &self,
         machine: MachineRef,
         source: S,
         rank: DialRank,
     ) -> Result<(), AttachError> {
+        let mut links = self.lock();
+        if links.contains_key(&machine.node_id) {
+            return Err(AttachError::Attached);
+        }
         let feed = self.hub.attach(machine.clone())?;
         let stats = Arc::new(Mutex::new(LinkStats::default()));
         let wake = Arc::new(tokio::sync::Notify::new());
@@ -81,7 +87,7 @@ impl RemoteLinks {
             stats.clone(),
             wake.clone(),
         ));
-        self.lock().insert(
+        links.insert(
             machine.node_id.clone(),
             Link {
                 machine,
@@ -97,7 +103,8 @@ impl RemoteLinks {
     /// races the aborted task's drop; every includeRemote subscription gets that machine's one
     /// scoped reset. False when no such machine.
     pub fn remove(&self, node_id: &str) -> bool {
-        let link = self.lock().remove(node_id);
+        let mut links = self.lock();
+        let link = links.remove(node_id);
         let removed = link.map(|l| l.task.abort()).is_some();
         if removed {
             self.hub.detach(node_id);
@@ -149,7 +156,8 @@ impl RemoteLinks {
 impl RemoteLinks {
     /// Stop every link (host shutdown); each machine leaves with its link (lane E P3 on e48d507bd3).
     pub fn stop_all(&self) {
-        for (node_id, link) in std::mem::take(&mut *self.lock()) {
+        let mut links = self.lock();
+        for (node_id, link) in std::mem::take(&mut *links) {
             link.task.abort();
             self.hub.detach(&node_id);
         }

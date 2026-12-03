@@ -359,3 +359,63 @@ async fn a_malformed_card_frame_ends_the_link() {
         .unwrap();
     assert_eq!(conn.next().await, None);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_add_and_remove_stay_atomic_with_hub() {
+    struct IdleConn;
+    impl CardConn for IdleConn {
+        async fn next(&mut self) -> Option<SourceFrame> {
+            std::future::pending().await
+        }
+    }
+    struct IdleSource;
+    impl CardSource for IdleSource {
+        type Conn = IdleConn;
+        async fn open(&mut self, _after: Option<(Epoch, u64)>) -> Result<Self::Conn, LinkError> {
+            Ok(IdleConn)
+        }
+    }
+
+    let links = RemoteLinks::new();
+    let handle = tokio::runtime::Handle::current();
+
+    for round in 0..50 {
+        let barrier = Arc::new(std::sync::Barrier::new(4));
+        let ok_adds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        std::thread::scope(|scope| {
+            for idx in 0..4 {
+                let links = links.clone();
+                let barrier = barrier.clone();
+                let handle = handle.clone();
+                let ok_adds = ok_adds.clone();
+                scope.spawn(move || {
+                    let _enter = handle.enter();
+                    barrier.wait();
+                    if idx < 2 {
+                        if links
+                            .add(machine("m"), IdleSource, DialRank::Direct)
+                            .is_ok()
+                        {
+                            ok_adds.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        }
+                    } else {
+                        let _ = links.remove("m");
+                    }
+                });
+            }
+        });
+        // After every round, RemoteLinks and RemoteCards must agree on whether "m" is attached.
+        let has_link = links.has_link("m");
+        let hub_has = links.hub().counters().iter().any(|c| c.node_id == "m");
+        assert_eq!(
+            has_link, hub_has,
+            "round {round}: RemoteLinks and RemoteCards diverged (has_link={has_link}, hub_has={hub_has})"
+        );
+        links.remove("m");
+        assert!(!links.has_link("m"));
+        assert!(
+            links.hub().counters().is_empty(),
+            "round {round}: hub must be empty after remove"
+        );
+    }
+}

@@ -535,21 +535,44 @@ pub fn spawn(
     tokio::spawn(async move {
         let node = pen_node(&data_dir);
         let mut restart = Duration::ZERO;
+        let mut last_channel_mismatch: Option<String> = None;
         loop {
-            if node.check_channel().is_ok() && !node.left_mesh() {
-                let started = std::time::Instant::now();
-                match session(&host, &node, options, &mesh).await {
-                    Ok(reason) => {
-                        restart = next_restart(restart, started.elapsed());
-                        tracing::info!(
-                            %reason,
-                            wait_ms = restart.as_millis() as u64,
-                            "pen service goat2 ended; starting it again"
-                        );
-                        tokio::time::sleep(restart).await;
-                        continue;
+            match node.check_channel() {
+                Ok(()) => {
+                    last_channel_mismatch = None;
+                    if !node.left_mesh() {
+                        let started = std::time::Instant::now();
+                        match session(&host, &node, options, &mesh).await {
+                            Ok(reason) => {
+                                restart = next_restart(restart, started.elapsed());
+                                tracing::info!(
+                                    %reason,
+                                    wait_ms = restart.as_millis() as u64,
+                                    "pen service goat2 ended; starting it again"
+                                );
+                                tokio::time::sleep(restart).await;
+                                continue;
+                            }
+                            Err(reason) => {
+                                tracing::debug!(%reason, "pen service goat2 not running")
+                            }
+                        }
                     }
-                    Err(reason) => tracing::debug!(%reason, "pen service goat2 not running"),
+                }
+                Err(goat2_mesh::pen::NodeError::OtherChannel { dir, found, want }) => {
+                    let key = format!("{dir}:{found}:{want}");
+                    if last_channel_mismatch.as_deref() != Some(key.as_str()) {
+                        tracing::warn!(
+                            dir = %dir,
+                            found_channel = %found,
+                            expected_channel = %want,
+                            "pen service goat2 refused: Pen node directory belongs to another channel"
+                        );
+                        last_channel_mismatch = Some(key);
+                    }
+                }
+                Err(_) => {
+                    last_channel_mismatch = None;
                 }
             }
             tokio::time::sleep(RETRY).await;
@@ -912,14 +935,27 @@ async fn session(
                 Some(RegistrationEvent::Line(_))
                 | Some(RegistrationEvent::InviteExhausted { .. })
                 | Some(RegistrationEvent::InviteBurned { .. }) => {}
-                Some(RegistrationEvent::Replaced { .. }) | Some(RegistrationEvent::Closed) | None => return Ok("the registration ended".into()),
+                Some(RegistrationEvent::Replaced { id }) => {
+                    tracing::warn!(
+                        mesh = %first.mesh,
+                        node = %first.self_id,
+                        channel = ?node.channel,
+                        service = SERVICE,
+                        registration_id = %id,
+                        "pen service goat2 registration was replaced by another host on this Pen node; only one host per Pen node channel may serve it"
+                    );
+                    return Ok(format!("registration {id} was replaced by another host"));
+                }
+                Some(RegistrationEvent::Closed) | None => return Ok("the registration ended".into()),
             },
             event = recv_opt(&mut raft_events) => match event {
                 Some(RegistrationEvent::Line(_))
                 | Some(RegistrationEvent::InviteExhausted { .. })
                 | Some(RegistrationEvent::InviteBurned { .. }) => {}
                 Some(RegistrationEvent::Replaced { id }) => {
-                    drop_raft_reason = Some(format!("goat2-raft registration replaced by {id}"));
+                    drop_raft_reason = Some(format!(
+                        "goat2-raft registration {id} was replaced by another host"
+                    ));
                 }
                 Some(RegistrationEvent::Closed) | None => {
                     drop_raft_reason = Some("goat2-raft registration closed".into());
@@ -2903,5 +2939,278 @@ mod tests {
         let _ = run.await;
         fake_node.abort();
         cp.shutdown().await;
+    }
+
+    /// Two apps of different channels on one machine: Nightly (`~/.goat2`, Release Pen channel,
+    /// owns `~/.goat2/pen`) and Dev (`~/.goat2-dev`, Dev Pen channel, no Pen node of its own)
+    /// run side by side without Dev ever touching Nightly's Pen node or displacing its registration.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn nightly_release_and_dev_without_pen_node_run_side_by_side_without_conflict() {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+        let home = tempfile::Builder::new()
+            .prefix("n14ch")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let home_path = std::fs::canonicalize(home.path()).unwrap();
+        let nightly_data = home_path.join(".goat2");
+        let dev_data = home_path.join(".goat2-dev");
+        std::fs::create_dir_all(nightly_data.join("pen")).unwrap();
+        std::fs::create_dir_all(&dev_data).unwrap();
+        std::fs::write(nightly_data.join("pen/channel"), "release\n").unwrap();
+
+        assert_eq!(pen_channel(&nightly_data), PenChannel::Release);
+        assert_eq!(pen_channel(&dev_data), PenChannel::Dev);
+        assert_eq!(pen_node(&nightly_data).dir, nightly_data.join("pen"));
+        assert_eq!(pen_node(&dev_data).dir, dev_data.join("pen"));
+        assert!(pen_node(&nightly_data).check_channel().is_ok());
+        assert!(matches!(
+            pen_node(&dev_data).check_channel(),
+            Err(goat2_mesh::pen::NodeError::NoRecord(_))
+        ));
+
+        let listener =
+            tokio::net::UnixListener::bind(nightly_data.join("pen/control.sock")).unwrap();
+        let (seen, mut events) = mpsc::unbounded_channel::<&'static str>();
+        let fake_node = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let seen = seen.clone();
+                tokio::spawn(async move {
+                    let mut r = BufReader::new(stream);
+                    let mut line = String::new();
+                    if r.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let op: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    if op["op"] == "watch.snapshot" {
+                        let _ = seen.send("watch");
+                        let _ = r
+                            .get_mut()
+                            .write_all(snapshot_line(1, "https://nightly.example").as_bytes())
+                            .await;
+                        let mut rest = String::new();
+                        while r.read_line(&mut rest).await.unwrap_or(0) > 0 {}
+                    } else if op["op"] == "service.register" {
+                        let _ = seen.send("register");
+                        let answer = serde_json::json!({
+                            "t": "registered",
+                            "id": "r-nightly",
+                            "name": "goat2",
+                            "port": op["port"],
+                        });
+                        let _ = r
+                            .get_mut()
+                            .write_all(format!("{answer}\n").as_bytes())
+                            .await;
+                        loop {
+                            let mut next = String::new();
+                            if r.read_line(&mut next).await.unwrap_or(0) == 0 {
+                                let _ = seen.send("register_closed");
+                                return;
+                            }
+                            let v: serde_json::Value = serde_json::from_str(&next).unwrap();
+                            let answer = serde_json::json!({"t": "clients", "gen": v["gen"]});
+                            if r.get_mut()
+                                .write_all(format!("{answer}\n").as_bytes())
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        let open_host = |dir: &Path| {
+            let (store, _) = crate::store::LaneAStore::open_unsynced(dir).unwrap();
+            let host = crate::core::Host::open(
+                crate::core::HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into()),
+                Arc::new(store),
+                Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+                crate::stall::StallRecorder::open(dir).unwrap(),
+            )
+            .unwrap();
+            let phones = Arc::new(crate::phones::Phones::in_memory());
+            let mesh = MeshParts {
+                links: crate::remote_links::RemoteLinks::new(),
+                bindings: Arc::new(crate::pen_links::Bindings::load(dir)),
+                alerts: Arc::new(Default::default()),
+                current: Arc::new(std::sync::Mutex::new(None)),
+                phones: phones.clone(),
+                on_change: None,
+                control_plane: None,
+                drain_registry: None,
+                local_device_id: None,
+                raft_reconnect_policy: RaftReconnectPolicy::default(),
+                speech: None,
+            };
+            (Arc::new(host), phones, mesh)
+        };
+
+        let (nightly_host, nightly_phones, nightly_mesh) = open_host(&nightly_data);
+        let (dev_host, dev_phones, dev_mesh) = open_host(&dev_data);
+
+        // Deterministically verify Dev's direct session() check fails closed (no Dev Pen node)
+        // without touching Nightly's Release Pen socket.
+        let dev_ws_host: Arc<dyn WsHost> = dev_host.clone();
+        let dev_err = session(
+            &dev_ws_host,
+            &pen_node(&dev_data),
+            WsOptions::default(),
+            &dev_mesh,
+        )
+        .await
+        .expect_err("Dev host without a Dev Pen node must fail closed immediately");
+        assert!(
+            dev_err.contains(".goat2-dev/pen"),
+            "Dev refusal should reference Dev's own Pen folder, got: {dev_err}"
+        );
+
+        let nightly_run = spawn(
+            nightly_host,
+            nightly_data.clone(),
+            WsOptions::default(),
+            nightly_mesh,
+        );
+        let dev_run = spawn(dev_host, dev_data.clone(), WsOptions::default(), dev_mesh);
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if nightly_phones.node_for_test().map(|n| n.relays)
+                == Some(vec!["https://nightly.example".to_owned()])
+            {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "nightly host did not register on its Release Pen node"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            dev_phones.node_for_test().is_none(),
+            "Dev host without a Dev Pen node must never attach to Nightly's Release Pen node"
+        );
+
+        let mut got = Vec::new();
+        while let Ok(ev) = events.try_recv() {
+            got.push(ev);
+        }
+        assert_eq!(
+            got.iter().filter(|e| **e == "register").count(),
+            1,
+            "only Nightly should register on the Release Pen node: {got:?}"
+        );
+        assert!(
+            !got.contains(&"register_closed"),
+            "Nightly registration must stay intact: {got:?}"
+        );
+
+        nightly_run.abort();
+        dev_run.abort();
+        fake_node.abort();
+    }
+
+    /// When another host replaces this host's `goat2` registration on the same Pen node, Pen emits
+    /// `{"t":"replaced","id":old.id}` (`pen/internal/daemon/services.go:500`), and `session`
+    /// returns the explicit replacement reason naming the displaced registration id.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn replaced_registration_reports_displaced_id() {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+        let dir = tempfile::Builder::new()
+            .prefix("n14rep")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let data = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(data.join("pen")).unwrap();
+        std::fs::write(data.join("pen/channel"), "release\n").unwrap();
+        let listener = tokio::net::UnixListener::bind(data.join("pen/control.sock")).unwrap();
+
+        let fake_node = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    let mut r = BufReader::new(stream);
+                    let mut line = String::new();
+                    if r.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let op: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    if op["op"] == "watch.snapshot" {
+                        let _ = r
+                            .get_mut()
+                            .write_all(snapshot_line(1, "https://r.example").as_bytes())
+                            .await;
+                        let mut rest = String::new();
+                        while r.read_line(&mut rest).await.unwrap_or(0) > 0 {}
+                    } else if op["op"] == "service.register" {
+                        let reg = serde_json::json!({
+                            "t": "registered",
+                            "id": "r1",
+                            "name": "goat2",
+                            "port": op["port"],
+                        });
+                        let _ = r.get_mut().write_all(format!("{reg}\n").as_bytes()).await;
+                        // Answer the initial service.clients sync so phones.attach succeeds
+                        // before the Pen node sends the Replaced event carrying old.id ("r1").
+                        let mut next = String::new();
+                        if r.read_line(&mut next).await.unwrap_or(0) > 0 {
+                            let v: serde_json::Value = serde_json::from_str(&next).unwrap();
+                            let clients = serde_json::json!({"t": "clients", "gen": v["gen"]});
+                            let replaced = serde_json::json!({"t": "replaced", "id": "r1"});
+                            let _ = r
+                                .get_mut()
+                                .write_all(format!("{clients}\n{replaced}\n").as_bytes())
+                                .await;
+                        }
+                    }
+                });
+            }
+        });
+
+        let (store, _) = crate::store::LaneAStore::open_unsynced(&data).unwrap();
+        let host: Arc<dyn WsHost> = Arc::new(
+            crate::core::Host::open(
+                crate::core::HostOptions::new(data.clone(), 1, "t".into(), "/tmp".into()),
+                Arc::new(store),
+                Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+                crate::stall::StallRecorder::open(&data).unwrap(),
+            )
+            .unwrap(),
+        );
+        let mesh = MeshParts {
+            links: crate::remote_links::RemoteLinks::new(),
+            bindings: Arc::new(crate::pen_links::Bindings::load(&data)),
+            alerts: Arc::new(Default::default()),
+            current: Arc::new(std::sync::Mutex::new(None)),
+            phones: Arc::new(crate::phones::Phones::in_memory()),
+            on_change: None,
+            control_plane: None,
+            drain_registry: None,
+            local_device_id: None,
+            raft_reconnect_policy: RaftReconnectPolicy::default(),
+            speech: None,
+        };
+        let node = pen_node(&data);
+        let reason = tokio::time::timeout(
+            Duration::from_secs(5),
+            session(&host, &node, WsOptions::default(), &mesh),
+        )
+        .await
+        .expect("session must end promptly on replacement")
+        .expect("replacement ends the run cleanly");
+        assert_eq!(reason, "registration r1 was replaced by another host");
+
+        fake_node.abort();
     }
 }

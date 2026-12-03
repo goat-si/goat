@@ -502,3 +502,625 @@ async fn unlinked_fleet_machines_state_reflects_pen_online_flag() {
     assert!(b.status.path.is_none());
     pen.stop();
 }
+
+#[derive(Clone, Default)]
+struct SharedLogBuffer(Arc<Mutex<Vec<u8>>>);
+
+impl SharedLogBuffer {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap_or_else(|p| p.into_inner())).into_owned()
+    }
+}
+
+struct SharedLogWriter(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for SharedLogWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for SharedLogBuffer {
+    type Writer = SharedLogWriter;
+    fn make_writer(&'a self) -> Self::Writer {
+        SharedLogWriter(self.0.clone())
+    }
+}
+
+fn capture_warnings(buf: &SharedLogBuffer) -> impl tracing::Subscriber + Send + Sync {
+    tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_ansi(false)
+        .with_writer(buf.clone())
+        .finish()
+}
+
+struct NeverConnectTransport;
+
+impl PeerTransport for NeverConnectTransport {
+    fn open(&self, _target: ServiceTarget) -> TransportFuture {
+        Box::pin(async { std::future::pending().await })
+    }
+}
+
+struct IdleCardConn;
+
+impl CardConn for IdleCardConn {
+    async fn next(&mut self) -> Option<SourceFrame> {
+        std::future::pending().await
+    }
+}
+
+struct IdleCardSource;
+
+impl CardSource for IdleCardSource {
+    type Conn = IdleCardConn;
+    async fn open(
+        &mut self,
+        _after: Option<(goat2_contracts::Epoch, u64)>,
+    ) -> Result<Self::Conn, LinkError> {
+        Ok(IdleCardConn)
+    }
+}
+
+#[tokio::test]
+async fn attach_link_refusal_logs_clear_reason_with_device_and_node_id() {
+    let (bindings, alerts) = (
+        Arc::new(Bindings::in_memory()),
+        Arc::new(IdentityAlerts::default()),
+    );
+    let remote_links = RemoteLinks::new();
+    let pen = PenLinks::with_transport(
+        Arc::new(NeverConnectTransport),
+        "self".into(),
+        remote_links.clone(),
+        bindings,
+        alerts,
+        None,
+    );
+
+    // 1. Pre-attach device-a so attach_link hits AttachError::Attached.
+    remote_links
+        .add(
+            goat2_fleet::machine_ref("device-a", "Peer A").unwrap(),
+            IdleCardSource,
+            DialRank::Direct,
+        )
+        .unwrap();
+    let attached_logs = SharedLogBuffer::default();
+    let sub = capture_warnings(&attached_logs);
+    tracing::subscriber::with_default(sub, || {
+        pen.attach_link("device-a", &member(A), 0);
+    });
+    let attached_text = attached_logs.text();
+    assert!(
+        attached_text.contains(A)
+            && attached_text.contains("device-a")
+            && attached_text.contains("already has an active link"),
+        "expected Attached refusal to name node, device, and reason; got: {attached_text}"
+    );
+
+    // 2. Fill the remaining remote machine slots so attach_link hits AttachError::Full.
+    let cap = remote_links.hub().machine_cap();
+    for i in 1..cap {
+        remote_links
+            .add(
+                goat2_fleet::machine_ref(&format!("filler-{i}"), "Filler").unwrap(),
+                IdleCardSource,
+                DialRank::Direct,
+            )
+            .unwrap();
+    }
+    let full_logs = SharedLogBuffer::default();
+    let sub = capture_warnings(&full_logs);
+    tracing::subscriber::with_default(sub, || {
+        pen.attach_link("device-full", &member(B), 0);
+    });
+    let full_text = full_logs.text();
+    assert!(
+        full_text.contains(B)
+            && full_text.contains("device-full")
+            && full_text.contains("cap")
+            && !full_text.contains("second link under one device id"),
+        "expected Full refusal to name node, device, and cap; got: {full_text}"
+    );
+
+    pen.stop();
+    remote_links.stop_all();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_reconcile_links_never_collides_or_drops_wanted_link() {
+    const PEER_NODE: &str = "dbxre3aaqcxl6mfhqcmbyq3r7e";
+    const PEER_DEVICE: &str = "device-peer-concurrent";
+
+    let (bindings, alerts) = (
+        Arc::new(Bindings::in_memory()),
+        Arc::new(IdentityAlerts::default()),
+    );
+    bindings.check_and_bind(PEER_DEVICE, PEER_NODE, T).unwrap();
+    let remote_links = RemoteLinks::new();
+    let pen = PenLinks::with_transport(
+        Arc::new(NeverConnectTransport),
+        "self".into(),
+        remote_links.clone(),
+        bindings,
+        alerts,
+        None,
+    );
+    pen.sync(&[member(PEER_NODE)]);
+
+    let handle = tokio::runtime::Handle::current();
+    let logs = SharedLogBuffer::default();
+
+    for round in 0..40u64 {
+        // Start from Summary (unlinked), then concurrently elevate from 4 threads
+        // simulating simultaneous open_machine + set_machine_interest from Nightly + phone.
+        pen.set_machine_interest(1, None, PEER_DEVICE, MachineInterest::Summary)
+            .unwrap();
+        pen.set_machine_interest(2, None, PEER_DEVICE, MachineInterest::Summary)
+            .unwrap();
+        pen.set_machine_interest(3, None, PEER_DEVICE, MachineInterest::Summary)
+            .unwrap();
+        pen.release_machine(PEER_DEVICE);
+        assert!(!remote_links.has_link(PEER_DEVICE));
+
+        let barrier = Arc::new(std::sync::Barrier::new(4));
+        std::thread::scope(|scope| {
+            for idx in 0..4u64 {
+                let pen = pen.clone();
+                let barrier = barrier.clone();
+                let handle = handle.clone();
+                let logs = logs.clone();
+                scope.spawn(move || {
+                    let _enter = handle.enter();
+                    let sub = capture_warnings(&logs);
+                    tracing::subscriber::with_default(sub, || {
+                        barrier.wait();
+                        match (round + idx) % 4 {
+                            0 => {
+                                pen.set_machine_interest(
+                                    1,
+                                    None,
+                                    PEER_DEVICE,
+                                    MachineInterest::Focus,
+                                )
+                                .unwrap();
+                            }
+                            1 => {
+                                pen.set_machine_interest(
+                                    2,
+                                    None,
+                                    PEER_DEVICE,
+                                    MachineInterest::Visible,
+                                )
+                                .unwrap();
+                            }
+                            2 => {
+                                pen.hold_machine(PEER_DEVICE);
+                            }
+                            _ => {
+                                pen.set_machine_interest(
+                                    3,
+                                    None,
+                                    PEER_DEVICE,
+                                    MachineInterest::Summary,
+                                )
+                                .unwrap();
+                            }
+                        }
+                    });
+                });
+            }
+        });
+
+        assert!(
+            remote_links.has_link(PEER_DEVICE),
+            "round {round}: wanted peer link must stay attached after concurrent interest updates"
+        );
+    }
+
+    let captured = logs.text();
+    assert!(
+        captured.trim().is_empty(),
+        "concurrent reconcile_links must never log duplicate-link refusals, got:\n{captured}"
+    );
+    pen.stop();
+}
+
+#[tokio::test]
+async fn stopped_pen_links_never_attaches_late_links() {
+    let (bindings, alerts) = (
+        Arc::new(Bindings::in_memory()),
+        Arc::new(IdentityAlerts::default()),
+    );
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let remote_links = RemoteLinks::new();
+    let pen = PenLinks::with_transport(
+        Arc::new(NeverConnectTransport),
+        "self".into(),
+        remote_links.clone(),
+        bindings,
+        alerts,
+        None,
+    );
+    pen.sync(&[member(A)]);
+    pen.stop();
+
+    // Late sync / interest / hold after stop() must never attach a zombie link into RemoteLinks.
+    pen.sync(&[member(A)]);
+    pen.hold_machine("device-a");
+    let _ = pen.set_machine_interest(1, None, "device-a", MachineInterest::Focus);
+    assert!(
+        !remote_links.has_link("device-a"),
+        "stopped PenLinks must never attach a zombie link into shared RemoteLinks"
+    );
+}
+
+/// Regression (Slice 3 findings #3 & #5):
+/// - An aborted `PenCardSource` carrying a stale `link_gen` cannot mark a newer live link
+///   disconnected or raise a stale identity/version alert.
+/// - `PenLinks::stop()` clears this session's members from shared `IdentityAlerts`.
+#[tokio::test]
+async fn stale_link_gen_callbacks_are_ignored_and_stop_clears_alerts() {
+    let (bindings, alerts) = (
+        Arc::new(Bindings::in_memory()),
+        Arc::new(IdentityAlerts::default()),
+    );
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let remote_links = RemoteLinks::new();
+    let pen = PenLinks::with_transport(
+        Arc::new(NeverConnectTransport),
+        "self".into(),
+        remote_links.clone(),
+        bindings,
+        alerts.clone(),
+        None,
+    );
+    pen.sync(&[member(A), member(B)]);
+    pen.set_machine_interest(1, None, "device-a", MachineInterest::Focus)
+        .unwrap();
+
+    let current_gen = {
+        let held = pen.members.lock().unwrap();
+        held.get(A).unwrap().link_gen
+    };
+    let stale_gen = current_gen.wrapping_sub(1);
+
+    // Live link connects at current_gen.
+    let conn_gen = pen
+        .on_link_connected(A, "device-a", current_gen, hello("device-a"))
+        .expect("current link_gen must connect");
+    assert!(pen.is_member_connected(A));
+
+    // Stale link_gen connect / disconnect / identity / version callbacks must be ignored.
+    assert!(
+        pen.on_link_connected(A, "device-a", stale_gen, hello("device-a"))
+            .is_none(),
+        "stale link_gen connect must be rejected"
+    );
+    pen.on_link_disconnected(A, stale_gen, conn_gen);
+    assert!(
+        pen.is_member_connected(A),
+        "stale link_gen disconnect must not clobber live link"
+    );
+    pen.on_card_identity_refused(A, "device-a", stale_gen);
+    assert!(
+        pen.is_member_connected(A) && alerts.claimed(A).is_none(),
+        "stale link_gen identity refusal must not raise alert or drop live link"
+    );
+    pen.on_card_version_mismatch(A, "device-a", stale_gen);
+    assert!(
+        pen.is_member_connected(A) && !pen.is_version_mismatch(A),
+        "stale link_gen version mismatch must not clobber live link"
+    );
+
+    // Raise an alert on member B, then stop() the session: shared IdentityAlerts must be cleared.
+    alerts.raise(
+        B,
+        "device-a",
+        Refusal::DeviceHeld { holder: A.into() },
+        None,
+    );
+    assert!(alerts.claimed(B).is_some());
+    pen.stop();
+    assert!(
+        alerts.claimed(B).is_none(),
+        "stop() must clear alerts belonging to this Pen session"
+    );
+}
+
+/// Regression (R1-P1-1): a stopped `PenLinks` session must never mutate its successor's shared
+/// bindings, identity alerts, or active card links when `forget()` or `trust()` runs after `stop()`.
+#[tokio::test]
+async fn stopped_session_forget_and_trust_never_mutate_successor_state() {
+    let bindings = Arc::new(Bindings::in_memory());
+    let alerts = Arc::new(IdentityAlerts::default());
+    let remote_links = RemoteLinks::new();
+
+    let old_session = PenLinks::with_transport(
+        Arc::new(NeverConnectTransport),
+        "self".into(),
+        remote_links.clone(),
+        bindings.clone(),
+        alerts.clone(),
+        None,
+    );
+    old_session.sync(&[member(A), member(B)]);
+    old_session.stop();
+
+    let new_session = PenLinks::with_transport(
+        Arc::new(NeverConnectTransport),
+        "self".into(),
+        remote_links.clone(),
+        bindings.clone(),
+        alerts.clone(),
+        None,
+    );
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    new_session.sync(&[member(A), member(B)]);
+    new_session
+        .set_machine_interest(1, None, "device-a", MachineInterest::Focus)
+        .unwrap();
+    alerts.raise(
+        B,
+        "device-a",
+        Refusal::DeviceHeld { holder: A.into() },
+        None,
+    );
+    assert!(remote_links.has_link("device-a"));
+
+    assert!(
+        !old_session.forget("device-a"),
+        "stopped session must refuse forget()"
+    );
+    assert_eq!(
+        old_session.trust(B, "device-a"),
+        Trust::Changed,
+        "stopped session must refuse trust()"
+    );
+    assert_eq!(bindings.device_of(A).as_deref(), Some("device-a"));
+    assert!(remote_links.has_link("device-a"));
+    assert_eq!(alerts.claimed(B).as_deref(), Some("device-a"));
+
+    new_session.stop();
+}
+
+/// Regression (R1-P1-2 & R1-P1-3): leaving and rejoining allocates monotonically increasing
+/// `member_gen` / `link_gen` / `conn_gen` across incarnations so stale card/RPC callbacks from a
+/// prior incarnation can never quarantine, disconnect, or record status onto the rejoined peer.
+#[tokio::test]
+async fn leave_rejoin_allocates_monotonic_generations_and_fences_stale_card_and_rpc_callbacks() {
+    let bindings = Arc::new(Bindings::in_memory());
+    let alerts = Arc::new(IdentityAlerts::default());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let remote_links = RemoteLinks::new();
+    let pen = PenLinks::with_transport(
+        Arc::new(NeverConnectTransport),
+        "self".into(),
+        remote_links.clone(),
+        bindings.clone(),
+        alerts.clone(),
+        None,
+    );
+
+    // Incarnation 1.
+    pen.sync(&[member(A)]);
+    pen.set_machine_interest(1, None, "device-a", MachineInterest::Focus)
+        .unwrap();
+    let (member_gen_1, link_gen_1) = {
+        let held = pen.members.lock().unwrap();
+        let m = held.get(A).unwrap();
+        (m.member_gen, m.link_gen)
+    };
+    let conn_gen_1 = pen
+        .on_link_connected(A, "device-a", link_gen_1, hello("device-a"))
+        .expect("incarnation 1 connects");
+
+    // Leave and rejoin -> incarnation 2 must receive strictly newer generation ids.
+    pen.sync(&[]);
+    pen.sync(&[member(A)]);
+    let (member_gen_2, link_gen_2) = {
+        let held = pen.members.lock().unwrap();
+        let m = held.get(A).unwrap();
+        (m.member_gen, m.link_gen)
+    };
+    assert!(member_gen_2 > member_gen_1);
+    assert!(link_gen_2 > link_gen_1);
+    let conn_gen_2 = pen
+        .on_link_connected(A, "device-a", link_gen_2, hello("device-a"))
+        .expect("incarnation 2 connects");
+    assert!(conn_gen_2 > conn_gen_1);
+
+    // Stale incarnation 1 card & RPC callbacks must be ignored completely.
+    pen.on_link_disconnected(A, link_gen_1, conn_gen_1);
+    assert!(pen.is_member_connected(A));
+    assert_eq!(pen.active_path_for_node(A), Some(MachinePath::Direct));
+    pen.on_card_identity_refused(A, "device-a", link_gen_1);
+    assert!(pen.is_member_connected(A));
+    assert!(alerts.claimed(A).is_none());
+    pen.on_rpc_identity_refused(A, "device-a", member_gen_1, "stale rpc");
+    assert!(pen.is_member_connected(A));
+    assert!(alerts.claimed(A).is_none());
+    assert!(!pen.is_valid_rpc_incarnation(A, "device-a", member_gen_1));
+    assert!(pen.is_valid_rpc_incarnation(A, "device-a", member_gen_2));
+
+    // After stop(), even incarnation 2 fails validation so in-flight RPCs never return Ok.
+    pen.stop();
+    assert!(!pen.is_valid_rpc_incarnation(A, "device-a", member_gen_2));
+}
+
+#[tokio::test]
+async fn stale_rpc_cannot_evict_replace_or_mark_legacy_newer_generation_mux_conn() {
+    struct GatedRefusingTransport {
+        entered: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    }
+    impl PeerTransport for GatedRefusingTransport {
+        fn open(&self, _target: ServiceTarget) -> TransportFuture {
+            let entered = self.entered.clone();
+            let release = self.release.clone();
+            Box::pin(async move {
+                entered.notify_one();
+                release.notified().await;
+                Err(LinkError::Refused)
+            })
+        }
+    }
+
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let links = RemoteLinks::new();
+    let bindings = Arc::new(Bindings::in_memory());
+    let alerts = Arc::new(IdentityAlerts::default());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = PenLinks::with_transport(
+        Arc::new(GatedRefusingTransport {
+            entered: entered.clone(),
+            release: release.clone(),
+        }),
+        "self".into(),
+        links,
+        bindings,
+        alerts,
+        None,
+    );
+
+    pen.sync(&[member(A)]);
+    let member_gen_1 = {
+        let held = pen.members.lock().unwrap();
+        held.get(A).unwrap().member_gen
+    };
+
+    // Case 1: an in-flight RPC passes the fast path for incarnation 1 and blocks on the per-peer
+    // dial lock while the member leaves and rejoins as incarnation 2 with a healthy mux conn.
+    let dial_lock = {
+        let mut pool = pen.mux_pool.lock().unwrap();
+        pool.dial_locks
+            .entry(A.to_owned())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    };
+    let held_dial = dial_lock.lock().await;
+
+    let target = ServiceTarget {
+        node_id: A.to_owned(),
+        noise_pub: "k".to_owned(),
+    };
+    let pen_for_stale = pen.clone();
+    let target_for_stale = target.clone();
+    let stale_task = tokio::spawn(async move {
+        pen_for_stale
+            .get_or_dial_mux_conn(A, "device-a", member_gen_1, &target_for_stale)
+            .await
+    });
+    // Deterministically wait until `stale_task` cloned `dial_lock` and reached `.lock().await`.
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while Arc::strong_count(&dial_lock) < 3 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("stale_task should pass fast path and wait on dial_lock");
+
+    // Member leaves and rejoins as incarnation 2 and installs a healthy mux stream.
+    pen.sync(&[]);
+    pen.sync(&[member(A)]);
+    let member_gen_2 = {
+        let held = pen.members.lock().unwrap();
+        held.get(A).unwrap().member_gen
+    };
+    assert!(member_gen_2 > member_gen_1);
+
+    let (client_io, _server_io) = tokio::io::duplex(4096);
+    let ws = tokio_tungstenite::WebSocketStream::from_raw_socket(
+        Box::pin(client_io) as PeerIo,
+        tokio_tungstenite::tungstenite::protocol::Role::Client,
+        None,
+    )
+    .await;
+    let gen2_conn = MuxPeerConn::from_socket(ws, hello("device-a"), member_gen_2, 1);
+    {
+        let mut pool = pen.mux_pool.lock().unwrap();
+        pool.conns.insert(A.to_owned(), gen2_conn.clone());
+    }
+
+    // Release the dial lock so the stale incarnation-1 RPC resumes.
+    drop(held_dial);
+    let stale_res = stale_task.await.unwrap();
+    assert!(matches!(
+        stale_res,
+        Err(MuxFetchOutcome::Error(PeerStatusError::NotFound))
+    ));
+
+    // Incarnation 2's healthy mux stream must remain untouched and not marked legacy.
+    {
+        let pool = pen.mux_pool.lock().unwrap();
+        let current = pool
+            .conns
+            .get(A)
+            .expect("incarnation 2 mux connection must not be evicted by stale RPC");
+        assert!(Arc::ptr_eq(current, &gen2_conn));
+        assert!(
+            !pool.legacy_no_mux.contains(A),
+            "stale RPC must never mark incarnation 2 as legacy_no_mux"
+        );
+    }
+
+    // Case 2: fast-path stale RPC when pool has no conn also fails closed without dialing.
+    {
+        let mut pool = pen.mux_pool.lock().unwrap();
+        pool.conns.remove(A);
+    }
+    let stale_fast = pen
+        .get_or_dial_mux_conn(A, "device-a", member_gen_1, &target)
+        .await;
+    assert!(matches!(
+        stale_fast,
+        Err(MuxFetchOutcome::Error(PeerStatusError::NotFound))
+    ));
+
+    // Case 3: an RPC for incarnation 2 enters `dial_path`, then the member leaves and rejoins as
+    // incarnation 3 before `dial_path` returns `Refused`; incarnation 3 must not be marked legacy.
+    let pen_for_mid_dial = pen.clone();
+    let target_for_mid_dial = target.clone();
+    let mid_dial_task = tokio::spawn(async move {
+        pen_for_mid_dial
+            .get_or_dial_mux_conn(A, "device-a", member_gen_2, &target_for_mid_dial)
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(2), entered.notified())
+        .await
+        .expect("mid_dial_task should reach transport dial");
+
+    pen.sync(&[]);
+    pen.sync(&[member(A)]);
+    let member_gen_3 = {
+        let held = pen.members.lock().unwrap();
+        held.get(A).unwrap().member_gen
+    };
+    assert!(member_gen_3 > member_gen_2);
+
+    release.notify_one();
+    let mid_dial_res = mid_dial_task.await.unwrap();
+    assert!(matches!(
+        mid_dial_res,
+        Err(MuxFetchOutcome::Error(PeerStatusError::NotFound))
+    ));
+    {
+        let pool = pen.mux_pool.lock().unwrap();
+        assert!(
+            !pool.legacy_no_mux.contains(A),
+            "stale refused dial must never mark incarnation 3 as legacy_no_mux"
+        );
+    }
+
+    pen.stop();
+}
