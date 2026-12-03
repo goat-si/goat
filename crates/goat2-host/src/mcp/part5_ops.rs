@@ -38,10 +38,10 @@ use crate::core::Host;
 use crate::projects::{
     ProjectCreate, ProjectKey, ProjectThreads,
     clone::{
-        CloneEffect, CloneOptions, ClonePathPolicy, admit_clone_with_policy,
-        execute_admitted_clone_with_cleanup_handle,
+        Claim, CloneEffect, CloneOptions, ClonePathPolicy, StagedCloneResult,
+        admit_clone_with_policy, execute_admitted_clone_staged, redact_url_credentials,
     },
-    clone_cleanup::PinnedCleanupHandle,
+    clone_cleanup::{StagedCloneHandle, clamp_leftover_notice_bytes, format_error_with_leftover},
     frames::{HostThreads, project_error},
     infer_project_title_from_path,
 };
@@ -1542,14 +1542,67 @@ fn default_clone_destination(projects_root: &Path, repo_name: &str) -> PathBuf {
     projects_root.join(format!("{folder_name}-{suffix}"))
 }
 
-async fn cleanup_cloned_destination(
-    cleanup_handle: Option<PinnedCleanupHandle>,
+async fn cleanup_staged_clone(
+    staged: Option<StagedCloneHandle>,
+    claim: Arc<Claim>,
     policy: ClonePathPolicy,
-) {
-    let Some(handle) = cleanup_handle else {
-        return;
+) -> Option<String> {
+    let Some(handle) = staged else {
+        drop(claim);
+        return None;
     };
-    let _ = tokio::task::spawn_blocking(move || handle.discard(&policy)).await;
+    if handle.is_published() {
+        let redacted = redact_url_credentials(&handle.dest_display_path().display().to_string());
+        drop(claim);
+        return Some(format!("Cloned repository remains on disk at {redacted}."));
+    }
+    match tokio::task::spawn_blocking(move || {
+        let _claim = claim;
+        handle.discard(&policy)
+    })
+    .await
+    {
+        Ok(Ok(())) => None,
+        Ok(Err(err)) => {
+            let redacted =
+                redact_url_credentials(err.leftover_notice.as_deref().unwrap_or(&err.detail));
+            tracing::warn!(detail = %redacted, "Could not clean up aborted MCP clone staging directory");
+            Some(redacted)
+        }
+        Err(_) => {
+            tracing::warn!("Could not clean up aborted MCP clone staging directory");
+            None
+        }
+    }
+}
+
+/// Attach a redacted cleanup leftover notice to an MCP error result, placing the leftover notice
+/// first and clamping long notices so the identifying path tail survives outbound 256-byte error
+/// compaction (`outbound::preserved_error`).
+fn attach_cleanup_leftover(res: SurfaceResult, leftover: Option<String>) -> SurfaceResult {
+    let Some(note) = leftover else {
+        return res;
+    };
+    let compact_note = clamp_leftover_notice_bytes(&note, 220);
+    match res {
+        SurfaceResult::Error { error: mut err } => {
+            let redacted_msg = redact_url_credentials(err.message.trim());
+            let combined = if redacted_msg.is_empty() {
+                compact_note
+            } else if compact_note.is_empty() {
+                redacted_msg
+            } else {
+                format!("{compact_note} {redacted_msg}")
+            };
+            err.message = format_error_with_leftover(
+                &combined,
+                "",
+                goat2_contracts::PROJECT_CLONE_ERROR_MAX_LENGTH,
+            );
+            SurfaceResult::Error { error: err }
+        }
+        other => other,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1595,33 +1648,45 @@ async fn clone_and_register_destination(
             return SurfaceResult::err(
                 ErrorCode::FailedPrecondition,
                 "clone_failed",
-                err.detail,
+                redact_url_credentials(&err.detail),
                 false,
             );
         }
     };
-    let (cloned, cleanup_handle) =
-        match execute_admitted_clone_with_cleanup_handle(permit, clone_opts).await {
-            Ok(res) => res,
-            Err((err, cleanup_handle)) => {
-                if err.effect != CloneEffect::None {
-                    cleanup_cloned_destination(cleanup_handle, policy).await;
-                }
-                return SurfaceResult::err(
+    let StagedCloneResult {
+        result: cloned,
+        staged,
+        claim,
+    } = match execute_admitted_clone_staged(permit, clone_opts).await {
+        Ok(res) => res,
+        Err((err, staged, claim)) => {
+            let leftover = if err.effect != CloneEffect::None {
+                cleanup_staged_clone(staged, claim, policy).await
+            } else {
+                drop(claim);
+                None
+            };
+            return attach_cleanup_leftover(
+                SurfaceResult::err(
                     ErrorCode::FailedPrecondition,
                     "clone_failed",
-                    err.detail,
+                    redact_url_credentials(&err.detail),
                     false,
-                );
-            }
-        };
+                ),
+                leftover,
+            );
+        }
+    };
 
-    // Re-check run liveness before registering the project; clean up cloned folder via the pinned
-    // descriptor handle on abort (never re-resolving paths).
-    if let Err(e) = host.fence(caller).await {
-        cleanup_cloned_destination(cleanup_handle, policy).await;
-        return *e;
-    }
+    // Hold the run liveness fence across title validation, idempotency key derivation, atomic
+    // publication, and project registration so the run cannot end in between.
+    let fence_guard = match host.fence(caller).await {
+        Ok(guard) => guard,
+        Err(e) => {
+            let leftover = cleanup_staged_clone(staged, claim, policy).await;
+            return attach_cleanup_leftover(*e, leftover);
+        }
+    };
 
     let raw_title = explicit_title
         .map(str::trim)
@@ -1631,8 +1696,12 @@ async fn clone_and_register_destination(
     let title = match ProjectText::parse(&raw_title) {
         Ok(t) => t,
         Err(_) => {
-            cleanup_cloned_destination(cleanup_handle, policy).await;
-            return invalid_params("derived project title is empty");
+            drop(fence_guard);
+            let leftover = cleanup_staged_clone(staged, claim, policy).await;
+            return attach_cleanup_leftover(
+                invalid_params("derived project title is empty"),
+                leftover,
+            );
         }
     };
 
@@ -1648,46 +1717,83 @@ async fn clone_and_register_destination(
     ) {
         Ok(k) => k,
         Err(res) => {
-            cleanup_cloned_destination(cleanup_handle, policy).await;
-            return *res;
+            drop(fence_guard);
+            let leftover = cleanup_staged_clone(staged, claim, policy).await;
+            return attach_cleanup_leftover(*res, leftover);
         }
     };
 
     let workspace_root_str = cloned.cwd.as_str().to_owned();
+    let publish_policy = policy.clone();
     let created = tokio::task::spawn_blocking(move || {
-        projects.create(ProjectCreate {
-            project_id,
-            title,
-            workspace_root: workspace_root_str,
-            create_workspace_root_if_missing: false,
-            scripts: None,
-            key: Some(project_key),
-        })
+        let mut staged = staged;
+        let fallback_path = PathBuf::from(&workspace_root_str);
+        let res = projects.create_with_publish(
+            ProjectCreate {
+                project_id,
+                title,
+                workspace_root: workspace_root_str,
+                create_workspace_root_if_missing: false,
+                scripts: None,
+                key: Some(project_key),
+            },
+            |expected_path| match expected_path {
+                None => match staged.as_ref() {
+                    Some(handle) => handle.verify_publish_path(&publish_policy),
+                    None => Ok(fallback_path.clone()),
+                },
+                Some(expected) => match staged.as_mut() {
+                    Some(handle) => handle.publish_at(&publish_policy, Some(expected)),
+                    None => Ok(expected.to_path_buf()),
+                },
+            },
+        );
+        (res, staged, claim)
     })
     .await;
+    drop(fence_guard);
 
     match created {
-        Ok(Ok(project)) => SurfaceResult::ok(json!({
-            "project": project,
-            "workspaceRoot": project.workspace_root,
-            "remoteUrl": cloned.remote_url,
-        })),
-        Ok(Err(err)) => {
-            cleanup_cloned_destination(cleanup_handle, policy).await;
+        Ok((Ok(Ok(project)), staged, claim)) => {
+            // If an idempotency replay succeeded without publishing the fresh stage, discard the
+            // unused private staging directory cleanly instead of leaking it on disk.
+            if staged.as_ref().is_some_and(|h| !h.is_published()) {
+                let _ = cleanup_staged_clone(staged, claim, policy).await;
+            } else {
+                drop(claim);
+            }
+            SurfaceResult::ok(json!({
+                "project": project,
+                "workspaceRoot": project.workspace_root,
+                "remoteUrl": cloned.remote_url,
+            }))
+        }
+        Ok((Err(publish_err), staged, claim)) => {
+            let leftover = cleanup_staged_clone(staged, claim, policy).await;
+            attach_cleanup_leftover(
+                SurfaceResult::err(
+                    ErrorCode::FailedPrecondition,
+                    "clone_failed",
+                    redact_url_credentials(&publish_err.detail),
+                    false,
+                ),
+                leftover,
+            )
+        }
+        Ok((Ok(Err(err)), staged, claim)) => {
+            let leftover = cleanup_staged_clone(staged, claim, policy).await;
             let cmd_err = project_error(err);
-            SurfaceError {
+            let res: SurfaceResult = SurfaceError {
                 code: cmd_err.code,
                 reason: cmd_err.reason,
                 message: cmd_err.message,
                 retryable: cmd_err.retryable,
                 details: cmd_err.details,
             }
-            .into()
+            .into();
+            attach_cleanup_leftover(res, leftover)
         }
-        Err(err) => {
-            cleanup_cloned_destination(cleanup_handle, policy).await;
-            SurfaceResult::err(ErrorCode::Internal, "internal", err.to_string(), false)
-        }
+        Err(err) => SurfaceResult::err(ErrorCode::Internal, "internal", err.to_string(), false),
     }
 }
 

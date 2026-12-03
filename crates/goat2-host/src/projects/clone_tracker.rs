@@ -393,7 +393,7 @@ impl ProjectCloneTracker {
                 Ok(cloned) => {
                     let pid = ProjectId::new(format!("project_{}", uuid::Uuid::new_v4().simple()));
                     match tokio::task::spawn_blocking(move || {
-                        let project = projects.create(ProjectCreate {
+                        let project = projects.create_verified(ProjectCreate {
                             project_id: pid,
                             title,
                             workspace_root: cloned.cwd.as_str().to_owned(),
@@ -429,13 +429,38 @@ impl ProjectCloneTracker {
                     }
                 }
                 Err(e) => match e {
-                    e if !cancelled && e.reason != Reason::Cancelled => (
-                        Phase::Failed,
-                        None,
-                        Some(e.reason),
-                        Some(clamp(&e.detail, PROJECT_CLONE_ERROR_MAX_LENGTH)),
-                    ),
-                    _ => (Phase::Cancelled, None, Some(Reason::Cancelled), None),
+                    e if !cancelled && e.reason != Reason::Cancelled => {
+                        let detail = if let Some(leftover) = e.leftover_notice.as_deref() {
+                            if e.detail.contains(leftover) {
+                                clamp(
+                                    &clone::redact_url_credentials(&e.detail),
+                                    PROJECT_CLONE_ERROR_MAX_LENGTH,
+                                )
+                            } else {
+                                super::clone_cleanup::format_error_with_leftover(
+                                    &e.detail,
+                                    leftover,
+                                    PROJECT_CLONE_ERROR_MAX_LENGTH,
+                                )
+                            }
+                        } else {
+                            clamp(
+                                &clone::redact_url_credentials(&e.detail),
+                                PROJECT_CLONE_ERROR_MAX_LENGTH,
+                            )
+                        };
+                        (Phase::Failed, None, Some(e.reason), Some(detail))
+                    }
+                    e => {
+                        let leftover = e.leftover_notice.as_deref().map(|note| {
+                            super::clone_cleanup::format_error_with_leftover(
+                                "",
+                                note,
+                                PROJECT_CLONE_ERROR_MAX_LENGTH,
+                            )
+                        });
+                        (Phase::Cancelled, None, Some(Reason::Cancelled), leftover)
+                    }
                 },
             };
             tracker.update(&id, |e| {
@@ -450,11 +475,9 @@ impl ProjectCloneTracker {
                 } else {
                     outcome.2
                 };
-                e.snapshot.error = if e.snapshot.phase == Phase::Cancelled {
-                    None
-                } else {
-                    outcome.3
-                };
+                // On clean cancellation `outcome.3` is `None`; when staging cleanup left a folder
+                // on disk, surface the redacted leftover notice in `error` (1,000-char budget).
+                e.snapshot.error = outcome.3;
                 e.snapshot.stalled = false;
                 e.snapshot.ended_at = Some(now());
                 if e.snapshot.phase == Phase::Done {

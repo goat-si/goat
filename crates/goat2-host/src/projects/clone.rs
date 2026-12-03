@@ -150,6 +150,8 @@ pub struct CloneError {
     /// Set when git refused over SSH (authentication or host key), so an HTTPS retry may help.
     pub ssh_rejection: bool,
     pub effect: CloneEffect,
+    /// Structured redacted notice when cleanup could not remove a partial clone staging directory.
+    pub leftover_notice: Option<String>,
 }
 
 #[cfg(test)]
@@ -171,11 +173,12 @@ impl CloneError {
             reason: ProjectCloneFailureReason::CloneFailed,
             ssh_rejection: false,
             effect: CloneEffect::None,
+            leftover_notice: None,
         }
     }
 
     /// A failure after the first effect.
-    fn unknown(detail: impl Into<String>) -> Self {
+    pub(crate) fn unknown(detail: impl Into<String>) -> Self {
         Self {
             effect: CloneEffect::Unknown,
             ..Self::new(detail)
@@ -189,6 +192,11 @@ impl CloneError {
 
     pub(crate) fn with_effect(mut self, effect: CloneEffect) -> Self {
         self.effect = effect;
+        self
+    }
+
+    pub(crate) fn with_leftover_notice(mut self, notice: impl Into<String>) -> Self {
+        self.leftover_notice = Some(notice.into());
         self
     }
 }
@@ -541,7 +549,7 @@ fn in_progress(destination: &Path) -> CloneError {
 }
 
 /// A held claim; dropping it frees the destination.
-struct Claim(u64);
+pub(crate) struct Claim(u64);
 
 impl Drop for Claim {
     fn drop(&mut self) {
@@ -1012,6 +1020,7 @@ async fn run_clone(
         ssh_rejection: is_ssh_rejection(&all),
         reason: classify_git_clone_failure(&all),
         effect: CloneEffect::Unknown,
+        leftover_notice: None,
     })
 }
 
@@ -1114,33 +1123,48 @@ pub async fn execute_admitted_clone(
         .map_err(|(error, _)| error)
 }
 
-pub(crate) async fn execute_admitted_clone_with_cleanup_handle(
+/// Completed staged clone awaiting atomic publish into its destination (MCP path).
+pub(crate) struct StagedCloneResult {
+    pub result: ProjectCloneResult,
+    pub staged: Option<super::clone_cleanup::StagedCloneHandle>,
+    pub claim: std::sync::Arc<Claim>,
+}
+
+/// Run an admitted clone inside its private sibling staging directory WITHOUT publishing it yet,
+/// returning the pinned staging handle and claim so MCP callers can run post-clone checks (run
+/// liveness fence, title validation, idempotency key, project conflict pre-check) BEFORE the
+/// clone ever touches the user-visible destination.
+pub(crate) async fn execute_admitted_clone_staged(
     permit: ClonePermit,
     options: CloneOptions,
 ) -> Result<
-    (
-        ProjectCloneResult,
-        Option<super::clone_cleanup::PinnedCleanupHandle>,
-    ),
+    StagedCloneResult,
     (
         CloneError,
-        Option<super::clone_cleanup::PinnedCleanupHandle>,
+        Option<super::clone_cleanup::StagedCloneHandle>,
+        std::sync::Arc<Claim>,
     ),
 > {
+    let claim = permit.claim.clone();
     let mut created = false;
     let mut cancel = None;
-    let mut cleanup_handle = None;
+    let mut staged_handle = None;
     match execute_clone_inner(
         permit,
         options,
         &mut cancel,
         &mut created,
-        &mut cleanup_handle,
+        &mut staged_handle,
+        false,
     )
     .await
     {
-        Ok(result) => Ok((result, cleanup_handle)),
-        Err(error) => Err((error, cleanup_handle)),
+        Ok(result) => Ok(StagedCloneResult {
+            result,
+            staged: staged_handle,
+            claim,
+        }),
+        Err(error) => Err((error, staged_handle, claim)),
     }
 }
 
@@ -1149,16 +1173,29 @@ pub async fn execute_admitted_clone_with_cancel(
     options: CloneOptions,
     mut cancel: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> Result<(ProjectCloneResult, bool), (CloneError, bool)> {
+    let policy = permit.policy.clone();
+    let claim = permit.claim.clone();
     let mut created = false;
-    let mut cleanup_handle = None;
+    let mut staged_handle = None;
     let result = execute_clone_inner(
         permit,
         options,
         &mut cancel,
         &mut created,
-        &mut cleanup_handle,
+        &mut staged_handle,
+        true,
     )
     .await;
+    if result.is_err()
+        && let Some(handle) = staged_handle
+        && let Some(policy) = policy
+    {
+        let _ = tokio::task::spawn_blocking(move || {
+            let _claim = claim;
+            handle.discard(&policy)
+        })
+        .await;
+    }
     result
         .map(|result| (result, created))
         .map_err(|error| (error, created))
@@ -1188,30 +1225,50 @@ pub(crate) async fn execute_ws_clone_with_cleanup(
     let claim = permit.claim.clone();
     let mut created = false;
     let mut cancel_opt = Some(cancel);
-    let mut cleanup_handle = None;
-    let result = execute_clone_inner(
+    let mut staged_handle = None;
+    let mut result = execute_clone_inner(
         permit,
         options,
         &mut cancel_opt,
         &mut created,
-        &mut cleanup_handle,
+        &mut staged_handle,
+        true,
     )
     .await
     .map(|r| (r, created))
     .map_err(|e| (e, created));
-    if let Err((error, _)) = &result
+    if let Err((error, _)) = &mut result
         && error.effect != CloneEffect::None
-        && let Some(handle) = cleanup_handle
+        && let Some(handle) = staged_handle
+        && !handle.is_published()
     {
         #[cfg(test)]
-        super::clone_race_tests::pause_at(handle.real_path(), "before_cleanup");
+        super::clone_race_tests::pause_at(handle.dest_display_path(), "before_cleanup");
         let cleanup = tokio::task::spawn_blocking(move || {
             let _claim = claim;
             handle.discard(&policy)
         })
         .await;
-        if !matches!(cleanup, Ok(Ok(()))) {
-            tracing::warn!("Could not clean up partial clone");
+        match cleanup {
+            Ok(Ok(())) => {}
+            Ok(Err(cleanup_err)) => {
+                let redacted_notice = redact_url_credentials(
+                    cleanup_err
+                        .leftover_notice
+                        .as_deref()
+                        .unwrap_or(&cleanup_err.detail),
+                );
+                tracing::warn!(detail = %redacted_notice, "Could not clean up partial clone staging directory");
+                error.detail = super::clone_cleanup::format_error_with_leftover(
+                    &error.detail,
+                    &redacted_notice,
+                    goat2_contracts::PROJECT_CLONE_ERROR_MAX_LENGTH,
+                );
+                error.leftover_notice = Some(redacted_notice);
+            }
+            Err(_) => {
+                tracing::warn!("Could not clean up partial clone staging directory");
+            }
         }
     }
     result
@@ -1222,7 +1279,8 @@ async fn execute_clone_inner(
     options: CloneOptions,
     cancel: &mut Option<tokio::sync::watch::Receiver<bool>>,
     created: &mut bool,
-    cleanup_handle: &mut Option<super::clone_cleanup::PinnedCleanupHandle>,
+    staged_handle: &mut Option<super::clone_cleanup::StagedCloneHandle>,
+    auto_publish: bool,
 ) -> Result<ProjectCloneResult, CloneError> {
     let ClonePermit {
         mut destination,
@@ -1234,26 +1292,26 @@ async fn execute_clone_inner(
     #[cfg(test)]
     super::clone_race_tests::pause_at(&destination, "before_create");
     let folder = {
-        // Under the claims lock: recheck against the other claims as the disk is now, make/open
-        // the destination folder, and pin the opened folder's identity. When a `ClonePathPolicy`
-        // is present (all WS and MCP clones), pin the allowed root first and walk/create each
-        // component beneath it with `openat(O_NOFOLLOW | O_DIRECTORY)` + `mkdirat`, verify
-        // containment by handle (`fstat` `..` walk + kernel realpath), and re-run the hard
-        // denylist on the pinned realpath so a parent symlink swap cannot escape the root.
+        // Under the claims lock: recheck against the other claims as the disk is now, and prepare
+        // the pinned folder. When a `ClonePathPolicy` is present (all WS and MCP clones), pin the
+        // allowed root first, walk/create parent components with `openat(O_NOFOLLOW | O_DIRECTORY)`
+        // + `mkdirat`, verify the destination leaf is absent or an empty real directory, and create
+        // a private sibling staging directory (`.goat-clone-staging-<uuid>`, mode `0o700`) so `git`
+        // never runs inside the user-visible destination.
         let mut claims = claimed();
         if conflicts(&claims, Some(claim.0), &destination) {
             return Err(in_progress(&destination));
         }
-        let (folder, running, effect, pending_cleanup) = if let Some(policy) = &policy {
+        let (folder, running, effect, pending_staged) = if let Some(policy) = &policy {
             let pinned = super::clone_policy::open_pinned_destination(&destination, policy)?;
             *created = pinned.created;
             destination = pinned.real_path;
-            let effect = if pinned.created {
-                CloneEffect::Unknown
-            } else {
-                CloneEffect::None
-            };
-            (pinned.folder, pinned.id, effect, Some(pinned.cleanup))
+            (
+                pinned.folder,
+                pinned.id,
+                CloneEffect::Unknown,
+                Some(pinned.staged),
+            )
         } else {
             let existed = check_destination(&destination)?;
             if !existed {
@@ -1279,20 +1337,20 @@ async fn execute_clone_inner(
                 .iter()
                 .any(|(id, other)| *id != claim.0 && other.running == running)
         {
-            if let Some(handle) = pending_cleanup {
-                handle.remove_empty_created_leaf();
+            if let Some(handle) = pending_staged {
+                handle.remove_empty_staging();
                 return Err(in_progress(&destination).with_effect(CloneEffect::None));
             }
             return Err(in_progress(&destination).with_effect(effect));
         }
-        *cleanup_handle = pending_cleanup;
+        *staged_handle = pending_staged;
         if let Some(entry) = claims.get_mut(&claim.0) {
             entry.running = running;
         }
         folder
     };
-    // The process guard owns the claim from here: whether this ends normally or is cancelled, the destination is
-    // released only once git's group is gone.
+    // Keep the claim alive through `run_clone` AND atomic publish.
+    let claim_guard = claim.clone();
     let mut process = GitProcess { child: None, claim };
     let cloned_url = match run_clone(
         &folder,
@@ -1320,6 +1378,32 @@ async fn execute_clone_inner(
         Err(error) => return Err(error.with_effect(CloneEffect::Unknown)),
     };
     drop(process);
+    if auto_publish
+        && let Some(policy_ref) = &policy
+        && let Some(mut handle) = staged_handle.take()
+    {
+        let publish_policy = policy_ref.clone();
+        let publish_result = tokio::task::spawn_blocking(move || {
+            let res = handle.publish(&publish_policy);
+            (res, handle)
+        })
+        .await;
+        match publish_result {
+            Ok((Ok(published_path), _handle)) => {
+                destination = published_path;
+            }
+            Ok((Err(err), handle)) => {
+                *staged_handle = Some(handle);
+                return Err(err.with_effect(CloneEffect::Unknown));
+            }
+            Err(join_err) => {
+                return Err(CloneError::unknown(format!(
+                    "Clone publish task failed: {join_err}"
+                )));
+            }
+        }
+    }
+    drop(claim_guard);
     let text = |s: String| {
         ProjectText::parse(&s).map_err(|_| CloneError::unknown("Invalid clone result."))
     };
@@ -1457,85 +1541,6 @@ pub fn validate_and_normalize_ws_clone_url(
     })
 }
 
-/// Explicitly discard only a clone-owned folder or contents, after validating its path again.
-#[cfg(test)]
-pub(super) fn discard_partial_clone(
-    destination: &Path,
-    created_by_clone: bool,
-    allowed_roots: &[PathBuf],
-    data_dir: &Path,
-    named_projects_root: &Path,
-) -> Result<(), CloneError> {
-    let policy = ClonePathPolicy::new(
-        None,
-        allowed_roots.to_vec(),
-        data_dir.to_path_buf(),
-        named_projects_root.to_path_buf(),
-        Vec::new(),
-    );
-    discard_pinned_partial_clone_with_policy(destination, created_by_clone, &policy, None)
-}
-
-#[cfg(any(test, not(unix)))]
-pub(super) fn discard_pinned_partial_clone_with_policy(
-    destination: &Path,
-    created_by_clone: bool,
-    policy: &ClonePathPolicy,
-    expected: Option<FolderId>,
-) -> Result<(), CloneError> {
-    let raw = destination
-        .to_str()
-        .ok_or_else(|| CloneError::new("Invalid destination."))?;
-    let path = validate_clone_path_with_policy_struct(raw, policy)?;
-    if expected.is_some() && path.exists() && folder_id(&path) != expected {
-        return Err(CloneError::new(
-            "Refusing to remove a replaced clone destination.",
-        ));
-    }
-    let entries = match std::fs::read_dir(&path) {
-        Ok(entries) => entries
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| CloneError::new(e.to_string()))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => {
-            return Err(CloneError::new(e.to_string())
-                .with_reason(ProjectCloneFailureReason::DestinationNotDirectory));
-        }
-    };
-    if !entries.is_empty() && !entries.iter().any(|e| e.file_name() == ".git") {
-        return Err(CloneError::new("Refusing to remove unrelated files.")
-            .with_reason(ProjectCloneFailureReason::DestinationNotEmpty));
-    }
-    let remove = || -> std::io::Result<()> {
-        if created_by_clone {
-            std::fs::remove_dir_all(&path)
-        } else {
-            for entry in std::fs::read_dir(&path)? {
-                let entry = entry?;
-                if entry.file_type()?.is_dir() {
-                    std::fs::remove_dir_all(entry.path())?;
-                } else {
-                    std::fs::remove_file(entry.path())?;
-                }
-            }
-            Ok(())
-        }
-    };
-    for attempt in 0..5 {
-        match remove() {
-            Ok(()) => {
-                #[cfg(test)]
-                super::clone_race_tests::pause_at(&path, "cleanup");
-                return Ok(());
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) if attempt == 4 => return Err(CloneError::new(e.to_string())),
-            Err(_) => std::thread::sleep(Duration::from_millis(100)),
-        }
-    }
-    unreachable!()
-}
-
 #[cfg(test)]
 mod redaction_tests {
     use super::{
@@ -1618,31 +1623,5 @@ mod redaction_tests {
             redact_remote_url("git@github.com:o/r.git"),
             "git@github.com:o/r.git"
         );
-    }
-}
-
-#[cfg(all(test, unix))]
-mod cleanup_identity_tests {
-    use super::*;
-
-    #[test]
-    fn cleanup_refuses_a_replaced_destination() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("clone");
-        std::fs::create_dir(&path).unwrap();
-        let expected = folder_id(&path);
-        std::fs::rename(&path, tmp.path().join("old")).unwrap();
-        std::fs::create_dir_all(path.join(".git")).unwrap();
-        std::fs::write(path.join("keep"), "keep").unwrap();
-        let roots = vec![tmp.path().to_path_buf()];
-        let policy = ClonePathPolicy::new(
-            None,
-            roots,
-            tmp.path().join("data"),
-            tmp.path().join("data/projects"),
-            Vec::new(),
-        );
-        assert!(discard_pinned_partial_clone_with_policy(&path, true, &policy, expected).is_err());
-        assert!(path.join("keep").exists());
     }
 }

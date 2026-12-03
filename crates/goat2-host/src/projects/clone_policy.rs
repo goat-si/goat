@@ -507,19 +507,22 @@ pub(crate) fn validate_clone_path_with_policy_struct(
     Ok(dest)
 }
 
-/// Result of creating/opening a clone destination relative to its pinned allowed root.
+/// Result of preparing a pinned private staging directory for a clone beneath its allowed root.
 pub(crate) struct PinnedDestination {
     pub folder: PinnedFolder,
     pub id: Option<FolderId>,
     pub real_path: PathBuf,
     pub created: bool,
-    pub cleanup: super::clone_cleanup::PinnedCleanupHandle,
+    pub staged: super::clone_cleanup::StagedCloneHandle,
 }
 
-/// Resolve and pin the allowed root first, walk/create every component beneath it without
-/// following symlinks (`openat(O_NOFOLLOW | O_DIRECTORY)` + `mkdirat`), verify containment after
-/// opening by handle (`fstat` `(dev, ino)` `..` walk AND kernel realpath of the open descriptor),
-/// and re-run the hard denylist + policy on that exact pinned realpath.
+/// Resolve and pin the allowed root first, walk/create every parent component beneath it without
+/// following symlinks (`openat(O_NOFOLLOW | O_DIRECTORY)` + `mkdirat`), verify the destination
+/// leaf is either absent or an empty real directory, and create a private sibling staging
+/// directory (`.goat-clone-staging-<uuid>`, mode `0o700`) inside the pinned parent.
+///
+/// `git clone` runs strictly inside the private staging directory and is atomically published into
+/// the destination only after `git` succeeds.
 pub(crate) fn open_pinned_destination(
     destination: &Path,
     policy: &ClonePathPolicy,
@@ -531,7 +534,7 @@ pub(crate) fn open_pinned_destination(
     }
     #[cfg(not(unix))]
     {
-        open_pinned_destination_fallback(destination, &matched_root, policy)
+        super::clone_fallback::open_pinned_destination_fallback(destination, &matched_root, policy)
     }
 }
 
@@ -541,9 +544,11 @@ fn open_pinned_destination_unix(
     matched_root: &Path,
     policy: &ClonePathPolicy,
 ) -> Result<PinnedDestination, CloneError> {
-    use super::clone_cleanup::{
-        PinnedCleanupHandle, real_path_of_fd, rollback_empty_created_leaf_unix,
-        verify_fd_strictly_within_root,
+    use super::clone_cleanup::{CLONE_STAGING_PREFIX, StagedCloneHandle, UnixStagedCloneInit};
+    use super::clone_unix_fd::{
+        check_dir_fd_empty, mkdir_at_mode, mode_of_fd, real_path_of_fd,
+        rollback_empty_created_leaf_unix, stat_at_nofollow, verify_fd_strictly_within_root,
+        verify_private_staging_fd,
     };
     use crate::files::anchored::{identity_of, mkdir_at, open_dir_at};
     use std::ffi::OsString;
@@ -560,132 +565,231 @@ fn open_pinned_destination_unix(
     let root_fd = open_or_create_pinned_root(matched_root)?;
     let root_id = identity_of(&root_fd).map_err(|e| CloneError::new(e.to_string()))?;
 
-    // 2. Walk and create every relative component beneath `root_fd` with NO symlink following,
-    //    keeping `parent_fd` + `leaf_name` for fd-anchored rollback and failure cleanup.
-    let mut dir_fd: OwnedFd = root_fd
+    // 2. Walk and create every parent component beneath `root_fd` with NO symlink following,
+    //    stopping at `parent_fd` without creating `leaf_name`.
+    let mut parent_fd: OwnedFd = root_fd
         .try_clone()
         .map_err(|e| CloneError::new(e.to_string()))?;
-    let mut created_dest = false;
-    let mut final_parent: Option<OwnedFd> = None;
-    let mut final_leaf: Option<OsString> = None;
-
-    for (idx, seg) in relative.iter().enumerate() {
-        let is_last = idx + 1 == total;
-        let child_fd = match open_dir_at(&dir_fd, seg) {
+    for seg in &relative[..total - 1] {
+        let child_fd = match open_dir_at(&parent_fd, seg) {
             Ok(fd) => fd,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                match mkdir_at(&dir_fd, seg) {
-                    Ok(()) => {
-                        if is_last {
-                            created_dest = true;
-                            #[cfg(test)]
-                            super::clone_race_tests::pause_at(destination, "after_leaf_mkdir");
-                        }
-                    }
+                match mkdir_at(&parent_fd, seg) {
+                    Ok(()) => {}
                     Err(mkdir_err) if mkdir_err.kind() == std::io::ErrorKind::AlreadyExists => {}
                     Err(mkdir_err) => {
                         return Err(CloneError::new(mkdir_err.to_string()));
                     }
                 }
-                open_dir_at(&dir_fd, seg).map_err(|open_err| {
-                    classify_open_dir_error(&dir_fd, seg, open_err, CloneEffect::None)
+                open_dir_at(&parent_fd, seg).map_err(|open_err| {
+                    classify_open_dir_error(&parent_fd, seg, open_err, CloneEffect::None)
                 })?
             }
             Err(err) => {
                 return Err(classify_open_dir_error(
-                    &dir_fd,
+                    &parent_fd,
                     seg,
                     err,
                     CloneEffect::None,
                 ));
             }
         };
-        if is_last {
-            final_parent = Some(dir_fd);
-            final_leaf = Some(seg.clone());
-            dir_fd = child_fd;
-        } else {
-            dir_fd = child_fd;
-        }
+        parent_fd = child_fd;
     }
 
-    let parent_fd = final_parent.expect("relative path is non-empty");
-    let leaf_name = final_leaf.expect("relative path is non-empty");
+    let leaf_name = relative[total - 1].clone();
+    let parent_id = identity_of(&parent_fd).map_err(|e| CloneError::new(e.to_string()))?;
 
-    // 3. Identify the pinned destination handle, then verify emptiness, containment, and policy.
-    //    If any check fails after we created the leaf, roll it back strictly via
-    //    `unlinkat(parent_fd, leaf, AT_REMOVEDIR)` (verified by `(dev, ino)`) and return
-    //    `CloneEffect::None` so path-based cleanup never runs.
-    let dest_id = match identity_of(&dir_fd) {
-        Ok(id) => id,
-        Err(e) => {
-            if created_dest {
-                rollback_empty_created_leaf_unix(&parent_fd, &leaf_name, None);
+    // 3. Verify `parent_fd` is equal to or strictly inside `root_fd` by handle and kernel path,
+    //    and re-run the hard denylist + policy on `pinned_parent_path / leaf_name`.
+    if parent_id != root_id {
+        match verify_fd_strictly_within_root(&parent_fd, parent_id, root_id) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(denied("Pinned clone parent escaped the allowed root.")
+                    .with_effect(CloneEffect::None));
             }
-            return Err(CloneError::new(e.to_string()).with_effect(CloneEffect::None));
-        }
-    };
-    let rollback = || {
-        if created_dest {
-            rollback_empty_created_leaf_unix(&parent_fd, &leaf_name, Some(dest_id));
-        }
-    };
-
-    if let Err(err) = check_dir_fd_empty(&dir_fd, CloneEffect::None) {
-        rollback();
-        return Err(err.with_effect(CloneEffect::None));
-    }
-
-    // 4. Verify AFTER opening that the pinned folder is strictly inside the pinned root BY HANDLE
-    //    (`openat("..")` + `fstat` `(dev, ino)` walk up to `root_id`).
-    match verify_fd_strictly_within_root(&dir_fd, dest_id, root_id) {
-        Ok(true) => {}
-        Ok(false) => {
-            rollback();
-            return Err(denied("Pinned clone destination escaped the allowed root.")
-                .with_effect(CloneEffect::None));
-        }
-        Err(e) => {
-            rollback();
-            return Err(CloneError::new(e.to_string()).with_effect(CloneEffect::None));
+            Err(e) => return Err(CloneError::new(e.to_string()).with_effect(CloneEffect::None)),
         }
     }
-
-    // 5. Resolve the kernel realpath of BOTH pinned handles and run the hard denylist + policy on
-    //    the exact pinned destination path (never trusting the input string).
-    let pinned_root_path = match real_path_of_fd(&root_fd) {
-        Ok(p) => p,
-        Err(e) => {
-            rollback();
-            return Err(
-                CloneError::new(format!("Could not verify pinned root path: {e}"))
-                    .with_effect(CloneEffect::None),
-            );
-        }
-    };
-    let pinned_dest_path = match real_path_of_fd(&dir_fd) {
-        Ok(p) => p,
-        Err(e) => {
-            rollback();
-            return Err(
-                CloneError::new(format!("Could not verify pinned destination path: {e}"))
-                    .with_effect(CloneEffect::None),
-            );
-        }
-    };
-    if !path_is_strictly_within(&pinned_dest_path, &pinned_root_path, policy.insensitive) {
-        rollback();
+    let pinned_root_path = real_path_of_fd(&root_fd).map_err(|e| {
+        CloneError::new(format!("Could not verify pinned root path: {e}"))
+            .with_effect(CloneEffect::None)
+    })?;
+    let pinned_parent_path = real_path_of_fd(&parent_fd).map_err(|e| {
+        CloneError::new(format!("Could not verify pinned parent path: {e}"))
+            .with_effect(CloneEffect::None)
+    })?;
+    if pinned_parent_path != pinned_root_path
+        && !path_is_strictly_within(&pinned_parent_path, &pinned_root_path, policy.insensitive)
+    {
         return Err(
             denied("Pinned clone destination is outside the allowed root.")
                 .with_effect(CloneEffect::None),
         );
     }
-    if let Err(err) = check_canonical_destination_against_policy(&pinned_dest_path, policy) {
+    let pinned_dest_path = pinned_parent_path.join(&leaf_name);
+    check_canonical_destination_against_policy(&pinned_dest_path, policy)
+        .map_err(|e| e.with_effect(CloneEffect::None))?;
+
+    // 4. Inspect `leaf_name` inside `parent_fd` without creating it: must be absent or an empty
+    //    real directory (symlinks, files, and non-empty directories are refused with `None` effect).
+    let (existed_empty, existing_dest_id, publish_mode) = match open_dir_at(&parent_fd, &leaf_name)
+    {
+        Ok(existing_fd) => {
+            check_dir_fd_empty(&existing_fd, CloneEffect::None)?;
+            let existing_id = identity_of(&existing_fd)
+                .map_err(|e| CloneError::new(e.to_string()).with_effect(CloneEffect::None))?;
+            match verify_fd_strictly_within_root(&existing_fd, existing_id, root_id) {
+                Ok(true) => {}
+                Ok(false) => {
+                    return Err(denied("Pinned clone destination escaped the allowed root.")
+                        .with_effect(CloneEffect::None));
+                }
+                Err(e) => {
+                    return Err(CloneError::new(e.to_string()).with_effect(CloneEffect::None));
+                }
+            }
+            let existing_real = real_path_of_fd(&existing_fd).map_err(|e| {
+                CloneError::new(format!("Could not verify pinned destination path: {e}"))
+                    .with_effect(CloneEffect::None)
+            })?;
+            if !path_is_strictly_within(&existing_real, &pinned_root_path, policy.insensitive) {
+                return Err(
+                    denied("Pinned clone destination is outside the allowed root.")
+                        .with_effect(CloneEffect::None),
+                );
+            }
+            check_canonical_destination_against_policy(&existing_real, policy)
+                .map_err(|e| e.with_effect(CloneEffect::None))?;
+            let mode = mode_of_fd(&existing_fd).unwrap_or(0o755 as libc::mode_t);
+            (true, Some(existing_id), mode)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let parent_mode = mode_of_fd(&parent_fd).unwrap_or(0o755 as libc::mode_t);
+            let mode = (parent_mode & (0o755 as libc::mode_t)) | (0o700 as libc::mode_t);
+            (false, None, mode)
+        }
+        Err(err) => {
+            return Err(classify_open_dir_error(
+                &parent_fd,
+                &leaf_name,
+                err,
+                CloneEffect::None,
+            ));
+        }
+    };
+
+    // 5. Create our private sibling staging directory (mode `0o700`, 128-bit UUID) inside
+    //    `parent_fd`. `git clone` runs exclusively here so neither real `git`'s `KEEP_TOPLEVEL`
+    //    exit handler nor host cleanup can ever touch `destination`.
+    let staging_name = OsString::from(format!(
+        "{CLONE_STAGING_PREFIX}{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    mkdir_at_mode(&parent_fd, &staging_name, 0o700 as libc::mode_t)
+        .map_err(|e| CloneError::new(e.to_string()).with_effect(CloneEffect::None))?;
+    #[cfg(test)]
+    super::clone_race_tests::pause_at(destination, "after_staging_mkdir");
+
+    let staging_fd = match open_dir_at(&parent_fd, &staging_name) {
+        Ok(fd) => fd,
+        Err(open_err) => {
+            return Err(classify_open_dir_error(
+                &parent_fd,
+                &staging_name,
+                open_err,
+                CloneEffect::None,
+            ));
+        }
+    };
+    // Verify the opened descriptor is a private `0o700` directory owned by this UID before
+    // adopting it or rolling it back (defends against substitution between `mkdirat` and `openat`).
+    match verify_private_staging_fd(&staging_fd) {
+        Ok(true) => {}
+        Ok(false) => {
+            return Err(
+                denied("Refusing to adopt a replaced clone staging directory.")
+                    .with_effect(CloneEffect::None),
+            );
+        }
+        Err(e) => return Err(CloneError::new(e.to_string()).with_effect(CloneEffect::None)),
+    }
+    let staging_id = match identity_of(&staging_fd) {
+        Ok(id) => id,
+        Err(e) => return Err(CloneError::new(e.to_string()).with_effect(CloneEffect::None)),
+    };
+    let rollback = || {
+        rollback_empty_created_leaf_unix(&parent_fd, &staging_name, Some(staging_id));
+    };
+
+    if let Err(err) = check_dir_fd_empty(&staging_fd, CloneEffect::None) {
+        rollback();
+        return Err(err.with_effect(CloneEffect::None));
+    }
+    match stat_at_nofollow(&parent_fd, &staging_name) {
+        Ok((found_id, true)) if found_id == staging_id => {}
+        _ => {
+            return Err(
+                denied("Refusing to adopt a replaced clone staging directory.")
+                    .with_effect(CloneEffect::None),
+            );
+        }
+    }
+    match verify_fd_strictly_within_root(&staging_fd, staging_id, root_id) {
+        Ok(true) => {}
+        Ok(false) => {
+            rollback();
+            return Err(
+                denied("Pinned clone staging directory escaped the allowed root.")
+                    .with_effect(CloneEffect::None),
+            );
+        }
+        Err(e) => {
+            rollback();
+            return Err(CloneError::new(e.to_string()).with_effect(CloneEffect::None));
+        }
+    }
+    let pinned_staging_path = match real_path_of_fd(&staging_fd) {
+        Ok(p) => p,
+        Err(e) => {
+            rollback();
+            return Err(
+                CloneError::new(format!("Could not verify pinned staging path: {e}"))
+                    .with_effect(CloneEffect::None),
+            );
+        }
+    };
+    let pinned_parent_after = match real_path_of_fd(&parent_fd) {
+        Ok(p) => p,
+        Err(e) => {
+            rollback();
+            return Err(
+                CloneError::new(format!("Could not verify pinned parent path: {e}"))
+                    .with_effect(CloneEffect::None),
+            );
+        }
+    };
+    if pinned_staging_path != pinned_parent_after.join(&staging_name)
+        || !path_is_strictly_within(&pinned_staging_path, &pinned_root_path, policy.insensitive)
+    {
+        rollback();
+        return Err(
+            denied("Pinned clone staging directory is outside the allowed root.")
+                .with_effect(CloneEffect::None),
+        );
+    }
+    if let Err(err) = check_hard_denylist(&pinned_staging_path, policy) {
+        rollback();
+        return Err(err.with_effect(CloneEffect::None));
+    }
+    let final_dest_path = pinned_parent_after.join(&leaf_name);
+    if let Err(err) = check_canonical_destination_against_policy(&final_dest_path, policy) {
         rollback();
         return Err(err.with_effect(CloneEffect::None));
     }
 
-    let cleanup_dest_fd = match dir_fd.try_clone() {
+    let git_staging_fd = match staging_fd.try_clone() {
         Ok(fd) => fd,
         Err(e) => {
             rollback();
@@ -694,22 +798,24 @@ fn open_pinned_destination_unix(
     };
 
     Ok(PinnedDestination {
-        folder: PinnedFolder::from_owned_fd(dir_fd),
-        id: Some(dest_id),
-        #[cfg(test)]
-        real_path: pinned_dest_path.clone(),
-        #[cfg(not(test))]
-        real_path: pinned_dest_path,
-        created: created_dest,
-        cleanup: PinnedCleanupHandle::new_unix(
+        folder: PinnedFolder::from_owned_fd(git_staging_fd),
+        id: existing_dest_id,
+        real_path: final_dest_path.clone(),
+        created: !existed_empty,
+        staged: StagedCloneHandle::new_unix(UnixStagedCloneInit {
+            root_fd,
+            root_id,
             parent_fd,
+            parent_id,
             leaf_name,
-            cleanup_dest_fd,
-            dest_id,
-            created_dest,
-            #[cfg(test)]
-            pinned_dest_path,
-        ),
+            staging_name,
+            staging_fd,
+            staging_id,
+            existed_empty,
+            existing_dest_id,
+            publish_mode,
+            dest_display_path: final_dest_path,
+        }),
     })
 }
 
@@ -820,115 +926,4 @@ fn is_symlink_at(parent_fd: &std::os::fd::OwnedFd, segment: &std::ffi::OsStr) ->
         )
     };
     rc == 0 && (stat.st_mode & libc::S_IFMT) == libc::S_IFLNK
-}
-
-/// Check that an open directory handle is empty without re-resolving any path name.
-#[cfg(unix)]
-fn check_dir_fd_empty(
-    dir_fd: &std::os::fd::OwnedFd,
-    effect: CloneEffect,
-) -> Result<(), CloneError> {
-    use std::ffi::CStr;
-    use std::os::fd::AsRawFd;
-
-    // Duplicate the fd so `closedir` never closes the caller's `OwnedFd`.
-    // SAFETY: valid open fd.
-    let dup_fd = unsafe { libc::fcntl(dir_fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
-    if dup_fd < 0 {
-        return Err(
-            CloneError::new(std::io::Error::last_os_error().to_string()).with_effect(effect)
-        );
-    }
-    // SAFETY: `dup_fd` is a valid directory fd owned exclusively by this `fdopendir` call.
-    let dirp = unsafe { libc::fdopendir(dup_fd) };
-    if dirp.is_null() {
-        let err = std::io::Error::last_os_error();
-        // SAFETY: `fdopendir` failed so we still own `dup_fd`.
-        unsafe {
-            libc::close(dup_fd);
-        }
-        return Err(CloneError::new(err.to_string()).with_effect(effect));
-    }
-    struct DirGuard(*mut libc::DIR);
-    impl Drop for DirGuard {
-        fn drop(&mut self) {
-            // SAFETY: `self.0` came from `fdopendir` and is closed exactly once.
-            unsafe {
-                libc::closedir(self.0);
-            }
-        }
-    }
-    let _guard = DirGuard(dirp);
-    // Reset directory stream to start in case the descriptor was previously iterated.
-    // SAFETY: valid DIR*.
-    unsafe {
-        libc::rewinddir(dirp);
-    }
-    loop {
-        super::clone_cleanup::clear_errno();
-        // SAFETY: valid DIR*; `readdir` returns NULL on end-of-stream (errno unchanged) or error.
-        let entry = unsafe { libc::readdir(dirp) };
-        if entry.is_null() {
-            let err = std::io::Error::last_os_error();
-            if err.raw_os_error().unwrap_or(0) != 0 {
-                return Err(CloneError::new(err.to_string()).with_effect(effect));
-            }
-            return Ok(());
-        }
-        // SAFETY: `d_name` is NUL-terminated inside the dirent returned by `readdir`.
-        let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
-        if name.to_bytes() != b"." && name.to_bytes() != b".." {
-            return Err(CloneError::new(
-                "Choose an empty folder or a new folder name before cloning.",
-            )
-            .with_reason(ProjectCloneFailureReason::DestinationNotEmpty)
-            .with_effect(effect));
-        }
-    }
-}
-
-#[cfg(not(unix))]
-fn open_pinned_destination_fallback(
-    destination: &Path,
-    matched_root: &Path,
-    policy: &ClonePathPolicy,
-) -> Result<PinnedDestination, CloneError> {
-    let existed = check_destination(destination)?;
-    let mut created = false;
-    if !existed {
-        let parent = destination
-            .parent()
-            .ok_or_else(|| CloneError::new("Choose a destination path before cloning."))?;
-        std::fs::create_dir_all(parent).map_err(|e| CloneError::unknown(e.to_string()))?;
-        std::fs::create_dir(destination).map_err(|e| CloneError::unknown(e.to_string()))?;
-        created = true;
-    }
-    let effect = if created {
-        CloneEffect::Unknown
-    } else {
-        CloneEffect::None
-    };
-    let real = std::fs::canonicalize(destination)
-        .map_err(|e| CloneError::new(e.to_string()).with_effect(effect))?;
-    if !path_is_strictly_within(&real, matched_root, policy.insensitive) {
-        return Err(denied("Clone destination escaped the allowed root.").with_effect(effect));
-    }
-    check_canonical_destination_against_policy(&real, policy).map_err(|e| e.with_effect(effect))?;
-    let (folder, id) = PinnedFolder::open(&real)
-        .map_err(|e| CloneError::new(e.to_string()).with_effect(effect))?;
-    Ok(PinnedDestination {
-        folder,
-        id,
-        #[cfg(test)]
-        real_path: real.clone(),
-        #[cfg(not(test))]
-        real_path: real.clone(),
-        created,
-        cleanup: super::clone_cleanup::PinnedCleanupHandle::new_fallback(
-            real.clone(),
-            created,
-            #[cfg(test)]
-            real,
-        ),
-    })
 }

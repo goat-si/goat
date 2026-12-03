@@ -576,14 +576,15 @@ fn symlink_as_final_component_is_refused_at_validation() {
     assert_eq!(err.reason, Reason::DestinationOutsideAllowedRoots);
 }
 
-/// Security regression (P1-1 attack 1): after `mkdir_at` creates the leaf directory, a racing
-/// writer drops a file into the new leaf (causing the emptiness check to fail) AND swaps the
-/// intermediate parent for a symlink pointing at a real `.git` repository inside the allowed root.
-/// Early refusal must roll back strictly via `unlinkat(parent_fd, leaf, AT_REMOVEDIR)` and return
-/// `CloneEffect::None` so path-based cleanup never runs and the victim repository is untouched.
+/// Security regression (P1-1 attack 1): after `mkdir_at_mode` creates the private staging
+/// directory, a racing writer drops a file into the new staging dir (causing the emptiness check
+/// to fail) AND swaps the intermediate parent for a symlink pointing at a real `.git` repository
+/// inside the allowed root. Early refusal must roll back strictly via
+/// `unlinkat(parent_fd, staging_name, AT_REMOVEDIR)` and return `CloneEffect::None` so path-based
+/// cleanup never runs and the victim repository is untouched.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn toctou_after_leaf_mkdir_parent_swapped_to_victim_git_repo_leaves_victim_untouched() {
+async fn toctou_after_staging_mkdir_parent_swapped_to_victim_git_repo_leaves_victim_untouched() {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     let tmp = Scratch::new();
@@ -617,7 +618,7 @@ async fn toctou_after_leaf_mkdir_parent_swapped_to_victim_git_repo_leaves_victim
         policy,
     )
     .unwrap();
-    let (arrived, release) = hook(&dest, "after_leaf_mkdir");
+    let (arrived, release) = hook(&dest, "after_staging_mkdir");
     let (_cancel, rx) = tokio::sync::watch::channel(false);
 
     let run = tokio::spawn(clone::execute_ws_clone_with_cleanup(
@@ -633,8 +634,18 @@ async fn toctou_after_leaf_mkdir_parent_swapped_to_victim_git_repo_leaves_victim
     ));
 
     arrived.recv_timeout(Duration::from_secs(10)).unwrap();
-    // 1. Racing writer drops a file into the newly created leaf so the empty check fails.
-    std::fs::write(dest.join("racer.txt"), "concurrent file\n").unwrap();
+    // 1. Find the freshly created staging dir and drop a file into it so the empty check fails.
+    let staging = std::fs::read_dir(&shared_x)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(super::clone_cleanup::CLONE_STAGING_PREFIX))
+        })
+        .expect("staging dir should exist");
+    std::fs::write(staging.join("racer.txt"), "concurrent file\n").unwrap();
+    let staging_name = staging.file_name().unwrap().to_os_string();
     // 2. Racing writer swaps `shared/x` for a symlink to `code` (which contains a real `.git` repo `foo`).
     std::fs::rename(&shared_x, &shared_x_old).unwrap();
     symlink(&victim_parent, &shared_x).unwrap();
@@ -651,15 +662,15 @@ async fn toctou_after_leaf_mkdir_parent_swapped_to_victim_git_repo_leaves_victim
     );
     assert!(victim_repo.join(".git/HEAD").exists());
     assert!(
-        shared_x_old.join("foo/racer.txt").exists(),
+        shared_x_old.join(&staging_name).join("racer.txt").exists(),
         "racer file in non-empty dir must not be destructively deleted"
     );
 }
 
-/// Security regression (P1-1 attack 2): `git` fails after writing partial `.git` data, and before
-/// cleanup runs the attacker swaps the parent directory for a symlink pointing at a real `.git`
-/// repository inside the allowed root. Fd-anchored cleanup must delete only the pinned partial
-/// clone and leave the victim repository untouched.
+/// Security regression (P1-1 attack 2): `git` fails after writing partial `.git` data inside the
+/// private staging directory, and before cleanup runs the attacker swaps the parent directory for
+/// a symlink pointing at a real `.git` repository inside the allowed root. Fd-anchored cleanup
+/// must delete only the pinned private staging dir and leave the victim repository untouched.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn toctou_before_cleanup_parent_swapped_to_victim_git_repo_deletes_only_pinned_clone() {
@@ -682,7 +693,7 @@ async fn toctou_before_cleanup_parent_swapped_to_victim_git_repo_deletes_only_pi
     let fake_git = tmp.0.join("fake-git");
     std::fs::write(
         &fake_git,
-        "#!/bin/sh\nmkdir -p .git/objects/pack\nprintf 'ref: refs/heads/main\\n' > .git/HEAD\nprintf 'partial\\n' > partial.txt\nchmod 444 .git/HEAD\nexit 1\n",
+        "#!/bin/sh\nmkdir -p .git/objects/pack\nprintf 'ref: refs/heads/main\\n' > .git/HEAD\nprintf 'pack\\n' > .git/objects/pack/tmp_pack\nchmod 444 .git/HEAD\nexit 1\n",
     )
     .unwrap();
     std::fs::set_permissions(&fake_git, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -724,9 +735,10 @@ async fn toctou_before_cleanup_parent_swapped_to_victim_git_repo_deletes_only_pi
     let (err, created) = run.await.unwrap().unwrap_err();
     assert_eq!(err.effect, CloneEffect::Unknown);
     assert!(created);
-    assert!(
-        !shared_x_old.join("foo").exists(),
-        "pinned partial clone must be removed through its pinned handles"
+    assert_eq!(
+        std::fs::read_dir(&shared_x_old).unwrap().count(),
+        0,
+        "pinned staging directory must be completely removed through its pinned handles"
     );
     assert_eq!(
         std::fs::read_to_string(victim_repo.join("important.txt")).unwrap(),
@@ -736,13 +748,13 @@ async fn toctou_before_cleanup_parent_swapped_to_victim_git_repo_deletes_only_pi
     assert!(victim_repo.join(".git/HEAD").exists());
 }
 
-/// Security regression (P2-1): MCP post-clone cleanup uses `PinnedCleanupHandle`; swapping the
-/// cloned leaf for a symlink pointing at another project inside `projects_root` must leave the
-/// victim project and swapped symlink untouched while emptying only the pinned clone fd.
+/// Security regression (P2-1): MCP post-clone abort uses `StagedCloneHandle`; swapping the
+/// staging entry for a symlink pointing at another project inside `projects_root` must leave the
+/// victim project and swapped symlink untouched while emptying only the pinned staging fd.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn pinned_cleanup_handle_refuses_to_unlink_replaced_leaf_and_leaves_victim_untouched() {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+async fn pinned_staging_handle_refuses_to_unlink_replaced_staging_and_leaves_victim_untouched() {
+    use std::os::unix::fs::symlink;
 
     let tmp = Scratch::new();
     let projects_root = tmp.0.join("projects");
@@ -755,16 +767,8 @@ async fn pinned_cleanup_handle_refuses_to_unlink_replaced_leaf_and_leaves_victim
     std::fs::write(victim.join("keep.txt"), "victim data\n").unwrap();
     std::fs::create_dir_all(&data).unwrap();
 
-    let fake_git = tmp.0.join("fake-git");
-    std::fs::write(
-        &fake_git,
-        "#!/bin/sh\nmkdir -p .git\nprintf 'ref: refs/heads/main\\n' > .git/HEAD\nprintf 'cloned\\n' > README.md\nexit 0\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&fake_git, std::fs::Permissions::from_mode(0o755)).unwrap();
-
+    let source = init_real_bare_repo(&tmp.0, "src-mcp");
     let dest = sub.join("app");
-    let moved_dest = sub.join("app_old");
     let policy = ClonePathPolicy::new(
         None,
         vec![projects_root.clone()],
@@ -773,31 +777,40 @@ async fn pinned_cleanup_handle_refuses_to_unlink_replaced_leaf_and_leaves_victim
         Vec::new(),
     );
     let permit = clone::admit_clone_with_policy(
-        &clone_input("https://example.invalid/o/r.git", &dest),
+        &clone_input(&format!("file://{}", source.display()), &dest),
         policy.clone(),
     )
     .unwrap();
-    let (_cloned, cleanup_handle) = clone::execute_admitted_clone_with_cleanup_handle(
-        permit,
-        CloneOptions {
-            git: Some(fake_git),
-            ..Default::default()
-        },
-    )
-    .await
-    .map_err(|(e, _)| e)
-    .unwrap();
-    let handle = cleanup_handle.expect("pinned cleanup handle must be returned");
+    let staged_res = clone::execute_admitted_clone_staged(permit, CloneOptions::default())
+        .await
+        .map_err(|(e, _, _)| e)
+        .unwrap();
+    let handle = staged_res.staged.expect("staged handle must be returned");
+    assert!(
+        !dest.exists(),
+        "destination must remain untouched until publish"
+    );
 
-    // Attacker replaces `sub/app` with a symlink to `victim_app` before post-clone abort cleanup.
-    std::fs::rename(&dest, &moved_dest).unwrap();
-    symlink(&victim, &dest).unwrap();
+    let staging_path = handle.staging_path_for_test();
+    let moved_staging = sub.join("staging_old");
+    // Attacker replaces the staging entry with a symlink to `victim_app` before abort cleanup.
+    std::fs::rename(&staging_path, &moved_staging).unwrap();
+    symlink(&victim, &staging_path).unwrap();
 
     let err = handle.discard(&policy).unwrap_err();
     assert!(
-        err.detail.contains("replaced clone destination"),
-        "expected replaced destination refusal, got: {}",
+        err.detail.contains("moved clone staging directory")
+            || err.detail.contains("replaced clone staging directory"),
+        "expected moved/replaced staging refusal, got: {}",
         err.detail
+    );
+    assert!(
+        err.leftover_notice
+            .as_deref()
+            .is_some_and(|n| n.contains(&moved_staging.display().to_string())),
+        "moved staging refusal must report leftover path {}, got: {:?}",
+        moved_staging.display(),
+        err.leftover_notice
     );
     assert_eq!(
         std::fs::read_to_string(victim.join("keep.txt")).unwrap(),
@@ -806,15 +819,573 @@ async fn pinned_cleanup_handle_refuses_to_unlink_replaced_leaf_and_leaves_victim
     );
     assert!(victim.join(".git/HEAD").exists());
     assert!(
-        std::fs::symlink_metadata(&dest)
+        std::fs::symlink_metadata(&staging_path)
             .unwrap()
             .file_type()
             .is_symlink(),
-        "replaced leaf symlink must not be unlinked"
+        "replaced staging symlink must not be unlinked"
+    );
+    assert!(
+        moved_staging.join("README.md").exists(),
+        "moved staging directory must not be emptied once it leaves its private staging name"
+    );
+}
+
+#[cfg(unix)]
+fn init_real_bare_repo(root: &Path, name: &str) -> PathBuf {
+    let seed = root.join(format!("{name}-seed"));
+    let bare = root.join(format!("{name}.git"));
+    std::fs::create_dir_all(seed.join("sub")).unwrap();
+    std::fs::write(seed.join("README.md"), "hello from repo\n").unwrap();
+    std::fs::write(seed.join("sub/a.txt"), "nested file\n").unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["add", "."][..],
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "initial",
+        ][..],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&seed)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    assert!(
+        std::process::Command::new("git")
+            .args([
+                "clone",
+                "--bare",
+                "-q",
+                seed.to_str().unwrap(),
+                bare.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    bare
+}
+
+#[cfg(unix)]
+fn count_staging_dirs(parent: &Path) -> usize {
+    std::fs::read_dir(parent)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with(super::clone_cleanup::CLONE_STAGING_PREFIX))
+        })
+        .count()
+}
+
+/// Start a local 127.0.0.1 HTTP server that waits for REAL `git` to send its first request
+/// (after `git clone` has initialized `.git` and armed its `KEEP_TOPLEVEL` cleanup handler),
+/// signals `connected_tx`, waits for `release_rx`, and then responds HTTP 500 so REAL `git`
+/// fails pre-checkout and executes its `remove_junk()` exit handler.
+#[cfg(unix)]
+fn spawn_failing_git_http_server() -> (
+    String,
+    tokio::sync::oneshot::Receiver<()>,
+    tokio::sync::oneshot::Sender<()>,
+    tokio::task::JoinHandle<()>,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let std_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    std_listener.set_nonblocking(true).unwrap();
+    let addr = std_listener.local_addr().unwrap();
+    let listener = tokio::net::TcpListener::from_std(std_listener).unwrap();
+    let (connected_tx, connected_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+
+    let task = tokio::spawn(async move {
+        let Ok((mut stream, _)) = listener.accept().await else {
+            return;
+        };
+        let mut buf = [0u8; 1024];
+        let _ = stream.read(&mut buf).await;
+        let _ = connected_tx.send(());
+        let _ = release_rx.await;
+        let _ = stream
+            .write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await;
+        let _ = stream.shutdown().await;
+    });
+
+    (
+        format!("http://{addr}/repo.git"),
+        connected_rx,
+        release_tx,
+        task,
+    )
+}
+
+/// Data-loss regression (CORE-P5-CLONE-CLEANUP-CONCURRENT + R1 P1-1/P1-2): run REAL `git clone`
+/// against a failing local HTTP server targeting a pre-existing empty destination. Once real `git`
+/// has started (after `init_db` and registering its `KEEP_TOPLEVEL` cleanup handler), drop stray
+/// files, a stray subfolder, AND an unrelated `.git` directory into the destination, then let real
+/// `git` fail. Because `git` runs inside our private staging directory, neither real `git`'s exit
+/// handler nor host cleanup touches the destination, and the private staging dir is removed cleanly.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_git_pre_checkout_failure_preserves_stray_files_and_unrelated_git_in_destination() {
+    let tmp = Scratch::new();
+    let root = tmp.0.join("allowed");
+    let data = tmp.0.join("data");
+    let named = data.join("projects");
+    let dest = root.join("stray-real-git");
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::create_dir_all(&named).unwrap();
+
+    let (url, connected_rx, release_tx, server) = spawn_failing_git_http_server();
+    let policy = ClonePathPolicy::new(
+        None,
+        vec![root.clone()],
+        data.clone(),
+        named.clone(),
+        Vec::new(),
+    );
+    let permit = clone::admit_clone_with_policy(&clone_input(&url, &dest), policy).unwrap();
+    let (_cancel, rx) = tokio::sync::watch::channel(false);
+
+    let run = tokio::spawn(clone::execute_ws_clone_with_cleanup(
+        permit,
+        CloneOptions::default(),
+        rx,
+        vec![root.clone()],
+        data,
+        named,
+    ));
+
+    // Wait boundedly for REAL `git` to prove it started and contacted the server.
+    tokio::time::timeout(Duration::from_secs(10), connected_rx)
+        .await
+        .expect("real git should contact local HTTP server")
+        .unwrap();
+
+    // Another process drops unrelated files, a subfolder, AND an unrelated `.git` into `dest`.
+    std::fs::write(dest.join("user-notes.txt"), "precious user data\n").unwrap();
+    std::fs::create_dir_all(dest.join("user-work")).unwrap();
+    std::fs::write(dest.join("user-work/secret.txt"), "keep me\n").unwrap();
+    std::fs::create_dir_all(dest.join(".git")).unwrap();
+    std::fs::write(dest.join(".git/HEAD"), "ref: refs/heads/user-branch\n").unwrap();
+
+    let _ = release_tx.send(());
+    let (err, created) = run.await.unwrap().unwrap_err();
+    let _ = server.await;
+
+    assert!(!created, "destination pre-existed as empty");
+    assert_eq!(err.effect, CloneEffect::Unknown);
+    assert_eq!(
+        std::fs::read_to_string(dest.join("user-notes.txt")).unwrap(),
+        "precious user data\n",
+        "stray top-level file must survive real git failure"
     );
     assert_eq!(
-        std::fs::read_dir(&moved_dest).unwrap().count(),
-        0,
-        "only our own pinned clone directory contents should have been emptied"
+        std::fs::read_to_string(dest.join("user-work/secret.txt")).unwrap(),
+        "keep me\n",
+        "stray subdirectory file must survive real git failure"
     );
+    assert_eq!(
+        std::fs::read_to_string(dest.join(".git/HEAD")).unwrap(),
+        "ref: refs/heads/user-branch\n",
+        "unrelated .git created concurrently in destination must not be deleted"
+    );
+    assert_eq!(
+        count_staging_dirs(&root),
+        0,
+        "private staging directory must be completely removed on failure"
+    );
+}
+
+/// Clean failure regression with REAL `git`: when cloning to a new destination fails cleanly,
+/// neither the destination nor any private staging directory is left behind.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_git_clean_failure_removes_staging_and_leaves_no_destination() {
+    let tmp = Scratch::new();
+    let root = tmp.0.join("allowed");
+    let data = tmp.0.join("data");
+    let named = data.join("projects");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&named).unwrap();
+
+    let (url, connected_rx, release_tx, server) = spawn_failing_git_http_server();
+    let dest = root.join("clean-fail-real");
+    let policy = ClonePathPolicy::new(
+        None,
+        vec![root.clone()],
+        data.clone(),
+        named.clone(),
+        Vec::new(),
+    );
+    let permit = clone::admit_clone_with_policy(&clone_input(&url, &dest), policy).unwrap();
+    let (_cancel, rx) = tokio::sync::watch::channel(false);
+
+    let run = tokio::spawn(clone::execute_ws_clone_with_cleanup(
+        permit,
+        CloneOptions::default(),
+        rx,
+        vec![root.clone()],
+        data,
+        named,
+    ));
+
+    tokio::time::timeout(Duration::from_secs(10), connected_rx)
+        .await
+        .expect("real git should contact local HTTP server")
+        .unwrap();
+    let _ = release_tx.send(());
+
+    let (err, created) = run.await.unwrap().unwrap_err();
+    let _ = server.await;
+
+    assert!(created);
+    assert!(
+        !dest.exists(),
+        "failed clone must not leave destination behind"
+    );
+    assert_eq!(
+        count_staging_dirs(&root),
+        0,
+        "clean failure must remove private staging directory"
+    );
+    assert!(
+        err.leftover_notice.is_none() && !err.detail.contains("Partial clone left on disk"),
+        "clean removal must not report a leftover folder: {}",
+        err.detail
+    );
+}
+
+/// Atomic publish regressions with REAL `git`:
+/// - A: pre-existing empty destination receives a stray file before publish -> `renameat` fails
+///      atomically with `ENOTEMPTY`, keeping the stray file intact, removing staging, and
+///      reporting the destination path.
+/// - B: absent destination is created concurrently with files before publish -> `RENAME_NOREPLACE`
+///      / `RENAME_EXCL` fails atomically with `EEXIST`, keeping concurrent files intact, removing
+///      staging, and reporting the destination path.
+/// - C: symlink to a victim repo is placed at destination before publish -> atomic publish refuses
+///      with `DestinationOutsideAllowedRoots`, keeping victim and symlink untouched and removing
+///      staging.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_git_atomic_publish_preserves_concurrent_stray_files_and_refuses_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = Scratch::new();
+    let root = tmp.0.join("allowed");
+    let data = tmp.0.join("data");
+    let named = data.join("projects");
+    let victim = root.join("victim");
+    std::fs::create_dir_all(victim.join(".git")).unwrap();
+    std::fs::write(victim.join("keep.txt"), "victim data\n").unwrap();
+    std::fs::create_dir_all(&named).unwrap();
+
+    let bare = init_real_bare_repo(&tmp.0, "src-publish");
+    let url = format!("file://{}", bare.display());
+    let policy = ClonePathPolicy::new(
+        None,
+        vec![root.clone()],
+        data.clone(),
+        named.clone(),
+        Vec::new(),
+    );
+
+    // Subcase A: pre-existing empty destination gets a stray file before publish.
+    {
+        let dest = root.join("preexisting-empty");
+        std::fs::create_dir_all(&dest).unwrap();
+        let permit =
+            clone::admit_clone_with_policy(&clone_input(&url, &dest), policy.clone()).unwrap();
+        let (arrived, release) = hook(&dest, "before_publish");
+        let (_cancel, rx) = tokio::sync::watch::channel(false);
+        let run = tokio::spawn(clone::execute_ws_clone_with_cleanup(
+            permit,
+            CloneOptions::default(),
+            rx,
+            vec![root.clone()],
+            data.clone(),
+            named.clone(),
+        ));
+        arrived.recv_timeout(Duration::from_secs(10)).unwrap();
+        std::fs::write(dest.join("stray.txt"), "do not overwrite\n").unwrap();
+        release.send(()).unwrap();
+
+        let (err, created) = run.await.unwrap().unwrap_err();
+        assert!(!created);
+        assert_eq!(err.reason, Reason::DestinationNotEmpty, "{}", err.detail);
+        assert!(
+            err.detail.contains(&dest.display().to_string()),
+            "publish refusal must report destination path {}, got: {}",
+            dest.display(),
+            err.detail
+        );
+        assert_eq!(
+            std::fs::read_to_string(dest.join("stray.txt")).unwrap(),
+            "do not overwrite\n"
+        );
+        assert!(!dest.join("README.md").exists());
+        assert_eq!(count_staging_dirs(&root), 0);
+    }
+
+    // Subcase B: absent destination is created concurrently with files before publish.
+    {
+        let dest = root.join("concurrent-create");
+        let permit =
+            clone::admit_clone_with_policy(&clone_input(&url, &dest), policy.clone()).unwrap();
+        let (arrived, release) = hook(&dest, "before_publish");
+        let (_cancel, rx) = tokio::sync::watch::channel(false);
+        let run = tokio::spawn(clone::execute_ws_clone_with_cleanup(
+            permit,
+            CloneOptions::default(),
+            rx,
+            vec![root.clone()],
+            data.clone(),
+            named.clone(),
+        ));
+        arrived.recv_timeout(Duration::from_secs(10)).unwrap();
+        std::fs::create_dir_all(dest.join(".git")).unwrap();
+        std::fs::write(dest.join("concurrent.txt"), "keep concurrent\n").unwrap();
+        release.send(()).unwrap();
+
+        let (err, created) = run.await.unwrap().unwrap_err();
+        assert!(created);
+        assert_eq!(err.reason, Reason::DestinationNotEmpty, "{}", err.detail);
+        assert!(
+            err.detail.contains(&dest.display().to_string()),
+            "publish refusal must report destination path {}, got: {}",
+            dest.display(),
+            err.detail
+        );
+        assert_eq!(
+            std::fs::read_to_string(dest.join("concurrent.txt")).unwrap(),
+            "keep concurrent\n"
+        );
+        assert!(!dest.join("README.md").exists());
+        assert_eq!(count_staging_dirs(&root), 0);
+    }
+
+    // Subcase C: symlink to victim repo placed at destination before publish.
+    {
+        let dest = root.join("symlink-publish");
+        let permit =
+            clone::admit_clone_with_policy(&clone_input(&url, &dest), policy.clone()).unwrap();
+        let (arrived, release) = hook(&dest, "before_publish");
+        let (_cancel, rx) = tokio::sync::watch::channel(false);
+        let run = tokio::spawn(clone::execute_ws_clone_with_cleanup(
+            permit,
+            CloneOptions::default(),
+            rx,
+            vec![root.clone()],
+            data,
+            named,
+        ));
+        arrived.recv_timeout(Duration::from_secs(10)).unwrap();
+        symlink(&victim, &dest).unwrap();
+        release.send(()).unwrap();
+
+        let (err, _created) = run.await.unwrap().unwrap_err();
+        assert_eq!(
+            err.reason,
+            Reason::DestinationOutsideAllowedRoots,
+            "{}",
+            err.detail
+        );
+        assert_eq!(
+            std::fs::read_to_string(victim.join("keep.txt")).unwrap(),
+            "victim data\n"
+        );
+        assert!(
+            std::fs::symlink_metadata(&dest)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(count_staging_dirs(&root), 0);
+    }
+}
+
+/// Reporting & redaction regression (R1 P2-1): long Git stderr never truncates the leftover
+/// notice, and any secret-looking token embedded in a path is redacted.
+#[test]
+fn leftover_formatting_preserves_path_and_redacts_secrets() {
+    let long_stderr = format!("fatal: {}", "x".repeat(1500));
+    let raw_leftover = "Partial clone left on disk at /home/user/ghp_0123456789abcdefghij/.goat-clone-staging-123 (EACCES).";
+    let combined = super::clone_cleanup::format_error_with_leftover(
+        &long_stderr,
+        raw_leftover,
+        goat2_contracts::PROJECT_CLONE_ERROR_MAX_LENGTH,
+    );
+    assert!(
+        combined.chars().count() <= goat2_contracts::PROJECT_CLONE_ERROR_MAX_LENGTH,
+        "combined error must respect max length: {}",
+        combined.chars().count()
+    );
+    assert!(
+        !combined.contains("ghp_0123456789abcdefghij"),
+        "secret token in path must be redacted: {combined}"
+    );
+    assert!(
+        combined.contains("[REDACTED]/.goat-clone-staging-123"),
+        "redacted leftover path must survive long stderr: {combined}"
+    );
+    let compact = super::clone_cleanup::clamp_leftover_notice_bytes(
+        &format!(
+            "Partial clone left on disk at /{}/경로/.goat-clone-staging-abc (EACCES).",
+            "한글디렉터리/".repeat(25)
+        ),
+        220,
+    );
+    assert!(
+        compact.len() <= 220,
+        "compacted MCP leftover notice must fit byte cap: {} bytes",
+        compact.len()
+    );
+    assert!(
+        compact.contains("경로/.goat-clone-staging-abc"),
+        "compacted MCP leftover notice must preserve multibyte path tail: {compact}"
+    );
+}
+
+/// Security & permissions regression (R2-P1-1 / R2-P1-3 / R2-P2-2):
+/// - Moving the staging directory away (leaving `staging_name` missing) must refuse to delete the
+///   moved directory and report its path in `leftover_notice` instead of returning Ok.
+/// - A read-only user parent directory (`0o555`) must NEVER be `fchmod`ed to `0o700` when final
+///   staging unlink fails with `EACCES`.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn moved_staging_and_readonly_parent_preserve_files_and_parent_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = Scratch::new();
+    let projects_root = tmp.0.join("projects");
+    let data = tmp.0.join("data");
+    std::fs::create_dir_all(&projects_root).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+
+    let source = init_real_bare_repo(&tmp.0, "src-r2");
+    let url = format!("file://{}", source.display());
+    let policy = ClonePathPolicy::new(
+        None,
+        vec![projects_root.clone()],
+        data,
+        projects_root.clone(),
+        Vec::new(),
+    );
+
+    // A. Staging moved away (original staging name missing) -> refuses & reports moved path.
+    {
+        let dest = projects_root.join("moved-away");
+        let permit =
+            clone::admit_clone_with_policy(&clone_input(&url, &dest), policy.clone()).unwrap();
+        let staged_res = clone::execute_admitted_clone_staged(permit, CloneOptions::default())
+            .await
+            .map_err(|(e, _, _)| e)
+            .unwrap();
+        let handle = staged_res.staged.unwrap();
+        let staging_path = handle.staging_path_for_test();
+        let renamed_to_dest = projects_root.join("moved-away");
+        std::fs::rename(&staging_path, &renamed_to_dest).unwrap();
+        std::fs::write(renamed_to_dest.join("user.txt"), "user data\n").unwrap();
+
+        let err = handle.discard(&policy).unwrap_err();
+        assert!(
+            err.leftover_notice
+                .as_deref()
+                .is_some_and(|n| n.contains(&renamed_to_dest.display().to_string())),
+            "moved staging must report leftover path, got: {err:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(renamed_to_dest.join("user.txt")).unwrap(),
+            "user data\n"
+        );
+    }
+
+    // B. Read-only user parent (`0o555`) must keep its exact mode (never `fchmod`ed to `0o700`).
+    {
+        let parent = projects_root.join("shared-parent");
+        std::fs::create_dir_all(&parent).unwrap();
+        let dest = parent.join("repo");
+        let permit =
+            clone::admit_clone_with_policy(&clone_input(&url, &dest), policy.clone()).unwrap();
+        let staged_res = clone::execute_admitted_clone_staged(permit, CloneOptions::default())
+            .await
+            .map_err(|(e, _, _)| e)
+            .unwrap();
+        let handle = staged_res.staged.unwrap();
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        let res = handle.discard(&policy);
+        let mode_after = std::fs::metadata(&parent).unwrap().permissions().mode() & 0o777;
+        // Restore write permission so Scratch Drop can clean up.
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(
+            mode_after, 0o555,
+            "cleanup must never chmod the user's parent directory"
+        );
+        // On non-root Linux/macOS, unlink fails with EACCES and reports leftover; root ignores 0555.
+        if unsafe { libc::geteuid() } != 0 {
+            let err = res.unwrap_err();
+            assert!(err.leftover_notice.is_some(), "{err:?}");
+        }
+    }
+
+    // C. Nested subdirectory moved outside staging while its descriptor is already open ->
+    //    `remove_dir_contents_at` refuses immediately via descendant containment check and leaves
+    //    files inside the moved subdirectory untouched (Terra P1-1 regression).
+    {
+        use crate::files::anchored::{identity_of, open_dir_at, open_root};
+        use std::ffi::OsStr;
+
+        let parent = projects_root.join("nested-parent");
+        let staging_name = format!("{}nested-test", super::clone_cleanup::CLONE_STAGING_PREFIX);
+        let staging = parent.join(&staging_name);
+        let nested = staging.join("sub");
+        let escaped = projects_root.join("escaped-sub");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("precious.txt"), "keep nested\n").unwrap();
+
+        let parent_fd = open_root(&parent).unwrap();
+        let staging_fd = open_dir_at(&parent_fd, OsStr::new(&staging_name)).unwrap();
+        let staging_id = identity_of(&staging_fd).unwrap();
+        let nested_fd = open_dir_at(&staging_fd, OsStr::new("sub")).unwrap();
+
+        // Concurrent process moves the already-opened nested directory outside staging while
+        // leaving the top-level staging directory untouched.
+        std::fs::rename(&nested, &escaped).unwrap();
+        std::fs::write(escaped.join("added.txt"), "unrelated user data\n").unwrap();
+
+        let err = super::clone_unix_fd::remove_dir_contents_at(
+            &nested_fd,
+            1,
+            (&parent_fd, OsStr::new(&staging_name), staging_id),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("moved outside staging root"),
+            "expected descendant-escape refusal, got: {err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(escaped.join("precious.txt")).unwrap(),
+            "keep nested\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(escaped.join("added.txt")).unwrap(),
+            "unrelated user data\n"
+        );
+    }
 }

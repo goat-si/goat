@@ -729,7 +729,6 @@ fn ws_destinations_and_discard_enforce_boundaries() {
         check(&occupied).unwrap_err().reason,
         Reason::DestinationNotEmpty
     );
-    assert!(discard_partial_clone(&occupied, true, &roots, &data, &named).is_err());
     assert!(occupied.join("user").exists());
     let file = root.join("file");
     std::fs::write(&file, "x").unwrap();
@@ -746,11 +745,6 @@ fn ws_destinations_and_discard_enforce_boundaries() {
             Reason::DestinationOutsideAllowedRoots
         );
     }
-    let partial = root.join("partial");
-    std::fs::create_dir_all(partial.join(".git")).unwrap();
-    discard_partial_clone(&partial, false, &roots, &data, &named).unwrap();
-    assert!(partial.is_dir());
-    assert_eq!(std::fs::read_dir(partial).unwrap().count(), 0);
 }
 
 #[test]

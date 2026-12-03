@@ -17,8 +17,12 @@
 pub mod auto_pull;
 pub mod clone;
 pub(crate) mod clone_cleanup;
+#[cfg(not(unix))]
+pub(crate) mod clone_fallback;
 pub mod clone_policy;
 pub mod clone_tracker;
+#[cfg(unix)]
+pub(crate) mod clone_unix_fd;
 pub mod commands;
 pub mod frames;
 pub mod goat_file;

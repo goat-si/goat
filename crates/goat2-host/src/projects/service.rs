@@ -965,12 +965,130 @@ impl Projects {
         self.create_locked(input).map(|(project, _)| project)
     }
 
+    /// Register a project whose `workspace_root` was already canonically verified by handle
+    /// (e.g., immediately after atomic clone publication), committing without re-canonicalizing
+    /// the pathname via `self.normalize`.
+    pub(crate) fn create_verified(&self, input: ProjectCreate) -> Result<Project, ProjectsError> {
+        let _op = self.op_lock();
+        if let Some(key) = &input.key
+            && let Some(replayed) =
+                self.replay(key, ProjectReceiptToolKnown::Create, &input.project_id)
+        {
+            return replayed;
+        }
+        let workspace_root = match ProjectText::parse(&input.workspace_root) {
+            Ok(root) => root.as_str().to_owned(),
+            Err(_) => {
+                return Err(ProjectsError::Invalid {
+                    project_id: input.project_id.clone(),
+                    detail: "Workspace roots must not be empty.".to_owned(),
+                });
+            }
+        };
+        self.commit(
+            ProjectCommand::Create {
+                project_id: input.project_id,
+                title: input.title,
+                workspace_root,
+                scripts: input.scripts,
+            },
+            input.key.as_ref(),
+        )
+    }
+
     pub(crate) fn create_with_replay(
         &self,
         input: ProjectCreate,
     ) -> Result<(Project, bool), ProjectsError> {
         let _op = self.op_lock();
         self.create_locked(input)
+    }
+
+    /// Register a newly cloned project while atomically publishing its staged clone directory ONLY
+    /// after idempotency replay and project-plan pre-checks succeed against the LIVE publish path.
+    ///
+    /// `stage_op` is invoked at most twice under `self.op_lock()`:
+    /// - `stage_op(None)` resolves and verifies the live publish path BEFORE conflict planning;
+    /// - `stage_op(Some(expected_path))` publishes ONLY after replay and plan checks succeed.
+    ///
+    /// If replay, live-path verification, validation, or plan checks reject, `stage_op(Some(_))`
+    /// is never called so the destination is never touched and the caller can safely discard only
+    /// its private staging directory.
+    pub(crate) fn create_with_publish<F, E>(
+        &self,
+        input: ProjectCreate,
+        mut stage_op: F,
+    ) -> Result<Result<Project, ProjectsError>, E>
+    where
+        F: FnMut(Option<&std::path::Path>) -> Result<std::path::PathBuf, E>,
+    {
+        let _op = self.op_lock();
+        if let Some(key) = &input.key
+            && let Some(replayed) =
+                self.replay(key, ProjectReceiptToolKnown::Create, &input.project_id)
+        {
+            return Ok(replayed);
+        }
+        let target_path = stage_op(None)?;
+        let target_str = target_path.to_string_lossy();
+        let raw = match ProjectText::parse(&target_str) {
+            Ok(raw) => raw,
+            Err(_) => {
+                return Ok(Err(ProjectsError::Invalid {
+                    project_id: input.project_id.clone(),
+                    detail: "Workspace roots must not be empty.".to_owned(),
+                }));
+            }
+        };
+        let planned_rejection = {
+            let file = self.lock();
+            let project = file.projects.iter().find(|p| p.id == input.project_id);
+            let owner = file.projects.iter().find(|p| {
+                p.deleted_at.is_none()
+                    && paths::same_folder(p.workspace_root.as_str(), raw.as_str())
+            });
+            let preview = ProjectCommand::Create {
+                project_id: input.project_id.clone(),
+                title: input.title.clone(),
+                workspace_root: raw.as_str().to_owned(),
+                scripts: input.scripts.clone(),
+            };
+            commands::plan(&preview, project, owner, "1970-01-01T00:00:00.000Z").is_err()
+        };
+        if planned_rejection {
+            return Ok(self.commit(
+                ProjectCommand::Create {
+                    project_id: input.project_id,
+                    title: input.title,
+                    workspace_root: raw.as_str().to_owned(),
+                    scripts: input.scripts,
+                },
+                input.key.as_ref(),
+            ));
+        }
+        let published_path = stage_op(Some(&target_path))?;
+        let published_str = published_path.to_string_lossy();
+        // `published_path` was already verified by kernel fd realpath + inode + policy inside
+        // `stage_op(Some(&target_path))`; commit it directly without re-canonicalizing the
+        // pathname (which could follow a post-publish symlink swap).
+        let workspace_root = match ProjectText::parse(&published_str) {
+            Ok(root) => root.as_str().to_owned(),
+            Err(_) => {
+                return Ok(Err(ProjectsError::Invalid {
+                    project_id: input.project_id.clone(),
+                    detail: "Workspace roots must not be empty.".to_owned(),
+                }));
+            }
+        };
+        Ok(self.commit(
+            ProjectCommand::Create {
+                project_id: input.project_id,
+                title: input.title,
+                workspace_root,
+                scripts: input.scripts,
+            },
+            input.key.as_ref(),
+        ))
     }
 
     fn create_locked(&self, input: ProjectCreate) -> Result<(Project, bool), ProjectsError> {
