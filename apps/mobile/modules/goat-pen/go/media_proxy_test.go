@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -407,5 +408,128 @@ func TestMediaProxyIdleTimeoutAllowsSlowStreamAndAbortsStall(t *testing.T) {
 	resp2.Body.Close()
 	if err2 == nil && len(got2) == 4096 {
 		t.Fatalf("expected stalled stream to abort early, got all %d bytes", len(got2))
+	}
+}
+
+// Playback reads a route's identity, node, service and path while RegisterRoute may refresh the
+// same route (same node ID, service and path) with a new identity and node. Each request must use
+// one consistent snapshot taken under the proxy lock; run with -race to catch unsynchronized reads.
+func TestMediaProxyPlaybackDuringReRegisterUsesConsistentRoute(t *testing.T) {
+	idA, nodeA := makeTestIdentityAndNode(t)
+	idB, nodeB := makeTestIdentityAndNode(t)
+	if nodeA.NodeID() != nodeB.NodeID() {
+		t.Fatalf("test needs two nodes with one node ID, got %q and %q", nodeA.NodeID(), nodeB.NodeID())
+	}
+	const reqPath = "/api/assets/tok-vid/race.mp4"
+	payload := bytes.Repeat([]byte("R"), 2048)
+	var mismatched atomic.Int32
+	var dials atomic.Int32
+
+	proxy, err := newMediaProxyWithDialer(
+		func(ctx context.Context, id *mobile.Identity, node *mobile.Node, service string, _ time.Duration) (io.ReadWriteCloser, error) {
+			dials.Add(1)
+			if !((id == idA && node == nodeA) || (id == idB && node == nodeB)) || service != "goat2" {
+				mismatched.Add(1)
+			}
+			client, server := net.Pipe()
+			go func() {
+				defer server.Close()
+				req, readErr := http.ReadRequest(bufio.NewReader(server))
+				if readErr != nil {
+					return
+				}
+				if req.URL.RequestURI() != reqPath {
+					_, _ = fmt.Fprintf(server, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+					return
+				}
+				serveRangePayload(req, server, payload, "video/mp4")
+			}()
+			return client, nil
+		},
+		5*time.Second,
+		5*time.Second,
+	)
+	if err != nil {
+		t.Fatalf("newMediaProxyWithDialer: %v", err)
+	}
+	defer proxy.Close()
+
+	routeURL, err := proxy.RegisterRoute(idA, nodeA, "goat2", reqPath)
+	if err != nil {
+		t.Fatalf("RegisterRoute: %v", err)
+	}
+
+	stop := make(chan struct{})
+	registerDone := make(chan error, 1)
+	go func() {
+		pairs := [2]struct {
+			id   *mobile.Identity
+			node *mobile.Node
+		}{{idA, nodeA}, {idB, nodeB}}
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				registerDone <- nil
+				return
+			default:
+			}
+			pair := pairs[i%2]
+			got, regErr := proxy.RegisterRoute(pair.id, pair.node, "goat2", reqPath)
+			if regErr != nil {
+				registerDone <- regErr
+				return
+			}
+			if got != routeURL {
+				registerDone <- fmt.Errorf("re-register changed the route URL: %q -> %q", routeURL, got)
+				return
+			}
+		}
+	}()
+
+	const players = 4
+	const playsPerPlayer = 25
+	client := &http.Client{Timeout: 10 * time.Second}
+	var wg sync.WaitGroup
+	playErrs := make(chan error, players*playsPerPlayer)
+	for p := 0; p < players; p++ {
+		wg.Add(1)
+		go func(p int) {
+			defer wg.Done()
+			for i := 0; i < playsPerPlayer; i++ {
+				req, _ := http.NewRequest(http.MethodGet, routeURL, nil)
+				start := (p*playsPerPlayer + i) % len(payload)
+				req.Header.Set("Range", fmt.Sprintf("bytes=%d-", start))
+				resp, doErr := client.Do(req)
+				if doErr != nil {
+					playErrs <- doErr
+					return
+				}
+				body, readErr := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				if readErr != nil {
+					playErrs <- readErr
+					return
+				}
+				if resp.StatusCode != http.StatusPartialContent || !bytes.Equal(body, payload[start:]) {
+					playErrs <- fmt.Errorf("play %d/%d: status %d, %d bytes", p, i, resp.StatusCode, len(body))
+					return
+				}
+			}
+		}(p)
+	}
+	wg.Wait()
+	close(stop)
+	if regErr := <-registerDone; regErr != nil {
+		t.Fatalf("re-register: %v", regErr)
+	}
+	close(playErrs)
+	for playErr := range playErrs {
+		t.Errorf("playback: %v", playErr)
+	}
+	if got := dials.Load(); got != players*playsPerPlayer {
+		t.Fatalf("dials = %d, want %d", got, players*playsPerPlayer)
+	}
+	if got := mismatched.Load(); got != 0 {
+		t.Fatalf("%d dials got an identity and node from different registrations", got)
 	}
 }
