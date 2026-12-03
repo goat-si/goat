@@ -48,7 +48,7 @@ import { pullRequestSearchContext } from "./composer/pullRequestSearchContext.ts
 import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
 import { resolveContextWindowFallbackMaxTokens, resolveContextWindowModelDisplayName } from "./threads/contextWindowCatalog.ts";
 import { useManualCompaction } from "./threads/useManualCompaction.ts";
-import { hasCompactableConversation, trimComposerMessage } from "./threads/compactAvailability.ts";
+import { hasCompactableConversation, isCompactCommand, trimComposerMessage } from "./threads/compactAvailability.ts";
 import { deriveStatusBanners, StatusBanners } from "./threads/StatusBanners.tsx";
 import { useProviderUsage } from "./agents/useProviderUsage.ts";
 import { InboxBridge } from "./inbox/InboxBridge.tsx";
@@ -1085,6 +1085,16 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
   const activeProviderDriver = activeProvider?.driver ?? null;
   const providerCwd = effectiveThreadCwd(bot.card);
   const workspaceCommands = useV1ProviderCommands(activeProvider, providerCwd);
+  const fenced = bot.card?.fenced !== undefined && bot.card?.fenced !== null;
+  const locale = useWebLocale();
+  const compactDisabledReason = !hasCompactableConversation(view, bot.card ?? null) ? webTForLocale("context.startBotFirst", undefined, locale)
+    : snap.connection !== "open" ? webTForLocale("context.offline", undefined, locale)
+    : modelChangePending(bot.threadId) ? webTForLocale("context.waitModel", undefined, locale)
+    : editing !== null ? webTForLocale("context.finishEditing", undefined, locale)
+    : dock.active !== null ? webTForLocale("context.answerRequest", undefined, locale)
+    : fenced ? webTForLocale("context.cannotAccept", undefined, locale)
+    : null;
+  const compaction = useManualCompaction({ threadId: bot.threadId, provider: engineProvider, disabledReason: compactDisabledReason });
   const triggers = useV1ComposerTriggers({
     cwd: providerCwd,
     ...pullRequestSearchContext(bot.card, null),
@@ -1092,7 +1102,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
     providers: providerEntries,
     providerDriver: activeProviderDriver,
     providerSlashCommands: workspaceCommands.commands,
-    compactSlashCommandAvailable: Boolean(hasCompactableConversation(view, bot.card ?? null) && thread.openRequests.length === 0 && uploads.items.length === 0 && composer.contextRecords.length === 0 && /^\s*\/\S*$/.test(draft)),
+    compactSlashCommandAvailable: Boolean(compaction.onCompact && !compaction.compactDisabled && thread.openRequests.length === 0 && uploads.items.length === 0 && composer.contextRecords.length === 0 && /^\/\S*$/.test(draft)),
     sideChatAvailable: false,
     canFork: false,
     suspended: editing !== null || dock.active === "question" || dock.inputDisabled,
@@ -1104,7 +1114,6 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
     if (triggers.open) composer.setStashMenuOpen(false);
   }, [triggers.open, composer.setStashMenuOpen]);
   // Lane C C5-3: the host stopped writing this bot's thread; nothing can be sent until GOAT restarts.
-  const fenced = bot.card?.fenced !== undefined && bot.card?.fenced !== null;
   const running = !fenced && thread.activeRunId !== null;
   const queued = bot.threadId && !fenced ? thread.queued : [];
   const copyOutboxToComposerRef = useRef<(text: string) => void>(() => {});
@@ -1135,20 +1144,6 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
   const hasActiveOutbox = hasActiveOutboxEntries(snap.connection, outbox);
   const providerUsage = useProviderUsage(modelSelection);
   const contextUsage = view?.usage?.usage ?? bot.card?.contextUsage ?? null;
-  const locale = useWebLocale();
-  const compactDisabledReason = !bot.threadId ? webTForLocale("context.startBotFirst", undefined, locale)
-    : running ? webTForLocale("context.waitTurn", undefined, locale)
-    : snap.connection !== "open" ? webTForLocale("context.offline", undefined, locale)
-    : modelChangePending(bot.threadId) ? webTForLocale("context.waitModel", undefined, locale)
-    : editing !== null ? webTForLocale("context.finishEditing", undefined, locale)
-    : dock.active !== null ? webTForLocale("context.answerRequest", undefined, locale)
-    : fenced ? webTForLocale("context.cannotAccept", undefined, locale)
-    : null;
-  const compaction = useManualCompaction({
-    threadId: bot.threadId,
-    provider: engineProvider,
-    disabledReason: compactDisabledReason,
-  });
   const statusBanners = useMemo(
     () =>
       deriveStatusBanners({
@@ -1187,6 +1182,10 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
     if (dock.active === "question") { await dock.beforeSend(snapshot.text); return; }
     if (uploads.pending || uploads.hasFailed) return;
     const expanded = trimComposerMessage(composer.buildSubmitPayload(snapshot.text));
+    if (isCompactCommand(expanded) && !hasCompactableConversation(view, bot.card ?? null)) {
+      setError(webTForLocale("context.startBotFirst", undefined, locale));
+      return;
+    }
     const sentAttachments = uploads.attachments;
     const outgoingText = appendSnapShotContextToMessage(expanded, uploads.items);
     // While a model change is pending the message stays in the composer (sending would race the change); an open
@@ -1194,6 +1193,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
     if ((!outgoingText && sentAttachments.length === 0) || modelChangePending(bot.threadId)) return;
     if (!(await dock.beforeSend(outgoingText))) return;
     if (modelChangePending(bot.threadId)) return;
+    setError(null);
     client.sendMessage(
       bot.threadId ? { threadId: bot.threadId, botId: bot.botId } : { botId: bot.botId },
       outgoingText,
@@ -1413,7 +1413,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
           editorRef={canDropThreadContext ? inputRef : undefined} folderDropRemote={bot.card?.machine !== undefined}
           onDropThreadContext={canDropThreadContext ? handleDropThreadContext : null}
           attachments={editing === null && dock.active !== "question" ? uploads : null}
-          picker={<div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0, flexShrink: 1 }}>{bot.threadId ? <ContextUsageRing usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={contextUsage ? compaction.onCompact : undefined} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} /> : null}<BotModelPicker bot={bot} running={running || (!fenced && bot.card?.status === "running")} openRequestNonce={modelPickerNonce} /></div>}
+          picker={<div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0, flexShrink: 1 }}><ContextUsageRing usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} /><BotModelPicker bot={bot} running={running || (!fenced && bot.card?.status === "running")} openRequestNonce={modelPickerNonce} /></div>}
           voice={{ scopeKey: bot.threadId ?? `bot:${bot.botId}`, disabled: dock.inputDisabled || editing !== null, onTranscript: (text) => inputRef.current?.insertTextAtCursor(text) }}
           send={dock.primary ?? stopAndSend}
         />

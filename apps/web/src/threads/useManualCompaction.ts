@@ -100,7 +100,7 @@ export function useManualCompaction(input: {
     });
   }
 
-  const supported = threadId !== null && providerSupportsManualCompaction(provider);
+  const supported = providerSupportsManualCompaction(provider);
   const compacting = pending !== null;
   const onCompact = useCallback(() => {
     if (!supported || !threadId || disabledReason || pending) return;

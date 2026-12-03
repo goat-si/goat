@@ -242,6 +242,14 @@ async function enter(host: HTMLElement) {
 }
 
 describe("interaction mode composer", () => {
+  it("keeps an empty thread's compact command in the composer without sending", async () => {
+    const { host, transport } = mountThreadColumn({ card: null });
+    write("/compact");
+    await enter(host);
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Start the thread first");
+    expect(editor?.getValue()).toBe("/compact");
+    expect(transport.sent.some((frame) => frame.type === "start_thread" || frame.type === "send_input")).toBe(false);
+  });
   it("toggles optimistically, rolls back refusal, and follows later cards and reload", async () => {
     const { host, transport, changeCommands, renderCard } = mountThreadColumn({});
     expect(modeButton(host)?.textContent).toContain("Build");

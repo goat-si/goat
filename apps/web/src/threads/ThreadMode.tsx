@@ -11,7 +11,7 @@ import { ProviderGlyph } from "@goat2/provider-icons";
 import { useV1ProviderCommands } from "@v1/surfaces";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
-import { hasCompactableConversation, trimComposerMessage } from "./compactAvailability.ts";
+import { hasCompactableConversation, isCompactCommand, trimComposerMessage } from "./compactAvailability.ts";
 import { setupSkipCommand } from "./setupRetry.ts";
 import { QueuedMessages } from "./QueuedMessages.tsx";
 import { RAIL_WIDTH, SharedTitlebarControls, TITLEBAR_CONTROLS_LEFT, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
@@ -1165,6 +1165,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     if (modelChangePending(target.id)) return false;
     if (!(await dock.beforeSend(text))) return false;
     if (modelChangePending(target.id)) return false;
+    setError(null);
     client.sendMessage(
       { threadId: target.id, ...(target.machine ? { machine: target.machine } : {}) },
       text,
@@ -1196,6 +1197,10 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     if (!editing && (uploads.pending || uploads.hasFailed)) return;
     const expanded = editing !== null ? expandV1CapabilityChipsForSend(trimComposerMessage(inputRef.current?.getValue() ?? editingDraft)) : trimComposerMessage(composer.buildSubmitPayload(snapshot.text));
     const sentAttachments = editing !== null ? [] : uploads.attachments;
+    if (!editing && isCompactCommand(expanded) && !hasCompactableConversation(view, card)) {
+      setError(webT("context.startFirst", undefined, locale));
+      return;
+    }
     if (!expanded && (editing !== null || (reviewComments.length === 0 && browserAnnotations.length === 0 && sentAttachments.length === 0))) return;
     if (!editing && card && modelChangePending(card.id)) return;
     busy.current = true; setSubmitting(true);
@@ -1308,6 +1313,15 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   const engineProvider = providerEntries?.find((p) => p.instanceId === engineSelection.instanceId) ?? null;
   const contextFallbackMaxTokens = resolveContextWindowFallbackMaxTokens(engineSelection, providerEntries);
   const contextModelName = resolveContextWindowModelDisplayName(engineSelection, providerEntries);
+  const modelPending = useModelChangePending(card?.id ?? null);
+  const compactDisabledReason = !hasCompactableConversation(view, card) ? webT("context.startFirst", undefined, locale)
+    : snap.connection !== "open" ? webT("context.offline", undefined, locale)
+    : modelPending ? webT("context.waitModel", undefined, locale)
+    : editing !== null ? webT("context.finishEditing", undefined, locale)
+    : dock.active !== null ? webT("context.answerRequest", undefined, locale)
+    : fenced || prepFailed ? webT("context.cannotAccept", undefined, locale)
+    : null;
+  const compaction = useManualCompaction({ threadId: card?.id ?? null, provider: engineProvider, disabledReason: compactDisabledReason });
   const triggers = useV1ComposerTriggers({
     cwd: providerCwd,
     ...pullRequestSearchContext(card, newTarget.cwd ?? null),
@@ -1315,7 +1329,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     providers: providerEntries,
     providerDriver: activeProviderDriver,
     providerSlashCommands: workspaceCommands.commands,
-    compactSlashCommandAvailable: Boolean(hasCompactableConversation(view, card) && !fenced && !prepFailed && thread.openRequests.length === 0 && uploads.items.length === 0 && composer.contextRecords.length === 0 && reviewComments.length === 0 && browserAnnotations.length === 0 && /^\s*\/\S*$/.test(draft)),
+    compactSlashCommandAvailable: Boolean(compaction.onCompact && !compaction.compactDisabled && thread.openRequests.length === 0 && uploads.items.length === 0 && composer.contextRecords.length === 0 && reviewComments.length === 0 && browserAnnotations.length === 0 && /^\/\S*$/.test(draft)),
     sideChatAvailable,
     canFork,
     interactionModeEnabled: planModeEnabled,
@@ -1337,24 +1351,10 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   // A main thread's composer publishes its follow-up path for its side chat's Send to main thread, with the reason it
   // could not send a follow-up now: its Send answers an open question instead, a model change is still pending, or an
   // open approval cannot be declined while the host is not connected.
-  const modelPending = useModelChangePending(card?.id ?? null);
   const followUpBlocked = dock.active === "question" ? "Answer the main thread's question first."
     : modelPending ? "The main thread's model change is still being applied."
     : dock.active === "approval" && snap.connection !== "open" ? "Not connected: the main thread's approval cannot be declined yet."
     : null;
-  const compactDisabledReason = !card ? webT("context.startFirst", undefined, locale)
-    : running ? webT("context.waitTurn", undefined, locale)
-    : snap.connection !== "open" ? webT("context.offline", undefined, locale)
-    : modelPending ? webT("context.waitModel", undefined, locale)
-    : editing !== null ? webT("context.finishEditing", undefined, locale)
-    : dock.active !== null ? webT("context.answerRequest", undefined, locale)
-    : fenced || prepFailed ? webT("context.cannotAccept", undefined, locale)
-    : null;
-  const compaction = useManualCompaction({
-    threadId: card?.id ?? null,
-    provider: engineProvider,
-    disabledReason: compactDisabledReason,
-  });
   const followUpRef = useRef(followUp);
   followUpRef.current = followUp;
   const cardRef = useRef(card);
@@ -1578,7 +1578,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
             onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}
             {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => { if (uploads.available) uploads.add([...files]); else notifyFileAttachmentsUnavailable(); }, onPasteFolders: (folders) => addComposerFolders({ folders, editor: inputRef.current, remote: card?.machine !== undefined }) } : {})}
             {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste } : {})} /></>}
-          picker={<>{card ? <ContextUsageRing usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={contextUsage ? compaction.onCompact : undefined} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} /> : null}<ModelChip selection={displayedSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} handoffReady={Boolean(card?.handoffPending && !running)} switchingStopsTurn={running} locked={providerLock} openRequestNonce={modelPickerNonce} {...(!card && newTarget.machine ? { entriesOverride: newTarget.providers } : {})} /></>}
+          picker={<><ContextUsageRing usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} /><ModelChip selection={displayedSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} handoffReady={Boolean(card?.handoffPending && !running)} switchingStopsTurn={running} locked={providerLock} openRequestNonce={modelPickerNonce} {...(!card && newTarget.machine ? { entriesOverride: newTarget.providers } : {})} /></>}
           voice={{ scopeKey: card?.id ?? sideChatOf?.id ?? "thread:new", disabled: dock.inputDisabled || editing !== null, onTranscript: (text) => inputRef.current?.insertTextAtCursor(text) }}
           runtimeMode={runtimeMode} onRuntimeModeChange={changeRuntimeMode}
           interactionMode={interactionMode} showInteractionModeToggle={planModeEnabled}

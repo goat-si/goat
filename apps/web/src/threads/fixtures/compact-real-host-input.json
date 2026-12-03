@@ -1,0 +1,14 @@
+{
+  "v": 1,
+  "seq": 2,
+  "at": "2026-12-03T06:04:47.844788664Z",
+  "type": "input.accepted",
+  "inputId": "in_b4f4c53d35c349d2a176aea880907d73",
+  "from": {
+    "kind": "user"
+  },
+  "mode": "steer",
+  "text": "DF3_FIRST_QUESTION",
+  "clientRequestId": "start",
+  "startsRun": true
+}
