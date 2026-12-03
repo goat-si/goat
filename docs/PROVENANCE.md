@@ -3780,3 +3780,9 @@ The real-host Playwright fixture replays the repository’s recorded `crates/goa
 - `apps/web/src/v1/seam/state/projectClones.ts` adapts `apps/web/src/state/projectClones.ts:16-49 @ 916b5ccc1b2` to the host clone feed; `apps/web/src/v1/seam/state/sourceControl.ts` adapts `packages/client-runtime/src/state/sourceControl.ts:37-76 @ 916b5ccc1b2` to host clone commands and in-session retry inputs.
 
 Thread-scoped workspace files adapt v1 `components/files/FileBrowserPanel.tsx`, `FilePreviewPanel.tsx`, `projectFilesQueryState.ts`, `useFileSaveCoordinator.ts`, `useFileTreeActions.ts`, and `components/chat/ProposedPlanCard.tsx` @ `916b5ccc1b2`: thread identity is carried through file queries, edit sessions and saves; project-level calls stay unscoped.
+
+## CUA audit bounded retention (L3b)
+
+| GOAT 2 | GOAT 1 source | Treatment |
+|---|---|---|
+| `crates/goat2-host/src/cua/audit_log.rs` | `apps/server/src/maintenance/MaintenanceAudit.ts:51-82`, `apps/server/src/cua/ComputerUseHistory.ts:44-57` @ `916b5ccc1b2` | New size-based rotation and single-writer lock around the adapted synced JSONL writer. v1 history prunes by 30 days; this separate safety audit uses four 8 MiB retained generations plus an 8 MiB active file, so heavy activity can shorten the retention window. The conversation history is stored separately and does not read this file. |
