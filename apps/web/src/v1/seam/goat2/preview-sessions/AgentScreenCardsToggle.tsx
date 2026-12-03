@@ -11,7 +11,7 @@ export function AgentScreenCardsToggle({ threadId }: { readonly threadId: string
   const hidden = usePreviewSessionStack((s) => s.hidden[threadId] ?? EMPTY);
   const setShown = usePreviewSessionStack((s) => s.setShown);
   const own = cards.filter((card) => card.threadId === threadId);
-  const canStop = !stopped && cards.some((card) => card.status !== "stopped");
+  const canStop = !stopped && cards.some((card) => card.kind === "desktop" && card.status !== "stopped");
   const pressed = shown && !own.some((card) => hidden.includes(card.id));
   if (!own.length && !canStop) return null;
   return <span className="flex shrink-0 items-center gap-1" data-agent-screen-controls="">

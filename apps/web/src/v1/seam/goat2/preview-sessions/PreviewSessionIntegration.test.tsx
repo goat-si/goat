@@ -11,7 +11,6 @@ import { collectComputerUseSessions } from "./useComputerUseSessions.ts";
 import { ThreadId } from "@goat/contracts";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { openGoat2BrowserTab } from "../../previewStateStore.ts";
-import { useRightPanelStore, selectThreadRightPanelState } from "../../../rightPanelStore.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 
 vi.mock("../../assets/assetUrls.ts", () => ({ useAssetUrls: (_env: unknown, resources: unknown[]) => resources.map(() => "https://example.test/screen.png"), useAssetUrlState: () => ({ _tag: "Failure" }) }));
@@ -28,7 +27,7 @@ it("renders host sessions, routes each Stop to its own thread, and takes over or
     const runId = `run-${id}`;
     const call = item(id, runId, `call-${id}`, now, { type: "dynamic_tool", toolName: "goat_screen_run", outputMeta: { screenRun: { targets: [target] } } });
     const cell = item(id, runId, `cell-${id}`, now, { type: "screen_cell", cellStatus: "completed", action: "observe", durationMs: 1, images: [image] });
-    state.threads[id] = { ...emptyThread(id, null), lines: [line(1, now, { type: "item.completed", runId, engineLocator: null, item: call }), line(2, now, { type: "item.completed", runId, engineLocator: null, item: cell })], running: { current: item(id, runId, "current", now, { type: "dynamic_tool", toolName: "goat_screen_run" }) } };
+    state.threads[id] = { ...emptyThread(id, null), lines: [line(1, now, { type: "item.completed", runId, engineLocator: null, item: call }), line(2, now, { type: "item.completed", runId, engineLocator: null, item: cell })], running: { current: item(id, runId, "current", now, { type: "dynamic_tool", toolName: "goat_screen_run", outputMeta: { screenRun: { targets: [target] } } }) } };
   }
   let snapshot = { state, connection: "open", computerUseState: { emergencyStopped: false } };
   const listeners = new Set<() => void>();
@@ -48,10 +47,10 @@ it("renders host sessions, routes each Stop to its own thread, and takes over or
   await act(async () => app.querySelector<HTMLButtonElement>('[aria-label="Stop"]')!.click());
   await act(async () => tab.querySelector<HTMLButtonElement>('[aria-label="Stop"]')!.click());
   expect(client.command.mock.calls).toEqual([[{ type: "stop_thread", threadId: "app-thread" }], [{ type: "stop_thread", threadId: "tab-thread" }]]);
-  await act(async () => tab.querySelector<HTMLButtonElement>('[aria-label="Take over"]')!.click());
+  expect(tab.querySelector('[aria-label="Take over"]')).toBeNull();
+  await act(async () => app.querySelector<HTMLButtonElement>('[aria-label="Take over"]')!.click());
   expect(client.stopComputerUse).toHaveBeenCalledWith("Taken over by you");
-  expect(opened).toHaveBeenCalledWith("tab-thread");
-  expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).activeSurfaceId).toBe("browser:tab-one");
+  expect(opened).not.toHaveBeenCalled();
   snapshot = { ...snapshot, computerUseState: { emergencyStopped: true } };
   await act(async () => { for (const listener of listeners) listener(); });
   expect(container.textContent).toContain("Paused, you’re in control");
@@ -76,37 +75,101 @@ it("expires completed targets after 60 seconds, isolates runs, and preserves the
   state.cards.t = { ...state.cards.t!, activeRunId: "new-run" };
   expect(collectComputerUseSessions(state, [], Date.parse(at) + 1)).toEqual([]);
 });
-it("shows a card under the running cell's title before the cell names its targets", () => {
+it("does not guess a desktop target from an unidentified running cell", () => {
   const state = emptyState();
   const at = "2026-12-03T00:00:00.000Z";
   state.cards.t = { ...thread_card__example, id: "t", title: "Thread", activeRunId: "run", status: "running", archivedAt: null, fenced: null, machine: null } as never;
   const running = item("t", "run", "call", at, { type: "dynamic_tool", toolName: "goat_screen_run", title: "Calculator 2+3" });
   state.threads.t = { ...emptyThread("t", null), lines: [], running: { call: running } };
   const cards = collectComputerUseSessions(state, [], Date.parse(at) + 1_000);
-  expect(cards.map((card) => [card.target, card.kind, card.status])).toEqual([["Calculator 2+3", "desktop", "working"]]);
+  expect(cards.map((card) => card.kind)).toEqual(["unresolved"]);
   state.threads.t.running = {};
   expect(collectComputerUseSessions(state, [], Date.parse(at) + 2_000)).toEqual([]);
 });
 
-it("keeps one preview card when a running cell and its cursor name the same session", () => {
+it("does not classify a running call from a cursor label or target id", () => {
   const state = emptyState();
   const at = "2026-12-03T00:00:00.000Z";
   state.cards.t = { ...thread_card__example, id: "t", title: "Thread", activeRunId: "run", status: "running", archivedAt: null, fenced: null, machine: null } as never;
   const running = item("t", "run", "call", at, { type: "dynamic_tool", toolName: "goat_screen_run", title: "Calculator 2+3" });
   state.threads.t = { ...emptyThread("t", null), lines: [], running: { call: running } };
   const app = collectComputerUseSessions(state, [{ threadId: "t", targetId: "native-app", label: "Calculator · acting", phase: "acting", runId: "run" }], Date.parse(at) + 1_000);
-  expect(app.map((card) => [card.target, card.kind])).toEqual([["Calculator", "desktop"]]);
+  expect(app.map((card) => card.kind)).toEqual(["unresolved"]);
   const browser = collectComputerUseSessions(state, [{ threadId: "t", targetId: "tab:tab-one", label: "example.com · acting", phase: "acting", runId: "run" }], Date.parse(at) + 1_000);
-  expect(browser.map((card) => [card.target, card.kind])).toEqual([["example.com", "browser"]]);
+  expect(browser.map((card) => card.kind)).toEqual(["unresolved"]);
 });
 
 it("gives a repeated target a new identity for a new run", () => {
   const state = emptyState();
   state.cards.t = { ...thread_card__example, id: "t", title: "Thread", activeRunId: "run-one", status: "running", archivedAt: null, fenced: null, machine: null } as never;
-  state.threads.t = emptyThread("t", null);
+  state.threads.t = { ...emptyThread("t", null), running: { call: item("t", "run-one", "call", new Date().toISOString(), { type: "dynamic_tool", toolName: "goat_screen_run" }) } };
   const cursor = { threadId: "t", targetId: "native-app", label: "Calendar · acting", phase: "acting", runId: "run-one" };
   const first = collectComputerUseSessions(state, [cursor], Date.now())[0];
   state.cards.t = { ...state.cards.t!, activeRunId: "run-two" };
   const second = collectComputerUseSessions(state, [{ ...cursor, runId: "run-two" }], Date.now())[0];
   expect(first).toBeDefined(); expect(second).toBeDefined(); expect(second!.id).not.toBe(first!.id);
+});
+
+it("keeps an unlabeled hung call stoppable until target metadata resolves, without desktop controls", async () => {
+  const at = "2026-12-03T00:00:00.000Z";
+  const state = emptyState();
+  state.cards.t = { ...thread_card__example, id: "t", title: "Thread", activeRunId: "run", status: "running", archivedAt: null, fenced: null, machine: null } as never;
+  const call = item("t", "run", "call", at, { type: "dynamic_tool", toolName: "goat_screen_run", title: "goat_screen_run" });
+  state.threads.t = { ...emptyThread("t", null), running: { call }, lines: [] };
+  const cursor = { threadId: "t", targetId: "tab:abc", phase: "acting", runId: "run" };
+  expect(collectComputerUseSessions(state, [cursor], Date.parse(at) + 3_600_000).map(c => c.kind)).toEqual(["unresolved"]);
+  const listeners = new Set<() => void>();
+  const client = { setDocumentHidden: () => {}, getSnapshot: () => snapshot, subscribe: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn); }, watchThread: () => () => {}, subscribeAgentCursor: () => () => {}, subscribeAgentCursorReset: () => () => {}, command: vi.fn().mockResolvedValue({ ok: true }), stopComputerUse: vi.fn(), resumeComputerUse: vi.fn() };
+  let snapshot = { state, connection: "open", computerUseState: { emergencyStopped: false } };
+  const container = document.createElement("div"); document.body.append(container);
+  const root = createRoot(container);
+  unmount = () => { act(() => root.unmount()); container.remove(); };
+  await act(async () => root.render(<HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}><PreviewSessionStack onOpenThread={() => {}} /></HostProvider>));
+  expect(container.textContent).toContain("Screen activity");
+  expect(container.querySelector('[aria-label="Take over"]')).toBeNull();
+  expect(container.querySelector('[aria-label="Resume"]')).toBeNull();
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Stop"]')!.click());
+  expect(client.command).toHaveBeenCalledWith({ type: "stop_thread", threadId: "t" });
+  expect(client.stopComputerUse).not.toHaveBeenCalled();
+  state.threads.t.running = { call: { ...call, outputMeta: { screenRun: { targets: [{ kind: "tab", label: "example.test" }] } } } };
+  snapshot = { ...snapshot, state: { ...state } };
+  await act(async () => { for (const listener of listeners) listener(); });
+  expect(container.querySelectorAll("article")).toHaveLength(1);
+  expect(container.textContent).toContain("example.test");
+  expect(container.textContent).not.toContain("Screen activity");
+  expect(container.querySelector('[aria-label="Take over"]')).toBeNull();
+  state.threads.t.running = {};
+  snapshot = { ...snapshot, state: { ...state } };
+  await act(async () => { for (const listener of listeners) listener(); });
+  expect(container.querySelectorAll("article")).toHaveLength(0);
+});
+
+
+it("keeps each unresolved current call stoppable after a browser call completes", async () => {
+  const at = new Date().toISOString();
+  const state = emptyState();
+  state.cards.t = { ...thread_card__example, id: "t", title: "Thread", activeRunId: "run", status: "running", archivedAt: null, fenced: null, machine: null } as never;
+  const browser = item("t", "run", "browser-call", at, { type: "dynamic_tool", toolName: "goat_screen_run", outputMeta: { screenRun: { targets: [{ kind: "tab", label: "example.test" }] } } });
+  const desktop = item("t", "run", "desktop-call", at, { type: "dynamic_tool", toolName: "goat_screen_run" });
+  state.threads.t = { ...emptyThread("t", null), lines: [line(1, at, { type: "item.completed", runId: "run", engineLocator: null, item: browser })], running: { "desktop-call": desktop } };
+  const cursors = [{ threadId: "t", targetId: "native-app", phase: "acting", runId: "run" }];
+  expect(collectComputerUseSessions(state, cursors, Date.now()).map(c => c.kind)).toEqual(["browser", "unresolved"]);
+  state.threads.t.running["second-call"] = { ...desktop, id: "second-call" };
+  const simultaneous = collectComputerUseSessions(state, cursors, Date.now());
+  expect(simultaneous.map(c => c.kind)).toEqual(["browser", "unresolved", "unresolved"]);
+  expect(new Set(simultaneous.map(c => c.id)).size).toBe(3);
+  delete state.threads.t.running["second-call"];
+  const client = { setDocumentHidden: () => {}, getSnapshot: () => ({ state, connection: "open", computerUseState: { emergencyStopped: false } }), subscribe: () => () => {}, watchThread: () => () => {}, subscribeAgentCursor: () => () => {}, subscribeAgentCursorReset: () => () => {}, command: vi.fn().mockResolvedValue({ ok: true }), stopComputerUse: vi.fn(), resumeComputerUse: vi.fn() };
+  const snapshot = client.getSnapshot(); client.getSnapshot = () => snapshot;
+  const container = document.createElement("div"); document.body.append(container);
+  const root = createRoot(container);
+  unmount = () => { act(() => root.unmount()); container.remove(); };
+  await act(async () => root.render(<HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}><PreviewSessionStack onOpenThread={() => {}} /></HostProvider>));
+  const unresolved = [...container.querySelectorAll("article")].find(a => a.textContent?.includes("Screen activity"))!;
+  expect(unresolved).toBeDefined();
+  expect(unresolved.textContent).not.toMatch(/escape/i);
+  expect(unresolved.querySelector('[aria-label="Take over"]')).toBeNull();
+  await act(async () => unresolved.querySelector<HTMLButtonElement>('[aria-label="Stop"]')!.click());
+  expect(client.command).toHaveBeenCalledWith({ type: "stop_thread", threadId: "t" });
+  expect(client.stopComputerUse).not.toHaveBeenCalled();
 });

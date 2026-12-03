@@ -9,6 +9,7 @@ export function isBrowserTabCursorTargetId(targetId: string | null | undefined):
   const normalized = targetId.trim().toLowerCase();
   if (normalized.length === 0) return false;
   return (
+    /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(normalized) ||
     normalized === "tab" ||
     normalized.startsWith("tab:") ||
     normalized.startsWith("tab_") ||
