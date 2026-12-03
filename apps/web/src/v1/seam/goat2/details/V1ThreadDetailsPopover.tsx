@@ -42,6 +42,7 @@ import { openThreadPullRequest, rightPanelThreadRef, useThreadRightPanel } from 
 import { ThreadProjectScriptsControl } from "../terminal/projectScripts";
 import { useThreadTerminalDrawer } from "../V1ThreadTerminal";
 import { ComputerUseAppsSection } from "./ComputerUseAppsSection";
+import { useNavigate } from "../../npm/tanstack-react-router";
 
 const noop = () => {};
 const refused = async (): Promise<ProjectScriptActionResult> => AsyncResult.failure(Cause.fail(new Error(GOAT2_SCRIPTS_UNAVAILABLE)));
@@ -136,6 +137,7 @@ function Details({ card, threadId, agents, density }: {
 }) {
   const id = ThreadId.make(threadId);
   const client = useOptionalHostClient();
+  const navigate = useNavigate();
   const composerHandleRef = useThreadComposerHandleRef(threadId);
   const keybindings = useResolvedKeybindings();
   const { editors: availableEditors } = useDesktopAvailableEditors();
@@ -179,6 +181,7 @@ function Details({ card, threadId, agents, density }: {
       {showBranch ? <BranchToolbar layout="panel" panelSection="branch" {...toolbar} /> : null}
       <GitActionsControl displayMode="panel" compact={density !== "full"} gitCwd={card.engine.cwd} workspaceMutationId={null}
         onStatusChange={setGitSnapshot}
+        onOpenProjectSettings={project ? () => { void navigate({ to: "/settings/projects", search: { projectId: project.id } }); } : undefined}
         activeThreadRef={{ environmentId: GOAT2_ENVIRONMENT_ID, threadId: id }}
         onOpenChanges={() => useRightPanelStore.getState().open(rightPanelThreadRef(threadId), "diff")}
         onOpenPullRequest={(summary) => openThreadPullRequest(threadId, summary)} />
