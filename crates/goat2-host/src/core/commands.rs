@@ -46,7 +46,6 @@ pub(crate) fn require_local_thread_for_command(
         | Command::TerminalList { thread_id, .. }
         | Command::VcsDiff { thread_id, .. }
         | Command::VcsPatch { thread_id, .. }
-        | Command::GetThreadWorkspaceStatus { thread_id, .. }
         | Command::RestoreThreadWorkspace { thread_id, .. }
         | Command::RevertCheckpoint { thread_id, .. }
         | Command::ChangeThreadWorkspace { thread_id, .. }
