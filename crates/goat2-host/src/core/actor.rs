@@ -4916,20 +4916,25 @@ impl Actor {
             pairs
                 .into_iter()
                 .map(|(q, mut eng, resolved_threads)| {
-                    let Some(range) = eng.source_range.clone() else {
+                    let range = eng
+                        .source_range
+                        .clone()
+                        .filter(|range| eng.text.get(range.clone()) == Some(q.text.as_str()));
+                    if range.is_none() {
                         eng.authored_range = None;
                         eng.authored_text = None;
-                        return eng;
-                    };
-                    if eng.text.get(range.clone()) != Some(q.text.as_str()) {
-                        eng.authored_range = None;
-                        eng.authored_text = None;
-                        return eng;
                     }
                     let allow = is_trusted_context_input(&q);
+                    let can_dispatch = eng.verified_authored_range().ok().flatten().is_some();
+                    if !can_dispatch {
+                        eng.authored_range = None;
+                        eng.authored_text = None;
+                    }
                     let eligible: Vec<String> = goat2_engine_api::native_skill_mentions(&q.text)
                         .into_iter()
-                        .filter(|(_, name)| native_names.iter().any(|native| native == name))
+                        .filter(|(_, name)| {
+                            can_dispatch && native_names.iter().any(|native| native == name)
+                        })
                         .map(|(_, name)| name.to_owned())
                         .collect();
                     let skill_text = if allow {
@@ -4955,12 +4960,14 @@ impl Actor {
                         added.push_str(&skill_text);
                         added.push_str("\n\n");
                     }
-                    eng.text.insert_str(range.start, &added);
+                    let insertion = range.as_ref().map_or(0, |range| range.start);
+                    eng.text.insert_str(insertion, &added);
                     if let Some(authored) = &mut eng.authored_range {
                         authored.start += added.len();
                         authored.end += added.len();
                     }
-                    eng.source_range = Some(range.start + added.len()..range.end + added.len());
+                    eng.source_range =
+                        range.map(|range| range.start + added.len()..range.end + added.len());
                     if allow
                         && !q.context_records.is_empty()
                         && let Some(block) =
