@@ -319,5 +319,20 @@ describe("detectMobileComposerTrigger code span and fenced block suppression", (
       rangeStart: 19,
       rangeEnd: 24,
     });
+    // 4-space indented blockquote fence inside an ordered list stays suppressed (Terra R2 P2).
+    const indentedListQuotedFence = "10. > ```\n    > @file";
+    expect(
+      detectMobileComposerTrigger(indentedListQuotedFence, indentedListQuotedFence.length),
+    ).toBeNull();
+    // Ending the list-indented blockquote closes its fence.
+    const endedListQuotedFence = "10. > ```\n    > code\n\n@file";
+    expect(
+      detectMobileComposerTrigger(endedListQuotedFence, endedListQuotedFence.length),
+    ).toEqual({
+      kind: "path",
+      query: "file",
+      rangeStart: 22,
+      rangeEnd: 27,
+    });
   });
 });

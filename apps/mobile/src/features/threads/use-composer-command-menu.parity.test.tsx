@@ -156,6 +156,7 @@ vi.mock("./useComposerCapabilityContext", () => ({
 }));
 
 import { ComposerCommandPopover, shouldShowComposerMenu } from "./ComposerCommandPopover";
+import { __resetMobileMentionUsageStoreForTests } from "./mobileMentionUsageStore";
 import { useComposerCommandMenu } from "./use-composer-command-menu";
 
 const ENV_ID = EnvironmentId.make("env-1");
@@ -215,6 +216,7 @@ function makeModelOption(slug: string, label: string): ModelOption {
 }
 
 beforeEach(() => {
+  __resetMobileMentionUsageStoreForTests();
   queryHarness.pathCalls = [];
   queryHarness.pathEntries = [];
   queryHarness.pathPending = false;
@@ -231,9 +233,11 @@ beforeEach(() => {
 async function mountMenu(input: {
   readonly initialDraft: string;
   readonly provider?: ServerProvider | null;
+  readonly providers?: ReadonlyArray<ServerProvider>;
   readonly threadShells?: ReadonlyArray<EnvironmentThreadShell>;
   readonly modelOptions?: ReadonlyArray<ModelOption>;
   readonly offersSideChat?: boolean;
+  readonly onShowStatus?: () => void;
 }) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const state: {
@@ -246,6 +250,7 @@ async function mountMenu(input: {
     const [draft, setDraft] = useState(input.initialDraft);
     state.draft = draft;
     state.setDraft = setDraft;
+    const allProviders = input.providers ?? (input.provider ? [input.provider] : []);
     const menu = useComposerCommandMenu({
       draftMessage: draft,
       ownerKey: "draft-parity",
@@ -253,13 +258,22 @@ async function mountMenu(input: {
       projectCwd: "/repo",
       threadShells: input.threadShells ?? [],
       selectedProviderStatus: input.provider ?? null,
+      serverConfig:
+        input.providers && input.providers.length > 0
+          ? ({
+              providers: allProviders,
+              settings: { disabledBuiltInSkills: [], enableCua: false },
+              environment: { capabilities: {} },
+            } as unknown as Parameters<typeof useComposerCommandMenu>[0]["serverConfig"])
+          : null,
       hasThread: true,
       hasCompactableConversation: false,
       offersSideChat: input.offersSideChat ?? false,
       onChangeDraftMessage: setDraft,
       onOpenModelPicker: vi.fn(),
+      ...(input.onShowStatus ? { onShowStatus: input.onShowStatus } : {}),
       modelOptions: input.modelOptions ?? [],
-      modelProviders: input.provider ? [input.provider] : [],
+      modelProviders: allProviders,
     });
     useLayoutEffect(() => {
       state.menu = menu;
@@ -547,6 +561,131 @@ describe("mobile composer trigger parity with GOAT 2 desktop ($ / @ / /)", () =>
       expect(mounted.container.textContent).toContain("CXC Dev");
     } finally {
       await mounted.cleanup();
+    }
+  });
+
+  it("offers /status in the slash menu, clears the trigger token on select, and invokes onShowStatus", async () => {
+    const onShowStatus = vi.fn();
+    const mounted = await mountMenu({
+      initialDraft: "/stat",
+      onShowStatus,
+    });
+    try {
+      const statusItem = mounted.state.menu?.items.find((item) => item.id === "cmd:status");
+      expect(statusItem).toBeDefined();
+      expect(mounted.container.textContent).toContain("/status");
+      await act(async () => mounted.state.menu?.onSelect(statusItem!));
+      expect(onShowStatus).toHaveBeenCalledOnce();
+      expect(mounted.state.draft).toBe("");
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("groups other-harness skills into a collapsible accordion under Other harnesses and expands inline without dismissing", async () => {
+    const codexProvider = makeProvider([
+      makeSkill("codex-ship", {
+        displayName: "Codex Ship",
+        description: "Ship codex PR",
+        scope: "personal",
+      }),
+      makeSkill("goat-shared", {
+        displayName: "GOAT Shared",
+        description: "Global skill",
+        scope: "goat",
+      }),
+    ]);
+    const claudeProvider = {
+      ...makeProvider([
+        makeSkill("claude-architect", {
+          displayName: "Claude Architect",
+          description: "Claude-only architecture review",
+          scope: "personal",
+        }),
+        makeSkill("claude-refactor", {
+          displayName: "Claude Refactor",
+          description: "Claude-only refactor",
+          scope: "personal",
+        }),
+      ]),
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      driver: ProviderDriverKind.make("claudeAgent"),
+      displayName: "Claude",
+    } as unknown as ServerProvider;
+
+    const mounted = await mountMenu({
+      initialDraft: "$",
+      provider: codexProvider,
+      providers: [codexProvider, claudeProvider],
+    });
+    try {
+      // Zone 1 skills are directly visible; Zone 2 Claude skills start collapsed under an accordion row.
+      expect(mounted.state.menu?.items.some((item) => item.id === "skill:codex-ship")).toBe(true);
+      expect(mounted.state.menu?.items.some((item) => item.id === "skill:claude-architect")).toBe(
+        false,
+      );
+      const accordionRow = mounted.state.menu?.items.find(
+        (item) => item.id === "skill-harness-group:claude",
+      );
+      expect(accordionRow).toBeDefined();
+      expect(mounted.container.textContent).toContain("Other harnesses");
+      expect(mounted.container.textContent).toContain("Claude");
+
+      // Clicking the accordion row expands Claude's skills inline without changing the draft or closing the menu.
+      await act(async () => mounted.state.menu?.onSelect(accordionRow!));
+      expect(mounted.state.draft).toBe("$");
+      expect(mounted.state.menu?.trigger).not.toBeNull();
+      const expandedSkill = mounted.state.menu?.items.find(
+        (item) => item.id === "skill:claude-architect",
+      );
+      expect(expandedSkill).toBeDefined();
+      expect(mounted.container.textContent).toContain("Claude Architect");
+
+      // Clicking the accordion row again collapses it back.
+      const expandedAccordionRow = mounted.state.menu?.items.find(
+        (item) => item.id === "skill-harness-group:claude",
+      );
+      await act(async () => mounted.state.menu?.onSelect(expandedAccordionRow!));
+      expect(mounted.state.menu?.items.some((item) => item.id === "skill:claude-architect")).toBe(
+        false,
+      );
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("learns persistent mention picks and query latches so repeated queries rank the picked item first", async () => {
+    const provider = makeProvider([
+      makeSkill("alpha-check", {
+        displayName: "Alpha Check",
+        description: "Verify alpha builds",
+        scope: "personal",
+      }),
+      makeSkill("zeta-check", {
+        displayName: "Zeta Check",
+        description: "Verify zeta builds",
+        scope: "personal",
+      }),
+    ]);
+
+    const first = await mountMenu({ initialDraft: "$check", provider });
+    try {
+      // Initially alphabetical tie-break puts Alpha Check ahead of Zeta Check.
+      expect(first.state.menu?.items[0]?.id).toBe("skill:alpha-check");
+      const zeta = first.state.menu?.items.find((item) => item.id === "skill:zeta-check");
+      if (!zeta) throw new Error("Expected zeta-check skill");
+      await act(async () => first.state.menu?.onSelect(zeta));
+      expect(first.state.draft).toBe("$zeta-check ");
+    } finally {
+      await first.cleanup();
+    }
+
+    // Re-mounting a fresh menu instance for the same query ranks Zeta Check first via persisted latch/frecency.
+    const second = await mountMenu({ initialDraft: "$check", provider });
+    try {
+      expect(second.state.menu?.items[0]?.id).toBe("skill:zeta-check");
+    } finally {
+      await second.cleanup();
     }
   });
 });

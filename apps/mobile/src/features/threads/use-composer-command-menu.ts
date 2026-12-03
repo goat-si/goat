@@ -42,7 +42,6 @@ import {
   getProviderSkillsForSlashMenu,
   getProviderSlashCommandsForSlashMenu,
   isProviderSkillUserInvocable,
-  resolveProviderSkillSourceKind,
   resolveProviderSkillsForCwd,
   resolveProviderSlashCommandsForCwd,
   withBuiltInProviderSkills,
@@ -79,12 +78,21 @@ import { useComposerCapabilityContext } from "./useComposerCapabilityContext";
 import { buildComposerModelItems } from "./composerModelMentions";
 import { formatComposerModelMention } from "@goat/client-runtime/composer-model-mentions";
 import type { ModelOption } from "../../lib/modelOptions";
+import {
+  buildMobileSkillSearchFields,
+  buildMobileSkillTriggerItems,
+} from "./mobileCrossHarnessSkills";
+import {
+  computeMobileFrecency,
+  computeMobileLatchBonus,
+  getMobileMentionUsage,
+  recordMobileMentionPick,
+  useMobileMentionUsageVersion,
+} from "./mobileMentionUsageStore";
 
 const idleWorkspaceSnapshotRefreshAtom: Atom.Atom<unknown> = Atom.make<void>(undefined).pipe(
   Atom.withLabel("mobile:provider-workspace-snapshot-refresh:idle"),
 );
-
-const SKILL_QUERY_LEADING_PATTERN = /^\p{Sc}+/u;
 
 const CAPABILITY_ALIASES: Readonly<Record<string, ReadonlyArray<string>>> = {
   browser: ["browser", "web", "preview"],
@@ -109,28 +117,6 @@ export function resolveComposerMenuSelection(input: {
   if (input.local.ownerKey !== input.ownerKey) return composerSelectionAtEnd(input.draftMessage);
   const length = input.draftMessage.length;
   return { start: Math.min(input.local.start, length), end: Math.min(input.local.end, length) };
-}
-
-function skillSearchFields(skill: ServerProviderSkill) {
-  const displayName = skill.displayName?.trim() || skill.name;
-  const aliases: string[] = [];
-  if (skill.name !== displayName) aliases.push(skill.name);
-  if (skill.name.startsWith("goat:")) aliases.push(skill.name.slice("goat:".length));
-  const secondary: Array<{ readonly text: string; readonly weight: number }> = [];
-  if (skill.shortDescription?.trim()) {
-    secondary.push({ text: skill.shortDescription.trim(), weight: 0.6 });
-  }
-  if (skill.description?.trim()) {
-    secondary.push({ text: skill.description.trim(), weight: 0.55 });
-  }
-  return { primary: displayName, aliases, secondary };
-}
-
-function skillEmptySection(skill: ServerProviderSkill): string {
-  const kind = resolveProviderSkillSourceKind(skill);
-  if (kind === "goat") return "Global skills";
-  if (kind === "builtin") return "Built-in skills";
-  return "Provider skills";
 }
 
 export function buildComposerSlashCommandItems(input: {
@@ -158,17 +144,30 @@ export function buildComposerSlashCommandItems(input: {
     readonly description: string;
   }> = [];
 
-  builtInCandidates.push({
-    name: "model",
-    description: "Switch model",
-    item: {
-      id: "cmd:model",
-      type: "slash-command",
-      command: "model",
-      label: "/model",
+  builtInCandidates.push(
+    {
+      name: "model",
       description: "Switch model",
+      item: {
+        id: "cmd:model",
+        type: "slash-command",
+        command: "model",
+        label: "/model",
+        description: "Switch model",
+      },
     },
-  });
+    {
+      name: "status",
+      description: "Show session status",
+      item: {
+        id: "cmd:status",
+        type: "slash-command",
+        command: "status",
+        label: "/status",
+        description: "Show session status",
+      },
+    },
+  );
   if (allowInteractionMode) {
     builtInCandidates.push(
       {
@@ -361,6 +360,7 @@ export function useComposerCommandMenu({
   onChangeDraftMessage,
   onUpdateInteractionMode,
   onUsageLimits,
+  onShowStatus,
   onOpenModelPicker,
   modelOptions = [],
   modelProviders = [],
@@ -381,6 +381,7 @@ export function useComposerCommandMenu({
   readonly selectedProviderStatus: ServerProvider | null;
   /** Decides which of GOAT's built-in skills the menu lists for this provider and project. */
   readonly serverConfig?: {
+    readonly providers?: ReadonlyArray<ServerProvider>;
     readonly settings: Pick<
       ServerSettings,
       "enableCua" | "disabledBuiltInSkills" | "projectSettingsOverrides"
@@ -403,12 +404,18 @@ export function useComposerCommandMenu({
   readonly onChangeDraftMessage: (value: string) => void;
   readonly onUpdateInteractionMode?: (mode: ProviderInteractionMode) => void;
   readonly onUsageLimits?: () => void;
+  readonly onShowStatus?: () => void;
   readonly onOpenModelPicker: () => void;
   readonly modelOptions?: ReadonlyArray<ModelOption>;
   readonly modelProviders?: ReadonlyArray<ServerProvider>;
   readonly onFork?: () => void;
 }) {
   const navigation = useNavigation();
+  // Subscribe to persistent mention/skill usage picks so ranking updates immediately after selection.
+  useMobileMentionUsageVersion();
+  const [expandedOtherHarnesses, setExpandedOtherHarnesses] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const currentThreadId = thread?.id ?? null;
   const threadPullRequests = thread?.pullRequests;
   // The server lists a fork's own origin repository, not the upstream its identity names.
@@ -626,8 +633,16 @@ export function useComposerCommandMenu({
           ? visibleSkills.map(toSlashSkillItem)
           : visibleSkills
               .flatMap((skill) => {
-                const score = scoreMobileCandidateText(skillQuery, skillSearchFields(skill));
-                return score === null ? [] : [{ skill, score }];
+                const textMatch = scoreMobileCandidateText(
+                  skillQuery,
+                  buildMobileSkillSearchFields(skill),
+                );
+                if (textMatch === null) return [];
+                const usage = getMobileMentionUsage(`skill:${skill.name}`);
+                const frecency = computeMobileFrecency("skill", usage, now);
+                const latchBonus = computeMobileLatchBonus(skillQuery, textMatch, usage, now);
+                const score = 100 * textMatch + Math.min(30, 6 + 20 * frecency) + latchBonus;
+                return [{ skill, score }];
               })
               .sort(
                 (left, right) =>
@@ -653,60 +668,16 @@ export function useComposerCommandMenu({
     }
 
     if (trigger.kind === "skill") {
-      const enabledSkills = dedupeProviderSkillsByName(skills.filter(isProviderSkillUserInvocable));
-      const trimmed = trigger.query.replace(SKILL_QUERY_LEADING_PATTERN, "").trim();
-
-      if (!trimmed) {
-        const groups = new Map<string, ServerProviderSkill[]>();
-        const sectionOrder = ["Global skills", "Provider skills", "Built-in skills"];
-        for (const skill of enabledSkills) {
-          const section = skillEmptySection(skill);
-          const list = groups.get(section) ?? [];
-          list.push(skill);
-          groups.set(section, list);
-        }
-        const out: ComposerCommandItem[] = [];
-        for (const section of sectionOrder) {
-          for (const skill of groups.get(section) ?? []) {
-            if (out.length >= 20) break;
-            out.push({
-              id: `skill:${skill.name}`,
-              type: "skill",
-              section,
-              skill,
-              label: skill.displayName ?? skill.name,
-              description: skill.shortDescription ?? skill.description ?? "",
-            });
-          }
-        }
-        return out;
-      }
-
-      return enabledSkills
-        .flatMap((skill) => {
-          const score = scoreMobileCandidateText(
-            trimmed,
-            skillSearchFields(skill),
-            SKILL_QUERY_LEADING_PATTERN,
-          );
-          return score === null ? [] : [{ skill, score }];
-        })
-        .sort(
-          (left, right) =>
-            right.score - left.score ||
-            (left.skill.displayName ?? left.skill.name).localeCompare(
-              right.skill.displayName ?? right.skill.name,
-            ),
-        )
-        .slice(0, 20)
-        .map(({ skill }) => ({
-          id: `skill:${skill.name}`,
-          type: "skill" as const,
-          section: "Skills",
-          skill,
-          label: skill.displayName ?? skill.name,
-          description: skill.shortDescription ?? skill.description ?? "",
-        }));
+      return buildMobileSkillTriggerItems({
+        activeSkills: skills,
+        selectedProviderStatus,
+        allProviders: serverConfig?.providers ?? modelProviders,
+        projectCwd,
+        query: trigger.query,
+        expandedOtherHarnesses,
+        getUsage: getMobileMentionUsage,
+        now,
+      });
     }
 
     if (trigger.kind === "path" && parsedMention !== null) {
@@ -723,6 +694,7 @@ export function useComposerCommandMenu({
       // 1. Capabilities (@Browser, @Computer)
       for (const cap of matchComposerCapabilityItems("", capabilityContext)) {
         candidates.push({
+          id: cap.id,
           kind: "capability",
           item: cap,
           fields: {
@@ -737,16 +709,18 @@ export function useComposerCommandMenu({
       // 2. Skills (unified @ includes skills, inserting `$skillName ` on pick)
       for (const skill of dedupeProviderSkillsByName(skills.filter(isProviderSkillUserInvocable))) {
         const displayName = skill.displayName ?? skill.name;
+        const skillId = `skill:${skill.name}`;
         candidates.push({
+          id: skillId,
           kind: "skill",
           item: {
-            id: `skill:${skill.name}`,
+            id: skillId,
             type: "skill",
             skill,
             label: displayName,
             description: skill.shortDescription ?? skill.description ?? "",
           },
-          fields: skillSearchFields(skill),
+          fields: buildMobileSkillSearchFields(skill),
           sortKey: displayName,
         });
       }
@@ -754,6 +728,7 @@ export function useComposerCommandMenu({
       // 3. Running apps (computer use targets)
       for (const appItem of matchComposerAppItems("", capabilityContext, computerUseApps ?? [])) {
         candidates.push({
+          id: appItem.id,
           kind: "app",
           item: appItem,
           fields: {
@@ -790,6 +765,7 @@ export function useComposerCommandMenu({
                 : `Thread · ${verifiedThreadHosts.get(shell.environmentId)}`,
           };
           candidates.push({
+            id: threadItem.id,
             kind: "thread",
             item: threadItem,
             fields: {
@@ -816,6 +792,7 @@ export function useComposerCommandMenu({
           description,
         };
         candidates.push({
+          id: pathItem.id,
           kind: "file",
           item: pathItem,
           fields: {
@@ -837,6 +814,7 @@ export function useComposerCommandMenu({
           modelProviders,
         )) {
           candidates.push({
+            id: modelItem.id,
             kind: "model",
             item: modelItem,
             fields: {
@@ -852,6 +830,7 @@ export function useComposerCommandMenu({
       return rankMobileUnifiedMentions({
         parsed: parsedMention,
         candidates,
+        getUsage: getMobileMentionUsage,
         now,
       }).map(({ section, item }) => ({ ...item, section }));
     }
@@ -861,6 +840,18 @@ export function useComposerCommandMenu({
 
   const onSelect = (item: ComposerCommandItem) => {
     if (!trigger) return;
+    if (item.type === "skill-harness-group") {
+      setExpandedOtherHarnesses((prev) => {
+        const next = new Set(prev);
+        if (next.has(item.harness)) {
+          next.delete(item.harness);
+        } else {
+          next.add(item.harness);
+        }
+        return next;
+      });
+      return;
+    }
     if (item.type === "category") {
       const result = replaceTriggerRangeCleanly(
         draftMessage,
@@ -873,6 +864,12 @@ export function useComposerCommandMenu({
       onChangeDraftMessage(result.text);
       return;
     }
+    const rawPickQuery =
+      trigger.kind === "path"
+        ? (parsedMention?.query ?? trigger.query)
+        : trigger.kind === "slash-command"
+          ? trigger.query.replace(/^\/+(?:skill:)?/i, "")
+          : trigger.query;
     if (item.type === "capability") {
       if (!ownerKey || trigger.kind !== "path") return;
       const { availability } = item;
@@ -908,6 +905,7 @@ export function useComposerCommandMenu({
         formatComposerContextReference(record),
         { appendSpace: true },
       );
+      recordMobileMentionPick(item.id, rawPickQuery);
       onChangeDraftMessage(result.text);
       if (!alreadyAttached)
         setComposerDraftContext(ownerKey, { version: 1, records: [...existing, record] });
@@ -944,6 +942,7 @@ export function useComposerCommandMenu({
         formatComposerContextReference(record),
         { appendSpace: true },
       );
+      recordMobileMentionPick(item.id, rawPickQuery);
       onChangeDraftMessage(result.text);
       if (!alreadyAttached) {
         const draft = getComposerDraftSnapshot(ownerKey);
@@ -990,9 +989,11 @@ export function useComposerCommandMenu({
     const builtInAction =
       item.type === "slash-command" && item.command === "model"
         ? onOpenModelPicker
-        : item.type === "provider-slash-command" && item.command.name === USAGE_LIMITS_COMMAND.name
-          ? onUsageLimits
-          : undefined;
+        : item.type === "slash-command" && item.command === "status"
+          ? onShowStatus
+          : item.type === "provider-slash-command" && item.command.name === USAGE_LIMITS_COMMAND.name
+            ? onUsageLimits
+            : undefined;
     if (builtInAction) {
       const cleared = replaceTriggerRangeCleanly(
         draftMessage,
@@ -1005,6 +1006,10 @@ export function useComposerCommandMenu({
       onChangeDraftMessage(cleared.text);
       builtInAction();
       return;
+    }
+
+    if (item.type === "skill" || item.type === "path" || item.type === "model") {
+      recordMobileMentionPick(item.id, rawPickQuery);
     }
 
     const result = resolveComposerCommandSelection({

@@ -197,6 +197,16 @@ vi.mock("./ComposerAttachmentButton", () => ({ ComposerAttachmentButton: () => n
 vi.mock("./ComposerQueuedEdit", () => ({ ComposerQueuedEditAttachments: () => null }));
 vi.mock("./ComposerCommandPopover", () => ({ ComposerCommandPopover: () => null }));
 vi.mock("./ComposerPopoverAnchor", () => ({ ComposerPopoverAnchor: () => null }));
+vi.mock("./ComposerStatusSheet", () => ({
+  ComposerStatusSheet: () => null,
+  buildMobileComposerStatusSnapshot: () => ({
+    providerModel: "",
+    machine: "",
+    workspace: "",
+    contextUsage: "",
+  }),
+  openMobileComposerStatusSheet: () => {},
+}));
 
 function modelOption(
   model: string,

@@ -6,6 +6,11 @@ import {
   type ComposerTriggerKind,
 } from "@goat/shared/composerTrigger";
 import { normalizeSearchQuery, scoreQueryMatch } from "@goat/shared/searchRanking";
+import {
+  computeMobileFrecency,
+  computeMobileLatchBonus,
+  type MobileMentionUsageRecord,
+} from "./mobileMentionUsageStore";
 
 const SKILL_TOKEN_START_PATTERN = /^[\p{L}_]/u;
 const MENTION_MULTI_TOKEN_MAX_CHARS = 32;
@@ -152,13 +157,17 @@ function stripContainerPrefixes(
   lineStart: number,
   lineEnd: number,
   stripLists: boolean,
-): { pos: number; quoteDepth: number } {
+  listIndent: number,
+): { pos: number; quoteDepth: number; listIndent: number } {
   let p = lineStart;
   let quoteDepth = 0;
+  let nextListIndent = 0;
+  const maxLeadingSpaces = stripLists ? 3 : listIndent + 3;
   while (p < lineEnd) {
     let s = p;
     let spaces = 0;
-    while (s < lineEnd && text[s] === " " && spaces < 3) {
+    const limit = p === lineStart ? maxLeadingSpaces : 3;
+    while (s < lineEnd && text[s] === " " && spaces < limit) {
       s += 1;
       spaces += 1;
     }
@@ -176,6 +185,7 @@ function stripContainerPrefixes(
       (text[s + 1] === " " || text[s + 1] === "\t")
     ) {
       p = s + 2;
+      nextListIndent = p - lineStart;
       continue;
     }
     if (stripLists && s < lineEnd && text[s]! >= "0" && text[s]! <= "9") {
@@ -188,13 +198,14 @@ function stripContainerPrefixes(
         (text[d + 1] === " " || text[d + 1] === "\t")
       ) {
         p = d + 2;
+        nextListIndent = p - lineStart;
         continue;
       }
     }
     p = s;
     break;
   }
-  return { pos: p, quoteDepth };
+  return { pos: p, quoteDepth, listIndent: nextListIndent };
 }
 
 export function isCursorInMarkdownCodeContext(text: string, cursorInput: number): boolean {
@@ -206,6 +217,7 @@ export function isCursorInMarkdownCodeContext(text: string, cursorInput: number)
   let fenceChar: "`" | "~" | null = null;
   let fenceLength = 0;
   let fenceQuoteDepth = 0;
+  let fenceListIndent = 0;
   let inlineBacktickLength = 0;
   let i = 0;
 
@@ -231,14 +243,21 @@ export function isCursorInMarkdownCodeContext(text: string, cursorInput: number)
       if (inlineBacktickLength === 0) {
         // Strip CommonMark container prefixes (block quotes `> `, bullet/ordered list markers)
         // plus up to 3 leading spaces so fenced code blocks inside quotes/lists are recognized.
-        let stripped = stripContainerPrefixes(text, i, lineEnd, fenceChar === null);
+        let stripped = stripContainerPrefixes(
+          text,
+          i,
+          lineEnd,
+          fenceChar === null,
+          fenceListIndent,
+        );
         // In CommonMark, a fenced code block inside a block quote terminates when the
         // enclosing block quote ends (fewer `>` markers than when the fence opened).
         if (fenceChar !== null && fenceQuoteDepth > 0 && stripped.quoteDepth < fenceQuoteDepth) {
           fenceChar = null;
           fenceLength = 0;
           fenceQuoteDepth = 0;
-          stripped = stripContainerPrefixes(text, i, lineEnd, true);
+          fenceListIndent = 0;
+          stripped = stripContainerPrefixes(text, i, lineEnd, true, 0);
         }
         const p = stripped.pos;
         const marker = text[p];
@@ -261,6 +280,7 @@ export function isCursorInMarkdownCodeContext(text: string, cursorInput: number)
                 fenceChar = null;
                 fenceLength = 0;
                 fenceQuoteDepth = 0;
+                fenceListIndent = 0;
                 i = lineEnd + 1;
                 continue;
               }
@@ -281,6 +301,7 @@ export function isCursorInMarkdownCodeContext(text: string, cursorInput: number)
               fenceChar = marker;
               fenceLength = run;
               fenceQuoteDepth = stripped.quoteDepth;
+              fenceListIndent = stripped.listIndent;
               if (lineEnd >= cursor) return true;
               i = lineEnd + 1;
               continue;
@@ -617,25 +638,28 @@ export function scoreMobileCandidateText(
 }
 
 export interface MobileMentionCandidate<TItem> {
+  readonly id?: string;
   readonly kind: MobileMentionRankKind;
   readonly item: TItem;
   readonly fields: MobileSearchableFields;
   readonly sortKey: string;
   readonly recencyMs?: number;
+  readonly usage?: MobileMentionUsageRecord;
 }
 
 /**
  * Ranks and sections unified `@` candidates following desktop `mentionSections.ts`:
  * - Prefixed `@<kind>:q`: narrowed to that kind, cap 20.
- * - Typed `@q`: unified formula `100 * textMatch + kindPrior + recencyBonus`, per-kind pre-cap 3,
+ * - Typed `@q`: unified formula `100 * M + min(30, K + B + 20 * F) + L`, per-kind pre-cap 3,
  *   global cap 8, grouped into sections ordered by FIRST APPEARANCE (best item's score order).
  */
 export function rankMobileUnifiedMentions<TItem>(input: {
   readonly parsed: ParsedMobileMentionQuery;
   readonly candidates: ReadonlyArray<MobileMentionCandidate<TItem>>;
+  readonly getUsage?: (id: string) => MobileMentionUsageRecord | undefined;
   readonly now?: number;
 }): Array<{ readonly section: string; readonly kind: MobileMentionRankKind; readonly item: TItem }> {
-  const { parsed, candidates } = input;
+  const { parsed, candidates, getUsage } = input;
   const now = input.now ?? Date.now();
   const query = parsed.query.trim();
 
@@ -650,7 +674,11 @@ export function rankMobileUnifiedMentions<TItem>(input: {
       const ageDays = Math.max(0, (now - cand.recencyMs) / 86_400_000);
       recencyBonus = 5 * Math.pow(0.5, ageDays / 3);
     }
-    const score = 100 * textMatch + KIND_PRIOR[cand.kind] + recencyBonus;
+    const usage = cand.usage ?? (cand.id ? getUsage?.(cand.id) : undefined);
+    const frecency = computeMobileFrecency(cand.kind, usage, now);
+    const latchBonus = computeMobileLatchBonus(q, textMatch, usage, now);
+    const priorBlock = Math.min(30, KIND_PRIOR[cand.kind] + recencyBonus + 20 * frecency);
+    const score = 100 * textMatch + priorBlock + latchBonus;
     return { cand, score };
   };
 
