@@ -561,3 +561,11 @@ it("keeps each later providers frame's skills on the phone projection, for every
   expect(skillNames("claudeAgent")).toEqual(["goat:team-notes", "claude-only", "common"]);
 });
 
+
+it("projects only the host Plan capability to the phone control", () => {
+  const entry = makeProviderEntry("codex", "codex", { showInteractionModeToggle: false, planMode: { supported: true } });
+  expect(toV1ServerProvider(entry).showInteractionModeToggle).toBe(true);
+  expect(toV1ServerProvider({ ...entry, showInteractionModeToggle: true, planMode: { supported: false } }).showInteractionModeToggle).toBe(false);
+  const { planMode: _omitted, ...older } = entry;
+  expect(toV1ServerProvider({ ...older, showInteractionModeToggle: true }).showInteractionModeToggle).toBe(false);
+});

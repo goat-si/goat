@@ -1013,6 +1013,14 @@ describe("GOAT 2 command methods", () => {
     expect((result.reuseErr as OrchestrationV2ThreadLaunchError).message).toContain(
       "Reusing an existing thread during launch is not supported by this host",
     );
+    expect(result.launchPlanErr).toBeInstanceOf(OrchestrationV2ThreadLaunchError);
+    expect((result.launchPlanErr as OrchestrationV2ThreadLaunchError).message).toContain(
+      "Plan mode isn't available for this engine on the connected machine.",
+    );
+    expect(result.createPlanErr).toBeInstanceOf(OrchestrationV2DispatchCommandError);
+    expect((result.createPlanErr as OrchestrationV2DispatchCommandError).message).toContain(
+      "Plan mode isn't available for this engine on the connected machine.",
+    );
   });
 
   it("forwards interactionMode on start_thread and thread.interaction-mode.set on change_thread", async () => {
