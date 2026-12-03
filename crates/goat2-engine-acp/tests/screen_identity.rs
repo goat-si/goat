@@ -160,6 +160,7 @@ async fn run(
         .session
         .start_turn(
             vec![EngineInput {
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: "i".into(),
                 text: "go".into(),
                 attachments: vec![],
@@ -433,6 +434,7 @@ async fn run_permission_choice(
         .session
         .start_turn(
             vec![EngineInput {
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: "i".into(),
                 text: "go".into(),
                 attachments: vec![],

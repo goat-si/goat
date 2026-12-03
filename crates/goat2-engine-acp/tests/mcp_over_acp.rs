@@ -214,6 +214,7 @@ async fn agent_reaches_goat_mcp_over_acp() {
         .session
         .start_turn(
             vec![EngineInput {
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: InputId::new("i"),
                 text: "go".into(),
                 attachments: vec![],
@@ -304,6 +305,7 @@ async fn interrupt_stops_mcp_calls_in_flight() {
         .session
         .start_turn(
             vec![EngineInput {
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: InputId::new("i"),
                 text: "go".into(),
                 attachments: vec![],
@@ -384,6 +386,7 @@ async fn run_turn(url: String, env: &[(&str, &str)]) -> (String, TurnOutcome) {
         .session
         .start_turn(
             vec![EngineInput {
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: InputId::new("i"),
                 text: "go".into(),
                 attachments: vec![],

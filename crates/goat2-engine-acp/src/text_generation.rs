@@ -241,6 +241,7 @@ async fn run(
         .session()
         .start_turn(
             vec![EngineInput {
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: InputId::new("text-gen-1"),
                 text: prompt_text,
                 attachments: Vec::new(),

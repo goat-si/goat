@@ -82,6 +82,7 @@ fn setup(thread: &str) -> (HelperFactory, SessionSpec, TurnSettings) {
 
 fn input(text: &str) -> Vec<EngineInput> {
     vec![EngineInput {
+        kind: goat2_engine_api::EngineInputKind::Prompt,
         input_id: InputId::from("input"),
         text: text.into(),
         attachments: Vec::new(),

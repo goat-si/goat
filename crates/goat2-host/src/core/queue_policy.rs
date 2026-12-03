@@ -30,13 +30,19 @@ pub(super) fn take_batch(pending: &[QueuedInput]) -> Vec<QueuedInput> {
     }
 }
 
-/// Native Codex control commands must occupy a run on their own, including in collect mode.
-pub(super) fn split_codex_controls(mut batch: Vec<QueuedInput>) -> Vec<QueuedInput> {
+/// Native compaction must occupy a run on its own, including in collect mode.
+pub(super) fn split_compact_controls(
+    mut batch: Vec<QueuedInput>,
+    driver: &goat2_contracts::EngineDriver,
+) -> Vec<QueuedInput> {
     let at = batch.iter().position(|q| {
         if !q.attachments.is_empty() || !q.context_records.is_empty() {
             return false;
         }
-        goat2_engine_api::codex_compact_arguments(&q.text).is_some()
+        matches!(
+            goat2_engine_api::classify_input(driver, &q.text, false),
+            goat2_engine_api::EngineInputKind::Compact { .. }
+        )
     });
     if let Some(at) = at {
         batch.truncate(if at == 0 { 1 } else { at });
@@ -189,6 +195,9 @@ mod tests {
 
     #[test]
     fn codex_control_commands_split_collect_runs_without_losing_order() {
+        fn split_codex_controls(batch: Vec<QueuedInput>) -> Vec<QueuedInput> {
+            split_compact_controls(batch, &goat2_contracts::EngineDriver::Codex)
+        }
         let a = input("a", InputMode::Collect, false);
         let compact = input("/compact", InputMode::Collect, false);
         let b = input("b", InputMode::Collect, false);
@@ -213,6 +222,43 @@ mod tests {
         assert_eq!(
             ids(&split_codex_controls(vec![prompt.clone(), next.clone()])),
             ids(&[prompt])
+        );
+    }
+
+    #[test]
+    fn pi_compaction_splits_collect_but_structured_compact_does_not() {
+        let pi = goat2_contracts::EngineDriver::Pi;
+        let normal = input("first", InputMode::Collect, false);
+        let compact = input(" /compact notes", InputMode::Collect, false);
+        let after = input("after", InputMode::Collect, false);
+        assert_eq!(
+            ids(&split_compact_controls(
+                vec![normal.clone(), compact.clone(), after.clone()],
+                &pi
+            )),
+            ids(std::slice::from_ref(&normal))
+        );
+        assert_eq!(
+            ids(&split_compact_controls(
+                vec![compact.clone(), after.clone()],
+                &pi
+            )),
+            ids(std::slice::from_ref(&compact))
+        );
+        let mut structured = compact;
+        structured
+            .context_records
+            .push(goat2_contracts::ComposerContextRecord::App {
+                mention_id: "m".into(),
+                app_bundle_id: "test.app".into(),
+                name: None,
+            });
+        assert_eq!(
+            ids(&split_compact_controls(
+                vec![structured.clone(), after.clone()],
+                &pi
+            )),
+            ids(&[structured, after])
         );
     }
 

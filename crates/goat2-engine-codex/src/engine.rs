@@ -1888,9 +1888,28 @@ impl Actor {
         }
         self.runtime_mode = settings.runtime_mode.clone();
         self.next_attempt += 1;
-        let compact_args = (inputs.len() == 1 && inputs[0].attachments.is_empty())
-            .then(|| goat2_engine_api::codex_compact_arguments(&inputs[0].text))
-            .flatten();
+        if inputs.len() != 1
+            && inputs.iter().any(|input| {
+                matches!(
+                    input.kind,
+                    goat2_engine_api::EngineInputKind::Compact { .. }
+                )
+            })
+        {
+            let _ = reply.send(TurnStartResult::Declined {
+                reason: "Context compaction must run as a separate turn.".into(),
+            });
+            return;
+        }
+        let compact_args = match inputs.as_slice() {
+            [input] => match &input.kind {
+                goat2_engine_api::EngineInputKind::Compact { instructions } => {
+                    Some(instructions.as_str())
+                }
+                goat2_engine_api::EngineInputKind::Prompt => None,
+            },
+            _ => None,
+        };
         if compact_args.is_some_and(|args| !args.is_empty()) {
             let _ = reply.send(TurnStartResult::Declined {
                 reason: "Codex compaction does not support additional instructions.".into(),
@@ -2115,6 +2134,17 @@ impl Actor {
         inputs: Vec<EngineInput>,
         reply: oneshot::Sender<SteerResult>,
     ) {
+        if inputs.iter().any(|input| {
+            matches!(
+                input.kind,
+                goat2_engine_api::EngineInputKind::Compact { .. }
+            )
+        }) {
+            let _ = reply.send(SteerResult::Declined {
+                reason: "Context compaction must run as a separate turn.".into(),
+            });
+            return;
+        }
         match &self.owned {
             Some(owned) if owned.turn_id == turn_id => {}
             Some(_) => {

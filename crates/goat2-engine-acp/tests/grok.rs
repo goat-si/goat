@@ -121,6 +121,7 @@ async fn send(session: &Session, text: &str) -> String {
         .session
         .start_turn(
             vec![EngineInput {
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: "i".into(),
                 text: text.into(),
                 attachments: vec![],
@@ -1165,6 +1166,7 @@ async fn grok_session_receives_search_tool_and_acp_mcp_call_fallback_hint() {
         .session
         .start_turn(
             vec![EngineInput {
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: goat2_contracts::InputId::new("in-1"),
                 text: "hello".into(),
                 attachments: vec![],

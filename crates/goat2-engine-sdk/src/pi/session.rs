@@ -373,14 +373,25 @@ impl Shared {
         }
     }
 }
-fn compact_command(message: &str) -> Option<Option<String>> {
-    let text = message.trim();
-    let rest = text.strip_prefix("/compact")?;
-    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
-        return None;
+fn compact_command(inputs: &[EngineInput]) -> Option<Option<String>> {
+    match inputs {
+        [
+            EngineInput {
+                kind: goat2_engine_api::EngineInputKind::Compact { instructions },
+                ..
+            },
+        ] => Some((!instructions.is_empty()).then(|| instructions.clone())),
+        _ => None,
     }
-    let instructions = rest.trim();
-    Some((!instructions.is_empty()).then(|| instructions.to_owned()))
+}
+fn mixed_compact(inputs: &[EngineInput]) -> bool {
+    inputs.len() != 1
+        && inputs.iter().any(|input| {
+            matches!(
+                input.kind,
+                goat2_engine_api::EngineInputKind::Compact { .. }
+            )
+        })
 }
 fn compact_record(id: &str, instructions: Option<String>) -> Value {
     let mut record = json!({"id":id,"type":"compact"});
@@ -1644,12 +1655,17 @@ impl EngineSession for PiSession {
         settings: &TurnSettings,
     ) -> TurnStartResult {
         let _guard = self.command_lock.lock().await;
+        if mixed_compact(&inputs) {
+            return TurnStartResult::Declined {
+                reason: "Context compaction must run as a separate turn.".into(),
+            };
+        }
         let raw_message = inputs
             .iter()
             .map(|i| i.text.as_str())
             .collect::<Vec<_>>()
             .join("\n\n");
-        let compact = compact_command(&raw_message);
+        let compact = compact_command(&inputs);
         let payload = if compact.is_some() {
             Ok((raw_message, Vec::new()))
         } else {
@@ -1831,12 +1847,17 @@ impl EngineSession for PiSession {
     }
     async fn steer(&self, turn_id: &str, inputs: Vec<EngineInput>) -> SteerResult {
         let _guard = self.command_lock.lock().await;
+        if mixed_compact(&inputs) {
+            return SteerResult::Declined {
+                reason: "Context compaction must run as a separate turn.".into(),
+            };
+        }
         let raw_message = inputs
             .iter()
             .map(|i| i.text.as_str())
             .collect::<Vec<_>>()
             .join("\n\n");
-        let compact = compact_command(&raw_message);
+        let compact = compact_command(&inputs);
         let payload = if compact.is_some() {
             Ok((raw_message, Vec::new()))
         } else {
@@ -2674,10 +2695,26 @@ mod dialog_lifecycle_tests {
 
     fn compact_input(id: &str) -> Vec<EngineInput> {
         vec![EngineInput {
+            kind: goat2_engine_api::EngineInputKind::Compact {
+                instructions: String::new(),
+            },
             input_id: InputId::from(id),
             text: "/compact".into(),
             attachments: vec![],
         }]
+    }
+
+    #[test]
+    fn compact_must_not_be_folded_into_a_prompt_batch() {
+        let mut batch = compact_input("compact");
+        batch.push(EngineInput {
+            kind: goat2_engine_api::EngineInputKind::Prompt,
+            input_id: InputId::from("other"),
+            text: "other".into(),
+            attachments: vec![],
+        });
+        assert!(mixed_compact(&batch));
+        assert!(!mixed_compact(&batch[..1]));
     }
 
     // A manual compaction runs as long as the model takes; Pi replies to compact only when it
@@ -3399,6 +3436,7 @@ mod dialog_lifecycle_tests {
 
     fn input_text(text: &str) -> Vec<EngineInput> {
         vec![EngineInput {
+            kind: goat2_engine_api::EngineInputKind::Prompt,
             input_id: InputId::from("late"),
             text: text.into(),
             attachments: vec![],

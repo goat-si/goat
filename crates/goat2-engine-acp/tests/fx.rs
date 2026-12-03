@@ -115,6 +115,7 @@ async fn start_with(
 
 fn input(text: &str) -> Vec<EngineInput> {
     vec![EngineInput {
+        kind: goat2_engine_api::EngineInputKind::Prompt,
         input_id: "i".into(),
         text: text.into(),
         attachments: vec![],

@@ -161,6 +161,7 @@ fn settings(mode: RuntimeMode) -> TurnSettings {
 
 fn input(text: &str) -> Vec<EngineInput> {
     vec![EngineInput {
+        kind: goat2_engine_api::EngineInputKind::Prompt,
         input_id: goat2_contracts::InputId::new("in-1"),
         text: text.into(),
         attachments: vec![],

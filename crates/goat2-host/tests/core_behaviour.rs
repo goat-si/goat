@@ -1054,6 +1054,10 @@ async fn codex_compact_steer_is_queued_until_the_active_turn_finishes() {
     eventually("compaction starts separately", || turns(&t, &id).len() == 2).await;
     assert_eq!(turns(&t, &id)[1], vec![input_id.to_string()]);
     assert_eq!(t.fake.turn_texts(&id)[1], "/COMPACT ");
+    assert!(matches!(
+        t.fake.input_kinds().last(),
+        Some((_, goat2_engine_api::EngineInputKind::Compact { .. }))
+    ));
     t.fake.finish_turn(&id, "done");
 }
 
@@ -1100,6 +1104,10 @@ async fn compact_guard_keeps_other_steers_and_non_codex_behavior() {
         .unwrap();
     assert!(with_context.run_id.is_some());
     assert_eq!(steers_of(&t, &id), 3);
+    assert!(matches!(
+        t.fake.input_kinds().last(),
+        Some((_, goat2_engine_api::EngineInputKind::Prompt))
+    ));
 
     let other = setup(manual()).await;
     other

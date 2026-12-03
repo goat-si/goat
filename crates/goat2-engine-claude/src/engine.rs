@@ -4731,6 +4731,7 @@ for line in sys.stdin:
             .session
             .start_turn(
                 vec![EngineInput {
+                    kind: goat2_engine_api::EngineInputKind::Prompt,
                     input_id: InputId::from("in-1"),
                     text: "ping".into(),
                     attachments: Vec::new(),
@@ -5189,6 +5190,7 @@ for line in sys.stdin:
             .session
             .start_turn(
                 vec![EngineInput {
+                    kind: goat2_engine_api::EngineInputKind::Prompt,
                     input_id: InputId::from("in-live"),
                     text: "ping".into(),
                     attachments: Vec::new(),

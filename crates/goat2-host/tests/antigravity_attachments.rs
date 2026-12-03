@@ -110,6 +110,7 @@ async fn read_in_thread(
         .session
         .start_turn(
             vec![EngineInput {
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: "i".into(),
                 text: "go".into(),
                 attachments,

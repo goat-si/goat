@@ -92,6 +92,7 @@ async fn v2_probe_capabilities_and_turn_cross_the_helper() {
         .session
         .start_turn(
             vec![EngineInput {
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: InputId::from("input"),
                 text: "hello".into(),
                 attachments: vec![],

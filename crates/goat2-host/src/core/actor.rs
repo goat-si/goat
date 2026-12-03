@@ -836,10 +836,89 @@ fn portable_fork_input(
     let text = super::fork::history::portable_context(store, lineage, &lines, None)
         .map_err(|err| err.message.clone())?;
     Ok(Some(crate::engine::EngineInput {
+        kind: goat2_engine_api::EngineInputKind::Prompt,
         input_id: InputId::new(new_id("fork_context")),
         text,
         attachments: Vec::new(),
     }))
+}
+
+fn classify_engine_inputs(
+    driver: &goat2_contracts::EngineDriver,
+    queued: &[QueuedInput],
+    inputs: &mut [crate::engine::EngineInput],
+) {
+    for (source, input) in queued.iter().zip(inputs) {
+        input.kind = goat2_engine_api::classify_input(
+            driver,
+            &source.text,
+            !source.attachments.is_empty() || !source.context_records.is_empty(),
+        );
+    }
+}
+
+#[cfg(test)]
+mod compact_input_classification_tests {
+    use super::*;
+    use goat2_engine_api::EngineInputKind;
+
+    fn queued() -> QueuedInput {
+        QueuedInput {
+            input_id: InputId::new("compact"),
+            text: "/compact".into(),
+            mode: InputMode::Followup,
+            source: InputSource::User,
+            attachments: vec![],
+            context_records: vec![],
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: None,
+        }
+    }
+    fn engine(q: &QueuedInput) -> crate::engine::EngineInput {
+        crate::engine::EngineInput {
+            kind: EngineInputKind::Prompt,
+            input_id: q.input_id.clone(),
+            text: q.text.clone(),
+            attachments: q.attachments.clone(),
+        }
+    }
+    #[test]
+    fn classifies_raw_queued_input_before_rendering_for_both_drivers() {
+        for driver in [
+            goat2_contracts::EngineDriver::Codex,
+            goat2_contracts::EngineDriver::Pi,
+        ] {
+            let plain = queued();
+            let mut context = queued();
+            context
+                .context_records
+                .push(goat2_contracts::ComposerContextRecord::App {
+                    mention_id: "m".into(),
+                    app_bundle_id: "test.app".into(),
+                    name: None,
+                });
+            let mut attachment = queued();
+            attachment
+                .attachments
+                .push(goat2_contracts::ChatAttachment {
+                    kind: goat2_contracts::ChatAttachmentType::Image,
+                    id: "a".into(),
+                    name: "a.png".into(),
+                    mime_type: "image/png".into(),
+                    size_bytes: 3,
+                    blob: None,
+                });
+            let batch = [plain, context, attachment];
+            let mut inputs: Vec<_> = batch.iter().map(engine).collect();
+            classify_engine_inputs(&driver, &batch, &mut inputs);
+            assert!(matches!(inputs[0].kind, EngineInputKind::Compact { .. }));
+            assert_eq!(inputs[1].kind, EngineInputKind::Prompt);
+            assert_eq!(inputs[2].kind, EngineInputKind::Prompt);
+            inputs[1].text.push_str("\n\nrendered context");
+            assert_eq!(inputs[1].kind, EngineInputKind::Prompt);
+        }
+    }
 }
 
 enum Phase {
@@ -1589,7 +1668,7 @@ impl Actor {
                 .collect(),
             None => {
                 let batch = super::queue_policy::take_batch(pending);
-                let codex = self
+                let driver = self
                     .host
                     .inner
                     .store
@@ -1600,11 +1679,14 @@ impl Actor {
                             .providers
                             .instance(card.engine.provider_instance_id.as_str())
                     })
-                    .is_some_and(|instance| instance.driver == "codex");
-                if codex {
-                    super::queue_policy::split_codex_controls(batch)
-                } else {
-                    batch
+                    .and_then(|instance| match instance.driver.as_str() {
+                        "codex" => Some(goat2_contracts::EngineDriver::Codex),
+                        "pi" => Some(goat2_contracts::EngineDriver::Pi),
+                        _ => None,
+                    });
+                match driver {
+                    Some(driver) => super::queue_policy::split_compact_controls(batch, &driver),
+                    None => batch,
                 }
             }
         }
@@ -2890,6 +2972,9 @@ impl Actor {
             live_answers(host, parent)
         })
         .await;
+        if let Some(session) = &self.session {
+            classify_engine_inputs(&session.driver, std::slice::from_ref(q), &mut inputs);
+        }
         self.apply_turn_skills_and_sender(&cwd, std::slice::from_ref(q), &mut inputs)
             .await;
         if q.source.is_human() {
@@ -5108,6 +5193,7 @@ impl Actor {
             |parent| live_answers(host, parent),
         )
         .await;
+        classify_engine_inputs(&driver, &batch, &mut inputs);
         let cwd = crate::worktree::wiring::engine_in_workspace(&card).cwd;
         self.apply_turn_skills_and_sender(&cwd, &batch, &mut inputs)
             .await;

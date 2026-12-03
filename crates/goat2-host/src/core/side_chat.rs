@@ -121,6 +121,7 @@ pub(super) async fn engine_inputs(
         .iter()
         .enumerate()
         .map(|(index, input)| EngineInput {
+            kind: goat2_engine_api::EngineInputKind::Prompt,
             input_id: input.input_id.clone(),
             text: match &prefix {
                 Some((first, prefix)) if index == *first => format!("{prefix}\n\n{}", input.text),

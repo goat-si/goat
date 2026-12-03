@@ -80,6 +80,7 @@ fn settings(model: &str, mode: RuntimeMode) -> TurnSettings {
 
 fn input(id: &str, text: &str) -> Vec<EngineInput> {
     vec![EngineInput {
+        kind: goat2_engine_api::EngineInputKind::Prompt,
         input_id: InputId::new(id),
         text: text.into(),
         attachments: Vec::new(),

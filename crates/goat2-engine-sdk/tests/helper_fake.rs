@@ -77,6 +77,7 @@ fn settings() -> TurnSettings {
 
 fn input(text: &str) -> Vec<EngineInput> {
     vec![EngineInput {
+        kind: goat2_engine_api::EngineInputKind::Prompt,
         input_id: InputId::from(format!("in-{text}")),
         text: text.into(),
         attachments: Vec::new(),
@@ -715,6 +716,7 @@ async fn attachments_reach_the_helper_with_resolved_paths() {
         blob: None,
     };
     let inputs = vec![EngineInput {
+        kind: goat2_engine_api::EngineInputKind::Prompt,
         input_id: InputId::from("in-files"),
         text: "see".into(),
         attachments: vec![attachment("a1"), attachment("a2")],

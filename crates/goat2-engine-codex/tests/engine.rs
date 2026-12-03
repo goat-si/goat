@@ -73,6 +73,7 @@ fn settings_for(mode: RuntimeMode, run: &str) -> TurnSettings {
 
 fn input(id: &str, text: &str) -> Vec<EngineInput> {
     vec![EngineInput {
+        kind: goat2_engine_api::classify_input(&goat2_contracts::EngineDriver::Codex, text, false),
         input_id: InputId::new(id),
         text: text.into(),
         attachments: Vec::new(),
@@ -386,6 +387,12 @@ async fn compact_stop_interrupts_its_owned_native_turn() {
             )
             .await,
     );
+    assert!(matches!(
+        h.session
+            .steer(&turn, input("compact-steer", "/compact"))
+            .await,
+        SteerResult::Declined { .. }
+    ));
     h.session.interrupt(&turn).await.unwrap();
     let events = until(&mut h, is_finished).await;
     assert!(matches!(
@@ -2326,6 +2333,47 @@ fn image_attachment(id: &str) -> goat2_contracts::ChatAttachment {
         size_bytes: 3,
         blob: None,
     }
+}
+
+#[tokio::test]
+async fn structured_compact_is_sent_as_a_normal_prompt_with_image_and_context() {
+    let dir = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join(".cache/goat2/scratch/pc_1535/codex-structured");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("a.png");
+    std::fs::write(&file, b"foo").unwrap();
+    let rendered = "/compact\n\n<context>chosen tab</context>";
+    let mut recording = load("codex-0.167.0/basic.json");
+    for entry in &mut recording.entries {
+        if let Entry::ExpectOutbound { frame, .. } = entry
+            && frame["method"] == "turn/start"
+        {
+            frame["params"]["input"] = json!([
+                {"type":"text", "text_elements":[], "text":format!("{rendered}\n\n[Attached image \"a.png\" is saved at: {}]", file.display())},
+                {"type":"image", "url":"data:image/png;base64,Zm9v"}
+            ]);
+        }
+    }
+    let resolved = file.clone();
+    let mut h = start(&recording, RuntimeMode::ApprovalRequired, None, move |o| {
+        o.attachment_resolver = Some(Arc::new(move |_, _, bytes| {
+            Some(goat2_engine_codex::attachments::ResolvedAttachment {
+                path: resolved.clone(),
+                bytes: bytes.then(|| std::fs::read(&resolved).unwrap()),
+            })
+        }));
+    })
+    .await;
+    let mut inputs = input("goat-input-1", rendered);
+    inputs[0].kind = goat2_engine_api::classify_input(&EngineDriver::Codex, "/compact", true);
+    inputs[0].attachments.push(image_attachment("att-1"));
+    accepted(
+        h.session
+            .start_turn(inputs, &settings(RuntimeMode::ApprovalRequired))
+            .await,
+    );
+    until(&mut h, is_finished).await;
+    finish(h).await;
 }
 
 #[tokio::test]

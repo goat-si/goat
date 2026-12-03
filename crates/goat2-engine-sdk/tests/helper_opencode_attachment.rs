@@ -90,6 +90,7 @@ async fn resolved_and_missing_attachment_paths_reach_opencode() {
         .session
         .start_turn(
             vec![EngineInput {
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: InputId::from("input"),
                 text: "echo-attachment".into(),
                 attachments: vec![
@@ -131,6 +132,7 @@ async fn resolved_and_missing_attachment_paths_reach_opencode() {
         .session
         .start_turn(
             vec![EngineInput {
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: InputId::from("next"),
                 text: "hold-for-steer".into(),
                 attachments: vec![],
@@ -162,6 +164,7 @@ async fn resolved_and_missing_attachment_paths_reach_opencode() {
             .steer(
                 &turn_id,
                 vec![EngineInput {
+                    kind: goat2_engine_api::EngineInputKind::Prompt,
                     input_id: InputId::from("steer-one"),
                     text: "unread-steer".into(),
                     attachments: vec![]
