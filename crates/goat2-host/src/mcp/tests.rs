@@ -1788,6 +1788,12 @@ fn registry_examples_decode() {
         for example in e["examples"].as_array().unwrap() {
             let a = example["args"].clone();
             let decoded: Result<(), _> = match e["path"].as_str().unwrap() {
+                "browser_site_note.read" => {
+                    serde_json::from_value::<api::SiteNoteReadArgs>(a).map(|_| ())
+                }
+                "browser_site_note.write" => {
+                    serde_json::from_value::<api::SiteNoteWriteArgs>(a).map(|_| ())
+                }
                 "thread.fork" => serde_json::from_value::<api::ThreadForkArgs>(a).map(|_| ()),
                 "thread.merge_back" => {
                     serde_json::from_value::<api::ThreadMergeBackArgs>(a).map(|_| ())
@@ -2257,8 +2263,46 @@ fn registry_schema_fields_match_structs() {
             .collect();
         assert_eq!(actual, expected, "{}", e["path"]);
     }
+    // Site-note arguments are deserialize-only. Both structs deny unknown fields and all their
+    // fields are required, so compare the schema against serde's own expected-field error.
+    fn site_note_fields<T: serde::de::DeserializeOwned>(e: &Value) {
+        let properties = e["inputSchema"]["properties"].as_object().unwrap();
+        let names: Vec<_> = properties.keys().map(String::as_str).collect();
+        let required = e["inputSchema"]["required"].as_array().unwrap();
+        let required: std::collections::BTreeSet<_> =
+            required.iter().map(|v| v.as_str().unwrap()).collect();
+        assert_eq!(
+            names
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>(),
+            required
+        );
+        let expected = match names.as_slice() {
+            [one] => format!("unknown field `__schema_probe`, expected `{one}`"),
+            [one, two] => format!("unknown field `__schema_probe`, expected `{one}` or `{two}`"),
+            _ => panic!("unexpected site note schema: {}", e["path"]),
+        };
+        let mut args = e["examples"][0]["args"].clone();
+        args["__schema_probe"] = json!(true);
+        let error = serde_json::from_value::<T>(args)
+            .err()
+            .expect("unknown field rejected");
+        assert_eq!(error.to_string(), expected, "{}", e["path"]);
+        for name in names {
+            let mut args = e["examples"][0]["args"].clone();
+            args.as_object_mut().unwrap().remove(name);
+            assert!(
+                serde_json::from_value::<T>(args).is_err(),
+                "{}: missing {name}",
+                e["path"]
+            );
+        }
+    }
     for e in registry() {
         match e["path"].as_str().unwrap() {
+            "browser_site_note.read" => site_note_fields::<api::SiteNoteReadArgs>(e),
+            "browser_site_note.write" => site_note_fields::<api::SiteNoteWriteArgs>(e),
             "thread.fork" => fields::<api::ThreadForkArgs>(e),
             "thread.merge_back" => fields::<api::ThreadMergeBackArgs>(e),
             "thread.organize" => fields::<goat2_contracts::ThreadOrganizeInput>(e),
@@ -2599,6 +2643,13 @@ async fn every_canonical_example_reaches_a_handler() {
             };
             let recorded = host.routes.lock().unwrap();
             match path {
+                "browser_site_note.read" | "browser_site_note.write" => {
+                    assert_eq!(
+                        result["error"]["reason"], "site_notes_unavailable",
+                        "{path}: {result}"
+                    );
+                    assert_eq!(&recorded[before..], &[] as &[&str]);
+                }
                 "screen.run" => {
                     assert_eq!(
                         result["error"]["reason"], "screen_runtime_not_ready",

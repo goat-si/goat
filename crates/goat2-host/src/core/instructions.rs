@@ -438,6 +438,8 @@ const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
     CatalogGroup {
         label: "Terminals, visuals & attachments",
         paths: &[
+            "browser_site_note.read",
+            "browser_site_note.write",
             "terminal.list",
             "terminal.read",
             "terminal.open",
