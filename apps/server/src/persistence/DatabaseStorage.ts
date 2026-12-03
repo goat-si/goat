@@ -1,5 +1,6 @@
 import {
   HostMaintenanceError,
+  MEMORY_STORE_BUDGET_BYTES,
   type DatabaseStorageStatus,
   type HostStorageCompactionResult,
   type HostStorageHealth,
@@ -111,6 +112,7 @@ const make = Effect.gen(function* () {
     const health: HostStorageHealth = {
       databaseBytes,
       memoryBytes,
+      memoryBudgetBytes: MEMORY_STORE_BUDGET_BYTES,
       historyBytes: Math.max(0, databaseBytes - reclaimableBytes - (memoryBytes ?? 0)),
       ...(budget === null ? {} : { historyBudgetBytes: budget }),
       ...(archived === null

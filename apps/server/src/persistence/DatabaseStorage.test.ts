@@ -1,3 +1,4 @@
+import { MEMORY_STORE_BUDGET_BYTES } from "@goat/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
@@ -92,6 +93,7 @@ it.effect("takes memory from the memory store's own sample and compacts history 
       concurrency: "unbounded",
     });
     assert.equal(first.memoryBytes, 2 * mib);
+    assert.equal(first.memoryBudgetBytes, MEMORY_STORE_BUDGET_BYTES);
     assert.equal(first.historyBytes, first.databaseBytes - first.reclaimableBytes - 2 * mib);
     assert.isAtLeast(first.databaseBytes, 3 * mib);
     assert.isUndefined(first.compactingSince);
