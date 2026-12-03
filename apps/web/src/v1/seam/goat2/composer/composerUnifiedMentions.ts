@@ -379,6 +379,7 @@ export function buildUnifiedAtMentionItems(
       const skillItem: UnifiedAtSkillItem = {
         id,
         kind: "skill",
+        pickBehavior: skill.pickBehavior ?? "skill-chip",
         category: "Skills",
         name: skill.name,
         displayName,

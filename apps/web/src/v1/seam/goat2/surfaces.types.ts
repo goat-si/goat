@@ -1199,6 +1199,7 @@ export declare function useV1ComposerTriggers(input: {
 
 export declare function useV1ProviderCommands(entry: import("@goat2/contracts-rs").ServerProviderEntry | undefined, cwd: string | null): {
   readonly commands: ReadonlyArray<V1ProviderSlashCommand>;
+  readonly skills: ReadonlyArray<V1ProviderSkill>;
   readonly refresh: () => void;
 };
 
