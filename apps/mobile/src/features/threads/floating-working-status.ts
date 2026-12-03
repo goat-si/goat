@@ -113,12 +113,14 @@ export function useRunStopAndStartHold(ref: ScopedThreadRef | null, environmentI
 }
 export function goalFloatingStatus(
   goal: Parameters<typeof presentProviderGoal>[0],
+  working = false,
 ): FloatingWorkingStatus {
-  const display = presentProviderGoal(goal, false);
+  const display = presentProviderGoal(goal, working);
+  const label = display.usage === null ? display.title : `${display.title} · ${display.usage}`;
   return {
     kind: "goal",
-    label: display.title,
-    accessibilityLabel: `${display.title}: ${display.objective}`,
+    label,
+    accessibilityLabel: `${label}: ${display.objective}`,
   };
 }
 

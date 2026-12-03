@@ -1,0 +1,291 @@
+import {
+  presentPendingBackgroundWork,
+  presentProviderGoal,
+  type PendingBackgroundWorkPresentation,
+  type ProviderGoalPresentation,
+} from "@goat/client-runtime/state/thread-execution";
+import type {
+  OrchestrationV2PendingBackgroundTask,
+  OrchestrationV2ProviderGoal,
+} from "@goat/contracts";
+import { formatDuration } from "@goat/shared/orchestrationTiming";
+import { useState } from "react";
+import { Pressable, ScrollView, View } from "react-native";
+
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { AppText as Text } from "../../components/ui/AppText";
+import type { ComposerTasksSnapshot, ComposerTaskStep } from "./composerTasksPresentation";
+
+const STEP_STATUS_LABELS: Record<ComposerTaskStep["status"], string> = {
+  completed: "Completed",
+  running: "Running",
+  pending: "Pending",
+};
+
+function ComposerTasksBanner(props: { readonly snapshot: ComposerTasksSnapshot }) {
+  const { snapshot } = props;
+  const [expanded, setExpanded] = useState(false);
+  const allComplete = snapshot.completedSteps >= snapshot.totalSteps;
+
+  return (
+    <View className="mx-4 mb-2 overflow-hidden rounded-[20px] border border-border bg-card-alt">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded }}
+        accessibilityLabel={`${expanded ? "Collapse tasks" : "Tasks"}: ${snapshot.completedSteps} of ${snapshot.totalSteps} complete. Current task: ${snapshot.currentStep}`}
+        onPress={() => setExpanded((current) => !current)}
+        className="min-h-[44px] flex-row items-center gap-2.5 px-3.5 py-2.5 active:opacity-70"
+      >
+        <SymbolView
+          name="list.number"
+          size={14}
+          tintColorClassName="accent-icon-muted"
+          type="monochrome"
+        />
+        <Text
+          tabular
+          className={`shrink-0 font-goat-semibold text-xs ${allComplete ? "text-status-online" : "text-foreground"}`}
+          numberOfLines={1}
+        >
+          {snapshot.countLabel}
+        </Text>
+        {snapshot.currentStep.length > 0 ? (
+          <Text numberOfLines={1} className="min-w-0 flex-1 text-xs text-foreground-secondary">
+            {snapshot.currentStep}
+          </Text>
+        ) : (
+          <View className="flex-1" />
+        )}
+        <SymbolView
+          name={expanded ? "chevron.up" : "chevron.down"}
+          size={12}
+          tintColorClassName="accent-icon-muted"
+          type="monochrome"
+        />
+      </Pressable>
+      {expanded ? (
+        <View className="border-t border-border-subtle px-3.5 py-2">
+          <ScrollView nestedScrollEnabled style={{ maxHeight: 196 }}>
+            {snapshot.steps.map((step) => {
+              const durationLabel =
+                step.durationMs !== undefined
+                  ? formatDuration(step.durationMs)
+                  : step.status === "running" && snapshot.live
+                    ? "now"
+                    : null;
+              return (
+                <View
+                  key={step.id}
+                  accessible
+                  accessibilityLabel={`${STEP_STATUS_LABELS[step.status]}: ${step.text}${durationLabel ? `, ${durationLabel}` : ""}`}
+                  className="flex-row items-start gap-2.5 py-1.5"
+                >
+                  <View className="pt-0.5">
+                    <SymbolView
+                      name={
+                        step.status === "completed"
+                          ? "checkmark.circle.fill"
+                          : step.status === "running"
+                            ? "circle.inset.filled"
+                            : "circle"
+                      }
+                      size={14}
+                      tintColorClassName={
+                        step.status === "completed"
+                          ? "accent-status-online"
+                          : step.status === "running"
+                            ? "accent-foreground"
+                            : "accent-icon-muted"
+                      }
+                      type="monochrome"
+                    />
+                  </View>
+                  <Text
+                    className={
+                      step.status === "completed"
+                        ? "min-w-0 flex-1 text-xs text-foreground-muted line-through"
+                        : step.status === "running"
+                          ? "min-w-0 flex-1 font-goat-medium text-xs text-foreground"
+                          : "min-w-0 flex-1 text-xs text-foreground-secondary"
+                    }
+                  >
+                    {step.text}
+                  </Text>
+                  {durationLabel !== null ? (
+                    <Text tabular className="shrink-0 text-xs text-foreground-muted">
+                      {durationLabel}
+                    </Text>
+                  ) : null}
+                </View>
+              );
+            })}
+          </ScrollView>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function ComposerGoalBanner(props: {
+  readonly presentation: ProviderGoalPresentation;
+  readonly activeThreadBusy: boolean;
+  readonly canOperateThread: boolean;
+  readonly onSendCommand?: ((text: string, failureMessage: string) => void) | undefined;
+}) {
+  const { presentation } = props;
+  const heading =
+    presentation.usage === null
+      ? presentation.title
+      : `${presentation.title} · ${presentation.usage}`;
+  const showActions = props.canOperateThread && props.onSendCommand !== undefined;
+
+  return (
+    <View className="mx-4 mb-2 gap-1.5 rounded-[20px] border border-border bg-card-alt px-3.5 py-2.5">
+      <View className="flex-row items-center gap-2">
+        <SymbolView
+          name="target"
+          size={14}
+          tintColorClassName="accent-foreground"
+          type="monochrome"
+        />
+        <Text numberOfLines={1} className="min-w-0 flex-1 font-goat-semibold text-xs text-foreground">
+          {heading}
+        </Text>
+        {showActions ? (
+          <View className="shrink-0 flex-row items-center gap-3">
+            {presentation.canResume && !props.activeThreadBusy ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Resume goal"
+                hitSlop={8}
+                onPress={() => props.onSendCommand?.("/goal resume", "Failed to resume goal.")}
+                className="active:opacity-70"
+              >
+                <Text className="font-goat-medium text-xs text-foreground">Resume</Text>
+              </Pressable>
+            ) : null}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Clear goal"
+              hitSlop={8}
+              onPress={() => props.onSendCommand?.("/goal clear", "Failed to clear goal.")}
+              className="active:opacity-70"
+            >
+              <Text className="font-goat-medium text-xs text-foreground-muted">Clear</Text>
+            </Pressable>
+          </View>
+        ) : null}
+      </View>
+      {presentation.objective.trim().length > 0 ? (
+        <Text numberOfLines={2} className="text-xs text-foreground-secondary">
+          {presentation.objective}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+function ComposerBackgroundWorkBanner(props: {
+  readonly presentation: PendingBackgroundWorkPresentation;
+  readonly canOperateThread: boolean;
+  readonly stopping: boolean;
+  readonly onOpen: () => void;
+  readonly onStop: () => void;
+}) {
+  const { presentation } = props;
+  const detailSummary =
+    presentation.items.length > 1
+      ? presentation.items.map((item) => item.label).join(", ")
+      : null;
+  const openAccessibilityLabel = `${presentation.title}: ${presentation.items.map((item) => item.label).join(", ")}`;
+  const stopDisabled = !props.canOperateThread || props.stopping;
+
+  return (
+    <View className="mx-4 mb-2 flex-row items-center gap-2.5 rounded-[20px] border border-border bg-card-alt px-3.5 py-2.5">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={openAccessibilityLabel}
+        onPress={props.onOpen}
+        className="min-h-[32px] min-w-0 flex-1 flex-row items-center gap-2 active:opacity-70"
+      >
+        <SymbolView
+          name={presentation.waiting ? "person.2" : "terminal"}
+          size={14}
+          tintColorClassName="accent-icon-muted"
+          type="monochrome"
+        />
+        <View className="min-w-0 flex-1">
+          <Text numberOfLines={1} className="font-goat-semibold text-xs text-foreground">
+            {presentation.title}
+          </Text>
+          {detailSummary !== null ? (
+            <Text numberOfLines={1} className="text-xs text-foreground-secondary">
+              {detailSummary}
+            </Text>
+          ) : null}
+        </View>
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Stop background work"
+        accessibilityState={{ disabled: stopDisabled }}
+        disabled={stopDisabled}
+        onPress={props.onStop}
+        hitSlop={8}
+        className={`shrink-0 px-1 py-1 active:opacity-70 ${stopDisabled ? "opacity-50" : ""}`}
+      >
+        <Text className="font-goat-medium text-xs text-foreground">
+          {props.stopping ? "Stopping..." : "Stop"}
+        </Text>
+      </Pressable>
+    </View>
+  );
+}
+
+/**
+ * Stacked status banners docked directly above the mobile composer:
+ * plan/todo task progress, provider goal progress, and pending background work.
+ * Shares presentation wording with desktop via `@goat/client-runtime/state/thread-execution`.
+ */
+export function ComposerStatusBanners(props: {
+  readonly tasks: ComposerTasksSnapshot | null;
+  readonly goal: OrchestrationV2ProviderGoal | null;
+  readonly activeThreadBusy: boolean;
+  readonly canOperateThread: boolean;
+  readonly pendingBackgroundTasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
+  readonly backgroundStopPending: boolean;
+  readonly onOpenBackgroundWork: () => void;
+  readonly onStopBackgroundWork: () => void;
+  readonly onSendGoalCommand?: ((text: string, failureMessage: string) => void) | undefined;
+}) {
+  const goalPresentation =
+    props.goal !== null ? presentProviderGoal(props.goal, props.activeThreadBusy) : null;
+  const backgroundPresentation = presentPendingBackgroundWork(props.pendingBackgroundTasks);
+
+  if (props.tasks === null && goalPresentation === null && backgroundPresentation === null) {
+    return null;
+  }
+
+  return (
+    <View className="shrink-0">
+      {backgroundPresentation !== null ? (
+        <ComposerBackgroundWorkBanner
+          presentation={backgroundPresentation}
+          canOperateThread={props.canOperateThread}
+          stopping={props.backgroundStopPending}
+          onOpen={props.onOpenBackgroundWork}
+          onStop={props.onStopBackgroundWork}
+        />
+      ) : null}
+      {goalPresentation !== null ? (
+        <ComposerGoalBanner
+          presentation={goalPresentation}
+          activeThreadBusy={props.activeThreadBusy}
+          canOperateThread={props.canOperateThread}
+          onSendCommand={props.onSendGoalCommand}
+        />
+      ) : null}
+      {props.tasks !== null ? <ComposerTasksBanner snapshot={props.tasks} /> : null}
+    </View>
+  );
+}

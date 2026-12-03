@@ -25,19 +25,20 @@ import {
   isThreadWokeUnseen,
   snoozeWakeLabel,
 } from "@goat/client-runtime/state/thread-settled";
-import { childThreadRequestsTitle } from "@goat/client-runtime/state/shell";
+import { childThreadInputsTitle } from "@goat/client-runtime/state/threads";
 import { useKeyboardChatComposerInset, useKeyboardScrollToEnd } from "@legendapp/list/keyboard";
 import { useThreadTranscriptSkills } from "./use-thread-transcript-skills";
 import type { LegendListRef } from "@legendapp/list/react-native";
 import { HeaderHeightContext } from "@react-navigation/elements";
 import { NativeLayoutObserver } from "../../native/NativeLayoutObserver";
 import * as Regions from "../../lib/reserved-regions";
-import type {
+import {
+  CommandId,
   MessageId,
-  RuntimeRequestId,
-  ScopedThreadRef,
-  UsageLimitsReport,
-  RunId,
+  type RuntimeRequestId,
+  type ScopedThreadRef,
+  type UsageLimitsReport,
+  type RunId,
 } from "@goat/contracts";
 import {
   appendCodexArtifactTemplateUsePrompt,
@@ -49,7 +50,6 @@ import {
   type BackgroundWorkStopRequest,
   isBackgroundWorkStopPending,
   limitRecoveryHoldsSnooze,
-  presentPendingBackgroundWork,
 } from "@goat/client-runtime/state/thread-execution";
 import { resolveSubagentPillSegment } from "@goat/client-runtime/state/thread-subagents";
 import { formatModelSelectionEffort } from "@goat/client-runtime/state/thread-execution";
@@ -136,12 +136,14 @@ import {
 } from "./floating-working-control";
 import {
   connectionFloatingStatus,
-  goalFloatingStatus,
   piExtensionStatus,
   piExtensionForControl,
   useRunStopAndStartHold,
   type FloatingWorkingStatus,
 } from "./floating-working-status";
+import { ComposerStatusBanners } from "./ComposerStatusBanners";
+import { useThreadComposerTasks } from "./composerTasksPresentation";
+import { makeTurnCommandMetadata } from "../../lib/commandMetadata";
 import { workingFloatingStatus } from "./turn-settle";
 import {
   derivePendingUserInputMaxHeight,
@@ -361,6 +363,45 @@ function ThreadDetailBody(
   const interruptThreadTurn = useAtomCommand(threadEnvironment.interruptTurn, {
     reportFailure: false,
   });
+  const startThreadTurn = useAtomCommand(threadEnvironment.startTurn, {
+    reportFailure: false,
+  });
+  const goalCommandInFlightRef = useRef(false);
+  const sendGoalCommand = (text: string, failureMessage: string) => {
+    if (!props.canOperateThread || goalCommandInFlightRef.current) return;
+    goalCommandInFlightRef.current = true;
+    const metadata = makeTurnCommandMetadata();
+    void startThreadTurn({
+      environmentId: props.environmentId,
+      input: {
+        commandId: CommandId.make(metadata.commandId),
+        creationSource: "mobile",
+        threadId: props.selectedThread.id,
+        message: {
+          messageId: MessageId.make(metadata.messageId),
+          role: "user",
+          text,
+          attachments: [],
+        },
+        modelSelection: props.selectedThread.modelSelection,
+        runtimeMode: props.selectedThread.runtimeMode,
+        interactionMode: props.selectedThread.interactionMode,
+        dispatchMode: "start",
+      },
+    })
+      .then((result) => {
+        if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+          const error = squashAtomCommandFailure(result);
+          Dialog.alert(
+            failureMessage,
+            error instanceof Error ? error.message : "Try again.",
+          );
+        }
+      })
+      .finally(() => {
+        goalCommandInFlightRef.current = false;
+      });
+  };
   const unsnoozeThread = useAtomCommand(threadEnvironment.unsnooze, { reportFailure: false });
   const unsettleThread = useAtomCommand(threadEnvironment.unsettle, { reportFailure: false });
   const canTriageThread = !useEnvironmentScopeDenied(
@@ -522,31 +563,18 @@ function ThreadDetailBody(
       );
     }
   };
-  const pendingBackgroundWork = presentPendingBackgroundWork(
-    props.selectedThread.pendingBackgroundTasks,
+  const composerTasks = useThreadComposerTasks(
+    contentPresentationKind === "ready" ? props.selectedThreadDetailRef : null,
+    props.activeThreadBusy,
   );
   const extensionStatus = piExtensionStatus(props.extensionStatuses);
-  const backgroundLine =
-    pendingBackgroundWork !== null && contentPresentationKind === "ready"
-      ? {
-          title: pendingBackgroundWork.title,
-          waiting: pendingBackgroundWork.waiting,
-          accessibilityLabel: `${pendingBackgroundWork.title}: ${pendingBackgroundWork.items.map((item) => item.label).join(", ")}`,
-          onOpen: () => {
-            Keyboard.dismiss();
-            navigation.navigate("ThreadBackgroundWork", {
-              environmentId: props.environmentId,
-              threadId: props.selectedThread.id,
-            });
-          },
-          action: {
-            label: statusPending ? "Stopping..." : "Stop",
-            accessibilityLabel: "Stop background work",
-            disabled: !props.canOperateThread || statusPending,
-            onPress: () => void runStatusAction("stop"),
-          },
-        }
-      : null;
+  const openBackgroundWork = () => {
+    Keyboard.dismiss();
+    navigation.navigate("ThreadBackgroundWork", {
+      environmentId: props.environmentId,
+      threadId: props.selectedThread.id,
+    });
+  };
   const lifecycleLine =
     contentPresentationKind === "ready" && (snoozeShown || settled || woke)
       ? {
@@ -583,7 +611,7 @@ function ThreadDetailBody(
           },
         }
       : null;
-  const statusLines = threadStatusLines({ background: backgroundLine, lifecycle: lifecycleLine });
+  const statusLines = threadStatusLines({ background: null, lifecycle: lifecycleLine });
   const floatingStatus = ((): FloatingWorkingStatus | null => {
     const connectionStatus = connectionFloatingStatus({
       connectionError: props.connectionError,
@@ -635,16 +663,13 @@ function ThreadDetailBody(
     if (childInput && contentPresentationKind === "ready") {
       return {
         kind: "child-input",
-        label: childThreadRequestsTitle(childThreadInputs),
+        label: childThreadInputsTitle(childThreadInputs),
         accessibilityLabel: `Open ${childInput.hasPendingApprovals ? "approval" : "question"} from ${childInput.title}`,
         onPress: () => {
           Keyboard.dismiss();
           openLinkedThread({ environmentId: props.environmentId, threadId: childInput.id });
         },
       };
-    }
-    if (props.selectedThread.goal !== null && contentPresentationKind === "ready") {
-      return goalFloatingStatus(props.selectedThread.goal);
     }
     if (extensionStatus !== null && contentPresentationKind === "ready") {
       return { kind: "extension", ...extensionStatus };
@@ -1372,7 +1397,24 @@ function ThreadDetailBody(
                   <ChildThreadApprovals
                     threadRef={props.selectedThreadDetailRef}
                     maxHeight={pendingUserInputMaxHeight}
+                    onOpenWorker={(threadRef) => {
+                      Keyboard.dismiss();
+                      openLinkedThread(threadRef);
+                    }}
                   />
+                  {!props.draftMode && contentPresentationKind === "ready" ? (
+                    <ComposerStatusBanners
+                      tasks={composerTasks}
+                      goal={props.selectedThread.goal}
+                      activeThreadBusy={props.activeThreadBusy}
+                      canOperateThread={props.canOperateThread}
+                      pendingBackgroundTasks={props.selectedThread.pendingBackgroundTasks}
+                      backgroundStopPending={statusPending}
+                      onOpenBackgroundWork={openBackgroundWork}
+                      onStopBackgroundWork={() => void runStatusAction("stop")}
+                      onSendGoalCommand={sendGoalCommand}
+                    />
+                  ) : null}
                   {props.queuedRunEdit !== null ? (
                     <Animated.View
                       className="shrink-0"
