@@ -87,7 +87,7 @@ const goat2InlineToolImageAtom = Atom.family((key: string) => {
     .atom((get) => {
       const session = get(environmentSession.transportSessionValueAtom(environmentId));
       if (session._tag !== "Some") {
-        return Effect.succeed<Goat2InlineToolOutputImageResult>({ status: "unavailable" });
+        return Effect.succeed<Goat2InlineToolOutputImageResult>({ status: "error" });
       }
       const method = (session.value.client as unknown as InlineToolImageClient)[
         GOAT2_INLINE_TOOL_OUTPUT_IMAGE_METHOD
@@ -96,7 +96,7 @@ const goat2InlineToolImageAtom = Atom.family((key: string) => {
         return Effect.succeed<Goat2InlineToolOutputImageResult>({ status: "unavailable" });
       }
       return method({ threadId, itemId, index }).pipe(
-        Effect.catch(() => Effect.succeed<Goat2InlineToolOutputImageResult>({ status: "unavailable" })),
+        Effect.catch(() => Effect.succeed<Goat2InlineToolOutputImageResult>({ status: "error" })),
       );
     })
     .pipe(Atom.setIdleTTL(5 * 60_000), Atom.withLabel("mobile:goat2-inline-tool-image"));
@@ -401,9 +401,11 @@ export function useAssetUrlState(
             url: inlineToolImage.value.dataUrl,
             expiresAt: Number.MAX_SAFE_INTEGER,
           }
-        : { _tag: "Failure", reason: "tool-image-unavailable" }
+        : inlineToolImage.value.status === "error"
+          ? { _tag: "Failure", reason: "failed" }
+          : { _tag: "Failure", reason: "tool-image-unavailable" }
       : inlineToolImage._tag === "Failure"
-        ? { _tag: "Failure", reason: "tool-image-unavailable" }
+        ? { _tag: "Failure", reason: "failed" }
         : { _tag: "Loading" }
     : derived;
   const isInlineDataUrl =

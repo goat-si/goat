@@ -91,11 +91,12 @@ export function isActiveChildBackgroundCard(child: ThreadCard): boolean {
 
 function hasActiveParentRun(card: ThreadCard): boolean {
   if (card.fenced) return false;
+  // Match GOAT 1 derivePendingBackgroundWork: hide background-work rows only while the parent itself
+  // is actively executing (not while waiting on user input `needs_you`, idle, or failed).
   return (
-    card.activeRunId != null ||
     card.status === "running" ||
     card.status === "queued" ||
-    card.status === "needs_you"
+    (card.activeRunId != null && card.status !== "needs_you" && card.status !== "idle" && card.status !== "failed")
   );
 }
 

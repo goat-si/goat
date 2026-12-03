@@ -284,5 +284,40 @@ describe("detectMobileComposerTrigger code span and fenced block suppression", (
       rangeStart: 13,
       rangeEnd: 17,
     });
+
+    // Fenced blocks nested inside CommonMark block quotes or list containers
+    const quotedFence = "> ```ts\n> @file";
+    expect(detectMobileComposerTrigger(quotedFence, quotedFence.length)).toBeNull();
+    const listFence = "- ```\n  $cxc";
+    expect(detectMobileComposerTrigger(listFence, listFence.length)).toBeNull();
+    const afterQuotedFence = "> ```\n> code\n> ```\n> @file";
+    expect(detectMobileComposerTrigger(afterQuotedFence, afterQuotedFence.length)).toEqual({
+      kind: "path",
+      query: "file",
+      rangeStart: 21,
+      rangeEnd: 26,
+    });
+    // Ending the enclosing blockquote closes its fenced code block even without an explicit closing fence.
+    const endedQuoteBlankLine = "> ```\n> code\n\n@file";
+    expect(detectMobileComposerTrigger(endedQuoteBlankLine, endedQuoteBlankLine.length)).toEqual({
+      kind: "path",
+      query: "file",
+      rangeStart: 14,
+      rangeEnd: 19,
+    });
+    const endedQuoteImmediate = "> ```\n> code\n@file";
+    expect(detectMobileComposerTrigger(endedQuoteImmediate, endedQuoteImmediate.length)).toEqual({
+      kind: "path",
+      query: "file",
+      rangeStart: 13,
+      rangeEnd: 18,
+    });
+    const endedNestedQuote = "> > ```\n> > code\n> @file";
+    expect(detectMobileComposerTrigger(endedNestedQuote, endedNestedQuote.length)).toEqual({
+      kind: "path",
+      query: "file",
+      rangeStart: 19,
+      rangeEnd: 24,
+    });
   });
 });

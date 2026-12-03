@@ -299,6 +299,36 @@ export function backgroundStopThreadIds(
   return [...childIds, parentThreadId];
 }
 
+export interface BackgroundStopTargetOutcome<TResult extends { readonly _tag: string }> {
+  readonly threadId: ThreadId;
+  readonly label: string;
+  readonly result: TResult;
+}
+
+export function formatBackgroundStopSummary<TResult extends { readonly _tag: string }>(input: {
+  readonly outcomes: ReadonlyArray<BackgroundStopTargetOutcome<TResult>>;
+  readonly isInterrupted: (result: TResult) => boolean;
+  readonly formatFailure?: (result: TResult) => string;
+}): string | null {
+  const failures = input.outcomes.filter(
+    (entry) => entry.result._tag === "Failure" && !input.isInterrupted(entry.result),
+  );
+  if (failures.length === 0) return null;
+  if (input.outcomes.length <= 1) {
+    return input.formatFailure ? input.formatFailure(failures[0]!.result) : null;
+  }
+  const stoppedCount = input.outcomes.filter((entry) => entry.result._tag !== "Failure").length;
+  const failedList = failures
+    .map((entry) => {
+      const detail = input.formatFailure?.(entry.result)?.trim();
+      return detail ? `${entry.label}: ${detail}` : entry.label;
+    })
+    .join("; ");
+  return stoppedCount > 0
+    ? `Stopped ${stoppedCount} of ${input.outcomes.length}; could not stop ${failedList}`
+    : `Could not stop ${failedList}`;
+}
+
 export async function stopBackgroundWorkTargets<
   TResult extends { readonly _tag: string },
 >(input: {
@@ -311,12 +341,22 @@ export async function stopBackgroundWorkTargets<
     readonly input: { readonly threadId: ThreadId };
   }) => Promise<TResult>;
   readonly isInterrupted: (result: TResult) => boolean;
-}): Promise<TResult> {
+  readonly formatFailure?: (result: TResult) => string;
+}): Promise<TResult & { readonly targetSummary?: string }> {
   const targetIds = backgroundStopThreadIds(
     input.parentThreadId,
     input.tasks,
     input.activeThreadBusy,
   );
+  const labelByThreadId = new Map<ThreadId, string>([[input.parentThreadId, "this thread"]]);
+  for (const task of input.tasks) {
+    if (task.kind === "subagent" && task.childThreadId !== undefined) {
+      labelByThreadId.set(
+        task.childThreadId,
+        task.description?.trim() || String(task.childThreadId),
+      );
+    }
+  }
   const results = await Promise.all(
     targetIds.map((threadId) =>
       input.interruptThreadTurn({
@@ -325,8 +365,22 @@ export async function stopBackgroundWorkTargets<
       }),
     ),
   );
-  const failure = results.find((entry) => entry._tag === "Failure" && !input.isInterrupted(entry));
-  if (failure !== undefined) return failure;
+  const outcomes: Array<BackgroundStopTargetOutcome<TResult>> = targetIds.map((threadId, idx) => ({
+    threadId,
+    label: labelByThreadId.get(threadId) ?? String(threadId),
+    result: results[idx]!,
+  }));
+  const failure = outcomes.find(
+    (entry) => entry.result._tag === "Failure" && !input.isInterrupted(entry.result),
+  )?.result;
+  if (failure !== undefined) {
+    const targetSummary = formatBackgroundStopSummary({
+      outcomes,
+      isInterrupted: input.isInterrupted,
+      formatFailure: input.formatFailure,
+    });
+    return targetSummary !== null ? { ...failure, targetSummary } : failure;
+  }
   return (
     results[0] ??
     (await input.interruptThreadTurn({

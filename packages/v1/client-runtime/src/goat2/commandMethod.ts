@@ -930,14 +930,16 @@ export function dispatchGoat2Command(
               (entry) =>
                 entry.status === "unsupported" ||
                 entry.status === "failed" ||
-                (entry.target.kind === "native" && entry.status === "not_running"),
+                entry.status === "not_running",
             );
             if (failed !== undefined) {
               const message =
                 failed.status === "unsupported"
                   ? "Stopping this subagent is not supported by its provider"
                   : failed.status === "not_running"
-                    ? "Subagent is no longer running"
+                    ? failed.target.kind === "thread"
+                      ? "Child run changed or is no longer running; check child status"
+                      : "Subagent is no longer running"
                     : "Failed to stop subagent";
               return Effect.fail(dispatchError(input, message, failed.status));
             }
@@ -963,29 +965,75 @@ export function dispatchGoat2Command(
                   noRunChildIds.push(child.id);
                 }
               }
-              const stopEffects: Array<Effect.Effect<unknown, unknown>> = [];
+              const titleByChildId = new Map(
+                activeChildren.map((child) => [child.id, child.title.trim() || child.id]),
+              );
+              const stopEffects: Array<Effect.Effect<void, unknown>> = [];
               if (runningTargets.length > 0) {
                 stopEffects.push(
-                  wire.command(
-                    {
-                      type: "stop_agents",
-                      threadId: input.threadId,
-                      targets: runningTargets,
-                    },
-                    { clientRequestId: `${input.commandId}:stop-children` },
-                  ),
+                  wire
+                    .command(
+                      {
+                        type: "stop_agents",
+                        threadId: input.threadId,
+                        targets: runningTargets,
+                      },
+                      { clientRequestId: `${input.commandId}:stop-children` },
+                    )
+                    .pipe(
+                      Effect.flatMap((stopValue) => {
+                        const results = Array.isArray(stopValue?.stopAgents)
+                          ? stopValue.stopAgents
+                          : [];
+                        const failed = results.filter(
+                          (entry) =>
+                            entry.status === "failed" ||
+                            entry.status === "unsupported" ||
+                            entry.status === "not_running",
+                        );
+                        if (failed.length === 0) return Effect.void;
+                        const stoppedCount = results.filter(
+                          (entry) => entry.status === "stopped" || entry.status === "stopping",
+                        ).length;
+                        const detail = failed
+                          .map((entry) => {
+                            const label =
+                              entry.target.kind === "thread"
+                                ? (titleByChildId.get(entry.target.threadId) ??
+                                  entry.target.threadId)
+                                : entry.target.subagentId;
+                            const statusLabel =
+                              entry.status === "not_running" && entry.target.kind === "thread"
+                                ? "run changed or not running"
+                                : entry.status;
+                            return `${label} (${statusLabel})`;
+                          })
+                          .join(", ");
+                        const prefix =
+                          stoppedCount > 0 ? `Stopped ${stoppedCount}; could not stop` : "Could not stop";
+                        return Effect.fail(
+                          dispatchError(input, `${prefix} ${detail}`, failed[0]?.status),
+                        );
+                      }),
+                    ),
                 );
               }
               for (const childId of noRunChildIds) {
                 stopEffects.push(
-                  wire.command(
-                    { type: "stop_thread", threadId: childId },
-                    { clientRequestId: `${input.commandId}:stop-child:${childId}` },
-                  ),
+                  wire
+                    .command(
+                      { type: "stop_thread", threadId: childId },
+                      { clientRequestId: `${input.commandId}:stop-child:${childId}` },
+                    )
+                    .pipe(Effect.asVoid),
                 );
               }
               return Effect.all(stopEffects, { concurrency: "unbounded" }).pipe(
-                Effect.mapError((error) => mapDispatchError(input, error)),
+                Effect.mapError((error) =>
+                  error instanceof OrchestrationV2DispatchCommandError
+                    ? error
+                    : mapDispatchError(input, error),
+                ),
                 Effect.as<OrchestrationV2DispatchCommandResult>({ sequence: nextSequence() }),
               );
             }

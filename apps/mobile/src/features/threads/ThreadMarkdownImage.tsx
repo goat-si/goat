@@ -132,10 +132,13 @@ export function ThreadMarkdownImageView(props: {
   const retryInFlight = useRef(false);
   const [retry, setRetry] = useState<{
     source: string | null;
+    sourceKey: string;
     uri: string;
     revision: number;
   } | null>(null);
-  const uri = retry?.source === props.uri ? retry.uri : props.uri;
+  const hasRetriedUri =
+    retry !== null && retry.source === props.uri && retry.sourceKey === props.sourceKey;
+  const uri = hasRetriedUri ? retry.uri : props.uri;
   const retryImage = async () => {
     if (retryInFlight.current) return;
     retryInFlight.current = true;
@@ -150,7 +153,7 @@ export function ThreadMarkdownImageView(props: {
         const retryUri = /^https?:/i.test(base)
           ? `${base}${base.includes("?") ? "&" : "?"}retry=${Date.now()}-${revision}${fragment}`
           : renewed;
-        setRetry({ source: props.uri, uri: retryUri, revision });
+        setRetry({ source: props.uri, sourceKey: props.sourceKey, uri: retryUri, revision });
         setFailure({ uri: props.uri, failed: false });
       }
     } catch {
@@ -170,7 +173,9 @@ export function ThreadMarkdownImageView(props: {
           sourceHeight: sourceSize.height,
           availableWidth,
         });
-  const failed = props.unavailable || (uri !== null && failure.uri === props.uri && failure.failed);
+  const failed =
+    (!hasRetriedUri && props.unavailable) ||
+    (uri !== null && failure.uri === props.uri && failure.failed);
   const canRetry = props.onRetry !== undefined || props.uri !== null;
   const placeholderWidth: ViewStyle["width"] =
     availableWidth > 0 ? Math.min(availableWidth, MARKDOWN_IMAGE_MAX_WIDTH) : "100%";

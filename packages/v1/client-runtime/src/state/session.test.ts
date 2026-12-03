@@ -455,4 +455,135 @@ describe("environment session state", () => {
         expect(sessionGrantsScope(settled.value, AuthOrchestrationOperateScope)).toBe(false);
       }),
   );
+
+  it.effect(
+    "clears stale cached grants on disconnect and blocks local-only Pen RPC methods even with standard scopes",
+    () =>
+      Effect.gen(function* () {
+        const penTarget = new Goat2PenConnectionTarget({
+          environmentId: EnvironmentId.make("pen-machine-disconnect-1"),
+          label: "Owner Pen Mac",
+          connectionId: "pen-disc-1",
+          nodeId: "node-pen-disc-1",
+          noisePub: "pub-disc-1",
+          relays: [],
+          phoneKeyRef: "key-pen-disc-1",
+        });
+        const penPrepared: PreparedConnection = {
+          environmentId: penTarget.environmentId,
+          label: penTarget.label,
+          httpBaseUrl: "http://pen.invalid",
+          socketUrl: "ws://pen.invalid/ws",
+          httpAuthorization: null,
+          target: penTarget,
+        };
+        const broadState = {
+          ...SESSION,
+          ...authScopeResponse([
+            AuthOrchestrationReadScope,
+            AuthOrchestrationOperateScope,
+            AuthFilesystemReadScope,
+            AuthSettingsWriteScope,
+          ]),
+        } satisfies AuthSessionState;
+        const narrowedState = {
+          ...SESSION,
+          ...authScopeResponse([AuthOrchestrationReadScope]),
+        } satisfies AuthSessionState;
+        const transport = yield* SubscriptionRef.make<Option.Option<RpcSession>>(
+          Option.some({
+            ...rpcSession(),
+            sessionState: Effect.succeed(broadState),
+          }),
+        );
+        const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+          target: penTarget,
+          state: yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE),
+          session: transport,
+          prepared: yield* SubscriptionRef.make(Option.some(penPrepared)),
+          connect: Effect.void,
+          disconnect: Effect.void,
+          retryNow: Effect.void,
+        } satisfies EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
+        const followStream: EnvironmentRegistry.EnvironmentRegistry["Service"]["followStream"] = (
+          _environmentId,
+          stream,
+        ) => Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+        const runtime = Atom.runtime(
+          Layer.mergeAll(
+            Layer.succeed(
+              EnvironmentRegistry.EnvironmentRegistry,
+              EnvironmentRegistry.EnvironmentRegistry.of({
+                followStream,
+              } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]),
+            ),
+            Layer.succeed(Clock.Clock, yield* Clock.Clock),
+          ),
+        );
+        const registry = yield* Effect.acquireRelease(
+          Effect.sync(AtomRegistry.make),
+          (reg) => Effect.sync(() => reg.dispose()),
+        );
+        const sessions = createEnvironmentSessionAtoms(runtime);
+        const atom = sessions.sessionStateAtom(penTarget.environmentId);
+        const results = yield* Queue.unbounded<AsyncResult.AsyncResult<AuthSessionState, unknown>>();
+        const unsubscribe = registry.subscribe(atom, (result) => Queue.offerUnsafe(results, result), {
+          immediate: true,
+        });
+        yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
+
+        let settled: AsyncResult.AsyncResult<AuthSessionState, unknown>;
+        for (;;) {
+          const next = yield* Queue.take(results);
+          if (!next.waiting && next._tag !== "Initial") {
+            settled = next;
+            break;
+          }
+        }
+        expect(settled._tag).toBe("Success");
+        expect(registry.get(sessions.sessionStateValueAtom(penTarget.environmentId))).not.toBeNull();
+
+        // Local-only Pen RPC methods are hidden even while connected with broad scopes.
+        const updateSettingsPerm = createCommandPermissions(runtime, WS_METHODS.serverUpdateSettings);
+        const resumeCuaPerm = createCommandPermissions(runtime, WS_METHODS.computerUseResume);
+        const cloneProjectPerm = createCommandPermissions(runtime, WS_METHODS.projectCloneStart);
+        const stopCuaPerm = createCommandPermissions(runtime, WS_METHODS.computerUseStopAll);
+        expect(registry.get(updateSettingsPerm.permissionAtom(penTarget.environmentId))).toBe(false);
+        expect(registry.get(resumeCuaPerm.permissionAtom(penTarget.environmentId))).toBe(false);
+        expect(registry.get(cloneProjectPerm.permissionAtom(penTarget.environmentId))).toBe(false);
+        expect(registry.get(stopCuaPerm.permissionAtom(penTarget.environmentId))).toBe(true);
+
+        // Disconnect MUST immediately clear stale cached grants (no lingering Success value).
+        yield* SubscriptionRef.set(transport, Option.none());
+        let afterDisconnect: AsyncResult.AsyncResult<AuthSessionState, unknown>;
+        for (;;) {
+          const next = yield* Queue.take(results);
+          if (next._tag === "Initial") {
+            afterDisconnect = next;
+            break;
+          }
+        }
+        expect(afterDisconnect._tag).toBe("Initial");
+        expect(registry.get(sessions.sessionStateValueAtom(penTarget.environmentId))).toBeNull();
+        expect(sessionDeniesScope(afterDisconnect, AuthOrchestrationOperateScope)).toBe(false);
+        expect(registry.get(stopCuaPerm.permissionAtom(penTarget.environmentId))).toBe(false);
+
+        // Reconnect with narrowed scopes replaces grants cleanly.
+        yield* SubscriptionRef.set(
+          transport,
+          Option.some({ ...rpcSession(), sessionState: Effect.succeed(narrowedState) }),
+        );
+        let reconnected: AsyncResult.AsyncResult<AuthSessionState, unknown>;
+        for (;;) {
+          const next = yield* Queue.take(results);
+          if (!next.waiting && next._tag !== "Initial") {
+            reconnected = next;
+            break;
+          }
+        }
+        expect(reconnected._tag).toBe("Success");
+        expect(sessionDeniesScope(reconnected, AuthOrchestrationOperateScope)).toBe(true);
+        expect(sessionDeniesScope(reconnected, AuthFilesystemReadScope)).toBe(true);
+      }),
+  );
 });

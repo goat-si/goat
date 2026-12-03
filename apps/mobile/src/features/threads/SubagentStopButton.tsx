@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
 import type { EnvironmentId, OrchestrationV2Subagent } from "@goat/contracts";
 import { useState } from "react";
 import { View } from "react-native";
@@ -39,7 +40,9 @@ export function SubagentStopButton(props: {
         : interruptTurn({ environmentId: props.environmentId, input: target.input })
     ).finally(() => setStopping(false));
     if (result._tag === "Failure") {
-      Dialog.alert(workflow ? "Could not stop workflow" : "Could not stop agent");
+      const error = squashAtomCommandFailure(result);
+      const detail = error instanceof Error && error.message.trim().length > 0 ? error.message : undefined;
+      Dialog.alert(workflow ? "Could not stop workflow" : "Could not stop agent", detail);
     }
   };
 

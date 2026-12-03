@@ -13,6 +13,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
+import { isGoat2PhoneLocalOnlyRpcMethod } from "../goat2/phonePolicy.ts";
 import { createEnvironmentSessionAtoms } from "./session.ts";
 
 function makeCommandPermissions<R, E>(
@@ -23,10 +24,20 @@ function makeCommandPermissions<R, E>(
   const requiredScopes = (input?: unknown) => clientRpcRequiredScopes(method, input);
   const hiddenThroughHub = (input?: unknown) =>
     hubProxyHidesClientCall(method, input, requiredScopes(input));
+  const localOnlyOnGoat2Phone = isGoat2PhoneLocalOnlyRpcMethod(method);
   const atomsByEnvironment = Atom.family((environmentId: EnvironmentId | null) =>
     Atom.family((scopeKey: string) =>
       Atom.make((get) => {
         if (environmentId === null) return false;
+        if (localOnlyOnGoat2Phone && typeof sessions.preparedConnectionValueAtom === "function") {
+          const prepared = get(sessions.preparedConnectionValueAtom(environmentId));
+          if (
+            Option.isSome(prepared) &&
+            prepared.value?.target?._tag === "Goat2PenConnectionTarget"
+          ) {
+            return false;
+          }
+        }
         const [scopeList = "", hidden] = scopeKey.split("|");
         const scopes = scopeList.split(",").filter(Boolean) as AuthEnvironmentScope[];
         if (scopes.length === 0 && hidden !== "hidden") return true;
@@ -55,6 +66,20 @@ function makeCommandPermissions<R, E>(
     Effect.suspend(() => {
       const scopes = requiredScopes(input);
       const hidden = hiddenThroughHub(input);
+      if (localOnlyOnGoat2Phone && typeof sessions.preparedConnectionValueAtom === "function") {
+        const prepared = registry.get(sessions.preparedConnectionValueAtom(environmentId));
+        if (
+          Option.isSome(prepared) &&
+          prepared.value?.target?._tag === "Goat2PenConnectionTarget"
+        ) {
+          return Effect.fail(
+            new EnvironmentAuthorizationError({
+              ...authScopeRequiredResponse(scopes[0] ?? AuthHubProxyScope),
+              message: "This action is only available on the host desktop app.",
+            }),
+          );
+        }
+      }
       if (scopes.length === 0 && !hidden) return Effect.void;
       const atom = sessions.sessionStateAtom(environmentId);
       return Effect.scoped(

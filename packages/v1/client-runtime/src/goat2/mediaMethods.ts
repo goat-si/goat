@@ -33,7 +33,8 @@ export const GOAT2_INLINE_TOOL_OUTPUT_IMAGE_METHOD = "goat2.inlineToolOutputImag
 
 export type Goat2InlineToolOutputImageResult =
   | { readonly status: "inline"; readonly dataUrl: string; readonly mimeType: string }
-  | { readonly status: "unavailable" };
+  | { readonly status: "unavailable" }
+  | { readonly status: "error" };
 
 export interface Goat2InlineToolOutputImageInput {
   readonly threadId: string;
@@ -360,7 +361,7 @@ export function resolveGoat2InlineToolOutputImage(
       writeInlineToolImageCache(wire, cacheKey, entries);
       return entries[input.index] ?? { status: "unavailable" };
     }),
-    Effect.catch(() => Effect.succeed<Goat2InlineToolOutputImageResult>({ status: "unavailable" })),
+    Effect.catch(() => Effect.succeed<Goat2InlineToolOutputImageResult>({ status: "error" })),
   );
 }
 

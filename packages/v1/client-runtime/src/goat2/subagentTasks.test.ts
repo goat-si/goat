@@ -401,6 +401,15 @@ describe("GOAT 2 mobile subagent & task projection and control", () => {
     );
     expect(activeParentSnap.threads.find((t) => t.id === "parent-1")?.pendingBackgroundTasks).toEqual([]);
 
+    // When the parent is waiting on user input (needs_you), pending active children stay visible.
+    const waitingParentSnap = projectShellSnapshot(
+      [{ ...parent, status: "needs_you", activeRunId: "parent-run-1" }, runningChild, approvalChild],
+      [],
+      "env-1",
+      inbox,
+    );
+    expect(waitingParentSnap.threads.find((t) => t.id === "parent-1")?.pendingBackgroundTasks).toHaveLength(2);
+
     const childApproveShell = snap.threads.find((t) => t.id === "child-approve")!;
     expect(subagentRequest(childApproveShell)).toBe("approval");
     expect(pendingSubagentRequestsByThread(snap.threads).get(ThreadId.make("parent-1"))).toBe(
@@ -978,6 +987,257 @@ describe("GOAT 2 mobile subagent & task projection and control", () => {
           expect(earlier).toEqual({ _tag: "loaded" });
 
           yield* Fiber.interrupt(threadFiber);
+        }),
+      ),
+    );
+  });
+
+  it("preserves child.reported across duplicate/older replayed child.started, updates runId on re-start, and aligns with settled child cards", () => {
+    const baseState = emptyThreadState("parent-1");
+    const start1 = makeLine(2, {
+      type: "child.started",
+      v: 1,
+      seq: 2,
+      at: AT1,
+      childThreadId: "child-1",
+      byItemId: "mcp:run-1:task.create:1",
+      task: "Initial task",
+    });
+    const report1 = makeLine(4, {
+      type: "child.reported",
+      v: 1,
+      seq: 4,
+      at: AT2,
+      childThreadId: "child-1",
+      childRunId: "c-run-1",
+      childCursor: { epoch: "ep-1", seq: 4 },
+      status: "completed",
+      summary: "Done cleanly",
+    });
+    const start2 = makeLine(6, {
+      type: "child.started",
+      v: 1,
+      seq: 6,
+      at: AT3,
+      childThreadId: "child-1",
+      byItemId: "mcp:run-2:task.create:2",
+      task: "Second pass",
+    });
+
+    // Case 1: duplicate/older replayed child.started (seq 2) after child.reported (seq 4) must not reset status.
+    const proj1 = projectGoat2Thread({
+      ...baseState,
+      lines: [makeCreatedLine("parent-1", 1), start1, report1, start1],
+    });
+    expect(proj1.subagents).toHaveLength(1);
+    expect(proj1.subagents[0]).toMatchObject({
+      childThreadId: "child-1",
+      status: "completed",
+      result: "Done cleanly",
+    });
+
+    // Case 2: genuinely newer child.started (seq 6 in run-2) updates runId to run-2.
+    const proj2 = projectGoat2Thread(
+      { ...baseState, lines: [makeCreatedLine("parent-1", 1), start1, report1, start2] },
+      {
+        childCards: [
+          makeCard("child-1", {
+            parent: { threadId: "parent-1", byItemId: "mcp:run-2:task.create:2" },
+            status: "running",
+            activeRunId: "c-run-2",
+            updatedAt: AT3,
+          }),
+        ],
+      },
+    );
+    expect(proj2.subagents[0]).toMatchObject({
+      childThreadId: "child-1",
+      runId: "run-2",
+      status: "running",
+    });
+
+    // Case 3: child card already settled idle (no active run, no child.reported line) aligns to completed instead of stuck running.
+    const projSettled = projectGoat2Thread(
+      { ...baseState, lines: [makeCreatedLine("parent-1", 1), start1] },
+      {
+        childCards: [
+          makeCard("child-1", {
+            parent: { threadId: "parent-1", byItemId: "mcp:run-1:task.create:1" },
+            status: "idle",
+            latestRunCompletedAt: AT2,
+            updatedAt: AT2,
+          }),
+        ],
+      },
+    );
+    expect(projSettled.subagents[0]?.status).toBe("completed");
+  });
+
+  it("surfaces per-target stop_agents errors when thread.stop fails on one of multiple active children", async () => {
+    const parentCard = makeCard("parent-1", { status: "idle" });
+    const childA = makeCard("child-a", {
+      kind: "worker",
+      title: "Worker A",
+      parent: { threadId: "parent-1", byItemId: "mcp:r1:task.create:a" },
+      status: "running",
+      activeRunId: "run-a",
+      updatedAt: AT2,
+    });
+    const childB = makeCard("child-b", {
+      kind: "worker",
+      title: "Worker B",
+      parent: { threadId: "parent-1", byItemId: "mcp:r1:task.create:b" },
+      status: "running",
+      activeRunId: "run-b",
+      updatedAt: AT2,
+    });
+
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_cards: [
+          { type: "card_changed", card: parentCard },
+          { type: "card_changed", card: childA },
+          { type: "card_changed", card: childB },
+          { type: "cards_caught_up", cursor: { epoch: "ep-1", cardSeq: 3 } },
+        ],
+        subscribe_projects: [{ type: "projects", projects: [] }],
+        subscribe_inbox: [{ type: "inbox", items: [] }],
+      },
+      command: (frame) => {
+        if (frame.type === "stop_thread") return { type: "command_result", ok: true };
+        if (frame.type === "stop_agents") {
+          return {
+            type: "command_result",
+            ok: true,
+            value: {
+              stopAgents: frame.targets.map((target) => ({
+                target,
+                status:
+                  target.kind === "thread" && target.threadId === "child-b"
+                    ? ("failed" as const)
+                    : ("stopped" as const),
+                runId: target.expectedRunId,
+              })),
+            },
+          };
+        }
+        return undefined;
+      },
+    });
+
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const session = yield* makeGoat2RpcSession(makeConnection(), host.socket, {
+            recordIdentity: false,
+            subscribeProvidersOnConnect: false,
+          });
+          yield* session.ready;
+          const shellQueue = yield* Queue.unbounded<OrchestrationV2ShellStreamItem>();
+          const shellFiber = yield* Stream.runForEach(
+            session.client[ORCHESTRATION_V2_WS_METHODS.subscribeShell]({}),
+            (item) => Queue.offer(shellQueue, item).pipe(Effect.asVoid),
+          ).pipe(Effect.forkScoped);
+          let sawShellSync = false;
+          while (!sawShellSync) {
+            const item = yield* Queue.take(shellQueue);
+            if (item.kind === "synchronized") sawShellSync = true;
+          }
+          const err = yield* Effect.flip(
+            session.client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand]({
+              type: "thread.stop",
+              commandId: CommandId.make("cmd-stop-partial"),
+              threadId: ThreadId.make("parent-1"),
+            }),
+          );
+          expect(String(err.message)).toContain("Stopped 1");
+          expect(String(err.message)).toContain("Worker B (failed)");
+          yield* Fiber.interrupt(shellFiber);
+        }),
+      ),
+    );
+  });
+
+  it("surfaces not_running on thread targets as needing attention instead of reporting success", async () => {
+    const parentCard = makeCard("parent-1", { status: "idle" });
+    const childA = makeCard("child-a", {
+      kind: "worker",
+      title: "Worker A",
+      parent: { threadId: "parent-1", byItemId: "mcp:r1:task.create:a" },
+      status: "running",
+      activeRunId: "run-a-old",
+      updatedAt: AT2,
+    });
+
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_cards: [
+          { type: "card_changed", card: parentCard },
+          { type: "card_changed", card: childA },
+          { type: "cards_caught_up", cursor: { epoch: "ep-1", cardSeq: 2 } },
+        ],
+        subscribe_projects: [{ type: "projects", projects: [] }],
+        subscribe_inbox: [{ type: "inbox", items: [] }],
+      },
+      command: (frame) => {
+        if (frame.type === "stop_thread") return { type: "command_result", ok: true };
+        if (frame.type === "stop_agents") {
+          return {
+            type: "command_result",
+            ok: true,
+            value: {
+              stopAgents: frame.targets.map((target) => ({
+                target,
+                status: "not_running" as const,
+                runId: target.expectedRunId,
+              })),
+            },
+          };
+        }
+        return undefined;
+      },
+    });
+
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const session = yield* makeGoat2RpcSession(makeConnection(), host.socket, {
+            recordIdentity: false,
+            subscribeProvidersOnConnect: false,
+          });
+          yield* session.ready;
+          const shellQueue = yield* Queue.unbounded<OrchestrationV2ShellStreamItem>();
+          const shellFiber = yield* Stream.runForEach(
+            session.client[ORCHESTRATION_V2_WS_METHODS.subscribeShell]({}),
+            (item) => Queue.offer(shellQueue, item).pipe(Effect.asVoid),
+          ).pipe(Effect.forkScoped);
+          let sawShellSync = false;
+          while (!sawShellSync) {
+            const item = yield* Queue.take(shellQueue);
+            if (item.kind === "synchronized") sawShellSync = true;
+          }
+
+          const threadStopErr = yield* Effect.flip(
+            session.client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand]({
+              type: "thread.stop",
+              commandId: CommandId.make("cmd-stop-stale-run"),
+              threadId: ThreadId.make("parent-1"),
+            }),
+          );
+          expect(String(threadStopErr.message)).toContain("Worker A");
+          expect(String(threadStopErr.message)).toContain("run changed or not running");
+
+          const subagentStopErr = yield* Effect.flip(
+            session.client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand]({
+              type: "subagent.stop",
+              commandId: CommandId.make("cmd-subagent-stale-run"),
+              threadId: ThreadId.make("parent-1"),
+              runId: RunId.make("parent-run-1"),
+              subagentId: NodeId.make("child-a"),
+            }),
+          );
+          expect(String(subagentStopErr.message)).toContain("Child run changed or is no longer running");
+          yield* Fiber.interrupt(shellFiber);
         }),
       ),
     );

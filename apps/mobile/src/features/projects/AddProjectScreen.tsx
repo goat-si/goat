@@ -50,7 +50,13 @@ import { useServerConfigs, waitForProject } from "../../state/entities";
 import { filesystemEnvironment } from "../../state/filesystem";
 import { projectEnvironment } from "../../state/projects";
 import { useEnvironmentQuery } from "../../state/query";
-import { environmentSession, readEnvironmentScope, useEnvironmentScope } from "../../state/session";
+import {
+  environmentSession,
+  readEnvironmentIsGoat2Pen,
+  readEnvironmentScope,
+  useEnvironmentIsGoat2Pen,
+  useEnvironmentScope,
+} from "../../state/session";
 import { useEnvironmentPresentation } from "../../state/presentation";
 import { sourceControlEnvironment } from "../../state/sourceControl";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
@@ -266,8 +272,10 @@ export function AddProjectSourceScreen(props: { readonly environmentId?: string 
     selectedEnvironment?.environmentId ?? null,
     AuthOrchestrationOperateScope,
   );
+  const isGoat2Pen = useEnvironmentIsGoat2Pen(selectedEnvironment?.environmentId ?? null);
   const isConnected = canCreateProjectInEnvironment(selectedEnvironment?.connectionState);
-  const canCloneProject = isConnected && canWriteSourceControl && canCreateProject;
+  // CloneProject is LocalUiOnly on paired GOAT 2 phone sockets (`ws/phone.rs`).
+  const canCloneProject = isConnected && !isGoat2Pen && canWriteSourceControl && canCreateProject;
   const discoveryState = useEnvironmentQuery(
     selectedEnvironment === null || !isConnected
       ? null
@@ -981,7 +989,8 @@ export function AddProjectDestinationScreen(props: {
     environment?.environmentId ?? null,
     AuthOrchestrationOperateScope,
   );
-  const canCloneProject = canWriteSourceControl && canCreateProject;
+  const isGoat2Pen = useEnvironmentIsGoat2Pen(environment?.environmentId ?? null);
+  const canCloneProject = !isGoat2Pen && canWriteSourceControl && canCreateProject;
   const createProject = useCreateProject(environment);
   const remoteUrl = stringParam(props.remoteUrl);
   const repositoryTitle = stringParam(props.repositoryTitle);
@@ -1000,6 +1009,7 @@ export function AddProjectDestinationScreen(props: {
   const submitPath = async () => {
     if (
       !environment ||
+      readEnvironmentIsGoat2Pen(environment.environmentId) ||
       !readEnvironmentScope(environment.environmentId, AuthSourceControlWriteScope) ||
       !readEnvironmentScope(environment.environmentId, AuthOrchestrationOperateScope) ||
       !remoteUrl ||

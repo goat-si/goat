@@ -974,11 +974,14 @@ export function projectGoat2Thread(
         break;
       }
       case "child.started": {
-        childReportStatusById.delete(line.childThreadId);
         const existing = childDrafts.get(line.childThreadId);
         const runId = currentRunId ?? parseRunIdFromByItemId(line.byItemId);
         if (existing) {
-          existing.runId = existing.runId ?? runId;
+          // Ignore duplicate or older replayed child.started lines so they never wipe newer report state.
+          if (existing.lastSeq >= line.seq) break;
+          childReportStatusById.delete(line.childThreadId);
+          existing.lastSeq = line.seq;
+          existing.runId = runId ?? existing.runId;
           existing.task = line.task;
           existing.status = "running";
           delete existing.reportedStatus;
@@ -987,8 +990,10 @@ export function projectGoat2Thread(
           existing.completedAt = null;
           existing.updatedAt = at;
         } else {
+          childReportStatusById.delete(line.childThreadId);
           childDrafts.set(line.childThreadId, {
             seq: line.seq,
+            lastSeq: line.seq,
             childThreadId: line.childThreadId,
             runId,
             task: line.task,
@@ -1002,11 +1007,13 @@ export function projectGoat2Thread(
         break;
       }
       case "child.reported": {
+        const existing = childDrafts.get(line.childThreadId);
+        if (existing && existing.lastSeq > line.seq) break;
         childReportStatusById.set(line.childThreadId, line.status);
         const mappedStatus = mapChildSubagentStatus(line.status);
         const result = line.summary.length > 0 ? line.summary : null;
-        const existing = childDrafts.get(line.childThreadId);
         if (existing) {
+          existing.lastSeq = line.seq;
           existing.status = mappedStatus;
           existing.reportedStatus = line.status;
           existing.result = result;
@@ -1015,6 +1022,7 @@ export function projectGoat2Thread(
         } else {
           childDrafts.set(line.childThreadId, {
             seq: line.seq,
+            lastSeq: line.seq,
             childThreadId: line.childThreadId,
             runId: currentRunId,
             task: "",

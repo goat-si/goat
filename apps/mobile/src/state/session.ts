@@ -113,3 +113,16 @@ export function usePreparedConnection(environmentId: EnvironmentId | null) {
       : environmentSession.preparedConnectionValueAtom(environmentId),
   );
 }
+
+/** True when the active route to `environmentId` is a paired GOAT 2 Pen phone connection. */
+export function useEnvironmentIsGoat2Pen(environmentId: EnvironmentId | null): boolean {
+  const prepared = usePreparedConnection(environmentId);
+  return Option.isSome(prepared) && prepared.value?.target?._tag === "Goat2PenConnectionTarget";
+}
+
+export function readEnvironmentIsGoat2Pen(environmentId: EnvironmentId): boolean {
+  const prepared = appAtomRegistry.get(
+    environmentSession.preparedConnectionValueAtom(environmentId),
+  );
+  return Option.isSome(prepared) && prepared.value?.target?._tag === "Goat2PenConnectionTarget";
+}

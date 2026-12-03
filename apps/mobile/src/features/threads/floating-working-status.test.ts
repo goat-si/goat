@@ -214,7 +214,11 @@ describe("backgroundStopThreadIds and stopBackgroundWorkTargets", () => {
       { environmentId: envId, threadId: child2 },
       { environmentId: envId, threadId: parentId },
     ]);
-    expect(outcome).toEqual({ _tag: "Failure", reason: "boom" });
+    expect(outcome).toEqual({
+      _tag: "Failure",
+      reason: "boom",
+      targetSummary: "Stopped 2 of 3; could not stop Worker 2",
+    });
   });
 
   it("targets only the parent when the parent itself is busy or has only non-subagent tasks", () => {

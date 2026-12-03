@@ -129,6 +129,8 @@ vi.mock("../../state/session", () => ({
     (environmentId === "environment" ? state.scopes : state.otherScopes).has(scope),
   readEnvironmentScope: (environmentId: string, scope: string) =>
     (environmentId === "environment" ? state.scopes : state.otherScopes).has(scope),
+  useEnvironmentIsGoat2Pen: () => false,
+  readEnvironmentIsGoat2Pen: () => false,
   readEnvironmentProxiedByHub: () => false,
   environmentSession: { sessionStateAtom: () => null },
 }));

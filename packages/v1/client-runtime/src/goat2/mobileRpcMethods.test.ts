@@ -411,6 +411,39 @@ describe("GOAT 2 mobile RPC methods", () => {
     expect(result.omitted).toEqual({ status: "unavailable" });
     // 1 call for inline-item-1 (cached for both index 0 & 1) + 1 call for omitted-item-1
     expect(result.getTurnItemCalls).toBe(2);
+
+    // Transient transport errors return "error" (preserving retry) instead of "unavailable".
+    const transient = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            command: (frame) => {
+              if (frame.type === "get_turn_item") {
+                return {
+                  type: "command_result",
+                  ok: false,
+                  error: {
+                    code: "internal",
+                    reason: "transient_timeout",
+                    message: "Temporary timeout",
+                    retryable: true,
+                  },
+                };
+              }
+              return undefined;
+            },
+          });
+          const wire = yield* makeGoat2Wire(host.socket);
+          yield* wire.hello;
+          return yield* resolveGoat2InlineToolOutputImage(wire, {
+            threadId: "t-1",
+            itemId: "transient-item-1",
+            index: 0,
+          });
+        }),
+      ),
+    );
+    expect(transient).toEqual({ status: "error" });
   });
 
   it("refuses secret answers locally without transmitting when host does not advertise secret_requests, and sends them when advertised", async () => {
@@ -1104,6 +1137,11 @@ describe("GOAT 2 mobile RPC methods", () => {
     expect(sessionGrantsScope(ownerState, AuthSettingsWriteScope)).toBe(true);
     expect(sessionGrantsScope(ownerState, AuthFilesystemWriteScope)).toBe(true);
     expect(sessionGrantsScope(ownerState, AuthFilesystemReadScope)).toBe(true);
+    // Scopes whose host frames are LocalUiOnly on paired phones are reconciled to false.
+    expect(sessionGrantsScope(ownerState, "providers:manage")).toBe(false);
+    expect(sessionGrantsScope(ownerState, "access:read")).toBe(false);
+    expect(sessionGrantsScope(ownerState, "access:write")).toBe(false);
+    expect(sessionGrantsScope(ownerState, "environment:maintain")).toBe(false);
 
     const narrowState = await check({
       ...baseHello,

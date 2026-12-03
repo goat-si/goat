@@ -147,6 +147,56 @@ function isTriggerBoundaryBefore(text: string, index: number): boolean {
  *   backticks; backslashes escape backticks only outside inline code, and unclosed inline spans
  *   do not cross blank-line paragraph breaks.
  */
+function stripContainerPrefixes(
+  text: string,
+  lineStart: number,
+  lineEnd: number,
+  stripLists: boolean,
+): { pos: number; quoteDepth: number } {
+  let p = lineStart;
+  let quoteDepth = 0;
+  while (p < lineEnd) {
+    let s = p;
+    let spaces = 0;
+    while (s < lineEnd && text[s] === " " && spaces < 3) {
+      s += 1;
+      spaces += 1;
+    }
+    if (s < lineEnd && text[s] === ">") {
+      quoteDepth += 1;
+      p = s + 1;
+      if (p < lineEnd && (text[p] === " " || text[p] === "\t")) p += 1;
+      continue;
+    }
+    if (
+      stripLists &&
+      s < lineEnd &&
+      (text[s] === "-" || text[s] === "*" || text[s] === "+") &&
+      s + 1 < lineEnd &&
+      (text[s + 1] === " " || text[s + 1] === "\t")
+    ) {
+      p = s + 2;
+      continue;
+    }
+    if (stripLists && s < lineEnd && text[s]! >= "0" && text[s]! <= "9") {
+      let d = s;
+      while (d < lineEnd && d - s < 9 && text[d]! >= "0" && text[d]! <= "9") d += 1;
+      if (
+        d < lineEnd &&
+        (text[d] === "." || text[d] === ")") &&
+        d + 1 < lineEnd &&
+        (text[d + 1] === " " || text[d + 1] === "\t")
+      ) {
+        p = d + 2;
+        continue;
+      }
+    }
+    p = s;
+    break;
+  }
+  return { pos: p, quoteDepth };
+}
+
 export function isCursorInMarkdownCodeContext(text: string, cursorInput: number): boolean {
   const cursor = Number.isFinite(cursorInput)
     ? Math.max(0, Math.min(text.length, Math.floor(cursorInput)))
@@ -155,6 +205,7 @@ export function isCursorInMarkdownCodeContext(text: string, cursorInput: number)
 
   let fenceChar: "`" | "~" | null = null;
   let fenceLength = 0;
+  let fenceQuoteDepth = 0;
   let inlineBacktickLength = 0;
   let i = 0;
 
@@ -178,13 +229,18 @@ export function isCursorInMarkdownCodeContext(text: string, cursorInput: number)
       }
 
       if (inlineBacktickLength === 0) {
-        // CommonMark allows up to 3 leading spaces before a code fence.
-        let p = i;
-        let spaces = 0;
-        while (p < lineEnd && text[p] === " " && spaces < 3) {
-          p += 1;
-          spaces += 1;
+        // Strip CommonMark container prefixes (block quotes `> `, bullet/ordered list markers)
+        // plus up to 3 leading spaces so fenced code blocks inside quotes/lists are recognized.
+        let stripped = stripContainerPrefixes(text, i, lineEnd, fenceChar === null);
+        // In CommonMark, a fenced code block inside a block quote terminates when the
+        // enclosing block quote ends (fewer `>` markers than when the fence opened).
+        if (fenceChar !== null && fenceQuoteDepth > 0 && stripped.quoteDepth < fenceQuoteDepth) {
+          fenceChar = null;
+          fenceLength = 0;
+          fenceQuoteDepth = 0;
+          stripped = stripContainerPrefixes(text, i, lineEnd, true);
         }
+        const p = stripped.pos;
         const marker = text[p];
         if (fenceChar !== null) {
           // Check for closing fence of same character and >= opening length.
@@ -204,6 +260,7 @@ export function isCursorInMarkdownCodeContext(text: string, cursorInput: number)
                 if (lineEnd >= cursor) return true;
                 fenceChar = null;
                 fenceLength = 0;
+                fenceQuoteDepth = 0;
                 i = lineEnd + 1;
                 continue;
               }
@@ -223,6 +280,7 @@ export function isCursorInMarkdownCodeContext(text: string, cursorInput: number)
             if (!hasBacktickInInfo) {
               fenceChar = marker;
               fenceLength = run;
+              fenceQuoteDepth = stripped.quoteDepth;
               if (lineEnd >= cursor) return true;
               i = lineEnd + 1;
               continue;

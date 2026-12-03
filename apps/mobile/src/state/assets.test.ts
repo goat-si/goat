@@ -22,7 +22,8 @@ const state = vi.hoisted(() => ({
   > | null,
   inlineAtomResult: null as AsyncResult.AsyncResult<
     | { readonly status: "inline"; readonly dataUrl: string; readonly mimeType: string }
-    | { readonly status: "unavailable" },
+    | { readonly status: "unavailable" }
+    | { readonly status: "error" },
     unknown
   > | null,
   mint: vi.fn(),
@@ -284,5 +285,12 @@ it("resolves inline-only Pen tool-output images as data URLs without Pen HTTP tu
   expect(useAssetUrlState(environmentId, toolImageResource)).toEqual({
     _tag: "Failure",
     reason: "tool-image-unavailable",
+  });
+
+  // Transient transport errors preserve generic failure so retry remains available.
+  state.inlineAtomResult = AsyncResult.success({ status: "error" });
+  expect(useAssetUrlState(environmentId, toolImageResource)).toEqual({
+    _tag: "Failure",
+    reason: "failed",
   });
 });

@@ -559,6 +559,11 @@ function ThreadDetailBody(
             activeThreadBusy: props.activeThreadBusy,
             interruptThreadTurn,
             isInterrupted: isAtomCommandInterrupted,
+            formatFailure: (entry) => {
+              if (entry._tag !== "Failure") return "";
+              const err = squashAtomCommandFailure(entry);
+              return err instanceof Error ? err.message : "";
+            },
           })
         : action === "wake"
           ? recoveryOwnsSnooze
@@ -592,10 +597,14 @@ function ThreadDetailBody(
           },
     );
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const targetSummary =
+        "targetSummary" in result && typeof result.targetSummary === "string"
+          ? result.targetSummary
+          : null;
       const error = squashAtomCommandFailure(result);
       Dialog.alert(
-        "Could not update thread",
-        error instanceof Error ? error.message : "Try again.",
+        action === "stop" ? "Could not stop background work" : "Could not update thread",
+        targetSummary ?? (error instanceof Error ? error.message : "Try again."),
       );
     }
   };

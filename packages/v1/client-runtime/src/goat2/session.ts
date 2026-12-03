@@ -68,6 +68,7 @@ import { registerGoat2UsageMethods } from "./usageMethods.ts";
 import { registerGoat2WorkspaceMethods } from "./workspaceMethods.ts";
 import { Goat2MachineIdentity } from "./machineIdentity.ts";
 import { FleetInterestSession } from "./fleetInterest.ts";
+import { reconcileGoat2PhoneScopes } from "./phonePolicy.ts";
 import type { HostFrame } from "./frames.ts";
 import {
   makeGoat2Wire,
@@ -393,7 +394,7 @@ function buildGoat2SessionState(announcedScopes: ReadonlyArray<string> | undefin
   const scopes: ReadonlyArray<AuthEnvironmentScope> =
     announcedScopes === undefined
       ? GOAT2_PEN_LEGACY_SESSION_SCOPES
-      : announcedScopes.filter(isAuthEnvironmentScope);
+      : reconcileGoat2PhoneScopes(announcedScopes.filter(isAuthEnvironmentScope));
   return decodeAuthSessionState({
     authenticated: true,
     auth: {

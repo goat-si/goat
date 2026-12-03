@@ -33,6 +33,7 @@ export type ChildNotificationOutcome = "completed" | "failed" | "cancelled";
 
 export interface ChildSubagentDraft {
   readonly seq: number;
+  lastSeq: number;
   readonly childThreadId: string;
   runId: string | null;
   task: string;
@@ -240,6 +241,9 @@ function effectiveChildTimingAndStatus(
       status = mapChildSubagentStatus(draft.reportedStatus);
     } else if (cardStatus !== "idle") {
       status = cardStatus;
+    } else if (draft.status === "running" && card !== undefined && card.activeRunId == null) {
+      // Child card is settled idle with no active run (e.g., report line missing/trimmed on replay).
+      status = card.latestRunCompletedAt != null ? "completed" : "idle";
     }
   }
   const startedAt = draft.startedAt ?? parseDate(card?.activeRunStartedAt) ?? parseDate(card?.createdAt);

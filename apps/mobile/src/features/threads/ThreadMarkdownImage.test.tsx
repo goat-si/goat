@@ -400,3 +400,31 @@ it("renders an inline-only tool-output image directly from its resolved data URL
   );
   expect(container.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,AAAA");
 });
+
+it("displays the image after retrying a transient unavailable tool-output image", async () => {
+  state.assetState = { _tag: "Failure", reason: "failed" };
+  state.refresh.mockResolvedValueOnce("data:image/png;base64,BBBB");
+  const resource = {
+    _tag: "tool-output-image",
+    threadId: ThreadId.make("thread"),
+    itemId: TurnItemId.make("item-transient"),
+    index: 0,
+  } as const;
+  act(() =>
+    root.render(
+      <ThreadMarkdownImage
+        environmentId={EnvironmentId.make("remote")}
+        resource={resource}
+        alt="Transient screenshot"
+        onPressPreview={() => undefined}
+      />,
+    ),
+  );
+  expect(container.querySelector("img")).toBeNull();
+  const retryButton = container.querySelector<HTMLButtonElement>('button[aria-label="Retry image"]');
+  expect(retryButton).not.toBeNull();
+  await act(async () => retryButton!.click());
+  expect(state.refresh).toHaveBeenCalledTimes(1);
+  expect(container.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,BBBB");
+  expect(container.textContent).not.toContain("Image unavailable");
+});
