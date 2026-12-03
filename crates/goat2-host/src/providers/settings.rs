@@ -448,36 +448,91 @@ pub fn tokenize_launch_args(input: &str) -> Vec<String> {
     tokens
 }
 
-/// Write `value` as JSON to `path`, readable by this user only (0600): a temporary file,
-/// synced, renamed over the old one, then the folder synced.
-pub fn save_private(path: &Path, value: &impl serde::Serialize) -> std::io::Result<()> {
+fn write_private_new(dest: &Path, body: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    #[cfg(test)]
-    save_hook::run(path);
-    let tmp = path.with_extension("json.tmp");
-    let body = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = options.open(&tmp)?;
+    let mut file = options.open(dest)?;
     #[cfg(unix)]
     {
-        // An older temporary file keeps its mode on open: set it explicitly.
         use std::os::unix::fs::PermissionsExt;
         file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
-    file.write_all(&body)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&tmp, path)?;
+    if let Err(err) = file.write_all(body).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(dest);
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// Write `value` as JSON to `path`, readable by this user only (0600): a unique exclusively
+/// created temporary file, synced, renamed over the old one, then the folder synced.
+pub fn save_private(path: &Path, value: &impl serde::Serialize) -> std::io::Result<()> {
+    #[cfg(test)]
+    save_hook::run(path);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension(format!(
+        "json.tmp-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let body = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
+    write_private_new(&tmp, &body)?;
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    #[cfg(unix)]
     if let Some(dir) = path.parent() {
         std::fs::File::open(dir)?.sync_all()?;
     }
     Ok(())
+}
+
+/// Atomically save a private JSON file (0600 on Unix) only if `path` does not already exist.
+/// Returns `Ok(true)` if written, `Ok(false)` if `path` already existed on disk.
+pub fn save_private_if_absent(path: &Path, value: &impl serde::Serialize) -> std::io::Result<bool> {
+    if std::fs::symlink_metadata(path).is_ok() {
+        return Ok(false);
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension(format!(
+        "json.tmp-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let body = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
+    write_private_new(&tmp, &body)?;
+    match std::fs::hard_link(&tmp, path) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let _ = std::fs::remove_file(&tmp);
+            return Ok(false);
+        }
+        Err(err) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err);
+        }
+    }
+    #[cfg(unix)]
+    if let Some(dir) = path.parent()
+        && let Err(error) = std::fs::File::open(dir).and_then(|d| d.sync_all())
+    {
+        tracing::warn!(%error, "private JSON imported, but the folder sync failed");
+    }
+    Ok(true)
 }
 
 /// Create or check a person-chosen private home (`shadowHomePath`): the last component must be

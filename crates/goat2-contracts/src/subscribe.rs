@@ -4439,6 +4439,34 @@ pub enum ClientFrame {
         #[ts(optional)]
         hosts: Option<Vec<String>>,
     },
+    /// Owner session (local UI or owner-paired Pen device; v1 `AuthStandardClientScopes` ->
+    /// `settings:write`, plus `providers:manage` for provider-instance writes; refused for MCP
+    /// agents and below-owner trust levels): import non-secret settings, provider instances,
+    /// re-registered projects, and approved setup scripts from a local GOAT 2 (Dev) data dir
+    /// without touching the source or overwriting existing files.
+    #[serde(deserialize_with = "closed_import_from_dev")]
+    #[schemars(extend("additionalProperties" = false))]
+    ImportFromDev {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+    },
+    /// Owner session (local UI or owner-paired Pen device; v1 `AuthStandardClientScopes` ->
+    /// `settings:write`; refused for MCP agents and below-owner trust levels): dismiss the
+    /// one-time first-run offer to import settings from GOAT 2 (Dev).
+    #[serde(deserialize_with = "closed_dismiss_dev_import_offer")]
+    #[schemars(extend("additionalProperties" = false))]
+    DismissDevImportOffer {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+    },
 }
 
 impl ClientFrame {
@@ -4887,6 +4915,12 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::OpencodexSync {
+                client_request_id, ..
+            }
+            | Self::ImportFromDev {
+                client_request_id, ..
+            }
+            | Self::DismissDevImportOffer {
                 client_request_id, ..
             } => Some(client_request_id),
             _ => None,
@@ -5487,6 +5521,15 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::OpenCodexSyncResult")]
     pub opencodex_sync: Option<Box<crate::OpenCodexSyncResult>>,
+    /// Result of `import_from_dev` (owner sessions: local UI or owner-paired Pen device; refused for MCP agents). Absent-only.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::DevImportReport")]
+    pub dev_import: Option<crate::DevImportReport>,
 }
 
 /// Failure class, v1 `AgentSurfaceErrorCode` (`agentSurface/envelope.ts`). The domain cause goes in
@@ -5724,6 +5767,16 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_thread_context: bool,
+        /// Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with
+        /// importable state. Absent on Dev hosts or when no Dev data dir exists.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::DevImportStatus")]
+        dev_import: Option<crate::DevImportStatus>,
     },
     /// This machine's paired phones, whole, on subscribe_phones and on every change (R-D); at most 8, sorted by id.
     /// Local UI socket only. Closed: an unknown member is refused.
@@ -6950,6 +7003,24 @@ closed_frame!(
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] hosts: Option<Vec<String>>,
     },
     |r: Raw| (r.req_id, r.client_request_id, r.hosts)
+);
+closed_frame!(
+    closed_import_from_dev,
+    (String, String),
+    {
+        #[serde(deserialize_with = "client_frame_id")] req_id: String,
+        #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    },
+    |r: Raw| (r.req_id, r.client_request_id)
+);
+closed_frame!(
+    closed_dismiss_dev_import_offer,
+    (String, String),
+    {
+        #[serde(deserialize_with = "client_frame_id")] req_id: String,
+        #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    },
+    |r: Raw| (r.req_id, r.client_request_id)
 );
 
 #[allow(clippy::too_many_arguments)]

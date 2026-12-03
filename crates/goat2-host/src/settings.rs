@@ -87,6 +87,60 @@ impl SettingsStore {
         self.current.send_replace(next.clone());
         Ok(next)
     }
+
+    /// Persist `imported` into `<dataDir>/settings.json` only if no settings file exists yet,
+    /// without ever overwriting an existing file. Returns `Ok(true)` if written and published,
+    /// `Ok(false)` if `<dataDir>/settings.json` already existed on disk.
+    pub fn import_if_absent(&self, imported: HostSettings) -> Result<bool, String> {
+        if let Some(why) = &self.frozen {
+            return Err(format!("{why}; settings are not changed"));
+        }
+        let _guard = self.write.lock().expect("settings write");
+        if std::fs::symlink_metadata(&self.path).is_ok() {
+            return Ok(false);
+        }
+        if let Some(dir) = self.path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("settings not saved: {e}"))?;
+        }
+        let file = HostSettingsFile {
+            version: goat2_contracts::HOST_SETTINGS_FILE_VERSION,
+            settings: imported.clone(),
+        };
+        let bytes = serde_json::to_vec_pretty(&file).map_err(|e| e.to_string())?;
+        let tmp = self.path.with_extension(format!(
+            "json.tmp-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        if let Err(e) = write_synced_new(&tmp, &bytes) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("settings not saved: {e}"));
+        }
+        // Atomic no-clobber publish via hard_link (supported on Unix and Windows NTFS).
+        // If the filesystem cannot publish atomically without replacing (e.g. Unsupported),
+        // fail cleanly before creating the destination so we never leave a partial target file.
+        match std::fs::hard_link(&tmp, &self.path) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&tmp);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let _ = std::fs::remove_file(&tmp);
+                return Ok(false);
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(format!("settings not saved: {e}"));
+            }
+        }
+        #[cfg(unix)]
+        if let Some(dir) = self.path.parent()
+            && let Err(error) = std::fs::File::open(dir).and_then(|d| d.sync_all())
+        {
+            tracing::warn!(%error, "host settings imported, but the folder sync failed");
+        }
+        self.current.send_replace(imported);
+        Ok(true)
+    }
 }
 
 fn read(bytes: &[u8]) -> (HostSettings, Option<String>) {
@@ -113,6 +167,29 @@ fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut file = std::fs::File::create(path)?;
     file.write_all(bytes)?;
     file.sync_all()
+}
+
+fn write_synced_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(err);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -324,7 +324,7 @@ fn orphan_git_deadline(data_dir: &Path) -> std::time::Duration {
 
 /// Keep interrupted admissions available for retry for a day. Startup removes only expired,
 /// cardless fork admissions whose snapshot still has the object the admission published.
-pub(crate) async fn cleanup_orphan_forks(host: &crate::core::Host) {
+pub async fn cleanup_orphan_forks(host: &crate::core::Host) {
     use sha2::{Digest, Sha256};
     #[cfg(test)]
     {
@@ -691,12 +691,14 @@ async fn cleanup_unreferenced_refs(host: &crate::core::Host) -> (usize, usize) {
                 skipped += 1;
                 continue;
             }
-            match referenced_snapshots(&host.inner.opts.data_dir, None) {
-                Ok(refs) if !refs.contains(reference) => {}
-                _ => {
-                    skipped += 1;
-                    continue;
-                }
+            if !crate::dev_import::snapshot_ref_unreferenced_across_homes(
+                &host.inner.opts.data_dir,
+                host.inner.opts.dev_data_dir.as_deref(),
+                reference,
+                |dir| referenced_snapshots(dir, None),
+            ) {
+                skipped += 1;
+                continue;
             }
             drop(_admission);
             let delete_args = repository_git_args(&root, &["update-ref", "-d", reference, oid]);

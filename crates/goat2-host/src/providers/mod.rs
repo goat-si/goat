@@ -1635,6 +1635,97 @@ impl Providers {
         Ok(())
     }
 
+    /// Import sanitized `ProviderInstance` entries into `<dataDir>/provider-instances.json` only
+    /// when no `provider-instances.json` file exists yet on disk (never overwriting an existing
+    /// file, never importing secrets or provider login homes).
+    ///
+    /// Returns `Ok(Some(imported_count))` if written and published, or `Ok(None)` if
+    /// `provider-instances.json` already existed.
+    pub fn import_if_absent(
+        &self,
+        host: &Host,
+        imported: Vec<ProviderInstance>,
+    ) -> Result<Option<u32>, ProviderRefusal> {
+        let _writer = self.writer.lock().expect("provider settings writer");
+        if std::fs::symlink_metadata(&self.path).is_ok() {
+            return Ok(None);
+        }
+        let imported_count = u32::try_from(imported.len()).unwrap_or(u32::MAX);
+        let mut next_instances = imported;
+        // Keep a default instance for every built-in factory not explicitly listed in Dev.
+        for driver in self.factories.keys() {
+            if !next_instances.iter().any(|i| &i.instance_id == driver) {
+                next_instances.push(ProviderInstance {
+                    instance_id: driver.clone(),
+                    driver: driver.clone(),
+                    enabled: true,
+                    ..Default::default()
+                });
+            }
+        }
+        let (secrets, version) = {
+            let state = self.state.lock().expect("providers");
+            (state.secrets.clone(), state.settings_version)
+        };
+        let wrote = settings::save_private_if_absent(&self.path, &next_instances)
+            .map_err(|e| ProviderRefusal::Internal(format!("provider instances not saved: {e}")))?;
+        if !wrote {
+            return Ok(None);
+        }
+        let refresh_targets = {
+            let mut state = self.state.lock().expect("providers");
+            self.apply_settings(&mut state, version, next_instances.clone(), secrets);
+            for instance in &next_instances {
+                invalidate_probes(&mut state, &instance.instance_id);
+                if instance.driver == ACP_REGISTRY
+                    && let Some(registry) = self.registry.get()
+                {
+                    registry.sync_instance(instance);
+                }
+                if instance.driver == crate::engine::acp::ANTIGRAVITY {
+                    crate::engine::acp::update_antigravity_auth(
+                        &self.data_dir,
+                        &instance.instance_id,
+                        &instance.config,
+                    );
+                }
+                if !instance.enabled {
+                    state.probes.insert(
+                        instance.instance_id.clone(),
+                        status_only(ServerProviderState::Disabled, "Turned off in settings."),
+                    );
+                    if instance.driver == ACP_REGISTRY {
+                        self.forget_registry_sign_in(&mut state, instance);
+                    }
+                } else {
+                    state.probes.insert(
+                        instance.instance_id.clone(),
+                        status_only(ServerProviderState::Warning, CHECKING),
+                    );
+                }
+            }
+            if self.initial_probe.load(std::sync::atomic::Ordering::SeqCst) {
+                self.begin_refresh_locked(&mut state, None).ok()
+            } else {
+                None
+            }
+        };
+        self.publish(host);
+        if let Some(targets) = refresh_targets
+            && !targets.is_empty()
+        {
+            let host_clone = host.clone();
+            tokio::spawn(async move {
+                host_clone
+                    .inner
+                    .providers
+                    .probe_targets(&host_clone, targets, None, ProbeOptions::default())
+                    .await;
+            });
+        }
+        Ok(Some(imported_count))
+    }
+
     /// Delete a user-added provider instance (extra account or ACP agent), its stored config and
     /// environment secrets, and its GOAT-owned per-instance credential/home files. Refuses
     /// deleting built-in default instances (where `driver != "acpRegistry"` and

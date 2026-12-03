@@ -3541,7 +3541,9 @@ fn execute_part(frame: &Command) -> u8 {
         Command::SshHostPrepare { .. }
         | Command::FleetUpdateCheck { .. }
         | Command::FleetUpdateApply { .. }
-        | Command::OpencodexSync { .. } => 13,
+        | Command::OpencodexSync { .. }
+        | Command::ImportFromDev { .. }
+        | Command::DismissDevImportOffer { .. } => 13,
     }
 }
 
@@ -3997,6 +3999,42 @@ async fn execute_13(host: &Host, frame: Command) -> Executed {
                 opencodex_sync: Some(Box::new(result)),
                 ..CommandValue::default()
             })
+        }
+        Command::ImportFromDev { .. } => {
+            let host_clone = host.clone();
+            let result = tokio::task::spawn_blocking(move || host_clone.import_from_dev())
+                .await
+                .map_err(|e| command_error(Reason::Internal, format!("dev import join: {e}")))?;
+            match result {
+                Ok(report) => Ok(CommandValue {
+                    dev_import: Some(report),
+                    ..CommandValue::default()
+                }),
+                Err(crate::dev_import::DevImportError::Unavailable(msg)) => {
+                    Err(Refused::passing(Reason::NotAvailable, msg))
+                }
+                Err(crate::dev_import::DevImportError::Internal(msg)) => {
+                    Err(Refused::passing(Reason::Internal, msg))
+                }
+            }
+        }
+        Command::DismissDevImportOffer { .. } => {
+            let host_clone = host.clone();
+            let result = tokio::task::spawn_blocking(move || host_clone.dismiss_dev_import_offer())
+                .await
+                .map_err(|e| command_error(Reason::Internal, format!("dev import dismiss: {e}")))?;
+            match result {
+                Ok(()) => Ok(CommandValue {
+                    accepted: Some(true),
+                    ..CommandValue::default()
+                }),
+                Err(crate::dev_import::DevImportError::Unavailable(msg)) => {
+                    Err(Refused::passing(Reason::NotAvailable, msg))
+                }
+                Err(crate::dev_import::DevImportError::Internal(msg)) => {
+                    Err(Refused::passing(Reason::Internal, msg))
+                }
+            }
         }
         _ => Err(command_error(Reason::InvalidRequest, "unexpected fleet updater command").into()),
     }
@@ -8041,6 +8079,10 @@ impl WsHost for Host {
             screen_relay_ready: self.inner.screen_relay.serves()
                 && self.inner.screen_relay.is_attached(),
         })
+    }
+
+    fn dev_import_status(&self) -> Option<goat2_contracts::DevImportStatus> {
+        Host::dev_import_status(self)
     }
 
     fn watch_host_status(&self) -> Option<tokio::sync::watch::Receiver<u64>> {

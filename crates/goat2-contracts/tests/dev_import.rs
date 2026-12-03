@@ -1,0 +1,124 @@
+use goat2_contracts::{
+    ClientFrame, CommandValue, DevImportReport, DevImportSectionStatus, DevImportStatus,
+    HostAdmission, HostDiskPressure, HostFrame, HostPressure, HostPressureLevel, codegen,
+};
+use serde_json::json;
+
+#[test]
+fn dev_import_client_frames_are_closed_and_round_trip() {
+    let schema = codegen::schema_value::<ClientFrame>();
+    let validator = jsonschema::validator_for(&schema).expect("compile ClientFrame schema");
+
+    for frame_type in ["import_from_dev", "dismiss_dev_import_offer"] {
+        let valid = json!({
+            "type": frame_type,
+            "reqId": "r1",
+            "clientRequestId": "c1",
+        });
+        assert!(
+            validator.is_valid(&valid),
+            "schema must accept {frame_type}: {valid}"
+        );
+        let decoded: ClientFrame = serde_json::from_value(valid.clone()).expect("decode frame");
+        assert_eq!(decoded.client_request_id(), Some("c1"));
+        assert_eq!(serde_json::to_value(&decoded).unwrap(), valid);
+
+        // Closed frame rejects unknown fields.
+        let extra = json!({
+            "type": frame_type,
+            "reqId": "r1",
+            "clientRequestId": "c1",
+            "sourceDir": "/etc/passwd",
+        });
+        assert!(
+            !validator.is_valid(&extra),
+            "schema must reject extra field on {frame_type}"
+        );
+        assert!(
+            serde_json::from_value::<ClientFrame>(extra).is_err(),
+            "serde must reject extra field on {frame_type}"
+        );
+    }
+}
+
+#[test]
+fn dev_import_status_and_report_are_absent_only_and_round_trip() {
+    let host_schema = codegen::schema_value::<HostFrame>();
+    let host_validator = jsonschema::validator_for(&host_schema).expect("compile HostFrame schema");
+
+    let status_frame = HostFrame::HostStatus {
+        sub_id: "hs-1".into(),
+        pressure: HostPressure {
+            level: HostPressureLevel::Ok,
+            since: "2026-12-03T00:00:00Z".into(),
+            reasons: vec![],
+            load_per_core: None,
+            event_loop_delay_ms: None,
+        },
+        disk: HostDiskPressure {
+            level: HostPressureLevel::Ok,
+            since: "2026-12-03T00:00:00Z".into(),
+            available_bytes: 100,
+            total_bytes: 200,
+        },
+        admission: HostAdmission {
+            running: 0,
+            waiting: 0,
+            waiting_thread_ids: vec![],
+            max_runs: None,
+        },
+        phones: None,
+        workspace_files_thread_scope: false,
+        remote_mark_read: false,
+        keep_awake_while_agents_work: false,
+        computer_use_apps: false,
+        desktop_apps: false,
+        computer_use_permissions: false,
+        computer_use_permission_guide: false,
+        screen_relay: false,
+        screen_relay_ready: false,
+        forge: false,
+        secrets: false,
+        remote_thread_context: false,
+        dev_import: Some(DevImportStatus {
+            available: true,
+            offer_prompt: true,
+        }),
+    };
+    let status_json = serde_json::to_value(&status_frame).unwrap();
+    assert!(host_validator.is_valid(&status_json), "{status_json}");
+    let decoded_status: HostFrame = serde_json::from_value(status_json.clone()).unwrap();
+    assert_eq!(decoded_status, status_frame);
+
+    // Null devImport is rejected (absent-only).
+    let mut null_status = status_json.clone();
+    null_status["devImport"] = json!(null);
+    assert!(serde_json::from_value::<HostFrame>(null_status).is_err());
+
+    // Report inside command_result round-trips and rejects null.
+    let report = DevImportReport {
+        settings: DevImportSectionStatus::Imported,
+        provider_instances: DevImportSectionStatus::SkippedExisting,
+        provider_instances_imported: 0,
+        projects: DevImportSectionStatus::Imported,
+        projects_imported: 3,
+        projects_skipped: 1,
+        approved_setup_scripts: DevImportSectionStatus::NotFound,
+        approved_setup_scripts_imported: 0,
+    };
+    let result_frame = HostFrame::command_ok(
+        "r1",
+        CommandValue {
+            dev_import: Some(report.clone()),
+            ..Default::default()
+        },
+    );
+    let result_json = serde_json::to_value(&result_frame).unwrap();
+    assert!(host_validator.is_valid(&result_json), "{result_json}");
+    let decoded_result: HostFrame = serde_json::from_value(result_json.clone()).unwrap();
+    assert_eq!(decoded_result, result_frame);
+
+    let mut null_report = result_json;
+    null_report["value"]["devImport"] = json!(null);
+    assert!(serde_json::from_value::<HostFrame>(null_report).is_err());
+}

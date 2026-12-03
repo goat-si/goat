@@ -68,6 +68,7 @@ import { useMemoryDreamReview } from "./settings/memory/useMemoryDreamReview.ts"
 import { RouteSuspenseFallback } from "./components/RouteSuspenseFallback.tsx";
 import { hasChunkReloadGuard, LazyRouteBoundary, LazyRouteLoaded, workspaceRecoveryRoute } from "./components/LazyRouteBoundary.tsx";
 import { RootErrorBoundary } from "./components/RootErrorBoundary.tsx";
+import { DevImportOfferBanner } from "./onboarding/DevImportOfferBanner.tsx";
 import { useRemoteReadSync } from "./threads/useRemoteReadSync.ts";
 
 const SettingsRouteContent = lazy(() => import("./settings/SettingsRouteContent.tsx").then((m) => ({ default: m.SettingsRouteContent })));
@@ -890,6 +891,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       {ui.mode === "settings"
         ? <RootErrorBoundary key="settings" route={recoveryRoute}>{screen}</RootErrorBoundary>
         : <LazyRouteBoundary route={recoveryRoute}>{screen}<LazyRouteLoaded route={recoveryRoute} /></LazyRouteBoundary>}
+      {!scene ? <DevImportOfferBanner /> : null}
       {commandPalette}
       <V1Boundary style={{ display: "contents", ["--workspace-topbar-height" as string]: "28px" }}>
         {sharedSidebarWidth.probe}

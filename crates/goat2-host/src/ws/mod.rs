@@ -2063,53 +2063,61 @@ async fn host_status(
     tx: Tx,
     sub_id: String,
 ) {
-    let mut last = None;
+    let mut last: Option<(
+        crate::api::HostStatusValue,
+        Option<goat2_contracts::DevImportStatus>,
+    )> = None;
     loop {
         rx.borrow_and_update();
-        if let Some(value) = host.host_status()
-            && last.as_ref() != Some(&value)
-        {
-            send(
-                &tx,
-                HostFrame::HostStatus {
-                    sub_id: sub_id.clone(),
-                    pressure: value.pressure.clone(),
-                    disk: value.disk.clone(),
-                    admission: value.admission.clone(),
-                    // R-D phones: present when this host keeps a phone list, the same test subscribe_phones uses;
-                    // without it the desktop's Settings > Devices pairing section stays Planned (apps/web DevicesSection).
-                    phones: host.phones().map(|_| goat2_contracts::PhoneCapacity {
-                        max: goat2_contracts::MAX_PHONES as u8,
-                    }),
-                    workspace_files_thread_scope: true,
-                    remote_mark_read: true,
-                    // v1 KeepAwake.ts:27: capability depends on the host platform.
-                    keep_awake_while_agents_work: crate::keep_awake::supports_keep_awake(
-                        std::env::consts::OS,
-                    ),
-                    // C5-47: true when this host runs the real computer-use engine.
-                    computer_use_apps: host.serves_computer_use_apps(),
-                    // G37: true when this host answers zero-prompt list_desktop_apps.
-                    desktop_apps: host.serves_desktop_apps(),
-                    // C5-38: where the host answers computer_use_permissions (crate::cua::status).
-                    computer_use_permissions: host.serves_computer_use_permissions(),
-                    // C5-44: macOS, relay served and a desktop that listed "permission_guide"
-                    // attached (attach and detach wake this feed).
-                    computer_use_permission_guide: host
-                        .screen_relay()
-                        .is_some_and(|relay| relay.serves_permission_guide()),
-                    // P3-S: the desktop attaches only when this host serves the relay (the switch).
-                    screen_relay: host.screen_relay().is_some_and(|relay| relay.serves()),
-                    screen_relay_ready: value.screen_relay_ready,
-                    // P3-G: forge/PR capability switch (true when this host has a forge service).
-                    forge: host.serves_forge(),
-                    // CORE-P6-SECRETS-FIX: managed secrets vault capability switch.
-                    secrets: host.serves_secrets(),
-                    // CQ remote @thread context resolution capability.
-                    remote_thread_context: host.serves_remote_thread_context(),
-                },
-            );
-            last = Some(value);
+        if let Some(value) = host.host_status() {
+            let dev_import = host.dev_import_status();
+            let current = (value, dev_import);
+            if last.as_ref() != Some(&current) {
+                let (value, dev_import) = &current;
+                send(
+                    &tx,
+                    HostFrame::HostStatus {
+                        sub_id: sub_id.clone(),
+                        pressure: value.pressure.clone(),
+                        disk: value.disk.clone(),
+                        admission: value.admission.clone(),
+                        // R-D phones: present when this host keeps a phone list, the same test subscribe_phones uses;
+                        // without it the desktop's Settings > Devices pairing section stays Planned (apps/web DevicesSection).
+                        phones: host.phones().map(|_| goat2_contracts::PhoneCapacity {
+                            max: goat2_contracts::MAX_PHONES as u8,
+                        }),
+                        workspace_files_thread_scope: true,
+                        remote_mark_read: true,
+                        // v1 KeepAwake.ts:27: capability depends on the host platform.
+                        keep_awake_while_agents_work: crate::keep_awake::supports_keep_awake(
+                            std::env::consts::OS,
+                        ),
+                        // C5-47: true when this host runs the real computer-use engine.
+                        computer_use_apps: host.serves_computer_use_apps(),
+                        // G37: true when this host answers zero-prompt list_desktop_apps.
+                        desktop_apps: host.serves_desktop_apps(),
+                        // C5-38: where the host answers computer_use_permissions (crate::cua::status).
+                        computer_use_permissions: host.serves_computer_use_permissions(),
+                        // C5-44: macOS, relay served and a desktop that listed "permission_guide"
+                        // attached (attach and detach wake this feed).
+                        computer_use_permission_guide: host
+                            .screen_relay()
+                            .is_some_and(|relay| relay.serves_permission_guide()),
+                        // P3-S: the desktop attaches only when this host serves the relay (the switch).
+                        screen_relay: host.screen_relay().is_some_and(|relay| relay.serves()),
+                        screen_relay_ready: value.screen_relay_ready,
+                        // P3-G: forge/PR capability switch (true when this host has a forge service).
+                        forge: host.serves_forge(),
+                        // CORE-P6-SECRETS-FIX: managed secrets vault capability switch.
+                        secrets: host.serves_secrets(),
+                        // CQ remote @thread context resolution capability.
+                        remote_thread_context: host.serves_remote_thread_context(),
+                        // N10 Dev-to-Nightly/Release import offer (owner sessions: local UI + owner-paired Pen).
+                        dev_import: dev_import.clone(),
+                    },
+                );
+                last = Some(current);
+            }
         }
         if rx.changed().await.is_err() {
             return;

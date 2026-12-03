@@ -26,7 +26,7 @@ import { FakeFleetUpdateController, type FleetUpdateCheckResult } from "./fleetU
 import type { ComposerSkillEntry } from "../composer/composerCatalogTypes.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
 import type {
-  BotProfile, CheckpointRevertResult, ClientFrame, CommandResult, CommandValue, DesktopAppsListing, GlobalSkillEntry, HostFrame, HostSettings, LogLine, McpSecretSlot, McpServerConfig, ThreadCard, TurnItem, UsageLedgerAggregate, UsageLedgerBucket, UsageLedgerSnapshot,
+  BotProfile, CheckpointRevertResult, ClientFrame, CommandResult, CommandValue, DesktopAppsListing, DevImportReport, DevImportStatus, GlobalSkillEntry, HostFrame, HostSettings, LogLine, McpSecretSlot, McpServerConfig, ThreadCard, TurnItem, UsageLedgerAggregate, UsageLedgerBucket, UsageLedgerSnapshot,
 } from "./wire.ts";
 
 type FakeCommandFrame = Extract<ClientFrame, { reqId: string; clientRequestId: string }>;
@@ -484,7 +484,15 @@ export class FakeHost implements Transport {
       ...(this.desktopAppsListing !== null ? { desktopApps: true } : {}),
       ...(this.appearanceSyncSupported ? { appearanceSync: true } : {}),
       ...(this.managedSecrets !== null ? { secrets: true } : {}),
+      ...(this.devImportStatus !== null ? { devImport: this.devImportStatus } : {}),
       remoteThreadContext: true } as HostFrame);
+  }
+  private devImportStatus: DevImportStatus | null = null;
+  private devImportReport: DevImportReport | null = null;
+  enableDevImportScene(status: DevImportStatus, report?: DevImportReport) {
+    this.devImportStatus = { ...status };
+    this.devImportReport = report ? { ...report } : null;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
   private managedSecrets: ManagedSecretEntry[] | null = null;
   private managedSecretSeq = 0;
@@ -2604,6 +2612,32 @@ export class FakeHost implements Transport {
         if (idx === -1) return this.unavailable("not_found", "not_found", `Secret "${frame.id}" not found.`);
         this.managedSecrets.splice(idx, 1);
         return this.ok({ revokedSecretId: frame.id });
+      }
+      case "import_from_dev": {
+        if (this.devImportStatus === null || !this.devImportStatus.available) {
+          return this.unavailable("not_available", "unavailable", "Import from GOAT 2 (Dev) is not available on this host.");
+        }
+        this.devImportStatus = { ...this.devImportStatus, offerPrompt: false };
+        for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+        const report: DevImportReport = this.devImportReport ?? {
+          settings: "imported",
+          providerInstances: "imported",
+          providerInstancesImported: 2,
+          projects: "imported",
+          projectsImported: 1,
+          projectsSkipped: 0,
+          approvedSetupScripts: "not_found",
+          approvedSetupScriptsImported: 0,
+        };
+        return this.ok({ devImport: { ...report } });
+      }
+      case "dismiss_dev_import_offer": {
+        if (this.devImportStatus === null) {
+          return this.unavailable("not_available", "unavailable", "Import from GOAT 2 (Dev) is not available on this host.");
+        }
+        this.devImportStatus = { ...this.devImportStatus, offerPrompt: false };
+        for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+        return this.ok({ accepted: true });
       }
     }
   }

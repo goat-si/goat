@@ -10,6 +10,7 @@ import type { CommandError } from "./CommandError.ts";
 import type { CommandValue } from "./CommandValue.ts";
 import type { ContentStreamKind } from "./ContentStreamKind.ts";
 import type { DecisionItem } from "./DecisionItem.ts";
+import type { DevImportStatus } from "./DevImportStatus.ts";
 import type { DiffList } from "./DiffList.ts";
 import type { DiffPatch } from "./DiffPatch.ts";
 import type { Epoch } from "./Epoch.ts";
@@ -129,7 +130,12 @@ secrets?: boolean,
  * (`ComposerContextRecord::Thread.machine`) through cross-host peer reads. Omitted when
  * false, as a host before this field sends.
  */
-remoteThreadContext?: boolean, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string, providers: Array<ServerProviderEntry>,
+remoteThreadContext?: boolean,
+/**
+ * Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with
+ * importable state. Absent on Dev hosts or when no Dev data dir exists.
+ */
+devImport?: DevImportStatus, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string, providers: Array<ServerProviderEntry>,
 /**
  * True when this host can move a started thread to another provider instance (G16,
  * `provider.switched`). A UI offers the switch only when this is true AND both

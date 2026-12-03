@@ -1434,6 +1434,103 @@ impl Projects {
             }
         }
     }
+    /// Atomically import a batch of freshly re-registered projects into `projects.json` ONLY when
+    /// no `projects.json` exists yet on disk and the in-memory store has no rows.
+    ///
+    /// Holds `self.op_lock()` across the check and atomic no-clobber write (`hard_link`), so a
+    /// concurrent MCP/UI `project.create` can never be overwritten or raced.
+    /// Returns `Ok(true)` if written and published, `Ok(false)` if `projects.json` already existed.
+    pub fn import_if_absent(&self, mut rows: Vec<Project>) -> Result<bool, ProjectsError> {
+        let _op = self.op_lock();
+        let mut file = self.lock();
+        if !file.projects.is_empty() || fs::symlink_metadata(&self.options.path).is_ok() {
+            return Ok(false);
+        }
+        sort_rows(&mut rows);
+        let staged = ProjectsFile {
+            version: PROJECTS_FILE_VERSION,
+            projects: rows,
+            receipts: Vec::new(),
+        };
+        let fail = |detail: String| ProjectsError::Operation {
+            operation: "import-projects",
+            project_id: None,
+            detail,
+        };
+        let mut bytes = serde_json::to_vec_pretty(&staged).map_err(|e| fail(e.to_string()))?;
+        bytes.push(b'\n');
+        let dir = self
+            .options
+            .path
+            .parent()
+            .ok_or_else(|| fail("projects.json has no parent directory".to_owned()))?;
+        let name = self
+            .options
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| fail("projects.json has no UTF-8 file name".to_owned()))?;
+        let tmp = dir.join(format!(
+            ".{name}.tmp-{}-{}",
+            std::process::id(),
+            random_hex(8)
+        ));
+        let write_new = |dest: &Path| -> io::Result<()> {
+            fs::create_dir_all(dir)?;
+            let mut opts = OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut f = opts.open(dest)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                f.set_permissions(fs::Permissions::from_mode(0o600))?;
+            }
+            let res = (|| -> io::Result<()> {
+                f.write_all(&bytes)?;
+                if self.options.fsync {
+                    f.sync_all()?;
+                }
+                Ok(())
+            })();
+            if let Err(err) = res {
+                drop(f);
+                let _ = fs::remove_file(dest);
+                return Err(err);
+            }
+            Ok(())
+        };
+        if let Err(err) = write_new(&tmp) {
+            let _ = fs::remove_file(&tmp);
+            return Err(fail(err.to_string()));
+        }
+        match fs::hard_link(&tmp, &self.options.path) {
+            Ok(()) => {
+                let _ = fs::remove_file(&tmp);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                let _ = fs::remove_file(&tmp);
+                return Ok(false);
+            }
+            Err(err) => {
+                let _ = fs::remove_file(&tmp);
+                return Err(fail(err.to_string()));
+            }
+        }
+        if self.options.fsync {
+            #[cfg(unix)]
+            if let Err(err) = fs::File::open(dir).and_then(|d| d.sync_all()) {
+                tracing::warn!(%err, "imported projects.json, but folder sync failed");
+            }
+        }
+        self.live.send_replace(live_rows(&staged));
+        *file = staged;
+        Ok(true)
+    }
 }
 
 /// v1 inferProjectTitleFromPath (packages/client-runtime/src/state/projects.ts:149-157 @ 916b5ccc1b2): the

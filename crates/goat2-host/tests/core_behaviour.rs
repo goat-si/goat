@@ -4343,13 +4343,13 @@ async fn a_malformed_sign_in_link_is_not_attached() {
 async fn a_failed_settings_save_changes_nothing() {
     let t = setup(manual()).await;
     eventually_provider(&t, |_| true).await;
-    // The temporary file cannot be created: a folder is in its place.
+    // The destination cannot be replaced: a folder is in its place.
     std::fs::create_dir(
         t._dir
             .as_ref()
             .unwrap()
             .path()
-            .join("provider-instances.json.tmp"),
+            .join("provider-instances.json"),
     )
     .unwrap();
     let refused = t

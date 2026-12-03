@@ -874,7 +874,14 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::ListScheduledTasks { .. }
         | ClientFrame::RunScheduledTask { .. }
         // Allowed: emergency computer-use stop from a paired phone (resume stays desktop-only)
-        | ClientFrame::StopComputerUse { .. } => true,
+        | ClientFrame::StopComputerUse { .. }
+        // Allowed for owner-paired devices (v1 AuthStandardClientScopes -> AuthSettingsWriteScope
+        // `"settings:write"`, plus AuthProvidersManageScope `"providers:manage"` for provider
+        // instances; apps/server/src/auth/RpcAuthorization.ts:157,401-409 @ 916b5ccc1b2).
+        // Below-owner trust levels (unlisted/revoked pairings) fail closed at Pen delivery;
+        // MCP agents remain refused.
+        | ClientFrame::ImportFromDev { .. }
+        | ClientFrame::DismissDevImportOffer { .. } => true,
 
         // Allowed on phone socket ONLY when toggling `enabled` and leaving every other mutable
         // field omitted. Destructure every field explicitly (no `..`) so any newly added field

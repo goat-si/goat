@@ -9871,6 +9871,58 @@
         "clientRequestId"
       ],
       "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Owner session (local UI or owner-paired Pen device; v1 `AuthStandardClientScopes` ->\n`settings:write`, plus `providers:manage` for provider-instance writes; refused for MCP\nagents and below-owner trust levels): import non-secret settings, provider instances,\nre-registered projects, and approved setup scripts from a local GOAT 2 (Dev) data dir\nwithout touching the source or overwriting existing files.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "import_from_dev",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Owner session (local UI or owner-paired Pen device; v1 `AuthStandardClientScopes` ->\n`settings:write`; refused for MCP agents and below-owner trust levels): dismiss the\none-time first-run offer to import settings from GOAT 2 (Dev).",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "dismiss_dev_import_offer",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
     }
   ],
   "title": "ClientFrame"

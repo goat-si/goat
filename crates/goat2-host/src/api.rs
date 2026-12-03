@@ -499,6 +499,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn host_status(&self) -> Option<HostStatusValue> {
         None
     }
+    /// Dev-to-Nightly/Release import availability and one-time prompt state; served on owner
+    /// sessions (local UI and owner-paired Pen sockets).
+    fn dev_import_status(&self) -> Option<goat2_contracts::DevImportStatus> {
+        None
+    }
     /// True when this host answers `computer_use_permissions` (C5-38): sent as
     /// `host_status.computerUsePermissions`.
     fn serves_computer_use_permissions(&self) -> bool {

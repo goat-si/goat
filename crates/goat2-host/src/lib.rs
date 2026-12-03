@@ -33,6 +33,7 @@ pub mod control_plane;
 pub mod core;
 pub mod cua;
 pub mod cursor;
+pub mod dev_import;
 pub mod diagnostics;
 pub mod engine;
 pub mod files;

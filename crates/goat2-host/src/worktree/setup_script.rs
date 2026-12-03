@@ -760,6 +760,11 @@ struct ApprovedScriptDigestsFile {
     version: u32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     goat_json_seeded: bool,
+    /// True ONLY on a brand-new host whose one-time startup migration wrote a 0-entry file with
+    /// no prior store and no seeded projects. Any approval, revocation, edit, or Dev import clears
+    /// this to `false` so revoked approvals can never be restored by a later Dev import.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    startup_seeded_empty: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     projects: BTreeMap<String, BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -771,6 +776,7 @@ struct ApprovedScriptDigestsFile {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ApprovedScriptDigests {
     goat_json_seeded: bool,
+    startup_seeded_empty: bool,
     projects: BTreeMap<String, BTreeMap<String, String>>,
     scripts: BTreeMap<String, String>,
 }
@@ -800,6 +806,7 @@ impl ApprovedScriptDigests {
         script_name: impl Into<String>,
         sha256_hex: impl Into<String>,
     ) {
+        self.startup_seeded_empty = false;
         let key = project_root_key(project_root);
         self.projects
             .entry(key)
@@ -816,6 +823,9 @@ impl ApprovedScriptDigests {
             .is_some_and(|scripts| scripts.remove(script_name).is_some());
         if self.projects.get(&key).is_some_and(BTreeMap::is_empty) {
             self.projects.remove(&key);
+        }
+        if removed {
+            self.startup_seeded_empty = false;
         }
         removed
     }
@@ -856,6 +866,7 @@ impl ApprovedScriptDigests {
 
     /// Computes and approves the command-only SHA-256 digest of `script`, returning the digest.
     pub fn approve_script(&mut self, script: &ProjectScriptSpec) -> String {
+        self.startup_seeded_empty = false;
         let digest = compute_script_sha256(script);
         self.scripts.insert(script.name.clone(), digest.clone());
         digest
@@ -867,13 +878,18 @@ impl ApprovedScriptDigests {
         script_name: impl Into<String>,
         sha256_hex: impl Into<String>,
     ) {
+        self.startup_seeded_empty = false;
         self.scripts
             .insert(script_name.into(), sha256_hex.into().to_ascii_lowercase());
     }
 
     /// Removes command-only approval for `script_name`.
     pub fn revoke_script(&mut self, script_name: &str) -> bool {
-        self.scripts.remove(script_name).is_some()
+        let removed = self.scripts.remove(script_name).is_some();
+        if removed {
+            self.startup_seeded_empty = false;
+        }
+        removed
     }
 
     /// Returns the command-only approved digest for `script_name`, if present.
@@ -895,8 +911,13 @@ impl ApprovedScriptDigests {
                 });
             }
         };
+        Self::parse_bytes(&bytes, &path).map(Some)
+    }
+
+    /// Parses and validates the JSON contents of an `approved-setup-scripts.json` file.
+    pub fn parse_bytes(bytes: &[u8], path: &Path) -> Result<Self, ScriptDigestError> {
         let parsed: ApprovedScriptDigestsFile =
-            serde_json::from_slice(&bytes).map_err(|err| ScriptDigestError::StoreUnreadable {
+            serde_json::from_slice(bytes).map_err(|err| ScriptDigestError::StoreUnreadable {
                 detail: format!("invalid JSON in {}: {err}", path.display()),
             })?;
         if parsed.version != APPROVED_SETUP_SCRIPTS_VERSION {
@@ -940,11 +961,24 @@ impl ApprovedScriptDigests {
             }
             scripts.insert(name, normalized);
         }
-        Ok(Some(Self {
+        Ok(Self {
             goat_json_seeded: parsed.goat_json_seeded,
+            startup_seeded_empty: parsed.startup_seeded_empty
+                && projects.is_empty()
+                && scripts.is_empty(),
             projects,
             scripts,
-        }))
+        })
+    }
+
+    /// Retains only project approvals whose key satisfies `predicate`.
+    pub fn retain_projects(&mut self, mut predicate: impl FnMut(&str) -> bool) {
+        self.projects.retain(|key, _| predicate(key));
+    }
+
+    /// Total number of approved project script/hook digests and global script digests.
+    pub fn entry_count(&self) -> usize {
+        self.projects.values().map(BTreeMap::len).sum::<usize>() + self.scripts.len()
     }
 
     /// Loads `<data_dir>/approved-setup-scripts.json`. A missing file yields an empty approval
@@ -954,7 +988,7 @@ impl ApprovedScriptDigests {
         Ok(Self::load_from_data_dir_optional(data_dir)?.unwrap_or_default())
     }
 
-    /// Atomically persists `<data_dir>/approved-setup-scripts.json` via write-and-rename.
+    /// Atomically persists `<data_dir>/approved-setup-scripts.json` via write-and-rename (0600 on Unix).
     pub fn save_to_data_dir(&self, data_dir: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(data_dir)?;
         let path = data_dir.join(APPROVED_SETUP_SCRIPTS_FILE);
@@ -966,16 +1000,26 @@ impl ApprovedScriptDigests {
         let payload = ApprovedScriptDigestsFile {
             version: APPROVED_SETUP_SCRIPTS_VERSION,
             goat_json_seeded: self.goat_json_seeded,
+            startup_seeded_empty: self.startup_seeded_empty && self.entry_count() == 0,
             projects: self.projects.clone(),
             scripts: self.scripts.clone(),
         };
         let mut bytes = serde_json::to_vec_pretty(&payload)?;
         bytes.push(b'\n');
         let result = (|| -> std::io::Result<()> {
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)?;
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options.open(&tmp)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            }
             file.write_all(&bytes)?;
             file.sync_all()?;
             drop(file);
@@ -988,6 +1032,157 @@ impl ApprovedScriptDigests {
             let _ = std::fs::remove_file(&tmp);
         }
         result
+    }
+
+    /// Atomically persists `<data_dir>/approved-setup-scripts.json` (0600 on Unix) only if it does
+    /// not already exist on disk. Returns `Ok(true)` if written, `Ok(false)` if the file already existed.
+    pub fn save_to_data_dir_if_absent(&self, data_dir: &Path) -> std::io::Result<bool> {
+        std::fs::create_dir_all(data_dir)?;
+        let path = data_dir.join(APPROVED_SETUP_SCRIPTS_FILE);
+        if std::fs::symlink_metadata(&path).is_ok() {
+            return Ok(false);
+        }
+        let tmp = data_dir.join(format!(
+            ".{APPROVED_SETUP_SCRIPTS_FILE}.tmp-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let payload = ApprovedScriptDigestsFile {
+            version: APPROVED_SETUP_SCRIPTS_VERSION,
+            goat_json_seeded: self.goat_json_seeded,
+            startup_seeded_empty: self.startup_seeded_empty && self.entry_count() == 0,
+            projects: self.projects.clone(),
+            scripts: self.scripts.clone(),
+        };
+        let mut bytes = serde_json::to_vec_pretty(&payload)?;
+        bytes.push(b'\n');
+        let write_new = |dest: &Path| -> std::io::Result<()> {
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options.open(dest)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            }
+            if let Err(err) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
+                drop(file);
+                let _ = std::fs::remove_file(dest);
+                return Err(err);
+            }
+            Ok(())
+        };
+        if let Err(err) = write_new(&tmp) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err);
+        }
+        match std::fs::hard_link(&tmp, &path) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&tmp);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let _ = std::fs::remove_file(&tmp);
+                return Ok(false);
+            }
+            Err(err) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(err);
+            }
+        }
+        #[cfg(unix)]
+        if let Err(error) = std::fs::File::open(data_dir).and_then(|d| d.sync_all()) {
+            tracing::warn!(%error, "approved setup scripts imported, but the folder sync failed");
+        }
+        Ok(true)
+    }
+}
+
+/// Read `<data_dir>/approved-setup-scripts.json` without following symlinks and with a bounded
+/// size cap, returning `Ok(None)` if absent, `Ok(Some(digests))` if a regular valid file, or
+/// `Err(())` if symlink, non-regular, oversized, or unreadable (failing closed).
+fn load_existing_approvals_nofollow(data_dir: &Path) -> Result<Option<ApprovedScriptDigests>, ()> {
+    const MAX_BYTES: u64 = 16 * 1024 * 1024;
+    let path = data_dir.join(APPROVED_SETUP_SCRIPTS_FILE);
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(m) => m,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(()),
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(());
+    }
+    let mut open_opts = std::fs::OpenOptions::new();
+    open_opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open_opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = open_opts.open(&path).map_err(|_| ())?;
+    let opened = file.metadata().map_err(|_| ())?;
+    if !opened.is_file() || opened.len() > MAX_BYTES {
+        return Err(());
+    }
+    let mut buf = Vec::new();
+    std::io::Read::by_ref(&mut file)
+        .take(MAX_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| ())?;
+    if buf.len() as u64 > MAX_BYTES {
+        return Err(());
+    }
+    ApprovedScriptDigests::parse_bytes(&buf, &path)
+        .map(Some)
+        .map_err(|_| ())
+}
+
+/// Whether `<data_dir>/approved-setup-scripts.json` has already been configured, edited, imported,
+/// or had approvals revoked (or is non-regular / unreadable, failing closed).
+/// Only a missing file or a pristine empty startup seed (`startup_seeded_empty && entry_count == 0`)
+/// counts as unconfigured.
+pub fn has_existing_approved_setup_scripts(data_dir: &Path) -> bool {
+    match load_existing_approvals_nofollow(data_dir) {
+        Ok(None) => false,
+        Ok(Some(existing)) => !(existing.startup_seeded_empty && existing.entry_count() == 0),
+        Err(()) => true,
+    }
+}
+
+/// Persists validated approved setup scripts into `data_dir` only if
+/// `<data_dir>/approved-setup-scripts.json` is missing or is still a pristine startup-seeded empty
+/// file (`startup_seeded_empty && entry_count == 0`). Never overwrites user-configured, imported,
+/// edited, revoked-to-empty, unreadable, or symlink targets. Serialized with `APPROVAL_STORE_LOCK`.
+pub fn import_approved_setup_scripts_if_absent(
+    data_dir: &Path,
+    approved: &ApprovedScriptDigests,
+) -> Result<bool, ScriptDigestError> {
+    let _guard = APPROVAL_STORE_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let path = data_dir.join(APPROVED_SETUP_SCRIPTS_FILE);
+    let mut payload = approved.clone();
+    payload.goat_json_seeded = true;
+    payload.startup_seeded_empty = false;
+    match load_existing_approvals_nofollow(data_dir) {
+        Ok(None) => payload.save_to_data_dir_if_absent(data_dir).map_err(|err| {
+            ScriptDigestError::StoreUnreadable {
+                detail: format!("could not persist {}: {err}", path.display()),
+            }
+        }),
+        Ok(Some(existing)) if existing.startup_seeded_empty && existing.entry_count() == 0 => {
+            payload.save_to_data_dir(data_dir).map_err(|err| {
+                ScriptDigestError::StoreUnreadable {
+                    detail: format!("could not persist {}: {err}", path.display()),
+                }
+            })?;
+            Ok(true)
+        }
+        Ok(Some(_)) | Err(()) => Ok(false),
     }
 }
 
@@ -1070,6 +1265,9 @@ fn revoke_project_setup_scripts_in_memory(
     let before = entries.len();
     entries.retain(|name, _| is_hook_approval_key(name));
     let changed = entries.len() != before;
+    if changed {
+        approved.startup_seeded_empty = false;
+    }
     if entries.is_empty() {
         approved.projects.remove(&key);
     }
@@ -1274,6 +1472,8 @@ pub fn seed_existing_project_approvals_once(
     // neither the initial migration nor the one-time `goat.json` upgrade backfill can re-run on
     // later restarts or approve scripts written later by Bot MCP callers into `projects.json`.
     approved.goat_json_seeded = true;
+    approved.startup_seeded_empty =
+        !upgrade_goat_json_only && seeded == 0 && approved.entry_count() == 0;
     approved
         .save_to_data_dir(data_dir)
         .map_err(|err| ScriptDigestError::StoreUnreadable {

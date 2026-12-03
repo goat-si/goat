@@ -220,6 +220,9 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "sidecar_event_envelope" => roundtrip::<SidecarEventEnvelope>(value),
         "sidecar_outbound_message" => roundtrip::<SidecarOutboundMessage>(value),
         "sidecar_health_payload" => roundtrip::<SidecarHealthPayload>(value),
+        "dev_import_status" => roundtrip::<DevImportStatus>(value),
+        "dev_import_section_status" => roundtrip::<DevImportSectionStatus>(value),
+        "dev_import_report" => roundtrip::<DevImportReport>(value),
         _ => panic!("unknown root {root}"),
     }
 }
@@ -433,6 +436,9 @@ fn schema(root: &str) -> Value {
         "sidecar_event_envelope" => s!(SidecarEventEnvelope),
         "sidecar_outbound_message" => s!(SidecarOutboundMessage),
         "sidecar_health_payload" => s!(SidecarHealthPayload),
+        "dev_import_status" => s!(DevImportStatus),
+        "dev_import_section_status" => s!(DevImportSectionStatus),
+        "dev_import_report" => s!(DevImportReport),
         _ => panic!("unknown root {root}"),
     }
 }

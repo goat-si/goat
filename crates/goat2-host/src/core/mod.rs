@@ -319,6 +319,9 @@ pub struct HostOptions {
     /// tests and fake-engine runs never hit the network; enabled by `server::start` for real
     /// production hosts unless `GOAT2_MEMORY_AUTO_DOWNLOAD=0` or `GOAT2_OFFLINE=1`.
     pub memory_auto_download: bool,
+    /// Optional explicit override for the GOAT 2 (Dev) source data directory (used in tests;
+    /// `None` uses `GOAT2_DEV_DATA_DIR` or `~/.goat2-dev`).
+    pub dev_data_dir: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for HostOptions {
@@ -432,6 +435,7 @@ impl HostOptions {
             schedule_clock: None,
             browser_helper: None,
             memory_auto_download: false,
+            dev_data_dir: None,
         }
     }
 
@@ -882,6 +886,8 @@ pub(crate) struct Inner {
     /// The keyed-record store (`<dataDir>/mcp-keys/`), opened on first use and shared by the
     /// MCP router and the host's commands.
     keys: Mutex<Option<crate::mcp::keys::KeysHandle>>,
+    /// Serializes person-only Dev-to-Nightly/Release import and offer-dismiss writes.
+    pub(crate) dev_import_lock: Mutex<()>,
 }
 
 impl Inner {
@@ -1428,6 +1434,7 @@ impl Host {
                 merge_shutdown: tokio::sync::Notify::new(),
                 publish_order: Mutex::new(HashMap::new()),
                 keys: Mutex::new(None),
+                dev_import_lock: Mutex::new(()),
             }),
         };
         if let Some(desk) = &host.inner.opts.cua_desk {
@@ -4065,6 +4072,65 @@ impl Host {
     /// Wakes when admission changes or a pressure reading arrives.
     pub fn watch_admission(&self) -> tokio::sync::watch::Receiver<u64> {
         self.inner.sched.watch()
+    }
+
+    /// Wake `subscribe_host_status` subscribers after a host-status field changes.
+    pub fn notify_host_status(&self) {
+        self.inner.sched.touch();
+    }
+
+    /// Current Dev-to-Nightly/Release import availability and one-time prompt state.
+    pub fn dev_import_status(&self) -> Option<goat2_contracts::DevImportStatus> {
+        // Fresh hosts auto-create the default main GOAT bot thread at startup; only count
+        // user-created threads or a main bot thread with activity as non-fresh.
+        let has_threads = self.inner.store.cards().iter().any(|card| {
+            let is_untouched_default_main_bot = card.kind == goat2_contracts::ThreadKind::Bot
+                && card.bot_id.as_ref().map(|b| b.as_str()) == Some("goat")
+                && card.latest_user_message_at.is_none()
+                && card.active_run_id.is_none()
+                && card.latest_run_outcome.is_none()
+                && card.latest_run_completed_at.is_none()
+                && card.latest_answer_excerpt.is_empty();
+            !is_untouched_default_main_bot
+        });
+        crate::dev_import::status(
+            &self.inner.opts.data_dir,
+            self.inner.opts.dev_data_dir.as_deref(),
+            has_threads,
+        )
+    }
+
+    /// Person-only import from the local GOAT 2 (Dev) data directory.
+    pub fn import_from_dev(
+        &self,
+    ) -> Result<goat2_contracts::DevImportReport, crate::dev_import::DevImportError> {
+        let _guard = self
+            .inner
+            .dev_import_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let result = crate::dev_import::run_import(
+            self,
+            &self.inner.opts.data_dir,
+            self.inner.opts.dev_data_dir.as_deref(),
+        );
+        self.notify_host_status();
+        result
+    }
+
+    /// Person-only dismissal of the one-time first-run offer to import from GOAT 2 (Dev).
+    pub fn dismiss_dev_import_offer(&self) -> Result<(), crate::dev_import::DevImportError> {
+        let _guard = self
+            .inner
+            .dev_import_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        crate::dev_import::dismiss_offer(
+            &self.inner.opts.data_dir,
+            self.inner.opts.dev_data_dir.as_deref(),
+        )?;
+        self.notify_host_status();
+        Ok(())
     }
 
     /// Admitted runs include parked runs: they remain running in v1's activity projection.

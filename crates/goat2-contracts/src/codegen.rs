@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 201] = [
+pub const ROOTS: [&str; 204] = [
     "OwnerProfile",
     "AccountState",
     "EntitlementSnapshot",
@@ -230,6 +230,9 @@ pub const ROOTS: [&str; 201] = [
     "SidecarEventEnvelope",
     "SidecarOutboundMessage",
     "SidecarHealthPayload",
+    "DevImportStatus",
+    "DevImportSectionStatus",
+    "DevImportReport",
 ];
 
 const HEADER: &str =
@@ -527,6 +530,9 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<SidecarEventEnvelope>(&cfg)?;
         export::<SidecarOutboundMessage>(&cfg)?;
         export::<SidecarHealthPayload>(&cfg)?;
+        export::<DevImportStatus>(&cfg)?;
+        export::<DevImportSectionStatus>(&cfg)?;
+        export::<DevImportReport>(&cfg)?;
         let mut types = Files::new();
         read_tree(&dir, &dir, &mut types)?;
         Ok::<_, String>(types)
@@ -939,6 +945,9 @@ pub fn render_json_schemas() -> Files {
     schema_file::<SidecarEventEnvelope>(&mut files, "SidecarEventEnvelope");
     schema_file::<SidecarOutboundMessage>(&mut files, "SidecarOutboundMessage");
     schema_file::<SidecarHealthPayload>(&mut files, "SidecarHealthPayload");
+    schema_file::<DevImportStatus>(&mut files, "DevImportStatus");
+    schema_file::<DevImportSectionStatus>(&mut files, "DevImportSectionStatus");
+    schema_file::<DevImportReport>(&mut files, "DevImportReport");
     files
 }
 
@@ -1186,6 +1195,9 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "sidecar_event_envelope",
         "sidecar_outbound_message",
         "sidecar_health_payload",
+        "dev_import_status",
+        "dev_import_section_status",
+        "dev_import_report",
     ] {
         read_tree(&base, &base.join(root), &mut files)?;
     }

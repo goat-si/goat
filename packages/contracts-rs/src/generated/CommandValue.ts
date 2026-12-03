@@ -11,6 +11,7 @@ import type { ComputerUseApps } from "./ComputerUseApps.ts";
 import type { ComputerUseControlState } from "./ComputerUseControlState.ts";
 import type { ComputerUsePermissions } from "./ComputerUsePermissions.ts";
 import type { DesktopAppsListing } from "./DesktopAppsListing.ts";
+import type { DevImportReport } from "./DevImportReport.ts";
 import type { DirectoryBrowse } from "./DirectoryBrowse.ts";
 import type { FleetUpdateApplyResult } from "./FleetUpdateApplyResult.ts";
 import type { FleetUpdateCheckResult } from "./FleetUpdateCheckResult.ts";
@@ -371,4 +372,8 @@ fleetUpdateApply?: FleetUpdateApplyResult,
 /**
  * Result of `opencodex_sync`.
  */
-opencodexSync?: OpenCodexSyncResult, };
+opencodexSync?: OpenCodexSyncResult,
+/**
+ * Result of `import_from_dev` (owner sessions: local UI or owner-paired Pen device; refused for MCP agents). Absent-only.
+ */
+devImport?: DevImportReport, };
