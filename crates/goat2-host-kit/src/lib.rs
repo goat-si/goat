@@ -1,6 +1,7 @@
 //! GOAT 2 host kit: small leaf modules moved out of goat2-host (PART_HOT Wave 0a,
 //! `docs/structure/41_host_crates.md`). goat2-host re-exports each module at its old path.
 
+pub mod alias;
 pub mod auth;
 pub mod http_guard;
 pub mod keep_awake;

@@ -2,7 +2,7 @@
 //!
 //! Ports GOAT 1's `UpdateEverything` backend semantics (`App & servers`, `Runtimes`,
 //! `OpenCodex` Home-before-Children ordering, and `Sync OpenCodex`) with:
-//! - Canonical machine deduplication across Pen and SSH aliases via [`crate::remote_update::normalize_alias`].
+//! - Canonical machine deduplication across Pen and SSH aliases via [`goat2_host_kit::alias::normalize_alias`].
 //! - Bounded-concurrency parallel scanning with per-host timeouts and non-blocking soft-budget
 //!   partial progress (`checking_more = true`, `timed_out_hosts`).
 //! - Short-held `std::sync::Mutex` snapshot cache (never held across `.await`).
@@ -25,7 +25,7 @@ use tokio::process::Command;
 use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinSet;
 
-use crate::remote_update::normalize_alias;
+use goat2_host_kit::alias::normalize_alias;
 
 /// Provider CLI runtimes scanned and updated in-place across fleet machines.
 pub const PROVIDER_CLI_RUNTIMES: &[&str] = &["codex", "claude", "agy", "cursor", "opencode", "pi"];
@@ -1681,7 +1681,7 @@ fn sort_targets_deterministically(targets: &mut [FleetTarget]) {
     });
 }
 
-/// Deduplicates machines across Pen and SSH aliases using [`crate::remote_update::normalize_alias`]
+/// Deduplicates machines across Pen and SSH aliases using [`goat2_host_kit::alias::normalize_alias`]
 /// across `id`, `host`, and `aliases`, returning local targets first followed by a deterministic
 /// alphabetical ordering.
 #[must_use]
@@ -2794,37 +2794,39 @@ impl FleetBackend for LiveFleetBackend {
 // Deterministic unit tests
 // ============================================================================
 
-#[cfg(test)]
-mod tests {
+/// The fake fleet backend of the fleet updater tests; the facade test that drives it through a whole
+/// host (goat2-host, service/host_tests.rs) uses it too (PART_HOT section 6).
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[derive(Clone)]
-    struct MockTargetBehavior {
-        target: FleetTarget,
-        servers: Result<Vec<ServerProbeSnapshot>, String>,
-        runtimes: Result<Vec<RuntimeProbeSnapshot>, String>,
-        probe_delay: Option<Duration>,
-        hang_probe: bool,
+    pub struct MockTargetBehavior {
+        pub target: FleetTarget,
+        pub servers: Result<Vec<ServerProbeSnapshot>, String>,
+        pub runtimes: Result<Vec<RuntimeProbeSnapshot>, String>,
+        pub probe_delay: Option<Duration>,
+        pub hang_probe: bool,
     }
 
-    struct MockFleetBackend {
-        behaviors: Vec<MockTargetBehavior>,
-        discovery_count: AtomicUsize,
-        discovery_pause: Option<(Arc<Notify>, Arc<Notify>)>,
-        active_probes: Arc<AtomicUsize>,
-        peak_probes: Arc<AtomicUsize>,
-        probe_counts: Mutex<HashMap<String, usize>>,
-        trace: Mutex<Vec<String>>,
-        apply_server_outcomes: Mutex<HashMap<String, Result<ApplyStepOutcome, String>>>,
-        apply_runtime_outcomes: Mutex<HashMap<String, Result<ApplyStepOutcome, String>>>,
-        apply_runtime_delays: Mutex<HashMap<String, Duration>>,
-        sync_outcomes: Mutex<HashMap<String, Result<u32, String>>>,
-        sync_delays: Mutex<HashMap<String, Duration>>,
+    pub struct MockFleetBackend {
+        pub behaviors: Vec<MockTargetBehavior>,
+        pub discovery_count: AtomicUsize,
+        pub discovery_pause: Option<(Arc<Notify>, Arc<Notify>)>,
+        pub active_probes: Arc<AtomicUsize>,
+        pub peak_probes: Arc<AtomicUsize>,
+        pub probe_counts: Mutex<HashMap<String, usize>>,
+        pub trace: Mutex<Vec<String>>,
+        pub apply_server_outcomes: Mutex<HashMap<String, Result<ApplyStepOutcome, String>>>,
+        pub apply_runtime_outcomes: Mutex<HashMap<String, Result<ApplyStepOutcome, String>>>,
+        pub apply_runtime_delays: Mutex<HashMap<String, Duration>>,
+        pub sync_outcomes: Mutex<HashMap<String, Result<u32, String>>>,
+        pub sync_delays: Mutex<HashMap<String, Duration>>,
     }
 
     impl MockFleetBackend {
-        fn new(behaviors: Vec<MockTargetBehavior>) -> Self {
+        pub fn new(behaviors: Vec<MockTargetBehavior>) -> Self {
             Self {
                 behaviors,
                 discovery_count: AtomicUsize::new(0),
@@ -2841,50 +2843,50 @@ mod tests {
             }
         }
 
-        fn set_server_outcome(&self, entry_id: &str, outcome: Result<ApplyStepOutcome, String>) {
+        pub fn set_server_outcome(&self, entry_id: &str, outcome: Result<ApplyStepOutcome, String>) {
             self.apply_server_outcomes
                 .lock()
                 .unwrap()
                 .insert(entry_id.to_string(), outcome);
         }
 
-        fn set_runtime_outcome(&self, entry_id: &str, outcome: Result<ApplyStepOutcome, String>) {
+        pub fn set_runtime_outcome(&self, entry_id: &str, outcome: Result<ApplyStepOutcome, String>) {
             self.apply_runtime_outcomes
                 .lock()
                 .unwrap()
                 .insert(entry_id.to_string(), outcome);
         }
 
-        fn set_runtime_delay(&self, entry_id: &str, delay: Duration) {
+        pub fn set_runtime_delay(&self, entry_id: &str, delay: Duration) {
             self.apply_runtime_delays
                 .lock()
                 .unwrap()
                 .insert(entry_id.to_string(), delay);
         }
 
-        fn set_sync_outcome(&self, host: &str, outcome: Result<u32, String>) {
+        pub fn set_sync_outcome(&self, host: &str, outcome: Result<u32, String>) {
             self.sync_outcomes
                 .lock()
                 .unwrap()
                 .insert(host.to_string(), outcome);
         }
 
-        fn set_sync_delay(&self, host: &str, delay: Duration) {
+        pub fn set_sync_delay(&self, host: &str, delay: Duration) {
             self.sync_delays
                 .lock()
                 .unwrap()
                 .insert(host.to_string(), delay);
         }
 
-        fn record_trace(&self, event: String) {
+        pub fn record_trace(&self, event: String) {
             self.trace.lock().unwrap().push(event);
         }
 
-        fn trace(&self) -> Vec<String> {
+        pub fn trace(&self) -> Vec<String> {
             self.trace.lock().unwrap().clone()
         }
 
-        fn probe_count(&self, target_id: &str) -> usize {
+        pub fn probe_count(&self, target_id: &str) -> usize {
             *self
                 .probe_counts
                 .lock()
@@ -2893,7 +2895,7 @@ mod tests {
                 .unwrap_or(&0)
         }
 
-        fn behavior_for(&self, target: &FleetTarget) -> Option<MockTargetBehavior> {
+        pub fn behavior_for(&self, target: &FleetTarget) -> Option<MockTargetBehavior> {
             self.behaviors
                 .iter()
                 .find(|b| b.target.id == target.id)
@@ -3034,7 +3036,7 @@ mod tests {
         }
     }
 
-    fn mk_target(
+    pub fn mk_target(
         id: &str,
         host: &str,
         label: &str,
@@ -3051,7 +3053,7 @@ mod tests {
         }
     }
 
-    fn mk_server(kind: FleetServerKind, current: &str, available: &str) -> ServerProbeSnapshot {
+    pub fn mk_server(kind: FleetServerKind, current: &str, available: &str) -> ServerProbeSnapshot {
         ServerProbeSnapshot {
             kind,
             platform: "linux-x64".to_string(),
@@ -3062,7 +3064,7 @@ mod tests {
         }
     }
 
-    fn mk_cli(runtime: &str, current: &str, available: &str) -> RuntimeProbeSnapshot {
+    pub fn mk_cli(runtime: &str, current: &str, available: &str) -> RuntimeProbeSnapshot {
         RuntimeProbeSnapshot {
             runtime: runtime.to_string(),
             kind: FleetRuntimeKind::ProviderCli,
@@ -3073,6 +3075,14 @@ mod tests {
             reason: None,
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::test_support::*;
 
     #[tokio::test]
     async fn unavailable_remote_server_suppresses_runtimes() {
@@ -3307,64 +3317,6 @@ mod tests {
             .unwrap();
         assert_eq!(backend.discovery_count.load(Ordering::SeqCst), 1);
         assert_eq!(backend.probe_count("one"), 1);
-    }
-
-    #[tokio::test]
-    async fn distinct_command_ids_share_discovery_and_probe() {
-        use crate::api::WsHost;
-        use crate::core::{Host, HostOptions};
-        use crate::engine::fake::{FakeEngine, FakeScript};
-        use crate::stall::StallRecorder;
-        use crate::store::LaneAStore;
-        let mut backend = MockFleetBackend::new(vec![MockTargetBehavior {
-            target: mk_target("one", "one", "One", false, &[]),
-            servers: Ok(vec![]),
-            runtimes: Ok(vec![]),
-            probe_delay: None,
-            hang_probe: false,
-        }]);
-        let entered = Arc::new(Notify::new());
-        let release = Arc::new(Notify::new());
-        backend.discovery_pause = Some((entered.clone(), release.clone()));
-        let backend = Arc::new(backend);
-        let dir = tempfile::tempdir().unwrap();
-        let (store, _) = LaneAStore::open(dir.path()).unwrap();
-        let host = Host::open(
-            HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
-            Arc::new(store),
-            Arc::new(FakeEngine::new(FakeScript::default())),
-            StallRecorder::open(dir.path()).unwrap(),
-        )
-        .unwrap();
-        host.set_fleet_updater(Arc::new(FleetUpdater::new(backend.clone())));
-        let frame = |key: &str| {
-            serde_json::from_value(serde_json::json!({
-                "type":"fleet_update_check", "reqId":"r", "clientRequestId":key,
-                "includeRuntimes":false
-            }))
-            .unwrap()
-        };
-        let first_host = host.clone();
-        let first = tokio::spawn(async move { first_host.command(frame("fleet-first")).await });
-        tokio::time::timeout(Duration::from_secs(10), entered.notified())
-            .await
-            .unwrap();
-        let mut second = Box::pin(host.command(frame("fleet-second")));
-        assert!(futures_util::poll!(second.as_mut()).is_pending());
-        assert_eq!(backend.discovery_count.load(Ordering::SeqCst), 1);
-        release.notify_one();
-        tokio::time::timeout(Duration::from_secs(10), first)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        tokio::time::timeout(Duration::from_secs(10), second)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(backend.discovery_count.load(Ordering::SeqCst), 1);
-        assert_eq!(backend.probe_count("one"), 1);
-        host.shutdown().await;
     }
 
     #[tokio::test]
