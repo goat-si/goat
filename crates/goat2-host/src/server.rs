@@ -1249,6 +1249,10 @@ async fn start_inner(
             ws_tickets,
             http_guard.clone(),
         ))
+        .merge(crate::device::proxy::router(
+            host.devices().clone(),
+            http_guard.clone(),
+        ))
         .merge(crate::mcp::router_with_challenge_store(
             Arc::new(host.clone()),
             http_guard.challenges(),

@@ -1,0 +1,141 @@
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { resolveDeviceShape } from "@goat/client-runtime/device/shape-profile";
+import type { DeviceScreenSize, DeviceStreamClient } from "@goat/client-runtime/device/stream";
+import { DevicePhoneViewport } from "../../../components/device/DevicePhoneViewport";
+import { deviceModel } from "../../../components/device/deviceModels";
+
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  for (const fn of cleanups.splice(0)) fn();
+});
+
+function makeTestSourceCanvas(): HTMLCanvasElement {
+  const canvas = document.createElement("canvas");
+  canvas.width = 390;
+  canvas.height = 844;
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    const grad = ctx.createLinearGradient(0, 0, 390, 844);
+    grad.addColorStop(0, "#1d4ed8");
+    grad.addColorStop(1, "#10b981");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 390, 844);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(60, 120, 270, 80);
+  }
+  return canvas;
+}
+
+describe("DevicePhoneViewport 3D GLB rendering", () => {
+  it("loads iphone-18-pro.glb, renders the 3D frame onto WebGL, and forwards touch input", async () => {
+    const model = deviceModel("ios", "iPhone 18 Pro");
+    expect(model).not.toBeNull();
+    expect(model?.id).toBe("iphone-18-pro");
+
+    // Verify the Vite-served .glb asset is fetchable and starts with the glTF binary magic header.
+    const resp = await fetch(model!.url);
+    expect(resp.ok).toBe(true);
+    const buf = new Uint8Array(await resp.arrayBuffer());
+    expect(buf.byteLength).toBeGreaterThan(100_000);
+    expect(String.fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!)).toBe("glTF");
+
+    const source = makeTestSourceCanvas();
+    const screen: DeviceScreenSize = { width: 390, height: 844, orientation: "portrait" };
+    const profile = resolveDeviceShape("ios", "iPhone 18 Pro", screen);
+    const touches: Array<{ type: string; x: number; y: number }> = [];
+    const onUnavailable = vi.fn();
+    let frameListener: (() => void) | null = null;
+    let resetFn: (() => void) | null = null;
+    let cancelFn: (() => void) | null = null;
+
+    const fakeClient: DeviceStreamClient = {
+      start: () => {},
+      stop: () => {},
+      sendTouch: (type, x, y) => {
+        touches.push({ type, x, y });
+      },
+      sendKey: () => {},
+      sendText: () => {},
+      pressButton: () => {},
+      rotate: () => {},
+      setDuoPanels: () => {},
+      controlDuo: () => Promise.resolve(null),
+    };
+
+    const host = document.createElement("div");
+    host.style.cssText = "width:480px;height:760px;position:relative";
+    document.body.append(host);
+    const root = createRoot(host);
+    cleanups.push(() => {
+      root.unmount();
+      host.remove();
+    });
+
+    root.render(
+      <DevicePhoneViewport
+        profile={profile}
+        model={model}
+        accessory={null}
+        source={source}
+        screen={screen}
+        foldAngle={null}
+        client={fakeClient}
+        onFrameListener={(listener) => {
+          frameListener = listener;
+        }}
+        onResetReady={(reset) => {
+          resetFn = reset;
+        }}
+        onInputCancel={(cancel) => {
+          cancelFn = cancel;
+        }}
+        onUnavailable={onUnavailable}
+      />,
+    );
+
+    let canvas: HTMLCanvasElement | null = null;
+    await vi.waitFor(
+      () => {
+        canvas = host.querySelector("canvas");
+        expect(canvas).not.toBeNull();
+        expect(resetFn).not.toBeNull();
+        expect(cancelFn).not.toBeNull();
+        expect(frameListener).not.toBeNull();
+        expect(canvas!.width).toBeGreaterThan(0);
+        expect(canvas!.height).toBeGreaterThan(0);
+      },
+      { timeout: 15_000 },
+    );
+
+    frameListener?.();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(onUnavailable).not.toHaveBeenCalled();
+
+    // Pointer down/up at the center of the 3D screen maps to touch begin/end.
+    const rect = canvas!.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    canvas!.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        bubbles: true,
+        pointerId: 1,
+        button: 0,
+        clientX: cx,
+        clientY: cy,
+      }),
+    );
+    canvas!.dispatchEvent(
+      new PointerEvent("pointerup", {
+        bubbles: true,
+        pointerId: 1,
+        button: 0,
+        clientX: cx,
+        clientY: cy,
+      }),
+    );
+
+    expect(touches.some((t) => t.type === "begin")).toBe(true);
+    expect(touches.some((t) => t.type === "end")).toBe(true);
+  });
+});

@@ -1,0 +1,518 @@
+//! iOS Simulator `xcrun simctl` + `serve-sim` typed actions and settings reader.
+//!
+//! Port of GOAT 1 `DeviceActions.ts` (`916b5ccc1b2`). Never uses `sh -c`; validates all
+//! identifiers and runs direct `Command::new(...).arg(...)` invocations.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::process::Stdio;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::io::AsyncWriteExt;
+use tokio::process::Command;
+
+use super::operations::{bound_diagnostics, validate_udid};
+use super::toolchain::{DeviceHelperPaths, device_host_env_overrides};
+use super::{
+    DeviceActionInput, DeviceAppearance, DeviceColorFilter, DeviceDetail, DeviceError,
+    DeviceLiquidGlass, DevicePermission, DevicePermissionDecision, DevicePlatform, DeviceSettings,
+    DeviceTextSize, DeviceToggleSetting,
+};
+
+pub(crate) const ACTION_TIMEOUT: Duration = Duration::from_secs(20);
+
+fn validate_app_id(app_id: &str) -> Result<(), DeviceError> {
+    if app_id.is_empty()
+        || app_id.len() > 256
+        || app_id.starts_with('-')
+        || !app_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b':'))
+    {
+        return Err(DeviceError::invalid_input(format!(
+            "Invalid application identifier: {app_id}"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_open_url(raw: &str) -> Result<(), DeviceError> {
+    if raw.is_empty()
+        || raw.len() > 4096
+        || raw.starts_with('-')
+        || raw.bytes().any(|b| b.is_ascii_control())
+    {
+        return Err(DeviceError::invalid_input("Invalid URL for openUrl action"));
+    }
+    url::Url::parse(raw)
+        .map_err(|_| DeviceError::invalid_input("URL must include a valid scheme"))?;
+    Ok(())
+}
+
+/// Read current simulator UI / accessibility settings via `xcrun simctl` and `serve-sim-ax-settings`.
+pub async fn read_detail(
+    helpers: &DeviceHelperPaths,
+    host_id: &str,
+    platform: DevicePlatform,
+    device_id: &str,
+) -> Result<DeviceDetail, DeviceError> {
+    validate_udid(device_id)?;
+    let settings = match platform {
+        DevicePlatform::Ios => read_ios_settings(helpers, device_id).await,
+        DevicePlatform::Android => DeviceSettings::default(),
+    };
+    Ok(DeviceDetail {
+        host_id: host_id.to_owned(),
+        device_id: device_id.to_owned(),
+        settings,
+        foreground_app: None,
+        read_at: crate::util::now_rfc3339(),
+    })
+}
+
+async fn read_ios_settings(helpers: &DeviceHelperPaths, udid: &str) -> DeviceSettings {
+    let (appearance_res, size_res, contrast_res, ax_res) = tokio::join!(
+        simctl_stdout(udid, &["ui", "appearance"]),
+        simctl_stdout(udid, &["ui", "content_size"]),
+        simctl_stdout(udid, &["ui", "increase_contrast"]),
+        read_ax_status(helpers, udid),
+    );
+    let mut settings = DeviceSettings::default();
+    if let Some(raw) = appearance_res {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "light" => settings.appearance = Some(DeviceAppearance::Light),
+            "dark" => settings.appearance = Some(DeviceAppearance::Dark),
+            _ => {}
+        }
+    }
+    if let Some(raw) = size_res {
+        let normalized = raw.trim().to_ascii_lowercase();
+        if !normalized.is_empty() {
+            settings.text_size = Some(text_size_from_ios(&normalized));
+        }
+    }
+    if let Some(raw) = contrast_res {
+        let normalized = raw.trim().to_ascii_lowercase();
+        if !normalized.is_empty() {
+            settings.increase_contrast = Some(normalized == "enabled");
+        }
+    }
+    if let Some(ax) = ax_res {
+        if let Some(v) = parse_on_off(ax.get("reduce-motion").map(String::as_str)) {
+            settings.reduce_motion = Some(v);
+        }
+        if let Some(v) = parse_on_off(ax.get("reduce-transparency").map(String::as_str)) {
+            settings.reduce_transparency = Some(v);
+        }
+        if let Some(v) = parse_on_off(ax.get("show-borders").map(String::as_str)) {
+            settings.show_borders = Some(v);
+        }
+        if let Some(v) = parse_on_off(ax.get("voiceover").map(String::as_str)) {
+            settings.voice_over = Some(v);
+        }
+        match ax.get("liquid-glass").map(String::as_str) {
+            Some("clear") => settings.liquid_glass = Some(DeviceLiquidGlass::Clear),
+            Some("tinted") => settings.liquid_glass = Some(DeviceLiquidGlass::Tinted),
+            _ => {}
+        }
+        if let Some(cf) = ax.get("color-filter").and_then(|v| parse_color_filter(v)) {
+            settings.color_filter = Some(cf);
+        }
+    }
+    settings
+}
+
+async fn simctl_stdout(udid: &str, args: &[&str]) -> Option<String> {
+    let mut full = Vec::with_capacity(args.len() + 2);
+    full.push("simctl");
+    if let Some((first, rest)) = args.split_first() {
+        full.push(*first);
+        full.push(udid);
+        full.extend_from_slice(rest);
+    }
+    let output = run_direct_command("xcrun", &full, None, ACTION_TIMEOUT)
+        .await
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+async fn read_ax_status(
+    helpers: &DeviceHelperPaths,
+    udid: &str,
+) -> Option<HashMap<String, String>> {
+    let helper = helpers.serve_sim_ax_settings.as_ref()?;
+    let helper_str = helper.to_string_lossy();
+    let output = run_direct_command(
+        "xcrun",
+        &["simctl", "spawn", udid, helper_str.as_ref(), "status"],
+        None,
+        ACTION_TIMEOUT,
+    )
+    .await
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    serde_json::from_slice::<HashMap<String, String>>(&output.stdout).ok()
+}
+
+fn parse_on_off(raw: Option<&str>) -> Option<bool> {
+    match raw {
+        Some("on") => Some(true),
+        Some("off") => Some(false),
+        _ => None,
+    }
+}
+
+fn parse_color_filter(raw: &str) -> Option<DeviceColorFilter> {
+    match raw {
+        "none" => Some(DeviceColorFilter::None),
+        "grayscale" => Some(DeviceColorFilter::Grayscale),
+        "red-green" => Some(DeviceColorFilter::RedGreen),
+        "green-red" => Some(DeviceColorFilter::GreenRed),
+        "blue-yellow" => Some(DeviceColorFilter::BlueYellow),
+        _ => None,
+    }
+}
+
+fn text_size_to_ios(size: DeviceTextSize) -> &'static str {
+    match size {
+        DeviceTextSize::Small => "small",
+        DeviceTextSize::Default => "large",
+        DeviceTextSize::Large => "extra-extra-large",
+        DeviceTextSize::ExtraLarge => "accessibility-large",
+    }
+}
+
+fn text_size_from_ios(category: &str) -> DeviceTextSize {
+    match category {
+        "small" => DeviceTextSize::Small,
+        "large" => DeviceTextSize::Default,
+        "extra-extra-large" => DeviceTextSize::Large,
+        "accessibility-large" => DeviceTextSize::ExtraLarge,
+        c if c.starts_with("accessibility") => DeviceTextSize::ExtraLarge,
+        "extra-small" | "medium" => DeviceTextSize::Small,
+        c if c.contains("extra") => DeviceTextSize::Large,
+        _ => DeviceTextSize::Default,
+    }
+}
+
+/// Run a typed device control action matching v1 `DeviceActions.ts`.
+pub async fn run_action(
+    helpers: &DeviceHelperPaths,
+    node_path: Option<&Path>,
+    platform: DevicePlatform,
+    input: &DeviceActionInput,
+) -> Result<(), DeviceError> {
+    validate_udid(input.device_id())?;
+    if platform != DevicePlatform::Ios {
+        return Err(DeviceError::action_unavailable(
+            input.action_type(),
+            platform,
+            "unsupported",
+        ));
+    }
+    match input {
+        DeviceActionInput::SetAppearance {
+            device_id, value, ..
+        } => {
+            run_simctl(
+                device_id,
+                &["ui", "appearance", value.as_str()],
+                "appearance",
+            )
+            .await
+        }
+        DeviceActionInput::SetTextSize {
+            device_id, value, ..
+        } => {
+            run_simctl(
+                device_id,
+                &["ui", "content_size", text_size_to_ios(*value)],
+                "text size",
+            )
+            .await
+        }
+        DeviceActionInput::SetToggle {
+            device_id,
+            setting,
+            value,
+            ..
+        } => match setting {
+            DeviceToggleSetting::IncreaseContrast => {
+                let state = if *value { "enabled" } else { "disabled" };
+                run_simctl(
+                    device_id,
+                    &["ui", "increase_contrast", state],
+                    "increase contrast",
+                )
+                .await
+            }
+            DeviceToggleSetting::ReduceMotion
+            | DeviceToggleSetting::ReduceTransparency
+            | DeviceToggleSetting::ShowBorders
+            | DeviceToggleSetting::VoiceOver => {
+                let opt = match setting {
+                    DeviceToggleSetting::ReduceMotion => "reduce-motion",
+                    DeviceToggleSetting::ReduceTransparency => "reduce-transparency",
+                    DeviceToggleSetting::ShowBorders => "show-borders",
+                    DeviceToggleSetting::VoiceOver => "voiceover",
+                    _ => unreachable!(),
+                };
+                run_ax_settings(
+                    helpers,
+                    device_id,
+                    &["set", opt, if *value { "on" } else { "off" }],
+                )
+                .await
+            }
+            DeviceToggleSetting::NetworkEnabled => Err(DeviceError::action_unavailable(
+                "setToggle",
+                DevicePlatform::Ios,
+                "unsupported",
+            )),
+        },
+        DeviceActionInput::SetLiquidGlass {
+            device_id, value, ..
+        } => run_ax_settings(helpers, device_id, &["set", "liquid-glass", value.as_str()]).await,
+        DeviceActionInput::SetColorFilter {
+            device_id, value, ..
+        } => run_ax_settings(helpers, device_id, &["set", "color-filter", value.as_str()]).await,
+        DeviceActionInput::SetLocation {
+            device_id,
+            latitude,
+            longitude,
+            ..
+        } => {
+            if !latitude.is_finite()
+                || !longitude.is_finite()
+                || !(-90.0..=90.0).contains(latitude)
+                || !(-180.0..=180.0).contains(longitude)
+            {
+                return Err(DeviceError::invalid_input(
+                    "Latitude must be in [-90, 90] and longitude in [-180, 180].",
+                ));
+            }
+            let coords = format!("{latitude},{longitude}");
+            run_simctl(device_id, &["location", "set", &coords], "location").await
+        }
+        DeviceActionInput::ClearLocation { device_id, .. } => {
+            run_simctl(device_id, &["location", "clear"], "location").await
+        }
+        DeviceActionInput::SetPermission {
+            device_id,
+            app_id,
+            permission,
+            decision,
+            ..
+        } => {
+            validate_app_id(app_id)?;
+            if *permission == DevicePermission::Notifications {
+                return run_serve_sim_permissions(helpers, node_path, device_id, app_id, *decision)
+                    .await;
+            }
+            run_simctl(
+                device_id,
+                &["privacy", decision.as_str(), permission.as_str(), app_id],
+                "permission",
+            )
+            .await
+        }
+        DeviceActionInput::OpenUrl { device_id, url, .. } => {
+            validate_open_url(url)?;
+            run_simctl(device_id, &["openurl", url], "open url").await
+        }
+        DeviceActionInput::LaunchApp {
+            device_id, app_id, ..
+        } => {
+            validate_app_id(app_id)?;
+            run_simctl(device_id, &["launch", app_id], "launch").await
+        }
+        DeviceActionInput::TerminateApp {
+            device_id, app_id, ..
+        } => {
+            validate_app_id(app_id)?;
+            run_simctl(device_id, &["terminate", app_id], "terminate").await
+        }
+        DeviceActionInput::SendPush {
+            device_id,
+            app_id,
+            payload,
+            ..
+        } => {
+            validate_app_id(app_id)?;
+            let body_obj = match payload {
+                Value::String(text) => json!({ "aps": { "alert": text } }),
+                Value::Object(_) => payload.clone(),
+                _ => {
+                    return Err(DeviceError::operation_failed(
+                        "push",
+                        "invalid_payload",
+                        "Push payload must be a string or JSON object.",
+                        false,
+                    ));
+                }
+            };
+            let encoded = serde_json::to_vec(&body_obj).map_err(|err| {
+                DeviceError::operation_failed(
+                    "push",
+                    "invalid_payload",
+                    format!("Could not encode push payload: {err}"),
+                    false,
+                )
+            })?;
+            let output = run_direct_command(
+                "xcrun",
+                &["simctl", "push", device_id, app_id, "-"],
+                Some(&encoded),
+                ACTION_TIMEOUT,
+            )
+            .await
+            .map_err(|err| DeviceError::operation_failed("push", "command_failed", err, true))?;
+            check_command_ok("push", output)
+        }
+        DeviceActionInput::Shake { .. } | DeviceActionInput::SetOrientation { .. } => {
+            Err(DeviceError::action_unavailable(
+                input.action_type(),
+                DevicePlatform::Ios,
+                "unsupported",
+            ))
+        }
+    }
+}
+
+async fn run_simctl(udid: &str, args: &[&str], operation: &str) -> Result<(), DeviceError> {
+    let mut full = Vec::with_capacity(args.len() + 2);
+    full.push("simctl");
+    if let Some((first, rest)) = args.split_first() {
+        full.push(*first);
+        full.push(udid);
+        full.extend_from_slice(rest);
+    }
+    let output = run_direct_command("xcrun", &full, None, ACTION_TIMEOUT)
+        .await
+        .map_err(|err| DeviceError::operation_failed(operation, "command_failed", err, true))?;
+    check_command_ok(operation, output)
+}
+
+async fn run_ax_settings(
+    helpers: &DeviceHelperPaths,
+    udid: &str,
+    args: &[&str],
+) -> Result<(), DeviceError> {
+    let Some(ref helper) = helpers.serve_sim_ax_settings else {
+        return Err(DeviceError::action_unavailable(
+            "accessibility",
+            DevicePlatform::Ios,
+            "helper_missing",
+        ));
+    };
+    let helper_str = helper.to_string_lossy();
+    let mut full = vec!["simctl", "spawn", udid, helper_str.as_ref()];
+    full.extend_from_slice(args);
+    let output = run_direct_command("xcrun", &full, None, ACTION_TIMEOUT)
+        .await
+        .map_err(|err| {
+            DeviceError::operation_failed("accessibility", "command_failed", err, true)
+        })?;
+    check_command_ok("accessibility", output)
+}
+
+async fn run_serve_sim_permissions(
+    helpers: &DeviceHelperPaths,
+    node_path: Option<&Path>,
+    udid: &str,
+    app_id: &str,
+    decision: DevicePermissionDecision,
+) -> Result<(), DeviceError> {
+    let Some(ref cli) = helpers.serve_sim_cli else {
+        return Err(DeviceError::action_unavailable(
+            "permission",
+            DevicePlatform::Ios,
+            "helper_missing",
+        ));
+    };
+    let node_str = node_path
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "node".to_owned());
+    let cli_str = cli.to_string_lossy();
+    let output = run_direct_command(
+        &node_str,
+        &[
+            cli_str.as_ref(),
+            "permissions",
+            decision.as_str(),
+            "notifications",
+            app_id,
+            "-d",
+            udid,
+        ],
+        None,
+        ACTION_TIMEOUT,
+    )
+    .await
+    .map_err(|err| DeviceError::operation_failed("permission", "command_failed", err, true))?;
+    check_command_ok("permission", output)
+}
+
+fn check_command_ok(operation: &str, output: std::process::Output) -> Result<(), DeviceError> {
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let suffix = output
+        .status
+        .code()
+        .map_or_else(String::new, |c| format!(" (exit code {c})"));
+    let detail = stderr.trim();
+    let message = if detail.is_empty() {
+        format!("Device {operation} failed: The device command failed{suffix}.")
+    } else {
+        format!(
+            "Device {operation} failed{suffix}: {}",
+            bound_diagnostics(detail)
+        )
+    };
+    Err(DeviceError::operation_failed(
+        operation,
+        "command_failed",
+        message,
+        true,
+    ))
+}
+
+pub(crate) async fn run_direct_command(
+    program: &str,
+    args: &[&str],
+    stdin_bytes: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<std::process::Output, String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .envs(device_host_env_overrides())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdin(if stdin_bytes.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .kill_on_drop(true);
+    let mut child = cmd
+        .spawn()
+        .map_err(|err| format!("Failed to spawn {program}: {err}"))?;
+    if let Some(bytes) = stdin_bytes
+        && let Some(mut stdin) = child.stdin.take()
+    {
+        let _ = stdin.write_all(bytes).await;
+        drop(stdin);
+    }
+    tokio::time::timeout(timeout, child.wait_with_output())
+        .await
+        .map_err(|_| format!("{program} timed out after {} seconds", timeout.as_secs()))?
+        .map_err(|err| format!("Failed awaiting {program}: {err}"))
+}

@@ -32,6 +32,7 @@ pub mod code_mode;
 pub(crate) mod code_run;
 pub(crate) mod control_extended;
 mod describe;
+pub(crate) mod device_dispatch;
 pub(crate) mod docs;
 pub(crate) mod environment;
 pub(crate) mod extra_dispatch;
@@ -1400,6 +1401,12 @@ async fn dispatch(
             host.terminal_close(caller, decode!(args, e, api::TerminalHandleKeyedArgs))
                 .await
         }
+        "device.list" => device_dispatch::dispatch(service, caller, "device.list", args, e).await,
+        "device.open" => device_dispatch::dispatch(service, caller, "device.open", args, e).await,
+        "device.screenshot" => {
+            device_dispatch::dispatch(service, caller, "device.screenshot", args, e).await
+        }
+        "device.close" => device_dispatch::dispatch(service, caller, "device.close", args, e).await,
         "project.read" => {
             host.project_read(caller, decode!(args, e, goat2_contracts::ProjectReadInput))
                 .await
@@ -1936,6 +1943,19 @@ impl Service {
             }
             "terminal.clear" | "terminal.restart" | "terminal.close" => {
                 serde_json::from_value::<api::TerminalHandleKeyedArgs>(args.clone()).map(|_| ())
+            }
+            "device.list" => {
+                serde_json::from_value::<device_dispatch::DeviceListArgs>(args.clone()).map(|_| ())
+            }
+            "device.open" => {
+                serde_json::from_value::<device_dispatch::DeviceOpenArgs>(args.clone()).map(|_| ())
+            }
+            "device.screenshot" => {
+                serde_json::from_value::<device_dispatch::DeviceScreenshotArgs>(args.clone())
+                    .map(|_| ())
+            }
+            "device.close" => {
+                serde_json::from_value::<device_dispatch::DeviceCloseArgs>(args.clone()).map(|_| ())
             }
             "project.read" => {
                 serde_json::from_value::<goat2_contracts::ProjectReadInput>(args.clone())
@@ -2684,6 +2704,9 @@ impl Service {
                 }
             }
             _ => {
+                if let Some(err) = device_dispatch::prevalidate(path, &args, e) {
+                    return err;
+                }
                 if let Some(err) = control_extended::prevalidate(path, &args, e) {
                     return err;
                 }
@@ -3156,6 +3179,11 @@ impl Service {
             if let Err(error) = self.operations.ready().await {
                 return error;
             }
+        }
+        if path == "device.open"
+            && let Err(result) = self.host.authorize_device_open(&caller).await
+        {
+            return result;
         }
         if e["idempotency"] == "key"
             && let Some(id) = args.get("clientRequestId").and_then(Value::as_str)
@@ -4086,6 +4114,8 @@ mod core_signature_tests {
             "screen.run",
             "computer_use.request",
             "computer_use.update",
+            "device.open",
+            "device.close",
             "workspace.write",
             "worktree.handoff",
             "worktree.remove",

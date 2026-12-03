@@ -1,0 +1,737 @@
+//! Authenticated `/api/device/*` control-plane routes, SSE state stream, and `MediaTicketStore`.
+//!
+//! Mounts `/api/device-hub/{*path}` reverse proxy from `hub_proxy.rs`.
+
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use axum::extract::State;
+use axum::http::header::{
+    ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
+    ACCESS_CONTROL_MAX_AGE, AUTHORIZATION, CACHE_CONTROL, ORIGIN, PRAGMA, VARY,
+};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{any, get, post};
+use axum::{Json, Router};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use futures_util::stream;
+use hmac::{Hmac, Mac};
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::Sha256;
+use tokio::sync::{mpsc, watch};
+
+use crate::http_guard::{HttpGuard, constant_time_eq, constant_time_token_eq};
+
+use super::hub_proxy::proxy_device_hub;
+use super::mjpeg::WebRtcPeerRegistry;
+use super::toolchain::DeviceToolKind;
+use super::{
+    DeviceActionInput, DeviceCloseInput, DeviceConfigureInput, DeviceError, DeviceOpenInput,
+    DevicePlatform, DeviceService,
+};
+
+type HmacSha256 = Hmac<Sha256>;
+
+const MEDIA_TICKET_TTL: Duration = Duration::from_secs(10 * 60);
+const MEDIA_TICKET_ENTROPY_BYTES: usize = 32;
+const MEDIA_TICKET_ENCODED_LEN: usize = 43;
+const MEDIA_TICKET_DOMAIN: &[u8] = b"goat2-device-media-ticket-v1:";
+const MAX_MEDIA_TICKETS: usize = 1024;
+const SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(25);
+
+/// Response returned by `POST /api/device-hub/ticket`.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MintedMediaTicket {
+    pub ticket: String,
+    pub expires_in_secs: u64,
+    pub expires_at_ms: u64,
+}
+
+#[derive(Clone)]
+pub struct VerifiedMediaAuth {
+    pub owner: String,
+    pub stop_rx: watch::Receiver<bool>,
+}
+
+struct MediaTicketRecord {
+    digest: [u8; 32],
+    session_id: String,
+    origin: Option<String>,
+    expires_at: Instant,
+    stop_tx: watch::Sender<bool>,
+}
+
+struct MediaTicketStoreInner {
+    hmac_key: [u8; 32],
+    ttl: Duration,
+    tickets: StdMutex<HashMap<[u8; 32], MediaTicketRecord>>,
+}
+
+/// In-memory HMAC-SHA256 keyed media ticket store (10m TTL, origin-bound, revocable).
+#[derive(Clone)]
+pub struct MediaTicketStore {
+    inner: Arc<MediaTicketStoreInner>,
+}
+
+impl Default for MediaTicketStore {
+    fn default() -> Self {
+        Self::new(MEDIA_TICKET_TTL)
+    }
+}
+
+impl MediaTicketStore {
+    pub fn new(ttl: Duration) -> Self {
+        let mut hmac_key = [0u8; 32];
+        rand::rng().fill_bytes(&mut hmac_key);
+        Self {
+            inner: Arc::new(MediaTicketStoreInner {
+                hmac_key,
+                ttl,
+                tickets: StdMutex::new(HashMap::new()),
+            }),
+        }
+    }
+
+    pub fn mint(&self, origin: Option<String>) -> Result<MintedMediaTicket, StatusCode> {
+        self.mint_at(origin, Instant::now())
+    }
+
+    pub fn mint_at(
+        &self,
+        origin: Option<String>,
+        now: Instant,
+    ) -> Result<MintedMediaTicket, StatusCode> {
+        let mut tickets = self.inner.tickets.lock().unwrap_or_else(|p| p.into_inner());
+        tickets.retain(|_, rec| {
+            let alive = now <= rec.expires_at;
+            if !alive {
+                let _ = rec.stop_tx.send(true);
+            }
+            alive
+        });
+        if tickets.len() >= MAX_MEDIA_TICKETS {
+            return Err(StatusCode::TOO_MANY_REQUESTS);
+        }
+
+        let mut entropy = [0u8; MEDIA_TICKET_ENTROPY_BYTES];
+        rand::rng().fill_bytes(&mut entropy);
+        let raw_ticket = URL_SAFE_NO_PAD.encode(entropy);
+        let digest = self.digest(raw_ticket.as_bytes());
+        let (stop_tx, _) = watch::channel(false);
+        let session_id = uuid::Uuid::new_v4().simple().to_string();
+        let expires_at = now + self.inner.ttl;
+        tickets.insert(
+            digest,
+            MediaTicketRecord {
+                digest,
+                session_id,
+                origin,
+                expires_at,
+                stop_tx,
+            },
+        );
+        drop(tickets);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let inner = self.inner.clone();
+            handle.spawn(async move {
+                tokio::time::sleep_until(tokio::time::Instant::from_std(expires_at)).await;
+                let mut guard = inner.tickets.lock().unwrap_or_else(|p| p.into_inner());
+                if guard
+                    .get(&digest)
+                    .is_some_and(|rec| Instant::now() >= rec.expires_at)
+                    && let Some(rec) = guard.remove(&digest)
+                {
+                    let _ = rec.stop_tx.send(true);
+                }
+            });
+        }
+        let expires_at_ms = SystemTime::now()
+            .checked_add(self.inner.ttl)
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_millis().min(u64::MAX as u128) as u64);
+        Ok(MintedMediaTicket {
+            ticket: raw_ticket,
+            expires_in_secs: self.inner.ttl.as_secs(),
+            expires_at_ms,
+        })
+    }
+
+    pub fn verify(
+        &self,
+        raw_ticket: &str,
+        presented_origin: Option<&str>,
+        require_origin: bool,
+    ) -> Option<VerifiedMediaAuth> {
+        self.verify_at(raw_ticket, presented_origin, require_origin, Instant::now())
+    }
+
+    pub fn verify_at(
+        &self,
+        raw_ticket: &str,
+        presented_origin: Option<&str>,
+        require_origin: bool,
+        now: Instant,
+    ) -> Option<VerifiedMediaAuth> {
+        if raw_ticket.len() != MEDIA_TICKET_ENCODED_LEN
+            || !raw_ticket
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return None;
+        }
+        let candidate = self.digest(raw_ticket.as_bytes());
+        let mut tickets = self.inner.tickets.lock().unwrap_or_else(|p| p.into_inner());
+        if tickets
+            .get(&candidate)
+            .is_some_and(|rec| now > rec.expires_at)
+        {
+            if let Some(rec) = tickets.remove(&candidate) {
+                let _ = rec.stop_tx.send(true);
+            }
+            return None;
+        }
+        let rec = tickets.get(&candidate)?;
+        if !constant_time_eq(&rec.digest, &candidate) {
+            return None;
+        }
+        if let Some(ref expected_origin) = rec.origin {
+            match presented_origin {
+                Some(raw_origin) => {
+                    let actual = crate::http_guard::parse_canonical_origin(raw_origin).ok()?;
+                    if !constant_time_eq(expected_origin.as_bytes(), actual.as_bytes()) {
+                        return None;
+                    }
+                }
+                None if require_origin => return None,
+                None => {}
+            }
+        }
+        Some(VerifiedMediaAuth {
+            owner: format!("ticket:{}", rec.session_id),
+            stop_rx: rec.stop_tx.subscribe(),
+        })
+    }
+
+    pub fn revoke(&self, raw_ticket: &str) -> bool {
+        let candidate = self.digest(raw_ticket.as_bytes());
+        let mut tickets = self.inner.tickets.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(rec) = tickets.remove(&candidate) {
+            let _ = rec.stop_tx.send(true);
+            return true;
+        }
+        false
+    }
+
+    pub fn revoke_all(&self) {
+        let mut tickets = self.inner.tickets.lock().unwrap_or_else(|p| p.into_inner());
+        for (_, rec) in tickets.drain() {
+            let _ = rec.stop_tx.send(true);
+        }
+    }
+
+    fn digest(&self, raw: &[u8]) -> [u8; 32] {
+        let mut mac =
+            HmacSha256::new_from_slice(&self.inner.hmac_key).expect("HMAC accepts 32-byte key");
+        mac.update(MEDIA_TICKET_DOMAIN);
+        mac.update(raw);
+        mac.finalize().into_bytes().into()
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct ProxyState {
+    pub(crate) service: Arc<DeviceService>,
+    pub(crate) http_guard: HttpGuard,
+    pub(crate) tickets: MediaTicketStore,
+    pub(crate) peers: WebRtcPeerRegistry,
+    pub(crate) http: reqwest::Client,
+}
+
+/// Build the Axum router serving `/api/device/*`, `/api/device-hub/ticket`, and `/api/device-hub/{*path}`.
+pub fn router(service: Arc<DeviceService>, http_guard: HttpGuard) -> Router {
+    let state = ProxyState {
+        service,
+        http_guard,
+        tickets: MediaTicketStore::default(),
+        peers: WebRtcPeerRegistry::new(),
+        http: reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new()),
+    };
+    router_with_state(state)
+}
+
+pub(crate) fn router_with_state(state: ProxyState) -> Router {
+    Router::new()
+        .route("/api/device/state", get(get_state).options(preflight_get))
+        .route("/api/device/events", get(sse_events).options(preflight_get))
+        .route("/api/device/list", post(post_list).options(preflight_post))
+        .route(
+            "/api/device/configure",
+            post(post_configure).options(preflight_post),
+        )
+        .route("/api/device/open", post(post_open).options(preflight_post))
+        .route(
+            "/api/device/close",
+            post(post_close).options(preflight_post),
+        )
+        .route(
+            "/api/device/shutdown",
+            post(post_shutdown).options(preflight_post),
+        )
+        .route(
+            "/api/device/erase",
+            post(post_erase).options(preflight_post),
+        )
+        .route(
+            "/api/device/detail",
+            post(post_detail).options(preflight_post),
+        )
+        .route(
+            "/api/device/action",
+            post(post_action).options(preflight_post),
+        )
+        .route(
+            "/api/device-hub/ticket",
+            post(post_ticket).options(preflight_post),
+        )
+        .route("/api/device-hub/{*path}", any(proxy_device_hub))
+        .with_state(state)
+}
+
+pub(crate) fn attach_origin_cors(guard: &HttpGuard, headers: &HeaderMap, response: &mut Response) {
+    if let Some(origin) = guard.allowed_origin_header(headers) {
+        let h = response.headers_mut();
+        h.insert(ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+        h.insert(VARY, HeaderValue::from_static("Origin"));
+    }
+}
+
+pub(crate) fn attach_no_store(headers: &mut HeaderMap) {
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(PRAGMA, HeaderValue::from_static("no-cache"));
+    headers.insert(
+        HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+}
+
+pub(crate) fn preflight_response(
+    guard: &HttpGuard,
+    headers: &HeaderMap,
+    allow_methods: &'static str,
+) -> Response {
+    if headers.contains_key(ORIGIN) && guard.allowed_origin_header(headers).is_none() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    attach_no_store(response.headers_mut());
+    attach_origin_cors(guard, headers, &mut response);
+    let h = response.headers_mut();
+    h.insert(
+        ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static(allow_methods),
+    );
+    h.insert(
+        ACCESS_CONTROL_ALLOW_HEADERS,
+        HeaderValue::from_static("authorization, content-type"),
+    );
+    h.insert(ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("600"));
+    response
+}
+
+async fn preflight_get(State(state): State<ProxyState>, headers: HeaderMap) -> Response {
+    preflight_response(&state.http_guard, &headers, "GET, OPTIONS")
+}
+
+async fn preflight_post(State(state): State<ProxyState>, headers: HeaderMap) -> Response {
+    preflight_response(&state.http_guard, &headers, "POST, OPTIONS")
+}
+
+fn is_bearer_authorized(service: &DeviceService, headers: &HeaderMap) -> bool {
+    headers
+        .get(AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .is_some_and(|tok| constant_time_token_eq(tok, service.ui_token()))
+}
+
+pub(crate) fn authenticate_media_or_bearer(
+    state: &ProxyState,
+    headers: &HeaderMap,
+    query: Option<&str>,
+    require_origin: bool,
+) -> Option<VerifiedMediaAuth> {
+    if is_bearer_authorized(&state.service, headers) {
+        return Some(VerifiedMediaAuth {
+            owner: "bearer".to_owned(),
+            stop_rx: state.service.media_stop_watch(),
+        });
+    }
+    let ws_ticket = query.and_then(|q| {
+        url::form_urlencoded::parse(q.as_bytes())
+            .find(|(k, _)| k == "wsTicket")
+            .map(|(_, v)| v.into_owned())
+    })?;
+    let presented_origin = headers.get(ORIGIN).and_then(|v| v.to_str().ok());
+    state
+        .tickets
+        .verify(&ws_ticket, presented_origin, require_origin)
+}
+
+fn json_ok<T: Serialize>(guard: &HttpGuard, headers: &HeaderMap, body: T) -> Response {
+    let mut resp = (StatusCode::OK, Json(body)).into_response();
+    attach_no_store(resp.headers_mut());
+    attach_origin_cors(guard, headers, &mut resp);
+    resp
+}
+
+pub(crate) fn text_response(
+    guard: &HttpGuard,
+    headers: &HeaderMap,
+    status: StatusCode,
+    msg: &'static str,
+) -> Response {
+    let mut resp = (status, msg).into_response();
+    attach_no_store(resp.headers_mut());
+    attach_origin_cors(guard, headers, &mut resp);
+    resp
+}
+
+pub(crate) fn unauthorized_response(guard: &HttpGuard, headers: &HeaderMap) -> Response {
+    let mut resp = (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({ "ok": false, "code": "unauthorized", "message": "Unauthorized" })),
+    )
+        .into_response();
+    attach_no_store(resp.headers_mut());
+    attach_origin_cors(guard, headers, &mut resp);
+    resp
+}
+
+pub(crate) fn device_error_response(
+    guard: &HttpGuard,
+    headers: &HeaderMap,
+    err: DeviceError,
+) -> Response {
+    let status = match err.code {
+        "device_not_found" => StatusCode::NOT_FOUND,
+        "device_host_unavailable" | "device_platform_unavailable" => {
+            StatusCode::SERVICE_UNAVAILABLE
+        }
+        "invalid_input" | "device_action_unavailable" => StatusCode::BAD_REQUEST,
+        _ => StatusCode::BAD_GATEWAY,
+    };
+    let mut resp = (
+        status,
+        Json(json!({
+            "ok": false,
+            "code": err.code,
+            "reason": err.reason,
+            "message": err.message,
+            "retryable": err.retryable,
+        })),
+    )
+        .into_response();
+    attach_no_store(resp.headers_mut());
+    attach_origin_cors(guard, headers, &mut resp);
+    resp
+}
+
+async fn get_state(State(state): State<ProxyState>, headers: HeaderMap) -> Response {
+    if !is_bearer_authorized(&state.service, &headers) {
+        return unauthorized_response(&state.http_guard, &headers);
+    }
+    json_ok(&state.http_guard, &headers, state.service.state().await)
+}
+
+async fn sse_events(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+) -> Response {
+    let Some(auth) = authenticate_media_or_bearer(&state, &headers, uri.query(), false) else {
+        return unauthorized_response(&state.http_guard, &headers);
+    };
+    let mut rx = state.service.subscribe();
+    let initial = state.service.state().await;
+    let mut stop_rx = auth.stop_rx;
+
+    let (tx, stream_rx) = mpsc::channel::<Event>(32);
+    tokio::spawn(async move {
+        if let Ok(data) = serde_json::to_string(&initial)
+            && tx
+                .send(Event::default().event("state").data(data))
+                .await
+                .is_err()
+        {
+            return;
+        }
+        loop {
+            tokio::select! {
+                changed = stop_rx.changed() => {
+                    if changed.is_err() || *stop_rx.borrow() { break; }
+                }
+                msg = rx.recv() => {
+                    match msg {
+                        Ok(next_state) => {
+                            if let Ok(data) = serde_json::to_string(&next_state)
+                                && tx.send(Event::default().event("state").data(data)).await.is_err()
+                            {
+                                break;
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            }
+        }
+    });
+
+    let event_stream = stream::unfold(stream_rx, |mut rx| async move {
+        rx.recv()
+            .await
+            .map(|evt| (Ok::<Event, Infallible>(evt), rx))
+    });
+    let mut resp = Sse::new(event_stream)
+        .keep_alive(KeepAlive::new().interval(SSE_KEEPALIVE_INTERVAL))
+        .into_response();
+    attach_origin_cors(&state.http_guard, &headers, &mut resp);
+    resp.headers_mut().insert(
+        CACHE_CONTROL,
+        HeaderValue::from_static("no-store, no-transform"),
+    );
+    resp
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ListRequestBody {
+    #[serde(default)]
+    inspect_only: bool,
+    #[serde(default)]
+    retry_host_id: Option<String>,
+    #[serde(default)]
+    update_tool: Option<DeviceToolKind>,
+}
+
+async fn post_list(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    body: Option<Json<ListRequestBody>>,
+) -> Response {
+    if !is_bearer_authorized(&state.service, &headers) {
+        return unauthorized_response(&state.http_guard, &headers);
+    }
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    let res = if let Some(tool) = req.update_tool {
+        state.service.update_tool(tool).await
+    } else {
+        state
+            .service
+            .list(req.inspect_only, req.retry_host_id.as_deref())
+            .await
+    };
+    match res {
+        Ok(s) => json_ok(&state.http_guard, &headers, s),
+        Err(err) => device_error_response(&state.http_guard, &headers, err),
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConfigureRequestBody {
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    enable_device_support: Option<bool>,
+    #[serde(default)]
+    agent_access_enabled: Option<bool>,
+    #[serde(default)]
+    enable_agent_device_access: Option<bool>,
+    #[serde(default)]
+    onboarding_completed: Option<bool>,
+    #[serde(default)]
+    device_onboarding_completed: Option<bool>,
+    #[serde(default)]
+    project_agent_access: Option<std::collections::BTreeMap<String, Option<bool>>>,
+}
+
+async fn post_configure(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    Json(body): Json<ConfigureRequestBody>,
+) -> Response {
+    if !is_bearer_authorized(&state.service, &headers) {
+        return unauthorized_response(&state.http_guard, &headers);
+    }
+    let input = DeviceConfigureInput {
+        enabled: body.enable_device_support.or(body.enabled),
+        agent_access_enabled: body
+            .enable_agent_device_access
+            .or(body.agent_access_enabled),
+        onboarding_completed: body
+            .onboarding_completed
+            .or(body.device_onboarding_completed),
+        project_agent_access: body.project_agent_access,
+    };
+    if input.enabled == Some(false) {
+        state.tickets.revoke_all();
+    }
+    match state.service.configure(input).await {
+        Ok(s) => json_ok(&state.http_guard, &headers, s),
+        Err(err) => device_error_response(&state.http_guard, &headers, err),
+    }
+}
+
+async fn post_open(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    Json(input): Json<DeviceOpenInput>,
+) -> Response {
+    if !is_bearer_authorized(&state.service, &headers) {
+        return unauthorized_response(&state.http_guard, &headers);
+    }
+    match state.service.open(input).await {
+        Ok(session) => json_ok(&state.http_guard, &headers, session),
+        Err(err) => device_error_response(&state.http_guard, &headers, err),
+    }
+}
+
+async fn post_close(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    Json(input): Json<DeviceCloseInput>,
+) -> Response {
+    if !is_bearer_authorized(&state.service, &headers) {
+        return unauthorized_response(&state.http_guard, &headers);
+    }
+    match state.service.close(input).await {
+        Ok(()) => json_ok(&state.http_guard, &headers, json!({ "ok": true })),
+        Err(err) => device_error_response(&state.http_guard, &headers, err),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeviceTargetBody {
+    #[serde(default)]
+    host_id: Option<String>,
+    device_id: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    platform: Option<DevicePlatform>,
+}
+
+async fn post_shutdown(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    Json(input): Json<DeviceTargetBody>,
+) -> Response {
+    if !is_bearer_authorized(&state.service, &headers) {
+        return unauthorized_response(&state.http_guard, &headers);
+    }
+    match state
+        .service
+        .shutdown_device(input.host_id.as_deref(), &input.device_id)
+        .await
+    {
+        Ok(()) => json_ok(&state.http_guard, &headers, json!({ "ok": true })),
+        Err(err) => device_error_response(&state.http_guard, &headers, err),
+    }
+}
+
+async fn post_erase(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    Json(input): Json<DeviceTargetBody>,
+) -> Response {
+    if !is_bearer_authorized(&state.service, &headers) {
+        return unauthorized_response(&state.http_guard, &headers);
+    }
+    match state
+        .service
+        .erase_device(input.host_id.as_deref(), &input.device_id)
+        .await
+    {
+        Ok(()) => json_ok(&state.http_guard, &headers, json!({ "ok": true })),
+        Err(err) => device_error_response(&state.http_guard, &headers, err),
+    }
+}
+
+async fn post_detail(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    Json(input): Json<DeviceTargetBody>,
+) -> Response {
+    if !is_bearer_authorized(&state.service, &headers) {
+        return unauthorized_response(&state.http_guard, &headers);
+    }
+    match state
+        .service
+        .detail(input.host_id.as_deref(), &input.device_id)
+        .await
+    {
+        Ok(detail) => json_ok(&state.http_guard, &headers, detail),
+        Err(err) => device_error_response(&state.http_guard, &headers, err),
+    }
+}
+
+async fn post_action(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    Json(input): Json<DeviceActionInput>,
+) -> Response {
+    if !is_bearer_authorized(&state.service, &headers) {
+        return unauthorized_response(&state.http_guard, &headers);
+    }
+    match state.service.run_action(input).await {
+        Ok(detail) => json_ok(&state.http_guard, &headers, detail),
+        Err(err) => device_error_response(&state.http_guard, &headers, err),
+    }
+}
+
+async fn post_ticket(State(state): State<ProxyState>, headers: HeaderMap) -> Response {
+    if !is_bearer_authorized(&state.service, &headers) {
+        return unauthorized_response(&state.http_guard, &headers);
+    }
+    let origin = if headers.contains_key(ORIGIN) {
+        let Some(allowed) = state.http_guard.allowed_origin_header(&headers) else {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "ok": false, "code": "invalid_origin" })),
+            )
+                .into_response();
+        };
+        allowed
+            .to_str()
+            .ok()
+            .and_then(|o| crate::http_guard::parse_canonical_origin(o).ok())
+    } else {
+        None
+    };
+
+    match state.tickets.mint(origin) {
+        Ok(minted) => json_ok(&state.http_guard, &headers, minted),
+        Err(status) => {
+            let mut resp = (
+                status,
+                Json(json!({ "ok": false, "code": "ticket_failed" })),
+            )
+                .into_response();
+            attach_no_store(resp.headers_mut());
+            attach_origin_cors(&state.http_guard, &headers, &mut resp);
+            resp
+        }
+    }
+}

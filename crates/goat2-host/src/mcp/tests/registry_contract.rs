@@ -290,6 +290,7 @@ fn validate(entries: &[Value]) -> Result<(), String> {
             | "review_findings.record"
             | "computer_use.request"
             | "computer_use.update"
+            | "device.open"
             | "queue.edit"
             | "queue.reorder"
             | "ssh.thread_launch"
@@ -304,6 +305,7 @@ fn validate(entries: &[Value]) -> Result<(), String> {
             | "pull_request.unwatch"
             | "queue.cancel"
             | "queue.resume"
+            | "device.close"
                 if mode.is_none() => {}
             // v1 declares discard idempotent by state (entries/attachment.ts:42-43 @916b5ccc1b2):
             // a repeat finds the upload discarded and changes nothing.

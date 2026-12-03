@@ -1179,7 +1179,17 @@ pub fn is_soft_delete_receipts_enabled() -> bool {
 impl Host {
     /// Run a thread action in the thread's actor and return the card after it.
     pub async fn organize(&self, id: &ThreadId, op: OrganizeOp) -> Result<ThreadCard, Refusal> {
-        crate::core::commands::ask(self, id, |tx| Msg::Organize(op, tx)).await
+        let is_settle = matches!(op, OrganizeOp::Settle { .. });
+        let card = crate::core::commands::ask(self, id, |tx| Msg::Organize(op, tx)).await?;
+        if is_settle {
+            let devices = self.devices().clone();
+            let tid = id.clone();
+            let device_cleanup = tokio::spawn(async move {
+                devices.release_thread(tid.as_str()).await;
+            });
+            self.track(&device_cleanup);
+        }
+        Ok(card)
     }
 
     fn is_thread_running(&self, id: &ThreadId) -> bool {
@@ -1781,6 +1791,12 @@ impl Host {
                 }
             });
             self.track(&cleanup);
+            let devices = self.inner.devices.clone();
+            let device_thread_id = id.clone();
+            let device_cleanup = tokio::spawn(async move {
+                devices.release_thread(device_thread_id.as_str()).await;
+            });
+            self.track(&device_cleanup);
             if had_worktree
                 && crate::worktree::cleanup_run::rules(&self.inner.settings.get())
                     .is_some_and(|r| r.worktree_on_delete)
@@ -2053,6 +2069,12 @@ impl Host {
                 }
             });
             self.track(&cleanup);
+            let devices = self.inner.devices.clone();
+            let device_thread_id = id.clone();
+            let device_cleanup = tokio::spawn(async move {
+                devices.release_thread(device_thread_id.as_str()).await;
+            });
+            self.track(&device_cleanup);
             if had_worktree
                 && crate::worktree::cleanup_run::rules(&self.inner.settings.get())
                     .is_some_and(|r| r.worktree_on_delete)

@@ -1,0 +1,681 @@
+// Adapted from v1 apps/web/src/components/device/DevicePanel.tsx @ 916b5ccc1b2:
+// Stage 1 focuses on Local Mac iOS Simulators, adds a safe 2-step Erase simulator action
+// (never creating simulators), and keeps devices docked (GOAT 2 has no mini player).
+import { DeviceHostUpdates } from "./DeviceHostUpdates";
+import type {
+  DevicePlatform,
+  DeviceServiceState,
+  DeviceSummary,
+  ScopedThreadRef,
+} from "@goat/contracts";
+import {
+  ArrowUpRightIcon as ArrowUpRight,
+  CircleAlertIcon as CircleAlert,
+  PlayIcon as Play,
+  SmartphoneIcon as Smartphone,
+  SquareIcon as Square,
+  TrashIcon as Trash,
+  XIcon as X,
+} from "~/components/solar";
+import { type ReactNode, useState } from "react";
+import { useAtomMount } from "@effect/atom-react";
+
+import {
+  selectThreadRightPanelState,
+  useRightPanelStore,
+  type RightPanelSurface,
+} from "~/rightPanelStore";
+import { Button } from "~/components/ui/button";
+import { DiscoveryList } from "~/components/ui/discovery-list";
+import { Dialog } from "~/components/ui/dialog";
+import { WizardPopup } from "~/components/ui/wizard";
+import { Spinner } from "~/components/ui/spinner";
+import { Switch } from "~/components/ui/switch";
+import { toastManager } from "~/components/ui/toast";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { cn } from "~/lib/utils";
+import { focusPanelTerminalAfterClose } from "~/lib/terminalFocus";
+import {
+  deviceEnvironment,
+  deviceHostProbeAtom,
+  NO_DEVICE_PROBE_ATOM,
+  readProjectAgentAccess,
+  useDeviceState,
+  useThreadDeviceProjectId,
+} from "~/state/device";
+import { formatEnvironmentQueryError } from "~/state/query";
+import { useAtomCommand } from "~/state/use-atom-command";
+import { DeviceLoadingView } from "./DeviceLoadingView";
+import { DEVICE_MODEL_SOURCES_URL } from "./deviceModels";
+import { DeviceOwnership } from "./DeviceOwnership";
+import { DeviceSetup, deviceHubReadiness, incompleteListings } from "./DeviceSetup";
+import { DeviceWorkspace } from "./DeviceWorkspace";
+import { PreviewPanelShell, type PreviewPanelMode } from "../preview/PreviewPanelShell";
+
+const platformLabel = (platform: DevicePlatform, devices: readonly DeviceSummary[]) =>
+  platform === "ios"
+    ? "iOS Simulators"
+    : devices.some((device) => device.physical)
+      ? "Android Devices"
+      : "Android Emulators";
+
+const deviceKey = (device: Pick<DeviceSummary, "hostId" | "id">) =>
+  `${device.hostId}\u0000${device.id}`;
+
+export function DevicePanel(props: {
+  readonly mode: PreviewPanelMode;
+  readonly threadRef: ScopedThreadRef;
+  readonly surface: Extract<RightPanelSurface, { kind: "device" }>;
+  readonly visible: boolean;
+  readonly onDismissSetup: () => void;
+}) {
+  const { environmentId, threadId } = props.threadRef;
+  const { state, loaded, error: stateError, refresh: refreshState } = useDeviceState(environmentId);
+  const list = useAtomCommand(deviceEnvironment.list, { reportFailure: false });
+  const configure = useAtomCommand(deviceEnvironment.configure, { reportFailure: false });
+  const open = useAtomCommand(deviceEnvironment.open);
+  const close = useAtomCommand(deviceEnvironment.close);
+  const shutdown = useAtomCommand(deviceEnvironment.shutdown, { reportFailure: false });
+  const erase = useAtomCommand(deviceEnvironment.erase, { reportFailure: false });
+  const [configuringAgentAccess, setConfiguringAgentAccess] = useState(false);
+  const threadProjectId = useThreadDeviceProjectId(threadId);
+  const projectOverrides = readProjectAgentAccess(state);
+  const projectOverride = threadProjectId ? projectOverrides[threadProjectId] : undefined;
+  const effectiveAgentAccess = projectOverride ?? state.agentAccessEnabled;
+  const activeProjectGrantIds = Object.entries(projectOverrides)
+    .filter(([, allowed]) => allowed)
+    .map(([pid]) => pid);
+  // The panel stays mounted across thread switches, so an in-flight open or
+  // power-off is tagged with the thread it belongs to and only shown there.
+  const scope = `${environmentId}\u0000${threadId}`;
+  const [operation, setOperation] = useState<{
+    readonly scope: string;
+    readonly pending: DeviceSummary | null;
+    readonly error: string | null;
+  } | null>(null);
+  const pendingDevice = operation?.scope === scope ? operation.pending : null;
+  const operationError = operation?.scope === scope ? operation.error : null;
+  const pendingDeviceKey = pendingDevice ? deviceKey(pendingDevice) : null;
+  // Power-offs and erases act on the environment, not the thread, so they outlive thread switches.
+  const [stopping, setStopping] = useState<ReadonlySet<string>>(() => new Set());
+  const [erasing, setErasing] = useState<ReadonlySet<string>>(() => new Set());
+  const [confirmEraseKey, setConfirmEraseKey] = useState<string | null>(null);
+  const [stopErrors, setStopErrors] = useState<Readonly<Record<string, string>>>({});
+  const stopError = stopErrors[environmentId];
+  const setStopError = (message: string | undefined) =>
+    setStopErrors((current) => {
+      const next = { ...current };
+      if (message === undefined) delete next[environmentId];
+      else next[environmentId] = message;
+      return next;
+    });
+  const stoppingKey = (device: DeviceSummary) => `${environmentId}\u0000${deviceKey(device)}`;
+  const isStopping = (device: DeviceSummary) => stopping.has(stoppingKey(device));
+  const isErasing = (device: DeviceSummary) => erasing.has(stoppingKey(device));
+
+  const hostDisabled = state.hostStatus === "disabled";
+
+  useAtomMount(
+    props.visible && loaded && !hostDisabled
+      ? deviceHostProbeAtom(environmentId)
+      : NO_DEVICE_PROBE_ATOM,
+  );
+
+  const sessions = state.sessions.filter((session) => session.threadId === threadId);
+  const activeSession = props.surface.target
+    ? sessions.find(
+        (session) =>
+          session.deviceId === props.surface.target?.deviceId &&
+          session.hostId === props.surface.target.hostId,
+      )
+    : undefined;
+  const activeDevice = activeSession
+    ? state.devices.find(
+        (device) => device.hostId === activeSession.hostId && device.id === activeSession.deviceId,
+      )
+    : undefined;
+
+  const grouped = groupDevices(state);
+  const stoppable = state.devices.filter(
+    (device) => device.platform === "ios" && device.booted && !device.physical,
+  );
+
+  const startOperation = (pending: DeviceSummary | null) => {
+    const started = { scope, pending, error: null };
+    setOperation(started);
+    // Returning to the same thread can start a newer operation before this one settles.
+    return (error: string | null) =>
+      setOperation((current) =>
+        current === started ? { ...started, pending: null, error } : current,
+      );
+  };
+
+  const selectDevice = async (value: string) => {
+    const device = state.devices.find((candidate) => deviceKey(candidate) === value);
+    if (!device) return;
+    setConfirmEraseKey(null);
+    const settleOperation = startOperation(device);
+    const result = await open({
+      environmentId,
+      input: {
+        threadId,
+        hostId: device.hostId,
+        deviceId: device.id,
+        platform: device.platform,
+      },
+    });
+    if (result._tag === "Failure") settleOperation(formatEnvironmentQueryError(result.cause));
+    else {
+      // The server opened the device for the starting thread, so its tab opens there.
+      useRightPanelStore.getState().openDevice(props.threadRef, {
+        hostId: result.value.hostId,
+        deviceId: result.value.deviceId,
+        platform: device.platform,
+        name: device.name,
+      });
+      settleOperation(null);
+    }
+  };
+
+  const stopDevices = async (devices: readonly DeviceSummary[]) => {
+    setStopError(undefined);
+    setConfirmEraseKey(null);
+    setStopping((current) => new Set([...current, ...devices.map(stoppingKey)]));
+    const results = await Promise.all(
+      devices.map((device) =>
+        shutdown({
+          environmentId,
+          input: { hostId: device.hostId, deviceId: device.id, platform: device.platform },
+        }).finally(() =>
+          setStopping((current) => {
+            const next = new Set(current);
+            next.delete(stoppingKey(device));
+            return next;
+          }),
+        ),
+      ),
+    );
+    const failure = results.find((result) => result._tag === "Failure");
+    if (failure?._tag === "Failure") setStopError(formatEnvironmentQueryError(failure.cause));
+  };
+
+  const toggleAgentAccess = async (checked: boolean) => {
+    setConfiguringAgentAccess(true);
+    setStopError(undefined);
+    const input = threadProjectId
+      ? { projectAgentAccess: { [threadProjectId]: checked } }
+      : { agentAccessEnabled: checked };
+    const result = await configure({
+      environmentId,
+      input,
+    }).finally(() => setConfiguringAgentAccess(false));
+    if (result._tag === "Failure") setStopError(formatEnvironmentQueryError(result.cause));
+  };
+
+  const revokeAllProjectGrants = async () => {
+    if (activeProjectGrantIds.length === 0) return;
+    setConfiguringAgentAccess(true);
+    setStopError(undefined);
+    const clearMap: Record<string, null> = {};
+    for (const pid of activeProjectGrantIds) clearMap[pid] = null;
+    const result = await configure({
+      environmentId,
+      input: { agentAccessEnabled: false, projectAgentAccess: clearMap },
+    }).finally(() => setConfiguringAgentAccess(false));
+    if (result._tag === "Failure") setStopError(formatEnvironmentQueryError(result.cause));
+  };
+
+  const eraseDevice = async (device: DeviceSummary) => {
+    setStopError(undefined);
+    setConfirmEraseKey(null);
+    const key = stoppingKey(device);
+    setErasing((current) => new Set([...current, key]));
+    const result = await erase({
+      environmentId,
+      input: { hostId: device.hostId, deviceId: device.id },
+    }).finally(() =>
+      setErasing((current) => {
+        const next = new Set(current);
+        next.delete(key);
+        return next;
+      }),
+    );
+    if (result._tag === "Failure") setStopError(formatEnvironmentQueryError(result.cause));
+  };
+
+  const floatActive = () => {
+    if (!activeDevice) return;
+    toastManager.add({
+      type: "info",
+      title: "Docked in right panel",
+      description: `${activeDevice.name} stays docked in the right panel.`,
+    });
+  };
+
+  const closeSurface = () => {
+    const store = useRightPanelStore.getState();
+    const { activeSurfaceId } = selectThreadRightPanelState(store.byThreadKey, props.threadRef);
+    store.closeSurface(props.threadRef, props.surface.id);
+    focusPanelTerminalAfterClose(props.threadRef, activeSurfaceId);
+  };
+
+  const closeActive = (powerOff: boolean) => {
+    if (!powerOff) {
+      closeSurface();
+      return;
+    }
+    if (!activeSession) return;
+    const settleOperation = startOperation(null);
+    void close({
+      environmentId,
+      input: {
+        threadId,
+        hostId: activeSession.hostId,
+        deviceId: activeSession.deviceId,
+        shutdown: powerOff,
+      },
+    }).then((result) => {
+      if (result._tag === "Failure") settleOperation(formatEnvironmentQueryError(result.cause));
+      else closeSurface();
+    });
+  };
+
+  const bootingDevices =
+    state.bootingDevices?.filter((device) => device.threadId === threadId) ?? [];
+  const { ready: hostReady, busy: hostBusy } = deviceHubReadiness(state);
+  const loading = !activeDevice && (pendingDevice !== null || hostBusy || !loaded);
+  // Without a first snapshot a failed subscription never settles on its own.
+  const loadError = loaded ? null : stateError;
+  const diagnostics = state.hosts.flatMap((host) => {
+    const status = state.hostStatuses[host.id];
+    const detail = status?.detail ?? (host.kind === "local" ? state.hostStatusDetail : undefined);
+    const incomplete = incompleteListings(status);
+    return (detail || incomplete.length > 0) && (status?.status ?? state.hostStatus) === "ready"
+      ? [
+          {
+            hostId: host.id,
+            label: host.label,
+            detail: detail ?? "Device discovery is incomplete.",
+            incomplete,
+          },
+        ]
+      : [];
+  });
+
+  if (loaded && (!state.onboardingCompleted || hostDisabled)) {
+    return (
+      <Dialog
+        open={props.visible}
+        onOpenChange={(isOpen) => {
+          if (!isOpen) props.onDismissSetup();
+        }}
+      >
+        <WizardPopup>
+          <DeviceSetup environmentId={environmentId} state={state} />
+        </WizardPopup>
+      </Dialog>
+    );
+  }
+
+  return (
+    <PreviewPanelShell mode={props.mode}>
+      <div
+        className="relative flex min-h-0 flex-1 flex-col"
+        data-model-sources={DEVICE_MODEL_SOURCES_URL}
+      >
+        <div
+          className={cn(
+            "shrink-0 bg-background",
+            loading && "absolute inset-x-0 top-0 z-10 max-h-[40%] overflow-y-auto",
+          )}
+        >
+          <div hidden={!!activeDevice}>
+            {diagnostics.map((diagnostic) => (
+              <DeviceDiscoveryWarning
+                key={`${environmentId}\u0000${diagnostic.hostId}\u0000${diagnostic.detail}`}
+                label={diagnostic.label}
+                detail={diagnostic.detail}
+                incomplete={diagnostic.incomplete}
+              />
+            ))}
+          </div>
+          <DeviceHostUpdates state={state} environmentId={environmentId} />
+          {bootingDevices.length > 0 ? (
+            <div role="status" className="border-b px-3 py-2 text-xs text-muted-foreground">
+              Starting {bootingDevices.map((device) => device.name).join(", ")}… This can take a
+              minute.
+            </div>
+          ) : null}
+          {operationError ? (
+            <DeviceNotice tone="error" onDismiss={() => setOperation(null)}>
+              {operationError}
+            </DeviceNotice>
+          ) : null}
+          {stopError !== undefined ? (
+            <DeviceNotice tone="error" onDismiss={() => setStopError(undefined)}>
+              {stopError}
+            </DeviceNotice>
+          ) : null}
+          {loaded ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-1.5 text-xs">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="font-medium text-foreground">
+                  {threadProjectId
+                    ? projectOverride !== undefined
+                      ? "Agent access (project override)"
+                      : "Agent access (this project)"
+                    : "Agent access"}
+                </span>
+                {!effectiveAgentAccess && activeProjectGrantIds.length > 0 ? (
+                  <span className="text-muted-foreground">
+                    · {activeProjectGrantIds.length} project{" "}
+                    {activeProjectGrantIds.length === 1 ? "grant" : "grants"} active
+                  </span>
+                ) : null}
+              </div>
+              <div className="flex items-center gap-2">
+                {activeProjectGrantIds.length > 0 ? (
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    disabled={configuringAgentAccess}
+                    onClick={() => void revokeAllProjectGrants()}
+                  >
+                    Revoke grants
+                  </Button>
+                ) : null}
+                <Switch
+                  checked={effectiveAgentAccess}
+                  disabled={configuringAgentAccess}
+                  aria-label="Agent device access"
+                  onCheckedChange={(checked) => void toggleAgentAccess(checked)}
+                />
+              </div>
+            </div>
+          ) : null}
+        </div>
+        <div className="@container relative flex min-h-0 flex-1">
+          {activeDevice && activeSession ? (
+            <DeviceWorkspace
+              key={`${environmentId}\u0000${deviceKey(activeDevice)}`}
+              environmentId={environmentId}
+              device={activeDevice}
+              hostKind={state.hosts.find((host) => host.id === activeDevice.hostId)?.kind}
+              hostLabel={
+                state.hosts.find((host) => host.id === activeDevice.hostId)?.label ?? "Device host"
+              }
+              hostDiagnostics={
+                diagnostics.find(({ hostId }) => hostId === activeDevice.hostId)?.detail
+              }
+              visible={props.visible}
+              onFloat={floatActive}
+              onClose={() => closeActive(false)}
+              onPowerOff={() => closeActive(true)}
+            />
+          ) : loading ? (
+            <DeviceLoadingView
+              name={pendingDevice?.name ?? "Devices"}
+              description={
+                pendingDevice
+                  ? `${state.hosts.find((host) => host.id === pendingDevice.hostId)?.label ?? "Device host"} · ${pendingDevice.version}`
+                  : ""
+              }
+              stage="opening"
+              message={
+                loadError ??
+                (pendingDevice
+                  ? pendingDevice.booted
+                    ? "Opening device…"
+                    : "Starting device…"
+                  : state.hostStatus === "installing"
+                    ? (state.hostStatusDetail ?? "Installing device support…")
+                    : "Finding devices…")
+              }
+              error={loadError !== null}
+            >
+              {loadError !== null ? (
+                <Button size="sm" variant="outline" onClick={refreshState}>
+                  Retry
+                </Button>
+              ) : null}
+            </DeviceLoadingView>
+          ) : (
+            <div className="scrollbar-gutter-both flex size-full flex-col overflow-y-auto px-5 py-8 text-sm text-muted-foreground">
+              <div
+                className={cn(
+                  "mx-auto flex w-full max-w-xl flex-col gap-6",
+                  grouped.length === 0 && "my-auto items-center text-center",
+                )}
+              >
+                {grouped.length === 0 ? (
+                  <>
+                    <Smartphone className="size-6 opacity-60" />
+                    <p
+                      className="max-h-32 w-full max-w-sm overflow-y-auto whitespace-pre-line break-words"
+                      tabIndex={state.hostStatus === "failed" ? 0 : undefined}
+                    >
+                      {state.hostStatus === "failed"
+                        ? (state.hostStatusDetail ?? "The device hub failed to start.")
+                        : "No iOS Simulators were found on this Mac."}
+                    </p>
+                  </>
+                ) : null}
+                {hostReady && grouped.length > 0 ? (
+                  <div className="w-full space-y-6 text-left">
+                    {grouped.map((group) => (
+                      <section key={group.platform} className="space-y-3">
+                        <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                          <Smartphone className="size-4 shrink-0" />
+                          <h3 className="font-medium">
+                            {platformLabel(group.platform, group.devices)}
+                          </h3>
+                        </div>
+                        <DiscoveryList>
+                          {group.devices.map((device) => {
+                            const key = deviceKey(device);
+                            const busyRow =
+                              isStopping(device) || isErasing(device) || pendingDeviceKey === key;
+                            const confirmingErase = confirmEraseKey === key;
+                            return (
+                              <div key={key} className="flex items-center gap-3 px-3 py-3">
+                                <span className="grid size-8 shrink-0 place-items-center rounded-md border border-border/60">
+                                  <Smartphone className="size-4" />
+                                </span>
+                                <div className="flex min-w-0 flex-1 flex-col">
+                                  <span className="truncate text-sm font-medium text-foreground">
+                                    {device.name}
+                                  </span>
+                                  <span className="truncate text-xs text-muted-foreground">
+                                    {`${state.hosts.find((host) => host.id === device.hostId)?.label ?? "This machine"} · ${device.version} · ${device.booted ? "Running" : "Stopped"}`}
+                                  </span>
+                                  <DeviceOwnership
+                                    environmentId={environmentId}
+                                    threadId={threadId}
+                                    state={state}
+                                    device={device}
+                                  />
+                                </div>
+                                {confirmingErase ? (
+                                  <div className="flex items-center gap-1.5">
+                                    <Button
+                                      variant="destructive-outline"
+                                      size="sm"
+                                      disabled={busyRow}
+                                      aria-label={`Confirm erase ${device.name}`}
+                                      onClick={() => void eraseDevice(device)}
+                                    >
+                                      Erase
+                                    </Button>
+                                    <Button
+                                      variant="ghost"
+                                      size="sm"
+                                      onClick={() => setConfirmEraseKey(null)}
+                                    >
+                                      Cancel
+                                    </Button>
+                                  </div>
+                                ) : (
+                                  <>
+                                    {!device.physical ? (
+                                      <Tooltip>
+                                        <TooltipTrigger
+                                          render={
+                                            <Button
+                                              variant="outline"
+                                              size="icon-sm"
+                                              disabled={busyRow}
+                                              aria-label={`Erase ${device.name}`}
+                                              onClick={() => setConfirmEraseKey(key)}
+                                            />
+                                          }
+                                        >
+                                          {isErasing(device) ? <Spinner size="xs" /> : <Trash />}
+                                        </TooltipTrigger>
+                                        <TooltipPopup>Erase simulator</TooltipPopup>
+                                      </Tooltip>
+                                    ) : null}
+                                    {device.booted && !device.physical ? (
+                                      <Tooltip>
+                                        <TooltipTrigger
+                                          render={
+                                            <Button
+                                              variant="outline"
+                                              size="icon-sm"
+                                              disabled={busyRow}
+                                              aria-label={`Stop ${device.name}`}
+                                              onClick={() => void stopDevices([device])}
+                                            />
+                                          }
+                                        >
+                                          {isStopping(device) ? <Spinner size="xs" /> : <Square />}
+                                        </TooltipTrigger>
+                                        <TooltipPopup>Stop</TooltipPopup>
+                                      </Tooltip>
+                                    ) : null}
+                                    <Button
+                                      variant="outline"
+                                      size="sm"
+                                      disabled={
+                                        pendingDeviceKey !== null ||
+                                        isStopping(device) ||
+                                        isErasing(device)
+                                      }
+                                      aria-label={`${device.booted ? "Open" : "Start"} ${device.name}`}
+                                      onClick={() => void selectDevice(key)}
+                                    >
+                                      {pendingDeviceKey === key ? (
+                                        <Spinner size="xs" />
+                                      ) : device.booted ? (
+                                        <ArrowUpRight />
+                                      ) : (
+                                        <Play />
+                                      )}
+                                      {device.booted ? "Open" : "Start"}
+                                    </Button>
+                                  </>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </DiscoveryList>
+                      </section>
+                    ))}
+                  </div>
+                ) : null}
+                {loaded && !hostBusy ? (
+                  <div
+                    className={cn(
+                      "flex flex-wrap gap-2",
+                      grouped.length > 0 ? "self-start" : "self-center",
+                    )}
+                  >
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void list({ environmentId, input: {} })}
+                    >
+                      Refresh devices
+                    </Button>
+                    {stoppable.length > 0 ? (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={stoppable.every(isStopping)}
+                        onClick={() =>
+                          void stopDevices(stoppable.filter((device) => !isStopping(device)))
+                        }
+                      >
+                        Stop all devices
+                      </Button>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </PreviewPanelShell>
+  );
+}
+
+function DeviceNotice(props: {
+  readonly tone: "warning" | "error";
+  readonly onDismiss: () => void;
+  readonly children: ReactNode;
+}) {
+  return (
+    <div
+      role="alert"
+      className={cn(
+        "flex items-start gap-2 border-b px-3 py-2 text-xs",
+        props.tone === "warning"
+          ? "bg-warning-surface text-warning-foreground"
+          : "bg-destructive/5 text-destructive",
+      )}
+    >
+      <CircleAlert className="mt-1 size-3.5 shrink-0" />
+      <div
+        className="max-h-32 min-w-0 flex-1 overflow-y-auto whitespace-pre-wrap break-words"
+        tabIndex={0}
+      >
+        {props.children}
+      </div>
+      <Button
+        size="icon-xs"
+        variant="ghost"
+        aria-label={props.tone === "warning" ? "Dismiss device warning" : "Dismiss device error"}
+        onClick={props.onDismiss}
+      >
+        <X />
+      </Button>
+    </div>
+  );
+}
+
+function DeviceDiscoveryWarning(props: {
+  readonly label: string;
+  readonly detail: string;
+  readonly incomplete: ReadonlyArray<DevicePlatform>;
+}) {
+  const [dismissed, setDismissed] = useState(false);
+  if (dismissed) return null;
+  return (
+    <DeviceNotice tone="warning" onDismiss={() => setDismissed(true)}>
+      <p className="font-medium">Device discovery warning · {props.label}</p>
+      {props.incomplete.length > 0 ? <p>Some devices may be missing or out of date.</p> : null}
+      {props.detail}
+    </DeviceNotice>
+  );
+}
+
+function groupDevices(state: DeviceServiceState) {
+  const groups: Array<{ platform: DevicePlatform; devices: DeviceSummary[] }> = [];
+  for (const platform of ["ios"] as const) {
+    const devices = state.devices
+      .filter((device) => device.platform === platform)
+      .toSorted((a, b) => Number(b.booted) - Number(a.booted) || a.name.localeCompare(b.name));
+    if (devices.length > 0) groups.push({ platform, devices });
+  }
+  return groups;
+}

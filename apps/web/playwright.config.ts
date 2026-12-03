@@ -6,7 +6,7 @@ const port = Number(process.env.GOAT2_WEB_PORT ?? 5733);
 
 export default defineConfig({
   testDir: "e2e",
-  testIgnore: ["**/mesh-30.spec.ts", "**/many-threads.spec.ts", "**/fork-history.real.spec.ts", "**/startup-vcs-read.real.spec.ts", "**/concurrent-projects.real.spec.ts", "**/remote-worktree-base.real.spec.ts", "**/details-states.real.spec.ts", "**/restore-shelf.real.spec.ts", "**/preview-live-frames.real.spec.ts"], // Dedicated configs own the real-host and large-workload proofs.
+  testIgnore: ["**/mesh-30.spec.ts", "**/many-threads.spec.ts", "**/fork-history.real.spec.ts", "**/startup-vcs-read.real.spec.ts", "**/concurrent-projects.real.spec.ts", "**/remote-worktree-base.real.spec.ts", "**/details-states.real.spec.ts", "**/restore-shelf.real.spec.ts", "**/preview-live-frames.real.spec.ts", "**/device-panel.real.spec.ts"], // Dedicated configs own the real-host and large-workload proofs.
   outputDir: "e2e/.results",
   timeout: 60_000,
   use: { baseURL: `http://localhost:${port}`, deviceScaleFactor: 1, browserName: "chromium", actionTimeout: 5000 },

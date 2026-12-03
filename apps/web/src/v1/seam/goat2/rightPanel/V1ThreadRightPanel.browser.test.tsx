@@ -112,13 +112,13 @@ it("becomes a sheet below 980px (v1 rightPanelLayout.ts) and closes from the she
   }
 });
 
-it("offers live launcher surfaces (excluding the unimplemented device stub and pull requests until forge is active)", async () => {
+it("offers live launcher surfaces (including Device, excluding pull requests until forge is active)", async () => {
   useRightPanelStore.getState().toggleVisibility(ref);
   const row = await mount(1100);
   const launcher = () => row.querySelector<HTMLElement>('[aria-label="Open a surface"]');
   await expect.poll(launcher).not.toBeNull();
   const labels = [...launcher()!.querySelectorAll("span.truncate")].map((label) => label.textContent);
-  expect(labels).toEqual(["Browser", "Terminal", "Files", "Diff"]);
+  expect(labels).toEqual(["Browser", "Terminal", "Files", "Diff", "Device"]);
 });
 
 it("leaves mod+t to a focused terminal and opens the + menu otherwise (v1 rightPanel.new when !terminalFocus)", async () => {

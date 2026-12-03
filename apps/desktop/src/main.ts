@@ -833,6 +833,14 @@ function createWindow(): BrowserWindow {
   win.webContents.on("will-navigate", guard);
   win.webContents.on("will-redirect", guard);
 
+  // v1 DesktopWindow.ts:647-654: release 3D device trackpad orbit when momentum scroll finishes.
+  win.webContents.on("input-event", (_event, input) => {
+    if (win.isDestroyed()) return;
+    if (input.type === "gestureScrollEnd") {
+      win.webContents.send(IPC_CHANNELS.TRACKPAD_SCROLL_END);
+    }
+  });
+
   // Ctrl+wheel bypasses menus.
   win.webContents.on("zoom-changed", (_event, direction) => {
     if (!win.isDestroyed()) zoomMain(direction);

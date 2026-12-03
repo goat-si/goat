@@ -804,6 +804,8 @@ pub(crate) struct Inner {
     pub memory_warned: Mutex<HashSet<(ThreadId, u64)>>,
     /// Terminals in herdr-core (lane P3-T); connects on first use.
     pub terminals: Arc<crate::terminal::TerminalService>,
+    /// Simulator/emulator device service and serve-sim proxy hub.
+    pub devices: Arc<crate::device::DeviceService>,
     /// Process-local HMAC-SHA256 secret signing MCP `terminal.*` handles and cursors (v1
     /// `AgentTerminalTokens.ts`); never persisted or logged.
     pub(crate) terminal_token_secret: [u8; 32],
@@ -1162,6 +1164,8 @@ impl Host {
                 crate::terminal::TerminalConfig::from_env(opts.data_dir.clone())
             }),
         ));
+        let devices =
+            crate::device::DeviceService::new(opts.data_dir.clone(), opts.ui_token.clone());
         let mut terminal_token_secret = [0u8; 32];
         rand::RngCore::fill_bytes(&mut rand::rng(), &mut terminal_token_secret);
         let cursor = crate::cursor::CursorHub::new();
@@ -1406,6 +1410,7 @@ impl Host {
                 change_fences: Mutex::new(HashMap::new()),
                 memory_warned: Mutex::new(HashSet::new()),
                 terminals,
+                devices,
                 terminal_token_secret,
                 cursor,
                 cursor_phases,
@@ -1465,6 +1470,11 @@ impl Host {
     /// The computer-use approval desk, when this host runs the real computer-use engine (C5-47).
     pub fn cua_desk(&self) -> Option<&Arc<crate::cua::desk::HostDesk>> {
         self.inner.opts.cua_desk.as_ref()
+    }
+
+    /// Host-managed simulator/emulator device service and streaming hub.
+    pub fn devices(&self) -> &Arc<crate::device::DeviceService> {
+        &self.inner.devices
     }
 
     /// True when this host answers zero-prompt `list_desktop_apps` (`host_status.desktopApps`).
@@ -2071,6 +2081,7 @@ impl Host {
         self.inner.memory.shutdown();
         self.inner.usage_ledger.shutdown();
         self.inner.forge.shutdown().await;
+        self.inner.devices.shutdown_all().await;
         self.inner.tab_port.shutdown().await;
         self.inner.remote_dispatch.shutdown();
         if let Some(links) = self.inner.remote_links.get() {

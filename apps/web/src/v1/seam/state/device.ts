@@ -1,11 +1,90 @@
-// Seam (P3-W tab frame): replaces v1 apps/web/src/state/device.ts @916b5ccc1b2. The tab frame calls only useDeviceState
-// (a device tab's tooltip: host label and OS version). GOAT 2 has no device service yet, so the state is v1's empty
-// device state and the tooltip shows v1's own fallback ("Device host" · iOS/Android). The device lane replaces this seam
-// with the v1 file. docs/PROVENANCE.md bridge table.
-import type { DeviceServiceState, EnvironmentId } from "@goat/contracts";
+// Seam for v1 apps/web/src/state/device.ts @ 916b5ccc1b2: live GOAT 2 HTTP/SSE client for
+// local iOS Simulator management (/api/device/*, /api/device/events, /api/device-hub/ticket).
+import { useAtomValue } from "@effect/atom-react";
+import type { DeviceHubAccess } from "../../packages/client-runtime/src/device/hubAccess";
+import { type AtomCommand, runAtomCommand } from "@goat/client-runtime/state/runtime";
+import type {
+  DeviceActionInput,
+  DeviceCloseInput,
+  DeviceConfigureInput,
+  DeviceDetail,
+  DeviceDetailInput,
+  DeviceHostId,
+  DeviceId,
+  DeviceListInput,
+  DeviceOpenInput,
+  DeviceServiceState,
+  DeviceSession,
+  DeviceShutdownInput,
+  EnvironmentId,
+} from "@goat/contracts";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { useSyncExternalStore } from "react";
 
-// v1 state/device.ts:28-38, verbatim.
-const EMPTY_DEVICE_STATE: DeviceServiceState = {
+import { hostAuthToken, hostHttpBase } from "../../../host/hostHttpBase.ts";
+import { getActiveHostClient } from "../../../host/HostProvider.tsx";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { formatEnvironmentQueryError } from "../../state/query";
+
+export interface HostHttpConfig {
+  readonly httpBase: string;
+  readonly token: string | null;
+}
+
+export interface DeviceHubTicketResponse {
+  readonly ticket: string;
+  readonly expiresAtMs: number;
+  readonly expiresInSecs: number;
+}
+
+export interface DeviceEraseInput {
+  readonly hostId?: DeviceHostId;
+  readonly deviceId: DeviceId;
+}
+
+export interface DeviceConfigureRequest extends DeviceConfigureInput {
+  readonly enableDeviceSupport?: boolean;
+  readonly enableAgentDeviceAccess?: boolean;
+  readonly projectAgentAccess?: Readonly<Record<string, boolean | null>>;
+}
+
+const EMPTY_PROJECT_OVERRIDES: Readonly<Record<string, boolean>> = Object.freeze({});
+const NOOP_UNSUB = () => () => {};
+
+/** Read the host-persisted per-project agent access override map carried on `DeviceServiceState`. */
+export function readProjectAgentAccess(
+  state: DeviceServiceState,
+): Readonly<Record<string, boolean>> {
+  const raw = (state as { readonly projectAgentAccess?: Readonly<Record<string, boolean>> })
+    .projectAgentAccess;
+  return raw && typeof raw === "object" ? raw : EMPTY_PROJECT_OVERRIDES;
+}
+
+/** Reactive project id for `threadId` from the active HostClient (null when unbound or outside HostProvider). */
+export function useThreadDeviceProjectId(threadId: string): string | null {
+  const client = getActiveHostClient();
+  const subscribe = client ? client.subscribe : NOOP_UNSUB;
+  const getSnapshot = () => {
+    const active = getActiveHostClient();
+    const card = active?.getSnapshot().state.cards[threadId];
+    return card?.projectId ?? null;
+  };
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+interface DeviceStateSnapshot {
+  readonly state: DeviceServiceState;
+  readonly loaded: boolean;
+  readonly error: string | null;
+}
+
+const DEFAULT_HUB_BASE_PATH = "/api/device-hub";
+const SSE_INITIAL_BACKOFF_MS = 1_000;
+const SSE_MAX_BACKOFF_MS = 15_000;
+
+export const EMPTY_DEVICE_STATE: DeviceServiceState = {
   hosts: [],
   hostStatus: "disabled",
   hostStatuses: {},
@@ -13,15 +92,578 @@ const EMPTY_DEVICE_STATE: DeviceServiceState = {
   sessions: [],
   onboardingCompleted: false,
   agentAccessEnabled: false,
-  hubBasePath: "/api/device-hub",
+  hubBasePath: DEFAULT_HUB_BASE_PATH,
   revision: 0,
 };
 
-export function useDeviceState(_environmentId: EnvironmentId | null): {
+const INITIAL_SNAPSHOT: DeviceStateSnapshot = {
+  state: EMPTY_DEVICE_STATE,
+  loaded: false,
+  error: null,
+};
+
+const NOOP_SUBSCRIBE = () => () => {};
+const NOOP_REFRESH = () => {};
+
+/** Resolves the active goat2-host HTTP origin and bearer token from preload or `?host=&token=`. */
+export function getActiveHostHttpConfig(): HostHttpConfig | null {
+  const httpBase = hostHttpBase();
+  if (!httpBase) return null;
+  return {
+    httpBase: httpBase.replace(/\/+$/u, ""),
+    token: hostAuthToken(),
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+async function readErrorMessage(response: Response): Promise<string> {
+  const fallback = `${response.status} ${response.statusText}`.trim() || "Device request failed.";
+  try {
+    const text = await response.text();
+    if (!text) return fallback;
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (isRecord(parsed)) {
+        if (typeof parsed.error === "string" && parsed.error.trim().length > 0) return parsed.error;
+        if (typeof parsed.message === "string" && parsed.message.trim().length > 0) return parsed.message;
+      }
+    } catch {
+      // Plain-text error body.
+    }
+    return text.trim() || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+async function deviceHttpRequest<T>(
+  path: string,
+  options: {
+    readonly method: "GET" | "POST";
+    readonly body?: unknown;
+    readonly signal?: AbortSignal;
+  },
+): Promise<T> {
+  const config = getActiveHostHttpConfig();
+  if (!config) {
+    throw new Error("No live GOAT host is connected for local iOS Simulators.");
+  }
+  const headers: Record<string, string> = {};
+  if (config.token) headers.Authorization = `Bearer ${config.token}`;
+  if (options.body !== undefined) headers["Content-Type"] = "application/json";
+  const response = await fetch(`${config.httpBase}${path}`, {
+    method: options.method,
+    headers,
+    cache: "no-store",
+    ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
+  });
+  if (!response.ok) {
+    throw new Error(await readErrorMessage(response));
+  }
+  if (response.status === 204) return {} as T;
+  const text = await response.text();
+  return (text.length > 0 ? JSON.parse(text) : {}) as T;
+}
+
+/** Mints a short-lived ticket for `/api/device/events` SSE and `/api/device-hub/*` WebSocket/HTTP proxy routes. */
+export async function mintDeviceHubTicket(signal?: AbortSignal): Promise<DeviceHubTicketResponse> {
+  const payload = await deviceHttpRequest<DeviceHubTicketResponse>("/api/device-hub/ticket", {
+    method: "POST",
+    ...(signal ? { signal } : {}),
+  });
+  if (typeof payload.ticket !== "string" || payload.ticket.length === 0) {
+    throw new Error("Host returned an empty device hub ticket.");
+  }
+  return payload;
+}
+
+class DeviceStateStore {
+  private snapshot: DeviceStateSnapshot = INITIAL_SNAPSHOT;
+  private listeners = new Set<() => void>();
+  private eventSource: EventSource | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private backoffMs = SSE_INITIAL_BACKOFF_MS;
+  private connectGen = 0;
+  private abortController: AbortController | null = null;
+
+  getSnapshot = (): DeviceStateSnapshot => this.snapshot;
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    if (this.listeners.size === 1) {
+      this.start();
+    }
+    return () => {
+      this.listeners.delete(listener);
+      if (this.listeners.size === 0) {
+        this.stop();
+      }
+    };
+  };
+
+  applyState(next: DeviceServiceState): void {
+    if (this.snapshot.loaded && next.revision < this.snapshot.state.revision) {
+      return;
+    }
+    this.setSnapshot({ state: next, loaded: true, error: null });
+  }
+
+  refresh = (): void => {
+    void this.fetchState();
+    if (this.listeners.size > 0 && this.eventSource === null && this.reconnectTimer === null) {
+      this.backoffMs = SSE_INITIAL_BACKOFF_MS;
+      void this.connectEvents(this.connectGen);
+    }
+  };
+
+  reset(): void {
+    this.stop();
+    this.snapshot = INITIAL_SNAPSHOT;
+    this.emit();
+  }
+
+  private setSnapshot(next: DeviceStateSnapshot): void {
+    this.snapshot = next;
+    this.emit();
+  }
+
+  private emit(): void {
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
+
+  private start(): void {
+    const gen = ++this.connectGen;
+    this.backoffMs = SSE_INITIAL_BACKOFF_MS;
+    void this.fetchState();
+    void this.connectEvents(gen);
+  }
+
+  private stop(): void {
+    this.connectGen++;
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.abortController !== null) {
+      this.abortController.abort();
+      this.abortController = null;
+    }
+    if (this.eventSource !== null) {
+      this.eventSource.close();
+      this.eventSource = null;
+    }
+  }
+
+  async fetchState(): Promise<DeviceServiceState | null> {
+    try {
+      const state = await deviceHttpRequest<DeviceServiceState>("/api/device/state", {
+        method: "GET",
+      });
+      this.applyState(state);
+      return state;
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : "Failed to load device state.";
+      this.setSnapshot({ ...this.snapshot, error: message });
+      return null;
+    }
+  }
+
+  private async connectEvents(gen: number): Promise<void> {
+    if (gen !== this.connectGen || this.listeners.size === 0) return;
+    if (typeof EventSource !== "function") return;
+    const config = getActiveHostHttpConfig();
+    if (!config) return;
+
+    this.abortController?.abort();
+    const abort = typeof AbortController === "function" ? new AbortController() : null;
+    this.abortController = abort;
+
+    let sseUrl = `${config.httpBase}/api/device/events`;
+    if (config.token) {
+      try {
+        const { ticket } = await mintDeviceHubTicket(abort?.signal);
+        if (gen !== this.connectGen || this.listeners.size === 0) return;
+        sseUrl = `${sseUrl}?wsTicket=${encodeURIComponent(ticket)}`;
+      } catch {
+        if (gen !== this.connectGen || this.listeners.size === 0) return;
+        this.scheduleReconnect(gen);
+        return;
+      }
+    }
+
+    if (gen !== this.connectGen || this.listeners.size === 0) return;
+    const source = new EventSource(sseUrl);
+    this.eventSource = source;
+
+    const handleStateEvent = (event: MessageEvent) => {
+      if (this.eventSource !== source) return;
+      this.backoffMs = SSE_INITIAL_BACKOFF_MS;
+      try {
+        const parsed = JSON.parse(String(event.data)) as DeviceServiceState;
+        this.applyState(parsed);
+      } catch {
+        // Ignore malformed SSE payloads.
+      }
+    };
+
+    source.addEventListener("state", handleStateEvent);
+    source.onerror = () => {
+      if (this.eventSource !== source) return;
+      source.close();
+      this.eventSource = null;
+      this.scheduleReconnect(gen);
+    };
+  }
+
+  private scheduleReconnect(gen: number): void {
+    if (gen !== this.connectGen || this.listeners.size === 0) return;
+    if (this.reconnectTimer !== null) return;
+    const delay = this.backoffMs;
+    this.backoffMs = Math.min(this.backoffMs * 2, SSE_MAX_BACKOFF_MS);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      void this.connectEvents(gen);
+    }, delay);
+  }
+}
+
+const storesByEnvironment = new Map<string, DeviceStateStore>();
+
+function storeForEnvironment(environmentId: EnvironmentId): DeviceStateStore {
+  let store = storesByEnvironment.get(environmentId);
+  if (!store) {
+    store = new DeviceStateStore();
+    storesByEnvironment.set(environmentId, store);
+  }
+  return store;
+}
+
+const detailLanes = new Map<string, Promise<unknown>>();
+
+function runSerialDetailLane<T>(environmentId: string, task: () => Promise<T>): Promise<T> {
+  const previous = detailLanes.get(environmentId) ?? Promise.resolve();
+  const next = previous.catch(() => undefined).then(task);
+  detailLanes.set(environmentId, next);
+  return next;
+}
+
+function toCommandError(cause: unknown): Error {
+  return cause instanceof Error ? cause : new Error(String(cause));
+}
+
+function makeDeviceCommand<I, R>(
+  label: string,
+  execute: (environmentId: EnvironmentId, input: I) => Promise<R>,
+): AtomCommand<{ readonly environmentId: EnvironmentId; readonly input: I }, R, Error> {
+  return {
+    label,
+    run: async (_registry, arg) => {
+      try {
+        return AsyncResult.success(await execute(arg.environmentId, arg.input));
+      } catch (cause) {
+        return AsyncResult.failure(Cause.fail(toCommandError(cause)));
+      }
+    },
+  };
+}
+
+export async function deviceList(
+  input: DeviceListInput = {},
+  environmentId?: EnvironmentId,
+): Promise<DeviceServiceState> {
+  const state = await deviceHttpRequest<DeviceServiceState>("/api/device/list", {
+    method: "POST",
+    body: {
+      ...(input.inspectOnly !== undefined ? { inspectOnly: input.inspectOnly } : {}),
+      ...(input.retryHostId !== undefined ? { retryHostId: input.retryHostId } : {}),
+    },
+  });
+  if (environmentId !== undefined) storeForEnvironment(environmentId).applyState(state);
+  else for (const store of storesByEnvironment.values()) store.applyState(state);
+  return state;
+}
+
+export async function deviceConfigure(
+  input: DeviceConfigureRequest,
+  environmentId?: EnvironmentId,
+): Promise<DeviceServiceState> {
+  const enableDeviceSupport = input.enableDeviceSupport ?? input.enabled;
+  const enableAgentDeviceAccess = input.enableAgentDeviceAccess ?? input.agentAccessEnabled;
+  const state = await deviceHttpRequest<DeviceServiceState>("/api/device/configure", {
+    method: "POST",
+    body: {
+      ...(enableDeviceSupport !== undefined ? { enableDeviceSupport } : {}),
+      ...(enableAgentDeviceAccess !== undefined ? { enableAgentDeviceAccess } : {}),
+      ...(input.onboardingCompleted !== undefined
+        ? { onboardingCompleted: input.onboardingCompleted }
+        : {}),
+      ...(input.projectAgentAccess !== undefined
+        ? { projectAgentAccess: input.projectAgentAccess }
+        : {}),
+    },
+  });
+  if (environmentId !== undefined) storeForEnvironment(environmentId).applyState(state);
+  else for (const store of storesByEnvironment.values()) store.applyState(state);
+  return state;
+}
+
+export async function deviceOpen(
+  input: DeviceOpenInput,
+  environmentId?: EnvironmentId,
+): Promise<DeviceSession> {
+  const session = await deviceHttpRequest<DeviceSession>("/api/device/open", {
+    method: "POST",
+    body: input,
+  });
+  if (environmentId !== undefined) void storeForEnvironment(environmentId).fetchState();
+  return session;
+}
+
+export async function deviceClose(
+  input: DeviceCloseInput,
+  environmentId?: EnvironmentId,
+): Promise<Record<string, never>> {
+  const result = await deviceHttpRequest<Record<string, never>>("/api/device/close", {
+    method: "POST",
+    body: input,
+  });
+  if (environmentId !== undefined) void storeForEnvironment(environmentId).fetchState();
+  return result;
+}
+
+export async function deviceShutdown(
+  input: DeviceShutdownInput,
+  environmentId?: EnvironmentId,
+): Promise<Record<string, never>> {
+  const result = await deviceHttpRequest<Record<string, never>>("/api/device/shutdown", {
+    method: "POST",
+    body: input,
+  });
+  if (environmentId !== undefined) void storeForEnvironment(environmentId).fetchState();
+  return result;
+}
+
+export async function deviceErase(
+  input: DeviceEraseInput,
+  environmentId?: EnvironmentId,
+): Promise<Record<string, never>> {
+  const result = await deviceHttpRequest<Record<string, never>>("/api/device/erase", {
+    method: "POST",
+    body: input,
+  });
+  if (environmentId !== undefined) void storeForEnvironment(environmentId).fetchState();
+  return result;
+}
+
+export async function deviceDetail(input: DeviceDetailInput): Promise<DeviceDetail> {
+  return deviceHttpRequest<DeviceDetail>("/api/device/detail", {
+    method: "POST",
+    body: input,
+  });
+}
+
+export async function deviceAction(input: DeviceActionInput): Promise<DeviceDetail> {
+  return deviceHttpRequest<DeviceDetail>("/api/device/action", {
+    method: "POST",
+    body: input,
+  });
+}
+
+export const deviceEnvironment = {
+  list: makeDeviceCommand<DeviceListInput, DeviceServiceState>("device.list", (envId, input) =>
+    deviceList(input, envId),
+  ),
+  configure: makeDeviceCommand<DeviceConfigureRequest, DeviceServiceState>(
+    "device.configure",
+    (envId, input) => deviceConfigure(input, envId),
+  ),
+  open: makeDeviceCommand<DeviceOpenInput, DeviceSession>("device.open", (envId, input) =>
+    deviceOpen(input, envId),
+  ),
+  close: makeDeviceCommand<DeviceCloseInput, Record<string, never>>(
+    "device.close",
+    (envId, input) => deviceClose(input, envId),
+  ),
+  shutdown: makeDeviceCommand<DeviceShutdownInput, Record<string, never>>(
+    "device.shutdown",
+    (envId, input) => deviceShutdown(input, envId),
+  ),
+  erase: makeDeviceCommand<DeviceEraseInput, Record<string, never>>(
+    "device.erase",
+    (envId, input) => deviceErase(input, envId),
+  ),
+  detail: makeDeviceCommand<DeviceDetailInput, DeviceDetail>("device.detail", (envId, input) =>
+    runSerialDetailLane(envId, () => deviceDetail(input)),
+  ),
+  action: makeDeviceCommand<DeviceActionInput, DeviceDetail>("device.action", (envId, input) =>
+    runSerialDetailLane(envId, () => deviceAction(input)),
+  ),
+} as const;
+
+export function useDeviceState(environmentId: EnvironmentId | null): {
   readonly state: DeviceServiceState;
   readonly loaded: boolean;
   readonly error: string | null;
   readonly refresh: () => void;
 } {
-  return { state: EMPTY_DEVICE_STATE, loaded: false, error: null, refresh: () => {} };
+  const store = environmentId === null ? null : storeForEnvironment(environmentId);
+  const snapshot = useSyncExternalStore(
+    store ? store.subscribe : NOOP_SUBSCRIBE,
+    store ? store.getSnapshot : () => INITIAL_SNAPSHOT,
+    () => INITIAL_SNAPSHOT,
+  );
+  return {
+    state: snapshot.state,
+    loaded: snapshot.loaded,
+    error: snapshot.error,
+    refresh: store ? store.refresh : NOOP_REFRESH,
+  };
+}
+
+async function resolveHostDeviceHubAccess(
+  environmentId: EnvironmentId,
+  signal: AbortSignal,
+): Promise<DeviceHubAccess> {
+  const config = getActiveHostHttpConfig();
+  if (!config) {
+    throw new Error("No live GOAT host is connected for device hub streaming.");
+  }
+  const store = storesByEnvironment.get(environmentId);
+  const basePath = (store?.getSnapshot().state.hubBasePath || DEFAULT_HUB_BASE_PATH).replace(
+    /\/+$/u,
+    "",
+  );
+  const httpBase = `${config.httpBase}${basePath.startsWith("/") ? basePath : `/${basePath}`}`;
+  const wsBase = httpBase.replace(/^http/u, "ws");
+  if (!config.token) {
+    return { httpBase, wsBase, query: {}, credentials: true };
+  }
+  const { ticket } = await mintDeviceHubTicket(signal);
+  return { httpBase, wsBase, query: { wsTicket: ticket }, credentials: false };
+}
+
+export const deviceHubAccessAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make(() => {
+    if (!getActiveHostHttpConfig()) return Effect.never;
+    return Effect.tryPromise({
+      try: (signal) => resolveHostDeviceHubAccess(environmentId, signal),
+      catch: toCommandError,
+    });
+  }).pipe(Atom.setIdleTTL(60_000), Atom.withLabel(`device-hub-access:${environmentId}`)),
+);
+
+const EMPTY_ACCESS_ATOM = Atom.make(AsyncResult.initial<DeviceHubAccess, never>()).pipe(
+  Atom.withLabel("device-hub-access:empty"),
+);
+
+export function useDeviceHubAccess(
+  environmentId: EnvironmentId | null,
+  hostId = "local",
+): DeviceHubAccess | null {
+  const result = useAtomValue(
+    environmentId === null ? EMPTY_ACCESS_ATOM : deviceHubAccessAtom(environmentId),
+  );
+  return AsyncResult.isSuccess(result)
+    ? { ...result.value, query: { ...result.value.query, hostId } }
+    : null;
+}
+
+export function refreshDeviceHubAccess(environmentId: EnvironmentId): void {
+  appAtomRegistry.refresh(deviceHubAccessAtom(environmentId));
+}
+
+/** Mints a fresh hub ticket for a one-off request that failed with 401. Resolves null on failure. */
+export function renewDeviceHubAccess(
+  environmentId: EnvironmentId,
+  hostId = "local",
+): Promise<DeviceHubAccess | null> {
+  const atom = deviceHubAccessAtom(environmentId);
+  appAtomRegistry.refresh(atom);
+  return Effect.runPromise(
+    AtomRegistry.getResult(appAtomRegistry, atom, { suspendOnWaiting: true }).pipe(
+      Effect.map((access) => ({ ...access, query: { ...access.query, hostId } })),
+      Effect.timeout("10 seconds"),
+      Effect.orElseSucceed(() => null),
+    ),
+  );
+}
+
+export interface DeviceDetailKey {
+  readonly environmentId: EnvironmentId;
+  readonly hostId: string;
+  readonly deviceId: string;
+}
+
+export interface DeviceDetailView {
+  /** Settings the host last confirmed, by a read or by an action's answer. */
+  readonly detail: DeviceDetail | null;
+  readonly error: string | null;
+}
+
+export const deviceDetailAtom = Atom.family((key: DeviceDetailKey) =>
+  Atom.make<DeviceDetailView>({ detail: null, error: null }).pipe(
+    Atom.withLabel(`device-detail:${key.hostId}:${key.deviceId}`),
+  ),
+);
+
+/**
+ * Reads a device's settings into its detail view while mounted. Reads and
+ * actions share one serial lane per environment, so a read never answers
+ * before an action that was sent ahead of it.
+ */
+export const deviceDetailReadAtom = Atom.family((key: DeviceDetailKey) =>
+  Atom.make((get) =>
+    Effect.promise(() =>
+      runAtomCommand(
+        get.registry,
+        deviceEnvironment.detail,
+        { environmentId: key.environmentId, input: { hostId: key.hostId, deviceId: key.deviceId } },
+        { reportFailure: false },
+      ),
+    ).pipe(
+      Effect.map((result) =>
+        get.set(
+          deviceDetailAtom(key),
+          result._tag === "Success"
+            ? { detail: result.value, error: null }
+            : { detail: null, error: formatEnvironmentQueryError(result.cause) },
+        ),
+      ),
+    ),
+  ).pipe(Atom.withLabel(`device-detail-read:${key.hostId}:${key.deviceId}`)),
+);
+
+/**
+ * Probes the environment's device hosts while mounted. Probing never installs or starts helpers.
+ */
+export const deviceHostProbeAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) =>
+    Effect.promise(() =>
+      runAtomCommand(
+        get.registry,
+        deviceEnvironment.list,
+        { environmentId, input: { inspectOnly: true } },
+        { reportFailure: false },
+      ),
+    ).pipe(Effect.asVoid),
+  ).pipe(Atom.withLabel(`device-host-probe:${environmentId}`)),
+);
+
+export const NO_DEVICE_PROBE_ATOM = Atom.make(AsyncResult.initial<void, never>()).pipe(
+  Atom.withLabel("device-host-probe:none"),
+);
+
+/** Clears all per-environment device stores (unit tests only). */
+export function resetDeviceStateStoreForTests(): void {
+  for (const store of storesByEnvironment.values()) {
+    store.reset();
+  }
+  storesByEnvironment.clear();
+  detailLanes.clear();
 }

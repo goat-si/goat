@@ -1,0 +1,50 @@
+# Device Stage 1 (Local Mac iOS Simulator 3D renderer & panel). v1 @ 916b5ccc1b2.
+# Pure client-runtime device engine (verbatim):
+pkg:@goat/client-runtime/device/stream
+pkg:@goat/client-runtime/device/frame
+pkg:@goat/client-runtime/device/hub-access
+pkg:@goat/client-runtime/device/screenshot
+pkg:@goat/client-runtime/device/model
+pkg:@goat/client-runtime/device/phone-viewer
+pkg:@goat/client-runtime/device/phone-interaction
+pkg:@goat/client-runtime/device/shape-profile
+pkg:@goat/client-runtime/device/duo-control
+packages/client-runtime/src/device/homeButton.ts
+packages/client-runtime/src/device/modelScene.ts
+packages/client-runtime/src/device/phoneScene.ts
+packages/client-runtime/src/device/androidFoldScene.ts
+packages/client-runtime/src/device/renderScheduler.ts
+packages/client-runtime/src/device/deviceMotion.ts
+packages/client-runtime/src/device/deviceFraming.ts
+packages/client-runtime/src/device/deviceViewSnap.ts
+
+# Stage 1 iPhone 3D models & Apple provenance manifest (verbatim):
+apps/web/src/components/device/models/iphone-18-pro.glb
+apps/web/src/components/device/models/iphone-18-pro-max.glb
+apps/web/src/components/device/models/sources.json
+
+# Supporting UI primitive (verbatim):
+apps/web/src/components/ui/discovery-list.tsx
+
+# Web device components & helpers (verbatim):
+apps/web/src/components/device/phoneTrackpad.ts
+apps/web/src/components/device/DevicePhoneViewport.tsx
+apps/web/src/components/device/DeviceLoadingView.tsx
+apps/web/src/components/device/DeviceWorkspace.tsx
+apps/web/src/components/device/DeviceControlsRail.tsx
+apps/web/src/components/device/DeviceToolsPanel.tsx
+apps/web/src/components/device/DeviceOwnership.tsx
+apps/web/src/components/device/DeviceHostUpdates.tsx
+apps/web/src/components/device/deviceFrameLayout.ts
+apps/web/src/components/device/deviceHubApi.ts
+apps/web/src/components/device/deviceHubAtoms.ts
+apps/web/src/components/device/deviceFold.ts
+apps/web/src/components/device/deviceStreamSession.ts
+apps/web/src/components/device/useDeviceControls.ts
+
+# Stage 1 adaptations (header in each file lists exact deltas from v1 @ 916b5ccc1b2):
+adapted:apps/web/src/components/device/mountDeviceViewer.ts f4194f83ac73d5790626cca8c03fe1ddff5ff2c3d2edb3bf1f761e1c3d174ba7  # goat2Desktop.onTrackpadScrollEnd bridge
+adapted:apps/web/src/components/device/deviceModels.ts 7ba26671c94e2b5b52adc13da85e44596b83408c6993f09e41d0cf8e888aa57e  # Stage 1 iPhone 18 Pro / Pro Max .glb only
+adapted:apps/web/src/components/device/DeviceStreamView.tsx c5a592b7f73faded932592108e95a5e3e4d615a020a9eb4474b5917cda9dfb63  # Stage 1 trims Duo & Android fold UI
+adapted:apps/web/src/components/device/DeviceSetup.tsx 12a8957e2ebb82d59aef9ac2a3c3e47081eb36c705d1809b94b6d5859dcf9c9f  # Stage 1 Local Mac iOS Simulator setup
+adapted:apps/web/src/components/device/DevicePanel.tsx 3dcc5ec7dff62262387e4f087398926418da347a350f2a1aba7a80f2dee10790  # Stage 1 Local Mac iOS Simulator + Erase action, docked panel

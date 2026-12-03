@@ -9214,10 +9214,17 @@ impl McpHost for Host {
         path: &str,
         args: serde_json::Value,
     ) -> Option<SurfaceResult> {
+        if crate::mcp::device_dispatch::handles(path) {
+            return crate::mcp::device_dispatch::handle_host(self, caller, path, args).await;
+        }
         if crate::mcp::control_extended::handles(path) {
             return crate::mcp::control_extended::handle_host(self, caller, path, args).await;
         }
         crate::mcp::extra_dispatch::handle_host(self, caller, path, args).await
+    }
+
+    async fn authorize_device_open(&self, caller: &Caller) -> Result<(), SurfaceResult> {
+        crate::mcp::device_dispatch::authorize_device_access(self, caller).await
     }
 
     async fn authorize_part5(

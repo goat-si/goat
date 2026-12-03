@@ -1,0 +1,755 @@
+//! Host-backed MCP handlers for `device.list`, `device.open`, `device.screenshot`, and
+//! `device.close` (GOAT 1 parity `apps/server/src/mcp/toolkits/device/handlers.ts` @ `916b5ccc1b2`).
+
+use std::collections::BTreeMap;
+
+use async_trait::async_trait;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::api::{Caller, ErrorCode, SurfaceResult};
+use crate::core::Host;
+use crate::device::{
+    AgentDeviceTargetInfo, DeviceCloseInput, DeviceError, DeviceHostStatus, DeviceHostSummary,
+    DeviceOpenInput, DevicePlatform, DeviceScreenshot, DeviceServiceState, DeviceSession,
+    DeviceSummary, LOCAL_DEVICE_HOST_ID,
+};
+use crate::screen::app_port::AppImage;
+
+use super::{Service, invalid};
+
+/// Refusal copy matching GOAT 1 `toolAvailability.ts` (`AGENT_DEVICE_ACCESS_OFF`).
+pub const AGENT_DEVICE_ACCESS_OFF: &str = "Agent device access is off for this thread. Only a person can turn it on, in Settings → Integrations → Devices → Agent device access (a project can override it). Ask the user to turn it on, and stop device work until they do.";
+
+const DEVICE_SUPPORT_OFF: &str = "Device support is off. Ask the user to enable it in the Device panel before installing or starting device tools.";
+
+pub const DEVICE_PATHS: &[&str] = &[
+    "device.list",
+    "device.open",
+    "device.screenshot",
+    "device.close",
+];
+
+pub(crate) fn handles(path: &str) -> bool {
+    DEVICE_PATHS.contains(&path)
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeviceListArgs {
+    #[serde(default)]
+    pub host_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeviceOpenArgs {
+    #[serde(default)]
+    pub device_id: Option<String>,
+    #[serde(default)]
+    pub platform: Option<DevicePlatform>,
+    #[serde(default)]
+    pub host_id: Option<String>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeviceScreenshotArgs {
+    #[serde(default)]
+    pub device_id: Option<String>,
+    #[serde(default)]
+    pub host_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeviceCloseArgs {
+    #[serde(default)]
+    pub device_id: Option<String>,
+    #[serde(default)]
+    pub host_id: Option<String>,
+    #[serde(default)]
+    pub shutdown: Option<bool>,
+}
+
+pub(super) fn prevalidate(path: &str, args: &Value, entry: &Value) -> Option<SurfaceResult> {
+    if !handles(path) {
+        return None;
+    }
+    if let Some(id) = args.get("hostId").and_then(Value::as_str)
+        && (id.trim().is_empty() || id.len() > 128)
+    {
+        return Some(invalid(entry, "hostId must be 1 to 128 characters".into()));
+    }
+    if let Some(id) = args.get("deviceId").and_then(Value::as_str)
+        && (id.trim().is_empty() || id.len() > 256)
+    {
+        return Some(invalid(
+            entry,
+            "deviceId must be 1 to 256 characters".into(),
+        ));
+    }
+    if path == "device.open"
+        && let Some(key) = args.get("clientRequestId").and_then(Value::as_str)
+        && (key.trim().is_empty() || key.encode_utf16().count() > 256)
+    {
+        return Some(invalid(
+            entry,
+            "clientRequestId must be 1 to 256 characters".into(),
+        ));
+    }
+    None
+}
+
+pub(super) async fn dispatch(
+    service: &Service,
+    caller: &Caller,
+    path: &str,
+    args: Value,
+    entry: &Value,
+) -> SurfaceResult {
+    if let Some(err) = prevalidate(path, &args, entry) {
+        return err;
+    }
+    service
+        .host
+        .dispatch_extra(caller, path, args)
+        .await
+        .unwrap_or_else(|| {
+            SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "not_supported",
+                format!("{path} is not supported on this host"),
+                false,
+            )
+        })
+}
+
+pub(crate) fn resolve_caller_project(host: &Host, caller: &Caller) -> Option<String> {
+    let card = host.store().card(&caller.thread_id)?;
+    if card.archived_at.is_some() {
+        return None;
+    }
+    let project_id = card.project_id.as_ref()?;
+    let projects = host.inner.projects.as_ref().ok()?;
+    projects.get(project_id, false)?;
+    Some(project_id.as_str().to_owned())
+}
+
+pub(crate) async fn handle_host(
+    host: &Host,
+    caller: &Caller,
+    path: &str,
+    args: Value,
+) -> Option<SurfaceResult> {
+    if !handles(path) {
+        return None;
+    }
+    let backend = HostDeviceBackend { host, caller };
+    Some(handle_with_backend(&backend, caller, path, args).await)
+}
+
+pub(crate) async fn authorize_device_access(
+    host: &Host,
+    caller: &Caller,
+) -> Result<(), SurfaceResult> {
+    let Some(project_id) = resolve_caller_project(host, caller) else {
+        return Err(device_access_disabled_error());
+    };
+    if host
+        .devices()
+        .agent_access_allowed_for(Some(&project_id))
+        .await
+    {
+        Ok(())
+    } else {
+        Err(device_access_disabled_error())
+    }
+}
+
+fn device_access_disabled_error() -> SurfaceResult {
+    SurfaceResult::err(
+        ErrorCode::PermissionDenied,
+        "device_access_disabled",
+        AGENT_DEVICE_ACCESS_OFF,
+        false,
+    )
+}
+
+fn device_support_disabled_error() -> SurfaceResult {
+    SurfaceResult::err(
+        ErrorCode::FailedPrecondition,
+        "device_support_disabled",
+        DEVICE_SUPPORT_OFF,
+        false,
+    )
+}
+
+fn parse_args<T: DeserializeOwned>(args: Value) -> Result<T, Box<SurfaceResult>> {
+    serde_json::from_value(args).map_err(|err| {
+        Box::new(SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            err.to_string(),
+            false,
+        ))
+    })
+}
+
+#[async_trait]
+trait DeviceBackend: Send + Sync {
+    async fn agent_access_allowed(&self) -> bool;
+    async fn state(&self) -> DeviceServiceState;
+    async fn list(&self) -> Result<DeviceServiceState, DeviceError>;
+    async fn open(&self, input: DeviceOpenInput) -> Result<DeviceSession, DeviceError>;
+    async fn close(&self, input: DeviceCloseInput) -> Result<(), DeviceError>;
+    async fn screenshot(
+        &self,
+        host_id: Option<&str>,
+        device_id: &str,
+    ) -> Result<DeviceScreenshot, DeviceError>;
+    async fn agent_target(
+        &self,
+        thread_id: &str,
+        host_id: &str,
+        device_id: &str,
+        platform: DevicePlatform,
+    ) -> Result<AgentDeviceTargetInfo, DeviceError>;
+}
+
+struct HostDeviceBackend<'a> {
+    host: &'a Host,
+    caller: &'a Caller,
+}
+
+#[async_trait]
+impl DeviceBackend for HostDeviceBackend<'_> {
+    async fn agent_access_allowed(&self) -> bool {
+        let Some(project_id) = resolve_caller_project(self.host, self.caller) else {
+            return false;
+        };
+        self.host
+            .devices()
+            .agent_access_allowed_for(Some(&project_id))
+            .await
+    }
+    async fn state(&self) -> DeviceServiceState {
+        self.host.devices().state().await
+    }
+    async fn list(&self) -> Result<DeviceServiceState, DeviceError> {
+        self.host.devices().list(false, None).await
+    }
+    async fn open(&self, input: DeviceOpenInput) -> Result<DeviceSession, DeviceError> {
+        self.host.devices().open(input).await
+    }
+    async fn close(&self, input: DeviceCloseInput) -> Result<(), DeviceError> {
+        self.host.devices().close(input).await
+    }
+    async fn screenshot(
+        &self,
+        host_id: Option<&str>,
+        device_id: &str,
+    ) -> Result<DeviceScreenshot, DeviceError> {
+        self.host.devices().screenshot(host_id, device_id).await
+    }
+    async fn agent_target(
+        &self,
+        thread_id: &str,
+        host_id: &str,
+        device_id: &str,
+        platform: DevicePlatform,
+    ) -> Result<AgentDeviceTargetInfo, DeviceError> {
+        let Some(project_id) = resolve_caller_project(self.host, self.caller) else {
+            return Err(DeviceError::permission_denied(
+                "device_access_disabled",
+                AGENT_DEVICE_ACCESS_OFF,
+            ));
+        };
+        self.host
+            .devices()
+            .agent_target(thread_id, host_id, device_id, platform, Some(&project_id))
+            .await
+    }
+}
+
+fn map_error_code(code: &str) -> ErrorCode {
+    match code {
+        "invalid_input" | "invalid_request" => ErrorCode::InvalidRequest,
+        "unauthenticated" => ErrorCode::Unauthenticated,
+        "permission_denied" => ErrorCode::PermissionDenied,
+        "device_not_found" | "not_found" => ErrorCode::NotFound,
+        "conflict" => ErrorCode::Conflict,
+        "device_host_unavailable"
+        | "device_platform_unavailable"
+        | "device_action_unavailable"
+        | "device_boot_failed"
+        | "device_operation_failed"
+        | "unavailable" => ErrorCode::Unavailable,
+        "timeout" => ErrorCode::Timeout,
+        "expired" => ErrorCode::Expired,
+        "cancelled" => ErrorCode::Cancelled,
+        "resource_exhausted" => ErrorCode::ResourceExhausted,
+        "failed_precondition" => ErrorCode::FailedPrecondition,
+        "unknown_outcome" => ErrorCode::UnknownOutcome,
+        _ => ErrorCode::Internal,
+    }
+}
+
+fn map_device_error(err: DeviceError) -> Box<SurfaceResult> {
+    Box::new(SurfaceResult::err(
+        map_error_code(err.code),
+        err.reason,
+        err.message,
+        err.retryable,
+    ))
+}
+
+/// Format a device screenshot error matching GOAT 1 `screenshotFailureText.ts`.
+pub(crate) fn screenshot_failure_text(err: &DeviceError) -> String {
+    if err.reason == "hub_rejected" {
+        format!(
+            "{} Call goat_device_list to check the device state, and goat_device_open if it needs to be reopened.",
+            err.message
+        )
+    } else if err.message.trim().is_empty() {
+        "Device screenshot failed.".to_owned()
+    } else {
+        err.message.clone()
+    }
+}
+
+/// Extract `(width, height)` from a PNG IHDR header (GOAT 1 `handlers.ts:339-349`).
+pub(crate) fn png_dimensions(png: &[u8]) -> (u32, u32) {
+    if png.len() < 24
+        || png[0..8] != [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+        || &png[12..16] != b"IHDR"
+    {
+        return (0, 0);
+    }
+    (
+        u32::from_be_bytes([png[16], png[17], png[18], png[19]]),
+        u32::from_be_bytes([png[20], png[21], png[22], png[23]]),
+    )
+}
+
+fn resolve_host_id(
+    hosts: &[DeviceHostSummary],
+    selector: Option<&str>,
+) -> Result<Option<String>, Box<SurfaceResult>> {
+    let Some(selector) = selector else {
+        return Ok(None);
+    };
+    if let Some(exact) = hosts.iter().find(|h| h.id == selector) {
+        return Ok(Some(exact.id.clone()));
+    }
+    let matches: Vec<&DeviceHostSummary> = hosts
+        .iter()
+        .filter(|h| h.label.eq_ignore_ascii_case(selector))
+        .collect();
+    if matches.len() == 1 {
+        return Ok(Some(matches[0].id.clone()));
+    }
+    if hosts.is_empty() && selector == LOCAL_DEVICE_HOST_ID {
+        return Ok(Some(LOCAL_DEVICE_HOST_ID.to_owned()));
+    }
+    let cands: Vec<&DeviceHostSummary> = if matches.len() > 1 {
+        matches.clone()
+    } else {
+        hosts.iter().collect()
+    };
+    let mut parts: Vec<String> = cands
+        .iter()
+        .take(10)
+        .map(|h| {
+            format!(
+                "{} ({})",
+                h.label.chars().take(64).collect::<String>(),
+                h.id
+            )
+        })
+        .collect();
+    if cands.len() > 10 {
+        parts.push(format!("{} more", cands.len() - 10));
+    }
+    let listed = parts.join(", ");
+    let sel: String = selector.chars().take(128).collect();
+    let (reason, message) = if matches.len() > 1 {
+        (
+            "device_host_ambiguous",
+            format!("Several device hosts are named {sel}; pass one id: {listed}."),
+        )
+    } else {
+        (
+            "device_host_not_found",
+            format!(
+                "No device host {sel}. Known hosts: {}.",
+                if listed.is_empty() { "none" } else { &listed }
+            ),
+        )
+    };
+    Err(Box::new(SurfaceResult::err(
+        ErrorCode::NotFound,
+        reason,
+        message,
+        false,
+    )))
+}
+
+fn host_failure_detail(state: &DeviceServiceState, host_id: &str) -> Option<String> {
+    let entry = state.host_statuses.get(host_id)?;
+    (entry.status == DeviceHostStatus::Failed)
+        .then(|| {
+            entry
+                .detail
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned)
+        })
+        .flatten()
+}
+
+/// Priority: explicit `deviceId` -> open thread session -> booted simulator -> first iOS simulator.
+fn pick_device(
+    state: &DeviceServiceState,
+    thread_id: &str,
+    device_id: Option<&str>,
+    platform: Option<DevicePlatform>,
+    host_id: Option<&str>,
+) -> Result<DeviceSummary, Box<SurfaceResult>> {
+    let host_id = host_id.unwrap_or(LOCAL_DEVICE_HOST_ID);
+    let failure = host_failure_detail(state, host_id);
+    if let Some(device_id) = device_id {
+        if let Some(found) = state
+            .devices
+            .iter()
+            .find(|d| d.host_id == host_id && d.id == device_id)
+        {
+            return Ok(found.clone());
+        }
+        let detail = failure.map(|f| format!("{f} ")).unwrap_or_default();
+        return Err(Box::new(SurfaceResult::err(
+            ErrorCode::NotFound,
+            "device_not_found",
+            format!(
+                "No device {device_id} on host {host_id}. {detail}Call goat_device_list for current ids."
+            ),
+            false,
+        )));
+    }
+    for session in state.sessions.iter().rev() {
+        if session.thread_id == thread_id
+            && session.host_id == host_id
+            && let Some(device) = state.devices.iter().find(|d| {
+                d.host_id == session.host_id
+                    && d.id == session.device_id
+                    && platform.is_none_or(|p| d.platform == p)
+            })
+        {
+            return Ok(device.clone());
+        }
+    }
+    let cands: Vec<&DeviceSummary> = state
+        .devices
+        .iter()
+        .filter(|d| d.host_id == host_id && platform.is_none_or(|p| d.platform == p))
+        .collect();
+    if cands.is_empty() {
+        let message = failure.unwrap_or_else(|| match platform {
+            None => "No simulators or emulators were found. Call goat_device_list to see why."
+                .to_owned(),
+            Some(p) => format!(
+                "No {} devices were found on host {host_id}. Call goat_device_list to see why.",
+                p.as_str()
+            ),
+        });
+        return Err(Box::new(SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "no_devices_available",
+            message,
+            false,
+        )));
+    }
+    if platform.is_none()
+        && let Some(d) = cands
+            .iter()
+            .find(|d| d.booted && d.platform == DevicePlatform::Ios)
+    {
+        return Ok((*d).clone());
+    }
+    if let Some(d) = cands.iter().find(|d| d.booted) {
+        return Ok((*d).clone());
+    }
+    if platform.is_none()
+        && let Some(d) = cands.iter().find(|d| d.platform == DevicePlatform::Ios)
+    {
+        return Ok((*d).clone());
+    }
+    Ok(cands[0].clone())
+}
+
+async fn release_session<B: DeviceBackend + ?Sized>(
+    backend: &B,
+    thread_id: &str,
+    host_id: String,
+    device_id: String,
+) {
+    let _ = backend
+        .close(DeviceCloseInput {
+            thread_id: thread_id.to_owned(),
+            host_id: Some(host_id),
+            device_id: Some(device_id),
+            shutdown: Some(false),
+        })
+        .await;
+}
+
+async fn handle_with_backend<B: DeviceBackend + ?Sized>(
+    backend: &B,
+    caller: &Caller,
+    path: &str,
+    args: Value,
+) -> SurfaceResult {
+    let res = match path {
+        "device.list" => handle_list(backend, caller, args).await,
+        "device.open" => handle_open(backend, caller, args).await,
+        "device.screenshot" => handle_screenshot(backend, caller, args).await,
+        "device.close" => handle_close(backend, caller, args).await,
+        _ => Err(Box::new(SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "unknown_path",
+            "Unknown device path",
+            false,
+        ))),
+    };
+    res.unwrap_or_else(|err| *err)
+}
+
+async fn handle_list<B: DeviceBackend + ?Sized>(
+    backend: &B,
+    caller: &Caller,
+    args: Value,
+) -> Result<SurfaceResult, Box<SurfaceResult>> {
+    if !backend.agent_access_allowed().await {
+        return Err(Box::new(device_access_disabled_error()));
+    }
+    let input: DeviceListArgs = parse_args(args)?;
+    let state = backend.list().await.map_err(map_device_error)?;
+    if state.host_status == DeviceHostStatus::Disabled {
+        return Err(Box::new(device_support_disabled_error()));
+    }
+    let host_id = resolve_host_id(&state.hosts, input.host_id.as_deref())?;
+    let host_statuses: BTreeMap<_, _> = state
+        .host_statuses
+        .into_iter()
+        .filter(|(id, _)| host_id.as_deref().is_none_or(|w| w == id))
+        .collect();
+    let hosts: Vec<_> = state
+        .hosts
+        .into_iter()
+        .filter(|h| host_id.as_deref().is_none_or(|w| w == h.id))
+        .collect();
+    let devices: Vec<_> = state
+        .devices
+        .into_iter()
+        .filter(|d| host_id.as_deref().is_none_or(|w| w == d.host_id))
+        .collect();
+    let open: Vec<Value> = state
+        .sessions
+        .into_iter()
+        .filter(|s| {
+            s.thread_id == caller.thread_id.as_str()
+                && host_id.as_deref().is_none_or(|w| w == s.host_id)
+        })
+        .map(|s| json!({ "hostId": s.host_id, "deviceId": s.device_id }))
+        .collect();
+    Ok(SurfaceResult::ok(
+        json!({ "hostStatuses": host_statuses, "hosts": hosts, "devices": devices, "open": open }),
+    ))
+}
+
+async fn handle_open<B: DeviceBackend + ?Sized>(
+    backend: &B,
+    caller: &Caller,
+    args: Value,
+) -> Result<SurfaceResult, Box<SurfaceResult>> {
+    // Check 1: before discovery/boot (v1 handlers.ts:213).
+    if !backend.agent_access_allowed().await {
+        return Err(Box::new(device_access_disabled_error()));
+    }
+    let input: DeviceOpenArgs = parse_args(args)?;
+    let state = backend.list().await.map_err(map_device_error)?;
+    if state.host_status == DeviceHostStatus::Disabled {
+        return Err(Box::new(device_support_disabled_error()));
+    }
+    let host_id = resolve_host_id(&state.hosts, input.host_id.as_deref())?;
+    let target = pick_device(
+        &state,
+        caller.thread_id.as_str(),
+        input.device_id.as_deref(),
+        input.platform,
+        host_id.as_deref(),
+    )?;
+    let session = backend
+        .open(DeviceOpenInput {
+            thread_id: caller.thread_id.as_str().to_owned(),
+            host_id: Some(target.host_id.clone()),
+            device_id: target.id.clone(),
+            platform: target.platform,
+            boot: Some(true),
+        })
+        .await
+        .map_err(map_device_error)?;
+    // Check 2: after boot/open, before configuring agent-device (v1 handlers.ts:232).
+    if !backend.agent_access_allowed().await {
+        release_session(
+            backend,
+            caller.thread_id.as_str(),
+            session.host_id,
+            session.device_id,
+        )
+        .await;
+        return Err(Box::new(device_access_disabled_error()));
+    }
+    let device = backend
+        .state()
+        .await
+        .devices
+        .into_iter()
+        .find(|d| d.host_id == session.host_id && d.id == session.device_id)
+        .unwrap_or(target);
+    let agent = match backend
+        .agent_target(
+            caller.thread_id.as_str(),
+            &device.host_id,
+            &device.id,
+            device.platform,
+        )
+        .await
+    {
+        Ok(agent) => agent,
+        Err(err) => {
+            release_session(
+                backend,
+                caller.thread_id.as_str(),
+                device.host_id,
+                device.id,
+            )
+            .await;
+            return Err(map_device_error(err));
+        }
+    };
+    // Check 3: right before returning daemon flags/credentials (v1 handlers.ts:268).
+    if !backend.agent_access_allowed().await {
+        release_session(
+            backend,
+            caller.thread_id.as_str(),
+            device.host_id,
+            device.id,
+        )
+        .await;
+        return Err(Box::new(device_access_disabled_error()));
+    }
+    Ok(SurfaceResult::ok(json!({
+        "device": device,
+        "agentDevice": { "command": agent.command, "targetArgs": agent.target_args },
+        "quickStart": agent.quick_start,
+    })))
+}
+
+async fn handle_screenshot<B: DeviceBackend + ?Sized>(
+    backend: &B,
+    caller: &Caller,
+    args: Value,
+) -> Result<SurfaceResult, Box<SurfaceResult>> {
+    if !backend.agent_access_allowed().await {
+        return Err(Box::new(device_access_disabled_error()));
+    }
+    let input: DeviceScreenshotArgs = parse_args(args)?;
+    let state = backend.state().await;
+    let selected_host = resolve_host_id(&state.hosts, input.host_id.as_deref())?;
+    let host_id = if input.device_id.is_none() {
+        selected_host
+    } else {
+        selected_host.or_else(|| Some(LOCAL_DEVICE_HOST_ID.to_owned()))
+    };
+    let Some(target) = state.sessions.iter().rev().find(|s| {
+        s.thread_id == caller.thread_id.as_str()
+            && host_id.as_deref().is_none_or(|h| s.host_id == h)
+            && input.device_id.as_deref().is_none_or(|d| s.device_id == d)
+    }) else {
+        let message = match &input.device_id {
+            None => "No device is open in this thread. Call goat_device_open first.".to_owned(),
+            Some(id) => format!(
+                "Device {id} on host {} is not open in this thread. Call goat_device_open first.",
+                host_id.as_deref().unwrap_or(LOCAL_DEVICE_HOST_ID)
+            ),
+        };
+        return Err(Box::new(SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "device_not_open",
+            message,
+            false,
+        )));
+    };
+    let shot = backend
+        .screenshot(Some(&target.host_id), &target.device_id)
+        .await
+        .map_err(|err| {
+            Box::new(SurfaceResult::err(
+                map_error_code(err.code),
+                err.reason.clone(),
+                screenshot_failure_text(&err),
+                err.retryable,
+            ))
+        })?;
+    let (pw, ph) = png_dimensions(&shot.bytes);
+    let device_json = state
+        .devices
+        .iter()
+        .find(|d| d.host_id == target.host_id && d.id == target.device_id)
+        .and_then(|d| serde_json::to_value(d).ok())
+        .unwrap_or_else(|| json!({ "id": target.device_id, "hostId": target.host_id }));
+    Ok(SurfaceResult::Ok {
+        value: json!({
+            "device": device_json,
+            "screenshot": { "mimeType": shot.mime_type, "width": shot.width.unwrap_or(pw), "height": shot.height.unwrap_or(ph) }
+        }),
+        meta: None,
+        images: vec![AppImage {
+            image_ref: format!("device-screenshot-{}", target.device_id),
+            mime_type: shot.mime_type,
+            bytes: shot.bytes,
+        }],
+    })
+}
+
+async fn handle_close<B: DeviceBackend + ?Sized>(
+    backend: &B,
+    caller: &Caller,
+    args: Value,
+) -> Result<SurfaceResult, Box<SurfaceResult>> {
+    // Closing stays available after revocation so an agent can release its device (v1 handlers.ts:315-316).
+    let input: DeviceCloseArgs = parse_args(args)?;
+    let host_id = if input.host_id.is_some() {
+        resolve_host_id(&backend.state().await.hosts, input.host_id.as_deref())?
+    } else {
+        None
+    };
+    backend
+        .close(DeviceCloseInput {
+            thread_id: caller.thread_id.as_str().to_owned(),
+            host_id,
+            device_id: input.device_id,
+            shutdown: input.shutdown,
+        })
+        .await
+        .map_err(map_device_error)?;
+    Ok(SurfaceResult::ok(json!({})))
+}
+
+#[cfg(test)]
+#[path = "device_dispatch_tests.rs"]
+mod tests;

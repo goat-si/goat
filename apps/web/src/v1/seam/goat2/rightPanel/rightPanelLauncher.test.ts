@@ -8,15 +8,15 @@ import {
 } from "./V1ThreadRightPanel.tsx";
 
 describe("rightPanel launcher offered surfaces", () => {
-  it("never offers the unimplemented device stub in any mode", () => {
-    expect(OFFERED_SURFACES.has("device")).toBe(false);
-    expect(OFFERED_SURFACES_WITH_FORGE.has("device")).toBe(false);
-    expect(OFFERED_SURFACES_WITH_LINKED_PR.has("device")).toBe(false);
+  it("offers the live device surface in every mode", () => {
+    expect(OFFERED_SURFACES.has("device")).toBe(true);
+    expect(OFFERED_SURFACES_WITH_FORGE.has("device")).toBe(true);
+    expect(OFFERED_SURFACES_WITH_LINKED_PR.has("device")).toBe(true);
 
     for (const forgeEnabled of [false, true]) {
       for (const hasLinkedPr of [false, true]) {
         const offered = offeredRightPanelSurfaces({ forgeEnabled, hasLinkedPr });
-        expect(offered.has("device")).toBe(false);
+        expect(offered.has("device")).toBe(true);
       }
     }
   });
@@ -27,12 +27,14 @@ describe("rightPanel launcher offered surfaces", () => {
       "terminal",
       "files",
       "diff",
+      "device",
     ]);
     expect([...offeredRightPanelSurfaces({ forgeEnabled: false, hasLinkedPr: true })]).toEqual([
       "browser",
       "terminal",
       "files",
       "diff",
+      "device",
     ]);
     expect([...offeredRightPanelSurfaces({ forgeEnabled: true, hasLinkedPr: false })]).toEqual([
       "browser",
@@ -40,6 +42,7 @@ describe("rightPanel launcher offered surfaces", () => {
       "files",
       "diff",
       "pullRequests",
+      "device",
     ]);
     expect([...offeredRightPanelSurfaces({ forgeEnabled: true, hasLinkedPr: true })]).toEqual([
       "browser",
@@ -48,6 +51,7 @@ describe("rightPanel launcher offered surfaces", () => {
       "diff",
       "pullRequest",
       "pullRequests",
+      "device",
     ]);
   });
 });

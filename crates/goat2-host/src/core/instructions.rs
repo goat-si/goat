@@ -543,6 +543,15 @@ const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "computer_use.update",
         ],
     },
+    CatalogGroup {
+        label: "Device simulators",
+        paths: &[
+            "device.list",
+            "device.open",
+            "device.screenshot",
+            "device.close",
+        ],
+    },
 ];
 
 /// Concise, capability-gated pointer to GOAT's live MCP catalog via `goat_describe`.

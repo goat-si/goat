@@ -450,6 +450,10 @@ pub fn log_route_label(path: &str) -> &'static str {
         _ if path == "/api/attachments/upload" || path.starts_with("/api/attachments/upload/") => {
             "/api/attachments/upload/<redacted>"
         }
+        _ if path == "/api/device-hub" || path.starts_with("/api/device-hub/") => {
+            "/api/device-hub/<redacted>"
+        }
+        _ if path == "/api/device" || path.starts_with("/api/device/") => "/api/device/<redacted>",
         _ if path.starts_with("/api/") => "/api/<redacted>",
         _ if path.starts_with("/mcp/") => "/mcp/<other>",
         _ if path.starts_with("/lifecycle/") => "/lifecycle/<other>",
@@ -658,7 +662,11 @@ fn is_mcp_path(path: &str) -> bool {
 }
 
 fn is_ws_path(path: &str) -> bool {
-    path == "/ws" || path == "/ws/speech" || path.starts_with("/ws/speech/")
+    path == "/ws"
+        || path == "/ws/speech"
+        || path.starts_with("/ws/speech/")
+        || path == "/api/device-hub/vendor/serve-sim/helper/ws"
+        || path == "/api/device-hub/api/devices/ws"
 }
 
 fn is_ws_request(path: &str, headers: &HeaderMap) -> bool {
@@ -680,7 +688,10 @@ fn is_mutating_method(method: &Method) -> bool {
 }
 
 fn is_asset_read_request(method: &Method, path: &str) -> bool {
-    if !matches!(*method, Method::GET | Method::HEAD) || !path.starts_with("/api/assets/") {
+    if !matches!(*method, Method::GET | Method::HEAD)
+        || !(path.starts_with("/api/assets/")
+            || path.starts_with("/api/device-hub/vendor/serve-sim/"))
+    {
         return false;
     }
     // Reject path-traversal segments or encoded slashes/dots inside the asset read exception.
@@ -1798,6 +1809,112 @@ mod tests {
             "/lifecycle/cua/permissions",
         ] {
             assert_eq!(log_route_label(path), path);
+        }
+    }
+
+    #[test]
+    fn device_hub_routes_redact_logs_guard_ws_and_reject_traversal_and_cross_site_posts() {
+        assert_eq!(
+            log_route_label("/api/device-hub"),
+            "/api/device-hub/<redacted>"
+        );
+        assert_eq!(
+            log_route_label("/api/device-hub/vendor/serve-sim/mjpeg/secret-ticket"),
+            "/api/device-hub/<redacted>"
+        );
+        assert_eq!(log_route_label("/api/device"), "/api/device/<redacted>");
+        assert_eq!(
+            log_route_label("/api/device/sessions/secret-id"),
+            "/api/device/<redacted>"
+        );
+
+        let guard = HttpGuard::new(HttpGuardConfig::base(Some(4242), true));
+        let helper_ws: Uri = "/api/device-hub/vendor/serve-sim/helper/ws"
+            .parse()
+            .unwrap();
+        let devices_ws: Uri = "/api/device-hub/api/devices/ws".parse().unwrap();
+        let mjpeg_uri: Uri = "/api/device-hub/vendor/serve-sim/stream/mjpeg"
+            .parse()
+            .unwrap();
+        let sse_uri: Uri = "/api/device-hub/vendor/serve-sim/events".parse().unwrap();
+
+        // Both device-hub WebSocket paths are detected as WS paths even without Upgrade header:
+        // Sec-Fetch-Site: none and cross-site without Origin are rejected, bad Origin rejected,
+        // and allowlisted Origin passes.
+        let sfs_none = req_headers(&[("host", "127.0.0.1:4242"), ("sec-fetch-site", "none")]);
+        let sfs_cross =
+            req_headers(&[("host", "127.0.0.1:4242"), ("sec-fetch-site", "cross-site")]);
+        let ws_bad_origin = req_headers(&[
+            ("host", "127.0.0.1:4242"),
+            ("origin", "https://evil.example"),
+            ("sec-fetch-site", "cross-site"),
+            ("upgrade", "websocket"),
+        ]);
+        let ws_good_origin = req_headers(&[
+            ("host", "127.0.0.1:4242"),
+            ("origin", "goat2-dev://app"),
+            ("sec-fetch-site", "cross-site"),
+            ("upgrade", "websocket"),
+        ]);
+        for ws_uri in [&helper_ws, &devices_ws] {
+            assert!(is_ws_path(ws_uri.path()), "expected WS path for {ws_uri}");
+            assert_eq!(
+                guard.check_request(&Method::GET, ws_uri, &sfs_none),
+                Err(GuardRejection::FetchMetadataRejected)
+            );
+            assert_eq!(
+                guard.check_request(&Method::GET, ws_uri, &sfs_cross),
+                Err(GuardRejection::CrossSiteRejected)
+            );
+            assert_eq!(
+                guard.check_request(&Method::GET, ws_uri, &ws_bad_origin),
+                Err(GuardRejection::OriginNotAllowed)
+            );
+            assert_eq!(
+                guard.check_request(&Method::GET, ws_uri, &ws_good_origin),
+                Ok(())
+            );
+        }
+
+        // Read-only GET/HEAD serve-sim embeds (<img> MJPEG / EventSource SSE) pass cross-site and
+        // same-site without Origin when Host is valid, while POST and WS upgrades are rejected.
+        for (sfs, expected_err) in [
+            ("cross-site", GuardRejection::CrossSiteRejected),
+            ("same-site", GuardRejection::SameSiteRejected),
+        ] {
+            let h = req_headers(&[("host", "127.0.0.1:4242"), ("sec-fetch-site", sfs)]);
+            assert_eq!(guard.check_request(&Method::GET, &mjpeg_uri, &h), Ok(()));
+            assert_eq!(guard.check_request(&Method::HEAD, &sse_uri, &h), Ok(()));
+            assert_eq!(
+                guard.check_request(&Method::POST, &mjpeg_uri, &h),
+                Err(expected_err)
+            );
+            let ws_upgrade = req_headers(&[
+                ("host", "127.0.0.1:4242"),
+                ("sec-fetch-site", sfs),
+                ("upgrade", "websocket"),
+            ]);
+            assert_eq!(
+                guard.check_request(&Method::GET, &mjpeg_uri, &ws_upgrade),
+                Err(expected_err)
+            );
+        }
+
+        // Traversal segments and encoded dots/slashes inside /api/device-hub/vendor/serve-sim/
+        // must never bypass the cross-site guard.
+        for traversal in [
+            "/api/device-hub/vendor/serve-sim/../api/devices",
+            "/api/device-hub/vendor/serve-sim/./mjpeg",
+            "/api/device-hub/vendor/serve-sim/%2e%2e/api/devices",
+            "/api/device-hub/vendor/serve-sim/stream%2fsecret",
+            "/api/device-hub/vendor/serve-sim/stream%5csecret",
+        ] {
+            let uri: Uri = traversal.parse().unwrap();
+            assert_eq!(
+                guard.check_request(&Method::GET, &uri, &sfs_cross),
+                Err(GuardRejection::CrossSiteRejected),
+                "traversal path should be rejected: {traversal}"
+            );
         }
     }
 }

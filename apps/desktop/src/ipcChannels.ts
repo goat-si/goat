@@ -28,6 +28,7 @@ export const IPC_CHANNELS = Object.freeze({
   SET_POWER_SAVE_BLOCK: "goat2:set-power-save-block",
   START_FILE_DRAG: "goat2:start-file-drag",
   SYSTEM_WAKE: "goat2:system-wake",
+  TRACKPAD_SCROLL_END: "goat2:trackpad-scroll-end",
   TRAY_MENU: "goat2:tray-menu",
   TRAY_ACTION: "goat2:tray-action",
   UPDATE_CHECK: "goat2:update-check",

@@ -25,6 +25,7 @@ pub mod core;
 pub mod cua;
 pub mod cursor;
 pub mod dev_import;
+pub mod device;
 pub mod diagnostics;
 pub mod engine;
 pub mod files;

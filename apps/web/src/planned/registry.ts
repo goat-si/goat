@@ -13,7 +13,6 @@ export const PLANNED = {
   "files-archive": { state: "planned", what: "List what is inside zip archives and SQLite files" },
   // Right panel tabs whose pages have not landed yet (panel-pull-requests is dynamically live when host_status.forge === true).
   "panel-pull-requests": { state: "planned", what: "The thread's pull requests" },
-  "panel-device": { state: "planned", what: "Watch an iOS Simulator or Android Emulator" },
   // Settings › Machines: controls awaiting host wire commands (machine details disclosure is live).
   "machines-run-agents": { state: "planned", what: "Choose whether this machine runs agents" },
   "machines-connect": { state: "planned", what: "Let phones and computers pair with this machine" },

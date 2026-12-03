@@ -1,0 +1,389 @@
+//! Unit tests for `crate::mcp::device_dispatch`.
+
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use async_trait::async_trait;
+use goat2_contracts::{RunId, ThreadId, ThreadKind};
+use serde_json::json;
+
+use crate::device::{
+    DEVICE_HUB_ROUTE_PREFIX, DeviceHostKind, DeviceHostStatusEntry, DeviceSession, DeviceSummary,
+    LOCAL_DEVICE_HOST_LABEL,
+};
+
+use super::*;
+
+fn test_caller(thread: &str) -> Caller {
+    Caller {
+        thread_id: ThreadId::new(thread),
+        run_id: RunId::new("run-1"),
+        process_generation: 1,
+        kind: ThreadKind::User,
+    }
+}
+
+fn sample_device(id: &str, host_id: &str, platform: DevicePlatform, booted: bool) -> DeviceSummary {
+    DeviceSummary {
+        host_id: host_id.to_owned(),
+        id: id.to_owned(),
+        platform,
+        name: format!("Sim {id}"),
+        version: "18.0".to_owned(),
+        booted,
+        physical: false,
+    }
+}
+
+fn sample_session(thread_id: &str, host_id: &str, device_id: &str) -> DeviceSession {
+    DeviceSession {
+        thread_id: thread_id.to_owned(),
+        host_id: host_id.to_owned(),
+        device_id: device_id.to_owned(),
+        platform: DevicePlatform::Ios,
+        opened_at: "2026-12-03T00:00:00Z".to_owned(),
+    }
+}
+
+fn sample_state(devices: Vec<DeviceSummary>, sessions: Vec<DeviceSession>) -> DeviceServiceState {
+    DeviceServiceState {
+        supports_host_retry: Some(true),
+        supports_tool_update: Some(true),
+        supports_tool_inspection: Some(true),
+        supports_eas_hosts: Some(false),
+        hosts: vec![DeviceHostSummary {
+            id: LOCAL_DEVICE_HOST_ID.to_owned(),
+            kind: DeviceHostKind::Local,
+            label: LOCAL_DEVICE_HOST_LABEL.to_owned(),
+            platforms: Vec::new(),
+            tools: None,
+            tool_inspection_error: None,
+            hub_installed: true,
+            agent_device_installed: true,
+        }],
+        host_status: DeviceHostStatus::Ready,
+        host_status_detail: None,
+        host_statuses: BTreeMap::from([(
+            LOCAL_DEVICE_HOST_ID.to_owned(),
+            DeviceHostStatusEntry {
+                status: DeviceHostStatus::Ready,
+                detail: None,
+                android_discovery_incomplete: None,
+                incomplete_platforms: None,
+            },
+        )]),
+        devices,
+        sessions,
+        booting_devices: None,
+        booted_by: None,
+        onboarding_completed: true,
+        agent_access_enabled: true,
+        project_agent_access: None,
+        hub_base_path: DEVICE_HUB_ROUTE_PREFIX.to_owned(),
+        revision: 1,
+    }
+}
+
+fn minimal_png(width: u32, height: u32) -> Vec<u8> {
+    let mut bytes = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    bytes.extend_from_slice(&13u32.to_be_bytes());
+    bytes.extend_from_slice(b"IHDR");
+    bytes.extend_from_slice(&width.to_be_bytes());
+    bytes.extend_from_slice(&height.to_be_bytes());
+    bytes
+}
+
+struct MockBackend {
+    access_allowed: AtomicBool,
+    revoke_on_open: AtomicBool,
+    revoke_on_target: AtomicBool,
+    open_calls: AtomicUsize,
+    target_calls: AtomicUsize,
+    close_calls: Mutex<Vec<DeviceCloseInput>>,
+    state: Mutex<DeviceServiceState>,
+    screenshot_result: Mutex<Option<Result<DeviceScreenshot, DeviceError>>>,
+}
+
+impl MockBackend {
+    fn new(
+        access_allowed: bool,
+        devices: Vec<DeviceSummary>,
+        sessions: Vec<DeviceSession>,
+    ) -> Self {
+        Self {
+            access_allowed: AtomicBool::new(access_allowed),
+            revoke_on_open: AtomicBool::new(false),
+            revoke_on_target: AtomicBool::new(false),
+            open_calls: AtomicUsize::new(0),
+            target_calls: AtomicUsize::new(0),
+            close_calls: Mutex::new(Vec::new()),
+            state: Mutex::new(sample_state(devices, sessions)),
+            screenshot_result: Mutex::new(Some(Ok(DeviceScreenshot {
+                bytes: minimal_png(390, 844),
+                mime_type: "image/png",
+                width: None,
+                height: None,
+            }))),
+        }
+    }
+}
+
+#[async_trait]
+impl DeviceBackend for MockBackend {
+    async fn agent_access_allowed(&self) -> bool {
+        self.access_allowed.load(Ordering::SeqCst)
+    }
+
+    async fn state(&self) -> DeviceServiceState {
+        self.state.lock().unwrap().clone()
+    }
+
+    async fn list(&self) -> Result<DeviceServiceState, DeviceError> {
+        Ok(self.state.lock().unwrap().clone())
+    }
+
+    async fn open(&self, input: DeviceOpenInput) -> Result<DeviceSession, DeviceError> {
+        self.open_calls.fetch_add(1, Ordering::SeqCst);
+        let session = DeviceSession {
+            thread_id: input.thread_id,
+            host_id: input
+                .host_id
+                .unwrap_or_else(|| LOCAL_DEVICE_HOST_ID.to_owned()),
+            device_id: input.device_id,
+            platform: input.platform,
+            opened_at: "2026-12-03T00:00:00Z".to_owned(),
+        };
+        self.state.lock().unwrap().sessions.push(session.clone());
+        if self.revoke_on_open.load(Ordering::SeqCst) {
+            self.access_allowed.store(false, Ordering::SeqCst);
+        }
+        Ok(session)
+    }
+
+    async fn close(&self, input: DeviceCloseInput) -> Result<(), DeviceError> {
+        self.close_calls.lock().unwrap().push(input);
+        Ok(())
+    }
+
+    async fn screenshot(
+        &self,
+        _host_id: Option<&str>,
+        _device_id: &str,
+    ) -> Result<DeviceScreenshot, DeviceError> {
+        self.screenshot_result
+            .lock()
+            .unwrap()
+            .take()
+            .expect("screenshot_result configured")
+    }
+
+    async fn agent_target(
+        &self,
+        _thread_id: &str,
+        _host_id: &str,
+        device_id: &str,
+        platform: DevicePlatform,
+    ) -> Result<AgentDeviceTargetInfo, DeviceError> {
+        self.target_calls.fetch_add(1, Ordering::SeqCst);
+        if self.revoke_on_target.load(Ordering::SeqCst) {
+            self.access_allowed.store(false, Ordering::SeqCst);
+        }
+        Ok(AgentDeviceTargetInfo {
+            command: "/tmp/agent-device".to_owned(),
+            target_args: vec![
+                "--platform".to_owned(),
+                platform.as_str().to_owned(),
+                "--udid".to_owned(),
+                device_id.to_owned(),
+            ],
+            quick_start: "Use /tmp/agent-device".to_owned(),
+        })
+    }
+}
+
+#[test]
+fn plan_mode_allows_read_device_tools_and_blocks_mutations() {
+    for read_path in ["device.list", "device.screenshot"] {
+        let entry = crate::mcp::entry(read_path).expect("registered");
+        assert!(
+            crate::mcp::plan_mode_allows_path(read_path, entry),
+            "{read_path} must be allowed in Plan mode"
+        );
+    }
+    for write_path in ["device.open", "device.close"] {
+        let entry = crate::mcp::entry(write_path).expect("registered");
+        assert!(
+            !crate::mcp::plan_mode_allows_path(write_path, entry),
+            "{write_path} must be blocked in Plan mode"
+        );
+    }
+}
+
+#[tokio::test]
+async fn permission_gate_blocks_list_open_screenshot_but_allows_close() {
+    let caller = test_caller("thr-1");
+    let backend = MockBackend::new(
+        false,
+        vec![sample_device("ios-1", "local", DevicePlatform::Ios, true)],
+        vec![sample_session("thr-1", "local", "ios-1")],
+    );
+
+    for (path, args) in [
+        ("device.list", json!({})),
+        ("device.open", json!({})),
+        ("device.screenshot", json!({})),
+    ] {
+        let err = handle_with_backend(&backend, &caller, path, args)
+            .await
+            .error()
+            .expect("expected permission error")
+            .clone();
+        assert_eq!(err.code, ErrorCode::PermissionDenied, "{path}");
+        assert_eq!(err.reason, "device_access_disabled", "{path}");
+    }
+    assert_eq!(backend.open_calls.load(Ordering::SeqCst), 0);
+
+    let close_res = handle_with_backend(&backend, &caller, "device.close", json!({})).await;
+    assert!(
+        close_res.is_ok(),
+        "device.close must succeed when revoked: {close_res:?}"
+    );
+    assert_eq!(backend.close_calls.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn device_open_revocation_mid_boot_and_mid_target_releases_session() {
+    let caller = test_caller("thr-revoke");
+
+    let mid_boot = MockBackend::new(
+        true,
+        vec![sample_device("ios-1", "local", DevicePlatform::Ios, false)],
+        vec![],
+    );
+    mid_boot.revoke_on_open.store(true, Ordering::SeqCst);
+    let err = handle_with_backend(&mid_boot, &caller, "device.open", json!({}))
+        .await
+        .error()
+        .expect("must fail after mid-boot revocation")
+        .clone();
+    assert_eq!(err.code, ErrorCode::PermissionDenied);
+    assert_eq!(err.reason, "device_access_disabled");
+    assert_eq!(mid_boot.open_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(mid_boot.target_calls.load(Ordering::SeqCst), 0);
+    {
+        let closes = mid_boot.close_calls.lock().unwrap();
+        assert_eq!(closes.len(), 1);
+        assert_eq!(closes[0].device_id.as_deref(), Some("ios-1"));
+        assert_eq!(closes[0].shutdown, Some(false));
+    }
+
+    let mid_target = MockBackend::new(
+        true,
+        vec![sample_device("ios-1", "local", DevicePlatform::Ios, true)],
+        vec![],
+    );
+    mid_target.revoke_on_target.store(true, Ordering::SeqCst);
+    let err = handle_with_backend(&mid_target, &caller, "device.open", json!({}))
+        .await
+        .error()
+        .expect("must fail after mid-target revocation")
+        .clone();
+    assert_eq!(err.code, ErrorCode::PermissionDenied);
+    assert_eq!(err.reason, "device_access_disabled");
+    assert_eq!(mid_target.target_calls.load(Ordering::SeqCst), 1);
+    let closes = mid_target.close_calls.lock().unwrap();
+    assert_eq!(closes.len(), 1);
+    assert_eq!(closes[0].device_id.as_deref(), Some("ios-1"));
+    assert_eq!(closes[0].shutdown, Some(false));
+}
+
+#[test]
+fn pick_device_follows_explicit_session_booted_ios_priority() {
+    let state = sample_state(
+        vec![
+            sample_device("and-1", "local", DevicePlatform::Android, false),
+            sample_device("ios-1", "local", DevicePlatform::Ios, false),
+            sample_device("ios-booted", "local", DevicePlatform::Ios, true),
+            sample_device("ios-open", "local", DevicePlatform::Ios, false),
+        ],
+        vec![sample_session("thr-a", "local", "ios-open")],
+    );
+
+    assert_eq!(
+        pick_device(&state, "thr-a", Some("and-1"), None, None)
+            .unwrap()
+            .id,
+        "and-1"
+    );
+    assert_eq!(
+        pick_device(&state, "thr-a", None, None, None).unwrap().id,
+        "ios-open"
+    );
+    assert_eq!(
+        pick_device(&state, "thr-b", None, None, None).unwrap().id,
+        "ios-booted"
+    );
+
+    let unbooted = sample_state(
+        vec![
+            sample_device("and-1", "local", DevicePlatform::Android, false),
+            sample_device("ios-1", "local", DevicePlatform::Ios, false),
+        ],
+        vec![],
+    );
+    assert_eq!(
+        pick_device(&unbooted, "thr-b", None, None, None)
+            .unwrap()
+            .id,
+        "ios-1"
+    );
+    assert_eq!(
+        pick_device(
+            &unbooted,
+            "thr-b",
+            None,
+            Some(DevicePlatform::Android),
+            None
+        )
+        .unwrap()
+        .id,
+        "and-1"
+    );
+}
+
+#[tokio::test]
+async fn device_screenshot_returns_image_block_and_formats_hub_rejected() {
+    let caller = test_caller("thr-shot");
+    let backend = MockBackend::new(
+        true,
+        vec![sample_device("ios-1", "local", DevicePlatform::Ios, true)],
+        vec![sample_session("thr-shot", "local", "ios-1")],
+    );
+    match handle_with_backend(&backend, &caller, "device.screenshot", json!({})).await {
+        SurfaceResult::Ok { value, images, .. } => {
+            assert_eq!(value["screenshot"]["mimeType"], "image/png");
+            assert_eq!(value["screenshot"]["width"], 390);
+            assert_eq!(value["screenshot"]["height"], 844);
+            assert_eq!(images.len(), 1);
+            assert_eq!(images[0].image_ref, "device-screenshot-ios-1");
+            assert_eq!(images[0].mime_type, "image/png");
+        }
+        other => panic!("expected Ok with image, got {other:?}"),
+    }
+
+    *backend.screenshot_result.lock().unwrap() = Some(Err(DeviceError::operation_failed(
+        "screenshot",
+        "hub_rejected",
+        "Device screenshot failed: The device hub could not complete the request.",
+        true,
+    )));
+    let err = handle_with_backend(&backend, &caller, "device.screenshot", json!({}))
+        .await
+        .error()
+        .expect("expected error")
+        .clone();
+    assert_eq!(err.code, ErrorCode::Unavailable);
+    assert!(err.message.contains("goat_device_list"));
+    assert!(err.message.contains("goat_device_open"));
+}

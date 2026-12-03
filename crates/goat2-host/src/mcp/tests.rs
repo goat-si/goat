@@ -1100,6 +1100,10 @@ impl McpHost for Fake {
             "secret.list" => "secret.list",
             "channel.list" => "channel.list",
             "channel.status" => "channel.status",
+            "device.list" => "device.list",
+            "device.open" => "device.open",
+            "device.screenshot" => "device.screenshot",
+            "device.close" => "device.close",
             _ => return None,
         };
         self.routes.lock().unwrap().push(leaked);
@@ -2101,6 +2105,18 @@ fn registry_examples_decode() {
                 "queue.promote_to_steer" => {
                     serde_json::from_value::<part5_ops::QueuePromoteToSteerArgs>(a).map(|_| ())
                 }
+                "device.list" => {
+                    serde_json::from_value::<device_dispatch::DeviceListArgs>(a).map(|_| ())
+                }
+                "device.open" => {
+                    serde_json::from_value::<device_dispatch::DeviceOpenArgs>(a).map(|_| ())
+                }
+                "device.screenshot" => {
+                    serde_json::from_value::<device_dispatch::DeviceScreenshotArgs>(a).map(|_| ())
+                }
+                "device.close" => {
+                    serde_json::from_value::<device_dispatch::DeviceCloseArgs>(a).map(|_| ())
+                }
                 // These meta tools use JSON values directly instead of dedicated serde types.
                 "surface.describe" | "surface.call" => {
                     let validator = jsonschema::validator_for(&e["inputSchema"]).unwrap();
@@ -2518,6 +2534,10 @@ fn registry_schema_fields_match_structs() {
             "project.delete" => fields::<part5_ops::ProjectDeleteArgs>(e),
             "thread.diff" => fields::<part5_ops::ThreadDiffArgs>(e),
             "queue.promote_to_steer" => fields::<part5_ops::QueuePromoteToSteerArgs>(e),
+            "device.list" => fields::<device_dispatch::DeviceListArgs>(e),
+            "device.open" => fields::<device_dispatch::DeviceOpenArgs>(e),
+            "device.screenshot" => fields::<device_dispatch::DeviceScreenshotArgs>(e),
+            "device.close" => fields::<device_dispatch::DeviceCloseArgs>(e),
             // Generated from the contract struct itself; examples omit optional fields.
             "screen.run" => assert_eq!(
                 e["inputSchema"],
@@ -2736,7 +2756,11 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "skill.set_enabled"
                 | "secret.list"
                 | "channel.list"
-                | "channel.status" => {
+                | "channel.status"
+                | "device.list"
+                | "device.open"
+                | "device.screenshot"
+                | "device.close" => {
                     assert_eq!(result["status"], "ok", "{path}: {result}");
                     assert_eq!(result["value"], json!({}), "{path}: {result}");
                     assert_eq!(&recorded[before..], &[path]);

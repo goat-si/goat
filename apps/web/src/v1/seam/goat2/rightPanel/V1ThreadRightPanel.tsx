@@ -92,6 +92,7 @@ import { SpacesChip } from "../preview/SpacesChip";
 import type { Goat2BrowserAskPage } from "../browser/V1BrowserTab";
 
 const V1BrowserTab = lazy(() => import("../browser/V1BrowserTab").then((module) => ({ default: module.V1BrowserTab })));
+const V1DeviceTab = lazy(() => import("../device/V1DeviceTab").then((module) => ({ default: module.V1DeviceTab })));
 
 /** The thread whose panel this is; the new-thread page keeps its own panel (v1 keeps one for its draft thread too). */
 export function rightPanelThreadRef(threadId: string | null): ScopedThreadRef {
@@ -99,14 +100,21 @@ export function rightPanelThreadRef(threadId: string | null): ScopedThreadRef {
 }
 
 const NO_PENDING: ReadonlySet<string> = new Set();
-/** Live v1 launcher surfaces (excludes the unimplemented device stub; pull requests appear when host forge capability is active). */
-export const OFFERED_SURFACES: ReadonlySet<RightPanelLauncherSurface> = new Set(["browser", "terminal", "files", "diff"]);
+/** Live v1 launcher surfaces (includes Stage 1 Device; pull requests appear when host forge capability is active). */
+export const OFFERED_SURFACES: ReadonlySet<RightPanelLauncherSurface> = new Set([
+  "browser",
+  "terminal",
+  "files",
+  "diff",
+  "device",
+]);
 export const OFFERED_SURFACES_WITH_FORGE: ReadonlySet<RightPanelLauncherSurface> = new Set([
   "browser",
   "terminal",
   "files",
   "diff",
   "pullRequests",
+  "device",
 ]);
 export const OFFERED_SURFACES_WITH_LINKED_PR: ReadonlySet<RightPanelLauncherSurface> = new Set([
   "browser",
@@ -115,6 +123,7 @@ export const OFFERED_SURFACES_WITH_LINKED_PR: ReadonlySet<RightPanelLauncherSurf
   "diff",
   "pullRequest",
   "pullRequests",
+  "device",
 ]);
 
 export function offeredRightPanelSurfaces(options: {
@@ -125,11 +134,10 @@ export function offeredRightPanelSurfaces(options: {
   return options.hasLinkedPr ? OFFERED_SURFACES_WITH_LINKED_PR : OFFERED_SURFACES_WITH_FORGE;
 }
 
-type PlannedKind = Exclude<RightPanelSurface["kind"], "side-chat" | "preview" | "terminal" | "agents" | "files" | "file" | "diff">;
+type PlannedKind = Exclude<RightPanelSurface["kind"], "side-chat" | "preview" | "terminal" | "agents" | "files" | "file" | "diff" | "device">;
 const PLANNED_BY_KIND: Record<PlannedKind, PlannedId> = {
   "pull-request": "panel-pull-requests",
   "pull-requests": "panel-pull-requests",
-  device: "panel-device",
 };
 
 function PlannedSurface({ surface }: { surface: Extract<RightPanelSurface, { kind: PlannedKind | "terminal" | "files" | "file" | "diff" }> }) {
@@ -704,6 +712,16 @@ function PresentRightPanel(
       />
       <LazyRouteLoaded route={browserRecoveryRoute(scopedThreadKey(ref), activeSurface.resourceId)} />
     </Suspense></LazyRouteBoundary>
+  ) : activeSurface.kind === "device" ? (
+    <Suspense fallback={<RouteSuspenseFallback />}>
+      <V1DeviceTab
+        key={activeSurface.id}
+        mode={sheet ? "sheet" : "inline"}
+        threadRef={ref}
+        surface={activeSurface}
+        visible={open}
+      />
+    </Suspense>
   ) : (activeSurface.kind === "files" || activeSurface.kind === "file") && hasWorkspace ? (
     // P3-F / Wave 2C: the Files tab (or a file tab opened via MarkdownFileLink) shows the file viewer on the left
     // and the tree on the right edge.
@@ -912,7 +930,7 @@ function PresentRightPanel(
       filesAvailable={hasWorkspace}
       pullRequestAvailable={forgeEnabled && hasWorkspace && linkedPr !== null}
       pullRequestsAvailable={forgeEnabled && hasWorkspace}
-      deviceAvailable={false}
+      deviceAvailable={props.threadId !== null}
       offeredSurfaces={offeredRightPanelSurfaces({
         forgeEnabled,
         hasLinkedPr: linkedPr !== null,

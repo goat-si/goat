@@ -44,7 +44,7 @@ async function thirdPartyLicenses(): Promise<Plugin> {
 export default defineConfig({
   plugins: [v1Aliases(webRoot), chunkCycleGuardPlugin(), react({ compiler: true }), thirdPartyLicenses()],
   worker: { format: "es", plugins: () => [v1Aliases(webRoot)] },
-  assetsInclude: ["**/*.wasm"],
+  assetsInclude: ["**/*.wasm", "**/*.glb"],
   build: {
     rolldownOptions: {
       output: {

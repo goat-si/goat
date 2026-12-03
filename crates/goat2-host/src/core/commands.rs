@@ -7695,6 +7695,19 @@ fn spawn_close_thread_terminals(host: &Host, thread_ids: Vec<ThreadId>) {
     host.track(&cleanup);
 }
 
+fn spawn_release_thread_devices(host: &Host, thread_ids: Vec<ThreadId>) {
+    if thread_ids.is_empty() {
+        return;
+    }
+    let devices = host.inner.devices.clone();
+    let cleanup = tokio::spawn(async move {
+        for tid in thread_ids {
+            devices.release_thread(tid.as_str()).await;
+        }
+    });
+    host.track(&cleanup);
+}
+
 #[allow(clippy::result_large_err)]
 pub(crate) fn archive_thread(host: &Host, thread_id: &ThreadId, archived: bool) -> CommandReply {
     if !archived
@@ -7724,6 +7737,7 @@ pub(crate) fn archive_thread(host: &Host, thread_id: &ThreadId, archived: bool) 
         let reply = set_archived(thread_id, archived.then(crate::util::now_rfc3339))?;
         if archived {
             spawn_close_thread_terminals(host, vec![thread_id.clone()]);
+            spawn_release_thread_devices(host, vec![thread_id.clone()]);
         }
         return Ok(reply);
     }
@@ -7746,6 +7760,7 @@ pub(crate) fn archive_thread(host: &Host, thread_id: &ThreadId, archived: bool) 
         }
         let reply = set_archived(thread_id, Some(at))?;
         to_close.push(thread_id.clone());
+        spawn_release_thread_devices(host, to_close.clone());
         spawn_close_thread_terminals(host, to_close);
         Ok(reply)
     } else {

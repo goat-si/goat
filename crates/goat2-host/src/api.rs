@@ -1478,6 +1478,10 @@ pub trait McpHost: Send + Sync + 'static {
         let _ = (caller, path, args);
         None
     }
+    /// Pre-key authorization for `device.open` so revoked access cannot replay cached credentials.
+    async fn authorize_device_open(&self, _caller: &Caller) -> Result<(), SurfaceResult> {
+        Ok(())
+    }
     /// Pre-key authorization and precondition check for Part 5 modular MCP paths.
     async fn authorize_part5(
         &self,

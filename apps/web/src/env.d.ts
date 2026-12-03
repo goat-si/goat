@@ -262,6 +262,7 @@ export interface Goat2DesktopBridge {
   setPowerSaveBlock?(key: string, mode: DesktopPowerSaveBlockMode | null): Promise<void>;
   onDeepLink?(listener: (event: DesktopThreadDeepLink) => void): () => void;
   onSystemWake?(listener: (event: { reason: "suspend" | "resume" | "unlock-screen"; asleepMs: number | null }) => void): () => void;
+  onTrackpadScrollEnd?(listener: () => void): () => void;
   onOpenFile?(listener: (filePath: string) => void): () => void;
   getUpdateState?(): Promise<DesktopUpdateState>;
   setUpdateChannel?(channel: DesktopUpdateChannel): Promise<DesktopUpdateState>;

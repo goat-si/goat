@@ -669,6 +669,11 @@ const trustedDesktopApi = Object.freeze({
     return () => ipcRenderer.removeListener(MENU_ACTION_CHANNEL, wrappedListener);
   },
   getWindowZoomFactor: (): number => webFrame.getZoomFactor(),
+  onTrackpadScrollEnd: (listener: () => void): (() => void) => {
+    const handler = () => listener();
+    ipcRenderer.on("goat2:trackpad-scroll-end", handler);
+    return () => ipcRenderer.removeListener("goat2:trackpad-scroll-end", handler);
+  },
   onSystemWake: (listener: (event: { reason: "suspend" | "resume" | "unlock-screen"; asleepMs: number | null }) => void): (() => void) => {
     const wrapped = (_event: Electron.IpcRendererEvent, payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;
