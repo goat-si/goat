@@ -259,15 +259,18 @@ test("D39a New worktree hero base matches created worktree base (default main vs
   }
 });
 
-test("D39b unapproved runOnWorktreeCreate script in goat.json surfaces approval/proceed controls", async ({ page }) => {
+test("D39b unapproved runOnWorktreeCreate script: refusal card, Start without setup, Cancel disk check, and approved script runs silently", async ({
+  page,
+}) => {
   let host: ManagedHost | null = null;
   const diag: Record<string, unknown> = {};
+  const steps: Record<string, string> = {};
 
   try {
-    const project = join(SCRATCH_ROOT, "D39b-repo");
+    const project = join(SCRATCH_ROOT, "D39b-unapproved-repo");
     rmSync(project, { recursive: true, force: true });
     mkdirSync(project, { recursive: true });
-    const git = (...args: string[]) => execFileSync("git", args, { cwd: project, stdio: "ignore" });
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: project, encoding: "utf8" }).trim();
     git("init", "-b", "main");
     git("config", "user.name", "GOAT Acc");
     git("config", "user.email", "acc@goat.local");
@@ -280,16 +283,16 @@ test("D39b unapproved runOnWorktreeCreate script in goat.json surfaces approval/
     await addProjectViaUi(page, project);
     await selectModelAndEffort(page, /GPT-6\.1 Terra|gpt-6\.1-terra/i, "low");
 
-    // Add an UNAPPROVED runOnWorktreeCreate script in goat.json AFTER project registration (simulating a
-    // pulled/branch goat.json whose SHA-256 was never approved by the user).
+    const scriptName = "Setup Worktree";
+    const scriptCmd = "echo D39B_SETUP_RAN > .d39b-setup-ran";
     writeFileSync(
       join(project, "goat.json"),
       JSON.stringify(
         {
           scripts: [
             {
-              name: "Setup Worktree",
-              command: "echo D39B_SETUP_RAN > .d39b-setup-ran",
+              name: scriptName,
+              command: scriptCmd,
               icon: "configure",
               runOnWorktreeCreate: true,
               async: false,
@@ -303,48 +306,166 @@ test("D39b unapproved runOnWorktreeCreate script in goat.json surfaces approval/
     git("add", "goat.json");
     git("commit", "-m", "Add unapproved Setup Worktree script in goat.json");
 
-    const toolbar = page.locator("[data-new-thread-toolbar]");
-    await toolbar
-      .locator("[data-composer-context-control]")
-      .filter({ hasText: /Local|New worktree/ })
-      .first()
-      .click();
-    await page.getByRole("menuitemradio", { name: "New worktree" }).click();
+    const switchToNewWorktree = async () => {
+      const toolbar = page.locator("[data-new-thread-toolbar]");
+      await expect(toolbar).toBeVisible({ timeout: 15_000 });
+      const envBtn = toolbar.locator("[data-composer-context-control]").filter({ hasText: /Local|New worktree/ }).first();
+      if ((await envBtn.innerText()).includes("Local")) {
+        await envBtn.click();
+        await page.getByRole("menuitemradio", { name: "New worktree" }).click();
+      }
+    };
 
-    await sendComposerMessage(page, "Reply with exactly: D39B_SETUP_OK");
-    // Wait up to 8s to observe either refusal alert/error or approval prompt or normal start.
-    await page.waitForTimeout(8_000);
+    // --- Part 1: Refusal card shows script name, command, short hash, Start without setup, and Cancel ---
+    await switchToNewWorktree();
+    await sendComposerMessage(page, "Reply with exactly: D39B_SKIP_FIRST_OK");
 
-    const alerts = await page.locator('[role="alert"]').allInnerTexts();
-    const outboxAlerts = await page.locator("[data-outbox]").allInnerTexts();
-    const buttons = await page
-      .locator("button")
-      .evaluateAll((els) =>
-        els
-          .map((e) => (e.textContent || e.getAttribute("aria-label") || "").trim())
-          .filter((t) => /approve|setup|without|retry|trust|allow|run/i.test(t)),
-      );
-    const worktrees = execFileSync("git", ["worktree", "list", "--porcelain"], {
-      cwd: project,
-      encoding: "utf8",
+    const refusalCard = page.locator("[data-setup-refusal]");
+    await expect(refusalCard).toBeVisible({ timeout: 25_000 });
+    const cardText = await refusalCard.innerText();
+    const skipBtn = refusalCard.getByRole("button", { name: "Start without setup" });
+    const cancelBtn = refusalCard.getByRole("button", { name: "Cancel" });
+    await expect(skipBtn).toBeVisible();
+    await expect(cancelBtn).toBeVisible();
+    expect(cardText).toContain(scriptName);
+    expect(cardText).toContain(scriptCmd);
+
+    const ddTexts = await refusalCard.locator("dd").allInnerTexts();
+    const shortHash = ddTexts.map((t) => t.trim()).find((t) => /^[0-9a-f]{12}$/i.test(t)) ?? null;
+    diag.refusalCard = { cardText, ddTexts, shortHash };
+    expect(shortHash, `Expected 12-char short hash in refusal card dd texts: ${JSON.stringify(ddTexts)}`).toBeTruthy();
+    steps.refusalCard = `PASS(hash=${shortHash})`;
+
+    // --- Part 2: Start without setup -> usable worktree thread, marker ABSENT, follow-up message succeeds ---
+    const skipThreadId = await page.locator("[data-timeline]").first().getAttribute("data-timeline");
+    expect(skipThreadId).toBeTruthy();
+    await skipBtn.click();
+    await waitForTimelineText(page, "D39B_SKIP_FIRST_OK", 90_000);
+    await waitForRunToFinish(page);
+
+    const skipCardPath = join(host.dataDir, "threads", skipThreadId!, "card.json");
+    const skipCard = JSON.parse(readFileSync(skipCardPath, "utf8")).card as {
+      workspace?: { worktreePath?: string; branch?: string; preparation?: string };
+    };
+    const skipWtPath = skipCard.workspace?.worktreePath ?? "";
+    expect(skipWtPath && existsSync(skipWtPath)).toBe(true);
+    const skipMarkerExists = existsSync(join(skipWtPath, ".d39b-setup-ran"));
+    expect(skipMarkerExists, "Setup script must NOT have run after Start without setup").toBe(false);
+
+    // Send another message to prove the worktree thread is usable.
+    await sendComposerMessage(page, "Reply with exactly: D39B_SKIP_FOLLOWUP_OK");
+    await waitForTimelineText(page, "D39B_SKIP_FOLLOWUP_OK", 90_000);
+    await waitForRunToFinish(page);
+    expect(existsSync(join(skipWtPath, ".d39b-setup-ran"))).toBe(false);
+    diag.startWithoutSetup = {
+      threadId: skipThreadId,
+      worktreePath: skipWtPath,
+      branch: skipCard.workspace?.branch ?? null,
+      markerExists: false,
+    };
+    steps.startWithoutSetup = "PASS";
+
+    // --- Part 3: Cancel -> leaves no half-made thread; inspect exact disk state (worktree + branch) ---
+    await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
+    await switchToNewWorktree();
+    await sendComposerMessage(page, "Reply with exactly: D39B_CANCEL_SHOULD_NOT_RUN");
+    await expect(refusalCard).toBeVisible({ timeout: 25_000 });
+
+    const cancelThreadId = await page.locator("[data-timeline]").first().getAttribute("data-timeline");
+    expect(cancelThreadId).toBeTruthy();
+    const cancelCardPath = join(host.dataDir, "threads", cancelThreadId!, "card.json");
+    const cancelCardBefore = JSON.parse(readFileSync(cancelCardPath, "utf8")).card as {
+      workspace?: { worktreePath?: string; branch?: string };
+    };
+    const cancelWtPath = cancelCardBefore.workspace?.worktreePath ?? null;
+    const cancelBranch = cancelCardBefore.workspace?.branch ?? null;
+
+    await cancelBtn.click();
+    // Wait for sidebar row for cancelThreadId to vanish (no half-made thread left behind).
+    await expect(page.locator(`[data-sidebar-row="goat2-local:${cancelThreadId}"]`)).toHaveCount(0, {
+      timeout: 15_000,
     });
-    diag.alerts = alerts;
-    diag.outboxAlerts = outboxAlerts;
-    diag.relevantButtons = buttons;
-    diag.worktreeCount = (worktrees.match(/^worktree /gm) ?? []).length;
-    diag.hostLogTail = host.readHostLogTail(30);
+    // Also wait briefly for any async disk cleanup to settle.
+    await page.waitForTimeout(1_000);
 
-    console.log(`D39B_DIAG=${JSON.stringify({ ...diag, hostLogTail: undefined })}`);
+    const wtListAfterCancel = git("worktree", "list", "--porcelain");
+    const branchesAfterCancel = git("branch", "--list", "goat/*")
+      .split(/\r?\n/)
+      .map((b) => b.replace(/^[+* ]+/, "").trim())
+      .filter(Boolean);
+    const cancelThreadDirExists = existsSync(join(host.dataDir, "threads", cancelThreadId!));
+    const cancelWtDirExists = cancelWtPath ? existsSync(cancelWtPath) : false;
+    const cancelWtRegistered = cancelWtPath ? wtListAfterCancel.includes(cancelWtPath) : false;
+    const cancelBranchExists = cancelBranch ? branchesAfterCancel.includes(cancelBranch) : false;
+    diag.cancelCleanup = {
+      cancelThreadId,
+      cancelWtPath,
+      cancelBranch,
+      sidebarRowGone: true,
+      cancelThreadDirExists,
+      cancelWtDirExists,
+      cancelWtRegistered,
+      cancelBranchExists,
+      branchesAfterCancel,
+    };
+    steps.cancelCleanup = `PASS(threadDir=${cancelThreadDirExists},wtDir=${cancelWtDirExists},wtReg=${cancelWtRegistered},branch=${cancelBranchExists})`;
 
-    // Post-fix expectation: user must see an actionable control to approve or start without setup!
-    const hasApproveOrSkip = buttons.some((b) => /approve|without setup/i.test(b));
-    expect(
-      hasApproveOrSkip,
-      `No Approve or Start without setup control shown for unapproved runOnWorktreeCreate script. alerts=${JSON.stringify(alerts)} outbox=${JSON.stringify(outboxAlerts)} buttons=${JSON.stringify(buttons)}`,
-    ).toBe(true);
+    // --- Part 4: Already-approved script runs silently and creates marker file ---
+    const approvedProject = join(SCRATCH_ROOT, "D39b-approved-repo");
+    rmSync(approvedProject, { recursive: true, force: true });
+    mkdirSync(approvedProject, { recursive: true });
+    const gitApp = (...args: string[]) => execFileSync("git", args, { cwd: approvedProject, encoding: "utf8" }).trim();
+    gitApp("init", "-b", "main");
+    gitApp("config", "user.name", "GOAT Acc");
+    gitApp("config", "user.email", "acc@goat.local");
+    writeFileSync(join(approvedProject, "README.md"), "# D39b Approved Setup Repo\n");
+    writeFileSync(
+      join(approvedProject, "goat.json"),
+      JSON.stringify(
+        {
+          scripts: [
+            {
+              name: "Approved Setup",
+              command: "echo D39B_APPROVED_RAN > .d39b-approved-ran",
+              icon: "configure",
+              runOnWorktreeCreate: true,
+              async: false,
+            },
+          ],
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+    gitApp("add", ".");
+    gitApp("commit", "-m", "Initial commit with approved goat.json");
+
+    await addProjectViaUi(page, approvedProject);
+    await switchToNewWorktree();
+    await sendComposerMessage(page, "Reply with exactly: D39B_APPROVED_OK");
+    await waitForTimelineText(page, "D39B_APPROVED_OK", 90_000);
+    await waitForRunToFinish(page);
+    await expect(page.locator("[data-setup-refusal]")).toHaveCount(0);
+
+    const approvedThreadId = await page.locator("[data-timeline]").first().getAttribute("data-timeline");
+    expect(approvedThreadId).toBeTruthy();
+    const approvedCard = JSON.parse(
+      readFileSync(join(host.dataDir, "threads", approvedThreadId!, "card.json"), "utf8"),
+    ).card as { workspace?: { worktreePath?: string } };
+    const approvedWtPath = approvedCard.workspace?.worktreePath ?? "";
+    expect(approvedWtPath && existsSync(approvedWtPath)).toBe(true);
+    const approvedMarkerPath = join(approvedWtPath, ".d39b-approved-ran");
+    expect(existsSync(approvedMarkerPath), "Approved setup script must have created marker file").toBe(true);
+    expect(readFileSync(approvedMarkerPath, "utf8").trim()).toBe("D39B_APPROVED_RAN");
+    diag.alreadyApprovedRuns = { threadId: approvedThreadId, worktreePath: approvedWtPath, markerPresent: true };
+    steps.alreadyApprovedRuns = "PASS";
+
+    console.log(`D39B_STEPS=${JSON.stringify(steps)}`);
+    console.log(`D39B_DIAG=${JSON.stringify(diag)}`);
   } catch (err) {
-    console.log(`D39B_DIAG_ON_ERR=${JSON.stringify({ ...diag, hostLogTail: undefined })}`);
-    await saveFailureArtifacts(page, host, "D39b", `${String(err)}\ndiag=${JSON.stringify(diag)}`);
+    console.log(`D39B_STEPS_ON_ERR=${JSON.stringify(steps)}`);
+    console.log(`D39B_DIAG_ON_ERR=${JSON.stringify(diag)}`);
+    await saveFailureArtifacts(page, host, "D39b", `${String(err)}\nsteps=${JSON.stringify(steps)}\ndiag=${JSON.stringify(diag)}`);
     throw err;
   } finally {
     await host?.stop();
