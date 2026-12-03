@@ -164,6 +164,7 @@ test("D35 local start dedupe and post-cancel worktree/local restart stay fast wi
         title: "D35 Wire Dedupe Worktree",
         cwd: project,
         modelSelection: { instanceId: "codex", model: "gpt-6.1-terra" },
+        text: "Reply with exactly: ACC_D35_B2_WT_OK",
         workspaceStrategy: { type: "worktree", baseRef: "main", startFromOrigin: false },
       };
       const first = wireB.sendRaw(body, dupCid);
@@ -174,6 +175,8 @@ test("D35 local start dedupe and post-cancel worktree/local restart stay fast wi
       expect(r1.value?.threadId).toBeTruthy();
       expect(r2.value?.threadId).toBe(r1.value?.threadId);
       expect(countThreadDirs(host)).toBe(threadsBeforeB2 + 1);
+      await expect.poll(() => countWorktrees(project), { timeout: 20_000 }).toBe(wtBeforeB2 + 1);
+      await page.waitForTimeout(1_000);
       expect(countWorktrees(project)).toBe(wtBeforeB2 + 1);
       metrics.b_wireDuplicateStart = "PASS";
     } finally {
