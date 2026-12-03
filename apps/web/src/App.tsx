@@ -58,6 +58,8 @@ import { t as webTForLocale, useWebLocale, useWebT } from "./i18n/index.ts";
 import { SETTINGS_COMPUTER_USE_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROVIDERS_PATH } from "./settings/SettingsMode.tsx";
 import { useMemoryDreamReview } from "./settings/memory/useMemoryDreamReview.ts";
 import { RouteSuspenseFallback } from "./components/RouteSuspenseFallback.tsx";
+import { hasChunkReloadGuard, LazyRouteBoundary, LazyRouteLoaded, workspaceRecoveryRoute } from "./components/LazyRouteBoundary.tsx";
+import { RootErrorBoundary } from "./components/RootErrorBoundary.tsx";
 
 const SettingsRouteContent = lazy(() => import("./settings/SettingsRouteContent.tsx").then((m) => ({ default: m.SettingsRouteContent })));
 
@@ -94,7 +96,7 @@ export function App({ ui: store, scene }: { ui: UiStore; scene: string | null })
   return <WithProviders><V1AppRootOverlay><InboxBridge /><NotificationsMount ui={store} />
     {/* v1 routes/__root.tsx:273-274: keep disk and cleanup notices mounted in every mode. */}
     <V1Boundary style={{ display: "contents" }}><V1DiskPressureNotificationCoordinator /><V1WorktreeCleanupNotice /></V1Boundary>
-    <V1Boundary data-browser-host-root="" style={{ display: "contents" }}><Suspense fallback={null}><Goat2BrowserHost /></Suspense></V1Boundary>
+    <V1Boundary data-browser-host-root="" style={{ display: "contents" }}><LazyRouteBoundary route="browser-host"><Suspense fallback={null}><Goat2BrowserHost /><LazyRouteLoaded route="browser-host" /></Suspense></LazyRouteBoundary></V1Boundary>
     <Workspace ui={store} scene={scene} /></V1AppRootOverlay></WithProviders>;
 }
 
@@ -166,8 +168,11 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const [settingsHash, setSettingsHash] = useState("");
   useEffect(() => {
     setV1Navigator((to) => {
+      // Target cleanup can run in a child ref before the v1 location catches up to this render.
+      // A hash-only navigation must not route using that potentially stale location.
       const cur = shortcutStateRef.current;
       const patch = resolveV1Navigation(to, { bots: cur.rows, projects: cur.projects });
+      if (to.hashOnly) setSettingsHash(to.hash);
       if (patch) {
         setSettingsHash(to.hash ?? "");
         setUi(patch);
@@ -197,7 +202,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const needsCount = rows.filter((r) => railCount(r) > 0).length;
   const [railSearch, setRailSearch] = useState(false);
   const railMoreRef = useRef<HTMLDivElement>(null);
-  const [newBot, setNewBot] = useState(scene === "2PU-1");
+  const [newBot, setNewBot] = useState(scene === "2PU-1" || hasChunkReloadGuard("new-bot"));
   const [splitDialog, setSplitDialog] = useState(false);
   const [botDiffThreadId, setBotDiffThreadId] = useState<string | null>(null);
   const botDiffPanel = useThreadRightPanel(botDiffThreadId);
@@ -740,6 +745,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     />
   );
 
+  const recoveryRoute = workspaceRecoveryRoute(ui, settingsPath);
   let screen: ReactNode;
   if (ui.mode === "routines") {
     screen = (
@@ -748,7 +754,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         rail={rail}
         sidebar={null}
         main={
-          <Suspense fallback={<RouteSuspenseFallback />}><RoutinesSettingsMain
+          <LazyRouteBoundary route="routines-content"><Suspense fallback={<RouteSuspenseFallback />}><RoutinesSettingsMain
             onOpenThread={(threadId) => {
               const botRow = rows.find((r) => r.threadId === threadId);
               setUi(
@@ -757,7 +763,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
                   : { mode: "threads", threadId },
               );
             }}
-          /></Suspense>
+          /><LazyRouteLoaded route="routines-content" /></Suspense></LazyRouteBoundary>
         }
       />
     );
@@ -782,14 +788,14 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     );
   } else if (ui.mode === "fleet") {
     screen = (
-      <Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.fleet")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><FleetMode ui={ui} setUi={setUi} rail={rail} sidebarOpen={responsiveSidebar.effectiveOpen} wrapSidebar={wrapFrameSidebar}
+      <LazyRouteBoundary route="fleet-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.fleet")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><FleetMode ui={ui} setUi={setUi} rail={rail} sidebarOpen={responsiveSidebar.effectiveOpen} wrapSidebar={wrapFrameSidebar}
         onDismissOverlay={responsiveSidebar.overlayOpen ? responsiveSidebar.closeOverlay : undefined}
-        top={renderTopBar(<TopBarTitle>{webT("nav.fleet")}</TopBarTitle>)} /></Suspense>
+        top={renderTopBar(<TopBarTitle>{webT("nav.fleet")}</TopBarTitle>)} /><LazyRouteLoaded route="fleet-content" /></Suspense></LazyRouteBoundary>
     );
   } else if (ui.mode === "usage") {
     screen = (
-      <Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.usage")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><UsageMode setUi={setUi} rail={rail} cards={hostState.cards} bots={rows}
-        top={renderTopBar(<TopBarTitle>{webT("nav.usage")}</TopBarTitle>)} /></Suspense>
+      <LazyRouteBoundary route="usage-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.usage")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><UsageMode setUi={setUi} rail={rail} cards={hostState.cards} bots={rows}
+        top={renderTopBar(<TopBarTitle>{webT("nav.usage")}</TopBarTitle>)} /><LazyRouteLoaded route="usage-content" /></Suspense></LazyRouteBoundary>
     );
   } else if (ui.mode === "inbox") {
     screen = (
@@ -806,15 +812,15 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     screen = <Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.settings")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}>
       <SettingsRouteContent ui={ui} setUi={setUi} rail={rail} renderTopBar={renderTopBar} responsiveSidebar={responsiveSidebar}
         wrapFrameSidebar={wrapFrameSidebar} settingsHash={settingsHash} setSettingsHash={setSettingsHash} railCustomized={railCustomized}
-        rows={rows} cards={hostState.cards} settingsBot={settingsBot} memoryReviewPending={dreamReview.proposal !== null} />
+        rows={rows} cards={hostState.cards} settingsBot={settingsBot} memoryReviewPending={dreamReview.proposal !== null} recoveryRoute={recoveryRoute} />
     </Suspense>;
   } else {
     screen = (
       <>
         <P.Frame top={botTopBar} rail={rail} sidebar={sidebar} main={mainArea} />
         {splitDialog && <SplitThreadDialog cards={hostState.cards} currentThreadId={bot?.threadId ?? null} onClose={() => setSplitDialog(false)} onSelect={(id) => { setSplitDialog(false); setBotDiffThreadId(null); setUi({ splitThreadId: id, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); }} />}
-        {newBot && <Suspense fallback={<RouteSuspenseFallback />}><NewBotDialog onClose={() => setNewBot(false)} onCreated={(botId) => { setNewBot(false); setUi({ mode: "bots", botId, panelThreadId: null }); }}
-          initial={scene === "2PU-1" ? { name: "Reviewer", purpose: "Reviews every PR before merge and asks me when unsure.", face: { shape: "squircle", color: "goat", goat: true } } : undefined} /></Suspense>}
+        {newBot && <LazyRouteBoundary route="new-bot"><Suspense fallback={<RouteSuspenseFallback />}><NewBotDialog onClose={() => setNewBot(false)} onCreated={(botId) => { setNewBot(false); setUi({ mode: "bots", botId, panelThreadId: null }); }}
+          initial={scene === "2PU-1" ? { name: "Reviewer", purpose: "Reviews every PR before merge and asks me when unsure.", face: { shape: "squircle", color: "goat", goat: true } } : undefined} /><LazyRouteLoaded route="new-bot" /></Suspense></LazyRouteBoundary>}
       </>
     );
   }
@@ -832,7 +838,9 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         ["--workspace-collapsed-brand-inline-size" as string]: "0px",
       }}
     >
-      {screen}
+      {ui.mode === "settings"
+        ? <RootErrorBoundary key="settings" route={recoveryRoute}>{screen}</RootErrorBoundary>
+        : <LazyRouteBoundary route={recoveryRoute}>{screen}<LazyRouteLoaded route={recoveryRoute} /></LazyRouteBoundary>}
       {commandPalette}
       <V1Boundary style={{ display: "contents", ["--workspace-topbar-height" as string]: "28px" }}>
         {sharedSidebarWidth.probe}

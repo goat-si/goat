@@ -1,18 +1,49 @@
 // Root React ErrorBoundary for GOAT 2 (UX-STATE-01): catches unexpected render crashes with
 // clear recovery actions (Reload app, Try again, Copy error details) and self-contained neutral
 // styling that remains legible even if CSS or theme variables fail to load.
-import { Component, type ErrorInfo, type ReactNode } from "react";
+import { Component, useEffect, type ErrorInfo, type ReactNode } from "react";
 import { t as webT, type WebTranslationKey } from "../i18n/index.ts";
 
 export interface RootErrorBoundaryProps {
   readonly children?: ReactNode;
   readonly onReload?: () => void;
+  readonly route?: string;
+}
+
+const guardPrefix = "goat2:chunk-reload:";
+
+export function isChunkLoadError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return error.name === "ChunkLoadError" || /(?:failed to fetch dynamically imported module|error loading dynamically imported module|importing a module script failed|loading (?:css )?chunk .+ failed|unable to preload css)/i.test(error.message);
+}
+
+export function hasChunkReloadGuard(route: string): boolean {
+  try { return sessionStorage.getItem(guardPrefix + route) !== null; } catch { return false; }
+}
+
+export function reloadChunkOnce(route: string, reload: () => void): void {
+  try {
+    const key = guardPrefix + route;
+    if (sessionStorage.getItem(key)) return;
+    sessionStorage.setItem(key, "1");
+  } catch { return; }
+  reload();
+}
+
+/** Place inside the Suspense containing the lazy component, after it. */
+export function LazyRouteLoaded({ route }: { route: string }) {
+  // ratchet-allow react-effect-hooks -- clear the reload guard only after the lazy content commits successfully.
+  useEffect(() => {
+    try { sessionStorage.removeItem(guardPrefix + route); } catch { /* Storage may be unavailable. */ }
+  }, [route]);
+  return null;
 }
 
 interface RootErrorBoundaryState {
   readonly error: Error | null;
   readonly componentStack: string;
   readonly copyStatus: "idle" | "copied" | "failed";
+  readonly previousRoute: string | undefined;
 }
 
 function safeTranslate(key: WebTranslationKey, fallback: string): string {
@@ -42,7 +73,15 @@ export class RootErrorBoundary extends Component<RootErrorBoundaryProps, RootErr
     error: null,
     componentStack: "",
     copyStatus: "idle",
+    previousRoute: this.props.route,
   };
+
+  static getDerivedStateFromProps(props: RootErrorBoundaryProps, state: RootErrorBoundaryState): Partial<RootErrorBoundaryState> | null {
+    if (props.route === state.previousRoute) return null;
+    return state.error
+      ? { previousRoute: props.route, error: null, componentStack: "", copyStatus: "idle" }
+      : { previousRoute: props.route };
+  }
 
   static getDerivedStateFromError(error: unknown): Partial<RootErrorBoundaryState> {
     return {
@@ -51,8 +90,11 @@ export class RootErrorBoundary extends Component<RootErrorBoundaryProps, RootErr
     };
   }
 
-  override componentDidCatch(_error: Error, info: ErrorInfo): void {
+  override componentDidCatch(error: Error, info: ErrorInfo): void {
     this.setState({ componentStack: info.componentStack ?? "" });
+    if (this.props.route && isChunkLoadError(error)) {
+      reloadChunkOnce(this.props.route, this.handleReload);
+    }
   }
 
   private handleReload = (): void => {
@@ -90,6 +132,13 @@ export class RootErrorBoundary extends Component<RootErrorBoundaryProps, RootErr
       return this.props.children;
     }
 
+    if (isChunkLoadError(error) && this.props.route) {
+      return <div role="alert" style={{ padding: 24, color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13 }}>
+        <p>{safeTranslate("app.chunkLoadFailed", "This page could not be loaded.")}</p>
+        <button type="button" onClick={this.handleReload}>{safeTranslate("app.reload", "Reload")}</button>
+      </div>;
+    }
+
     const heading = safeTranslate("app.errorBoundary.title", "Something went wrong");
     const description = safeTranslate(
       "app.errorBoundary.description",
@@ -120,7 +169,7 @@ export class RootErrorBoundary extends Component<RootErrorBoundaryProps, RootErr
           fontFamily:
             'var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif)',
           justifyContent: "center",
-          minHeight: "100vh",
+          minHeight: this.props.route ? "100%" : "100vh",
           padding: 24,
           width: "100%",
         }}

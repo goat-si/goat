@@ -97,7 +97,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/providers": msg("Providers"),
   "/settings/memory": msg("Memory"),
   "/settings/integrations": msg("Integrations"),
-  "/settings/goat-bot": "GOAT Bot",
+  "/settings/goat-bot": msg("Bots"),
   "/settings/decision-inbox": msg("Decision Inbox"),
   "/settings/hub": msg("Hub"),
   "/settings/scheduled-tasks": msg("Scheduled tasks"),
@@ -221,6 +221,8 @@ export const LIVE_SETTINGS_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = [
     to: "/settings/general",
     searchTerms: ["general", "defaults", "composer", "snooze", "display", "diff", "sidebar", "browser", "links", "model", "text generation", "confirmations"],
   },
+  // v1 settingsSearch.ts:911-917 @ 916b5ccc1b2; the GOAT 2 sidebar calls this Source Control.
+  { id: "source-control", title: "Source Control", to: "/settings/source-control", searchTerms: ["git", "forge", "pull requests"] },
   {
     id: "appearance",
     title: "Appearance",
@@ -280,9 +282,9 @@ export const LIVE_SETTINGS_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = [
   },
   {
     id: "goat-bot",
-    title: "GOAT Bot",
+    title: "Bots",
     to: "/settings/goat-bot",
-    searchTerms: ["goat bot", "bot", "assistant", "model", "purpose"],
+    searchTerms: ["goat bot", "bot", "bots", "assistant", "model", "purpose"],
   },
   {
     id: "projects",

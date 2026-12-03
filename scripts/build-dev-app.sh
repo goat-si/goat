@@ -519,7 +519,8 @@ SCREEN_CELL_BIN="$REPO/target/release/goat2-screen-cell"
 find "$REPO/target/release" -maxdepth 2 -name '*.dSYM' -type d -prune -exec rm -rf {} + 2>/dev/null || true
 
 echo "==> apps/web (vite build)"
-pnpm --filter @goat2/web build
+# Packaged assets must resolve relative to the renderer's document URL.
+pnpm --filter @goat2/web build --base=./
 echo "==> apps/desktop (tsc)"
 rm -rf apps/desktop/dist
 pnpm --filter @goat2/desktop build

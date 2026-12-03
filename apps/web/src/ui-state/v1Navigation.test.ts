@@ -13,6 +13,12 @@ const CTX = {
 };
 
 describe("resolveV1Navigation (CommandPalette & v1 router bridge)", () => {
+  it("does not navigate to a stale Providers location when clearing a settings target", () => {
+    expect(resolveV1Navigation({ pathname: "/settings/providers", hashOnly: true }, CTX)).toBeNull();
+    expect(resolveV1Navigation({ pathname: "/settings/providers" }, CTX)).toEqual({
+      mode: "settings", settingsPath: "/settings/providers", settingsSearch: {},
+    });
+  });
   it("routes bare /settings to live /settings/general instead of PlannedSettingsPage", () => {
     expect(resolveV1Navigation({ pathname: "/settings" }, CTX)).toEqual({
       mode: "settings",

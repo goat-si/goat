@@ -18,6 +18,10 @@ import { DotMark, ErrorLine, FAINT, INK, LINE, Logo, MUTED, Plus, text } from ".
 type SetUi = (patch: Partial<UiState> | ((s: UiState) => Partial<UiState>)) => void;
 
 export function ProvidersMode({ ui, setUi, top, rail, nav, sidebar }: { ui: UiState; setUi: SetUi; top: ReactNode; rail: ReactNode; nav: ReactNode; sidebar?: ReactNode }) {
+  return <P.Frame top={top} rail={rail} sidebar={sidebar !== undefined ? sidebar : ui.sidebarOpen ? nav : null} main={<ProvidersContent ui={ui} setUi={setUi} />} />;
+}
+
+export function ProvidersContent({ ui, setUi }: { ui: UiState; setUi: SetUi }) {
   const entries = useProviderEntries();
   const now = useHostContext().now().getTime();
   const keptOff = ui.providersKeptOff ?? [];
@@ -73,15 +77,10 @@ export function ProvidersMode({ ui, setUi, top, rail, nav, sidebar }: { ui: UiSt
       onAddCustom={onAddCustom}
     />
   );
-  return (
-    <P.Frame top={top} rail={rail} sidebar={sidebar !== undefined ? sidebar : ui.sidebarOpen ? nav : null}
-      main={
-        <div data-settings-page="providers" style={{ display: "flex", flex: "1 1 0%", minWidth: 0, minHeight: 0 }}>
-          {list}
-          <div data-providers-main="" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, minHeight: 0, overflow: "auto" }}>{main}</div>
-        </div>
-      } />
-  );
+  return <div data-settings-page="providers" style={{ display: "flex", flex: "1 1 0%", minWidth: 0, minHeight: 0 }}>
+    {list}
+    <div data-providers-main="" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, minHeight: 0, overflow: "auto" }}>{main}</div>
+  </div>;
 }
 
 function Centered({ children }: { children: ReactNode }) {

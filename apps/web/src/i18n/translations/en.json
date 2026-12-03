@@ -5,6 +5,8 @@
   "split.close": "Close split thread",
   "split.full": "Open full thread",
   "split.unavailable": "This thread is unavailable.",
+  "app.chunkLoadFailed": "This view could not be loaded. Reload to try again.",
+  "app.reload": "Reload",
   "previewSessions.inControl": "Paused, you’re in control",
   "previewSessions.title": "Agents on screen",
   "previewSessions.working": "Working",

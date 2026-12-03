@@ -7,6 +7,7 @@ import { SETTINGS_MACHINES_PATH } from "../settings/MachinesSettingsPage.tsx";
 export interface V1NavigationTarget {
   readonly pathname: string;
   readonly search?: Readonly<Record<string, unknown>>;
+  readonly hashOnly?: boolean;
 }
 
 export interface V1NavigationContext {
@@ -28,6 +29,8 @@ export function resolveV1Navigation(
   to: V1NavigationTarget,
   ctx: V1NavigationContext,
 ): Partial<UiState> | null {
+  // The lifted settings page clears a handled target without changing routes.
+  if (to.hashOnly) return null;
   const pathname = to.pathname;
   if (pathname === "/decisions") {
     return { mode: "inbox" };

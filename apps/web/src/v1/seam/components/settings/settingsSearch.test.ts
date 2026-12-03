@@ -11,6 +11,17 @@ afterEach(() => {
 });
 
 describe("LIVE_SETTINGS_SEARCH_ITEMS", () => {
+  it("finds Source Control and Bots by their navigation labels", () => {
+    for (const [title, path] of [["Source Control", "/settings/source-control"], ["Bots", "/settings/goat-bot"]] as const) {
+      expect(searchSettings(title, LIVE_SETTINGS_SEARCH_ITEMS)).toContainEqual(
+        expect.objectContaining({ title, to: path }),
+      );
+    }
+    expect(searchSettings("GOAT Bot", LIVE_SETTINGS_SEARCH_ITEMS)).toContainEqual(
+      expect.objectContaining({ title: "Bots", to: "/settings/goat-bot" }),
+    );
+  });
+
   it("indexes About, Permissions (macOS), and all 6 TYPOGRAPHY_ROWS", () => {
     for (const id of [
       "interface-font",

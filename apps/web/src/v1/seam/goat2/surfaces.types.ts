@@ -576,7 +576,7 @@ export declare const SkillsMcpSettingsScreen: ComponentType;
 export interface V1Location { readonly pathname: string; readonly hash?: string; readonly search?: Readonly<Record<string, unknown>> }
 export declare const setV1Location: (location: V1Location) => void;
 /** How v1 code moves: the GOAT 2 frame receives the resolved target (v1 useNavigate / Link). */
-export declare const setV1Navigator: (navigate: (to: Required<V1Location>) => void) => void;
+export declare const setV1Navigator: (navigate: (to: Required<V1Location> & { readonly hashOnly?: boolean }) => void) => void;
 
 /**
  * A GOAT 2 thread drawn by v1's own MessagesTimeline (lane F, wp7): the thread's log lines and streaming text become v1

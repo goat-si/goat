@@ -11,6 +11,8 @@ import type { PreviewSessionSnapshot } from "@goat/contracts";
 import type { PullRequestSummary } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useWebT } from "../../../../i18n/index.ts";
+import { browserRecoveryRoute, LazyRouteBoundary, LazyRouteLoaded } from "../../../../components/LazyRouteBoundary.tsx";
+import { RouteSuspenseFallback } from "../../../../components/RouteSuspenseFallback.tsx";
 import { RightPanelTabs } from "../../../components/RightPanelTabs";
 import { RightPanelSheet } from "../../../components/RightPanelSheet";
 import {
@@ -671,7 +673,7 @@ function PresentRightPanel(
       onAddTerminalContext={handleAddTerminalContext}
     /></AppAtomRegistryProvider>
   ) : activeSurface.kind === "preview" ? (
-    <Suspense fallback={null}>
+    <LazyRouteBoundary key={browserRecoveryRoute(scopedThreadKey(ref), activeSurface.resourceId)} route={browserRecoveryRoute(scopedThreadKey(ref), activeSurface.resourceId)}><Suspense fallback={<RouteSuspenseFallback />}>
       <V1BrowserTab
         key={activeSurface.id}
         threadRef={ref}
@@ -680,7 +682,8 @@ function PresentRightPanel(
         surfaces={state.surfaces}
         onAsk={props.onAsk}
       />
-    </Suspense>
+      <LazyRouteLoaded route={browserRecoveryRoute(scopedThreadKey(ref), activeSurface.resourceId)} />
+    </Suspense></LazyRouteBoundary>
   ) : (activeSurface.kind === "files" || activeSurface.kind === "file") && hasWorkspace ? (
     // P3-F / Wave 2C: the Files tab (or a file tab opened via MarkdownFileLink) shows the file viewer on the left
     // and the tree on the right edge.
