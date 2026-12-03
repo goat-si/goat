@@ -61,7 +61,11 @@ export function ThreadMarkdownVideo(props: {
       thumbnailVisible={visible}
       visible={visible}
       onPlaybackStart={props.onPlaybackStart}
-      unavailable={"resource" in source ? asset._tag === "Failure" : routed.uri === null}
+      unavailable={
+        "resource" in source
+          ? asset._tag === "Failure"
+          : routed.uri === null && routed.loading !== true
+      }
       actionsSource={
         "uri" in source
           ? routedActionsSource(source.actionsSource, routed.uri)

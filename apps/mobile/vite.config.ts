@@ -22,6 +22,7 @@ const reactTests = [
   "src/features/threads/CustomAnswerInput.test.tsx",
   "src/features/threads/MessageImageGalleryScope.test.tsx",
   "src/features/threads/ThreadMarkdownVideo.test.tsx",
+  "src/features/threads/ThreadMediaRemount.test.tsx",
   "src/features/threads/useThreadHistoryControls.test.tsx",
   "src/features/threads/useThreadMessageJumpLoading.test.tsx",
   "src/features/devices/device-stream.browser.test.ts",

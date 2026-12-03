@@ -6,6 +6,7 @@ import {
   ThreadId,
   type AuthSessionState,
 } from "@goat/contracts";
+import { Goat2PenConnectionTarget } from "@goat/client-runtime/connection";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
@@ -15,9 +16,10 @@ const state = vi.hoisted(() => ({
   phase: "connected" as "connected" | "offline",
   assetAtom: {},
   mint: vi.fn(),
+  fetchPenAssetToCache: vi.fn(),
   connection: { _tag: "Some", value: { httpBaseUrl: "https://host.test" } } as
     | { _tag: "None" }
-    | { _tag: "Some"; value: { httpBaseUrl: string } },
+    | { _tag: "Some"; value: { target?: unknown; httpBaseUrl: string } },
   assetQuery: vi.fn(),
 }));
 
@@ -34,7 +36,11 @@ vi.mock("@effect/atom-react", () => ({
 }));
 vi.mock("./session", () => ({
   environmentSession: { sessionStateAtom: () => ({}), preparedConnectionValueAtom: () => ({}) },
-  usePreparedConnection: () => ({ _tag: "Some", value: { httpBaseUrl: "https://host.test" } }),
+  usePreparedConnection: () => state.connection,
+}));
+vi.mock("../connection/penHttpTunnel", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../connection/penHttpTunnel")>()),
+  fetchPenAssetToCache: state.fetchPenAssetToCache,
 }));
 vi.mock("./presentation", () => ({
   useEnvironmentPresentation: () => ({
@@ -67,6 +73,7 @@ beforeEach(() => {
   state.mint
     .mockReset()
     .mockResolvedValue(AsyncResult.success({ relativeUrl: "/api/assets/image.png", expiresAt: 1 }));
+  state.fetchPenAssetToCache.mockReset().mockResolvedValue("file:///cache/pen-image.png");
 });
 
 it.each(["workspace-file", "media-file"] as const)(
@@ -149,4 +156,54 @@ it("reports a missing file to preview while preserving disconnect handling", asy
   await expect(
     useRefreshAssetUrl(environmentId, resource, { reportError: true })(),
   ).resolves.toBeNull();
+});
+
+it("enforces known filesystem:read denial on Pen refresh while keeping direct HTTP server authorization", async () => {
+  const penTarget = new Goat2PenConnectionTarget({
+    environmentId,
+    label: "Mac Studio",
+    connectionId: "pen:aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    nodeId: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    noisePub: "B".repeat(43),
+    relays: ["wss://relay.example"],
+    phoneKeyRef: "goat.pen.key.aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  });
+
+  // Direct HTTP still delegates explicit refresh to the server even when client session lacks scope.
+  state.session = { authenticated: true, scopes: [] };
+  await expect(useRefreshAssetUrl(environmentId, resource)()).resolves.toBe(
+    "https://host.test/api/assets/image.png",
+  );
+  expect(state.mint).toHaveBeenCalledTimes(1);
+
+  // Pen refresh blocks workspace files before signing or downloading when filesystem:read is denied.
+  state.mint.mockClear();
+  state.fetchPenAssetToCache.mockClear();
+  state.connection = {
+    _tag: "Some",
+    value: { target: penTarget, httpBaseUrl: "http://pen.invalid" },
+  };
+  await expect(useRefreshAssetUrl(environmentId, resource)()).resolves.toBeNull();
+  await expect(
+    useRefreshAssetUrl(environmentId, resource, { reportError: true })(),
+  ).rejects.toBeInstanceOf(EnvironmentAuthorizationError);
+  expect(state.mint).not.toHaveBeenCalled();
+  expect(state.fetchPenAssetToCache).not.toHaveBeenCalled();
+
+  // Attachments do not require filesystem:read and continue working over Pen.
+  await expect(
+    useRefreshAssetUrl(environmentId, { _tag: "attachment", attachmentId: "att-1" })(),
+  ).resolves.toBe("file:///cache/pen-image.png");
+  expect(state.mint).toHaveBeenCalledTimes(1);
+  expect(state.fetchPenAssetToCache).toHaveBeenCalledTimes(1);
+
+  // When session grants filesystem:read, Pen refresh allows workspace files automatically.
+  state.mint.mockClear();
+  state.fetchPenAssetToCache.mockClear();
+  state.session = { authenticated: true, scopes: [AuthFilesystemReadScope] };
+  await expect(useRefreshAssetUrl(environmentId, resource)()).resolves.toBe(
+    "file:///cache/pen-image.png",
+  );
+  expect(state.mint).toHaveBeenCalledTimes(1);
+  expect(state.fetchPenAssetToCache).toHaveBeenCalledTimes(1);
 });

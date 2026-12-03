@@ -39,12 +39,27 @@ vi.mock("expo-file-system", () => {
       this.uri = parts.map((p) => (typeof p === "string" ? p : p.uri)).join("/");
     }
     create(): void {}
+    list(): Array<File> {
+      const prefix = `${this.uri}/`;
+      const entries: Array<File> = [];
+      for (const uri of mocks.files.keys()) {
+        if (!uri.startsWith(prefix)) continue;
+        const remainder = uri.slice(prefix.length);
+        if (!remainder.includes("/")) {
+          entries.push(new File(this, remainder));
+        }
+      }
+      return entries;
+    }
   }
   class File {
     readonly uri: string;
     constructor(parent: Directory | string, name?: string) {
       const base = typeof parent === "string" ? parent : parent.uri;
       this.uri = name ? `${base}/${name}` : base;
+    }
+    get name(): string {
+      return this.uri.split("/").at(-1) ?? "";
     }
     get exists(): boolean {
       return mocks.files.has(this.uri);
@@ -496,5 +511,106 @@ describe("penHttpTunnel", () => {
     expect(mocks.files.has(uriB)).toBe(false);
     expect(mocks.files.has(uriC)).toBe(true);
     expect(mocks.deletedFiles).toContain(uriB);
+  });
+
+  it("keeps an in-flight download deduplicated across caller abort and remount without exposing partial files", async () => {
+    let finishFetch!: () => void;
+    let writtenSinkPath = "";
+    mocks.fetchToSink.mockImplementationOnce(async (opts: { sinkPath: string }) => {
+      writtenSinkPath = opts.sinkPath;
+      // Native sink creates the output file before bytes finish streaming.
+      mocks.files.set(opts.sinkPath, new Uint8Array(0));
+      await new Promise<void>((resolve) => {
+        finishFetch = () => {
+          mocks.files.set(opts.sinkPath, new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
+          resolve();
+        };
+      });
+      return { status: 200, headers: {}, contentType: "image/png", bytesWritten: 4 };
+    });
+
+    const abortFirst = new AbortController();
+    const first = fetchPenAssetToCache({
+      target: penTarget,
+      relativeUrl: "/api/assets/tok-race/photo.png",
+      signal: abortFirst.signal,
+    });
+    await vi.waitFor(() => expect(mocks.fetchToSink).toHaveBeenCalledTimes(1));
+
+    // Caller 1 unmounts mid-download and aborts its signal.
+    abortFirst.abort();
+    await expect(first).rejects.toThrow("Request aborted.");
+
+    // Caller 2 remounts immediately while the underlying Pen fetch is still writing.
+    let secondSettled = false;
+    const second = fetchPenAssetToCache({
+      target: penTarget,
+      relativeUrl: "/api/assets/tok-race/photo.png",
+    }).then((uri) => {
+      secondSettled = true;
+      return uri;
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(secondSettled).toBe(false);
+    expect(mocks.fetchToSink).toHaveBeenCalledTimes(1);
+
+    finishFetch();
+    const resolvedUri = await second;
+    expect(resolvedUri).toMatch(/^file:\/\/\/cache\/goat-pen-media-cache\/[0-9a-f]+\.png$/);
+    expect(mocks.files.get(resolvedUri)?.byteLength).toBe(4);
+    expect(writtenSinkPath).not.toBe("");
+    expect(mocks.fetchToSink).toHaveBeenCalledTimes(1);
+  });
+
+  it("evicts LRU entries when registering pre-existing disk cache hits after restart", async () => {
+    const mockImage = (bytes: number) => async (opts: { sinkPath: string }) => {
+      mocks.files.set(opts.sinkPath, new Uint8Array(bytes));
+      return { status: 200, headers: {}, contentType: "image/png", bytesWritten: bytes };
+    };
+    mocks.fetchToSink
+      .mockImplementationOnce(mockImage(4))
+      .mockImplementationOnce(mockImage(4))
+      .mockImplementationOnce(mockImage(4));
+
+    const uriA = await fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/disk-a.png" });
+    const uriB = await fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/disk-b.png" });
+    const uriC = await fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/disk-c.png" });
+    expect(mocks.fetchToSink).toHaveBeenCalledTimes(3);
+
+    // Simulate app restart: in-memory LRU tracking resets, but files remain on disk.
+    resetPenMediaCacheForTests();
+    setPenMediaCacheLimitsForTests({ maxEntries: 2, maxBytes: 10 });
+    mocks.fetchToSink.mockClear();
+    mocks.deletedFiles.length = 0;
+
+    expect(await fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/disk-a.png" })).toBe(uriA);
+    expect(await fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/disk-b.png" })).toBe(uriB);
+    expect(await fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/disk-c.png" })).toBe(uriC);
+
+    // All three were served from disk without re-downloading, and C's registration evicted A.
+    expect(mocks.fetchToSink).not.toHaveBeenCalled();
+    expect(mocks.files.has(uriA)).toBe(false);
+    expect(mocks.files.has(uriB)).toBe(true);
+    expect(mocks.files.has(uriC)).toBe(true);
+    expect(mocks.deletedFiles).toContain(uriA);
+  });
+
+  it("sweeps orphaned .part-* staging files from a prior process on startup without deleting cached media", async () => {
+    const orphanPartUri = "file:///cache/goat-pen-media-cache/deadbeef01234567.png.part-pen-http-oldproc-1";
+    const validCachedUri = "file:///cache/goat-pen-media-cache/keepme0123456789.png";
+    mocks.files.set(orphanPartUri, new Uint8Array([1, 2]));
+    mocks.files.set(validCachedUri, new Uint8Array([3, 4, 5, 6]));
+
+    mocks.fetchToSink.mockImplementationOnce(async (opts: { sinkPath: string }) => {
+      mocks.files.set(opts.sinkPath, new Uint8Array([7, 8, 9, 10]));
+      return { status: 200, headers: {}, contentType: "image/png", bytesWritten: 4 };
+    });
+
+    await fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/fresh-after-crash.png" });
+
+    expect(mocks.files.has(orphanPartUri)).toBe(false);
+    expect(mocks.deletedFiles).toContain(orphanPartUri);
+    expect(mocks.files.has(validCachedUri)).toBe(true);
   });
 });
