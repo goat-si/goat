@@ -22,7 +22,8 @@ it.each(["thread", "bot"] as const)("%s composer refreshes the selected instance
   const thread = world.threads["t-reviewer"]!;
   thread.lines = [];
   thread.card = { ...thread.card, status: "idle", needsYou: null, activeRunId: null,
-    engine: { ...thread.card.engine, providerInstanceId: "codex-2", modelSelection: { instanceId: "codex-2", model: "gpt-6.1-sol" }, cwd: "/selected-workspace" } };
+    effectiveCwd: "/selected-workspace", workspace: { mode: "worktree", root: "/main-checkout", worktreePath: "/old-worktree", branch: null, baseRef: null, managed: true, preparation: null },
+    engine: { ...thread.card.engine, providerInstanceId: "codex-2", modelSelection: { instanceId: "codex-2", model: "gpt-6.1-sol" }, cwd: "/main-checkout" } } as typeof thread.card;
   const entries = demoProviderEntries(new Date().toISOString());
   for (const entry of entries) {
     if (entry.instanceId === "codex") entry.probe = { ...entry.probe, slashCommands: [{ name: "wrong-instance" }] };
@@ -32,12 +33,13 @@ it.each(["thread", "bot"] as const)("%s composer refreshes the selected instance
     override run(body: { type: string } & Record<string, unknown>) {
       if (body.type === "refresh_providers" && body.instanceId === "codex-2" && body.cwd === "/selected-workspace") {
         const selected = this.entries.find((entry) => entry.instanceId === "codex-2")!;
-        selected.workspaceSnapshots = [{ cwd: "/selected-workspace", checkedAt: new Date().toISOString(), slashCommands: [{ name: "workspace-review" }], skills: [] }];
+        selected.workspaceSnapshots = [{ cwd: "/selected-workspace", checkedAt: new Date().toISOString(), slashCommands: [{ name: "workspace-review" }], skills: [{ name: "workspace-skill", path: "/selected-workspace/skills/workspace-skill/SKILL.md", scope: "project", enabled: true }] }];
       }
       return super.run(body);
     }
   }
   const fake = new FakeHost({ ...world, providers: new WorkspaceProviders(entries) });
+  fake.setComposerSkills([{ name: "workspace-skill", source: "codex", path: "/global/skills/workspace-skill" }]);
   const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "integration" });
   const port = hostProviderPort(client);
   installProviderPort(port);
@@ -61,6 +63,29 @@ it.each(["thread", "bot"] as const)("%s composer refreshes the selected instance
       return element!;
     });
     await userEvent.click(editor);
+    await userEvent.keyboard("$workspace");
+    const providerSkill = await vi.waitFor(() => {
+      const item = document.querySelector<HTMLElement>('[data-composer-item-id="skill:catalog:workspace:workspace-skill"]');
+      expect(item).not.toBeNull();
+      expect(document.querySelector('[data-composer-item-id="skill:catalog:codex:workspace-skill"]')).not.toBeNull();
+      return item!;
+    });
+    const sends = fake.received.filter((frame) => frame.type === "send_input" || frame.type === "start_thread").length;
+    await userEvent.click(providerSkill);
+    await vi.waitFor(() => expect(editor.textContent).toBe("$workspace-skill "));
+    expect(editor.querySelector('[data-composer-skill-chip="true"]')).toBeNull();
+    expect(fake.received.filter((frame) => frame.type === "send_input" || frame.type === "start_thread")).toHaveLength(sends);
+    await userEvent.keyboard("{Control>}a{/Control}{Backspace}");
+    await userEvent.keyboard("/skill:workspace");
+    const globalSkill = await vi.waitFor(() => {
+      const item = document.querySelector<HTMLElement>('[data-composer-item-id="skill:catalog:codex:workspace-skill"]');
+      expect(item).not.toBeNull();
+      return item!;
+    });
+    await userEvent.click(globalSkill);
+    await vi.waitFor(() => expect(editor.querySelector('[data-composer-skill-chip="true"]')).not.toBeNull());
+    expect(fake.received.filter((frame) => frame.type === "send_input" || frame.type === "start_thread")).toHaveLength(sends);
+    await userEvent.keyboard("{Control>}a{/Control}{Backspace}");
     await userEvent.keyboard("/workspace");
     await vi.waitFor(() => {
       const element = document.querySelector<HTMLElement>('[data-composer-item-id="provider-slash-command:codex:workspace-review"]');
@@ -68,7 +93,6 @@ it.each(["thread", "bot"] as const)("%s composer refreshes the selected instance
     });
     expect(document.querySelector('[data-composer-item-id="provider-slash-command:codex:wrong-instance"]')).toBeNull();
     expect(document.querySelector('[data-composer-item-id="provider-slash-command:codex:machine-only"]')).toBeNull();
-    const sends = fake.received.filter((frame) => frame.type === "send_input" || frame.type === "start_thread").length;
     await userEvent.keyboard("{Enter}");
     await vi.waitFor(() => expect(editor.textContent).toBe("/workspace-review "));
     expect(fake.received.filter((frame) => frame.type === "send_input" || frame.type === "start_thread")).toHaveLength(sends);

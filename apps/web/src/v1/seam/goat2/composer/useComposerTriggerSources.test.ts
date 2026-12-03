@@ -113,6 +113,14 @@ function makeProviderSkill(
 }
 
 describe("Web-S2 — optional providerSkills, providerSlashCommands & driver/delivery gating", () => {
+  it("retains provider text behavior through a nonempty catalog", () => {
+    const items = buildSkillTriggerItems({
+      globalSkills: [], disabledGlobalSkills: [], disabledBuiltInSkills: [], query: "remote",
+      catalogSkills: [{ name: "local", source: "workspace", path: "/repo/local" }],
+      providerSkills: [{ name: "remote", path: "acp://skill/remote", enabled: true }], providerDriver: "codex",
+    });
+    expect(items.find((item) => item.kind === "skill" && item.name === "remote")).toMatchObject({ pickBehavior: "provider-text" });
+  });
   const globalSkills: GlobalSkillEntry[] = [
     {
       name: "goat:review",
@@ -857,6 +865,20 @@ describe("ComposerTriggerMenu + useComposerTriggers DOM parity (badges, /skill:<
     expect(compactOpt).not.toBeNull();
     act(() => compactOpt!.click());
     expect(latestValue).toBe("/compact ");
+
+    act(() => editorHandle!.setValue(""));
+    act(() => editorHandle!.insertText("$repo"));
+    const providerSkill = document.querySelector<HTMLElement>('[data-composer-item-id="skill:provider:repo-audit"]');
+    expect(providerSkill).not.toBeNull();
+    act(() => providerSkill!.click());
+    expect(latestValue).toBe("$repo-audit ");
+
+    act(() => editorHandle!.setValue(""));
+    act(() => editorHandle!.insertText("$review"));
+    const globalSkill = document.querySelector<HTMLElement>('[data-composer-item-id="skill:global:goat:review-pr"]');
+    expect(globalSkill).not.toBeNull();
+    await act(async () => { globalSkill!.click(); await Promise.resolve(); });
+    expect(host.querySelector('[data-composer-chip="skill"]')).not.toBeNull();
 
     // Mid-prompt (`rangeStart > 0`) hides provider slash commands like `/compact` while keeping `/skill:` entries
     act(() => editorHandle!.setValue(""));

@@ -335,6 +335,10 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
           break;
         case "skill":
           recordMentionPick(item.id, latchQuery);
+          if (item.pickBehavior === "provider-text") {
+            editor?.replaceTriggerWithText(current, `$${item.name}`, { appendSpace: true });
+            break;
+          }
           editor?.replaceTriggerWithChip(current, {
             type: "composer-skill",
             attrs: createSkillChipAttrs(item.name, item.displayName),
