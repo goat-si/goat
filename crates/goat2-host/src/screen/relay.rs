@@ -112,6 +112,17 @@ pub trait TabPort: Send + Sync {
         request: ScreenTabRequest,
         deadline: Instant,
     ) -> TabSend;
+    /// Send one request with the thread's authorized local upload roots (used by headless
+    /// `@goat2/browser-helper` defense-in-depth upload containment).
+    async fn send_with_upload_roots(
+        &self,
+        thread: &ThreadId,
+        request: ScreenTabRequest,
+        deadline: Instant,
+        _upload_roots: &[std::path::PathBuf],
+    ) -> TabSend {
+        self.send(thread, request, deadline).await
+    }
 }
 
 /// Why an attach was refused. Each is answered as a command_result error with this reason.

@@ -81,6 +81,7 @@ pub(super) struct StoredTab {
     element_centers: HashMap<(Option<String>, u64), (f64, f64)>,
     last_point: Option<AgentCursorPoint>,
     last_observation: Option<StoredTabObservation>,
+    staged_uploads: Vec<super::upload_guard::StagedUploadDir>,
 }
 
 /// The tab methods the relay serves.
@@ -236,6 +237,7 @@ pub(super) struct TabCallCtx<'a> {
     pub cursor_phases: Option<&'a ScreenCursorPhases>,
     pub secret_requests: Option<&'a crate::secrets::SecretRequests>,
     pub binding_hints: &'a super::ScreenBindingHints,
+    pub upload_roots: &'a [std::path::PathBuf],
 }
 
 fn tab_cursor_ref(ctx: &TabCallCtx<'_>, tab_ref: &ScreenTabRef) -> ScreenTargetRef {
@@ -928,7 +930,21 @@ async fn send_and_unwrap(
     deadline: Instant,
     effecting: bool,
 ) -> Result<OkReply, (Value, bool)> {
-    let outcome = match port.send(thread, request, deadline).await {
+    send_and_unwrap_with_upload_roots(port, thread, request, deadline, effecting, &[]).await
+}
+
+async fn send_and_unwrap_with_upload_roots(
+    port: &dyn TabPort,
+    thread: &goat2_contracts::ThreadId,
+    request: ScreenTabRequest,
+    deadline: Instant,
+    effecting: bool,
+    upload_roots: &[std::path::PathBuf],
+) -> Result<OkReply, (Value, bool)> {
+    let outcome = match port
+        .send_with_upload_roots(thread, request, deadline, upload_roots)
+        .await
+    {
         TabSend::Unavailable => return Err((unavailable(), false)),
         TabSend::NotSent => {
             return Err((
@@ -1692,6 +1708,7 @@ fn mint_tab_binding(
                 element_centers: HashMap::new(),
                 last_point: None,
                 last_observation: None,
+                staged_uploads: Vec::new(),
             },
         );
     }
@@ -2158,6 +2175,8 @@ pub(super) async fn call(
     }
 
     let mut observe_meta: Option<ObserveMeta> = None;
+    let mut staged_upload_roots: Option<Vec<std::path::PathBuf>> = None;
+    let mut staged_upload_dirs: Vec<super::upload_guard::StagedUploadDir> = Vec::new();
 
     let (request, target) = match method {
         TabMethod::Open => match url() {
@@ -3311,18 +3330,47 @@ pub(super) async fn call(
                         );
                     };
                     let mut files = Vec::with_capacity(arr.len());
+                    let mut roots_for_call = Vec::with_capacity(arr.len());
                     for item in arr {
-                        let Some(path) = item.as_str().and_then(ScreenRelayFilePath::new) else {
+                        let Some(raw_path) = item.as_str() else {
                             return (
                                 invalid_arg(
                                     "Each upload file path must be 1 to 4096 characters without control characters; nothing was sent.",
-                                    "Pass valid file paths.",
+                                    "Pass valid file paths inside the thread's workspace.",
                                 ),
                                 false,
                             );
                         };
+                        let staged = match super::upload_guard::stage_upload_file_path(
+                            raw_path,
+                            ctx.upload_roots,
+                        ) {
+                            Ok(staged) => staged,
+                            Err(_) => {
+                                return (
+                                    invalid_arg(
+                                        "Each upload file path must be an authorized, symlink-free regular file inside this thread's workspace; nothing was sent.",
+                                        "Pass a regular file path inside this thread's workspace root.",
+                                    ),
+                                    false,
+                                );
+                            }
+                        };
+                        let Some(path) = staged.path.to_str().and_then(ScreenRelayFilePath::new)
+                        else {
+                            return (
+                                invalid_arg(
+                                    "Each upload file path must be 1 to 4096 characters without control characters; nothing was sent.",
+                                    "Pass valid file paths inside the thread's workspace.",
+                                ),
+                                false,
+                            );
+                        };
+                        roots_for_call.push(staged.root);
+                        staged_upload_dirs.push(staged.dir);
                         files.push(path);
                     }
+                    staged_upload_roots = Some(roots_for_call);
                     ScreenTabRequest::Upload {
                         tab_ref: tab_ref.clone(),
                         target,
@@ -3369,7 +3417,17 @@ pub(super) async fn call(
     };
 
     let effecting = method.effecting();
-    let ok = match send_and_unwrap(port, &thread, request, ctx.deadline, effecting).await {
+    let effective_upload_roots = staged_upload_roots.as_deref().unwrap_or(ctx.upload_roots);
+    let ok = match send_and_unwrap_with_upload_roots(
+        port,
+        &thread,
+        request,
+        ctx.deadline,
+        effecting,
+        effective_upload_roots,
+    )
+    .await
+    {
         Ok(reply) => reply,
         Err(err) => {
             if let (Some(phases), Some(cursor_ref)) = (ctx.cursor_phases, cursor_target.as_ref()) {
@@ -3392,6 +3450,24 @@ pub(super) async fn call(
         }
     };
 
+    if !staged_upload_dirs.is_empty()
+        && let Some(id) = minted_id.as_deref()
+        && let Some(stored) = tabs.lock().unwrap().tabs.get_mut(id)
+    {
+        stored.staged_uploads.extend(staged_upload_dirs);
+        // Bound retained staging dirs per tab to avoid unbounded disk accumulation.
+        if stored.staged_uploads.len() > 64 {
+            let excess = stored.staged_uploads.len() - 64;
+            stored.staged_uploads.drain(..excess);
+        }
+    }
+
+    if method == TabMethod::Close
+        && let Some(id) = minted_id.as_deref()
+        && let Some(stored) = tabs.lock().unwrap().tabs.get_mut(id)
+    {
+        stored.staged_uploads.clear();
+    }
     if method == TabMethod::Close
         && let (Some(phases), Some(cursor_ref)) = (ctx.cursor_phases, cursor_target.as_ref())
     {
@@ -3659,8 +3735,30 @@ mod tests {
         code: &str,
         limits: Value,
     ) -> crate::screen::supervisor::CellResult {
+        cell_with_options(s, turn, id, code, limits, &[]).await
+    }
+
+    async fn cell_with_upload_roots(
+        s: &Supervisor,
+        turn: &str,
+        id: &str,
+        code: &str,
+        upload_roots: &[std::path::PathBuf],
+    ) -> crate::screen::supervisor::CellResult {
+        cell_with_options(s, turn, id, code, json!({}), upload_roots).await
+    }
+
+    async fn cell_with_options(
+        s: &Supervisor,
+        turn: &str,
+        id: &str,
+        code: &str,
+        limits: Value,
+        upload_roots: &[std::path::PathBuf],
+    ) -> crate::screen::supervisor::CellResult {
         let request = CellRequest {
             binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
+            upload_roots,
             run_id: "run",
             turn_id: turn,
             cell_id: id,
@@ -3865,6 +3963,7 @@ mod tests {
         let ticket_images = ticket.images();
         let request = CellRequest {
             binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
+            upload_roots: &[],
             run_id: "run",
             turn_id: "turn",
             cell_id: "golden",
@@ -3951,6 +4050,7 @@ mod tests {
                 s.admit("t").unwrap(),
                 CellRequest {
                     binding_hints: &hints,
+                    upload_roots: &[],
                     run_id: "run",
                     turn_id: "turn",
                     cell_id: "unsupported-opts",
@@ -4027,22 +4127,30 @@ mod tests {
         );
 
         // Cell 2: claim, keep, reload, status, read, select, evaluate, dialog, upload, direct screenshot
-        let r2 = cell(
-            &s,
-            "turn-all",
-            "c2",
+        let upload_dir = tempfile::tempdir().unwrap();
+        let upload_file = upload_dir.path().join("demo.txt");
+        std::fs::write(&upload_file, "demo upload").unwrap();
+        let upload_file_json = serde_json::to_string(upload_file.to_str().unwrap()).unwrap();
+        let c2_code = format!(
             "const t = screen.state.t; \
             await t.claim(); \
             await t.keep('deliverable'); \
             await t.reload(); \
             const st = await t.status(); \
-            const rd = await t.read({maxChars: 500}); \
-            await t.select({selector: '#country', value: 'US'}); \
+            const rd = await t.read({{maxChars: 500}}); \
+            await t.select({{selector: '#country', value: 'US'}}); \
             const ev = await t.evaluate('21 * 2'); \
             await t.dialog('accept', 'yes'); \
-            await t.upload('#file', ['/tmp/demo.txt']); \
-            const directShot = await screen.screenshot({targetRef: t.targetRef}); \
-            return ({ title: st.title, body: rd.text, ev, shotMime: directShot.mimeType })",
+            await t.upload('#file', [{upload_file_json}]); \
+            const directShot = await screen.screenshot({{targetRef: t.targetRef}}); \
+            return ({{ title: st.title, body: rd.text, ev, shotMime: directShot.mimeType }})"
+        );
+        let r2 = cell_with_upload_roots(
+            &s,
+            "turn-all",
+            "c2",
+            &c2_code,
+            &[upload_dir.path().to_path_buf()],
         )
         .await;
         assert_eq!(
@@ -4139,6 +4247,7 @@ mod tests {
         let forged_frame = json!({"method":"click","targetRef":forged_ref,"args":[{"targetRef":forged_ref,"selector":"#btn"}]});
         let ctx = super::TabCallCtx {
             binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
+            upload_roots: &[],
             thread: "t",
             run_id: "run",
             turn_id: "turn-sec",
@@ -4347,6 +4456,7 @@ mod tests {
         let images = std::sync::Mutex::new(Vec::new());
         let ctx = super::TabCallCtx {
             binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
+            upload_roots: &[],
             thread: "t",
             run_id: "run",
             turn_id: "turn-direct",
@@ -4425,6 +4535,7 @@ mod tests {
         let images = std::sync::Mutex::new(Vec::new());
         let ctx = super::TabCallCtx {
             binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
+            upload_roots: &[],
             thread: "t",
             run_id: "run",
             turn_id: "turn-direct",
@@ -4535,6 +4646,7 @@ mod tests {
         let images = std::sync::Mutex::new(Vec::new());
         let ctx = super::TabCallCtx {
             binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
+            upload_roots: &[],
             thread: "t",
             run_id: "run",
             turn_id: "turn-direct",
@@ -4616,6 +4728,7 @@ mod tests {
             let images = std::sync::Mutex::new(Vec::new());
             let ctx = super::TabCallCtx {
                 binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
+                upload_roots: &[],
                 thread: "t",
                 run_id: "run",
                 turn_id: "turn-direct",
@@ -4705,6 +4818,7 @@ mod tests {
         let images = std::sync::Mutex::new(Vec::new());
         let ctx = super::TabCallCtx {
             binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
+            upload_roots: &[],
             thread: "t",
             run_id: "run",
             turn_id: "turn-direct",
@@ -4802,6 +4916,7 @@ mod tests {
         let images = std::sync::Mutex::new(Vec::new());
         let tiny_ctx = super::TabCallCtx {
             binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
+            upload_roots: &[],
             thread: "t",
             run_id: "run",
             turn_id: "turn-direct",
@@ -4884,6 +4999,7 @@ mod tests {
         let images = std::sync::Mutex::new(Vec::new());
         let ctx = super::TabCallCtx {
             binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
+            upload_roots: &[],
             thread: "t",
             run_id: "run",
             turn_id: "turn-direct",
@@ -5190,6 +5306,7 @@ mod tests {
             cursor_phases: None,
             secret_requests: None,
             binding_hints: &hints,
+            upload_roots: &[],
         };
 
         // Selecting by mentionId (even if caller also passed a url) resolves strictly by
@@ -5270,6 +5387,7 @@ mod tests {
             cursor_phases: None,
             secret_requests: None,
             binding_hints: &hints,
+            upload_roots: &[],
         };
 
         // 1. Unknown mentionId is refused with unsupported.
@@ -6112,6 +6230,7 @@ mod tests {
                 s.admit("t").unwrap(),
                 CellRequest {
                     binding_hints: &hints,
+                    upload_roots: &[],
                     run_id: "run",
                     turn_id: "turn-s6",
                     cell_id: "c-s6",
@@ -6299,6 +6418,7 @@ mod tests {
                     mode: crate::screen::goat_port::CellMode::Screen,
                     code_ctx: None,
                     binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
+                    upload_roots: &[],
                 },
             )
             .await
@@ -6684,5 +6804,149 @@ mod tests {
                 .is_some(),
             "control-char secret ref must not be burned on validation failure"
         );
+    }
+
+    #[tokio::test]
+    async fn tab_upload_enforces_authorized_roots_and_o_nofollow_before_dispatch() {
+        let workspace = tempfile::TempDir::new().unwrap();
+        let outside = tempfile::TempDir::new().unwrap();
+        let good_file = workspace.path().join("doc.txt");
+        let outside_file = outside.path().join("secret.txt");
+        std::fs::write(&good_file, "ok").unwrap();
+        std::fs::write(&outside_file, "secret").unwrap();
+        #[cfg(unix)]
+        let symlink_escape = {
+            let link = workspace.path().join("escape.txt");
+            std::os::unix::fs::symlink(&outside_file, &link).unwrap();
+            link
+        };
+
+        let uploaded_seen = Arc::new(std::sync::Mutex::new(Vec::<Vec<String>>::new()));
+        let uploaded_seen_c = uploaded_seen.clone();
+        let relay = relay();
+        let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+            ScreenTabRequest::Upload { files, .. } => {
+                uploaded_seen_c
+                    .lock()
+                    .unwrap()
+                    .push(files.iter().map(|f| f.as_str().to_owned()).collect());
+                Some(ok(None))
+            }
+            other => desktop(other),
+        });
+
+        let mut initial_bindings = super::super::child::Bindings::default();
+        initial_bindings.turn = "turn".to_owned();
+        let bindings = std::sync::Mutex::new(initial_bindings);
+        let images = std::sync::Mutex::new(Vec::new());
+        let open_ctx = super::TabCallCtx {
+            thread: "t",
+            run_id: "run",
+            turn_id: "turn",
+            cell_id: "c",
+            call_id: 1,
+            deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+            return_bytes: 65_536,
+            image_bytes: 2 * 1024 * 1024,
+            cursor_phases: None,
+            secret_requests: None,
+            binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
+            upload_roots: &[],
+        };
+        let (opened, _) = super::call(
+            Some(relay.as_ref()),
+            &open_ctx,
+            super::TabMethod::Open,
+            &json!({"method":"open_tab","args":[{"url":"https://example.test"}]}),
+            &bindings,
+            &images,
+        )
+        .await;
+        let tab_ref = opened["result"]["v"]["targetRef"].clone();
+        assert_eq!(tab_ref["kind"], "tab");
+
+        // 1. Empty upload_roots fails closed even for a valid regular file
+        let (denied_no_root, landed) = super::call(
+            Some(relay.as_ref()),
+            &open_ctx,
+            super::TabMethod::Upload,
+            &json!({"method":"tab_upload","targetRef":tab_ref,"args":[{"targetRef":tab_ref,"selector":"#f","files":[good_file.to_str().unwrap()]}]}),
+            &bindings,
+            &images,
+        )
+        .await;
+        assert!(!landed);
+        assert_eq!(denied_no_root["error"]["code"], "invalid_argument");
+
+        let allowed_roots = vec![workspace.path().to_path_buf()];
+        let scoped_ctx = super::TabCallCtx {
+            upload_roots: &allowed_roots,
+            ..open_ctx
+        };
+
+        // 2. Outside-root file is refused before touching TabPort
+        let (denied_outside, landed) = super::call(
+            Some(relay.as_ref()),
+            &scoped_ctx,
+            super::TabMethod::Upload,
+            &json!({"method":"tab_upload","targetRef":tab_ref,"args":[{"targetRef":tab_ref,"selector":"#f","files":[outside_file.to_str().unwrap()]}]}),
+            &bindings,
+            &images,
+        )
+        .await;
+        assert!(!landed);
+        assert_eq!(denied_outside["error"]["code"], "invalid_argument");
+
+        // 3. Symlink escape inside root is refused via O_NOFOLLOW before touching TabPort
+        #[cfg(unix)]
+        {
+            let (denied_symlink, landed) = super::call(
+                Some(relay.as_ref()),
+                &scoped_ctx,
+                super::TabMethod::Upload,
+                &json!({"method":"tab_upload","targetRef":tab_ref,"args":[{"targetRef":tab_ref,"selector":"#f","files":[symlink_escape.to_str().unwrap()]}]}),
+                &bindings,
+                &images,
+            )
+            .await;
+            assert!(!landed);
+            assert_eq!(denied_symlink["error"]["code"], "invalid_argument");
+        }
+
+        assert!(
+            uploaded_seen.lock().unwrap().is_empty(),
+            "refused upload paths must never reach TabPort"
+        );
+
+        // 4. Valid regular file strictly inside upload_roots succeeds and sends an immutable staged
+        // copy (immune to subsequent workspace TOCTOU swaps) preserving filename and bytes.
+        let (allowed, _) = super::call(
+            Some(relay.as_ref()),
+            &scoped_ctx,
+            super::TabMethod::Upload,
+            &json!({"method":"tab_upload","targetRef":tab_ref,"args":[{"targetRef":tab_ref,"selector":"#f","files":[good_file.to_str().unwrap()]}]}),
+            &bindings,
+            &images,
+        )
+        .await;
+        assert!(
+            allowed.get("error").is_none(),
+            "unexpected error: {allowed}"
+        );
+        // Swap the workspace file to a symlink to outside_file right after upload dispatch;
+        // the staged path passed to TabPort must still contain the original authorized bytes.
+        std::fs::remove_file(&good_file).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside_file, &good_file).unwrap();
+        let seen = uploaded_seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].len(), 1);
+        let staged_path = std::path::Path::new(&seen[0][0]);
+        assert_eq!(
+            staged_path.file_name().and_then(|s| s.to_str()),
+            Some("doc.txt")
+        );
+        assert_eq!(std::fs::read_to_string(staged_path).unwrap(), "ok");
+        assert_ne!(staged_path, std::fs::canonicalize(&outside_file).unwrap());
     }
 }

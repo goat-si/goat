@@ -4,6 +4,11 @@ import {
   type BrowserDiscoveryOptions,
   type BrowserDiscoveryResult,
 } from "./browserDiscovery.ts";
+import { startEgressPolicyProxy, type EgressPolicyProxy } from "./egressPolicy.ts";
+import { isSandboxDisabled, launchArgsForPlatform } from "./launchPolicy.ts";
+import { cleanupAllUploadStaging, cleanupTabUploadStaging } from "./uploadSecurity.ts";
+
+export { isSandboxDisabled, launchArgsForPlatform };
 import {
   LOG_BUFFER_LIMIT,
   redactText,
@@ -56,6 +61,10 @@ export interface TabManagerOptions {
   readonly maxTabsTotal?: number;
   readonly idleTimeoutMs?: number;
   readonly sweepIntervalMs?: number;
+  readonly allowedUploadRoots?: ReadonlyArray<string>;
+  readonly allowLoopbackEgress?: boolean;
+  readonly sandboxEnv?: Readonly<Record<string, string | undefined>>;
+  readonly egressProxyFactory?: () => Promise<EgressPolicyProxy>;
   readonly discoveryOptions?: BrowserDiscoveryOptions;
   readonly browserLauncher?: BrowserLauncher;
   readonly wallNow?: () => number;
@@ -69,6 +78,7 @@ export interface TabRequestEnvelope {
   readonly threadKey: string;
   readonly budgetMs?: number;
   readonly deadlineAtMs?: number;
+  readonly allowedUploadRoots?: ReadonlyArray<string>;
   readonly request: Readonly<Record<string, unknown>>;
 }
 
@@ -135,13 +145,6 @@ function stableFingerprint(threadKey: string, op: string, request: Readonly<Reco
   return hash.digest("hex");
 }
 
-function launchArgsForPlatform(platform: NodeJS.Platform): ReadonlyArray<string> {
-  if (platform === "linux") {
-    return ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"];
-  }
-  return ["--disable-dev-shm-usage", "--disable-gpu"];
-}
-
 function defaultMonotonicNow(): number {
   return Math.floor(performance.now());
 }
@@ -157,12 +160,17 @@ export class TabManager {
   private maxTabsPerThread: number;
   private maxTabsTotal: number;
   private idleTimeoutMs: number;
+  private allowedUploadRoots: ReadonlyArray<string>;
+  private readonly allowLoopbackEgress: boolean;
+  private readonly sandboxEnv: Readonly<Record<string, string | undefined>>;
+  private readonly egressProxyFactory: (() => Promise<EgressPolicyProxy>) | undefined;
   private readonly discoveryOptions: BrowserDiscoveryOptions | undefined;
   private readonly browserLauncher: BrowserLauncher;
   private readonly wallNow: () => number;
   private readonly monotonicNow: () => number;
   private readonly platform: NodeJS.Platform;
 
+  private egressProxy: EgressPolicyProxy | null = null;
   private browser: BrowserLike | null = null;
   private browserLaunchPromise: Promise<BrowserLike> | null = null;
   private readonly contexts = new Map<string, BrowserContextLike>();
@@ -182,6 +190,10 @@ export class TabManager {
     this.maxTabsPerThread = options?.maxTabsPerThread ?? DEFAULT_MAX_TABS_PER_THREAD;
     this.maxTabsTotal = options?.maxTabsTotal ?? DEFAULT_MAX_TABS_TOTAL;
     this.idleTimeoutMs = options?.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+    this.allowedUploadRoots = options?.allowedUploadRoots ? [...options.allowedUploadRoots] : [];
+    this.allowLoopbackEgress = options?.allowLoopbackEgress ?? true;
+    this.sandboxEnv = options?.sandboxEnv ?? process.env;
+    this.egressProxyFactory = options?.egressProxyFactory;
     this.discoveryOptions = options?.discoveryOptions;
     this.browserLauncher = options?.browserLauncher ?? playwrightBrowserLauncher;
     this.wallNow = options?.wallNow ?? Date.now;
@@ -203,11 +215,13 @@ export class TabManager {
     readonly maxTabsPerThread?: number;
     readonly maxTabsTotal?: number;
     readonly idleTimeoutMs?: number;
+    readonly allowedUploadRoots?: ReadonlyArray<string>;
   }): void {
     if (options.executablePath !== undefined) this.executablePath = options.executablePath;
     if (options.maxTabsPerThread !== undefined) this.maxTabsPerThread = options.maxTabsPerThread;
     if (options.maxTabsTotal !== undefined) this.maxTabsTotal = options.maxTabsTotal;
     if (options.idleTimeoutMs !== undefined) this.idleTimeoutMs = options.idleTimeoutMs;
+    if (options.allowedUploadRoots !== undefined) this.allowedUploadRoots = [...options.allowedUploadRoots];
   }
 
   /** Discovers browser availability without launching Chromium. */
@@ -287,6 +301,7 @@ export class TabManager {
     }
     this.contexts.clear();
     this.pendingContexts.clear();
+    cleanupAllUploadStaging();
     await this.shutdownBrowser();
   }
 
@@ -336,7 +351,14 @@ export class TabManager {
       }
       this.receiptLedger.markInFlight(threadKey, requestId, fingerprint);
       try {
-        const result = await this.dispatchOperation(op, requestId, threadKey, request, deadline);
+        const result = await this.dispatchOperation(
+          op,
+          requestId,
+          threadKey,
+          request,
+          deadline,
+          envelope.allowedUploadRoots,
+        );
         this.receiptLedger.clearInFlight(threadKey, requestId);
         if (result.outcome.kind === "refused" && result.outcome.reason === "expired") {
           this.receiptLedger.rememberExpired(threadKey, requestId);
@@ -352,7 +374,14 @@ export class TabManager {
     }
 
     try {
-      const result = await this.dispatchOperation(op, requestId, threadKey, request, deadline);
+      const result = await this.dispatchOperation(
+        op,
+        requestId,
+        threadKey,
+        request,
+        deadline,
+        envelope.allowedUploadRoots,
+      );
       if (result.outcome.kind === "refused" && result.outcome.reason === "expired") {
         this.receiptLedger.rememberExpired(threadKey, requestId);
       }
@@ -421,6 +450,7 @@ export class TabManager {
     threadKey: string,
     request: Readonly<Record<string, unknown>>,
     deadline: number,
+    requestUploadRoots?: ReadonlyArray<string>,
   ): Promise<TabRequestResult> {
     if (op === "open") {
       return this.handleOpen(requestId, threadKey, request, deadline);
@@ -464,6 +494,8 @@ export class TabManager {
         request,
         deadline,
         monotonicNow: this.monotonicNow,
+        allowedUploadRoots: requestUploadRoots ?? this.allowedUploadRoots,
+        allowLoopbackEgress: this.allowLoopbackEgress,
       });
       return { outcome };
     });
@@ -533,25 +565,31 @@ export class TabManager {
       return { ok: false, discovery };
     }
     if (this.browserLaunchPromise === null) {
-      const args = launchArgsForPlatform(this.platform);
       const boundedTimeout = Math.max(100, timeoutMs);
-      this.browserLaunchPromise = this.browserLauncher({
-        executablePath: discovery.executablePath,
-        args,
-        timeoutMs: boundedTimeout,
-      })
-        .then((launched) => {
-          this.browser = launched;
-          launched.onDisconnected(() => {
-            if (this.browser === launched) {
-              this.handleBrowserDisconnected();
-            }
-          });
-          return launched;
-        })
-        .finally(() => {
-          this.browserLaunchPromise = null;
+      const chromiumSandbox = !isSandboxDisabled(this.sandboxEnv);
+      this.browserLaunchPromise = (async () => {
+        if (this.egressProxy === null) {
+          this.egressProxy = this.egressProxyFactory
+            ? await this.egressProxyFactory()
+            : await startEgressPolicyProxy({ allowLoopback: false });
+        }
+        const args = launchArgsForPlatform(this.platform, { proxyUrl: this.egressProxy.proxyUrl });
+        const launched = await this.browserLauncher({
+          executablePath: discovery.executablePath,
+          args,
+          chromiumSandbox,
+          timeoutMs: boundedTimeout,
         });
+        this.browser = launched;
+        launched.onDisconnected(() => {
+          if (this.browser === launched) {
+            this.handleBrowserDisconnected();
+          }
+        });
+        return launched;
+      })().finally(() => {
+        this.browserLaunchPromise = null;
+      });
     }
     try {
       const browser = await this.browserLaunchPromise;
@@ -573,6 +611,7 @@ export class TabManager {
     this.tabs.clear();
     this.contexts.clear();
     this.pendingContexts.clear();
+    cleanupAllUploadStaging();
   }
 
   private async ensureContext(browser: BrowserLike, threadKey: string): Promise<BrowserContextLike> {
@@ -581,7 +620,7 @@ export class TabManager {
     const pending = this.pendingContexts.get(threadKey);
     if (pending) return pending;
     const creating = browser
-      .newContext({ viewport: { ...DEFAULT_VIEWPORT } })
+      .newContext({ viewport: { ...DEFAULT_VIEWPORT }, allowLoopbackEgress: this.allowLoopbackEgress })
       .then((created) => {
         if (this.disposed || this.browser !== browser) {
           void created.close().catch(() => undefined);
@@ -606,7 +645,7 @@ export class TabManager {
     deadline: number,
   ): Promise<TabRequestResult> {
     const url = request["url"];
-    if (typeof url !== "string" || !isAllowedNavigationUrl(url)) {
+    if (typeof url !== "string" || !isAllowedNavigationUrl(url, { allowLoopback: this.allowLoopbackEgress })) {
       return { outcome: refused("params_not_allowed") };
     }
     if (this.monotonicNow() >= deadline) {
@@ -780,6 +819,7 @@ export class TabManager {
   private async closeTabInternal(tab: ManagedTab): Promise<void> {
     if (tab.closed) return;
     tab.closed = true;
+    cleanupTabUploadStaging(tab.tabId);
     this.tabs.delete(tab.tabId);
     this.rememberClosedTab(tab.tabId, tab.threadKey, tab.generation);
 
@@ -801,11 +841,17 @@ export class TabManager {
 
   private async shutdownBrowser(): Promise<void> {
     const active = this.browser;
+    const proxy = this.egressProxy;
     this.browser = null;
+    this.egressProxy = null;
     this.contexts.clear();
     this.pendingContexts.clear();
+    cleanupAllUploadStaging();
     if (active) {
       await active.close().catch(() => undefined);
+    }
+    if (proxy) {
+      await proxy.close().catch(() => undefined);
     }
   }
 
@@ -850,64 +896,36 @@ export class TabManager {
     }
     const wantTabId = typeof tabId === "string" && tabId.length > 0 ? tabId : undefined;
     const wantUrl = typeof url === "string" && url.length > 0 ? url : undefined;
-    if (!wantTabId && !wantUrl) {
-      return refused("params_not_allowed");
-    }
+    if (!wantTabId && !wantUrl) return refused("params_not_allowed");
 
-    const owned: ManagedTab[] = [];
-    for (const tab of this.tabs.values()) {
-      if (tab.threadKey === threadKey && !tab.closed && !tab.page.isClosed()) {
-        owned.push(tab);
-      }
-    }
-
-    let chosen: ManagedTab | undefined;
-    let chosenSummary: AgentTabSummary | undefined;
-
+    const owned = [...this.tabs.values()].filter((t) => t.threadKey === threadKey && !t.closed && !t.page.isClosed());
+    let chosen: { readonly tab: ManagedTab; readonly summary: AgentTabSummary } | undefined;
     if (wantTabId !== undefined) {
       const candidate = owned.find((t) => t.tabId === wantTabId);
       if (candidate) {
         const summary = await this.buildSummary(candidate);
         if (wantUrl === undefined || summary.url === wantUrl || summary.url.includes(wantUrl)) {
-          chosen = candidate;
-          chosenSummary = summary;
+          chosen = { tab: candidate, summary };
         }
       }
     } else if (wantUrl !== undefined) {
-      let substringMatch: { readonly tab: ManagedTab; readonly summary: AgentTabSummary } | undefined;
+      let partial: { readonly tab: ManagedTab; readonly summary: AgentTabSummary } | undefined;
       for (const candidate of owned) {
         const summary = await this.buildSummary(candidate);
         if (summary.url === wantUrl) {
-          chosen = candidate;
-          chosenSummary = summary;
+          chosen = { tab: candidate, summary };
           break;
         }
-        if (!substringMatch && summary.url.includes(wantUrl)) {
-          substringMatch = { tab: candidate, summary };
-        }
+        if (!partial && summary.url.includes(wantUrl)) partial = { tab: candidate, summary };
       }
-      if (!chosen && substringMatch) {
-        chosen = substringMatch.tab;
-        chosenSummary = substringMatch.summary;
-      }
+      chosen ??= partial;
     }
-
-    if (!chosen || !chosenSummary) {
-      return refused("tab_closed");
-    }
-    chosen.lastUsedAt = this.wallNow();
+    if (!chosen) return refused("tab_closed");
+    chosen.tab.lastUsedAt = this.wallNow();
     return {
       kind: "ok",
-      tabRef: {
-        threadId: threadKey,
-        tabId: chosen.tabId,
-        generation: chosen.generation,
-      },
-      value: {
-        owner: threadKey,
-        url: chosenSummary.url,
-        title: chosenSummary.title,
-      },
+      tabRef: { threadId: threadKey, tabId: chosen.tab.tabId, generation: chosen.tab.generation },
+      value: { owner: threadKey, url: chosen.summary.url, title: chosen.summary.title },
     };
   }
 

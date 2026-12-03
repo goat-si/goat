@@ -128,12 +128,23 @@ jobs:
       - name: Typecheck desktop
         run: pnpm --filter @goat2/desktop typecheck
 
+      - name: Typecheck browser-helper
+        run: pnpm --filter @goat2/browser-helper typecheck
+
       - name: Test web
         run: pnpm --filter @goat2/web test
 
       - name: Test desktop
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm --filter @goat2/desktop test
+
+      - name: Build browser-helper
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pnpm --filter @goat2/browser-helper build
+
+      - name: Test browser-helper
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pnpm --filter @goat2/browser-helper test
 
       - name: Build web
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}

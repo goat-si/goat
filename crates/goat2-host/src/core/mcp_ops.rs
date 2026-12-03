@@ -1807,6 +1807,19 @@ impl Host {
         if let Some(secrets) = self.secret_requests() {
             self.inner.screen.set_secret_requests(secrets.clone());
         }
+        let upload_roots: Vec<std::path::PathBuf> = self
+            .inner
+            .store
+            .card(&caller.thread_id)
+            .filter(|card| card.workspace.is_some() || card.kind == ThreadKind::User)
+            .and_then(|card| {
+                crate::worktree::wiring::resolve_existing_thread_cwd(&card)
+                    .ok()
+                    .filter(|p| !p.trim().is_empty())
+            })
+            .map(std::path::PathBuf::from)
+            .into_iter()
+            .collect();
         let outcome = self
             .inner
             .screen
@@ -1823,6 +1836,7 @@ impl Host {
                     mode: crate::screen::goat_port::CellMode::Screen,
                     code_ctx: None,
                     binding_hints: &runtime.screen_binding_hints,
+                    upload_roots: &upload_roots,
                 },
             )
             .await;

@@ -1,4 +1,8 @@
+import * as NodeFs from "node:fs";
+import * as NodeOs from "node:os";
+import * as NodePath from "node:path";
 import { describe, expect, it } from "vitest";
+import { createProtocolHandlers } from "../src/main.ts";
 import {
   PROTOCOL_VERSION,
   ProtocolError,
@@ -6,6 +10,7 @@ import {
   type ProtocolHandlers,
   type ProtocolResponse,
 } from "../src/protocol.ts";
+import { createManager } from "./fakeBrowserFixture.ts";
 
 function createTestServer(overrides?: Partial<ProtocolHandlers>, opts?: { maxFrameBytes?: number; maxInFlight?: number }) {
   const frames: ProtocolResponse[] = [];
@@ -170,5 +175,317 @@ describe("StdioProtocolServer", () => {
       error: { code: "unavailable", message: "Browser helper is shutting down." },
     });
     expect(ctx.shutdownHookCalls).toBe(1);
+  });
+});
+
+function createWiredProtocolServer() {
+  const { manager, harness } = createManager();
+  const frames: ProtocolResponse[] = [];
+  const diagnostics: string[] = [];
+
+  const server = new StdioProtocolServer({
+    handlers: createProtocolHandlers(manager),
+    writeFrame: (line) => {
+      frames.push(JSON.parse(line) as ProtocolResponse);
+    },
+    writeDiagnostic: (msg) => {
+      diagnostics.push(msg);
+    },
+    onShutdownComplete: async () => {
+      await manager.shutdown();
+    },
+  });
+
+  const send = (payload: Record<string, unknown>) => {
+    server.pushChunk(Buffer.from(`${JSON.stringify(payload)}\n`, "utf8"));
+  };
+
+  return { server, manager, harness, frames, diagnostics, send };
+}
+
+describe("StdioProtocolServer + TabManager protocol security", () => {
+  it("initialize accepts valid allowedUploadRoots (string[]) and rejects non-string-array with bad_request", async () => {
+    const { server, manager, frames, send } = createWiredProtocolServer();
+    try {
+      send({ id: 1, method: "initialize", params: { protocol: PROTOCOL_VERSION, allowedUploadRoots: ["/tmp/uploads", "/var/tmp"] } });
+      send({ id: 2, method: "initialize", params: { allowedUploadRoots: [] } });
+      send({ id: 3, method: "initialize", params: { allowedUploadRoots: "/tmp/uploads" } });
+      send({ id: 4, method: "initialize", params: { allowedUploadRoots: ["/tmp/uploads", 42] } });
+      send({ id: 5, method: "initialize", params: { allowedUploadRoots: { root: "/tmp/uploads" } } });
+      send({ id: 6, method: "initialize", params: { allowedUploadRoots: null } });
+      await server.drain();
+
+      const byId = new Map(frames.map((frame) => [frame.id, frame]));
+
+      const ok1 = byId.get(1);
+      expect(ok1 && "result" in ok1 ? ok1.result : undefined).toMatchObject({
+        protocol: PROTOCOL_VERSION,
+        browserAvailable: true,
+      });
+
+      const ok2 = byId.get(2);
+      expect(ok2 && "result" in ok2 ? ok2.result : undefined).toMatchObject({
+        protocol: PROTOCOL_VERSION,
+        browserAvailable: true,
+      });
+
+      for (const badId of [3, 4, 5, 6]) {
+        expect(byId.get(badId)).toEqual({
+          id: badId,
+          error: {
+            code: "bad_request",
+            message: "'allowedUploadRoots' must be an array of strings.",
+          },
+        });
+      }
+    } finally {
+      await manager.shutdown();
+    }
+  });
+
+  it("tab_request accepts valid allowedUploadRoots (string[]) and rejects non-string-array with bad_request", async () => {
+    const { server, manager, frames, send } = createWiredProtocolServer();
+    try {
+      send({
+        id: 1,
+        method: "tab_request",
+        params: {
+          id: "req-valid-roots",
+          threadKey: "env:t1",
+          allowedUploadRoots: ["/tmp/uploads"],
+          request: { op: "list_tabs" },
+        },
+      });
+      send({
+        id: 2,
+        method: "tab_request",
+        params: {
+          id: "req-bad-string",
+          threadKey: "env:t1",
+          allowedUploadRoots: "/tmp/uploads",
+          request: { op: "list_tabs" },
+        },
+      });
+      send({
+        id: 3,
+        method: "tab_request",
+        params: {
+          id: "req-bad-mixed",
+          threadKey: "env:t1",
+          allowedUploadRoots: ["/tmp/uploads", 123],
+          request: { op: "list_tabs" },
+        },
+      });
+      send({
+        id: 4,
+        method: "tab_request",
+        params: {
+          id: "req-bad-obj",
+          threadKey: "env:t1",
+          allowedUploadRoots: {},
+          request: { op: "list_tabs" },
+        },
+      });
+      await server.drain();
+
+      const byId = new Map(frames.map((frame) => [frame.id, frame]));
+
+      expect(byId.get(1)).toEqual({
+        id: 1,
+        result: { outcome: { kind: "ok", value: { tabs: [] } } },
+      });
+
+      for (const badId of [2, 3, 4]) {
+        expect(byId.get(badId)).toEqual({
+          id: badId,
+          error: {
+            code: "bad_request",
+            message: "'allowedUploadRoots' must be an array of strings.",
+          },
+        });
+      }
+    } finally {
+      await manager.shutdown();
+    }
+  });
+
+  it("tab_request upload fails closed when allowedUploadRoots is omitted and succeeds when authorized", async () => {
+    const tmpRoot = NodeFs.mkdtempSync(NodePath.join(NodeOs.tmpdir(), "goat2-bh-proto-upload-"));
+    const uploadFile = NodePath.join(tmpRoot, "doc.txt");
+    NodeFs.writeFileSync(uploadFile, "hello upload");
+    const canonicalFile = NodeFs.realpathSync(uploadFile);
+
+    const { server, manager, harness, frames, send } = createWiredProtocolServer();
+    try {
+      send({
+        id: 1,
+        method: "tab_request",
+        params: {
+          id: "req-open",
+          threadKey: "env:t1",
+          request: { op: "open", url: "https://example.test/" },
+        },
+      });
+      await server.drain();
+
+      const openFrame = frames.find((f) => f.id === 1);
+      expect(openFrame && "result" in openFrame).toBe(true);
+      const tabRef =
+        openFrame && "result" in openFrame
+          ? (openFrame.result as { outcome?: { tabRef?: Record<string, unknown> } }).outcome?.tabRef
+          : undefined;
+      expect(tabRef).toBeDefined();
+
+      // Upload without allowedUploadRoots (neither in initialize nor tab_request) -> fails closed
+      send({
+        id: 2,
+        method: "tab_request",
+        params: {
+          id: "req-upload-omitted",
+          threadKey: "env:t1",
+          request: {
+            op: "upload",
+            tabRef,
+            target: { kind: "selector", selector: "#file-input" },
+            files: [uploadFile],
+          },
+        },
+      });
+      await server.drain();
+
+      expect(frames.find((f) => f.id === 2)).toEqual({
+        id: 2,
+        result: {
+          outcome: { kind: "refused", reason: "params_not_allowed" },
+        },
+      });
+      expect(harness.pages[0]?.actions.some((a) => a.startsWith("upload:"))).toBe(false);
+
+      // Upload with per-request allowedUploadRoots authorizing the file's root -> succeeds
+      send({
+        id: 3,
+        method: "tab_request",
+        params: {
+          id: "req-upload-allowed",
+          threadKey: "env:t1",
+          allowedUploadRoots: [tmpRoot],
+          request: {
+            op: "upload",
+            tabRef,
+            target: { kind: "selector", selector: "#file-input" },
+            files: [uploadFile],
+          },
+        },
+      });
+      await server.drain();
+
+      expect(frames.find((f) => f.id === 3)).toEqual({
+        id: 3,
+        result: {
+          outcome: {
+            kind: "ok",
+            receipt: { kind: "dispatched", requestId: "req-upload-allowed" },
+          },
+        },
+      });
+      const uploadAction = harness.pages[0]?.actions.find((a) => a.startsWith("upload:1:"));
+      expect(uploadAction).toBeDefined();
+      const stagedPath = uploadAction?.slice("upload:1:".length) ?? "";
+      expect(NodePath.basename(stagedPath)).toBe(NodePath.basename(canonicalFile));
+      expect(NodeFs.readFileSync(stagedPath, "utf8")).toBe("hello upload");
+
+      // Configure default allowedUploadRoots via initialize, then upload omitting per-request roots -> succeeds
+      send({
+        id: 4,
+        method: "initialize",
+        params: { allowedUploadRoots: [tmpRoot] },
+      });
+      await server.drain();
+
+      send({
+        id: 5,
+        method: "tab_request",
+        params: {
+          id: "req-upload-via-init",
+          threadKey: "env:t1",
+          request: {
+            op: "upload",
+            tabRef,
+            target: { kind: "selector", selector: "#file-input" },
+            files: [uploadFile],
+          },
+        },
+      });
+      await server.drain();
+
+      expect(frames.find((f) => f.id === 5)).toEqual({
+        id: 5,
+        result: {
+          outcome: {
+            kind: "ok",
+            receipt: { kind: "dispatched", requestId: "req-upload-via-init" },
+          },
+        },
+      });
+
+      // Per-request empty allowedUploadRoots overrides initialize default and fails closed
+      send({
+        id: 6,
+        method: "tab_request",
+        params: {
+          id: "req-upload-override-empty",
+          threadKey: "env:t1",
+          allowedUploadRoots: [],
+          request: {
+            op: "upload",
+            tabRef,
+            target: { kind: "selector", selector: "#file-input" },
+            files: [uploadFile],
+          },
+        },
+      });
+      await server.drain();
+
+      expect(frames.find((f) => f.id === 6)).toEqual({
+        id: 6,
+        result: {
+          outcome: { kind: "refused", reason: "params_not_allowed" },
+        },
+      });
+    } finally {
+      await manager.shutdown();
+      NodeFs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("tab_request open to http://169.254.169.254/latest/meta-data/ is refused params_not_allowed before browser launch", async () => {
+    const { server, manager, harness, frames, send } = createWiredProtocolServer();
+    try {
+      expect(harness.launches).toBe(0);
+      send({
+        id: 1,
+        method: "tab_request",
+        params: {
+          id: "req-imds-open",
+          threadKey: "env:t1",
+          request: { op: "open", url: "http://169.254.169.254/latest/meta-data/" },
+        },
+      });
+      await server.drain();
+
+      expect(frames).toEqual([
+        {
+          id: 1,
+          result: {
+            outcome: { kind: "refused", reason: "params_not_allowed" },
+          },
+        },
+      ]);
+      expect(harness.launches).toBe(0);
+      expect(manager.isBrowserRunning).toBe(false);
+      expect(manager.openTabCount).toBe(0);
+    } finally {
+      await manager.shutdown();
+    }
   });
 });

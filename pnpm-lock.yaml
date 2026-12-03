@@ -434,6 +434,9 @@ importers:
 
   apps/browser-helper:
     dependencies:
+      '@goat2/secret-redaction':
+        specifier: workspace:*
+        version: link:../../packages/secret-redaction
       playwright-core:
         specifier: 1.65.1
         version: 1.65.1

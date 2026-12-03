@@ -1204,6 +1204,8 @@ pub mod platform {
                     wall_ms: 5_000,
                     mode: crate::screen::goat_port::CellMode::Code,
                     code_ctx: None,
+                    binding_hints: crate::screen::ScreenBindingHints::empty(),
+                    upload_roots: &[],
                 })
                 .await
                 .map_err(|e| format!("sandbox_probe_eval_failed: {e}"))?;

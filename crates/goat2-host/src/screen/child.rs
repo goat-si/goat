@@ -438,6 +438,7 @@ pub struct CellRequest<'a> {
     pub mode: super::goat_port::CellMode,
     pub code_ctx: Option<super::goat_port::CodeCellRunContext>,
     pub binding_hints: &'a super::ScreenBindingHints,
+    pub upload_roots: &'a [PathBuf],
 }
 
 /// The packaged helper sits next to the host executable.
@@ -1123,6 +1124,7 @@ impl ScreenChild {
             mode,
             code_ctx,
             binding_hints,
+            upload_roots,
         } = request;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1872,6 +1874,7 @@ impl ScreenChild {
                                         cursor_phases: cursor_phases.as_ref(),
                                         secret_requests: secret_requests.as_deref(),
                                         binding_hints,
+                                        upload_roots,
                                     };
                                     let (body, may_have_landed) = super::tabs::call(
                                         tab_port.as_deref(),
@@ -2747,6 +2750,7 @@ mod tests {
             mode: super::super::goat_port::CellMode::Screen,
             code_ctx: None,
             binding_hints: &HINTS,
+            upload_roots: &[],
         }
     }
     /// A child that speaks the frame protocol directly, so the host's own checks are tested

@@ -10,6 +10,7 @@ pub mod supervisor;
 mod tabs;
 #[doc(hidden)]
 pub mod test_support;
+mod upload_guard;
 pub mod win_sandbox;
 
 pub use binding_hints::{

@@ -705,6 +705,7 @@ pub(super) async fn execute_code_run(
                 mode: CellMode::Code,
                 code_ctx: Some(code_ctx),
                 binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
+                upload_roots: &[],
             },
         )
         .await;

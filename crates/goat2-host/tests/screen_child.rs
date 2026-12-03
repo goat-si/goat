@@ -15,6 +15,7 @@ async fn real_child_runs_reuses_state_and_refuses_targets() {
     let result = child
         .run(CellRequest {
             binding_hints: goat2_host::screen::ScreenBindingHints::empty(),
+            upload_roots: &[],
             run_id: "run",
             turn_id: "turn",
             cell_id: "one",
@@ -31,6 +32,7 @@ async fn real_child_runs_reuses_state_and_refuses_targets() {
     child
         .run(CellRequest {
             binding_hints: goat2_host::screen::ScreenBindingHints::empty(),
+            upload_roots: &[],
             run_id: "run",
             turn_id: "turn",
             cell_id: "two",
@@ -46,6 +48,7 @@ async fn real_child_runs_reuses_state_and_refuses_targets() {
     let result = child
         .run(CellRequest {
             binding_hints: goat2_host::screen::ScreenBindingHints::empty(),
+            upload_roots: &[],
             run_id: "run2",
             turn_id: "turn2",
             cell_id: "three",
@@ -62,6 +65,7 @@ async fn real_child_runs_reuses_state_and_refuses_targets() {
     let result = child
         .run(CellRequest {
             binding_hints: goat2_host::screen::ScreenBindingHints::empty(),
+            upload_roots: &[],
             run_id: "run2",
             turn_id: "turn2",
             cell_id: "four",
@@ -92,6 +96,7 @@ async fn real_child_stops_an_infinite_loop_at_deadline() {
         Duration::from_secs(10),
         child.run(CellRequest {
             binding_hints: goat2_host::screen::ScreenBindingHints::empty(),
+            upload_roots: &[],
             run_id: "run",
             turn_id: "turn",
             cell_id: "loop",

@@ -97,6 +97,8 @@ const ALLOWED_ENV_VARS: &[&str] = &[
     "DISPLAY",
     "WAYLAND_DISPLAY",
     "PLAYWRIGHT_BROWSERS_PATH",
+    "GOAT2_BROWSER_HELPER_SANDBOX",
+    "GOAT_SERVER_BROWSER_SANDBOX",
     "SYSTEMROOT",
     "WINDIR",
     "LOCALAPPDATA",
@@ -139,7 +141,9 @@ impl BrowserHelperConfig {
     /// Returns `None` if `GOAT2_BROWSER_HELPER=0`. If `GOAT2_BROWSER_HELPER_ENTRY` is set at all,
     /// delegates strictly to [Self::from_env] with no silent fallback.
     pub fn discover() -> Option<Self> {
-        let exe = std::env::current_exe().ok();
+        let exe = std::env::current_exe()
+            .ok()
+            .map(|p| std::fs::canonicalize(&p).unwrap_or(p));
         Self::discover_with(
             std::env::var_os(ENV_BROWSER_HELPER),
             std::env::var_os(ENV_BROWSER_HELPER_ENTRY),
@@ -201,12 +205,28 @@ impl BrowserHelperConfig {
                 path_var,
             );
         }
-        let program = resolve_node_program(node.as_deref(), path_var.as_deref())?;
         let found_entry = find_candidate_entry(current_exe)?;
+        let (program, effective_run_as_node) =
+            if let Some(explicit_node) = node.as_deref().filter(|v| !v.is_empty()) {
+                (
+                    resolve_node_program(Some(explicit_node), path_var.as_deref())?,
+                    run_as_node.as_deref() == Some(OsStr::new("1")),
+                )
+            } else if run_as_node.as_deref() != Some(OsStr::new("0"))
+                && is_packaged_app_entry(current_exe, &found_entry)
+                && let Some(electron_bin) = resolve_packaged_electron_program(current_exe)
+            {
+                (electron_bin, true)
+            } else {
+                (
+                    resolve_node_in_path(path_var.as_deref())?,
+                    run_as_node.as_deref() == Some(OsStr::new("1")),
+                )
+            };
         Some(Self {
             program,
             args: vec![found_entry.into_os_string()],
-            run_as_node: run_as_node.as_deref() == Some(OsStr::new("1")),
+            run_as_node: effective_run_as_node,
             executable_path: executable_path.filter(|v| !v.is_empty()).map(PathBuf::from),
             max_tabs_per_thread: None,
             max_tabs_total: None,
@@ -319,13 +339,22 @@ fn is_executable_file(path: &Path) -> bool {
 fn find_candidate_entry(current_exe: Option<&Path>) -> Option<PathBuf> {
     let exe_dir = current_exe.and_then(Path::parent)?;
     let packaged = [
+        // Standalone binary sitting beside browser-helper/.
         exe_dir.join("browser-helper").join("dist").join("main.js"),
+        // macOS app bundle: Contents/Resources/bin/goat2-host -> Contents/Resources/browser-helper/dist/main.js
+        exe_dir
+            .join("..")
+            .join("browser-helper")
+            .join("dist")
+            .join("main.js"),
+        // Alternative macOS layout: Contents/MacOS/goat2-host -> Contents/Resources/browser-helper/dist/main.js
         exe_dir
             .join("..")
             .join("Resources")
             .join("browser-helper")
             .join("dist")
             .join("main.js"),
+        // Linux/Windows layout: <app>/bin/goat2-host -> <app>/resources/browser-helper/dist/main.js
         exe_dir
             .join("..")
             .join("resources")
@@ -339,6 +368,88 @@ fn find_candidate_entry(current_exe: Option<&Path>) -> Option<PathBuf> {
         }
     }
     search_ancestors_for_entry(exe_dir)
+}
+
+/// Returns the enclosing macOS `.app/Contents` directory when `current_exe` is
+/// `<App>.app/Contents/Resources/bin/<exe>` or `<App>.app/Contents/MacOS/<exe>`.
+fn macos_bundle_contents_dir(current_exe: Option<&Path>) -> Option<PathBuf> {
+    let exe_dir = current_exe.and_then(Path::parent)?;
+    if exe_dir.file_name() == Some(OsStr::new("bin")) {
+        let resources = exe_dir.parent()?;
+        if resources.file_name() == Some(OsStr::new("Resources")) {
+            let contents = resources.parent()?;
+            if contents.file_name() == Some(OsStr::new("Contents")) {
+                return Some(contents.to_path_buf());
+            }
+        }
+    } else if exe_dir.file_name() == Some(OsStr::new("MacOS")) {
+        let contents = exe_dir.parent()?;
+        if contents.file_name() == Some(OsStr::new("Contents")) {
+            return Some(contents.to_path_buf());
+        }
+    }
+    None
+}
+
+fn is_packaged_app_entry(current_exe: Option<&Path>, entry: &Path) -> bool {
+    let Some(contents) = macos_bundle_contents_dir(current_exe) else {
+        return false;
+    };
+    let expected = contents
+        .join("Resources")
+        .join("browser-helper")
+        .join("dist")
+        .join("main.js");
+    if let (Ok(a), Ok(b)) = (
+        std::fs::canonicalize(entry),
+        std::fs::canonicalize(&expected),
+    ) {
+        a == b
+    } else {
+        entry == expected
+    }
+}
+
+/// Extracts `CFBundleExecutable` from an XML macOS `Info.plist` without invoking external tools.
+fn parse_cf_bundle_executable(plist_xml: &str) -> Option<String> {
+    let key_tag = "<key>CFBundleExecutable</key>";
+    let after_key = plist_xml.split_once(key_tag)?.1;
+    let after_open = after_key.split_once("<string>")?.1;
+    let value = after_open.split_once("</string>")?.0.trim();
+    if value.is_empty()
+        || value == "."
+        || value == ".."
+        || value.contains('/')
+        || value.contains('\\')
+        || value.contains('\0')
+    {
+        return None;
+    }
+    Some(value.to_owned())
+}
+
+/// Discovers the enclosing macOS app's Electron binary (`Contents/MacOS/<CFBundleExecutable>`)
+/// so a standalone packaged `goat2-host` can run `browser-helper` with `ELECTRON_RUN_AS_NODE=1`
+/// even when no system `node` is on `PATH`.
+fn resolve_packaged_electron_program(current_exe: Option<&Path>) -> Option<PathBuf> {
+    let contents = macos_bundle_contents_dir(current_exe)?;
+    let macos_dir = contents.join("MacOS");
+    let plist_path = contents.join("Info.plist");
+    if let Ok(plist_text) = std::fs::read_to_string(&plist_path)
+        && let Some(exec_name) = parse_cf_bundle_executable(&plist_text)
+    {
+        let candidate = macos_dir.join(exec_name);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    for known in ["GOAT 2 (Dev)", "GOAT 2 (Nightly)", "GOAT 2"] {
+        let candidate = macos_dir.join(known);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
 fn search_ancestors_for_entry(start: &Path) -> Option<PathBuf> {
@@ -598,7 +709,8 @@ enum OutboundPayload {
     TabRequest {
         request_id: ScreenRelayRequestId,
         thread_key: ScreenRelayThreadKey,
-        request: ScreenTabRequest,
+        request: Box<ScreenTabRequest>,
+        allowed_upload_roots: Vec<String>,
     },
 }
 
@@ -769,6 +881,18 @@ impl BrowserHelperClient {
         request: ScreenTabRequest,
         deadline: Instant,
     ) -> TabSend {
+        self.send_with_upload_roots(thread_key, request, deadline, &[])
+            .await
+    }
+
+    /// Sends one tab request with authorized local upload roots for defense-in-depth containment.
+    pub async fn send_with_upload_roots(
+        &self,
+        thread_key: &ScreenRelayThreadKey,
+        request: ScreenTabRequest,
+        deadline: Instant,
+        upload_roots: &[PathBuf],
+    ) -> TabSend {
         if self.inner.closed.load(Ordering::SeqCst) {
             return TabSend::Unavailable;
         }
@@ -800,10 +924,15 @@ impl BrowserHelperClient {
             ScreenTabRequest::Receipt { request_id } => request_id.as_str().to_owned(),
             _ => req_id.as_str().to_owned(),
         };
+        let allowed_upload_roots: Vec<String> = upload_roots
+            .iter()
+            .filter_map(|p| p.to_str().filter(|s| !s.is_empty()).map(str::to_owned))
+            .collect();
         let payload = OutboundPayload::TabRequest {
             request_id: req_id,
             thread_key: thread_key.clone(),
-            request,
+            request: Box::new(request),
+            allowed_upload_roots,
         };
         match generation.call_payload(payload, deadline, false).await {
             CallOutcome::NotSent => TabSend::NotSent,
@@ -1382,6 +1511,7 @@ fn encode_outbound(
             request_id,
             thread_key,
             request,
+            allowed_upload_roots,
         } => {
             let left = deadline.saturating_duration_since(now);
             let budget_ms = u32::try_from(left.as_millis()).unwrap_or(u32::MAX).max(1);
@@ -1389,16 +1519,21 @@ fn encode_outbound(
                 .checked_add(left)
                 .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
                 .map_or(0, |at| u64::try_from(at.as_millis()).unwrap_or(u64::MAX));
+            let mut params = serde_json::Map::new();
+            params.insert("requestId".to_owned(), json!(request_id));
+            params.insert("threadKey".to_owned(), json!(thread_key));
+            params.insert("budgetMs".to_owned(), json!(budget_ms));
+            params.insert("deadlineAtMs".to_owned(), json!(deadline_at_ms));
+            params.insert("request".to_owned(), json!(request));
+            if !allowed_upload_roots.is_empty()
+                || matches!(request.as_ref(), ScreenTabRequest::Upload { .. })
+            {
+                params.insert("allowedUploadRoots".to_owned(), json!(allowed_upload_roots));
+            }
             json!({
                 "id": wire_id,
                 "method": "tab_request",
-                "params": {
-                    "requestId": request_id,
-                    "threadKey": thread_key,
-                    "budgetMs": budget_ms,
-                    "deadlineAtMs": deadline_at_ms,
-                    "request": request,
-                }
+                "params": Value::Object(params),
             })
         }
     };
@@ -1827,6 +1962,17 @@ impl TabPort for FallbackTabPort {
         request: ScreenTabRequest,
         deadline: Instant,
     ) -> TabSend {
+        self.send_with_upload_roots(thread, request, deadline, &[])
+            .await
+    }
+
+    async fn send_with_upload_roots(
+        &self,
+        thread: &ThreadId,
+        request: ScreenTabRequest,
+        deadline: Instant,
+        upload_roots: &[PathBuf],
+    ) -> TabSend {
         let Some(thread_key) = self.desktop.thread_key(thread) else {
             return TabSend::Unavailable;
         };
@@ -1913,7 +2059,11 @@ impl TabPort for FallbackTabPort {
         let sent = match backend {
             TabBackend::Desktop => self.desktop.send(thread, request, deadline).await,
             TabBackend::Helper => match &self.helper {
-                Some(helper) => helper.send(&thread_key, request, deadline).await,
+                Some(helper) => {
+                    helper
+                        .send_with_upload_roots(&thread_key, request, deadline, upload_roots)
+                        .await
+                }
                 None => return TabSend::Unavailable,
             },
         };
@@ -2979,6 +3129,91 @@ rl.on("line", (line) => {
         assert_eq!(cfg.args, vec![packaged_entry.into_os_string()]);
     }
 
+    #[test]
+    fn packaged_macos_dev_and_nightly_bundles_discover_helper_and_electron_runtime() {
+        for app_name in ["GOAT 2 (Dev)", "GOAT 2 (Nightly)"] {
+            let dir = TempDir::new().unwrap();
+            let contents = dir.path().join(format!("{app_name}.app")).join("Contents");
+            let host_exe = contents.join("Resources").join("bin").join("goat2-host");
+            let helper_entry = contents
+                .join("Resources")
+                .join("browser-helper")
+                .join("dist")
+                .join("main.js");
+            let electron_bin = contents.join("MacOS").join(app_name);
+            let info_plist = contents.join("Info.plist");
+
+            fs::create_dir_all(host_exe.parent().unwrap()).unwrap();
+            fs::create_dir_all(helper_entry.parent().unwrap()).unwrap();
+            fs::create_dir_all(electron_bin.parent().unwrap()).unwrap();
+            fs::write(&host_exe, "#!/bin/sh\n").unwrap();
+            fs::write(&helper_entry, "// bundled browser helper").unwrap();
+            fs::write(&electron_bin, "#!/bin/sh\n").unwrap();
+            fs::write(
+                &info_plist,
+                format!(
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>{app_name}</string></dict></plist>\n"
+                ),
+            )
+            .unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mut perms = fs::metadata(&electron_bin).unwrap().permissions();
+                perms.set_mode(0o755);
+                fs::set_permissions(&electron_bin, perms).unwrap();
+            }
+
+            // Even with an empty PATH (no system `node`), packaged discovery resolves
+            // Contents/Resources/browser-helper/dist/main.js (NOT Resources/Resources/...)
+            // and runs it with the app's own Electron binary (run_as_node = true).
+            let cfg = BrowserHelperConfig::discover_with(
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(OsString::from("")),
+                Some(&host_exe),
+            )
+            .unwrap_or_else(|| panic!("expected packaged discovery for {app_name}"));
+            assert_eq!(
+                fs::canonicalize(&cfg.args[0]).unwrap(),
+                fs::canonicalize(&helper_entry).unwrap()
+            );
+            assert_eq!(
+                fs::canonicalize(&cfg.program).unwrap(),
+                fs::canonicalize(&electron_bin).unwrap()
+            );
+            assert!(cfg.run_as_node);
+
+            // When GOAT2_BROWSER_HELPER_RUN_AS_NODE=0, packaged Electron is skipped and PATH node is used.
+            let fake_path_dir = dir.path().join("path-bin");
+            let path_node = fake_path_dir.join("node");
+            fs::create_dir_all(&fake_path_dir).unwrap();
+            fs::write(&path_node, "#!/bin/sh\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mut perms = fs::metadata(&path_node).unwrap().permissions();
+                perms.set_mode(0o755);
+                fs::set_permissions(&path_node, perms).unwrap();
+            }
+            let cfg_no_run_as_node = BrowserHelperConfig::discover_with(
+                None,
+                None,
+                None,
+                Some(OsString::from("0")),
+                None,
+                Some(fake_path_dir.into_os_string()),
+                Some(&host_exe),
+            )
+            .expect("should fall back to PATH node when run_as_node=0");
+            assert_eq!(cfg_no_run_as_node.program, path_node);
+            assert!(!cfg_no_run_as_node.run_as_node);
+        }
+    }
+
     #[tokio::test]
     async fn shutdown_sets_closed_and_prevents_late_respawn() {
         let dir = TempDir::new().unwrap();
@@ -3543,6 +3778,7 @@ rl.on("line", (line) => {
             limits: json!({}),
             wall_ms: 30_000,
             binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
+            upload_roots: &[],
             mode: crate::screen::goat_port::CellMode::Screen,
             code_ctx: None,
         };
