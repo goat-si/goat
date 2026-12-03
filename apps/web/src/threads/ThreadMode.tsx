@@ -1265,7 +1265,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     providers: providerEntries,
     providerDriver: activeProviderDriver,
     providerSlashCommands: workspaceCommands.commands,
-    compactSlashCommandAvailable: Boolean(hasCompactableConversation(view, card) && !fenced && !prepFailed && thread.openRequests.length === 0 && uploads.items.length === 0 && reviewComments.length === 0 && browserAnnotations.length === 0 && /^\s*\/\S*$/.test(draft)),
+    compactSlashCommandAvailable: Boolean(hasCompactableConversation(view, card) && !fenced && !prepFailed && thread.openRequests.length === 0 && uploads.items.length === 0 && composer.contextRecords.length === 0 && reviewComments.length === 0 && browserAnnotations.length === 0 && /^\s*\/\S*$/.test(draft)),
     sideChatAvailable,
     canFork,
     interactionModeEnabled: planModeEnabled,
