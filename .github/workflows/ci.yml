@@ -42,6 +42,11 @@ jobs:
         with:
           cache-on-failure: true
 
+      # ort-sys records a link path under its separate download cache, which
+      # rust-cache does not restore. Rerun its build script on each fresh runner.
+      - name: Refresh ONNX Runtime download
+        run: cargo clean -p ort-sys
+
       - name: Check formatting
         run: cargo fmt --check
 

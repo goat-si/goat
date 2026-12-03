@@ -61,13 +61,17 @@ describe("cross-language seam contracts", () => {
   });
 
   it("keeps shared runtime desktop-only frames outside the phone allowlist", () => {
-    const policy = source("crates/goat2-host/src/ws/phone.rs").split("pub fn phone_frame_allowed")[1]?.split("// Denied: desktop screen relay")[0];
+    const policy = source("crates/goat2-host/src/ws/phone.rs").split("// LocalUiOnly: explicit product & security boundaries")[1]?.split("=> PhoneFramePolicy::LocalUiOnly,")[0];
     expect(policy).toBeDefined();
     const variants = new Set([...policy!.matchAll(/ClientFrame::([A-Za-z0-9_]+)/g)].map(m => m[1]!.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase()));
+    const fullPolicy = source("crates/goat2-host/src/ws/phone.rs").split("pub fn phone_frame_policy")[1]?.split("pub fn phone_frame_allowed_for_scopes")[0];
+    expect(fullPolicy).toBeDefined();
+    const classified = new Set([...fullPolicy!.matchAll(/ClientFrame::([A-Za-z0-9_]+)/g)].map(m => m[1]!.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase()));
     const dir = resolve(root, "packages/v1/client-runtime/src/goat2");
     const files = readdirSync(dir).filter(f => f.endsWith(".ts") && !f.endsWith(".test.ts"));
     const frames = files.flatMap(f => [...source(`packages/v1/client-runtime/src/goat2/${f}`).matchAll(/\.(?:subscribe|read|command)\(\s*\{\s*type:\s*"([a-z_]+)"/g)].map(m => `${f}:${m[1]}`));
     expect(frames.length).toBeGreaterThan(10);
+    expect(frames.filter(frame => !classified.has(frame.split(":")[1]!))).toEqual([]);
     // The runtime is shared by desktop and phone. These are the only frames it may construct
     // while the paired-phone policy intentionally denies them; any new mismatch is a seam bug.
     const desktopOnly = new Set([
@@ -77,11 +81,11 @@ describe("cross-language seam contracts", () => {
       "native_app_icon_url",
       "resume_computer_use",
     ]);
-    const denied = new Set(frames.filter(frame => !variants.has(frame.split(":")[1]!)).map(frame => frame.split(":")[1]!));
+    const denied = new Set(frames.filter(frame => variants.has(frame.split(":")[1]!)).map(frame => frame.split(":")[1]!));
     expect(denied).toEqual(desktopOnly);
-    expect(variants.has("subscribe_memory")).toBe(true);
-    expect(variants.has("update_scheduled_task")).toBe(true); // conditionally allowed
-    expect(variants.has("subscribe_storage_cleanup")).toBe(false);
+    expect(variants.has("subscribe_memory")).toBe(false);
+    expect(variants.has("update_scheduled_task")).toBe(false); // conditionally allowed
+    expect(variants.has("subscribe_storage_cleanup")).toBe(true);
     expect(variants.has("not_a_frame")).toBe(false);
   });
 
