@@ -1599,6 +1599,10 @@ version = "0.0.0"
 [[package]]
 name = "goat2-host-mcp-catalog"
 version = "0.0.0"
+dependencies = [
+ "goat2-contracts",
+ "serde_json",
+]
 
 [[package]]
 name = "goat2-host-memory"
