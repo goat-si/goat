@@ -1,11 +1,22 @@
-//! The pieces of GOAT 2's markdown-first memory host integration that need no thread host, moved out
-//! of `crates/goat2-host/src/memory` (PART_HOT Wave 1c). goat2-host re-exports them at
-//! `goat2_host::memory` next to the glue it keeps (service, dream, mcp, commands, context, recall,
-//! links, peer).
+//! GOAT 2's markdown-first memory host integration and Pen 2 multi-device memory sync, moved out of
+//! `crates/goat2-host/src/memory` (PART_HOT Wave 1c: access, bot_notes, extract, model_manager,
+//! receipts, watcher; Wave 2 W2-memA: service, dream, mcp, commands, context, recall, links, peer).
+//! goat2-host re-exports them at `goat2_host::memory` and keeps only the dream leader oracle that
+//! reads its control plane and Pen links (`HostDreamLeaderOracle`).
 //!
+//! - [`service`]: Owns the thread-safe [`goat2_memory::MemoryStore`] wrapper, `spawn_blocking`
+//!   dispatch, 500ms-debounced `HostFrame::MemoryStatus` watch broadcaster, periodic/post-ACK
+//!   journal GC, dreaming engine, turn receipt store, and unified bot-notes index.
 //! - [`access`]: Server-side [`LaunchMemoryCeiling`] and thread-scope enforcement (never trusts
 //!   tool arguments for caller privileges).
+//! - [`context`]: Session-start `<goat_memory>` L1 prompt block builder and receipt hook.
+//! - [`mcp`]: Handlers for the 7 `memory.*` MCP tools, receipt capture, and error mapping.
+//! - [`commands`]: Handlers for the UI WebSocket memory commands and `subscribe_memory` feed.
+//! - [`recall`]: Per-turn memory recall and its receipt.
+//! - [`peer`]: Authenticated Pen 2 `/mesh/memory` server-side WebSocket stream handler.
+//! - [`links`]: Outbound Pen 2 `/mesh/memory` peer sync coordinator wired into `pen_links`.
 //! - [`extract`]: Async post-session structured episodic extractor with secret+PII & tombstone guards.
+//! - [`dream`]: Incremental & Home-leader transactional memory consolidation (dreaming) engine.
 //! - [`model_manager`]: Resumable SHA-256 verified Bekko `a8m` ONNX downloader & idle auto-unloader.
 //! - [`watcher`]: 750ms-debounced recursive filesystem watcher with SHA-256 reconciliation.
 //! - [`receipts`]: Structured per-turn memory provenance receipt tracking.
@@ -13,13 +24,33 @@
 
 pub mod access;
 pub mod bot_notes;
+pub mod commands;
+pub mod context;
+pub mod dream;
 pub mod extract;
+pub mod links;
+pub mod mcp;
 pub mod model_manager;
+pub mod peer;
+pub mod recall;
 pub mod receipts;
+pub mod service;
 pub mod watcher;
 
 pub use access::{LaunchMemoryCeiling, MemoryAccessError, MemoryOperation, authorize_caller};
 pub use bot_notes::{BotNotesError, UnifiedBotNotesStore, tokenize_cjk_aware};
+pub use dream::{
+    CandidateExtractor, CandidateFact, ClaimGateFailure, DeterministicTurnExtractor, DreamConfig,
+    DreamCursor, DreamCursorStore, DreamLeaderOracle, DreamLeaderStatus, DreamRecoverySummary,
+    DreamRunFileChange, DreamScheduleConfig, DreamSchedulerHandle, DreamStage, DreamThreadInput,
+    DreamTurn, DreamTurnRole, DreamTurnSource, DreamWatermarkStore, LocalStandaloneLeaderOracle,
+    MEMORY_BOT_L1_MAX_CHARS, MEMORY_DREAM_INTERVAL_SECS, MEMORY_DREAM_MAX_ENTRIES_PER_RUN,
+    MEMORY_DREAM_MIN_SESSIONS, MEMORY_RULES_L1_MAX_CHARS, MEMORY_USER_L1_MAX_CHARS,
+    MemoryDreamEngine, PendingL1Approval, TransactionalDreamOptions, TransactionalDreamResult,
+    VerificationFailure, prune_expired_episodic, spawn_dream_scheduler,
+    spawn_transactional_dream_scheduler, validate_claim_level_diff_gate,
+    verify_candidate_against_turns,
+};
 pub use extract::{
     EPISODIC_ENTRY_MAX_CHARS, EXTRACTOR_QUEUE_CAPACITY, EpisodicExtractor, EpisodicProvenance,
     ExtractedEpisodicEntry, ExtractionOutcome, TurnDigest, extract_digest_now,
@@ -31,6 +62,7 @@ pub use model_manager::{
     BekkoModelManager, BekkoModelManifest, ReqwestBekkoByteSource,
 };
 pub use receipts::{TurnMemoryReceiptStore, to_turn_memory_envelope};
+pub use service::{MemoryService, TombstonePurgeProgress};
 pub use watcher::{
     ExternalMemoryChange, MEMORY_HISTORY_AUTOSAVE_COALESCE_SECS, MEMORY_WATCHER_DEBOUNCE_MS,
     MemoryFsReconciler, MemoryWatcherConfig, MemoryWatcherHandle, should_ignore_memory_rel_path,

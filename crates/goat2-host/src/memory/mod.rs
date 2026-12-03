@@ -1,9 +1,10 @@
 //! Host integration for GOAT 2's markdown-first memory store and Pen 2 multi-device sync.
 //!
 //! `access`, `bot_notes`, `extract`, `model_manager`, `receipts` and `watcher` moved to
-//! goat2-host-memory (PART_HOT Wave 1c); `crate::memory::...` keeps resolving through the re-export
-//! below. The glue listed here stays in the facade: it reaches `ws::peer`, `pen_links`,
-//! `control_plane`, `remote_links` or the memory service that holds them.
+//! goat2-host-memory in PART_HOT Wave 1c, and `service`, `dream`, `mcp`, `commands`, `context`,
+//! `recall`, `links` and `peer` followed in Wave 2 W2-memA; `crate::memory::...` keeps resolving
+//! through the re-export below. Only the host half of [`dream`] stays here: the dream leader oracle
+//! ([`HostDreamLeaderOracle`]) reads `control_plane` and `pen_links` (W2-mesh moves it).
 //!
 //! - [`service`]: Owns the thread-safe [`goat2_memory::MemoryStore`] wrapper, `spawn_blocking`
 //!   dispatch, 500ms-debounced `HostFrame::MemoryStatus` watch broadcaster, periodic/post-ACK
@@ -24,25 +25,6 @@
 
 pub use goat2_host_memory::*;
 
-pub mod commands;
-pub mod context;
 pub mod dream;
-pub mod links;
-pub mod mcp;
-pub mod peer;
-pub mod recall;
-pub mod service;
 
-pub use dream::{
-    CandidateExtractor, CandidateFact, ClaimGateFailure, DeterministicTurnExtractor, DreamConfig,
-    DreamCursor, DreamCursorStore, DreamLeaderOracle, DreamLeaderStatus, DreamRecoverySummary,
-    DreamRunFileChange, DreamScheduleConfig, DreamSchedulerHandle, DreamStage, DreamThreadInput,
-    DreamTurn, DreamTurnRole, DreamTurnSource, DreamWatermarkStore, HostDreamLeaderOracle,
-    LocalStandaloneLeaderOracle, MEMORY_BOT_L1_MAX_CHARS, MEMORY_DREAM_INTERVAL_SECS,
-    MEMORY_DREAM_MAX_ENTRIES_PER_RUN, MEMORY_DREAM_MIN_SESSIONS, MEMORY_RULES_L1_MAX_CHARS,
-    MEMORY_USER_L1_MAX_CHARS, MemoryDreamEngine, PendingL1Approval, TransactionalDreamOptions,
-    TransactionalDreamResult, VerificationFailure, prune_expired_episodic, spawn_dream_scheduler,
-    spawn_transactional_dream_scheduler, validate_claim_level_diff_gate,
-    verify_candidate_against_turns,
-};
-pub use service::{MemoryService, TombstonePurgeProgress};
+pub use dream::HostDreamLeaderOracle;
