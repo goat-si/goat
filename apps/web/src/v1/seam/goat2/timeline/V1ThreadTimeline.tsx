@@ -31,6 +31,7 @@ import { useRenderedAppearance } from "../../hooks/useTheme.ts";
 import { ExpandedImageDialog } from "../../components/chat/ExpandedImageDialog.tsx";
 import type { ExpandedImagePreview } from "../../components/chat/ExpandedImagePreview.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
+import { forkOperation } from "../forkOperation.ts";
 import { ScreenCellImagesContext } from "./screenCellThumbnails.tsx";
 import { ToolRowDecorationsContext, cachedToolRowDecorations } from "./toolRowDecorations.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
@@ -537,29 +538,13 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     forkInFlightRef.current = true;
     setForking(true);
     try {
-      const result = await client.command({
-        type: "fork_thread",
-        threadId: sourceThreadId,
-        runId,
-        ...(worktree ? { worktree } : {}),
+      await forkOperation({ client, threadId: sourceThreadId, runId, ...(worktree ? { worktree } : {}), open: onOpenThread,
+        onCreated: (forkedId) => {
+          setForkMenu(null);
+          setEditFromHereMenu(null);
+          if (initialDraft !== undefined) setComposerDraftText(composerDraftKeyForThread(forkedId), initialDraft);
+        },
       });
-      if (!result.ok) {
-        toastManager.add({
-          type: "error",
-          title: "Could not fork thread",
-          description: result.error?.message || "Failed to fork thread.",
-        });
-        return;
-      }
-      setForkMenu(null);
-      setEditFromHereMenu(null);
-      const forkedId = result.value?.threadId;
-      if (forkedId) {
-        if (initialDraft !== undefined) {
-          setComposerDraftText(composerDraftKeyForThread(forkedId), initialDraft);
-        }
-        onOpenThread(forkedId);
-      }
     } finally {
       forkInFlightRef.current = false;
       setForking(false);

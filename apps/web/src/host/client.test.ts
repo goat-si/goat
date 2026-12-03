@@ -352,6 +352,45 @@ describe("cold start from the cache against the real host", () => {
     close() { this.state = "closed"; for (const cb of this.stateCbs) cb("closed"); }
   }
 
+  it("accepts a fork result after the normal command deadline without resending", async () => {
+    vi.useFakeTimers();
+    try {
+      const transport = new ScriptedTransport();
+      const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+      transport.open();
+      const result = client.command({ type: "fork_thread", threadId: "source", runId: "run" }, "fork-key");
+      const frame = transport.sent.find((f) => f.type === "fork_thread")!;
+      if (frame.type !== "fork_thread") throw new Error("expected fork_thread");
+      await vi.advanceTimersByTimeAsync(121_000);
+      let settled = false;
+      void result.then(() => { settled = true; });
+      transport.emit({ type: "command_result", reqId: "unrelated", ok: true, value: { threadId: "other-child" } });
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      transport.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { threadId: "child" } });
+      expect(await result).toMatchObject({ ok: true, value: { threadId: "child" } });
+      expect(transport.sent.filter((f) => f.type === "fork_thread")).toEqual([expect.objectContaining({ clientRequestId: "fork-key" })]);
+      transport.close();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("reports an unknown fork outcome on disconnect without resending", async () => {
+    vi.useFakeTimers();
+    try {
+      const transport = new ScriptedTransport();
+      const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+      transport.open();
+      const result = client.command({ type: "fork_thread", threadId: "source" }, "fork-key");
+      const frame = transport.sent.find((f) => f.type === "fork_thread")!;
+      if (frame.type !== "fork_thread") throw new Error("expected fork_thread");
+      await vi.advanceTimersByTimeAsync(121_000);
+      transport.close();
+      expect(await result).toMatchObject({ ok: false, error: { code: "unknown_outcome", reason: "disconnected" } });
+      transport.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { threadId: "late-child" } });
+      expect(transport.sent.filter((f) => f.type === "fork_thread")).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+  });
+
   // G28 (owner 2026-12-01): lines a cache kept under an older host replay rule, or a finished thread's cached tail with
   // no question in it, must not be trusted; the thread starts again from the host's replay start.
   const finishedCard = () => {

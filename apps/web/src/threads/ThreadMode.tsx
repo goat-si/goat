@@ -64,6 +64,7 @@ import { isDesktopComputerUseCursor } from "../host/agentCursor.ts";
 import { pushSidebarUndo } from "../v1/seam/components/sidebar/sidebarUndoStore.ts";
 import { ChildThreadApprovals } from "../v1/seam/goat2/composer/ChildThreadApprovals.tsx";
 import { ComposerTasksBadge } from "../v1/seam/goat2/composer/ComposerTasksBadge.tsx";
+import { forkOperation } from "@v1/surfaces";
 
 function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevision, onOpenThread, onOpenAgent }: {
   threadId: string; client: HostClient; selectedAgentKey: string | undefined;
@@ -1227,9 +1228,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     ...(onOpenComputerUseSettings ? { onOpenComputerUseSettings } : {}),
     onForkThread: () => {
       if (!card || card.sideChatOf) return;
-      void run({ type: "fork_thread", threadId: card.id }).then((r) => {
-        if (r.ok && r.value?.threadId && mounted.current) onStarted(r.value.threadId);
-      });
+      void forkOperation({ client, threadId: card.id, open: onStarted });
     },
   });
   // Close Prompt Stash menu automatically whenever a composer trigger popover opens so both never compete.

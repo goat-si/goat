@@ -10,6 +10,7 @@ export declare function useComposerAttachmentUploads(input: { threadId: string |
 export declare function projectTitleNeedsUpdate(title: string, custom: boolean, next: string, edited: boolean): boolean;
 export declare function projectSettingsToast(type: "error" | "warning", title: string, description?: string): void;
 export declare function shortcutActionToast(type: "success" | "error", title: string, description?: string): void;
+export declare function forkOperation(input: { client: Pick<import("../../../host/client").HostClient, "command">; threadId: string; open: (id: string) => void }): Promise<boolean>;
 /** Copies active thread reference markdown via threadLinkMarkdown + copyThreadReference with v1 toast feedback (W8-4). */
 export declare function copyThreadReferenceMarkdown(card: import("@goat2/contracts-rs").ThreadCard): Promise<void>;
 /** True when window.goat2Desktop.openInEditor is available (W8-4 editor.openFavorite shortcut). */
