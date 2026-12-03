@@ -1,0 +1,429 @@
+//! The host's internal API: what the MCP and WebSocket modules call, implemented by the core.
+//!
+//! Keeping this seam narrow lets `mcp/` and `ws/` be built and tested against a test double,
+//! and lets the core change without touching the transports.
+
+pub mod commands;
+pub mod envelope;
+mod mcp_args;
+
+use std::sync::Arc;
+
+use goat2_contracts::{
+    Epoch, ItemId, LogLine, ResetReason, RunId, ThreadCard, ThreadId, ThreadKind,
+};
+use serde::{Deserialize, Serialize};
+
+pub use commands::{
+    AgentSurfaceErrorCode, BotProfile, Command, CommandError, CommandReply, CommandValue, Reason,
+    command_error, is_command,
+};
+pub use envelope::{
+    CellAbortBlockedCall, CellAbortSummary, ErrorCode, Handoff, NextCall, SurfaceError,
+    SurfaceResult,
+};
+pub use mcp_args::*;
+
+/// `terminal.list` arguments (v1 `AgentTerminalEmptyInput`, agentTerminal.ts:5).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TerminalListArgs {}
+
+/// `terminal.read` arguments (v1 `AgentTerminalReadInput`, agentTerminal.ts:8).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TerminalReadArgs {
+    pub handle: String,
+    pub cursor: Option<String>,
+    pub max_bytes: Option<u32>,
+}
+
+/// `terminal.open` arguments (v1 `withClientRequestId(AgentTerminalEmptyInput)`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TerminalOpenArgs {
+    pub client_request_id: String,
+}
+
+/// `terminal.write` arguments (v1 `withClientRequestId(AgentTerminalWriteInput)`).
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TerminalWriteArgs {
+    pub handle: String,
+    pub data: String,
+    pub client_request_id: String,
+}
+
+impl std::fmt::Debug for TerminalWriteArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TerminalWriteArgs")
+            .field("handle", &"<handle>")
+            .field("data_bytes", &self.data.len())
+            .field("client_request_id", &self.client_request_id)
+            .finish()
+    }
+}
+
+/// `terminal.clear` / `terminal.restart` / `terminal.close` arguments
+/// (v1 `withClientRequestId(AgentTerminalHandleInput)`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TerminalHandleKeyedArgs {
+    pub handle: String,
+    pub client_request_id: String,
+}
+
+/// Provider capability listing arguments (v1 orchestratorMcpCapabilities.ts:12).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderListArgs {
+    pub search: Option<String>,
+}
+
+/// v1 providerDiagnosis.ts:105-132: local diagnosis selectors (v1's cwd and host checks are not
+/// ported: GOAT 2 has no cloud-provider remote checks or remote diagnosis route yet).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderDiagnoseArgs {
+    pub instance_id: Option<String>,
+    pub driver: Option<String>,
+}
+
+/// Arguments for a fork of the caller's thread or direct child.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadForkArgs {
+    pub thread_id: Option<ThreadId>,
+    pub source_point: MergeBackSourcePoint,
+    pub title: Option<String>,
+    pub workspace: Option<ForkWorkspace>,
+    pub client_request_id: String,
+}
+
+/// Workspace selection supported by the fork command.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ForkWorkspace {
+    Current,
+    Worktree { include_uncommitted: Option<bool> },
+}
+
+/// Arguments for transferring a fork's completed run to its origin.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadMergeBackArgs {
+    pub source_thread_id: Option<ThreadId>,
+    pub target_thread_id: ThreadId,
+    pub source_point: MergeBackSourcePoint,
+    pub client_request_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum MergeBackSourcePoint {
+    LatestStable,
+    Run { run_id: RunId },
+    Checkpoint { checkpoint_id: String },
+}
+
+/// Branch ref listing for a thread's project workspace.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorktreeListArgs {
+    pub thread_id: Option<ThreadId>,
+    pub query: Option<goat2_contracts::VcsListRefsQuery>,
+    pub cursor: Option<u32>,
+    pub limit: Option<u32>,
+    pub ref_kind: Option<goat2_contracts::VcsRefKind>,
+    pub include_matching_remote_refs: Option<bool>,
+}
+
+/// Local worktree inventory arguments.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorktreeInventoryArgs {
+    pub repo: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Local worktree removal arguments.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorktreeRemoveArgs {
+    pub path: Option<String>,
+    pub thread_id: Option<String>,
+    pub force: Option<bool>,
+    pub delete_branch: Option<bool>,
+    pub delete_unsaved_branch: Option<bool>,
+    pub client_request_id: String,
+}
+
+/// Local cleanup preview arguments.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorktreeCleanupArgs {
+    pub repo: Option<String>,
+    #[serde(default = "default_true")]
+    pub dry_run: bool,
+    pub client_request_id: String,
+}
+
+/// Agent workspace listing arguments (v1 agentWorkspace.ts:33).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceListArgs {
+    pub project_id: Option<goat2_contracts::ProjectId>,
+    pub thread_id: Option<ThreadId>,
+    pub path: Option<String>,
+    pub limit: Option<u32>,
+    pub cursor: Option<String>,
+}
+
+/// Agent workspace file page arguments (v1 agentWorkspace.ts:14).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceReadArgs {
+    pub project_id: Option<goat2_contracts::ProjectId>,
+    pub thread_id: Option<ThreadId>,
+    pub path: String,
+    pub offset: Option<u64>,
+    pub max_bytes: Option<u32>,
+}
+
+/// Conditional agent workspace write (v1 agentWorkspace.ts:61).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceWriteArgs {
+    pub project_id: Option<goat2_contracts::ProjectId>,
+    pub thread_id: Option<ThreadId>,
+    pub path: String,
+    pub contents: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub expected_version: Option<String>,
+    pub text_format: Option<goat2_contracts::workspace_files::WorkspaceTextFormat>,
+    pub client_request_id: String,
+}
+
+impl WorkspaceWriteArgs {
+    pub fn valid(&self) -> bool {
+        self.expected_version.as_ref().is_none_or(|v| {
+            v.len() == 71
+                && v.starts_with("sha256:")
+                && v[7..]
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+    }
+}
+
+/// Agent workspace search arguments; content search extends the v1 path search.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceSearchArgs {
+    pub project_id: Option<goat2_contracts::ProjectId>,
+    pub thread_id: Option<ThreadId>,
+    pub query: String,
+    pub limit: Option<u32>,
+    pub kind: Option<String>,
+    pub case_sensitive: Option<bool>,
+    pub whole_word: Option<bool>,
+    pub use_regex: Option<bool>,
+}
+
+impl WorkspaceSearchArgs {
+    pub fn valid(&self) -> bool {
+        !self.query.trim().is_empty()
+            && self.query.encode_utf16().count() <= 256
+            && self.limit.is_none_or(|n| (1..=100).contains(&n))
+            && self
+                .kind
+                .as_deref()
+                .is_none_or(|k| k == "name" || k == "content")
+    }
+}
+
+// ---------------------------------------------------------------- live updates
+
+/// One whole host_status value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostStatusValue {
+    pub pressure: goat2_contracts::HostPressure,
+    pub disk: goat2_contracts::HostDiskPressure,
+    pub admission: goat2_contracts::HostAdmission,
+    /// A desktop adapter is attached to the tab relay (host_status.screenRelayReady, P3-S).
+    pub screen_relay_ready: bool,
+}
+
+/// A card index change, broadcast to every `subscribe_cards`. `Reset`: the host's card relay fell
+/// behind the store across a deletion (no tombstones) and cards were missed; start over from the
+/// store, as after a lag, and tell clients with this reason.
+#[derive(Debug, Clone)]
+pub enum CardUpdate {
+    Changed(Arc<ThreadCard>),
+    Removed {
+        thread_id: ThreadId,
+        card_seq: u64,
+    },
+    Reset(ResetReason),
+    BotChanged(Arc<BotProfile>),
+    /// The same card version served again with host-derived state changed (`unread` after
+    /// `mark_read`, `fenced` when the thread's actor trips its write fence): cardSeq does not
+    /// move, so it goes only to subscribers that already have this version (CardsSeen::has); one
+    /// that does not gets the state with the card itself.
+    Refreshed(Arc<ThreadCard>),
+    BotRemoved {
+        bot_id: goat2_contracts::BotId,
+    },
+}
+
+/// A live thread change, broadcast to every `subscribe_thread` of that thread.
+#[derive(Debug, Clone)]
+pub enum ThreadLive {
+    /// A finished log line, already on disk.
+    Line(Arc<LogLine>),
+    /// Append-only streaming text: `offset` = UTF-16 units already sent for this item.
+    Text {
+        item_id: ItemId,
+        /// The stream this text belongs to ([StreamingItem::stream]).
+        stream: u64,
+        offset: u64,
+        stream_kind: goat2_contracts::ContentStreamKind,
+        text: String,
+    },
+    /// A running item, never written to the thread log.
+    ItemStarted(Arc<goat2_contracts::TurnItem>),
+    /// The item finished (its `item.completed` line follows or preceded); drop its buffer.
+    TextDone { item_id: ItemId },
+    /// A live usage snapshot, never stored as a frame.
+    Usage {
+        usage: Box<goat2_contracts::ThreadTokenUsageSnapshot>,
+        updated_at: String,
+    },
+    /// The thread's log was replaced or removed.
+    Reset { epoch: Epoch, reason: ResetReason },
+}
+
+/// Text of an item still streaming, sent whole (offset 0) when a subscriber joins.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamingItem {
+    pub item_id: ItemId,
+    /// The host-unique id of this stream (never reused while the host runs): what
+    /// [WsHost::live_streams] answers about.
+    pub stream: u64,
+    pub stream_kind: goat2_contracts::ContentStreamKind,
+    /// UTF-16 units of the stream dropped before `text` (a `command_output` item keeps only its
+    /// tail, [goat2_contracts::limits::COMMAND_OUTPUT_TAIL_UTF16]); 0 for every other kind.
+    pub base: u64,
+    pub text: String,
+}
+
+/// One page of the attention feed (C5-22): the lost span right after the asked position, if any,
+/// then events after it, oldest first. The store builds both in one step from its recorded lost
+/// ranges, so a page carries at most one gap and it comes first (the page stops before the next
+/// lost range).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AttentionPage {
+    pub gap: Option<goat2_contracts::AttentionGap>,
+    pub events: Vec<goat2_contracts::ChannelAttentionEvent>,
+}
+
+/// `appearance.theme_read` arguments.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AppearanceThemeReadArgs {}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemorySearchArgs {
+    pub query: String,
+    #[serde(default)]
+    pub scope: Option<goat2_contracts::MemoryScope>,
+    #[serde(default)]
+    pub project_key: Option<String>,
+    #[serde(default)]
+    pub thread_id: Option<String>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+    #[serde(skip)]
+    pub scope_environment_id: Option<String>,
+}
+
+mod memory_search;
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemoryReadArgs {
+    pub path: String,
+    #[serde(default)]
+    pub include_history: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemoryEditArgs {
+    pub path: String,
+    pub content: String,
+    #[serde(default)]
+    pub base_revision: Option<String>,
+    #[serde(default)]
+    pub allow_shrink: Option<bool>,
+    #[serde(default)]
+    pub source_id: Option<String>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemoryRememberArgs {
+    pub scope: goat2_contracts::MemoryScope,
+    pub text: String,
+    #[serde(default)]
+    pub memory_id: Option<String>,
+    #[serde(default)]
+    pub project_key: Option<String>,
+    #[serde(default)]
+    pub source_id: Option<String>,
+    #[serde(default)]
+    pub provenance: Option<String>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemoryForgetArgs {
+    #[serde(default)]
+    pub memory_id: Option<String>,
+    #[serde(default)]
+    pub sentence: Option<String>,
+    #[serde(default)]
+    pub source_id: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemorySourceArgs {
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemoryStatusArgs {}

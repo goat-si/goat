@@ -1,0 +1,951 @@
+//! The MCP-side arguments and grants of the host API (split from api.rs, PART_HOT Wave 0b).
+
+use super::*;
+
+// ---------------------------------------------------------------- MCP
+
+/// What an authenticated MCP bearer token stands for (per-thread token or external client token).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpGrant {
+    pub thread_id: ThreadId,
+    pub process_generation: u64,
+    pub host_generation: u64,
+    /// Bound when this process starts; only drivers with trustworthy approval identity may run cells.
+    pub screen_capable: bool,
+    /// Provider driver slug when known (e.g. `"antigravity"`, `"acpRegistry"`, `"codex"`),
+    /// used to apply tighter outbound MCP payload caps for ACP/Antigravity callers and Code Mode
+    /// capability probing.
+    pub driver_kind: Option<String>,
+    /// Provider instance identifier bound to this thread when the token was issued.
+    pub provider_instance_id: Option<String>,
+    /// Per-provider Code Mode setting (`auto` or `off`, default `auto`).
+    pub code_mode_setting: goat2_contracts::ProviderCodeMode,
+    /// External MCP client token grant when authenticated outside a GOAT thread (`None` for thread tokens).
+    pub client: Option<crate::auth::ClientTokenGrant>,
+}
+
+impl McpGrant {
+    /// Build an MCP grant for an authenticated external client token outside any GOAT thread.
+    pub fn outside_client(client: crate::auth::ClientTokenGrant) -> Self {
+        Self {
+            thread_id: ThreadId::from(format!("client:{}", client.token_id)),
+            process_generation: 0,
+            host_generation: 0,
+            screen_capable: false,
+            driver_kind: None,
+            provider_instance_id: None,
+            code_mode_setting: goat2_contracts::ProviderCodeMode::Off,
+            client: Some(client),
+        }
+    }
+}
+
+/// Ephemeral per-call context of an in-flight call (read or write) inside a `goat_run` code cell
+/// propagated strictly via `tokio::task_local!` (`ACTIVE_CODE_CELL_CALL`) so approval gates
+/// (`control::gate`, `grants`) can embed `CodeCellApprovalMeta` directly into `RequestOpened` and
+/// restrict approval scope to 1-call-only `(lineage_id, step_index, fingerprint)`.
+#[derive(Clone)]
+pub struct ActiveCodeCellCall {
+    pub cell_id: String,
+    pub lineage_id: String,
+    pub step_index: u32,
+    pub path: String,
+    pub fingerprint: String,
+    pub call_line: Option<u32>,
+    pub args_summary: Option<String>,
+    pub completed_steps: Vec<goat2_contracts::CodeCellCompletedStep>,
+    pub redacted_script: Arc<String>,
+}
+
+/// The caller of an MCP tool: the run active in the token's thread at call time.
+/// Server-issued; never taken from tool arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Caller {
+    pub thread_id: ThreadId,
+    pub run_id: RunId,
+    pub process_generation: u64,
+    pub kind: ThreadKind,
+}
+
+/// `thread.start` / `goat_thread_start` input: lane C's [goat2_contracts::ThreadStartMcpInput]
+/// (C5-41, v1 task.create). [thread_start_input] and [thread_start_target] build one with every
+/// optional field absent, for struct-update syntax.
+pub use goat2_contracts::{ThreadStartMcpInput, ThreadStartMcpOptions, ThreadStartMcpTarget};
+
+/// A `thread.start` input with only the task set.
+pub fn thread_start_input(task: impl Into<String>) -> ThreadStartMcpInput {
+    ThreadStartMcpInput {
+        task: task.into(),
+        title: None,
+        cwd: None,
+        model: None,
+        target: None,
+        runtime_mode: None,
+        role: None,
+        continue_from: None,
+        isolation: None,
+        mode: None,
+        timeout_ms: None,
+        client_request_id: None,
+        machine: None,
+    }
+}
+
+/// A `thread.start` target with every field absent.
+pub fn thread_start_target() -> ThreadStartMcpTarget {
+    ThreadStartMcpTarget {
+        provider_instance_id: None,
+        model: None,
+        options: None,
+    }
+}
+
+/// `thread.send`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadSendArgs {
+    pub thread_id: ThreadId,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(alias = "message")]
+    pub text: String,
+    #[serde(default)]
+    pub mode: Option<goat2_contracts::InputMode>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+/// `thread.turn_diff`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadTurnDiffArgs {
+    pub thread_id: ThreadId,
+    pub from_turn_count: u32,
+    pub to_turn_count: u32,
+    #[serde(default)]
+    pub ignore_whitespace: Option<bool>,
+}
+
+/// `thread.read`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadReadArgs {
+    pub thread_id: ThreadId,
+    #[serde(default)]
+    pub host: Option<String>,
+    /// Read items with seq below this; omit for the latest.
+    #[serde(default, alias = "beforePosition")]
+    pub before: Option<u64>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_position: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_chars_per_item: Option<u32>,
+}
+
+/// `thread.status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadStatusArgs {
+    pub thread_id: ThreadId,
+    #[serde(default)]
+    pub host: Option<String>,
+}
+
+/// How remote/launched reports are delivered back to the origin thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportDeliveryMode {
+    #[default]
+    Wake,
+    Inbox,
+    None,
+}
+
+/// `thread.launch`: launch a top-level thread locally or on a remote Pen 2 peer host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadLaunchArgs {
+    pub title: String,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<goat2_contracts::ProjectId>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub scratch: Option<bool>,
+    #[serde(default)]
+    pub generate_title: Option<bool>,
+    #[serde(default)]
+    pub model_selection: Option<goat2_contracts::ModelSelection>,
+    #[serde(default)]
+    pub runtime_mode: Option<goat2_contracts::RuntimeMode>,
+    #[serde(default)]
+    pub workspace_strategy: Option<goat2_contracts::WorkspaceStrategy>,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub notify_on_completion: Option<bool>,
+    #[serde(default)]
+    pub report_delivery: Option<ReportDeliveryMode>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+/// Target for `task.create`, extending `ThreadStartMcpTarget` with an optional Pen 2 `host`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskCreateTarget {
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub provider_instance_id: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub options: Option<ThreadStartMcpOptions>,
+}
+
+/// `task.create`: delegate a bounded task locally (via `thread.start`) or to a remote Pen 2 host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskCreateArgs {
+    pub task: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub target: Option<TaskCreateTarget>,
+    #[serde(default)]
+    pub runtime_mode: Option<goat2_contracts::RuntimeMode>,
+    #[serde(default)]
+    pub role: Option<goat2_contracts::ThreadStartMcpRole>,
+    #[serde(default)]
+    pub continue_from: Option<goat2_contracts::ProjectText>,
+    #[serde(default)]
+    pub isolation: Option<goat2_contracts::ThreadStartMcpIsolation>,
+    #[serde(default)]
+    pub mode: Option<goat2_contracts::StartMode>,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+    #[serde(default)]
+    pub machine: Option<goat2_contracts::MachineRef>,
+}
+
+/// Status kind for `origin.report` (v1 `RemoteReportKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OriginReportStatus {
+    Progress,
+    Completed,
+    Failed,
+    NeedsInput,
+}
+
+impl OriginReportStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Progress => "progress",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::NeedsInput => "needs_input",
+        }
+    }
+}
+
+/// `origin.report`: send progress, completion, failure, or input request back to this thread's origin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OriginReportArgs {
+    pub status: OriginReportStatus,
+    pub summary: String,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+/// Detail level for MCP list/search responses (`"summary"` compact default, `"full"` full records).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListDetail {
+    #[default]
+    Summary,
+    Full,
+}
+
+impl ListDetail {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Summary => "summary",
+            Self::Full => "full",
+        }
+    }
+}
+
+/// `thread.list`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadListArgs {
+    #[serde(default)]
+    pub include_finished: Option<bool>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+    #[serde(default)]
+    pub cursor: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<goat2_contracts::ProjectId>,
+    #[serde(default)]
+    pub all_projects: Option<bool>,
+    #[serde(default)]
+    pub all_hosts: Option<bool>,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub statuses: Option<Vec<String>>,
+    #[serde(default)]
+    pub title_contains: Option<String>,
+    #[serde(default)]
+    pub settled: Option<bool>,
+    #[serde(default)]
+    pub snoozed: Option<bool>,
+    #[serde(default)]
+    pub include_subagents: Option<bool>,
+    #[serde(default)]
+    pub detail: Option<ListDetail>,
+}
+
+/// `thread.wait`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadWaitArgs {
+    pub thread_id: ThreadId,
+    /// At most 60 000.
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<RunId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until_delegated_work_settled: Option<bool>,
+}
+
+/// [crate::core::Host::interrupt_thread]: interrupt one run of a thread (stop_agents; P5-M's
+/// v1 `thread.interrupt`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InterruptArgs {
+    pub thread_id: ThreadId,
+    /// Only this run; another active run, or none, answers already_finished and does nothing.
+    /// Absent: the active run, or nothing_to_interrupt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<RunId>,
+    /// Recorded on the run's run.finished when it ends interrupted; nothing when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Who stopped it, recorded as run.finished stoppedBy when the run ends interrupted
+    /// (stop_agents: the person; P5-M's agent-initiated thread.interrupt: none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<goat2_contracts::StoppedBy>,
+    /// The full Stop (hold plus stopping wait-mode children): not built yet, refused.
+    #[serde(default)]
+    pub stop_cascade: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_request_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InterruptStatus {
+    Interrupted,
+    AlreadyFinished,
+    NothingToInterrupt,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InterruptOutcome {
+    pub status: InterruptStatus,
+    /// interrupted: the run interrupted. already_finished: the thread's active run now (a
+    /// replacement), if any; it was left alone. nothing_to_interrupt: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<RunId>,
+    pub stop_cascade: bool,
+    /// Wait-mode children stopped with it: none (an interrupt never cascades; their waits end
+    /// with the run and they keep running).
+    pub children_stopped: Vec<ThreadId>,
+}
+
+/// MCP interrupt input, restricted to the caller's child. `run_id` is required (v1: optional):
+/// a retry of the same request must never interrupt a later run, and the router's keyed
+/// receipt expires 24 h after completion, so the run itself is the durable binding: a retry
+/// after that answers already_finished (final approval review P1).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadInterruptArgs {
+    pub thread_id: ThreadId,
+    pub run_id: RunId,
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub stop_cascade: bool,
+    pub client_request_id: String,
+}
+
+/// `thread.stop`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadStopArgs {
+    pub thread_id: ThreadId,
+}
+
+/// `thread.report_result` (worker threads; becomes the parent's `child.reported`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReportResultArgs {
+    pub outcome: ReportOutcome,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commits: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_requests: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tests: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<RunId>,
+}
+
+/// `decision.request` / `goat_decision_request`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DecisionRequestArgs {
+    pub title: String,
+    pub context: String,
+    pub options: Vec<DecisionOption>,
+    #[serde(default)]
+    pub recommended: Option<String>,
+    #[serde(default)]
+    pub required_profile: Option<String>,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+/// `task.read` / `goat_task_read`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskReadArgs {
+    pub task_id: ThreadId,
+    #[serde(default)]
+    pub host: Option<String>,
+}
+
+/// `task.cancel` / `goat_task_cancel`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskCancelArgs {
+    pub task_id: ThreadId,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+/// `thread.search` / `goat_thread_search`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadSearchArgs {
+    pub query: String,
+    #[serde(default)]
+    pub project_id: Option<goat2_contracts::ProjectId>,
+    #[serde(default)]
+    pub all_projects: Option<bool>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+    #[serde(default)]
+    pub cursor: Option<String>,
+    #[serde(default)]
+    pub detail: Option<ListDetail>,
+}
+
+/// `thread.unwatch` / `goat_thread_unwatch`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadUnwatchArgs {
+    pub thread_id: ThreadId,
+    #[serde(default)]
+    pub host: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportOutcome {
+    Succeeded,
+    Failed,
+    Blocked,
+    Cancelled,
+}
+
+/// `user.send` / `goat_send_to_user`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UserSendArgs {
+    pub kind: goat2_contracts::NotifyKind,
+    pub text: String,
+}
+
+/// `queued_run.start` (v1 lifecycle.ts @916b5ccc1b2; P5-M owns its catalog entry): start one
+/// queued input of a stopped child thread now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueuedRunStartArgs {
+    pub thread_id: ThreadId,
+    /// The queued input's id, as queue.list names it.
+    pub queued_run_id: goat2_contracts::InputId,
+    /// The MCP key: a retry with the same key and arguments replays the first outcome.
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+/// `request.ask` / `goat_ask`: a question, an approval, or a decision with options.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RequestAskArgs {
+    pub kind: AskKind,
+    /// Shown in the inbox, at most 200 characters (longer text is cut).
+    pub summary: String,
+    #[serde(default)]
+    pub detail: Option<String>,
+    /// Required for `decision`: the choices a person picks from.
+    #[serde(default)]
+    pub options: Vec<DecisionOption>,
+    /// `decision`: the option id the agent recommends. Silence never approves it.
+    #[serde(default)]
+    pub recommended: Option<String>,
+    /// `question` with choices: 1 to 4 questions shown on one card in turn, each with 2 to 4
+    /// options (v1 `OrchestrationV2UserInputQuestion`; limits of Claude's AskUserQuestion,
+    /// which v1 maps to the same item).
+    #[serde(default)]
+    pub questions: Vec<goat2_contracts::UserInputQuestion>,
+    /// RFC 3339 time when the request closes unanswered (v1 decision.request expiresAt). Expiry
+    /// never approves: the asker is told it expired, which v1 reads as no.
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HtmlListArgs {
+    #[serde(default)]
+    pub cursor: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AskKind {
+    Question,
+    Approval,
+    Decision,
+}
+
+pub use goat2_contracts::DecisionOption;
+
+/// \`bot.notes_read\` / \`goat_bot_notes_read\`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BotNotesReadArgs {
+    /// Words to match older notes against (the newest notes always show).
+    #[serde(default)]
+    pub query: Option<String>,
+}
+
+/// \`bot.notes_change\` / \`goat_bot_notes_change\`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BotNotesChangeArgs {
+    /// The note, one line, at most 500 characters (longer is cut).
+    pub note: String,
+    /// The text of the earlier note this one replaces.
+    #[serde(default)]
+    pub replaces: Option<String>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+/// `handoff.withdraw` / `goat_handoff_withdraw` (v1 `HandoffWithdrawInput`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HandoffWithdrawArgs {
+    pub handoff_id: String,
+}
+
+/// Durable state of a request behind an operation's human handoff.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HandoffObservation {
+    Pending,
+    Cancelled,
+    Unknown,
+    /// A domain may provide a separately persisted execution result.
+    Result(Box<SurfaceResult>),
+}
+
+/// Project create input with the required MCP retry key.
+/// `project.list` MCP arguments: `goat2_contracts::ProjectListInput` plus optional `detail`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectListArgs {
+    #[serde(flatten)]
+    pub input: goat2_contracts::ProjectListInput,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<ListDetail>,
+}
+
+impl From<goat2_contracts::ProjectListInput> for ProjectListArgs {
+    fn from(input: goat2_contracts::ProjectListInput) -> Self {
+        Self {
+            input,
+            detail: None,
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ProjectListArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let mut value = serde_json::Value::deserialize(deserializer)?;
+        let fields = value
+            .as_object_mut()
+            .ok_or_else(|| D::Error::custom("expected an object"))?;
+        let detail = match fields.remove("detail") {
+            Some(serde_json::Value::Null) => {
+                return Err(D::Error::custom("detail must be \"summary\" or \"full\""));
+            }
+            Some(raw) => Some(serde_json::from_value(raw).map_err(D::Error::custom)?),
+            None => None,
+        };
+        let input = serde_json::from_value(value).map_err(D::Error::custom)?;
+        Ok(Self { input, detail })
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectCreateArgs {
+    #[serde(flatten)]
+    pub input: goat2_contracts::ProjectCreateInput,
+    pub client_request_id: String,
+}
+
+impl<'de> serde::Deserialize<'de> for ProjectCreateArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let mut value = serde_json::Value::deserialize(deserializer)?;
+        let fields = value
+            .as_object_mut()
+            .ok_or_else(|| D::Error::custom("expected an object"))?;
+        let key = fields
+            .remove("clientRequestId")
+            .ok_or_else(|| D::Error::missing_field("clientRequestId"))?;
+        let client_request_id = serde_json::from_value(key).map_err(D::Error::custom)?;
+        let input = serde_json::from_value(value).map_err(D::Error::custom)?;
+        Ok(Self {
+            input,
+            client_request_id,
+        })
+    }
+}
+
+/// Project update input with the required MCP retry key.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectUpdateArgs {
+    #[serde(flatten)]
+    pub input: goat2_contracts::ProjectUpdateInput,
+    pub client_request_id: String,
+}
+
+impl<'de> serde::Deserialize<'de> for ProjectUpdateArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let mut value = serde_json::Value::deserialize(deserializer)?;
+        let fields = value
+            .as_object_mut()
+            .ok_or_else(|| D::Error::custom("expected an object"))?;
+        let key = fields
+            .remove("clientRequestId")
+            .ok_or_else(|| D::Error::missing_field("clientRequestId"))?;
+        let client_request_id = serde_json::from_value(key).map_err(D::Error::custom)?;
+        let input = serde_json::from_value(value).map_err(D::Error::custom)?;
+        Ok(Self {
+            input,
+            client_request_id,
+        })
+    }
+}
+
+/// `attachment.prepare_upload` (v1 tools.ts:41-46 @916b5ccc1b2: `{upload, clientRequestId}`). The
+/// upload is always the calling thread's: v1 has no target and neither does GOAT 2.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AttachmentPrepareUploadArgs {
+    pub upload: goat2_contracts::AttachmentUploadRequest,
+    pub client_request_id: String,
+}
+
+/// `attachment.pending_list` (v1 `Tool.EmptyParams`, tools.ts:47-50).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttachmentPendingListArgs {}
+
+/// `attachment.discard` (v1 `AttachmentDeleteInput`, assets.ts:148-150).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AttachmentDiscardArgs {
+    pub attachment_id: String,
+}
+
+/// One attachment of `thread.send_attachments` (v1 `McpAttachmentInput`, toolkits/attachment/
+/// input.ts: a chat image or file attachment without screenshot provenance). `blob` may be left
+/// out, as in send_input; the host sends its own record of the upload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct McpAttachmentInput {
+    #[serde(rename = "type")]
+    pub kind: goat2_contracts::ChatAttachmentTypeKnown,
+    pub id: String,
+    pub name: String,
+    pub mime_type: String,
+    pub size_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blob: Option<goat2_contracts::BlobRef>,
+}
+
+impl From<McpAttachmentInput> for goat2_contracts::ChatAttachment {
+    fn from(v: McpAttachmentInput) -> Self {
+        Self {
+            kind: v.kind.into(),
+            id: v.id,
+            name: v.name,
+            mime_type: v.mime_type,
+            size_bytes: v.size_bytes,
+            blob: v.blob,
+        }
+    }
+}
+
+/// Placement constraints for `host.status`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HostStatusPlacementArgs {
+    #[serde(default)]
+    pub provider_instance_id: Option<String>,
+    #[serde(default)]
+    pub driver: Option<String>,
+    #[serde(default)]
+    pub platform: Option<String>,
+}
+
+/// `host.status` (`goat_host_status`) arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HostStatusArgs {
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub local: Option<bool>,
+    #[serde(default)]
+    pub placement: Option<HostStatusPlacementArgs>,
+}
+
+/// `thread.send_attachments` (v1 tools.ts:73-93). `threadId` absent or the caller's own thread;
+/// any other thread answers not_available (lane E: moving an upload between threads would take two
+/// thread locks).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadSendAttachmentsArgs {
+    #[serde(default)]
+    pub thread_id: Option<ThreadId>,
+    #[serde(default)]
+    pub message: Option<String>,
+    pub attachments: Vec<McpAttachmentInput>,
+    pub client_request_id: String,
+}
+
+/// `environment.settings_read` (`goat_environment_settings_read`) arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EnvironmentSettingsReadArgs {
+    #[serde(default)]
+    pub keys: Option<Vec<String>>,
+}
+
+/// `environment.usage` (`goat_environment_usage`) arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EnvironmentUsageArgs {
+    #[serde(default)]
+    pub window: Option<goat2_contracts::UsageLedgerWindow>,
+    #[serde(default)]
+    pub refresh: Option<bool>,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub fleet: Option<bool>,
+}
+
+/// `environment.settings_update` (`goat_environment_settings_update`) arguments.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EnvironmentSettingsUpdateArgs {
+    pub patch: serde_json::Map<String, serde_json::Value>,
+    pub client_request_id: String,
+}
+
+/// `provider.set_enabled` (`goat_provider_set_enabled`) arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderSetEnabledArgs {
+    pub instance_id: String,
+    pub enabled: bool,
+    pub client_request_id: String,
+}
+
+/// `provider.update` (`goat_provider_update`) arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderUpdateArgs {
+    pub instance_id: String,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub code_mode: Option<goat2_contracts::ProviderCodeMode>,
+    pub client_request_id: String,
+}
+
+/// `provider.set_default` (`goat_provider_set_default`) arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderSetDefaultArgs {
+    pub instance_id: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    pub client_request_id: String,
+}
+
+/// `provider.check` (`goat_provider_check`) arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderCheckArgs {
+    #[serde(default)]
+    pub instance_id: Option<String>,
+    #[serde(default)]
+    pub refresh_models: Option<bool>,
+    pub client_request_id: String,
+}
+
+/// `machine.status` (`goat_machine_status`) arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MachineStatusArgs {
+    #[serde(default)]
+    pub node_id: Option<String>,
+}
+
+/// `machine.connect` (`goat_machine_connect`) arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MachineConnectArgs {
+    pub node_id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub interest: Option<String>,
+    pub client_request_id: String,
+}
+
+/// `machine.trust` (`goat_machine_trust`) arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MachineTrustArgs {
+    pub pen_node_id: String,
+    pub device_id: String,
+    pub client_request_id: String,
+}
+
+/// `machine.forget` (`goat_machine_forget`) arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MachineForgetArgs {
+    pub node_id: String,
+    pub client_request_id: String,
+}
+
+/// `machine.cordon` (`goat_machine_cordon`) arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MachineCordonArgs {
+    pub node_id: String,
+    pub client_request_id: String,
+}
+
+/// `machine.uncordon` (`goat_machine_uncordon`) arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MachineUncordonArgs {
+    pub node_id: String,
+    pub client_request_id: String,
+}
+
+/// `machine.drain` (`goat_machine_drain`) arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MachineDrainArgs {
+    pub node_id: String,
+    pub client_request_id: String,
+}
+
+/// `machine.complete_drain` (`goat_machine_complete_drain`) arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MachineCompleteDrainArgs {
+    pub node_id: String,
+    pub client_request_id: String,
+}
+
+/// `machine.placement` (`goat_machine_placement`) arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MachinePlacementArgs {
+    #[serde(default)]
+    pub platform: Option<String>,
+    #[serde(default)]
+    pub provider_instance_id: Option<String>,
+    #[serde(default)]
+    pub driver: Option<String>,
+    #[serde(default)]
+    pub min_disk_bytes: Option<u64>,
+    #[serde(default)]
+    pub prefer_direct: Option<bool>,
+}

@@ -44,7 +44,7 @@ flowchart BT
 |---|---|---|---|---|
 | `goat2-host-kit` | 1 | util, stall, pressure, http_guard + auth, settings, keep_awake, staging (`make_staging_private`, from server.rs) | 6.7k | real (0a, `goat2_hot_w0a`) |
 | `goat2-host-testkit` | 1 (dev) | private_tempdir, test_self_exe | small | real (0a, `goat2_hot_w0a`) |
-| `goat2-host-api` | 1 | data types of api/commands, envelope, memory_search, Args/enums of api.rs. `WsHost` and `McpHost` stay in the facade | 2.5k | planned (0b) |
+| `goat2-host-api` | 1 | data types of api/commands, envelope, memory_search, Args/enums of api.rs, plus `AppImage` (from screen/app_port.rs; `SurfaceResult` holds it). `WsHost`, `McpHost`, `HtmlRenderArgs` (html_render limits) and `HostDiagnosticsArgs` (diagnostics log level) stay in the facade | 2.1k | real (0b, `goat2_hot_0b_api`) |
 | `goat2-host-peer` | 1 | ws/peer.rs protocol types and constants, OverflowTrigger, PeerRpc*, PeerDialer | - | planned (0b) |
 | `goat2-host-store` | 1 | store/mod.rs (ThreadStore, LaneAStore) | - | planned (0b) |
 | `goat2-host-secrets` | 2 | secrets | 11k | planned (1a) |

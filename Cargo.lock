@@ -1328,6 +1328,12 @@ dependencies = [
 [[package]]
 name = "goat2-host-api"
 version = "0.0.0"
+dependencies = [
+ "goat2-contracts",
+ "goat2-host-kit",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "goat2-host-assets"
