@@ -103,6 +103,9 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     const shelf = page.getByTestId("sidebar-settled-shelf-toggle");
     if (await shelf.isVisible()) await shelf.click();
     await page.locator(`[data-sidebar-row="goat2-local:${threadId}"][data-testid=sidebar-row-card]`).click();
+    const card = page.locator('[data-changed-files-card]');
+    await expect(card).toHaveAttribute("data-changed-files-state", "collapsed");
+    await card.locator('[data-changed-files-header] button').first().click();
     const row = page.locator('[data-changed-file-row="image.png"]');
     await expect(row.locator("[data-changed-file-binary]")).toHaveText("Binary");
     await expect(row).not.toContainText("+0");

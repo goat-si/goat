@@ -866,6 +866,14 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             }
                             continue;
                         } };
+                        let send_trace = match &frame {
+                            ClientFrame::SendInput { client_request_id, .. } => {
+                                let trace = crate::send_trace::SendTrace::new(client_request_id.clone());
+                                if let Some(trace) = &trace { trace.mark("frame_decoded"); }
+                                trace
+                            }
+                            _ => None,
+                        };
                         if phone.is_some() && !phone::phone_frame_allowed(&frame) {
                             let sub_id = value.get("subId").and_then(Value::as_str).map(str::to_owned);
                             phone::deny_frame(&tx, &frame, req_id, sub_id);
@@ -936,7 +944,10 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             // after a newer one), so the client has it when the answer arrives.
                             let refresh = matches!(frame, ClientFrame::RefreshProviders { .. }).then(|| providers_subs.clone());
                             let conn_alive = conn_alive.clone();
-                            tokio::spawn(async move { match host.command_from_connection(conn_id, conn_alive, frame).await {
+                            tokio::spawn(async move { let reply = if let Some(trace) = send_trace {
+                                crate::send_trace::ACTIVE.scope(trace, host.command_from_connection(conn_id, conn_alive, frame)).await
+                            } else { host.command_from_connection(conn_id, conn_alive, frame).await };
+                            match reply {
                                 Ok(value) => {
                                     if let Some(subs) = refresh { flush_providers(&subs).await; }
                                     send(&tx,HostFrame::command_ok(req_id,value))

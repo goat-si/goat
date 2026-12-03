@@ -1617,7 +1617,9 @@ async fn handle_merge_back_inner(
     if matches!(frame, Command::RefreshProviders { .. }) {
         return refresh_command(host, frame, key, arrived).await;
     }
+    crate::send_trace::mark("command_lock_wait");
     let mut guard = host.inner.command_lock.lock().await;
+    crate::send_trace::mark("command_lock_acquired");
     let args = dedupe_args(&frame);
     let durable = super::command_receipts::is_durable_receipt_command(&frame);
     // Stop must remain usable even if the durable key store is unavailable (fall back to memory
@@ -2619,7 +2621,12 @@ async fn send_input(host: &Host, thread_id: &ThreadId, input: NewInput) -> Execu
     if input.text.len() > BLOB_THRESHOLD_BYTES {
         return Err(command_error(Reason::PayloadTooLarge, "message is larger than 64 KB").into());
     }
-    let InputAck { input_id, run_id } = ask(host, thread_id, |tx| Msg::Input(input, tx)).await?;
+    let trace = crate::send_trace::current();
+    let InputAck { input_id, run_id } = ask(host, thread_id, |tx| match trace {
+        Some(trace) => Msg::TracedInput(input, tx, trace),
+        None => Msg::Input(input, tx),
+    })
+    .await?;
     Ok(CommandValue {
         thread_id: Some(thread_id.clone()),
         input_id: Some(input_id),
@@ -7614,7 +7621,15 @@ impl WsHost for Host {
         conn_alive: Arc<std::sync::atomic::AtomicBool>,
         command: Command,
     ) -> CommandReply {
-        handle_for_connection(self, conn_id, Some(conn_alive), command).await
+        let trace = crate::send_trace::current();
+        let result = handle_for_connection(self, conn_id, Some(conn_alive), command).await;
+        if let Some(trace) = trace {
+            if result.is_err() {
+                trace.mark("command_rejected");
+            }
+            trace.finish(self.inner.diagnostics.as_ref());
+        }
+        result
     }
 
     fn disconnect_ui(&self, conn_id: u64) {

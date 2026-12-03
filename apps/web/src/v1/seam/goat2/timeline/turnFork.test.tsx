@@ -559,6 +559,11 @@ describe("Turn Fork (v2ItemSupport + onForkFromRun + TurnForkMenu + FakeHost)", 
     await act(async () => {
       root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null }, children: createElement(V1I18n, { children: createElement(V1ThreadTimeline, { threadId: child.id, lines: childLines, streaming: {}, cwd: "/repo", onOpenThread: vi.fn(), onOpenTurnDiff: openDiff }) }) }));
     });
+    expect(container.querySelector('[data-changed-files-state="collapsed"]')).not.toBeNull();
+    expect(container.querySelector('[data-changed-file-row="child.txt"]')).toBeNull();
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-changed-files-header] button')!.click();
+    });
     const changed = container.querySelector<HTMLElement>('[data-changed-file-row="child.txt"]');
     expect(changed).not.toBeNull();
     expect(container.querySelector('[data-changed-file-row="parent.txt"]')).toBeNull();

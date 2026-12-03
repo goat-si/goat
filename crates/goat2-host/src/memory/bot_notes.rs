@@ -323,148 +323,335 @@ fn check_regular_or_missing_no_symlink(path: &Path) -> Result<bool, BotNotesErro
     }
 }
 
-fn normalize_note_merge_key(raw: &str) -> String {
-    let trimmed = raw
-        .trim()
-        .trim_start_matches("- ")
-        .trim_start_matches("* ")
-        .trim();
-    notes::collapse(trimmed).to_lowercase()
-}
-
-fn is_legacy_header_boilerplate(line: &str) -> bool {
-    let trimmed = line.trim();
-    trimmed.is_empty()
-        || trimmed == "# GOAT Bot notes"
-        || trimmed
-            == "Standing notes people asked GOAT Bot to keep, newest last. Edit or delete lines freely."
-}
-
-/// Losslessly merges `legacy` bot notes into `canonical`, preserving every existing line of
-/// `canonical` untouched and appending every non-duplicate substantive line from `legacy`.
-fn merge_bot_notes_lossless(canonical: &str, legacy: &str) -> (String, usize) {
-    let canonical_norm = canonical.replace("\r\n", "\n");
-    let legacy_norm = legacy.replace("\r\n", "\n");
-
-    let mut seen_keys: HashSet<String> = HashSet::new();
-    for line in canonical_norm.lines() {
-        let key = normalize_note_merge_key(line);
-        if !key.is_empty() {
-            seen_keys.insert(key);
-        }
-        for parsed in notes::parse_lines(line) {
-            let text_key = normalize_note_merge_key(&parsed.text);
-            if !text_key.is_empty() {
-                seen_keys.insert(text_key);
+/// Keep distinct full note lines, including their provenance, under a separate heading.
+fn merge_bot_notes_lossless(canonical: &str, legacy: &str) -> String {
+    let mut available: HashMap<String, usize> = HashMap::new();
+    for note in notes::parse_lines(canonical) {
+        *available.entry(note.raw).or_default() += 1;
+    }
+    let crlf_header = notes::NOTES_HEADER.replace('\n', "\r\n");
+    let body = legacy
+        .strip_prefix(notes::NOTES_HEADER)
+        .or_else(|| legacy.strip_prefix(&crlf_header))
+        .unwrap_or(legacy);
+    let mut remaining = String::new();
+    let mut missing = 0;
+    let existing_headings: HashSet<&str> = canonical.lines().map(str::trim).collect();
+    for line in body.split_inclusive('\n') {
+        let parsed = notes::parse_lines(line);
+        if let Some(note) = parsed.first() {
+            let count = available.entry(note.raw.clone()).or_default();
+            if *count > 0 {
+                *count -= 1;
+                continue;
             }
+            missing += 1;
+        } else if line.trim_start().starts_with('#') {
+            if existing_headings.contains(line.trim()) {
+                continue;
+            }
+            missing += 1;
         }
+        remaining.push_str(line);
     }
-
-    let mut to_append: Vec<String> = Vec::new();
-    for raw_line in legacy_norm.lines() {
-        let trimmed = raw_line.trim();
-        if is_legacy_header_boilerplate(trimmed) {
-            continue;
-        }
-        let raw_key = normalize_note_merge_key(trimmed);
-        let parsed_key = notes::parse_lines(trimmed)
-            .into_iter()
-            .next()
-            .map(|p| normalize_note_merge_key(&p.text))
-            .filter(|k| !k.is_empty());
-
-        let already_present = (!raw_key.is_empty() && seen_keys.contains(&raw_key))
-            || parsed_key.as_ref().is_some_and(|k| seen_keys.contains(k));
-        if already_present {
-            continue;
-        }
-
-        if !raw_key.is_empty() {
-            seen_keys.insert(raw_key);
-        }
-        if let Some(pk) = parsed_key {
-            seen_keys.insert(pk);
-        }
-        to_append.push(raw_line.trim_end().to_owned());
+    if missing == 0 {
+        return canonical.to_owned();
     }
-
-    if to_append.is_empty() {
-        return (canonical_norm, 0);
-    }
-
-    let mut merged = canonical_norm;
+    let mut merged = canonical.to_owned();
     if !merged.is_empty() && !merged.ends_with('\n') {
         merged.push('\n');
     }
-    for line in &to_append {
-        merged.push_str(line);
-        merged.push('\n');
-    }
-    (merged, to_append.len())
+    merged.push_str("\n## Earlier notes\n\n");
+    merged.push_str(&remaining);
+    merged
 }
 
-/// Idempotent, lossless, symlink-safe migration from legacy `<data_dir>/bots/<bot_id>/MEMORY.md`
-/// to canonical `<data_dir>/memory/bots/<bot_id>/MEMORY.md`.
+fn notes_cover(candidate: &str, source: &str) -> bool {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for note in notes::parse_lines(candidate) {
+        *counts.entry(note.raw).or_default() += 1;
+    }
+    notes::parse_lines(source).into_iter().all(|note| {
+        let count = counts.entry(note.raw).or_default();
+        if *count == 0 {
+            false
+        } else {
+            *count -= 1;
+            true
+        }
+    })
+}
+
+/// Record and verify ordinary memory revisions before removing the legacy copy.
+fn record_migration_history(
+    root: &Path,
+    logical: &str,
+    page_id: &str,
+    legacy: &str,
+    before: Option<&str>,
+    after: &str,
+) -> Result<(), BotNotesError> {
+    use goat2_contracts::{
+        MemoryHistoryEntry, MemoryHistoryRun, MemoryHistoryRunFileDiff, MemoryHistoryRunKind,
+    };
+    use goat2_memory::history::{
+        AppendHistoryOptions, append_history_for_page, append_history_run, compute_unified_diff,
+        read_history_for_page, read_history_runs,
+    };
+    use goat2_memory::io::{generate_ulid, now_rfc3339, revision_for};
+    let config = goat2_memory::MemoryStoreConfig::default();
+    let now = now_rfc3339();
+    let mut entries = read_history_for_page(root, page_id, logical)?;
+    for content in [Some(legacy), before, Some(after)].into_iter().flatten() {
+        let revision = revision_for(content.as_bytes());
+        if !entries
+            .iter()
+            .any(|e| e.revision == revision && e.content == content)
+        {
+            append_history_for_page(
+                root,
+                page_id,
+                logical,
+                MemoryHistoryEntry {
+                    revision,
+                    previous_revision: None,
+                    at: now.clone(),
+                    actor: "migration".into(),
+                    source: None,
+                    content: content.into(),
+                },
+                config.history_max_versions,
+                config.history_max_bytes_per_file,
+                AppendHistoryOptions {
+                    pinned: true,
+                    autosave: false,
+                    coalesce_window_secs: config.history_autosave_coalesce_secs,
+                    global_max_bytes: config.history_global_max_bytes,
+                },
+            )?;
+            entries = read_history_for_page(root, page_id, logical)?;
+        }
+    }
+    for content in [Some(legacy), before, Some(after)].into_iter().flatten() {
+        let revision = revision_for(content.as_bytes());
+        if !entries
+            .iter()
+            .any(|e| e.revision == revision && e.content == content)
+        {
+            return Err(BotNotesError::Memory(MemoryError::InvalidRequest(
+                "bot notes migration history verification failed".into(),
+            )));
+        }
+    }
+    if before != Some(after) {
+        let before_revision = before.map(|v| revision_for(v.as_bytes()));
+        let after_revision = Some(revision_for(after.as_bytes()));
+        let existing = read_history_runs(root)?.into_iter().any(|run| {
+            run.actor == "migration"
+                && run.revertible
+                && run.reverted_by.is_none()
+                && run.files.iter().any(|f| {
+                    f.path == logical
+                        && f.page_id == page_id
+                        && f.before_revision == before_revision
+                        && f.after_revision == after_revision
+                })
+        });
+        if !existing {
+            let diff = compute_unified_diff(logical, before.unwrap_or(""), after);
+            append_history_run(
+                root,
+                MemoryHistoryRun {
+                    run_id: format!("run-{}", generate_ulid()),
+                    kind: MemoryHistoryRunKind::Edit,
+                    at: now,
+                    actor: "migration".into(),
+                    device_id: "local".into(),
+                    summary: "Migrated bot notes".into(),
+                    revertible: true,
+                    reverted_by: None,
+                    files: vec![MemoryHistoryRunFileDiff {
+                        page_id: page_id.into(),
+                        path: logical.into(),
+                        before_revision: before_revision.clone(),
+                        after_revision: after_revision.clone(),
+                        unified_diff: diff.unified_diff,
+                        facts_added: diff.facts_added,
+                        facts_moved_to_history: diff.facts_moved_to_history,
+                        facts_removed: diff.facts_removed,
+                    }],
+                },
+                config.history_global_max_bytes,
+            )?;
+        }
+        if !read_history_runs(root)?.into_iter().any(|run| {
+            run.actor == "migration"
+                && run.revertible
+                && run.reverted_by.is_none()
+                && run.files.iter().any(|f| {
+                    f.path == logical
+                        && f.page_id == page_id
+                        && f.before_revision == before_revision
+                        && f.after_revision == after_revision
+                })
+        }) {
+            return Err(BotNotesError::Memory(MemoryError::InvalidRequest(
+                "bot notes migration run verification failed".into(),
+            )));
+        }
+    }
+    // A global history trim during the run write may have evicted a revision.
+    let entries = read_history_for_page(root, page_id, logical)?;
+    if [Some(legacy), before, Some(after)]
+        .into_iter()
+        .flatten()
+        .any(|content| {
+            !entries
+                .iter()
+                .any(|e| e.revision == revision_for(content.as_bytes()) && e.content == content)
+        })
+    {
+        return Err(BotNotesError::Memory(MemoryError::InvalidRequest(
+            "bot notes migration history verification failed".into(),
+        )));
+    }
+    Ok(())
+}
+
+/// Idempotent, lossless migration from the legacy bot notes file.
 pub fn migrate_legacy_bot_notes(
     data_dir: &Path,
     bot_id: &str,
 ) -> Result<BotNotesMigrationOutcome, BotNotesError> {
+    migrate_legacy_bot_notes_checked(data_dir, bot_id, || Ok(()))
+}
+
+fn migrate_legacy_bot_notes_checked(
+    data_dir: &Path,
+    bot_id: &str,
+    verify: impl FnOnce() -> Result<(), BotNotesError>,
+) -> Result<BotNotesMigrationOutcome, BotNotesError> {
     validate_bot_id(bot_id)?;
     let _notes_guard = NOTES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-
     let legacy_rel = Path::new("bots").join(bot_id).join("MEMORY.md");
     let canonical_rel = Path::new("memory")
         .join("bots")
         .join(bot_id)
         .join("MEMORY.md");
-
     let legacy_path = resolve_no_symlinks(data_dir, &legacy_rel).map_err(map_memory_err)?;
     let canonical_path = resolve_no_symlinks(data_dir, &canonical_rel).map_err(map_memory_err)?;
-
-    let legacy_exists = check_regular_or_missing_no_symlink(&legacy_path)?;
-    let canonical_exists = check_regular_or_missing_no_symlink(&canonical_path)?;
-
-    if !legacy_exists {
+    if !check_regular_or_missing_no_symlink(&legacy_path)? {
         return Ok(BotNotesMigrationOutcome::NoOp);
     }
-
-    let legacy_content = fs::read_to_string(&legacy_path)?;
-    let canonical_parent_rel = Path::new("memory").join("bots").join(bot_id);
-
-    let outcome = if !canonical_exists {
-        ensure_dir_no_symlinks(data_dir, &canonical_parent_rel).map_err(map_memory_err)?;
-        atomic_write(data_dir, &canonical_rel, legacy_content.as_bytes())
-            .map_err(map_memory_err)?;
-        BotNotesMigrationOutcome::MigratedLegacyToCanonical
+    let canonical_exists = check_regular_or_missing_no_symlink(&canonical_path)?;
+    let legacy = fs::read_to_string(&legacy_path)?;
+    let canonical = if canonical_exists {
+        Some(fs::read_to_string(&canonical_path)?)
     } else {
-        let canonical_content = fs::read_to_string(&canonical_path)?;
-        if canonical_content.replace("\r\n", "\n").trim()
-            == legacy_content.replace("\r\n", "\n").trim()
-        {
-            BotNotesMigrationOutcome::DeduplicatedIdentical
-        } else {
-            let (merged, appended_lines) =
-                merge_bot_notes_lossless(&canonical_content, &legacy_content);
-            if appended_lines > 0 {
-                ensure_dir_no_symlinks(data_dir, &canonical_parent_rel).map_err(map_memory_err)?;
-                atomic_write(data_dir, &canonical_rel, merged.as_bytes())
-                    .map_err(map_memory_err)?;
-            }
-            BotNotesMigrationOutcome::MergedDivergent { appended_lines }
-        }
+        None
     };
-
-    // Only remove legacy file after canonical write has succeeded atomically.
-    if let Err(err) = fs::remove_file(&legacy_path)
-        && err.kind() != std::io::ErrorKind::NotFound
+    let root = data_dir.join("memory");
+    let logical = format!("bots/{bot_id}/MEMORY.md");
+    let mut before = canonical.clone();
+    let mut after = match canonical.as_deref() {
+        None => legacy.clone(),
+        Some(current) if current.replace("\r\n", "\n") == legacy.replace("\r\n", "\n") => {
+            current.to_owned()
+        }
+        Some(current) => merge_bot_notes_lossless(current, &legacy),
+    };
+    // A prior attempt may have written the file but failed before removing the legacy copy.
+    // Its ordinary history run supplies the pre-image and proves exactly what was applied.
+    if let Some(current) = canonical.as_deref() {
+        let page_id = goat2_memory::io::resolve_page_id(&logical, current, Some(current));
+        let current_rev = goat2_memory::io::revision_for(current.as_bytes());
+        for run in goat2_memory::history::read_history_runs(&root)? {
+            if run.actor != "migration" || !run.revertible || run.reverted_by.is_some() {
+                continue;
+            }
+            for file in run.files {
+                if file.path != logical
+                    || file.page_id != page_id
+                    || file.after_revision.as_deref() != Some(&current_rev)
+                {
+                    continue;
+                }
+                let previous = match file.before_revision.as_deref() {
+                    Some(rev) => Some(
+                        goat2_memory::history::find_revision_content(
+                            &root, &page_id, &logical, rev,
+                        )?
+                        .ok_or_else(|| {
+                            BotNotesError::Memory(MemoryError::InvalidRequest(
+                                "bot notes migration preimage is missing".into(),
+                            ))
+                        })?,
+                    ),
+                    None => None,
+                };
+                let expected = match previous.as_deref() {
+                    Some(old) if old != legacy => merge_bot_notes_lossless(old, &legacy),
+                    _ => legacy.clone(),
+                };
+                if expected == current {
+                    before = previous;
+                    after = current.to_owned();
+                    break;
+                }
+            }
+        }
+    }
+    let page_id = goat2_memory::io::resolve_page_id(&logical, &after, before.as_deref());
+    ensure_dir_no_symlinks(data_dir, &Path::new("memory").join("bots").join(bot_id))
+        .map_err(map_memory_err)?;
+    record_migration_history(
+        &root,
+        &logical,
+        &page_id,
+        &legacy,
+        before.as_deref(),
+        &after,
+    )?;
+    if canonical.as_deref() != Some(after.as_str()) {
+        atomic_write(data_dir, &canonical_rel, after.as_bytes()).map_err(map_memory_err)?;
+    }
+    let verified = fs::read_to_string(&canonical_path)?;
+    if verified != after
+        || fs::read_to_string(&legacy_path)? != legacy
+        || !notes_cover(&verified, &legacy)
+        || canonical
+            .as_deref()
+            .is_some_and(|old| !notes_cover(&verified, old))
     {
-        return Err(BotNotesError::Io(err));
+        return Err(BotNotesError::Memory(MemoryError::InvalidRequest(
+            "bot notes migration file verification failed".into(),
+        )));
     }
-    if let Some(legacy_dir) = legacy_path.parent() {
-        let _ = fs::remove_dir(legacy_dir);
+    verify()?;
+    // Recheck the durable revisions and run after the canonical file write.
+    record_migration_history(
+        &root,
+        &logical,
+        &page_id,
+        &legacy,
+        before.as_deref(),
+        &after,
+    )?;
+    fs::remove_file(&legacy_path)?;
+    if let Some(dir) = legacy_path.parent() {
+        let _ = fs::remove_dir(dir);
     }
-
-    Ok(outcome)
+    Ok(match canonical {
+        None => BotNotesMigrationOutcome::MigratedLegacyToCanonical,
+        Some(ref value) if value.replace("\r\n", "\n") == legacy.replace("\r\n", "\n") => {
+            BotNotesMigrationOutcome::DeduplicatedIdentical
+        }
+        Some(ref value) => BotNotesMigrationOutcome::MergedDivergent {
+            appended_lines: notes::parse_lines(&after)
+                .len()
+                .saturating_sub(notes::parse_lines(value).len()),
+        },
+    })
 }
 
 /// Scans `<data_dir>/bots/*` and migrates every valid legacy bot `MEMORY.md` file into canonical
@@ -1693,6 +1880,75 @@ mod tests {
     }
 
     #[test]
+    fn migration_preserves_distinct_provenance_and_records_legacy_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = notes::legacy_notes_path(dir.path(), "provenance-bot");
+        let canonical = notes::v2_notes_path(dir.path(), "provenance-bot");
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::create_dir_all(canonical.parent().unwrap()).unwrap();
+        let old = "- 2026-12-01: Same note. (asked in old)\n";
+        let current = "- 2026-12-01: Same note. (asked in new)\n";
+        fs::write(&legacy, old).unwrap();
+        fs::write(&canonical, current).unwrap();
+        migrate_legacy_bot_notes(dir.path(), "provenance-bot").unwrap();
+        let merged = fs::read_to_string(&canonical).unwrap();
+        assert!(merged.contains("Earlier notes"));
+        assert!(merged.contains(old));
+        assert!(merged.contains(current));
+        let logical = "bots/provenance-bot/MEMORY.md";
+        let page_id = goat2_memory::io::resolve_page_id(logical, &merged, Some(current));
+        let history = goat2_memory::history::read_history_for_page(
+            &dir.path().join("memory"),
+            &page_id,
+            logical,
+        )
+        .unwrap();
+        assert!(history.iter().any(|entry| entry.content == old));
+        assert_eq!(
+            migrate_legacy_bot_notes(dir.path(), "provenance-bot").unwrap(),
+            BotNotesMigrationOutcome::NoOp
+        );
+        assert_eq!(fs::read_to_string(&canonical).unwrap(), merged);
+        let root = dir.path().join("memory");
+        let runs = goat2_memory::history::read_history_runs(&root).unwrap();
+        let run = runs.iter().find(|run| run.actor == "migration").unwrap();
+        let mut store = goat2_memory::MemoryStore::open(&root, "test-device").unwrap();
+        store.revert_run(&run.run_id, None, "test").unwrap();
+        assert_eq!(fs::read_to_string(&canonical).unwrap(), current);
+    }
+
+    #[test]
+    fn migration_verification_failure_keeps_legacy_and_retry_has_one_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = notes::legacy_notes_path(dir.path(), "retry-bot");
+        let canonical = notes::v2_notes_path(dir.path(), "retry-bot");
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::create_dir_all(canonical.parent().unwrap()).unwrap();
+        let old = "- 2026-12-01: old (asked in old)\n";
+        let current = "- 2026-12-02: current (asked in new)\n";
+        fs::write(&legacy, old).unwrap();
+        fs::write(&canonical, current).unwrap();
+        let failed = migrate_legacy_bot_notes_checked(dir.path(), "retry-bot", || {
+            Err(BotNotesError::Memory(MemoryError::InvalidRequest(
+                "injected verification failure".into(),
+            )))
+        });
+        assert!(failed.is_err());
+        assert_eq!(fs::read_to_string(&legacy).unwrap(), old);
+        let once = fs::read_to_string(&canonical).unwrap();
+        assert!(once.contains(old));
+        migrate_legacy_bot_notes(dir.path(), "retry-bot").unwrap();
+        assert!(!legacy.exists());
+        assert_eq!(fs::read_to_string(&canonical).unwrap(), once);
+        let runs = goat2_memory::history::read_history_runs(&dir.path().join("memory")).unwrap();
+        assert_eq!(runs.iter().filter(|r| r.actor == "migration").count(), 1);
+        assert_eq!(
+            migrate_legacy_bot_notes(dir.path(), "retry-bot").unwrap(),
+            BotNotesMigrationOutcome::NoOp
+        );
+    }
+
+    #[test]
     fn migrates_legacy_bot_notes_fresh_idempotently_and_uses_canonical_path() {
         let dir = tempfile::tempdir().expect("tempdir");
         let legacy_path = notes::legacy_notes_path(dir.path(), "ops-bot");
@@ -1753,7 +2009,7 @@ mod tests {
         fs::write(
             &leg_div,
             format!(
-                "{NOTES_HEADER}- 2026-12-01: Shared duplicated note.\n- 2026-11-28: Legacy unique note alpha.\n- 2026-11-29: Legacy unique note beta.\n"
+                "{NOTES_HEADER}## Archive\n- 2026-12-01: Shared duplicated note.\n- 2026-11-28: Legacy unique note alpha.\n- 2026-11-29: Legacy unique note beta.\n"
             ),
         )
         .unwrap();
@@ -1766,6 +2022,7 @@ mod tests {
         assert!(!leg_div.exists());
         let merged = fs::read_to_string(&can_div).unwrap();
         assert!(merged.contains("## Current"));
+        assert!(merged.contains("## Archive"));
         assert!(merged.contains("Canonical only note."));
         assert!(merged.contains("Legacy unique note alpha."));
         assert!(merged.contains("Legacy unique note beta."));

@@ -8,6 +8,7 @@ import type { ProjectCloneSnapshot, SourceControlCloneProtocol } from "@goat2/co
 import { goat2PerfHook } from "./perfHook.ts";
 import { apply, botRows, clearEndedThreadTransient, presentFenced, dropToolOutput, emptyState, emptyThread, isEndedCardStatus, isToolOutputFrame, type HostState, type ThreadView } from "./store.ts";
 import { Outbox, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
+import { recordCardsReset, recordSendTrace, sendTraceDigest } from "./sendTrace.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
 import type { ClientFrame, CommandBody, CommandResult, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard, ThreadId, UsageLedgerSnapshot } from "./wire.ts";
@@ -1142,6 +1143,7 @@ export class HostClient {
       return;
     }
     if (frame.type === "cards_reset" && frame.subId === this.snapshot.state.cardsSubId) {
+      recordCardsReset((this.snapshot.state.cardsResets ?? 0) + 1, frame.machine?.nodeId ?? null);
       goat2PerfHook()?.("cards_reset");
       // Only a full reset replaces the cached view; a machine's reset leaves the local cards as they are.
       if (this.snapshot.fromCache && !frame.machine) this.set({ fromCache: false });
@@ -1319,12 +1321,19 @@ export class HostClient {
 
   /** Where an outbox entry can go now: its thread, or null while that thread is fenced (lane C C5-3: the host takes
    * nothing for it until GOAT restarts, so the message waits in the outbox). */
-  private sendTarget = (t: OutboxTarget): string | null => {
+  private sendTarget = (t: OutboxTarget, clientRequestId: string): string | null => {
     const threadId = this.resolveTarget(t);
-    return threadId !== null && this.snapshot.state.cards[threadId]?.fenced ? null : threadId;
+    const fenced = threadId !== null && Boolean(this.snapshot.state.cards[threadId]?.fenced);
+    recordSendTrace({ clientRequestId, stage: "target_fence", targetResolved: threadId !== null, targetFenced: fenced });
+    return fenced ? null : threadId;
   };
 
   private flushOutbox() {
+    const machinesReplaying = this.snapshot.state.machinesReplaying ?? [];
+    const machinesReplayingDigests = machinesReplaying.slice(0, 100).map(sendTraceDigest);
+    for (const entry of this.outbox.list()) {
+      if (entry.status === "queued") recordSendTrace({ clientRequestId: entry.clientRequestId, stage: "flush_gate", connectionOpen: this.snapshot.connection === "open", cardsCaughtUp: this.snapshot.state.cardsCaughtUp, machinesReplayingCount: machinesReplaying.length, machinesReplayingDigests });
+    }
     if (this.snapshot.connection !== "open" || !this.snapshot.state.cardsCaughtUp) return;
     this.outbox.flush(this.sendTarget, (f) => this.send(f));
   }

@@ -4,6 +4,7 @@
 import { PING_INTERVAL_SECS } from "@goat2/contracts-rs";
 import type { DesktopWakeup } from "./desktopWakeups.ts";
 import type { ClientFrame, HostFrame } from "./wire.ts";
+import { recordSendTrace } from "./sendTrace.ts";
 
 export type ConnectionState = "connecting" | "open" | "closed";
 
@@ -211,6 +212,7 @@ export class WebSocketTransport implements Transport {
   }
 
   send(frame: ClientFrame) {
+    if (frame.type === "send_input") recordSendTrace({ clientRequestId: frame.clientRequestId, stage: "websocket_send", readyState: this.ws?.readyState ?? null, bufferedAmount: this.ws?.bufferedAmount ?? null });
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(frame));
   }
   onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }

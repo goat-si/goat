@@ -2376,7 +2376,12 @@ impl Host {
     }
 
     pub(crate) fn send(&self, id: &ThreadId, msg: Msg) -> bool {
-        self.actor(id).is_some_and(|tx| tx.send(msg).is_ok())
+        self.actor(id).is_some_and(|tx| {
+            if let Msg::TracedInput(_, _, trace) = &msg {
+                trace.mark("mailbox_enqueue_attempt");
+            }
+            tx.send(msg).is_ok()
+        })
     }
 
     /// Send to a thread's actor only if it is already running (never spawns one).

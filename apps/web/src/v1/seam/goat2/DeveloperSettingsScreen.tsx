@@ -204,7 +204,7 @@ export function DeveloperSettingsScreen({ data, onSnapshotCopied }: DeveloperSet
           <SettingsRow
             id="developer-snapshot"
             title="Redacted diagnostic snapshot"
-            description="Copies build metadata, connection metrics, store counts, and per-driver health totals. Never includes prompts, messages, tokens, credentials, account emails, or file paths."
+            description="Copies build metadata, connection metrics, store counts, provider health, and recent send timing with hashed request IDs. Never includes prompts, messages, tokens, credentials, account emails, or file paths."
             control={
               <Button variant="outline" size="sm" onClick={handleCopySnapshot}>
                 {isCopied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}

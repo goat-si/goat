@@ -105,6 +105,58 @@ fn paths(list: &DiffList) -> Vec<(String, String)> {
 }
 
 #[tokio::test]
+async fn legacy_binary_stats_are_refreshed_and_cached() {
+    let fx = Fixture::new();
+    fx.run_turn("binary-run", |repo| {
+        std::fs::write(repo.join("image.bin"), [0, 1, 2]).unwrap();
+        std::fs::write(repo.join("empty.txt"), []).unwrap();
+    })
+    .await;
+    let path = fx.data.join("threads/thread-1/checkpoints/index.json");
+    let mut index: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let entry = index["turns"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|turn| turn["runId"] == "binary-run")
+        .unwrap();
+    entry.as_object_mut().unwrap().remove("binaryStats");
+    for name in ["files", "filesWs"] {
+        for file in entry[name].as_array_mut().unwrap() {
+            file.as_object_mut().unwrap().remove("binary");
+        }
+    }
+    std::fs::write(&path, serde_json::to_vec(&index).unwrap()).unwrap();
+    let list = fx.list(DiffScope::Turn).await;
+    assert_eq!(
+        list.files
+            .iter()
+            .find(|f| f.path == "image.bin")
+            .unwrap()
+            .binary,
+        Some(true)
+    );
+    assert_eq!(
+        list.files
+            .iter()
+            .find(|f| f.path == "empty.txt")
+            .unwrap()
+            .binary,
+        Some(false)
+    );
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let entry = saved["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|turn| turn["runId"] == "binary-run")
+        .unwrap();
+    assert_eq!(entry["binaryStats"], true);
+    assert_eq!(fx.list(DiffScope::Turn).await.files, list.files);
+}
+
+#[tokio::test]
 async fn staged_and_unstaged_use_the_real_index_boundary() {
     let fx = Fixture::new();
     write(&fx.repo, "a.txt", "staged\n");
@@ -740,7 +792,7 @@ async fn rebuilt_turn_index_caches_binary_and_empty_file_stats() {
     let empty = first.files.iter().find(|f| f.path == "empty.txt").unwrap();
     assert_eq!(
         (empty.binary, empty.additions, empty.deletions),
-        (None, 0, 0)
+        (Some(false), 0, 0)
     );
     let index: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&index_path).unwrap()).unwrap();

@@ -21,8 +21,18 @@ import { observeResize } from "~/lib/observeResize";
 import { useWebT } from "../../../../i18n/index.ts";
 
 const EMPTY_DIRECTORY_OVERRIDES: Record<string, boolean> = {};
+const PREVIEW_FILE_LIMIT = 20;
 const VIRTUALIZE_AFTER_ROWS = 250;
 const ROW_OVERSCAN = 8;
+
+function fileChangeStatusKey(kind: string | undefined): "changedFiles.deleted" | "changedFiles.renamed" | null {
+  if (!kind) return null;
+  if (kind === "deleted" || kind === "delete") return "changedFiles.deleted";
+  if (kind === "renamed" || kind === "rename" || kind === "rename-pure" || kind === "rename-edit") {
+    return "changedFiles.renamed";
+  }
+  return null;
+}
 
 interface ChangedFileRow {
   node: TurnDiffTreeNode;
@@ -41,6 +51,7 @@ export const ChangedFilesCard = memo(function ChangedFilesCard(props: {
   onToggleAllDirectories: () => void;
   onOpenTurnDiff: (runId: RunId, filePath?: string) => void;
   onFileContextMenu?: ChangedFileContextMenuHandler | undefined;
+  reverted?: boolean | undefined;
 }) {
   const {
     runId,
@@ -51,11 +62,14 @@ export const ChangedFilesCard = memo(function ChangedFilesCard(props: {
     onToggleAllDirectories,
     onOpenTurnDiff,
     onFileContextMenu,
+    reverted = false,
   } = props;
   const webT = useWebT();
-  const previewFiles = files.slice(0, 200);
+  const [expandedRunId, setExpandedRunId] = useState<RunId | null>(null);
+  const expanded = expandedRunId === runId;
+  const previewFiles = files.slice(0, PREVIEW_FILE_LIMIT);
   const hiddenFileCount = Math.max(0, totals.count - previewFiles.length);
-  const hasDirectories = files.some((file) => /[/\\]/.test(file.path));
+  const hasDirectories = previewFiles.some((file) => /[/\\]/.test(file.path));
   const toggleFoldersLabel = allDirectoriesExpanded
     ? webT("changedFiles.collapseAllFolders")
     : webT("changedFiles.expandAllFolders");
@@ -66,28 +80,36 @@ export const ChangedFilesCard = memo(function ChangedFilesCard(props: {
     <div
       className="@container/changed-files mt-4 rounded-lg bg-secondary dark:bg-input/20"
       data-changed-files-card={runId}
-      data-changed-files-state="tree"
+      data-changed-files-state={expanded ? "tree" : "collapsed"}
     >
       <div
         data-changed-files-header=""
-        className="sticky top-2 z-10 flex min-h-7 items-center justify-between gap-2 rounded-t-lg bg-secondary px-3 py-2 dark:bg-background dark:bg-linear-to-b dark:from-input/20 dark:to-input/20"
+        className="sticky top-2 z-10 flex min-h-7 items-center gap-2 rounded-lg bg-secondary px-3 dark:bg-background dark:bg-linear-to-b dark:from-input/20 dark:to-input/20"
       >
-        <div className="flex min-w-0 items-center gap-x-3 text-left text-xs font-medium text-foreground">
-          <span>
+        <button
+          type="button"
+          data-changed-files-toggle={runId}
+          aria-expanded={expanded}
+          onClick={() => setExpandedRunId((current) => (current === runId ? null : runId))}
+          className="flex min-h-7 min-w-0 flex-1 items-center gap-2 text-left text-xs font-medium text-foreground"
+        >
+          <ChevronRightIcon aria-hidden="true" className={cn("size-3.5 shrink-0 text-muted-foreground/70 transition-transform", expanded && "rotate-90")} />
+          <span className={cn("truncate", reverted && "text-muted-foreground")}>
             {totals.count === 1
               ? webT("changedFiles.headerOne", { count: totals.count.toLocaleString() })
               : webT("changedFiles.headerOther", { count: totals.count.toLocaleString() })}
+            {reverted ? ` · ${webT("changedFiles.reverted")}` : ""}
           </span>
           {totals.additions !== undefined && totals.deletions !== undefined && hasNonZeroStat({ additions: totals.additions, deletions: totals.deletions }) && (
             <DiffStatLabel
               additions={totals.additions}
               deletions={totals.deletions}
               layout="inline"
-              className="text-xs leading-4"
+              className="ml-auto text-xs leading-4"
             />
           )}
-        </div>
-        <div className="flex shrink-0 items-center gap-1">
+        </button>
+        {expanded && <div className="flex shrink-0 items-center gap-1">
           {hasDirectories && (
             <Tooltip>
               <TooltipTrigger
@@ -131,9 +153,9 @@ export const ChangedFilesCard = memo(function ChangedFilesCard(props: {
             </TooltipTrigger>
             <TooltipPopup side="top">{openFullDiffLabel}</TooltipPopup>
           </Tooltip>
-        </div>
+        </div>}
       </div>
-      <div className="max-h-72 overflow-y-auto"><ChangedFilesTree
+      {expanded && <><div className="max-h-72 overflow-y-auto"><ChangedFilesTree
         key={`${runId}:${allDirectoriesExpanded}`}
         runId={runId}
         files={previewFiles}
@@ -148,14 +170,13 @@ export const ChangedFilesCard = memo(function ChangedFilesCard(props: {
             type="button"
             size="xs"
             variant="ghost-muted"
+            data-changed-files-show-all={runId}
             onClick={() => onOpenTurnDiff(runId, files[0]?.path)}
           >
-            {hiddenFileCount === 1
-              ? webT("changedFiles.moreFilesOne", { count: hiddenFileCount.toLocaleString() })
-              : webT("changedFiles.moreFilesOther", { count: hiddenFileCount.toLocaleString() })}
+            {webT("changedFiles.showAllFiles", { count: totals.count.toLocaleString() })}
           </Button>
         </div>
-      )}
+      )}</>}
     </div>
   );
 });
@@ -268,15 +289,26 @@ const ChangedFilesTree = memo(function ChangedFilesTree(props: {
         <span className="flex min-w-0 font-mono text-xs text-foreground/85 group-hover:text-foreground">
           <MiddleTruncate value={node.name} />
         </span>
-        {node.stat ? (
-          <span className="ml-auto shrink-0 font-mono text-xs tabular-nums">
-            <DiffStatLabel additions={node.stat.additions} deletions={node.stat.deletions} />
-          </span>
-        ) : node.binary ? (
-          <span data-changed-file-binary="" className="ml-auto shrink-0 font-mono text-xs text-muted-foreground">
-            {webT("changedFiles.binary")}
-          </span>
-        ) : null}
+        {(() => {
+          const statusKey = fileChangeStatusKey(node.changeKind);
+          if (!statusKey && !node.stat && !node.binary) return null;
+          return (
+            <span className="ml-auto flex shrink-0 items-center gap-2 font-mono text-xs tabular-nums">
+              {statusKey ? (
+                <span data-changed-file-status="" className="text-muted-foreground">
+                  {webT(statusKey)}
+                </span>
+              ) : null}
+              {node.binary ? (
+                <span data-changed-file-binary="" className="text-muted-foreground">
+                  {webT("changedFiles.binary")}
+                </span>
+              ) : node.stat ? (
+                <DiffStatLabel additions={node.stat.additions} deletions={node.stat.deletions} />
+              ) : null}
+            </span>
+          );
+        })()}
       </button>
     );
   };
