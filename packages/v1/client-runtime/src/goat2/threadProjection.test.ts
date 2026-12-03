@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import { COMMAND_OUTPUT_TAIL_UTF16, type LogLine, type ThreadCard, type TurnItem } from "@goat2/contracts-rs";
 import * as DateTime from "effect/DateTime";
+import { derivePendingThreadRequests } from "../state/threadRequests.ts";
 import { hasMissingPendingRequestCard } from "../state/threadPendingRequestCache.ts";
 import { getGoat2ProjectionFollowUpMode } from "./threadConfirmation.ts";
 import {
@@ -478,6 +479,30 @@ describe("Goat2ThreadState reducers and projectGoat2Thread", () => {
     expect(reset.lines).toEqual([]);
     expect(reset.toolOutput).toEqual({});
     expect(reset.resetCount).toBe(1);
+  });
+
+  it.each(["t-1", "goat2-remote:mac:t-1"])("matches host question items to opened requests in %s", (threadId) => {
+    const questions = [{ id: "color", header: "Color", question: "Which color?", multiSelect: true, options: [
+      { label: "Red", description: "Choose red." },
+      { label: "Green", description: "Choose green." },
+      { label: "Blue", description: "Choose blue." },
+    ] }];
+    const item: TurnItem = { ...baseItem("item-1"), status: "waiting", completedAt: null,
+      type: "user_input_request", requestId: "engine-request", questions };
+    let state = emptyThreadState(threadId);
+    state = applyItemStarted(state, { type: "item_started", subId: "s", threadId, item });
+    state = applyThreadEvent(state, { type: "thread_event", subId: "s", threadId,
+      line: makeLine(1, { type: "item.completed", runId: "run-1", item, engineLocator: null, v: 1, seq: 1, at: AT }) });
+    state = applyThreadEvent(state, { type: "thread_event", subId: "s", threadId,
+      line: makeLine(2, { type: "request.opened", requestId: "host-request", itemId: "item-1", runId: "run-1", kind: "question", summary: "Which color?", v: 1, seq: 2, at: AT }) });
+    const projection = projectGoat2Thread(state);
+    expect(derivePendingThreadRequests(projection).userInputs).toMatchObject([
+      { requestId: "host-request", questions },
+    ]);
+    expect(projection.turnItems.filter((entry) => entry.type === "user_input_request")).toHaveLength(1);
+    state = applyThreadEvent(state, { type: "thread_event", subId: "s", threadId,
+      line: makeLine(3, { type: "request.resolved", requestId: "host-request", outcome: "answered", answers: { color: "Green" }, v: 1, seq: 3, at: AT }) });
+    expect(derivePendingThreadRequests(projectGoat2Thread(state)).userInputs).toEqual([]);
   });
 
   it("marks synthesized GOAT 2 decision cards with the sentinel question id and disallows custom answers", async () => {

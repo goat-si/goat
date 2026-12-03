@@ -835,6 +835,17 @@ export function projectGoat2Thread(
   const activeRun = latestRunId !== null ? runs.get(latestRunId) : undefined;
   const activeRunId = activeRun !== undefined && (activeRun.status === "running" || activeRun.status === "waiting") ? activeRun.id : null;
 
+  // Engine items can carry a provider request id while request.opened assigns a host id.
+  // The host's itemId and runId bind the persisted item to the answerable request, including
+  // logs written before those ids were aligned. Do not match reused item ids across runs.
+  const requestForItem = (item: TurnItem, runId: string | null) => {
+    if (!isKnownTurnItem(item) || item.type !== "user_input_request") return undefined;
+    return [...requests.values()].findLast((req) =>
+      req.opened.itemId === item.id && req.opened.runId === runId &&
+      mapReqKind(req.opened.kind, req.opened.item) === "user_input",
+    );
+  };
+
   const projectedItems: Array<{ readonly item: OrchestrationV2TurnItem; readonly synthetic: boolean }> = [];
   const usedIds = new Set<string>();
   let maxOrdinal = -1;
@@ -851,7 +862,9 @@ export function projectGoat2Thread(
   for (const entry of timeline) {
     if (entry.kind === "completed") {
       const targetId = allocId(entry.item.id, entry.runId);
-      const projected = projectTurnItem(scopeRemoteTurnItem(targetId === entry.item.id ? entry.item : { ...entry.item, id: targetId }, threadId));
+      const matched = requestForItem(entry.item, entry.runId);
+      const source = matched && isKnownTurnItem(entry.item) && entry.item.type === "user_input_request" ? { ...entry.item, requestId: matched.opened.requestId } : entry.item;
+      const projected = projectTurnItem(scopeRemoteTurnItem(targetId === source.id ? source : { ...source, id: targetId }, threadId));
       if (projected === null) continue;
       const out = state.toolOutput[entry.item.id];
       const outMatches = out !== undefined && (out.finishedRunId === entry.runId || (out.finishedRunId === undefined && entry.runId === latestRunId));
@@ -880,7 +893,8 @@ export function projectGoat2Thread(
   for (const [rawId, rItem] of Object.entries(state.running)) {
     const targetId = allocId(rawId, rItem.runId ?? activeRunId);
     const liveText = state.streaming[rawId];
-    let enriched: TurnItem = targetId === rItem.id ? rItem : { ...rItem, id: targetId };
+    const matched = requestForItem(rItem, rItem.runId ?? activeRunId);
+    let enriched: TurnItem = matched && isKnownTurnItem(rItem) && rItem.type === "user_input_request" ? { ...rItem, id: targetId, requestId: matched.opened.requestId } : targetId === rItem.id ? rItem : { ...rItem, id: targetId };
     if (liveText !== undefined && isKnownTurnItem(enriched)) {
       if (enriched.type === "assistant_message" || enriched.type === "reasoning") { enriched = { ...enriched, text: liveText, streaming: true }; handledStreaming.add(rawId); }
       else if (enriched.type === "proposed_plan") { enriched = { ...enriched, markdown: liveText, streaming: true }; handledStreaming.add(rawId); }

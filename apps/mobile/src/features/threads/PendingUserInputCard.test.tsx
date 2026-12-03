@@ -70,7 +70,7 @@ vi.mock("@react-navigation/native", () => ({
 
 import { PendingUserInputCard } from "./PendingUserInputCard";
 
-function setup(questionMarkdown: string) {
+function setup(questionMarkdown: string, options: PendingUserInput["questions"][number]["options"] = [], multiSelect = false, selected: string[] = []) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   harness.navigate = [];
   harness.openedUrls = [];
@@ -83,7 +83,8 @@ function setup(questionMarkdown: string) {
         id: "question-1",
         header: "Review",
         question: questionMarkdown,
-        options: [],
+        options,
+        multiSelect,
         allowCustomAnswer: false,
       },
     ],
@@ -106,7 +107,7 @@ function setup(questionMarkdown: string) {
         drafts={{}}
         answers={null}
         respondingUserInputId={null}
-        onSelectOption={() => {}}
+        onSelectOption={(_request, _question, value) => selected.push(value)}
         onChangeCustomAnswer={() => {}}
         onSubmit={async () => {}}
         onDismiss={async () => {}}
@@ -114,6 +115,7 @@ function setup(questionMarkdown: string) {
     ),
   );
   return {
+    container,
     async pressLink(label: string) {
       const link = [...container.querySelectorAll("button")].find(
         (button) => button.textContent === label,
@@ -139,4 +141,23 @@ it("opens a workspace file link in a question in the thread's file viewer", asyn
       { environmentId: "env-1", threadId: "thread-1", path: ["docs", "probe.md"], line: "12" },
     ],
   ]);
+});
+
+
+it("renders question choices with descriptions and selects their labels", () => {
+  const selected: string[] = [];
+  using screen = setup("Which color?", [
+    { label: "Red", description: "Choose red." },
+    { label: "Green", description: "Choose green." },
+    { label: "Blue", description: "Choose blue." },
+  ], true, selected);
+  expect(screen.container.textContent).toContain("Review");
+  for (const color of ["Red", "Green", "Blue"]) {
+    const option = [...screen.container.querySelectorAll("div")].find((el) =>
+      el.textContent === `${color}Choose ${color.toLowerCase()}.` && el.onclick !== null,
+    );
+    expect(option).toBeDefined();
+    act(() => (option as HTMLElement).click());
+  }
+  expect(selected).toEqual(["Red", "Green", "Blue"]);
 });
