@@ -5,7 +5,7 @@
 // without a project sends no cwd. The host's projects (subscribe_projects) are published here by thread mode, so v1's
 // useProjects (seam state/entities) lists them with the scratch project.
 import type { EnvironmentProject } from "@goat/client-runtime/state/models";
-import { OrchestrationProjectShell, type ModelSelection, type ProjectId, type ScopedProjectRef, type ThreadId } from "@goat/contracts";
+import { EnvironmentId, OrchestrationProjectShell, type ModelSelection, type ProjectId, type ScopedProjectRef, type ThreadId } from "@goat/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { useSyncExternalStore } from "react";
@@ -26,13 +26,16 @@ const decodeProject = Schema.decodeUnknownSync(Schema.toCodecJson(OrchestrationP
 const decodeProjectOption = Schema.decodeUnknownOption(Schema.toCodecJson(OrchestrationProjectShell));
 
 /** Decodes active host projects into v1 EnvironmentProjects without importing sidebarProjects (avoids circular hook deps). */
-function decodeHostProjects(projects: ReadonlyArray<WireProject>): ReadonlyArray<EnvironmentProject> {
+function decodeHostProjects(
+  projects: ReadonlyArray<WireProject>,
+  environmentId: EnvironmentId = GOAT2_ENVIRONMENT_ID,
+): ReadonlyArray<EnvironmentProject> {
   const out: EnvironmentProject[] = [];
   for (const project of projects) {
     if (project.archivedAt || project.deletedAt) continue;
     const decoded = decodeProjectOption(normalizeWireProject(project));
     if (Option.isNone(decoded)) continue;
-    out.push({ ...decoded.value, environmentId: GOAT2_ENVIRONMENT_ID });
+    out.push({ ...decoded.value, environmentId });
   }
   return out;
 }
@@ -161,15 +164,29 @@ export function clearRemoteNewThreadOptions(machine: MachineRef) {
 }
 
 let listed: { from: ReadonlyArray<WireProject>; projects: ReadonlyArray<EnvironmentProject> } | null = null;
-let draftListed: { from: ReadonlyArray<WireProject>; projects: ReadonlyArray<EnvironmentProject> } | null = null;
+let draftListed: { from: ReadonlyArray<WireProject>; environmentId: EnvironmentId; projects: ReadonlyArray<EnvironmentProject> } | null = null;
+/** The v1 environment id for the active new-thread draft: the remote machine's nodeId when targeting another machine, else local. */
+export function draftEnvironmentId(s: Pick<NewThreadDraftState, "machine"> = state): EnvironmentId {
+  return s.machine ? EnvironmentId.make(s.machine.nodeId) : GOAT2_ENVIRONMENT_ID;
+}
+/** Resolves the MachineRef for a non-local EnvironmentId (for remote list_refs). */
+export function remoteMachineForEnvironment(environmentId: EnvironmentId): MachineRef | null {
+  if (environmentId === GOAT2_ENVIRONMENT_ID) return null;
+  if (state.machine?.nodeId === environmentId) return state.machine;
+  return { nodeId: environmentId, name: environmentId };
+}
 /** v1's project list for GOAT 2: the host's projects, then the no-project folder. */
 export function listedProjects(): ReadonlyArray<EnvironmentProject> {
-  if (listed?.from !== localProjects) listed = { from: localProjects, projects: [...decodeHostProjects(localProjects), GOAT2_SCRATCH_PROJECT] };
+  if (listed?.from !== localProjects) listed = { from: localProjects, projects: [...decodeHostProjects(localProjects, GOAT2_ENVIRONMENT_ID), GOAT2_SCRATCH_PROJECT] };
   return listed.projects;
 }
 export function draftProjects(s: NewThreadDraftState = state): ReadonlyArray<EnvironmentProject> {
+  const environmentId = draftEnvironmentId(s);
   if (!s.machine && s.hostProjects === localProjects) return listedProjects();
-  if (draftListed?.from !== s.hostProjects) draftListed = { from: s.hostProjects, projects: [...decodeHostProjects(s.hostProjects), GOAT2_SCRATCH_PROJECT] };
+  if (draftListed?.from !== s.hostProjects || draftListed.environmentId !== environmentId) {
+    const scratch = environmentId === GOAT2_ENVIRONMENT_ID ? GOAT2_SCRATCH_PROJECT : { ...GOAT2_SCRATCH_PROJECT, environmentId };
+    draftListed = { from: s.hostProjects, environmentId, projects: [...decodeHostProjects(s.hostProjects, environmentId), scratch] };
+  }
   return draftListed.projects;
 }
 export function useListedProjects(): ReadonlyArray<EnvironmentProject> {
@@ -226,7 +243,7 @@ export function chooseNewThreadEnvMode(envMode: "local" | "worktree") {
   setNewThreadWorkspace({
     envMode,
     startFromOrigin: resolveNewDraftStartFromOrigin({ envMode, newWorktreesStartFromOrigin }),
-    ...(envMode === "worktree" ? { worktreePath: null } : {}),
+    ...(envMode === "worktree" ? { worktreePath: null } : state.machine ? { branch: null, worktreePath: null } : {}),
   });
 }
 /** v1 drops the draft after a send: the next new thread starts from the project's default workspace mode again, and its
@@ -290,7 +307,7 @@ export function newThreadDraftSession() {
 function buildSession() {
   const project = newThreadProject();
   // No thread exists yet: the draft's own id stands in for v1's draft thread id (toast.tsx routes a draft by it).
-  return { environmentId: GOAT2_ENVIRONMENT_ID, threadId: GOAT2_NEW_THREAD_DRAFT_ID as ThreadId, projectId: project.id, logicalProjectKey: state.logicalProjectKey ?? project.id, promotedTo: null, ...state.workspace, sshDestination: null };
+  return { environmentId: draftEnvironmentId(state), threadId: GOAT2_NEW_THREAD_DRAFT_ID as ThreadId, projectId: project.id, logicalProjectKey: state.logicalProjectKey ?? project.id, promotedTo: null, ...state.workspace, sshDestination: null };
 }
 /** The new thread's project default model (v1 applies a project's default to a fresh draft, useHandleNewThread.ts:507-513). */
 export function newThreadDefaultModel(s: NewThreadDraftState = state): ModelSelection | null {
@@ -304,7 +321,8 @@ export function newThreadWorkspaceStrategy(s: NewThreadDraftState = state): Work
   const { envMode, branch, worktreePath, startFromOrigin } = s.workspace;
   // A branch already checked out in a worktree keeps that worktree (v1 resolveDraftEnvModeAfterBranchChange).
   if (worktreePath !== null) return { type: "existing_worktree", worktreePath, ...(branch !== null ? { branch } : {}) };
-  // Until the picker resolves a listed ref (or for a remote draft without a picker), HEAD means the current branch.
+  // Until the picker resolves a listed ref (or when remote refs are unavailable), HEAD means the current branch.
   if (envMode === "worktree") return { type: "worktree", baseRef: branch ?? "HEAD", startFromOrigin };
+  if (s.machine) return undefined;
   return branch === null ? undefined : { type: "root", branch };
 }

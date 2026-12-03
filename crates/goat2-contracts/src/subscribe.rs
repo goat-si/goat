@@ -2048,6 +2048,15 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "u32", range(min = 1, max = 200))]
         limit: Option<u32>,
+        /// Target peer machine; omit (or name this machine) to list refs locally.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Read a folder's local Git status and optional linked PR summary (P3-G; v1 `vcs.status`,
     /// `packages/contracts/src/git.ts:109-112,216-265` @ 916b5ccc1b2). Answer: `command_result`
@@ -7333,6 +7342,7 @@ type ListRefsFields = (
     Option<crate::VcsRefKind>,
     Option<bool>,
     Option<u32>,
+    Option<crate::MachineRef>,
 );
 /// `list_refs` is closed like the frames above, and `limit` must be 1..=200 (v1 git.ts:153-155).
 fn closed_list_refs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ListRefsFields, D::Error> {
@@ -7356,6 +7366,8 @@ fn closed_list_refs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ListRefsFi
         refresh: Option<bool>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         limit: Option<u32>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
     }
     let invalid = || serde::de::Error::custom("invalid client frame");
     let r = Raw::deserialize(d).map_err(|_| invalid())?;
@@ -7374,6 +7386,7 @@ fn closed_list_refs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ListRefsFi
         r.ref_kind,
         r.refresh,
         r.limit,
+        r.machine,
     ))
 }
 

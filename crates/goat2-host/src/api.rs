@@ -716,6 +716,17 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> crate::mcp::remote_dispatch::PeerRpcResponse {
         self.handle_peer_rpc(peer, request).await
     }
+    /// List Git refs on a remote peer machine (`list_refs` with `machine`).
+    async fn remote_list_refs(
+        &self,
+        _machine: &goat2_contracts::MachineRef,
+        _request: crate::vcs_refs::ListRefsRequest,
+    ) -> Result<goat2_contracts::VcsListRefsResult, CommandError> {
+        Err(command_error(
+            Reason::NotAvailable,
+            "Remote branch listing is not available on this host",
+        ))
+    }
 }
 
 // ---------------------------------------------------------------- MCP

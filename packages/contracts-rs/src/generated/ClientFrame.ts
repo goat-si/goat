@@ -338,7 +338,11 @@ includeMatchingRemoteRefs?: boolean, refKind?: VcsRefKind, refresh?: boolean,
 /**
  * 1..=200 (v1 `GIT_LIST_BRANCHES_MAX_LIMIT`); 100 when absent.
  */
-limit?: number, } | { "type": "git_status", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId,
+limit?: number,
+/**
+ * Target peer machine; omit (or name this machine) to list refs locally.
+ */
+machine?: MachineRef, } | { "type": "git_status", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId,
 /**
  * When true, also consult the linked/open PR for the current branch (default false: zero
  * forge I/O on passive status reads).

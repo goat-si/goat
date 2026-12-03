@@ -739,7 +739,9 @@ mod tests;
 
 /// Takes a `list_refs` frame apart; any other frame comes back untouched.
 #[allow(clippy::result_large_err)]
-pub fn take_frame(frame: ClientFrame) -> Result<(String, ListRefsRequest), ClientFrame> {
+pub fn take_frame(
+    frame: ClientFrame,
+) -> Result<(String, Option<goat2_contracts::MachineRef>, ListRefsRequest), ClientFrame> {
     match frame {
         ClientFrame::ListRefs {
             req_id,
@@ -749,11 +751,13 @@ pub fn take_frame(frame: ClientFrame) -> Result<(String, ListRefsRequest), Clien
             include_matching_remote_refs,
             ref_kind,
             limit,
+            machine,
             // Every call reads the repository now (no snapshot cache), so refresh changes nothing.
             refresh: _,
             client_request_id: _,
         } => Ok((
             req_id,
+            machine,
             ListRefsRequest {
                 cwd: cwd.as_str().to_owned(),
                 query: query.map(|q| q.as_str().to_owned()),
@@ -786,7 +790,29 @@ pub async fn reply(req_id: String, request: ListRefsRequest) -> HostFrame {
     }
 }
 
-fn error_reply(error: &ListRefsError) -> CommandError {
+/// Answers one `list_refs` frame either locally or via the target peer machine.
+pub async fn reply_for_host(
+    host: &dyn crate::api::WsHost,
+    req_id: String,
+    machine: Option<goat2_contracts::MachineRef>,
+    request: ListRefsRequest,
+) -> HostFrame {
+    let Some(machine) = machine else {
+        return reply(req_id, request).await;
+    };
+    match host.remote_list_refs(&machine, request).await {
+        Ok(list) => HostFrame::command_ok(
+            req_id,
+            CommandValue {
+                list_refs: Some(list),
+                ..Default::default()
+            },
+        ),
+        Err(error) => HostFrame::command_err(req_id, error),
+    }
+}
+
+pub(crate) fn error_reply(error: &ListRefsError) -> CommandError {
     let reason = match error {
         ListRefsError::RelativeCwd => Reason::InvalidRequest,
         ListRefsError::Spawn(e) if e.kind() == std::io::ErrorKind::NotFound => {

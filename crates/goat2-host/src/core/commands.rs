@@ -7715,6 +7715,13 @@ impl WsHost for Host {
     fn reconcile_remote_card_holds(&self, links: &Arc<crate::pen_links::PenLinks>) {
         self.inner.remote_dispatch.reconcile_card_holds(links);
     }
+    async fn remote_list_refs(
+        &self,
+        machine: &goat2_contracts::MachineRef,
+        request: crate::vcs_refs::ListRefsRequest,
+    ) -> Result<goat2_contracts::VcsListRefsResult, CommandError> {
+        crate::mcp::remote_dispatch::ui_list_refs(self, machine, request).await
+    }
     fn ui_token(&self) -> String {
         self.inner.opts.ui_token.clone()
     }

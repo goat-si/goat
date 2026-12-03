@@ -1242,6 +1242,17 @@ export const client_frame__list_refs_minimal = {
   "type": "list_refs"
 } satisfies ClientFrame;
 
+export const client_frame__list_refs_remote = {
+  "clientRequestId": "c",
+  "cwd": "/remote/repo",
+  "machine": {
+    "name": "Mac Studio",
+    "nodeId": "7c1e2b84-5d3a-4f0e-9b61-2a9f0c4d8e13"
+  },
+  "reqId": "r",
+  "type": "list_refs"
+} satisfies ClientFrame;
+
 export const client_frame__list_scheduled_tasks = {
   "clientRequestId": "creq-sched-list-1",
   "projectId": "proj_1",
