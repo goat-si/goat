@@ -1476,17 +1476,6 @@ impl Providers {
                 if next.driver == ACP_REGISTRY {
                     self.forget_registry_sign_in(&mut state, &next);
                 }
-            } else if state
-                .probes
-                .get(&next.instance_id)
-                .is_none_or(|p| p.status == ServerProviderState::Disabled)
-            {
-                // Turned back on, or new: listed as being checked until its probe lands (a
-                // frame is the whole list, so the row must not vanish meanwhile).
-                state.probes.insert(
-                    next.instance_id.clone(),
-                    status_only(ServerProviderState::Warning, CHECKING),
-                );
             }
         }
         self.publish(host);
@@ -2067,6 +2056,18 @@ fn invalidate_probes(state: &mut State, instance_id: &str) {
         *generation
     };
     state.row_gens.insert(instance_id.to_owned(), generation);
+    // A row from the previous settings cannot describe the new configuration, even if
+    // the old probe had already finished. Keep a visible checking row until a new probe lands.
+    if state
+        .instances
+        .iter()
+        .any(|i| i.instance_id == instance_id && i.enabled)
+    {
+        state.probes.insert(
+            instance_id.to_owned(),
+            status_only(ServerProviderState::Warning, CHECKING),
+        );
+    }
     // The rate limits were the old settings' account (another home, environment or sign-in).
     forget_usage(state, instance_id);
 }
@@ -2421,9 +2422,9 @@ impl Providers {
             reason: Some("the selected provider does not support Plan mode".into()),
         };
         let deadline = tokio::time::Instant::now() + within;
-        let mut started = false;
+        let mut started_generation = None;
         loop {
-            {
+            let row_generation = {
                 let state = self.state.lock().expect("providers");
                 let Some(instance) = state
                     .instances
@@ -2452,9 +2453,10 @@ impl Providers {
                             plan_mode_support(&instance.driver, factory.as_ref(), probe, enabled)
                         });
                 }
-            }
-            if !started {
-                started = true;
+                state.row_gens.get(id.as_str()).copied().unwrap_or(0)
+            };
+            if started_generation != Some(row_generation) {
+                started_generation = Some(row_generation);
                 let probing = host.clone();
                 let id = id.to_string();
                 let task = tokio::spawn(async move {
@@ -3049,6 +3051,180 @@ mod busy_state_tests {
 #[cfg(test)]
 mod model_elsewhere_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn plan_support_reprobes_after_settings_change_and_discards_old_probe() {
+        use crate::api::WsHost;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let fake = FakeEngine::new(FakeScript::default());
+        fake.set_supports_plan_mode(true);
+        fake.set_probe(Err(EngineError::Unavailable("old error".into())));
+        let mut options =
+            crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into());
+        options.plan_mode_enabled = true;
+        let host = Host::open(
+            options,
+            Arc::new(store),
+            Arc::new(fake.clone()),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        let providers = &host.inner.providers;
+        let id = ProviderInstanceId::new("codex");
+        providers.refresh(&host, Some("codex")).await.unwrap();
+        assert!(
+            providers
+                .instance_plan_mode_now(&id, true)
+                .reason
+                .unwrap()
+                .contains("old error")
+        );
+        let update = |name: &str| {
+            providers
+                .set_instance(
+                    &host,
+                    ProviderInstance {
+                        instance_id: "codex".into(),
+                        driver: "codex".into(),
+                        enabled: true,
+                        display_name: Some(name.into()),
+                        ..Default::default()
+                    },
+                    &Default::default(),
+                    &[],
+                )
+                .unwrap()
+        };
+        fake.set_probe(Ok(serde_json::from_value(serde_json::json!({"installed":true,"version":"1.0.0","status":"ready","auth":{"status":"authenticated","type":"chatgpt"},"models":[],"checkedAt":"2026-11-29T00:00:00Z"})).unwrap()));
+        update("corrected");
+        assert!(!providers.instance_plan_mode_now(&id, true).supported);
+        assert!(
+            providers
+                .instance_plan_mode_within(&host, &id, true, Duration::from_secs(5))
+                .await
+                .supported
+        );
+
+        let hold = fake.hold_probes();
+        let before = fake.probes();
+        let probing = host.clone();
+        let old = tokio::spawn(async move {
+            probing
+                .inner
+                .providers
+                .refresh(&probing, Some("codex"))
+                .await
+                .unwrap()
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.probes() == before {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("old probe started");
+        update("changed again");
+        assert!(!providers.instance_plan_mode_now(&id, true).supported);
+        hold.release();
+        old.await.unwrap();
+        assert!(
+            !providers.instance_plan_mode_now(&id, true).supported,
+            "old probe applied after settings changed"
+        );
+        assert!(
+            providers
+                .instance_plan_mode_within(&host, &id, true, Duration::from_secs(5))
+                .await
+                .supported
+        );
+
+        let hold = fake.hold_probes();
+        let before = fake.probes();
+        let update_command = serde_json::json!({"type":"set_provider_instance","reqId":"r","clientRequestId":"update-provider","instanceId":"codex","driver":"codex","enabled":true,"displayName":"command update"});
+        host.command(serde_json::from_value(update_command).unwrap())
+            .await
+            .unwrap();
+        let plan_host = host.clone();
+        let mut plan = tokio::spawn(async move {
+            let command = serde_json::json!({"type":"start_thread","reqId":"r","clientRequestId":"plan-after-update","kind":"user","interactionMode":"plan","modelSelection":{"instanceId":"codex","model":"m"}});
+            plan_host
+                .command(serde_json::from_value(command).unwrap())
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.probes() == before {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("new configuration probe started");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut plan)
+                .await
+                .is_err(),
+            "Plan command admitted before the new probe"
+        );
+        let ordinary = serde_json::json!({"type":"start_thread","reqId":"r","clientRequestId":"ordinary-during-probe","kind":"user","modelSelection":{"instanceId":"codex","model":"m"}});
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            host.command(serde_json::from_value(ordinary).unwrap()),
+        )
+        .await
+        .expect("unrelated command blocked")
+        .unwrap();
+        hold.release();
+        assert!(plan.await.unwrap().is_ok());
+
+        // A settings change during the wait must launch a probe for the new settings;
+        // releasing the older probe alone must not complete admission.
+        update("wait starts");
+        let old_hold = fake.hold_probes();
+        let before = fake.probes();
+        let waiting = host.clone();
+        let mut result = tokio::spawn(async move {
+            waiting
+                .inner
+                .providers
+                .instance_plan_mode_within(
+                    &waiting,
+                    &ProviderInstanceId::new("codex"),
+                    true,
+                    Duration::from_secs(5),
+                )
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.probes() == before {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("first waiting probe started");
+        let new_hold = fake.hold_probes();
+        let before = fake.probes();
+        update("changed while waiting");
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while fake.probes() == before {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("updated configuration probe started");
+        old_hold.release();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut result)
+                .await
+                .is_err()
+        );
+        new_hold.release();
+        assert!(result.await.unwrap().supported);
+        host.shutdown().await;
+    }
 
     #[tokio::test]
     async fn plan_support_waits_for_probe_and_reports_timeout_and_error() {
