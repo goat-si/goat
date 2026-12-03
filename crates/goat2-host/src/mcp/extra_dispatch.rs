@@ -4624,6 +4624,7 @@ async fn handle_ssh_thread_launch(host: &Host, caller: &Caller, args: Value) -> 
         return invalid_params("title must not be empty.");
     }
     let launch_args = ThreadLaunchArgs {
+        interaction_mode: None,
         title: args.title,
         host: Some(args.host),
         project_id: None,
@@ -9550,11 +9551,12 @@ mod tests {
         cwd: &str,
         runtime_mode: RuntimeMode,
         options: Option<Vec<goat2_contracts::ProviderOptionSelection>>,
+        interaction_mode: Option<goat2_contracts::ProviderInteractionMode>,
     ) -> (ThreadId, Caller) {
         let id = host
             .command(ClientFrame::StartThread {
                 context_records: None,
-                interaction_mode: None,
+                interaction_mode,
                 attachments: None,
                 machine: None,
                 req_id: "r".into(),
@@ -9836,6 +9838,7 @@ mod tests {
     async fn plan_mode_hard_refuses_cua_and_write_actions_with_plan_mode_read_only() {
         let desk = Arc::new(HostDesk::default());
         let (host, codex, dir) = make_host_with_desk(Some(desk)).await;
+        codex.set_supports_plan_mode(true);
         let cwd = dir.path().display().to_string();
         let plan_opts = Some(vec![goat2_contracts::ProviderOptionSelection {
             id: "interactionMode".to_owned(),
@@ -9848,6 +9851,7 @@ mod tests {
             &cwd,
             RuntimeMode::FullAccess,
             plan_opts,
+            Some(goat2_contracts::ProviderInteractionMode::Plan),
         )
         .await;
 
@@ -9900,7 +9904,7 @@ mod tests {
             "read-only pull_request.list should succeed in Plan mode: {pr_list:?}"
         );
 
-        // `planMode: true` flag option and `agent: "plan"` also hard-refuse CUA and writes.
+        // Explicit Plan remains read-only alongside legacy provider options.
         let (_tid2, caller2) = start_thread_with_options(
             &host,
             &codex,
@@ -9911,6 +9915,7 @@ mod tests {
                 id: "planMode".to_owned(),
                 value: goat2_contracts::ProviderOptionSelectionValue::Flag(true),
             }]),
+            Some(goat2_contracts::ProviderInteractionMode::Plan),
         )
         .await;
         let cua_plan = handle_host(
@@ -9933,6 +9938,7 @@ mod tests {
 
         // Forward-compatible `RuntimeMode::Unknown("plan")` card is also detected as Plan mode.
         let mut unknown_plan_card = host.store().card(&tid).unwrap();
+        unknown_plan_card.engine.interaction_mode = None;
         unknown_plan_card.engine.model_selection.options = None;
         unknown_plan_card.engine.runtime_mode = RuntimeMode::Unknown("plan".to_owned());
         assert!(crate::core::is_plan_mode_card(&unknown_plan_card));
@@ -10105,8 +10111,317 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn plan_parent_without_legacy_options_delegates_plan_task() {
+        let (host, codex, dir) = make_host_with_desk(None).await;
+        codex.set_supports_plan_mode(true);
+        let (tid, caller) = start_thread_with_options(
+            &host,
+            &codex,
+            "plan-inheritance",
+            &dir.path().display().to_string(),
+            RuntimeMode::FullAccess,
+            None,
+            None,
+        )
+        .await;
+        host.command(ClientFrame::ChangeThread {
+            req_id: "r".into(),
+            client_request_id: "plan-inheritance-change".into(),
+            thread_id: tid.clone(),
+            model_selection: None,
+            runtime_mode: None,
+            interaction_mode: Some(goat2_contracts::ProviderInteractionMode::Plan),
+            follow_up_mode: None,
+        })
+        .await
+        .unwrap();
+        let service = crate::mcp::Service::for_test(Arc::new(host.clone()));
+        let breaker = crate::mcp::circuit_breaker::McpCircuitBreaker::new(
+            crate::mcp::circuit_breaker::CircuitBreakerConfig::default(),
+        )
+        .unwrap();
+        let grant = crate::api::McpGrant {
+            thread_id: tid,
+            process_generation: caller.process_generation,
+            host_generation: 1,
+            screen_capable: true,
+            driver_kind: Some("codex".into()),
+            provider_instance_id: Some("codex".into()),
+            code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
+        };
+        let result = service
+            .call(
+                &breaker,
+                grant.clone(),
+                "task.create",
+                json!({
+                    "task": "research", "mode": "async", "clientRequestId": "plan-inheritance-task"
+                }),
+            )
+            .await;
+        let SurfaceResult::Ok { value, .. } = result else {
+            panic!("delegation failed: {result:?}")
+        };
+        let id = value["childThreadId"]
+            .as_str()
+            .or_else(|| value["started"]["childThreadId"].as_str())
+            .unwrap();
+        assert_eq!(
+            host.store()
+                .card(&ThreadId::new(id))
+                .unwrap()
+                .engine
+                .interaction_mode,
+            Some(goat2_contracts::ProviderInteractionMode::Plan)
+        );
+        let launched = service
+            .call(
+                &breaker,
+                grant.clone(),
+                "thread.launch",
+                json!({
+                    "title": "plan launch", "clientRequestId": "plan-inheritance-launch"
+                }),
+            )
+            .await;
+        let SurfaceResult::Ok { value, .. } = launched else {
+            panic!("launch failed: {launched:?}")
+        };
+        let launched_id = value["threadId"].as_str().unwrap();
+        assert_eq!(
+            host.store()
+                .card(&ThreadId::new(launched_id))
+                .unwrap()
+                .engine
+                .interaction_mode,
+            Some(goat2_contracts::ProviderInteractionMode::Plan)
+        );
+        for (path, args) in [
+            (
+                "task.create",
+                json!({"task":"escape", "interactionMode":"default", "clientRequestId":"plan-default-task"}),
+            ),
+            (
+                "thread.launch",
+                json!({"title":"escape", "interactionMode":"default", "clientRequestId":"plan-default-launch"}),
+            ),
+        ] {
+            let result = service.call(&breaker, grant.clone(), path, args).await;
+            assert!(
+                matches!(result, SurfaceResult::Error { ref error }
+                if error.code == ErrorCode::PermissionDenied && error.reason == "interaction_mode_escalation_denied"),
+                "{path}: {result:?}"
+            );
+        }
+        for (path, args) in [
+            (
+                "task.create",
+                json!({"task":"remote", "host":"older-peer", "clientRequestId":"remote-plan-parent-task"}),
+            ),
+            (
+                "thread.launch",
+                json!({"title":"remote", "host":"older-peer", "clientRequestId":"remote-plan-parent-launch"}),
+            ),
+        ] {
+            let result = service.call(&breaker, grant.clone(), path, args).await;
+            assert!(
+                matches!(result, SurfaceResult::Error { ref error }
+                if error.code == ErrorCode::PermissionDenied && error.reason == "not_allowed"),
+                "{path}: {result:?}"
+            );
+        }
+        let (default_tid, default_caller) = start_thread_with_options(
+            &host,
+            &codex,
+            "default-inheritance",
+            &dir.path().display().to_string(),
+            RuntimeMode::FullAccess,
+            None,
+            None,
+        )
+        .await;
+        let default_grant = crate::api::McpGrant {
+            thread_id: default_tid,
+            process_generation: default_caller.process_generation,
+            ..grant.clone()
+        };
+        for (mode, expected, suffix) in [
+            (
+                None,
+                goat2_contracts::ProviderInteractionMode::Default,
+                "default",
+            ),
+            (
+                Some("inherit"),
+                goat2_contracts::ProviderInteractionMode::Default,
+                "inherit",
+            ),
+            (
+                Some("plan"),
+                goat2_contracts::ProviderInteractionMode::Plan,
+                "plan",
+            ),
+        ] {
+            let mut args =
+                json!({"task":"research", "clientRequestId":format!("default-task-{suffix}")});
+            if let Some(mode) = mode {
+                args["interactionMode"] = json!(mode);
+            }
+            let result = service
+                .call(&breaker, default_grant.clone(), "task.create", args)
+                .await;
+            let SurfaceResult::Ok { value, .. } = result else {
+                panic!("task {suffix}: {result:?}")
+            };
+            let id = value["childThreadId"]
+                .as_str()
+                .or_else(|| value["started"]["childThreadId"].as_str())
+                .unwrap();
+            assert_eq!(
+                host.store()
+                    .card(&ThreadId::new(id))
+                    .unwrap()
+                    .engine
+                    .interaction_mode,
+                Some(expected.clone())
+            );
+            if mode == Some("inherit") {
+                continue;
+            }
+            let mut args =
+                json!({"title":"research", "clientRequestId":format!("default-launch-{suffix}")});
+            if let Some(mode) = mode {
+                args["interactionMode"] = json!(mode);
+            }
+            let result = service
+                .call(&breaker, default_grant.clone(), "thread.launch", args)
+                .await;
+            let SurfaceResult::Ok { value, .. } = result else {
+                panic!("launch {suffix}: {result:?}")
+            };
+            assert_eq!(
+                host.store()
+                    .card(&ThreadId::new(value["threadId"].as_str().unwrap()))
+                    .unwrap()
+                    .engine
+                    .interaction_mode,
+                Some(expected)
+            );
+        }
+        host.command(ClientFrame::ChangeThread {
+            req_id: "r".into(),
+            client_request_id: "default-with-plan-option".into(),
+            thread_id: default_grant.thread_id.clone(),
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-6.1-terra".into(),
+                options: Some(vec![goat2_contracts::ProviderOptionSelection {
+                    id: "interactionMode".into(),
+                    value: goat2_contracts::ProviderOptionSelectionValue::Text("plan".into()),
+                }]),
+            }),
+            runtime_mode: None,
+            interaction_mode: Some(goat2_contracts::ProviderInteractionMode::Default),
+            follow_up_mode: None,
+        })
+        .await
+        .unwrap();
+        let result = service
+            .call(
+                &breaker,
+                default_grant.clone(),
+                "task.create",
+                json!({
+                    "task":"remain default", "clientRequestId":"default-no-inference"
+                }),
+            )
+            .await;
+        let SurfaceResult::Ok { value, .. } = result else {
+            panic!("default task: {result:?}")
+        };
+        let id = value["childThreadId"]
+            .as_str()
+            .or_else(|| value["started"]["childThreadId"].as_str())
+            .unwrap();
+        assert_eq!(
+            host.store()
+                .card(&ThreadId::new(id))
+                .unwrap()
+                .engine
+                .interaction_mode,
+            Some(goat2_contracts::ProviderInteractionMode::Default)
+        );
+        let (auto_tid, auto_caller) = start_thread_with_options(
+            &host,
+            &codex,
+            "auto-remote",
+            &dir.path().display().to_string(),
+            RuntimeMode::Auto,
+            None,
+            None,
+        )
+        .await;
+        let auto_grant = crate::api::McpGrant {
+            thread_id: auto_tid,
+            process_generation: auto_caller.process_generation,
+            ..grant.clone()
+        };
+        let remote = service
+            .call(
+                &breaker,
+                auto_grant.clone(),
+                "task.create",
+                json!({
+                    "task":"remote", "host":"peer", "clientRequestId":"remote-auto-refused"
+                }),
+            )
+            .await;
+        assert!(
+            matches!(remote, SurfaceResult::Error { ref error }
+            if error.code == ErrorCode::PermissionDenied && error.reason == "not_allowed"),
+            "{remote:?}"
+        );
+        let remote_launch = service
+            .call(
+                &breaker,
+                auto_grant,
+                "thread.launch",
+                json!({
+                    "title":"remote", "host":"peer", "clientRequestId":"remote-auto-launch-refused"
+                }),
+            )
+            .await;
+        assert!(
+            matches!(remote_launch, SurfaceResult::Error { ref error }
+            if error.code == ErrorCode::PermissionDenied && error.reason == "not_allowed"),
+            "{remote_launch:?}"
+        );
+        codex.set_supports_plan_mode(false);
+        for (path, args) in [
+            (
+                "task.create",
+                json!({"task":"unsupported", "interactionMode":"plan", "clientRequestId":"unsupported-task"}),
+            ),
+            (
+                "thread.launch",
+                json!({"title":"unsupported", "interactionMode":"plan", "clientRequestId":"unsupported-launch"}),
+            ),
+        ] {
+            let result = service
+                .call(&breaker, default_grant.clone(), path, args)
+                .await;
+            assert!(
+                matches!(result, SurfaceResult::Error { ref error }
+                if error.code == ErrorCode::PermissionDenied && error.reason == "not_allowed" && error.message.contains("codex")),
+                "{path}: {result:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn plan_mode_blocks_mcp_dispatch_writes_terminal_screen_and_child_escalation() {
         let (host, codex, dir) = make_host_with_desk(None).await;
+        codex.set_supports_plan_mode(true);
         let cwd = dir.path().display().to_string();
 
         // Start in Default so a non-Plan child predates the parent's change to Plan.
@@ -10116,6 +10431,7 @@ mod tests {
             "plan-common-dispatch",
             &cwd,
             RuntimeMode::FullAccess,
+            None,
             None,
         )
         .await;
@@ -10157,7 +10473,7 @@ mod tests {
                 }]),
             }),
             runtime_mode: None,
-            interaction_mode: None,
+            interaction_mode: Some(goat2_contracts::ProviderInteractionMode::Plan),
             follow_up_mode: None,
         })
         .await
@@ -10307,28 +10623,37 @@ mod tests {
             other => panic!("provider.list must succeed in Plan mode, got {other:?}"),
         };
 
-        // 3) Child escalation prevention on `task.create` / `thread.start`:
-        //    - Clearing options (`options: []`) is refused with `interaction_mode_escalation_denied`.
+        // 3) Clearing model options does not change the inherited interaction mode.
         let clear_opts = service
             .call(
                 &breaker,
                 grant.clone(),
                 "task.create",
                 json!({
-                    "task": "escape plan via empty options",
+                    "task": "clear model options",
                     "target": { "options": [] },
                     "clientRequestId": "plan-esc-clear-1"
                 }),
             )
             .await;
+        let SurfaceResult::Ok { value, .. } = clear_opts else {
+            panic!("clear options: {clear_opts:?}")
+        };
+        let id = value["childThreadId"]
+            .as_str()
+            .or_else(|| value["started"]["childThreadId"].as_str())
+            .unwrap();
+        let card = host.store().card(&ThreadId::new(id)).unwrap();
+        assert_eq!(
+            card.engine.interaction_mode,
+            Some(goat2_contracts::ProviderInteractionMode::Plan)
+        );
         assert!(
-            matches!(
-                clear_opts,
-                SurfaceResult::Error { ref error }
-                    if error.code == ErrorCode::PermissionDenied
-                        && error.reason == "interaction_mode_escalation_denied"
-            ),
-            "task.create with options:[] from Plan must fail with interaction_mode_escalation_denied, got {clear_opts:?}"
+            card.engine
+                .model_selection
+                .options
+                .as_ref()
+                .is_some_and(Vec::is_empty)
         );
 
         //    - Overriding interactionMode to "default" is refused with `interaction_mode_escalation_denied`.
@@ -10411,28 +10736,36 @@ mod tests {
             child_card.engine
         );
 
-        // 4) `thread.launch` escalation prevention:
-        //    - Explicit non-Plan modelSelection is refused with `interaction_mode_escalation_denied`.
+        // 4) `thread.launch` also retains Plan when options are cleared.
         let launch_escape = service
             .call(
                 &breaker,
                 grant.clone(),
                 "thread.launch",
                 json!({
-                    "title": "Escape Plan",
+                    "title": "Clear options",
                     "modelSelection": { "instanceId": "codex", "model": "other-model", "options": [] },
                     "clientRequestId": "plan-launch-esc-1"
                 }),
             )
             .await;
+        let SurfaceResult::Ok { value, .. } = launch_escape else {
+            panic!("clear options launch: {launch_escape:?}")
+        };
+        let card = host
+            .store()
+            .card(&ThreadId::new(value["threadId"].as_str().unwrap()))
+            .unwrap();
+        assert_eq!(
+            card.engine.interaction_mode,
+            Some(goat2_contracts::ProviderInteractionMode::Plan)
+        );
         assert!(
-            matches!(
-                launch_escape,
-                SurfaceResult::Error { ref error }
-                    if error.code == ErrorCode::PermissionDenied
-                        && error.reason == "interaction_mode_escalation_denied"
-            ),
-            "thread.launch with non-Plan modelSelection must fail with interaction_mode_escalation_denied, got {launch_escape:?}"
+            card.engine
+                .model_selection
+                .options
+                .as_ref()
+                .is_some_and(Vec::is_empty)
         );
 
         //    - Worktree strategy is refused with `plan_mode_read_only`.

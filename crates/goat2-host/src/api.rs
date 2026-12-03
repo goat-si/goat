@@ -773,6 +773,7 @@ pub use goat2_contracts::{ThreadStartMcpInput, ThreadStartMcpOptions, ThreadStar
 /// A `thread.start` input with only the task set.
 pub fn thread_start_input(task: impl Into<String>) -> ThreadStartMcpInput {
     ThreadStartMcpInput {
+        interaction_mode: None,
         task: task.into(),
         title: None,
         cwd: None,
@@ -886,6 +887,12 @@ pub struct ThreadLaunchArgs {
     pub model_selection: Option<goat2_contracts::ModelSelection>,
     #[serde(default)]
     pub runtime_mode: Option<goat2_contracts::RuntimeMode>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "goat2_contracts::serde_util::present_nonnull"
+    )]
+    pub interaction_mode: Option<goat2_contracts::LaunchInteractionMode>,
     #[serde(default)]
     pub workspace_strategy: Option<goat2_contracts::WorkspaceStrategy>,
     #[serde(default)]
@@ -929,6 +936,12 @@ pub struct TaskCreateArgs {
     pub target: Option<TaskCreateTarget>,
     #[serde(default)]
     pub runtime_mode: Option<goat2_contracts::RuntimeMode>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "goat2_contracts::serde_util::present_nonnull"
+    )]
+    pub interaction_mode: Option<goat2_contracts::ChildInteractionMode>,
     #[serde(default)]
     pub role: Option<goat2_contracts::ThreadStartMcpRole>,
     #[serde(default)]

@@ -132,6 +132,52 @@ pub(crate) fn is_plan_mode_card(card: &goat2_contracts::ThreadCard) -> bool {
     is_plan_mode_selection(&card.engine.runtime_mode, &card.engine.model_selection)
 }
 
+/// GOAT 1 resolveInteractionMode, OrchestratorMcpService.ts:443-455.
+pub(crate) fn child_interaction_mode(
+    parent_plan: bool,
+    requested: Option<goat2_contracts::ChildInteractionMode>,
+    action: &str,
+) -> Result<goat2_contracts::ProviderInteractionMode, Box<crate::api::SurfaceResult>> {
+    use goat2_contracts::{ChildInteractionMode as Requested, ProviderInteractionMode as Mode};
+    match requested {
+        Some(Requested::Default) if parent_plan => {
+            Err(Box::new(interaction_mode_escalation_denied_error(action)))
+        }
+        Some(Requested::Plan) => Ok(Mode::Plan),
+        Some(Requested::Default) => Ok(Mode::Default),
+        None | Some(Requested::Inherit) if parent_plan => Ok(Mode::Plan),
+        None | Some(Requested::Inherit) => Ok(Mode::Default),
+    }
+}
+
+pub(crate) fn check_child_plan_support(
+    host: &Host,
+    selection: &goat2_contracts::ModelSelection,
+    mode: &goat2_contracts::ProviderInteractionMode,
+) -> Result<(), Box<crate::api::SurfaceResult>> {
+    if matches!(mode, goat2_contracts::ProviderInteractionMode::Plan) {
+        let support = host
+            .inner
+            .providers
+            .instance_plan_mode(&selection.instance_id, host.inner.opts.plan_mode_enabled);
+        if !support.supported {
+            return Err(Box::new(crate::api::SurfaceResult::err(
+                crate::api::ErrorCode::PermissionDenied,
+                "not_allowed",
+                format!(
+                    "Provider {} cannot run Plan mode: {}",
+                    selection.instance_id,
+                    support
+                        .reason
+                        .unwrap_or_else(|| "Plan mode is unsupported".into())
+                ),
+                false,
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Hard-refusal error returned whenever a thread in read-only Plan mode attempts CUA or a write.
 pub(crate) fn plan_mode_read_only_error(action: &str) -> crate::api::SurfaceResult {
     crate::api::SurfaceResult::err(
@@ -399,7 +445,7 @@ impl HostOptions {
             refresh_busy_within: crate::providers::PROBE_DEADLINE,
             stop_agents_wait: Duration::from_secs(10),
             provider_handoff: true,
-            plan_mode_enabled: false,
+            plan_mode_enabled: true,
             auto_settle_after: Some(Duration::from_millis(
                 (crate::thread_actions::rules::DEFAULT_AUTO_SETTLE_AFTER_DAYS
                     * crate::thread_actions::rules::DAY_MS) as u64,

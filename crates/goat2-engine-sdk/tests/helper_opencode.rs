@@ -57,6 +57,7 @@ async fn opencode_turn_projects_valid_items() {
         attachments: vec![],
     }];
     let settings = TurnSettings {
+        interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
         run_id: None,
         model_selection: model,
         runtime_mode: RuntimeMode::FullAccess,
@@ -202,6 +203,7 @@ async fn compaction_item_crosses_helper_before_turn_completion() {
                 attachments: vec![],
             }],
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: model,
                 runtime_mode: RuntimeMode::FullAccess,

@@ -3287,6 +3287,7 @@ mod dialog_lifecycle_tests {
             SteerResult::Accepted
         );
         let settings = TurnSettings {
+            interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
             model_selection: goat2_contracts::ModelSelection {
                 instance_id: goat2_contracts::ProviderInstanceId::from("pi"),
                 model: "default".into(),

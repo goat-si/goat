@@ -892,6 +892,24 @@
       ],
       "type": "string"
     },
+    "ProviderPlanMode": {
+      "description": "One row of the `providers` frame: the v1 `ServerProvider` fields the UI needs, with the probe result\nand any running sign-in or install flow.",
+      "properties": {
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "supported": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "supported"
+      ],
+      "type": "object"
+    },
     "ProviderProbeResult": {
       "description": "What `EngineFactory::probe()` returns: the v1 `ServerProvider` fields a probe can know\n(install, version, auth, models). The host adds instance identity and settings.",
       "properties": {
@@ -1630,7 +1648,6 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "One row of the `providers` frame: the v1 `ServerProvider` fields the UI needs, with the probe result\nand any running sign-in or install flow.",
   "properties": {
     "acpAgentId": {
       "type": [
@@ -1716,6 +1733,9 @@
     "instanceId": {
       "$ref": "#/$defs/ProviderInstanceId"
     },
+    "planMode": {
+      "$ref": "#/$defs/ProviderPlanMode"
+    },
     "probe": {
       "$ref": "#/$defs/ProviderProbeResult"
     },
@@ -1730,6 +1750,7 @@
       ]
     },
     "showInteractionModeToggle": {
+      "default": false,
       "type": "boolean"
     },
     "usage": {

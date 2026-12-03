@@ -48,8 +48,9 @@ use crate::pen_links::PenLinks;
 use crate::remote_links::{HelloCheck, read_hello, ws_config};
 use crate::util::{new_id, now_rfc3339};
 use crate::ws::peer::{
-    MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_DISPATCH_LINEAGE, MESH_CAP_REMOTE_SEND_MODE,
-    MESH_CAP_UI_NEW_THREAD_OPTIONS, MESH_CAP_UI_START_THREAD, MESH_CAP_UI_THREAD_CONTROL,
+    MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_DISPATCH_INTERACTION,
+    MESH_CAP_REMOTE_DISPATCH_LINEAGE, MESH_CAP_REMOTE_SEND_MODE, MESH_CAP_UI_NEW_THREAD_OPTIONS,
+    MESH_CAP_UI_START_INTERACTION, MESH_CAP_UI_START_THREAD, MESH_CAP_UI_THREAD_CONTROL,
     PEER_RPC_PATH, Peer, PeerAccess, PeerCapability, PeerIo,
 };
 
@@ -372,6 +373,8 @@ pub enum PeerRpcBody {
         fallback_model_selection: Option<ModelSelection>,
         #[serde(default)]
         runtime_mode: Option<RuntimeMode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        interaction_mode: Option<goat2_contracts::ProviderInteractionMode>,
         #[serde(default)]
         workspace_strategy: Option<WorkspaceStrategy>,
         #[serde(default)]
@@ -441,6 +444,8 @@ pub struct UiStartRequest {
     pub title: Option<String>,
     pub model_selection: ModelSelection,
     pub runtime_mode: Option<RuntimeMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interaction_mode: Option<goat2_contracts::ProviderInteractionMode>,
     pub cwd: Option<String>,
     pub text: Option<String>,
     pub project_id: Option<ProjectId>,
@@ -1303,8 +1308,10 @@ struct PeerRpcClient {
     peer_device_id: String,
     peer_name: String,
     supports_lineage: bool,
+    supports_interaction_mode: bool,
     supports_send_mode: bool,
     supports_ui_start: bool,
+    supports_ui_start_interaction: bool,
     supports_ui_new_thread_options: bool,
     supports_ui_thread_control: bool,
     deadline: tokio::time::Instant,
@@ -1437,12 +1444,22 @@ async fn open_and_handshake_peer_rpc(
         peer_device_id: hello.machine.node_id,
         peer_name,
         supports_lineage,
+        supports_interaction_mode: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == MESH_CAP_REMOTE_DISPATCH_INTERACTION),
         supports_send_mode: hello
             .hello
             .capabilities
             .iter()
             .any(|c| c == MESH_CAP_REMOTE_SEND_MODE),
         supports_ui_start,
+        supports_ui_start_interaction: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == MESH_CAP_UI_START_INTERACTION),
         supports_ui_new_thread_options,
         supports_ui_thread_control,
         deadline,
@@ -1772,6 +1789,15 @@ pub(crate) async fn ui_start_remote(
             ),
         ));
     }
+    if request.interaction_mode.is_some() && !client.supports_ui_start_interaction {
+        return Err(Refused::passing(
+            Reason::NotAllowed,
+            format!(
+                "{} cannot preserve the requested interaction mode; update it from Fleet",
+                client.peer_name
+            ),
+        ));
+    }
     let peer_name = client.peer_name.clone();
     let (response, _, _) = send_peer_rpc(client, PeerRpcBody::UiStartThread { request })
         .await
@@ -1887,6 +1913,14 @@ fn emit_thread_created_item(
 
 /// `thread.launch` MCP handler (local + remote Pen 2 dispatch).
 pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs) -> SurfaceResult {
+    if args.interaction_mode.is_some() && !host.inner.opts.plan_mode_enabled {
+        return SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "interaction mode is not enabled",
+            false,
+        );
+    }
     if let Err(err) = precheck_thread_launch(caller, &args) {
         return err;
     }
@@ -1913,7 +1947,22 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             false,
         );
     }
-    let caller_is_plan = crate::core::is_plan_mode_card(&caller_card);
+    let caller_is_plan = host.is_thread_in_plan_mode(&caller.thread_id);
+    let child_interaction_mode = match crate::core::child_interaction_mode(
+        caller_is_plan,
+        args.interaction_mode.map(|mode| match mode {
+            goat2_contracts::LaunchInteractionMode::Default => {
+                goat2_contracts::ChildInteractionMode::Default
+            }
+            goat2_contracts::LaunchInteractionMode::Plan => {
+                goat2_contracts::ChildInteractionMode::Plan
+            }
+        }),
+        "thread.launch",
+    ) {
+        Ok(mode) => mode,
+        Err(error) => return *error,
+    };
     if caller_is_plan
         && matches!(
             args.workspace_strategy,
@@ -1926,24 +1975,14 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         args.runtime_mode.clone(),
         Some(&caller_card.engine.runtime_mode),
     );
-    let mut forwarded_model_selection = args.model_selection;
-    if caller_is_plan {
-        match &forwarded_model_selection {
-            Some(sel) => {
-                if !crate::core::is_plan_mode_selection(&effective_runtime_mode, sel) {
-                    return crate::core::interaction_mode_escalation_denied_error("thread.launch");
-                }
-            }
-            None => {
-                if !crate::core::is_plan_mode_selection(
-                    &effective_runtime_mode,
-                    &caller_card.engine.model_selection,
-                ) {
-                    return crate::core::interaction_mode_escalation_denied_error("thread.launch");
-                }
-                forwarded_model_selection = Some(caller_card.engine.model_selection.clone());
-            }
-        }
+    let forwarded_model_selection = args.model_selection;
+    if caller_is_plan
+        && forwarded_model_selection
+            .as_ref()
+            .and_then(|s| s.options.as_ref())
+            .is_some_and(|options| crate::core::options_drop_plan_mode(options))
+    {
+        return crate::core::interaction_mode_escalation_denied_error("thread.launch");
     }
     let remote_host = match resolve_target_host(host, args.host.as_deref()) {
         Ok(h) => h,
@@ -1953,6 +1992,14 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     let report_delivery = args.report_delivery.unwrap_or_default();
 
     if let Some(peer_host) = remote_host {
+        if caller_is_plan || caller_card.engine.runtime_mode != RuntimeMode::FullAccess {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "Remote launch needs a full-access/default caller.",
+                false,
+            );
+        }
         let forwarded_runtime_mode = if caller_is_plan {
             Some(effective_runtime_mode.clone())
         } else {
@@ -1970,6 +2017,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             args.scratch,
             forwarded_model_selection,
             forwarded_runtime_mode,
+            child_interaction_mode,
             args.workspace_strategy,
             args.message,
             notify_on_completion,
@@ -1984,6 +2032,24 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         Ok(g) => g,
         Err(e) => return e,
     };
+    let Some(current_caller) = host.inner.store.card(&caller.thread_id) else {
+        return SurfaceResult::err(
+            ErrorCode::NotFound,
+            "thread_not_found",
+            "calling thread not found",
+            false,
+        );
+    };
+    if host.is_thread_in_plan_mode(&caller.thread_id) != caller_is_plan
+        || current_caller.engine.runtime_mode != caller_card.engine.runtime_mode
+    {
+        return SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "The calling thread's modes changed during launch; retry the request.",
+            false,
+        );
+    }
     let explicit_project = args.project_id.is_some();
     let project_id = if args.scratch == Some(true) {
         None
@@ -2025,6 +2091,11 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     };
     let selection =
         forwarded_model_selection.unwrap_or_else(|| caller_card.engine.model_selection.clone());
+    if let Err(error) =
+        crate::core::check_child_plan_support(host, &selection, &child_interaction_mode)
+    {
+        return *error;
+    }
     let runtime_mode = effective_runtime_mode;
 
     let correlation_id = new_id("corr");
@@ -2052,7 +2123,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             parent: None,
             launched_by,
             engine: EngineConfig {
-                interaction_mode: None,
+                interaction_mode: Some(child_interaction_mode),
                 provider_instance_id: selection.instance_id.clone(),
                 model_selection: selection.clone(),
                 runtime_mode,
@@ -2194,6 +2265,14 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
 /// `task.create` MCP handler: local tasks delegate to `thread.start`, remote `target.host` / `host`
 /// / `machine` tasks route over Pen 2 peer RPC.
 pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> SurfaceResult {
+    if args.interaction_mode.is_some() && !host.inner.opts.plan_mode_enabled {
+        return SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "interaction mode is not enabled",
+            false,
+        );
+    }
     if let Err(err) = precheck_task_create(caller, &args) {
         return err;
     }
@@ -2235,6 +2314,14 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
                 false,
             );
         };
+        if caller_card.engine.runtime_mode != RuntimeMode::FullAccess {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "Remote task delegation needs a full-access/default caller.",
+                false,
+            );
+        }
         if let Some(mode) = &args.runtime_mode
             && crate::bot::routing::exceeds(&caller_card.engine.runtime_mode, mode)
         {
@@ -2277,9 +2364,25 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
             .as_ref()
             .and_then(|t| t.options.as_ref())
             .map(options_to_vec);
-        let caller_is_plan = crate::core::is_plan_mode_card(&caller_card);
+        let caller_is_plan = host.is_thread_in_plan_mode(&caller.thread_id);
+        let child_interaction_mode = match crate::core::child_interaction_mode(
+            caller_is_plan,
+            args.interaction_mode,
+            "Remote task",
+        ) {
+            Ok(mode) => mode,
+            Err(error) => return *error,
+        };
         if caller_is_plan && args.isolation == Some(ThreadStartMcpIsolation::Worktree) {
             return crate::core::plan_mode_read_only_error("task.create (worktree)");
+        }
+        if caller_is_plan {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "Remote task delegation needs a full-access/default caller.",
+                false,
+            );
         }
         if caller_is_plan
             && requested_options
@@ -2366,6 +2469,7 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
             None,
             model_selection,
             forwarded_runtime_mode,
+            child_interaction_mode,
             workspace_strategy,
             Some(remote_task),
             true,
@@ -2383,6 +2487,7 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
     });
     let role = args.role;
     let input = ThreadStartMcpInput {
+        interaction_mode: args.interaction_mode,
         task: args.task,
         title: args.title,
         cwd: args.cwd,
@@ -2575,6 +2680,7 @@ async fn launch_on_remote_peer(
     scratch: Option<bool>,
     model_selection: Option<ModelSelection>,
     runtime_mode: Option<RuntimeMode>,
+    interaction_mode: goat2_contracts::ProviderInteractionMode,
     workspace_strategy: Option<WorkspaceStrategy>,
     message: Option<String>,
     notify_on_completion: bool,
@@ -2622,6 +2728,59 @@ async fn launch_on_remote_peer(
         Ok(c) => c,
         Err(err) => return err,
     };
+    if matches!(
+        interaction_mode,
+        goat2_contracts::ProviderInteractionMode::Plan
+    ) && !client.supports_interaction_mode
+    {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            format!("Peer '{peer_host}' does not support enforcing Plan mode."),
+            false,
+        );
+    }
+    if !client.supports_interaction_mode
+        && crate::core::is_plan_mode_selection(
+            &start_runtime_mode(runtime_mode.clone(), Some(&caller_card.engine.runtime_mode)),
+            model_selection
+                .as_ref()
+                .unwrap_or(&caller_card.engine.model_selection),
+        )
+    {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            format!("Peer '{peer_host}' cannot preserve the requested interaction mode."),
+            false,
+        );
+    }
+    {
+        let _fenced = match fence_caller(host, caller).await {
+            Ok(guard) => guard,
+            Err(error) => return error,
+        };
+        let Some(current) = host.inner.store.card(&caller.thread_id) else {
+            return SurfaceResult::err(
+                ErrorCode::NotFound,
+                "thread_not_found",
+                "calling thread not found",
+                false,
+            );
+        };
+        if host.is_thread_in_plan_mode(&caller.thread_id)
+            || current.engine.runtime_mode != caller_card.engine.runtime_mode
+        {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "The calling thread's modes changed during remote launch; retry the request.",
+                false,
+            );
+        }
+    }
     let peer_node_id = client.peer_node_id.clone();
     let peer_device_id = client.peer_device_id.clone();
     let peer_name = client.peer_name.clone();
@@ -2707,6 +2866,7 @@ async fn launch_on_remote_peer(
         model_selection,
         fallback_model_selection: Some(caller_card.engine.model_selection.clone()),
         runtime_mode,
+        interaction_mode: client.supports_interaction_mode.then_some(interaction_mode),
         workspace_strategy,
         message,
         notify_on_completion,
@@ -3997,6 +4157,7 @@ pub async fn handle_peer_rpc_with_access(
             model_selection,
             fallback_model_selection,
             runtime_mode,
+            interaction_mode,
             workspace_strategy,
             message,
             notify_on_completion,
@@ -4019,6 +4180,7 @@ pub async fn handle_peer_rpc_with_access(
                 model_selection,
                 fallback_model_selection,
                 runtime_mode,
+                interaction_mode,
                 workspace_strategy,
                 message,
                 notify_on_completion,
@@ -4235,7 +4397,7 @@ async fn handle_ui_start(host: &Host, peer: &Peer, request: UiStartRequest) -> S
         let key = key.clone();
         tokio::spawn(async move {
             let command = goat2_contracts::ClientFrame::StartThread {
-                interaction_mode: None,
+                interaction_mode: request.interaction_mode,
                 req_id: key.clone(),
                 client_request_id: key.clone(),
                 kind: ThreadKind::User,
@@ -4407,6 +4569,7 @@ async fn handle_remote_launch(
     model_selection: Option<ModelSelection>,
     fallback_model_selection: Option<ModelSelection>,
     runtime_mode: Option<RuntimeMode>,
+    interaction_mode: Option<goat2_contracts::ProviderInteractionMode>,
     workspace_strategy: Option<WorkspaceStrategy>,
     message: Option<String>,
     notify_on_completion: bool,
@@ -4477,6 +4640,20 @@ async fn handle_remote_launch(
             false,
         );
     }
+    if interaction_mode.as_ref().is_some_and(|mode| {
+        !matches!(
+            mode,
+            goat2_contracts::ProviderInteractionMode::Default
+                | goat2_contracts::ProviderInteractionMode::Plan
+        )
+    }) {
+        return SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "Unknown remote interaction mode",
+            false,
+        );
+    }
 
     let dedupe_key = client_request_id
         .as_deref()
@@ -4489,6 +4666,7 @@ async fn handle_remote_launch(
         &scratch,
         &model_selection,
         &runtime_mode,
+        &interaction_mode,
         &workspace_strategy,
         &message,
         notify_on_completion,
@@ -4626,6 +4804,7 @@ async fn handle_remote_launch(
                     model_selection,
                     fallback_model_selection,
                     runtime_mode,
+                    interaction_mode,
                     workspace_strategy,
                     message,
                     notify_on_completion,
@@ -4682,6 +4861,7 @@ async fn handle_remote_launch(
         model_selection,
         fallback_model_selection,
         runtime_mode,
+        interaction_mode,
         workspace_strategy,
         message,
         notify_on_completion,
@@ -4710,6 +4890,7 @@ async fn execute_remote_launch(
     model_selection: Option<ModelSelection>,
     fallback_model_selection: Option<ModelSelection>,
     runtime_mode: Option<RuntimeMode>,
+    interaction_mode: Option<goat2_contracts::ProviderInteractionMode>,
     workspace_strategy: Option<WorkspaceStrategy>,
     message: Option<String>,
     notify_on_completion: bool,
@@ -4754,6 +4935,21 @@ async fn execute_remote_launch(
             options: None,
         });
     let effective_runtime_mode = start_runtime_mode(runtime_mode, Some(&caller_runtime_mode));
+    if interaction_mode.is_none()
+        && crate::core::is_plan_mode_selection(&effective_runtime_mode, &selection)
+    {
+        return SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "A legacy peer cannot establish Plan enforcement for this launch.",
+            false,
+        );
+    }
+    if let Some(mode) = &interaction_mode
+        && let Err(error) = crate::core::check_child_plan_support(host, &selection, mode)
+    {
+        return *error;
+    }
 
     // Remote `task.create` runs as `ThreadKind::Worker` so depth-1 recursion limit holds across
     // peers (P0-2). Top-level `thread.launch` creates `ThreadKind::User`.
@@ -4819,7 +5015,7 @@ async fn execute_remote_launch(
             parent: None,
             launched_by,
             engine: EngineConfig {
-                interaction_mode: None,
+                interaction_mode,
                 provider_instance_id: selection.instance_id.clone(),
                 model_selection: selection.clone(),
                 runtime_mode: effective_runtime_mode.clone(),

@@ -386,7 +386,7 @@ export class FakeHost implements Transport {
     if (world.globalSkillsDir !== undefined) this.globalSkillsDir = world.globalSkillsDir;
     if (world.globalSkills !== undefined) this.globalSkills = world.globalSkills.map((s) => ({ ...s }));
     const { fleetUpdates, ...baseOpts } = opts;
-    this.opts = { connect: "open", latency: 0, runStepMs: 400, startDelayMs: 0, planModeEnabled: false, now: () => new Date().toISOString(), ...baseOpts };
+    this.opts = { connect: "open", latency: 0, runStepMs: 400, startDelayMs: 0, planModeEnabled: true, now: () => new Date().toISOString(), ...baseOpts };
     this.fleetUpdates = new FakeFleetUpdateController(fleetUpdates);
     if (world.cleanupPreview) {
       this.cleanupServed = true;
@@ -1904,6 +1904,12 @@ export class FakeHost implements Transport {
       case "change_thread": {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
+        if (frame.interactionMode === "plan" || (frame.modelSelection && frame.interactionMode !== "default" && t.card.interactionMode === "plan")) {
+          let providers = this.lastProviders;
+          if (providers.length === 0 && this.world.providers) this.world.providers.onList((list) => { providers = list; })();
+          const support = providers.find((p) => p.instanceId === (frame.modelSelection?.instanceId ?? t.card.engine.providerInstanceId))?.planMode;
+          if (!support?.supported) return this.fail("not_allowed", support?.reason ?? "the selected provider does not support Plan mode");
+        }
         this.append(t, { type: "thread.changed", ...(frame.modelSelection ? { modelSelection: frame.modelSelection } : {}), ...(frame.runtimeMode ? { runtimeMode: frame.runtimeMode } : {}), ...(frame.interactionMode ? { interactionMode: frame.interactionMode } : {}), ...(frame.followUpMode ? { followUpMode: frame.followUpMode } : {}) });
         this.touch(t, { engine: { ...t.card.engine, ...(frame.modelSelection ? { modelSelection: frame.modelSelection } : {}), ...(frame.runtimeMode ? { runtimeMode: frame.runtimeMode } : {}), ...(frame.interactionMode ? { interactionMode: frame.interactionMode } : {}) }, ...(frame.interactionMode ? { interactionMode: frame.interactionMode } : {}), ...(frame.followUpMode ? { followUpMode: frame.followUpMode } : {}) });
         return this.ok({ threadId: t.card.id });
@@ -2045,8 +2051,17 @@ export class FakeHost implements Transport {
         const card = blankCard(id, frame.kind, frame.title ?? (main ? `Side chat: ${main.title}` : "New thread"), now, { botId: frame.botId ?? null, parent: frame.parent ? { threadId: frame.parent, byItemId: "user" } : null, model: modelSelection.model, cwd: frame.cwd ?? project?.workspaceRoot ?? main?.engine.cwd ?? "~" });
         if (project) card.projectId = project.id;
         if (main) card.sideChatOf = main.id;
-        card.engine = { ...card.engine, providerInstanceId: modelSelection.instanceId, modelSelection, runtimeMode: frame.runtimeMode ?? main?.engine.runtimeMode ?? card.engine.runtimeMode, ...(frame.interactionMode !== undefined ? { interactionMode: frame.interactionMode } : main ? (main.engine.interactionMode !== undefined ? { interactionMode: main.engine.interactionMode } : {}) : { interactionMode: "default" }) };
-        card.interactionMode = frame.interactionMode ?? main?.interactionMode ?? "default";
+        const parentMode = frame.kind === "worker" && frame.parent ? this.world.threads[frame.parent]?.card.interactionMode : undefined;
+        if (parentMode === "plan" && frame.interactionMode === "default") return this.fail("not_allowed", "a Plan parent cannot start a Default child");
+        const mode = frame.interactionMode ?? (parentMode === "plan" ? "plan" : "default");
+        if (mode === "plan") {
+          let providers = this.lastProviders;
+          if (providers.length === 0 && this.world.providers) this.world.providers.onList((list) => { providers = list; })();
+          const support = providers.find((p) => p.instanceId === modelSelection.instanceId)?.planMode;
+          if (!support?.supported) return this.fail("not_allowed", support?.reason ?? "the selected provider does not support Plan mode");
+        }
+        card.engine = { ...card.engine, providerInstanceId: modelSelection.instanceId, modelSelection, runtimeMode: frame.runtimeMode ?? main?.engine.runtimeMode ?? card.engine.runtimeMode, interactionMode: mode };
+        card.interactionMode = mode;
         if (frame.workspaceStrategy !== undefined) {
           // Without a cwd the host prepares in the main thread's folder (side chat) or its default folder (commands.rs).
           card.workspace = demoWorkspace(card.engine.cwd, frame.workspaceStrategy, id);

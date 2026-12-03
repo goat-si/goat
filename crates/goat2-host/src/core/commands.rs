@@ -1489,19 +1489,6 @@ async fn handle_merge_back_inner(
             "interaction mode is not enabled",
         ));
     }
-    if matches!(
-        &frame,
-        Command::StartThread {
-            machine: Some(_),
-            interaction_mode: Some(_),
-            ..
-        }
-    ) {
-        return Err(command_error(
-            Reason::NotAllowed,
-            "interaction mode is unavailable for remote starts",
-        ));
-    }
     // A secret answer bypasses DedupeCache, in_flight, and command_lock completely (docs/structure/71
     // I-3): values are never serialized into dedupe args, logged, written to goat.jsonl, or echoed
     // in replies. Per-request serialization happens inside SecretRequests::answer.
@@ -4190,6 +4177,7 @@ async fn execute_remote_start(host: &Host, frame: Command) -> Executed {
         side_chat_of,
         model_selection,
         runtime_mode,
+        interaction_mode,
         cwd,
         text,
         attachments,
@@ -4229,6 +4217,7 @@ async fn execute_remote_start(host: &Host, frame: Command) -> Executed {
             title,
             model_selection,
             runtime_mode,
+            interaction_mode,
             cwd,
             text,
             workspace_strategy,
@@ -4443,9 +4432,7 @@ async fn execute_1(
                     .into());
                 }
             };
-            let mut inherited_plan = main
-                .as_ref()
-                .is_some_and(|card| host.is_thread_in_plan_mode(&card.id));
+            let mut inherited_plan = false;
             let mut reservation = None;
             let mut parent_mode = main.map(|card| card.engine.runtime_mode);
             if let Some(ref bid) = bot_id
@@ -4501,40 +4488,26 @@ async fn execute_1(
                 )
                 .into());
             }
-            let legacy_plan = interaction_mode.is_none()
-                && super::is_plan_mode_selection(&engine.runtime_mode, &engine.model_selection);
-            let effective_plan = match &interaction_mode {
-                Some(goat2_contracts::ProviderInteractionMode::Default) => false,
-                Some(_) => true,
-                None => {
-                    inherited_plan
-                        || legacy_plan
-                        || host
-                            .inner
-                            .providers
-                            .instance_launch_args_is_plan_mode(&engine.provider_instance_id)
+            engine.interaction_mode = Some(interaction_mode.unwrap_or(if inherited_plan {
+                goat2_contracts::ProviderInteractionMode::Plan
+            } else {
+                goat2_contracts::ProviderInteractionMode::Default
+            }));
+            if engine.interaction_mode != Some(goat2_contracts::ProviderInteractionMode::Default) {
+                let support = host.inner.providers.instance_plan_mode(
+                    &engine.provider_instance_id,
+                    host.inner.opts.plan_mode_enabled,
+                );
+                if !support.supported {
+                    return Err(command_error(
+                        Reason::NotAllowed,
+                        support
+                            .reason
+                            .as_deref()
+                            .unwrap_or("the selected provider does not support Plan mode"),
+                    )
+                    .into());
                 }
-            };
-            engine.interaction_mode = interaction_mode.or_else(|| {
-                inherited_plan.then_some(goat2_contracts::ProviderInteractionMode::Plan)
-            });
-            if host.inner.opts.plan_mode_enabled
-                && effective_plan
-                && !host
-                    .inner
-                    .providers
-                    .instance_supports_plan_mode(&engine.provider_instance_id)
-                && !(legacy_plan
-                    && host
-                        .inner
-                        .providers
-                        .instance_is_pi(&engine.provider_instance_id))
-            {
-                return Err(command_error(
-                    Reason::NotAllowed,
-                    "the selected provider does not support Plan mode",
-                )
-                .into());
             }
             let new_thread = NewThread {
                 kind,
@@ -5467,21 +5440,18 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                             .card(&thread_id)
                             .map(|card| card.engine.provider_instance_id)
                     });
-                let legacy_pi = !plan_requested
-                    && provider
-                        .as_ref()
-                        .is_some_and(|id| host.inner.providers.instance_is_pi(id))
-                    && model_selection.as_ref().is_some_and(|selection| {
-                        super::is_plan_mode_selection(&RuntimeMode::FullAccess, selection)
-                    });
-                if !legacy_pi
-                    && provider
-                        .as_ref()
-                        .is_none_or(|id| !host.inner.providers.instance_supports_plan_mode(id))
-                {
+                let support = provider.as_ref().map(|id| {
+                    host.inner
+                        .providers
+                        .instance_plan_mode(id, host.inner.opts.plan_mode_enabled)
+                });
+                if support.as_ref().is_none_or(|support| !support.supported) {
                     return Err(command_error(
                         Reason::NotAllowed,
-                        "the selected provider does not support Plan mode",
+                        support
+                            .as_ref()
+                            .and_then(|support| support.reason.as_deref())
+                            .unwrap_or("the selected provider does not support Plan mode"),
                     )
                     .into());
                 }
@@ -9153,7 +9123,7 @@ mod dedupe_tests {
     }
 
     #[tokio::test]
-    async fn omitted_start_keeps_legacy_plan_options_and_launch_args_live() {
+    async fn omitted_start_stores_default_over_legacy_options_and_launch_args() {
         use crate::api::WsHost;
         use crate::core::HostOptions;
         use crate::engine::fake::{FakeEngine, FakeScript};
@@ -9187,7 +9157,10 @@ mod dedupe_tests {
             .unwrap();
         let assert_mode = |id: &ThreadId, expected: bool, card_detector: bool| {
             let card = host.store().card(id).unwrap();
-            assert!(card.engine.interaction_mode.is_none());
+            assert_eq!(
+                card.engine.interaction_mode,
+                Some(goat2_contracts::ProviderInteractionMode::Default)
+            );
             assert_eq!(super::super::is_plan_mode_card(&card), card_detector);
             assert_eq!(host.is_thread_in_plan_mode(id), expected);
             assert_eq!(
@@ -9203,7 +9176,7 @@ mod dedupe_tests {
             .unwrap()
             .thread_id
             .unwrap();
-        assert_mode(&incoming_id, true, true);
+        assert_mode(&incoming_id, false, false);
         let remove_incoming = serde_json::json!({"type":"change_thread","reqId":"r","clientRequestId":"remove-incoming-plan","threadId":incoming_id,"modelSelection":{"instanceId":"codex","model":"m","options":[]}});
         host.command(serde_json::from_value(remove_incoming).unwrap())
             .await
@@ -9213,7 +9186,7 @@ mod dedupe_tests {
             (
                 "add-plan",
                 serde_json::json!([{"id":"mode","value":"plan"}]),
-                true,
+                false,
             ),
             ("remove-plan", serde_json::json!([]), false),
         ] {
@@ -9224,7 +9197,7 @@ mod dedupe_tests {
             assert_mode(&options_id, expected, expected);
         }
         for (value, expected) in [
-            ("--permission-mode plan", true),
+            ("--permission-mode plan", false),
             ("--permission-mode default", false),
         ] {
             let instance = host.inner.providers.instance("codex").unwrap();
@@ -9297,8 +9270,10 @@ mod dedupe_tests {
         use std::sync::Arc;
         let dir = tempfile::tempdir().unwrap();
         let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
+        opts.plan_mode_enabled = false;
         let host = Host::open(
-            HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+            opts,
             Arc::new(store),
             Arc::new(FakeEngine::new(FakeScript::default())),
             StallRecorder::open(dir.path()).unwrap(),
@@ -9330,7 +9305,7 @@ mod dedupe_tests {
     }
 
     #[tokio::test]
-    async fn remote_start_refuses_any_explicit_interaction_mode_before_dispatch() {
+    async fn remote_start_with_interaction_mode_requires_a_remote_connection() {
         use crate::api::WsHost;
         use crate::core::HostOptions;
         use crate::engine::fake::{FakeEngine, FakeScript};
@@ -9354,10 +9329,7 @@ mod dedupe_tests {
                 .command(serde_json::from_value(request).unwrap())
                 .await
                 .unwrap_err();
-            assert_eq!(
-                err.message,
-                "interaction mode is unavailable for remote starts"
-            );
+            assert!(err.message.contains("not connected to a Pen mesh"));
         }
     }
 
@@ -9415,7 +9387,7 @@ mod dedupe_tests {
             .unwrap()
             .thread_id
             .unwrap();
-        assert!(host.is_thread_in_plan_mode(&side_id));
+        assert!(!host.is_thread_in_plan_mode(&side_id));
         let mut mode_wakeups = host.subscribe_secret_events();
         for mode in ["plan", "default", "plan"] {
             if mode != "plan"
@@ -9458,7 +9430,7 @@ mod dedupe_tests {
             .unwrap()
             .thread_id
             .unwrap();
-        assert!(host.is_thread_in_plan_mode(&legacy_child));
+        assert!(!host.is_thread_in_plan_mode(&legacy_child));
         fake_control.set_supports_plan_mode(false);
         let default = serde_json::json!({"type":"change_thread","reqId":"r","clientRequestId":"change-unsupported-default","threadId":thread,"interactionMode":"default"});
         host.command(serde_json::from_value(default).unwrap())
@@ -9474,7 +9446,7 @@ mod dedupe_tests {
     }
 
     #[tokio::test]
-    async fn interaction_mode_legacy_pi_plan_is_retained_but_explicit_plan_is_refused() {
+    async fn interaction_mode_pi_legacy_options_default_but_explicit_plan_is_refused() {
         use crate::api::WsHost;
         use crate::core::HostOptions;
         use crate::engine::EngineFactory;
@@ -9504,7 +9476,7 @@ mod dedupe_tests {
             .unwrap()
             .thread_id
             .unwrap();
-        assert!(host.is_thread_in_plan_mode(&thread));
+        assert!(!host.is_thread_in_plan_mode(&thread));
         request["clientRequestId"] = serde_json::json!("pi-explicit");
         request["interactionMode"] = serde_json::json!("plan");
         assert!(

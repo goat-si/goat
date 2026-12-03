@@ -4710,6 +4710,7 @@ for line in sys.stdin:
 
         // Trigger a sparse live five_hour rate_limit_event on the pre-existing session.
         let settings = TurnSettings {
+            interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
             model_selection: goat2_contracts::ModelSelection {
                 instance_id: ProviderInstanceId::new("claudeAgent"),
                 model: "claude-sonnet-4-5".into(),
@@ -5168,6 +5169,7 @@ for line in sys.stdin:
         // Give probe_instance_full a moment to record probe_started_ms, then fire a live event.
         tokio::time::sleep(Duration::from_millis(50)).await;
         let settings = TurnSettings {
+            interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
             model_selection: goat2_contracts::ModelSelection {
                 instance_id: ProviderInstanceId::new("claudeAgent"),
                 model: "claude-sonnet-4-5".into(),

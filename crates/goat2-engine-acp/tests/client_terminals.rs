@@ -118,6 +118,7 @@ async fn turn(
                 attachments: vec![],
             }],
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: selection(),
                 runtime_mode: mode,
@@ -407,6 +408,7 @@ async fn an_agent_that_exits_takes_its_terminals_along() {
                 attachments: vec![],
             }],
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: selection(),
                 runtime_mode: RuntimeMode::FullAccess,

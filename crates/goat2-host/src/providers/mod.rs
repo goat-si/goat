@@ -1891,8 +1891,15 @@ impl Providers {
                     expires_at: None,
                 });
             }
+            let plan_mode = plan_mode_support(
+                &instance.driver,
+                factory.as_ref(),
+                &probe,
+                host.inner.opts.plan_mode_enabled,
+            );
             out.push(ServerProviderEntry {
-                show_interaction_mode_toggle: factory.supports_plan_mode(&probe),
+                show_interaction_mode_toggle: plan_mode.supported,
+                plan_mode,
                 instance_id: ProviderInstanceId::new(instance.instance_id.clone()),
                 driver: instance.driver.clone(),
                 display_name: instance.display_name.clone(),
@@ -2364,30 +2371,48 @@ impl Providers {
         launch_args_is_plan_mode(&settings::tokenize_launch_args(&raw))
     }
 
-    pub(crate) fn instance_supports_plan_mode(&self, id: &ProviderInstanceId) -> bool {
+    pub(crate) fn instance_plan_mode(
+        &self,
+        id: &ProviderInstanceId,
+        enabled: bool,
+    ) -> goat2_contracts::ProviderPlanMode {
+        let unavailable = || goat2_contracts::ProviderPlanMode {
+            supported: false,
+            reason: Some("the selected provider does not support Plan mode".into()),
+        };
         let state = self.state.lock().expect("providers");
         let Some(instance) = state
             .instances
             .iter()
             .find(|i| i.instance_id == id.as_str())
         else {
-            return false;
+            return unavailable();
         };
         let Some(probe) = state.probes.get(id.as_str()) else {
-            return false;
+            return unavailable();
         };
         self.factory_of(instance)
-            .is_some_and(|factory| factory.supports_plan_mode(probe))
+            .map_or_else(unavailable, |factory| {
+                plan_mode_support(&instance.driver, factory.as_ref(), probe, enabled)
+            })
     }
+}
 
-    pub(crate) fn instance_is_pi(&self, id: &ProviderInstanceId) -> bool {
-        self.state
-            .lock()
-            .expect("providers")
-            .instances
-            .iter()
-            .any(|i| i.instance_id == id.as_str() && i.driver == "pi")
-    }
+fn plan_mode_support(
+    driver: &str,
+    factory: &dyn goat2_engine_api::EngineFactory,
+    probe: &goat2_contracts::ProviderProbeResult,
+    enabled: bool,
+) -> goat2_contracts::ProviderPlanMode {
+    let supported = enabled && driver == "codex" && factory.supports_plan_mode(probe);
+    let reason = if supported {
+        None
+    } else if !enabled {
+        Some("interaction mode is not enabled".into())
+    } else {
+        Some("the selected provider does not support Plan mode".into())
+    };
+    goat2_contracts::ProviderPlanMode { supported, reason }
 }
 
 pub(crate) fn launch_args_is_plan_mode(args: &[String]) -> bool {
@@ -2931,6 +2956,31 @@ mod busy_state_tests {
 mod model_elsewhere_tests {
     use super::*;
 
+    #[test]
+    fn plan_support_only_admits_translated_drivers() {
+        let engine =
+            crate::engine::fake::FakeEngine::new(crate::engine::fake::FakeScript::default());
+        engine.set_supports_plan_mode(true);
+        let probe = entry("codex", "codex", None, &[]).probe;
+        assert!(plan_mode_support("codex", &engine, &probe, true).supported);
+        for driver in [
+            "cursor",
+            "opencode",
+            "claudeAgent",
+            "acpRegistry",
+            "pi",
+            "unknown",
+        ] {
+            let result = plan_mode_support(driver, &engine, &probe, true);
+            assert!(!result.supported);
+            assert_eq!(
+                result.reason.as_deref(),
+                Some("the selected provider does not support Plan mode")
+            );
+        }
+        assert!(!plan_mode_support("codex", &engine, &probe, false).supported);
+    }
+
     fn entry(id: &str, driver: &str, agent: Option<&str>, models: &[&str]) -> ServerProviderEntry {
         let models: Vec<serde_json::Value> = models
             .iter()
@@ -2938,6 +2988,10 @@ mod model_elsewhere_tests {
             .collect();
         ServerProviderEntry {
             show_interaction_mode_toggle: false,
+            plan_mode: goat2_contracts::ProviderPlanMode {
+                supported: false,
+                reason: Some("the selected provider does not support Plan mode".into()),
+            },
             instance_id: id.into(),
             driver: driver.into(),
             display_name: None,

@@ -160,6 +160,7 @@ async fn start_worker(t: &T, me: &Caller, task: &str) -> ThreadId {
         .thread_start(
             me,
             goat2_host::api::ThreadStartMcpInput {
+                interaction_mode: None,
                 task: task.into(),
                 ..goat2_host::api::thread_start_input("")
             },

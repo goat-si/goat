@@ -72,6 +72,7 @@ fn selection(model: &str) -> ModelSelection {
 
 fn settings(model: &str, mode: RuntimeMode) -> TurnSettings {
     TurnSettings {
+        interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
         run_id: None,
         model_selection: selection(model),
         runtime_mode: mode,

@@ -65,6 +65,7 @@ fn settings(mode: RuntimeMode) -> TurnSettings {
 
 fn settings_for(mode: RuntimeMode, run: &str) -> TurnSettings {
     TurnSettings {
+        interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
         run_id: Some(goat2_contracts::RunId::new(run)),
         model_selection: selection(),
         runtime_mode: mode,

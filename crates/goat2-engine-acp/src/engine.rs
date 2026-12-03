@@ -5848,6 +5848,7 @@ impl AcpEngineFactory {
             flavor.available_commands_updated(&shared.provider_instance_id, &commands);
         }
         let settings = TurnSettings {
+            interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
             run_id: None,
             model_selection: spec.engine.model_selection.clone(),
             runtime_mode: spec.engine.runtime_mode.clone(),

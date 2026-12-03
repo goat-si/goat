@@ -4,6 +4,7 @@
   "providers": [
     {
       "instanceId": "codex",
+      "showInteractionModeToggle": false,
       "driver": "codex",
       "enabled": true,
       "capabilities": {

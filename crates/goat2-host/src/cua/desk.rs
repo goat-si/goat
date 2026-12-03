@@ -2833,18 +2833,26 @@ mod tests {
         let desk = Arc::new(HostDesk::default());
         let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
         opts.cua_desk = Some(desk.clone());
+        let codex = FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        });
+        codex.set_supports_plan_mode(true);
+        codex.set_probe(Ok(serde_json::from_value(serde_json::json!({"installed":true,"version":"1.0.0","status":"ready","auth":{"status":"authenticated","type":"chatgpt"},"models":[],"checkedAt":"2026-11-29T00:00:00Z"})).unwrap()));
         let host = Host::open(
             opts,
             Arc::new(store),
-            Arc::new(FakeEngine::new(FakeScript {
-                auto_finish: false,
-                ..FakeScript::default()
-            })),
+            Arc::new(codex),
             StallRecorder::open(dir.path()).unwrap(),
         )
         .unwrap();
         host.start(&[]).await.unwrap();
         let cmd = |v: serde_json::Value| serde_json::from_value(v).unwrap();
+        host.command(cmd(
+            serde_json::json!({"type":"refresh_providers","reqId":"r","clientRequestId":"refresh"}),
+        ))
+        .await
+        .unwrap();
 
         let wait_run = |tid: ThreadId| {
             let host = host.clone();
@@ -2876,6 +2884,7 @@ mod tests {
                 "kind": "user",
                 "title": "plan",
                 "runtimeMode": "full-access",
+                "interactionMode": "plan",
                 "modelSelection": {
                     "instanceId": "codex",
                     "model": "m",
