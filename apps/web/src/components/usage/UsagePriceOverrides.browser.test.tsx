@@ -1,6 +1,8 @@
+import { getTranslationsSnapshot, GTProvider } from "gt-react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
+import { initializeI18n } from "~/i18n/initializeI18n";
 import { render } from "../../../test/render";
 
 const ENVIRONMENT_ID = vi.hoisted(() => "workstation");
@@ -72,6 +74,34 @@ const renderPrices = (initialModel?: string) =>
   );
 
 describe("UsagePriceOverrides", () => {
+  it("keeps draft prices when the language changes and translates the missing field", async () => {
+    using _locale = {
+      [Symbol.dispose]() {
+        initializeI18n(() => {});
+      },
+    };
+    const editor = async (locale: string) => (
+      <GTProvider locale={locale} translations={await getTranslationsSnapshot(locale)}>
+        <UsagePriceOverrides
+          usage={[]}
+          initialSelectedEnvironmentIds={null}
+          initialModel="demo-model"
+          onOpenChange={() => {}}
+        />
+      </GTProvider>
+    );
+    await using screen = await render(await editor("en"));
+    await userEvent.type(page.getByLabelText("Input price for demo-model"), "2");
+    await screen.rerender(await editor("zh"));
+    await expect.element(page.getByRole("heading", { name: "自定义模型价格" })).toBeVisible();
+    await expect
+      .element(page.getByRole("textbox", { name: "demo-model 的输入价格" }))
+      .toHaveValue("2");
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent("请填写 workstation 上的「输出」。");
+  });
+
   it("waits for a price before flagging an unpriced model's new row", async () => {
     await using _screen = await renderPrices("glm-5.3");
     const modelId = page.getByLabelText("New model ID");

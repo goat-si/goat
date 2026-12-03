@@ -11,12 +11,7 @@ import {
   type UsageProviderKind,
   type UsageSummaryInput,
 } from "@goat/contracts";
-import {
-  CircleAlertIcon,
-  ChevronDownIcon,
-  InfoIcon,
-  SlidersHorizontalIcon,
-} from "~/components/solar";
+import { CircleAlertIcon, ChevronDownIcon, InfoIcon } from "~/components/solar";
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { settlePromise } from "@goat/client-runtime/state/runtime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -63,14 +58,7 @@ import {
 } from "@goat/shared/usageFormat";
 import { Button, InlineButton } from "../ui/button";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
-import {
-  Menu,
-  MenuCheckboxItem,
-  MenuItem,
-  MenuPopup,
-  MenuSeparator,
-  MenuTrigger,
-} from "../ui/menu";
+import { Menu, MenuCheckboxItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { ScrollArea } from "../ui/scroll-area";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { AppRouteModal, AppRouteModalClose } from "../AppRouteModal";
@@ -86,7 +74,7 @@ import {
 } from "../WorkspaceBreadcrumb";
 import { WorkspacePageContainer } from "../WorkspacePageContainer";
 import { UsageLimitsSection } from "./UsageLimits";
-import { UsagePriceOverrides } from "./UsagePriceOverrides";
+import { UsagePriceMenuItem, UsagePriceOverrides } from "./UsagePriceOverrides";
 import { UsagePeriodStatus } from "./UsagePeriodStatus";
 import { useUsagePeriod } from "./useUsagePeriod";
 import { UsageProviderChart } from "./UsageProviderChart";
@@ -1416,10 +1404,7 @@ function UsageEnvironmentFilter({
           />
         ) : null}
         <MenuSeparator />
-        <MenuItem onClick={onOpenModelPrices}>
-          <SlidersHorizontalIcon aria-hidden />
-          Model prices
-        </MenuItem>
+        <UsagePriceMenuItem onClick={onOpenModelPrices} />
       </MenuPopup>
     </Menu>
   );
