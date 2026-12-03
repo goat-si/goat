@@ -299,6 +299,14 @@ pub struct ProviderAccount {
     pub environment_variable: Option<String>,
 }
 
+/// Explicit intent for Git writes that are not bound to a started thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GitCwdOnlyIntent {
+    LocalDraft,
+    Project,
+}
+
 /// v1 `GitStackedAction` (`packages/contracts/src/git.ts:18-25` @ 916b5ccc1b2). Closed input enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "snake_case")]

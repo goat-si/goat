@@ -80,6 +80,7 @@ export type ThreadGitMenuProps = {
   readonly hasThread?: boolean;
   readonly gitStatus: VcsStatusResult | null;
   readonly gitOperationLabel: string | null;
+  readonly gitWriteDisabledReason?: string;
   readonly onOpenFilesInspector?: () => void;
   readonly onOpenGitInspector?: () => void;
   readonly onMergeBack?: () => void;
@@ -132,11 +133,14 @@ function useThreadGitControlModel(props: ThreadGitMenuProps) {
       };
     }
     const action = resolveQuickAction(gitStatus, busy, isDefaultRef, hasPrimaryRemote);
-    return !canWriteSourceControl && (action.kind === "run_pull" || action.kind === "run_action")
+    const disabledReason = props.gitWriteDisabledReason ?? (!canWriteSourceControl
+      ? "This connection cannot change source control."
+      : undefined);
+    return disabledReason && (action.kind === "run_pull" || action.kind === "run_action")
       ? {
           ...action,
           disabled: true,
-          hint: "This connection cannot change source control.",
+          hint: disabledReason,
         }
       : action;
   })();

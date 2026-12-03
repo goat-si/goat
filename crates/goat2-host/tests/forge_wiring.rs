@@ -46,6 +46,37 @@ use tokio_tungstenite::tungstenite::Message;
 type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
+#[tokio::test]
+async fn cwd_only_git_writes_require_explicit_intent() {
+    let (_repo, _bare, work) = init_repo_with_origin();
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let _thread_id = start_thread(&host, &work).await;
+    let cwd = work.to_string_lossy();
+    for (kind, extra) in [
+        ("git_run_action", json!({"action": "commit"})),
+        ("git_create_branch", json!({"branch": "should-not-exist"})),
+        ("git_checkout_branch", json!({"branch": "main"})),
+        ("git_delete_branch", json!({"branch": "should-not-exist"})),
+    ] {
+        let mut frame = json!({"type": kind, "reqId": kind, "clientRequestId": kind, "cwd": cwd});
+        frame
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        send_json(&mut ws, frame).await;
+        let response = recv_until(&mut ws, |v| v["reqId"] == kind).await;
+        assert_eq!(response["ok"], false, "{response}");
+        assert_eq!(response["error"]["reason"], "not_allowed", "{response}");
+    }
+    send_json(&mut ws, json!({"type": "git_create_branch", "reqId": "local", "clientRequestId": "local", "cwd": cwd, "branch": "local-draft", "cwdOnlyIntent": "local_draft"})).await;
+    let response = recv_until(&mut ws, |v| v["reqId"] == "local").await;
+    assert_eq!(response["ok"], true, "{response}");
+    server.abort();
+}
+
 #[derive(Default)]
 struct MockForgeBackend {
     summary_calls: AtomicUsize,
@@ -490,6 +521,7 @@ async fn s12_commit_push_create_pr_dedupe_and_thread_pr_link_over_ws() {
         &mut ws,
         json!({
             "type": "git_run_action",
+            "cwdOnlyIntent": "project",
             "reqId": "act1-conflict",
             "clientRequestId": "act-key-1",
             "cwd": cwd,
@@ -790,6 +822,7 @@ async fn local_git_action_edge_cases_match_v1() {
         &mut ws,
         json!({
             "type": "git_run_action",
+            "cwdOnlyIntent": "project",
             "reqId": "fb-bad",
             "clientRequestId": "fb-bad",
             "cwd": cwd,
@@ -808,6 +841,7 @@ async fn local_git_action_edge_cases_match_v1() {
         &mut ws,
         json!({
             "type": "git_run_action",
+            "cwdOnlyIntent": "project",
             "reqId": "clean-cp",
             "clientRequestId": "clean-cp",
             "cwd": cwd,
@@ -833,6 +867,7 @@ async fn local_git_action_edge_cases_match_v1() {
         &mut ws,
         json!({
             "type": "git_run_action",
+            "cwdOnlyIntent": "project",
             "reqId": "sel",
             "clientRequestId": "sel",
             "cwd": cwd,
@@ -879,6 +914,7 @@ async fn local_git_action_edge_cases_match_v1() {
         &mut ws,
         json!({
             "type": "git_run_action",
+            "cwdOnlyIntent": "project",
             "reqId": "existing-pr",
             "clientRequestId": "existing-pr",
             "cwd": cwd,
@@ -899,6 +935,7 @@ async fn local_git_action_edge_cases_match_v1() {
         &mut ws,
         json!({
             "type": "git_run_action",
+            "cwdOnlyIntent": "project",
             "reqId": "opt-path",
             "clientRequestId": "opt-path",
             "cwd": cwd,
@@ -919,6 +956,7 @@ async fn local_git_action_edge_cases_match_v1() {
         &mut ws,
         json!({
             "type": "git_run_action",
+            "cwdOnlyIntent": "project",
             "reqId": "det-push",
             "clientRequestId": "det-push",
             "cwd": cwd,
@@ -996,6 +1034,7 @@ async fn p0_1_workspace_confinement_and_thread_binding() {
         &mut ws,
         json!({
             "type": "git_run_action",
+            "cwdOnlyIntent": "project",
             "reqId": "out-act",
             "clientRequestId": "out-act",
             "cwd": out_cwd,
@@ -1256,6 +1295,7 @@ async fn p0_3_selective_staging_index_isolation_subdirs_and_literal_pathspecs() 
         &mut ws,
         json!({
             "type": "git_run_action",
+            "cwdOnlyIntent": "project",
             "reqId": "sub-sel",
             "clientRequestId": "sub-sel",
             "cwd": sub.to_string_lossy(),
@@ -1281,6 +1321,7 @@ async fn p0_3_selective_staging_index_isolation_subdirs_and_literal_pathspecs() 
         &mut ws,
         json!({
             "type": "git_run_action",
+            "cwdOnlyIntent": "project",
             "reqId": "magic",
             "clientRequestId": "magic",
             "cwd": work.to_string_lossy(),
@@ -1302,6 +1343,7 @@ async fn p0_3_selective_staging_index_isolation_subdirs_and_literal_pathspecs() 
         &mut ws,
         json!({
             "type": "git_run_action",
+            "cwdOnlyIntent": "project",
             "reqId": "merge-sel",
             "clientRequestId": "merge-sel",
             "cwd": work.to_string_lossy(),
@@ -1898,6 +1940,7 @@ async fn wave_b3_git_branch_ops_over_ws_and_worktree_safety() {
         &mut ws,
         json!({
             "type": "git_create_branch",
+            "cwdOnlyIntent": "project",
             "reqId": "unconfined-br",
             "clientRequestId": "unconfined-br",
             "cwd": outside.to_string_lossy(),

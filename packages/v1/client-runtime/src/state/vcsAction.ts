@@ -81,6 +81,7 @@ export interface RunVcsStackedActionInput {
   readonly filePaths?: ReadonlyArray<string>;
   readonly threadId?: ThreadId;
   readonly projectId?: ProjectId;
+  readonly cwdOnlyIntent?: "local_draft";
   readonly onProgress?: (event: GitActionProgressEvent) => void;
 }
 
@@ -465,7 +466,7 @@ export function createVcsActionManager<R, E>(
           }),
         );
 
-        const rpcInput: GitRunStackedActionInput = {
+        const rpcInput: GitRunStackedActionInput & { cwdOnlyIntent?: "local_draft" } = {
           actionId: transportActionId,
           cwd: target.cwd,
           action: input.action,
@@ -474,6 +475,7 @@ export function createVcsActionManager<R, E>(
           ...(input.filePaths?.length ? { filePaths: [...input.filePaths] } : {}),
           ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
           ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
+          ...(input.cwdOnlyIntent !== undefined ? { cwdOnlyIntent: input.cwdOnlyIntent } : {}),
         };
         const clearOwnedState = Effect.sync(() => {
           const current = registry.get(stateAtom);

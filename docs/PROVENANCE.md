@@ -335,6 +335,8 @@ Lanes F and P2-M lift 929 files (the table below) after the provider sign-in ter
 **Recorded exceptions to the byte-identical rule (owner).** A lifted file changes only with the owner's explicit
 exception, recorded here, pinned as adapted in a lift list, and tested against v1:
 
+- `components/BranchToolbarBranchSelector.tsx` (DF1 fix-forward): an unstarted New worktree draft selects its base without checking out the project, suppresses branch writes, and names Local-draft intent; started-thread writes carry their thread ID. Pinned in `branchtoolbar.txt`.
+
 - `components/chat/CommandOutputPanel.tsx` and `components/chat/V2ItemInspector.tsx` (owner P1 2026-12-01; lane F): a failed output read renders
   through seam `components/chat/OutputLoadError.tsx` (one import + one line each). A real failure keeps v1's red
   "Couldn't load output: <reason>" line as is; output an older run never kept (the host answers not_available: no blob,

@@ -4,6 +4,7 @@
 // Commit / Push / Create PR dropdown menu, modal dialog, and default-branch confirmation dialog.
 // Strictly gated on host forge capability (`host_status.forge === true`, PART1.md rule 6).
 import { useEffect, useRef, useState } from "react";
+import { GOAT2_NEW_THREAD_DRAFT_ID, useNewThreadDraft } from "../newThreadDraft";
 import { formatDiffCount } from "@goat/client-runtime/diff-count";
 import type {
   GitStackedAction,
@@ -216,6 +217,9 @@ export function V1GitActionsControl({
   const client = useOptionalHostClient();
   const { port, enabled, version } = useForgePort(client);
   const workspaceMutationRevision = useWorkspaceMutationRevision(client, gitCwd);
+  const draftWorkspace = useNewThreadDraft().workspace;
+  const draftWriteBlocked = draftId === GOAT2_NEW_THREAD_DRAFT_ID && draftWorkspace.envMode === "worktree" && !draftWorkspace.worktreePath;
+  const draftWriteReason = "Start the worktree thread before changing Git.";
   const resolvedThreadId = draftId ? null : threadId ?? activeThreadRef?.threadId ?? null;
   const isPanel = displayMode === "panel";
   const panelAnchorRef = useRef<HTMLDivElement | null>(null);
@@ -314,7 +318,7 @@ export function V1GitActionsControl({
   const shortLabel = changeRequestShortLabel(gitStatus?.pr?.host);
   const menuItems = buildGitActionMenuItems(gitStatus, isBusy, hasPrimaryRemote);
   const quickAction = resolveGitQuickAction(gitStatus, isBusy, isDefaultRef, hasPrimaryRemote);
-  const quickDisabledReason = quickAction.disabled
+  const quickDisabledReason = draftWriteBlocked ? draftWriteReason : quickAction.disabled
     ? (quickAction.hint ?? "This action is currently unavailable.")
     : null;
 
@@ -343,7 +347,7 @@ export function V1GitActionsControl({
     readonly prBody?: string;
     readonly skipDefaultBranchPrompt?: boolean;
   }) {
-    if (!gitCwd || isBusy) return;
+    if (!gitCwd || isBusy || draftWriteBlocked) return;
     const actionBranch = gitStatus?.refName ?? null;
     const includesCommit =
       input.action === "commit" || input.action === "commit_push" || input.action === "commit_push_pr";
@@ -372,6 +376,7 @@ export function V1GitActionsControl({
         cwd: gitCwd,
         action: input.action,
         ...(resolvedThreadId ? { threadId: resolvedThreadId } : {}),
+        ...(draftId && !resolvedThreadId ? { cwdOnlyIntent: "local_draft" as const } : {}),
         ...(input.commitMessage?.trim() ? { commitMessage: input.commitMessage.trim() } : {}),
         ...(input.featureBranch ? { featureBranch: true } : {}),
         ...(input.filePaths ? { filePaths: [...input.filePaths] } : {}),
@@ -426,14 +431,14 @@ export function V1GitActionsControl({
   }
 
   function handleQuickActionClick() {
-    if (quickAction.disabled) return;
+    if (quickAction.disabled || draftWriteBlocked) return;
     if (quickAction.kind === "run_action" && quickAction.action) {
       void executeGitAction({ action: quickAction.action });
     }
   }
 
   function handleMenuSelect(item: GitActionMenuItem) {
-    if (item.disabled) return;
+    if (item.disabled || draftWriteBlocked) return;
     setActiveDialog(item.dialogAction);
   }
 
@@ -502,6 +507,7 @@ export function V1GitActionsControl({
               render={
                 <ThreadDetailsControl
                   aria-disabled="true"
+                  aria-label={`${quickAction.label}: ${quickDisabledReason}`}
                   part="primary"
                   panel={isPanel}
                   size="xs"
@@ -592,13 +598,13 @@ export function V1GitActionsControl({
             className={isPanel ? "w-(--anchor-width)" : "min-w-44"}
           >
             {menuItems.map((item) => {
-              const disabledReason = getGitMenuActionDisabledReason({
+              const disabledReason = draftWriteBlocked ? draftWriteReason : getGitMenuActionDisabledReason({
                 item,
                 gitStatus,
                 isBusy,
                 hasPrimaryRemote,
               });
-              if (item.disabled && disabledReason) {
+              if ((item.disabled || draftWriteBlocked) && disabledReason) {
                 return (
                   <Popover key={item.id}>
                     <PopoverTrigger
@@ -606,7 +612,7 @@ export function V1GitActionsControl({
                       nativeButton={false}
                       render={<span className="block w-full cursor-not-allowed" />}
                     >
-                      <MenuItem className="w-full" disabled>
+                      <MenuItem className="w-full" disabled aria-label={`${item.label}: ${disabledReason}`}>
                         <ActionIcon icon={item.icon} />
                         <MenuItemLabel>{item.label}</MenuItemLabel>
                       </MenuItem>

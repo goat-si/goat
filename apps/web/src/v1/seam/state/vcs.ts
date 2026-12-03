@@ -321,6 +321,7 @@ export const vcsEnvironment = {
         const input = target.input as VcsCreateRefInput & {
           readonly startPoint?: string;
           readonly threadId?: string;
+          readonly cwdOnlyIntent?: "local_draft" | "project";
         };
         const created = await createGoat2Branch({
           cwd: input.cwd,
@@ -328,6 +329,7 @@ export const vcsEnvironment = {
           ...(input.startPoint !== undefined ? { startPoint: input.startPoint } : {}),
           checkout: input.switchRef ?? false,
           ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+          ...(input.cwdOnlyIntent !== undefined ? { cwdOnlyIntent: input.cwdOnlyIntent } : {}),
         });
         return AsyncResult.success({
           refName: created.branch as VcsCreateRefResult["refName"],
@@ -341,11 +343,12 @@ export const vcsEnvironment = {
     label: "environment-data:vcs:switch-ref",
     run: async (_registry, target) => {
       try {
-        const input = target.input as VcsSwitchRefInput & { readonly threadId?: string };
+        const input = target.input as VcsSwitchRefInput & { readonly threadId?: string; readonly cwdOnlyIntent?: "local_draft" | "project" };
         const switched = await checkoutGoat2Branch({
           cwd: input.cwd,
           branch: input.refName,
           ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+          ...(input.cwdOnlyIntent !== undefined ? { cwdOnlyIntent: input.cwdOnlyIntent } : {}),
         });
         return AsyncResult.success({
           refName: switched.branch as VcsSwitchRefResult["refName"],

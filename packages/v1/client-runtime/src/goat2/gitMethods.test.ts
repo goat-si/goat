@@ -131,12 +131,16 @@ describe("GOAT 2 git, vcs, and diff methods", () => {
               cwd: "/repo",
               action: "commit_push_pr",
               commitMessage: "Ship it",
+              ...{ cwdOnlyIntent: "local_draft" as const },
             }).pipe(Stream.runCollect);
             return { refs, status, statusEvents, branchEvents, actionEvents };
           }),
         host,
       ),
     );
+    expect(host.sent.find((frame) => frame.type === "git_run_action")).toMatchObject({
+      type: "git_run_action", cwdOnlyIntent: "local_draft",
+    });
     expect(result.refs.refs).toHaveLength(1);
     expect(result.status.refName).toBe("feat/mobile");
     expect(result.status.pr).toMatchObject({ number: 42, baseRef: "main", headRef: "feat/mobile", state: "open" });

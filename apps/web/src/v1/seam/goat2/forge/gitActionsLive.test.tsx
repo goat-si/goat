@@ -15,6 +15,7 @@ import {
 } from "../files/hostFiles.ts";
 import { installForgePort, type ForgePort } from "./forgePort.ts";
 import { V1GitActionsControl } from "./V1GitActionsControl.tsx";
+import { __resetNewThreadDraftForTests, setNewThreadWorkspace } from "../newThreadDraft.ts";
 
 function baseGitStatus(insertions = 100, deletions = 2): GitStatusResult {
   return {
@@ -89,6 +90,7 @@ afterEach(() => {
   installForgePort(null);
   setGoat2FilesClient(null);
   vi.useRealTimers();
+  __resetNewThreadDraftForTests();
 });
 
 async function flush() {
@@ -115,8 +117,24 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     expect(button).toBeDefined();
     await act(async () => { button!.click(); });
     await flush();
-    expect(action).toHaveBeenCalledWith(expect.objectContaining({ cwd: "/repo", action: "commit", ...(draft ? {} : { threadId: "real-thread" }) }));
+    expect(action).toHaveBeenCalledWith(expect.objectContaining({ cwd: "/repo", action: "commit", ...(draft ? { cwdOnlyIntent: "local_draft" } : { threadId: "real-thread" }) }));
     if (draft) expect(action.mock.calls[0]?.[0].threadId).toBeUndefined();
+  });
+
+  it("blocks new worktree draft writes and explains why", async () => {
+    setNewThreadWorkspace({ envMode: "worktree", worktreePath: null });
+    const base = makePort(async () => ({ ...baseGitStatus(), behindCount: 1 }));
+    const action = vi.fn(base.runGitAction);
+    installForgePort({ ...base, runGitAction: action });
+    await act(async () => root.render(<V1Boundary><V1GitActionsControl
+      activeThreadRef={{ threadId: "goat2-new-thread" }} draftId="goat2-new-thread"
+      gitCwd="/repo" displayMode="panel" /></V1Boundary>));
+    await flush();
+    const button = [...container.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Commit");
+    expect(button?.getAttribute("aria-disabled")).toBe("true");
+    expect(button?.getAttribute("aria-label")).toMatch(/start.*worktree thread.*before changing git/i);
+    await act(async () => { button?.click(); });
+    expect(action).not.toHaveBeenCalled();
   });
 
   it("shows a terminal non-repository state in the panel", async () => {

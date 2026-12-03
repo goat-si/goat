@@ -245,6 +245,7 @@ describe("Branch Delete UI (BranchPickerDeletableItem + Command Palette Delete b
       cwd: "/repo",
       branch: "feat/merged",
       force: false,
+      cwdOnlyIntent: "project",
     });
     if (deleteFrame?.type === "git_delete_branch") {
       await act(async () => {
@@ -282,6 +283,7 @@ describe("Branch Delete UI (BranchPickerDeletableItem + Command Palette Delete b
       branch: "feat/merged",
       startPoint: "deadbeef9876543210",
       checkout: false,
+      cwdOnlyIntent: "project",
     });
   });
 

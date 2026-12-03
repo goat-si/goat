@@ -199,6 +199,7 @@ export type * from "./GitCheckoutBranchResult.ts";
 export type * from "./GitCommitStep.ts";
 export type * from "./GitCommitStepStatus.ts";
 export type * from "./GitCreateBranchResult.ts";
+export type * from "./GitCwdOnlyIntent.ts";
 export type * from "./GitDeleteBranchResult.ts";
 export type * from "./GitPrStep.ts";
 export type * from "./GitPrStepStatus.ts";

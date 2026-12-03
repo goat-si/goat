@@ -670,6 +670,14 @@
       },
       "type": "object"
     },
+    "GitCwdOnlyIntent": {
+      "description": "Explicit intent for Git writes that are not bound to a started thread.",
+      "enum": [
+        "local_draft",
+        "project"
+      ],
+      "type": "string"
+    },
     "GitRefName": {
       "minLength": 1,
       "pattern": "[^\\u0009-\\u000d\\u0020]",
@@ -5681,6 +5689,9 @@
           "pattern": "\\S",
           "type": "string"
         },
+        "cwdOnlyIntent": {
+          "$ref": "#/$defs/GitCwdOnlyIntent"
+        },
         "featureBranch": {
           "type": "boolean"
         },
@@ -5753,6 +5764,9 @@
           "pattern": "\\S",
           "type": "string"
         },
+        "cwdOnlyIntent": {
+          "$ref": "#/$defs/GitCwdOnlyIntent"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -5799,6 +5813,9 @@
           "pattern": "\\S",
           "type": "string"
         },
+        "cwdOnlyIntent": {
+          "$ref": "#/$defs/GitCwdOnlyIntent"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -5839,6 +5856,9 @@
           "minLength": 1,
           "pattern": "\\S",
           "type": "string"
+        },
+        "cwdOnlyIntent": {
+          "$ref": "#/$defs/GitCwdOnlyIntent"
         },
         "force": {
           "type": "boolean"
