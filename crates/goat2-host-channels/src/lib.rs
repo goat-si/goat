@@ -1,2 +1,9 @@
-//! GOAT 2 host: channels. Planned home of that code from `crates/goat2-host/src` (PART_HOT Wave 1a,
-//! `docs/structure/41_host_crates.md`); empty until its lane moves it.
+//! External messaging channels and pluggable sidecar integrations bridged into the GOAT 2 host.
+//! Moved out of goat2-host (PART_HOT Wave 1a); `goat2_host::channels::...` keeps resolving.
+
+pub mod sidecar;
+pub mod slack;
+
+// The old in-crate paths `crate::secrets::...` and `crate::http_guard::...` keep resolving.
+pub(crate) use goat2_host_kit::http_guard;
+pub(crate) use goat2_host_secrets as secrets;

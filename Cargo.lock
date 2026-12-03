@@ -1342,6 +1342,28 @@ version = "0.0.0"
 [[package]]
 name = "goat2-host-channels"
 version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "chrono",
+ "futures-util",
+ "goat2-contracts",
+ "goat2-control",
+ "goat2-host-kit",
+ "goat2-host-secrets",
+ "goat2-secret-redaction",
+ "rand 0.9.5",
+ "regex",
+ "rusqlite",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+]
 
 [[package]]
 name = "goat2-host-checkpoint"
