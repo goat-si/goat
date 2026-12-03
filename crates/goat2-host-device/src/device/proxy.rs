@@ -66,7 +66,16 @@ struct MediaTicketRecord {
     session_id: String,
     origin: Option<String>,
     expires_at: Instant,
-    stop_tx: watch::Sender<bool>,
+    stop_tx: Arc<watch::Sender<bool>>,
+}
+
+impl MediaTicketRecord {
+    /// Expiry refuses new requests only. The record stays while a stream it admitted still holds its stop channel,
+    /// so `revoke` / `revoke_all` can still end that stream (GOAT 1 ends live media on session invalidation, never on
+    /// ticket expiry: `SessionSocketLifetime.ts` `watch`).
+    fn retained_at(&self, now: Instant) -> bool {
+        now <= self.expires_at || self.stop_tx.receiver_count() > 0
+    }
 }
 
 struct MediaTicketStoreInner {
@@ -75,7 +84,8 @@ struct MediaTicketStoreInner {
     tickets: StdMutex<HashMap<[u8; 32], MediaTicketRecord>>,
 }
 
-/// In-memory HMAC-SHA256 keyed media ticket store (10m TTL, origin-bound, revocable).
+/// In-memory HMAC-SHA256 keyed media ticket store (10m TTL, origin-bound, revocable). An expired ticket admits no
+/// new request; streams it already admitted run until revocation (`revoke`, `revoke_all`) or their own end.
 #[derive(Clone)]
 pub struct MediaTicketStore {
     inner: Arc<MediaTicketStoreInner>,
@@ -110,13 +120,7 @@ impl MediaTicketStore {
         now: Instant,
     ) -> Result<MintedMediaTicket, StatusCode> {
         let mut tickets = self.inner.tickets.lock().unwrap_or_else(|p| p.into_inner());
-        tickets.retain(|_, rec| {
-            let alive = now <= rec.expires_at;
-            if !alive {
-                let _ = rec.stop_tx.send(true);
-            }
-            alive
-        });
+        tickets.retain(|_, rec| rec.retained_at(now));
         if tickets.len() >= MAX_MEDIA_TICKETS {
             return Err(StatusCode::TOO_MANY_REQUESTS);
         }
@@ -125,7 +129,7 @@ impl MediaTicketStore {
         rand::rng().fill_bytes(&mut entropy);
         let raw_ticket = URL_SAFE_NO_PAD.encode(entropy);
         let digest = self.digest(raw_ticket.as_bytes());
-        let (stop_tx, _) = watch::channel(false);
+        let stop_tx = Arc::new(watch::channel(false).0);
         let session_id = uuid::Uuid::new_v4().simple().to_string();
         let expires_at = now + self.inner.ttl;
         tickets.insert(
@@ -135,7 +139,7 @@ impl MediaTicketStore {
                 session_id,
                 origin,
                 expires_at,
-                stop_tx,
+                stop_tx: stop_tx.clone(),
             },
         );
         drop(tickets);
@@ -143,13 +147,13 @@ impl MediaTicketStore {
             let inner = self.inner.clone();
             handle.spawn(async move {
                 tokio::time::sleep_until(tokio::time::Instant::from_std(expires_at)).await;
+                // Streams admitted before expiry keep running; the record goes once the last of them has ended.
+                stop_tx.closed().await;
                 let mut guard = inner.tickets.lock().unwrap_or_else(|p| p.into_inner());
-                if guard
-                    .get(&digest)
-                    .is_some_and(|rec| Instant::now() >= rec.expires_at)
-                    && let Some(rec) = guard.remove(&digest)
-                {
-                    let _ = rec.stop_tx.send(true);
+                if guard.get(&digest).is_some_and(|rec| {
+                    Arc::ptr_eq(&rec.stop_tx, &stop_tx) && !rec.retained_at(Instant::now())
+                }) {
+                    guard.remove(&digest);
                 }
             });
         }
@@ -189,12 +193,14 @@ impl MediaTicketStore {
         }
         let candidate = self.digest(raw_ticket.as_bytes());
         let mut tickets = self.inner.tickets.lock().unwrap_or_else(|p| p.into_inner());
-        if tickets
+        if let Some(retained) = tickets
             .get(&candidate)
-            .is_some_and(|rec| now > rec.expires_at)
+            .filter(|rec| now > rec.expires_at)
+            .map(|rec| rec.retained_at(now))
         {
-            if let Some(rec) = tickets.remove(&candidate) {
-                let _ = rec.stop_tx.send(true);
+            // Expired: refuse without signalling the streams this ticket already admitted.
+            if !retained {
+                tickets.remove(&candidate);
             }
             return None;
         }
@@ -235,6 +241,16 @@ impl MediaTicketStore {
         for (_, rec) in tickets.drain() {
             let _ = rec.stop_tx.send(true);
         }
+    }
+
+    /// Ticket records held, live or expired-but-still-streaming.
+    #[cfg(test)]
+    pub(crate) fn ticket_count(&self) -> usize {
+        self.inner
+            .tickets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .len()
     }
 
     fn digest(&self, raw: &[u8]) -> [u8; 32] {

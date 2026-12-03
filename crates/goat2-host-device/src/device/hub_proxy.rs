@@ -369,12 +369,17 @@ async fn handle_webrtc_signal(
         )
     });
 
-    let _peer_guard = match key.as_deref() {
+    let peer_guard = match key.as_deref() {
         Some(k) => Some(state.peers.peer_lock(k).lock_owned().await),
         None => None,
     };
 
     if is_offer && !state.peers.reserve(&auth.owner) {
+        // Refused at the cap: release and prune this request's lock, or retries with fresh session ids grow the map.
+        drop(peer_guard);
+        if let Some(k) = key.as_deref() {
+            state.peers.prune_lock(k);
+        }
         return text_response(
             &state.http_guard,
             headers,
@@ -419,7 +424,7 @@ async fn handle_webrtc_signal(
             k
         }
     };
-    drop(_peer_guard);
+    drop(peer_guard);
     if let Some(k) = prune_key {
         state.peers.prune_lock(&k);
     }

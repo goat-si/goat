@@ -3,12 +3,15 @@
 
 use std::net::TcpListener;
 use std::path::Path;
+#[cfg(target_os = "macos")]
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::Child;
+#[cfg(target_os = "macos")]
+use tokio::process::Command;
 
 use super::{DeviceError, LOCAL_DEVICE_HOST_ID};
 

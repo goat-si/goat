@@ -1,0 +1,301 @@
+//! Seam tests: `DeviceService`, the hub proxy, media tickets and agent session release over `FakeDeviceHost`, so
+//! they run on Linux CI without Node.js or a simulator.
+
+use std::time::{Duration, Instant};
+
+use axum::body::Bytes;
+use axum::http::StatusCode;
+use futures_util::{Stream, StreamExt};
+
+use super::agent::agent_device_session;
+use super::host::DeviceHost as _;
+use super::mjpeg::WebRtcPeerRegistry;
+use super::proxy::{MediaTicketStore, router_with_state};
+use super::proxy_tests::{proxy_state, spawn_router};
+use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
+use super::{
+    DeviceCloseInput, DeviceOpenInput, DevicePlatform, DeviceService, LOCAL_DEVICE_HOST_ID,
+};
+
+const SIM: &str = "0A7ED22A-DD38-470E-8CAC-A0F706BDA4FB";
+const DEADLINE: Duration = Duration::from_secs(10);
+
+fn open_input(thread_id: &str) -> DeviceOpenInput {
+    DeviceOpenInput {
+        thread_id: thread_id.to_owned(),
+        host_id: None,
+        device_id: SIM.to_owned(),
+        platform: DevicePlatform::Ios,
+        boot: Some(true),
+    }
+}
+
+fn mjpeg_url(base: &str, ticket: &str) -> String {
+    format!("{base}/api/device-hub/vendor/serve-sim/helper/{SIM}/stream.mjpeg?wsTicket={ticket}")
+}
+
+/// Highest hub sequence number (`fake-jpeg-<seq>`) in `buf`; a number cut at the buffer end reads low, never high.
+fn max_frame(buf: &str) -> Option<usize> {
+    buf.match_indices("fake-jpeg-")
+        .filter_map(|(i, m)| {
+            let digits: String = buf[i + m.len()..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            digits.parse().ok()
+        })
+        .max()
+}
+
+/// Read the proxied MJPEG body until a part with hub sequence `>= min_seq` arrives (bounded by `DEADLINE`).
+async fn wait_for_frame(
+    body: &mut (impl Stream<Item = reqwest::Result<Bytes>> + Unpin),
+    buf: &mut String,
+    min_seq: usize,
+) -> Result<usize, &'static str> {
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        if let Some(seq) = max_frame(buf).filter(|&seq| seq >= min_seq) {
+            return Ok(seq);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(remaining, body.next()).await {
+            Err(_) => return Err("no new MJPEG part before the deadline"),
+            Ok(None) => return Err("MJPEG stream ended"),
+            Ok(Some(Err(_))) => return Err("MJPEG stream failed"),
+            Ok(Some(Ok(chunk))) => buf.push_str(&String::from_utf8_lossy(&chunk)),
+        }
+    }
+}
+
+/// True once the proxied body ends (bounded by `DEADLINE`).
+async fn wait_for_end(body: &mut (impl Stream<Item = reqwest::Result<Bytes>> + Unpin)) -> bool {
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(remaining, body.next()).await {
+            Err(_) => return false,
+            Ok(None | Some(Err(_))) => return true,
+            Ok(Some(Ok(_))) => {}
+        }
+    }
+}
+
+async fn wait_until(mut cond: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + DEADLINE;
+    while !cond() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    true
+}
+
+/// P2-2: an expired media ticket refuses new requests but leaves streams it opened running (GOAT 1
+/// `SessionSocketLifetime.ts` ends media only on session invalidation or access denial); `revoke` and
+/// `revoke_all` still end them.
+#[tokio::test]
+async fn ticket_expiry_refuses_new_requests_but_keeps_live_streams_until_revoked() {
+    let fake = FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "iPhone 16").booted()]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui".to_owned(), fake.clone());
+    enable_device_support(&svc, false).await;
+    let tickets = MediaTicketStore::new(Duration::from_millis(300));
+    let peers = WebRtcPeerRegistry::new();
+    let (addr, server) = spawn_router(router_with_state(proxy_state(&svc, &tickets, &peers))).await;
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}");
+
+    let ticket_a = tickets.mint(None).unwrap().ticket;
+    let ticket_b = tickets.mint(None).unwrap().ticket;
+    let resp_a = client
+        .get(mjpeg_url(&base, &ticket_a))
+        .send()
+        .await
+        .unwrap();
+    let resp_b = client
+        .get(mjpeg_url(&base, &ticket_b))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_a.status(), StatusCode::OK);
+    assert_eq!(resp_b.status(), StatusCode::OK);
+    let (mut body_a, mut buf_a) = (resp_a.bytes_stream(), String::new());
+    let (mut body_b, mut buf_b) = (resp_b.bytes_stream(), String::new());
+    // Both fake streams prove they run before the expiry is awaited.
+    wait_for_frame(&mut body_a, &mut buf_a, 0).await.unwrap();
+    wait_for_frame(&mut body_b, &mut buf_b, 0).await.unwrap();
+    assert_eq!(fake.hub().active_streams(), 2);
+
+    // Wait (bounded) until both tickets are refused for new requests.
+    for ticket in [&ticket_a, &ticket_b] {
+        let deadline = Instant::now() + DEADLINE;
+        loop {
+            let status = client
+                .get(format!(
+                    "{base}/api/device-hub/api/devices?wsTicket={ticket}"
+                ))
+                .send()
+                .await
+                .unwrap()
+                .status();
+            if status == StatusCode::UNAUTHORIZED {
+                break;
+            }
+            assert_eq!(status, StatusCode::OK);
+            assert!(Instant::now() < deadline, "media ticket never expired");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    // Live streams keep delivering parts the hub produced after the expiry.
+    let after_expiry = fake.hub().frames_sent();
+    wait_for_frame(&mut body_a, &mut buf_a, after_expiry)
+        .await
+        .expect("stream A must outlive its ticket");
+    wait_for_frame(&mut body_b, &mut buf_b, after_expiry)
+        .await
+        .expect("stream B must outlive its ticket");
+    assert_eq!(fake.hub().active_streams(), 2);
+
+    // Revoking the expired ticket A ends stream A (and its upstream) only.
+    assert!(tickets.revoke(&ticket_a));
+    assert!(wait_for_end(&mut body_a).await, "revoke must end stream A");
+    assert!(wait_until(|| fake.hub().active_streams() == 1).await);
+    let after_revoke = fake.hub().frames_sent();
+    wait_for_frame(&mut body_b, &mut buf_b, after_revoke)
+        .await
+        .expect("stream B must survive revoking ticket A");
+
+    // revoke_all ends the rest.
+    tickets.revoke_all();
+    assert!(
+        wait_for_end(&mut body_b).await,
+        "revoke_all must end stream B"
+    );
+    assert!(wait_until(|| fake.hub().active_streams() == 0).await);
+
+    server.abort();
+    svc.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn open_boots_and_attaches_through_the_hub_and_close_shuts_the_simulator_down() {
+    let fake = FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "iPhone 16")]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui".to_owned(), fake.clone());
+    enable_device_support(&svc, false).await;
+    assert!(
+        svc.state()
+            .await
+            .devices
+            .iter()
+            .any(|d| d.id == SIM && !d.booted)
+    );
+
+    let session = svc.open(open_input("t-1")).await.unwrap();
+    assert_eq!(session.device_id, SIM);
+    assert_eq!(session.host_id, LOCAL_DEVICE_HOST_ID);
+    let log = fake.hub().log();
+    assert_eq!(log.boots, vec![SIM.to_owned()]);
+    assert_eq!(log.attaches, vec![SIM.to_owned()]);
+    let state = svc.state().await;
+    assert!(state.devices.iter().any(|d| d.id == SIM && d.booted));
+    assert_eq!(state.sessions.len(), 1);
+
+    // A booted simulator is attached again, never booted twice.
+    svc.open(open_input("t-2")).await.unwrap();
+    let log = fake.hub().log();
+    assert_eq!(log.boots.len(), 1);
+    assert_eq!(log.attaches.len(), 2);
+    assert_eq!(svc.sessions_for_thread("t-2").await.len(), 1);
+
+    svc.close(DeviceCloseInput {
+        host_id: None,
+        thread_id: "t-1".to_owned(),
+        device_id: None,
+        shutdown: Some(true),
+    })
+    .await
+    .unwrap();
+    assert_eq!(fake.hub().log().shutdowns, vec![SIM.to_owned()]);
+    let state = svc.state().await;
+    assert!(state.devices.iter().any(|d| d.id == SIM && !d.booted));
+    assert!(
+        state.sessions.is_empty(),
+        "a shut-down simulator keeps no sessions"
+    );
+
+    svc.shutdown_all().await;
+    assert_eq!(svc.hub_origin().await, None);
+    assert_eq!(fake.hub_starts(), 1);
+}
+
+#[tokio::test]
+async fn open_is_refused_when_the_host_has_no_ios_platform() {
+    let fake = FakeDeviceHost::without_ios();
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui".to_owned(), fake.clone());
+    let err = svc.open(open_input("t-1")).await.unwrap_err();
+    assert_eq!(err.code, "device_platform_unavailable");
+    assert_eq!(fake.hub_starts(), 0);
+}
+
+#[tokio::test]
+async fn releasing_a_thread_closes_its_agent_session_on_the_daemon() {
+    let fake = FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "iPhone 16").booted()]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui".to_owned(), fake.clone());
+    enable_device_support(&svc, true).await;
+    let session_name = agent_device_session("t-1", LOCAL_DEVICE_HOST_ID, SIM);
+
+    svc.open(open_input("t-1")).await.unwrap();
+    let info = svc
+        .agent_target("t-1", LOCAL_DEVICE_HOST_ID, SIM, DevicePlatform::Ios, None)
+        .await
+        .unwrap();
+    assert!(info.target_args.contains(&session_name));
+    assert_eq!(fake.agent_starts(), 1);
+
+    svc.release_thread("t-1").await;
+    assert_eq!(fake.agent().closed_sessions(), vec![session_name.clone()]);
+    assert!(svc.state().await.sessions.is_empty());
+    assert_eq!(svc.agent_releaser.pending_count(), 0);
+
+    // Nothing is left to close a second time.
+    svc.release_thread("t-1").await;
+    assert_eq!(fake.agent().closed_sessions().len(), 1);
+    svc.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn a_session_whose_daemon_is_gone_stays_queued_until_a_later_release_closes_it() {
+    let fake = FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "iPhone 16").booted()]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui".to_owned(), fake.clone());
+    enable_device_support(&svc, true).await;
+    let session_name = agent_device_session("t-1", LOCAL_DEVICE_HOST_ID, SIM);
+
+    svc.open(open_input("t-1")).await.unwrap();
+    svc.agent_target("t-1", LOCAL_DEVICE_HOST_ID, SIM, DevicePlatform::Ios, None)
+        .await
+        .unwrap();
+
+    // The daemon dies: the release falls back to the issued config, whose proxy has no live upstream.
+    fake.stop_agent().await;
+    svc.release_thread("t-1").await;
+    assert!(svc.state().await.sessions.is_empty());
+    assert_eq!(svc.agent_releaser.pending_count(), 1);
+    assert!(fake.agent().closed_sessions().is_empty());
+
+    // The daemon comes back (a later agent target); the next release closes the queued session.
+    svc.agent_target("t-2", LOCAL_DEVICE_HOST_ID, SIM, DevicePlatform::Ios, None)
+        .await
+        .unwrap();
+    assert_eq!(fake.agent_starts(), 2);
+    svc.release_thread("t-1").await;
+    assert_eq!(fake.agent().closed_sessions(), vec![session_name]);
+    assert_eq!(svc.agent_releaser.pending_count(), 0);
+    svc.shutdown_all().await;
+}

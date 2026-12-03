@@ -379,6 +379,16 @@ impl WebRtcPeerRegistry {
         }
     }
 
+    /// Per-peer signalling locks currently held in the map (opened peers keep theirs until closed).
+    #[cfg(test)]
+    pub fn lock_count(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .locks
+            .len()
+    }
+
     #[cfg(test)]
     pub fn active_slots(&self, owner: &str) -> usize {
         self.inner

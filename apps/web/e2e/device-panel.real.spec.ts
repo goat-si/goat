@@ -129,6 +129,11 @@ test("real macOS iOS Simulator renders live inside the 3D iPhone frame in the De
   const targetSim =
     simsBefore.find((s) => s.state === "Booted" && s.name === "GOAT Dev iPhone") ??
     simsBefore.find((s) => s.state === "Booted");
+  // scripts/device-real-e2e.sh boots the shared simulator and sets GOAT2_DEVICE_E2E_REQUIRE=1: there a missing
+  // simulator is a failure, never a silent skip.
+  if (!targetSim && process.env.GOAT2_DEVICE_E2E_REQUIRE === "1") {
+    throw new Error("No booted iOS Simulator (scripts/device-real-e2e.sh should have booted GOAT Dev iPhone)");
+  }
   test.skip(!targetSim, "Requires an already-booted shared iOS Simulator (e.g. GOAT Dev iPhone)");
 
   mkdirSync(scratchRoot, { recursive: true });

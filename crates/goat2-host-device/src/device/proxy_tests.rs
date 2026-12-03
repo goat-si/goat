@@ -1,17 +1,13 @@
 //! Unit & integration tests for `device::proxy` and `device::mjpeg`.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::Router;
-use axum::extract::WebSocketUpgrade;
-use axum::extract::ws::Message as AxumWsMsg;
+use axum::http::StatusCode;
 use axum::http::header::{
     ACCESS_CONTROL_ALLOW_ORIGIN, AUTHORIZATION, CACHE_CONTROL, COOKIE, ORIGIN,
 };
-use axum::http::{HeaderMap, StatusCode};
-use axum::routing::{get, post};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
 use tokio::sync::{mpsc, watch};
@@ -19,18 +15,23 @@ use tokio_tungstenite::tungstenite::Message as TungMsg;
 
 use crate::http_guard::{HttpGuard, HttpGuardConfig};
 
+use super::DeviceService;
 use super::mjpeg::{
     MAX_PEERS_PER_SESSION, MjpegPartTracker, SIGNAL_MAX_BYTES, WebRtcPeerRegistry,
     repeat_still_frame_channel,
 };
 use super::proxy::{MediaTicketStore, MintedMediaTicket, ProxyState, router_with_state};
-use super::{DevicePlatform, DeviceService, DeviceSummary};
+use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support, fake_png};
 
-fn test_guard() -> HttpGuard {
+const SIM: &str = "0A7ED22A-DD38-470E-8CAC-A0F706BDA4FB";
+
+pub(super) fn test_guard() -> HttpGuard {
     HttpGuard::new(HttpGuardConfig::base(None, true))
 }
 
-async fn spawn_router(app: Router) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+pub(super) async fn spawn_router(
+    app: Router,
+) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = tokio::spawn(async move {
@@ -39,18 +40,36 @@ async fn spawn_router(app: Router) -> (std::net::SocketAddr, tokio::task::JoinHa
     (addr, handle)
 }
 
-fn minimal_png(width: u32, height: u32) -> Vec<u8> {
-    let mut out = vec![137, 80, 78, 71, 13, 10, 26, 10];
-    out.extend_from_slice(&13u32.to_be_bytes());
-    out.extend_from_slice(b"IHDR");
-    out.extend_from_slice(&width.to_be_bytes());
-    out.extend_from_slice(&height.to_be_bytes());
-    out.extend_from_slice(&[8, 6, 0, 0, 0]);
-    out.extend_from_slice(&0u32.to_be_bytes());
-    out.extend_from_slice(&0u32.to_be_bytes());
-    out.extend_from_slice(b"IEND");
-    out.extend_from_slice(&0u32.to_be_bytes());
-    out
+pub(super) fn proxy_state(
+    svc: &Arc<DeviceService>,
+    tickets: &MediaTicketStore,
+    peers: &WebRtcPeerRegistry,
+) -> ProxyState {
+    ProxyState {
+        service: svc.clone(),
+        http_guard: test_guard(),
+        tickets: tickets.clone(),
+        peers: peers.clone(),
+        http: reqwest::Client::new(),
+    }
+}
+
+fn offer_url(base: &str, ticket: &str) -> String {
+    format!("{base}/api/device-hub/vendor/serve-sim/helper/{SIM}/webrtc/offer?wsTicket={ticket}")
+}
+
+async fn post_offer(
+    client: &reqwest::Client,
+    base: &str,
+    ticket: &str,
+    session_id: &str,
+) -> reqwest::Response {
+    client
+        .post(offer_url(base, ticket))
+        .json(&json!({ "sessionId": session_id }))
+        .send()
+        .await
+        .unwrap()
 }
 
 #[test]
@@ -88,19 +107,42 @@ fn media_ticket_store_enforces_origin_ttl_and_revocation() {
         .unwrap();
     assert_eq!(auth1.owner, auth2.owner);
     assert!(!*auth1.stop_rx.borrow());
+    drop(auth2);
 
-    // Expired ticket rejected.
+    // Expiry refuses new requests only: streams the ticket opened get no stop signal and keep their channel open,
+    // and the record stays revocable while they hold it (GOAT 1 ends live media on revocation, not expiry).
+    let expired_at = t0 + Duration::from_secs(601);
     assert!(
         store
-            .verify_at(
-                &minted.ticket,
-                Some("goat2://app"),
-                true,
-                t0 + Duration::from_secs(601)
-            )
+            .verify_at(&minted.ticket, Some("goat2://app"), true, expired_at)
             .is_none()
     );
+    assert!(!*auth1.stop_rx.borrow());
+    assert_eq!(auth1.stop_rx.has_changed().ok(), Some(false));
+    assert_eq!(store.ticket_count(), 1);
+    assert!(store.revoke(&minted.ticket));
     assert!(*auth1.stop_rx.borrow());
+    assert_eq!(store.ticket_count(), 0);
+
+    // An expired record no stream holds any more is pruned at the next mint.
+    let idle = store.mint_at(None, t0).unwrap();
+    let held = store.mint_at(None, t0).unwrap();
+    let held_auth = store.verify_at(&held.ticket, None, false, t0).unwrap();
+    let _fresh = store.mint_at(None, expired_at).unwrap();
+    assert_eq!(store.ticket_count(), 2, "held (expired, streaming) + fresh");
+    assert!(
+        store
+            .verify_at(&idle.ticket, None, false, expired_at)
+            .is_none()
+    );
+    assert!(
+        store
+            .verify_at(&held.ticket, None, false, expired_at)
+            .is_none()
+    );
+    drop(held_auth);
+    let _next = store.mint_at(None, expired_at).unwrap();
+    assert_eq!(store.ticket_count(), 2, "fresh + next");
 
     // Explicit revocation signals stop_rx immediately.
     let minted2 = store.mint_at(None, t0).unwrap();
@@ -236,80 +278,16 @@ async fn control_plane_auth_cors_and_sse_events() {
 
 #[tokio::test]
 async fn proxy_allowlist_header_stripping_screenshot_webrtc_and_ws() {
-    let close_hits = Arc::new(AtomicUsize::new(0));
-    let close_hits_clone = close_hits.clone();
-    let png = minimal_png(64, 128);
-    let png_clone = png.clone();
-
-    let upstream_app = Router::new()
-        .route(
-            "/api/devices",
-            get(|headers: HeaderMap, uri: axum::http::Uri| async move {
-                let has_cookie = headers.contains_key(COOKIE);
-                let has_auth = headers.contains_key(AUTHORIZATION);
-                let query = uri.query().unwrap_or("").to_owned();
-                axum::Json(json!({
-                    "hasCookie": has_cookie,
-                    "hasAuth": has_auth,
-                    "query": query
-                }))
-            }),
-        )
-        .route(
-            "/vendor/serve-sim/api/screenshot",
-            post(move || {
-                let bytes = png_clone.clone();
-                async move { (StatusCode::OK, bytes) }
-            }),
-        )
-        .route(
-            "/vendor/serve-sim/helper/SIM-1/webrtc/offer",
-            post(|| async { axum::Json(json!({ "sdp": "answer" })) }),
-        )
-        .route(
-            "/vendor/serve-sim/helper/SIM-1/webrtc/close",
-            post(move || {
-                let hits = close_hits_clone.clone();
-                async move {
-                    hits.fetch_add(1, Ordering::SeqCst);
-                    StatusCode::OK
-                }
-            }),
-        )
-        .route(
-            "/vendor/serve-sim/helper/ws",
-            get(|ws: WebSocketUpgrade| async move {
-                ws.on_upgrade(|mut sock| async move {
-                    while let Some(Ok(msg)) = sock.recv().await {
-                        match msg {
-                            AxumWsMsg::Text(t) => {
-                                let _ =
-                                    sock.send(AxumWsMsg::Text(format!("echo:{t}").into())).await;
-                            }
-                            AxumWsMsg::Binary(b) => {
-                                let _ = sock.send(AxumWsMsg::Binary(b)).await;
-                            }
-                            AxumWsMsg::Close(_) => break,
-                            _ => {}
-                        }
-                    }
-                })
-            }),
-        );
-
-    let (up_addr, up_server) = spawn_router(upstream_app).await;
+    let fake = FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "iPhone 16").booted()]);
     let tmp = tempfile::tempdir().unwrap();
-    let svc = DeviceService::new(tmp.path().to_path_buf(), "ui-secret".to_owned());
+    let svc = DeviceService::with_host(
+        tmp.path().to_path_buf(),
+        "ui-secret".to_owned(),
+        fake.clone(),
+    );
     let tickets = MediaTicketStore::default();
     let peers = WebRtcPeerRegistry::new();
-    let state = ProxyState {
-        service: svc.clone(),
-        http_guard: test_guard(),
-        tickets: tickets.clone(),
-        peers: peers.clone(),
-        http: reqwest::Client::new(),
-    };
-    let (addr, server) = spawn_router(router_with_state(state)).await;
+    let (addr, server) = spawn_router(router_with_state(proxy_state(&svc, &tickets, &peers))).await;
     let client = reqwest::Client::new();
     let base = format!("http://{addr}");
 
@@ -337,21 +315,11 @@ async fn proxy_allowlist_header_stripping_screenshot_webrtc_and_ws() {
         .await
         .unwrap();
     assert_eq!(r503.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(fake.hub_starts(), 0);
 
-    // Wire test hub origin + device.
-    svc.set_test_hub_origin(
-        Some(format!("http://{up_addr}")),
-        vec![DeviceSummary {
-            host_id: "local".to_owned(),
-            id: "SIM-1".to_owned(),
-            platform: DevicePlatform::Ios,
-            name: "iPhone 16".to_owned(),
-            version: "iOS 26.0".to_owned(),
-            booted: true,
-            physical: false,
-        }],
-    )
-    .await;
+    // Device support on: the service starts the fake hub and lists its simulator.
+    enable_device_support(&svc, false).await;
+    assert_eq!(fake.hub_starts(), 1);
 
     let minted = tickets.mint(None).unwrap();
     let proxied = client
@@ -372,58 +340,49 @@ async fn proxy_allowlist_header_stripping_screenshot_webrtc_and_ws() {
         Some("no-store, no-transform")
     );
     let body: serde_json::Value = proxied.json().await.unwrap();
-    assert_eq!(body["hasCookie"], false);
-    assert_eq!(body["hasAuth"], false);
-    assert_eq!(body["query"], "foo=bar");
+    assert_eq!(body["simulators"][0]["id"], SIM);
+    let log = fake.hub().log();
+    assert!(
+        log.requests.iter().any(|r| r == "GET /api/devices?foo=bar"),
+        "hub saw {:?}",
+        log.requests
+    );
+    assert_eq!(log.leaked_credentials, 0);
 
-    // Screenshot interception returns PNG with no-store, no-transform.
+    // Screenshot interception goes through DeviceService and returns the hub's PNG.
     let shot = client
         .get(format!(
-            "{base}/api/device-hub/vendor/serve-sim/api/screenshot?device=SIM-1&wsTicket={}",
+            "{base}/api/device-hub/vendor/serve-sim/api/screenshot?device={SIM}&wsTicket={}",
             minted.ticket
         ))
         .send()
         .await
         .unwrap();
     assert_eq!(shot.status(), StatusCode::OK);
-    assert_eq!(shot.bytes().await.unwrap().as_ref(), png.as_slice());
+    assert_eq!(
+        shot.bytes().await.unwrap().as_ref(),
+        fake_png(390, 844).as_slice()
+    );
+    assert_eq!(fake.hub().log().screenshots, vec![SIM.to_owned()]);
 
     // WebRTC body > 64 KiB -> 413 Payload Too Large.
     let huge = "x".repeat(SIGNAL_MAX_BYTES + 16);
     let r413 = client
-        .post(format!(
-            "{base}/api/device-hub/vendor/serve-sim/helper/SIM-1/webrtc/offer?wsTicket={}",
-            minted.ticket
-        ))
+        .post(offer_url(&base, &minted.ticket))
         .body(huge)
         .send()
         .await
         .unwrap();
     assert_eq!(r413.status(), StatusCode::PAYLOAD_TOO_LARGE);
 
-    // WebRTC max 16 peers -> 17th offer returns 429 Too Many Requests.
+    // WebRTC max 16 peers -> 17th offer returns 429 Too Many Requests and never reaches the hub.
     for i in 0..MAX_PEERS_PER_SESSION {
-        let ok = client
-            .post(format!(
-                "{base}/api/device-hub/vendor/serve-sim/helper/SIM-1/webrtc/offer?wsTicket={}",
-                minted.ticket
-            ))
-            .json(&json!({ "sessionId": format!("peer-{i}") }))
-            .send()
-            .await
-            .unwrap();
+        let ok = post_offer(&client, &base, &minted.ticket, &format!("peer-{i}")).await;
         assert_eq!(ok.status(), StatusCode::OK);
     }
-    let r429 = client
-        .post(format!(
-            "{base}/api/device-hub/vendor/serve-sim/helper/SIM-1/webrtc/offer?wsTicket={}",
-            minted.ticket
-        ))
-        .json(&json!({ "sessionId": "peer-overflow" }))
-        .send()
-        .await
-        .unwrap();
+    let r429 = post_offer(&client, &base, &minted.ticket, "peer-overflow").await;
     assert_eq!(r429.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(fake.hub().log().webrtc_offers.len(), MAX_PEERS_PER_SESSION);
 
     // Bidirectional WS proxy forwards text and binary frames.
     let ws_url = format!(
@@ -441,20 +400,60 @@ async fn proxy_allowlist_header_stripping_screenshot_webrtc_and_ws() {
     assert_eq!(bin.into_data().as_ref(), &[1, 2, 3, 4]);
     let _ = ws.close(None).await;
 
-    // Revoking ticket triggers upstream /webrtc/close cleanup and frees slots.
+    // Revoking the ticket closes every upstream peer on the hub and frees the slots.
     let ticket_owner = tickets.verify(&minted.ticket, None, false).unwrap().owner;
     assert_eq!(peers.active_slots(&ticket_owner), MAX_PEERS_PER_SESSION);
     assert!(tickets.revoke(&minted.ticket));
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while (close_hits.load(Ordering::SeqCst) < MAX_PEERS_PER_SESSION
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while (fake.hub().log().webrtc_closes.len() < MAX_PEERS_PER_SESSION
         || peers.active_slots(&ticket_owner) > 0)
         && Instant::now() < deadline
     {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    assert_eq!(close_hits.load(Ordering::SeqCst), MAX_PEERS_PER_SESSION);
+    let closes = fake.hub().log().webrtc_closes;
+    assert_eq!(closes.len(), MAX_PEERS_PER_SESSION);
+    assert!(closes.iter().all(|(udid, _)| udid == SIM));
     assert_eq!(peers.active_slots(&ticket_owner), 0);
+    assert_eq!(fake.hub().log().leaked_credentials, 0);
 
     server.abort();
-    up_server.abort();
+    svc.shutdown_all().await;
+}
+
+/// R3-P2-1: an offer refused at the peer cap must not leave its per-peer lock in the registry, or a client that
+/// retries with fresh session ids grows the lock map without bound.
+#[tokio::test]
+async fn webrtc_offers_refused_at_the_peer_cap_leave_no_lock_behind() {
+    let fake = FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "iPhone 16").booted()]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(
+        tmp.path().to_path_buf(),
+        "ui-secret".to_owned(),
+        fake.clone(),
+    );
+    let tickets = MediaTicketStore::default();
+    let peers = WebRtcPeerRegistry::new();
+    let (addr, server) = spawn_router(router_with_state(proxy_state(&svc, &tickets, &peers))).await;
+    enable_device_support(&svc, false).await;
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}");
+    let minted = tickets.mint(None).unwrap();
+
+    for i in 0..MAX_PEERS_PER_SESSION {
+        let ok = post_offer(&client, &base, &minted.ticket, &format!("peer-{i}")).await;
+        assert_eq!(ok.status(), StatusCode::OK);
+    }
+    // Accepted peers keep their lock while their close watcher lives.
+    assert_eq!(peers.lock_count(), MAX_PEERS_PER_SESSION);
+
+    for i in 0..32 {
+        let refused = post_offer(&client, &base, &minted.ticket, &format!("overflow-{i}")).await;
+        assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+    assert_eq!(peers.lock_count(), MAX_PEERS_PER_SESSION);
+    assert_eq!(fake.hub().log().webrtc_offers.len(), MAX_PEERS_PER_SESSION);
+
+    server.abort();
+    svc.shutdown_all().await;
 }
