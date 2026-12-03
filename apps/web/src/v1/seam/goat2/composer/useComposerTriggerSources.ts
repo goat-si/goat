@@ -821,8 +821,9 @@ export function useComposerTriggerSources(
   useEffect(() => {
     if (!client) return;
     if (needsSkills && globalSkillsOverride === undefined && composerSkillsOverride === undefined) {
+      // A remote thread's id is not on this host (it refuses it): ask for this machine's catalog without the thread.
       void ensureComposerSkillCatalogLoaded(client, localCwd, {
-        threadId,
+        threadId: machine ? null : threadId,
         maxAgeMs: COMPOSER_SKILL_CATALOG_TTL_MS,
       });
       void ensureGlobalSkillsLoaded(client, { maxAgeMs: WORKSPACE_CACHE_TTL_MS });
