@@ -4918,10 +4918,12 @@ impl Actor {
                 .map(|(q, mut eng, resolved_threads)| {
                     let Some(range) = eng.source_range.clone() else {
                         eng.authored_range = None;
+                        eng.authored_text = None;
                         return eng;
                     };
                     if eng.text.get(range.clone()) != Some(q.text.as_str()) {
                         eng.authored_range = None;
+                        eng.authored_text = None;
                         return eng;
                     }
                     let allow = is_trusted_context_input(&q);

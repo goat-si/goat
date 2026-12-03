@@ -211,6 +211,8 @@ pub(crate) fn apply_brief(
                 .and_then(|range| brief::map_message_range(&first.text, message_range, range));
             if let Some(range) = &first.authored_range {
                 first.authored_text = prefix.get(range.clone()).map(str::to_owned);
+            } else {
+                first.authored_text = None;
             }
             first.text = prefix;
             Some(PendingBrief {
