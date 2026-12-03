@@ -986,6 +986,19 @@ pub(crate) async fn ask<T>(
         .unwrap_or_else(|_| Err(Refusal::new(Reason::Internal, "the thread's actor stopped")))
 }
 
+/// Serialize a thread's model changes and bot reconciliation without blocking other threads.
+pub(crate) fn change_fence(host: &Host, thread_id: &ThreadId) -> Arc<tokio::sync::Mutex<()>> {
+    let mut fences = host.inner.change_fences.lock().expect("change fences");
+    fences.retain(|_, lock| lock.strong_count() > 0);
+    if let Some(lock) = fences.get(thread_id).and_then(std::sync::Weak::upgrade) {
+        lock
+    } else {
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        fences.insert(thread_id.clone(), Arc::downgrade(&lock));
+        lock
+    }
+}
+
 /// Settings for a new thread.
 pub(crate) struct NewThread {
     pub kind: ThreadKind,
@@ -1620,17 +1633,7 @@ async fn handle_merge_back_inner(
     }
     // Serialize ChangeThread operations per thread without making other threads wait.
     let change_fence = if let Command::ChangeThread { thread_id, .. } = &frame {
-        let lock = {
-            let mut fences = host.inner.change_fences.lock().expect("change fences");
-            fences.retain(|_, lock| lock.strong_count() > 0);
-            if let Some(lock) = fences.get(thread_id).and_then(std::sync::Weak::upgrade) {
-                lock
-            } else {
-                let lock = Arc::new(tokio::sync::Mutex::new(()));
-                fences.insert(thread_id.clone(), Arc::downgrade(&lock));
-                lock
-            }
-        };
+        let lock = change_fence(host, thread_id);
         Some(lock.lock_owned().await)
     } else {
         None
@@ -5528,6 +5531,8 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     )?;
                 }
                 if let Some(selection) = applied {
+                    #[cfg(test)]
+                    pause_test_memory(&format!("bot-profile-pause:{thread_id}")).await;
                     crate::bot::registry::update_bot(host, &bot.bot_id, |b| {
                         b.default_model_selection = selection
                     })

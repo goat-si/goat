@@ -1998,12 +1998,15 @@ impl Actor {
                 super::commands::pause_test_memory(&format!("switch-pause:{}", self.id)).await;
                 let current = self.host.bot(&bot_id);
                 let card = self.host.inner.store.card(&self.id);
-                let valid = current.is_some_and(|bot| {
-                    bot.archived_at.is_none()
-                        && bot.session_thread_id == self.id
-                        && bot.default_model_selection == expected_profile
-                }) && card
-                    .is_some_and(|card| crate::bot::registry::thread_selection(&card) == expected)
+                let valid = !self.host.is_shutting_down()
+                    && current.is_some_and(|bot| {
+                        bot.archived_at.is_none()
+                            && bot.session_thread_id == self.id
+                            && bot.default_model_selection == expected_profile
+                    })
+                    && card.is_some_and(|card| {
+                        crate::bot::registry::thread_selection(&card) == expected
+                    })
                     && self
                         .host
                         .inner

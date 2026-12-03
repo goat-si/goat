@@ -276,11 +276,14 @@ pub fn resolve(models: &[ServerProviderModel], driver: &str, selected: &str) -> 
 /// fell back to Codex at boot before the catalog arrived, while only Claude / Antigravity / Grok
 /// is enabled), move that unstarted bot to the best available enabled provider's default model.
 /// Started bots and enabled providers with models are never moved across providers.
-fn reconcile(host: &Host, probe_only: bool) -> bool {
+fn reconcile(host: &Host, probe_only: bool, only_bot: Option<&goat2_contracts::BotId>) -> bool {
     let Some(list) = host.inner.providers.current() else {
         return false;
     };
     for bot in host.bots_snapshot() {
+        if only_bot.is_some_and(|id| *id != bot.bot_id) {
+            continue;
+        }
         if bot.archived_at.is_some() {
             continue;
         }
@@ -457,12 +460,19 @@ fn deferred_candidates(host: &Host) -> Vec<goat2_contracts::BotProfile> {
 /// enqueueing actor work. The actor rechecks each decision when it reaches the mailbox.
 async fn reconcile_locked(host: &Host) {
     let _pass = host.inner.bot_reconcile_lock.lock().await;
-    if deferred_candidates(host).is_empty() && !reconcile(host, true) {
+    if host.is_shutting_down()
+        || (deferred_candidates(host).is_empty() && !reconcile(host, true, None))
+    {
         return;
     }
     let candidates = deferred_candidates(host);
     for candidate in candidates {
+        let fence = crate::core::commands::change_fence(host, &candidate.session_thread_id);
+        let _thread = fence.lock().await;
         let commands = host.inner.command_lock.lock("reconcile_bots").await;
+        if host.is_shutting_down() {
+            return;
+        }
         let Some(bot) = host.bot(&candidate.bot_id) else {
             continue;
         };
@@ -512,9 +522,17 @@ async fn reconcile_locked(host: &Host) {
             Err(_) => tracing::warn!(bot = %bot.bot_id, "deferred bot provider actor stopped"),
         }
     }
-    if reconcile(host, true) {
+    for bot in host.bots_snapshot() {
+        if !reconcile(host, true, Some(&bot.bot_id)) {
+            continue;
+        }
+        let fence = crate::core::commands::change_fence(host, &bot.session_thread_id);
+        let _thread = fence.lock().await;
         let _commands = host.inner.command_lock.lock("reconcile_bots").await;
-        reconcile(host, false);
+        if host.is_shutting_down() {
+            return;
+        }
+        reconcile(host, false, Some(&bot.bot_id));
     }
 }
 
@@ -659,6 +677,211 @@ mod tests {
                 &host.store().card(&bot.session_thread_id).unwrap()
             ),
             old
+        );
+        host.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn reconcile_preserves_newer_change_thread_pending_switch() {
+        use crate::api::WsHost;
+        use crate::engine::{
+            EngineFactory,
+            fake::{FakeEngine, FakeScript},
+        };
+        use std::{collections::BTreeMap, sync::Arc, time::Duration};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let codex = FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..Default::default()
+        });
+        let factories: BTreeMap<String, Arc<dyn EngineFactory>> = [
+            (
+                "codex".into(),
+                Arc::new(codex.clone()) as Arc<dyn EngineFactory>,
+            ),
+            (
+                "claudeAgent".into(),
+                Arc::new(FakeEngine::new(Default::default())) as Arc<dyn EngineFactory>,
+            ),
+            (
+                "grok".into(),
+                Arc::new(FakeEngine::new(Default::default())) as Arc<dyn EngineFactory>,
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let host = Host::open_with_factories(
+            crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            factories,
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let bot = host.bots_snapshot().into_iter().next().unwrap();
+        let tid = bot.session_thread_id.clone();
+        let send: crate::api::Command = serde_json::from_value(serde_json::json!({
+            "type":"send_input", "reqId":"r", "clientRequestId":"race-start", "threadId":tid, "text":"busy", "mode":"followup"
+        })).unwrap();
+        host.command(send).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while codex.active_turn(&tid).is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("bot turn started");
+        let b = ModelSelection {
+            instance_id: "claudeAgent".into(),
+            model: "model-b".into(),
+            options: None,
+        };
+        let c = ModelSelection {
+            instance_id: "grok".into(),
+            model: "model-c".into(),
+            options: None,
+        };
+        let update: crate::api::Command = serde_json::from_value(serde_json::json!({
+            "type":"update_bot", "reqId":"r", "clientRequestId":"race-b", "botId":bot.bot_id, "defaultModelSelection":b
+        })).unwrap();
+        host.command(update).await.unwrap();
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        crate::core::commands::MEMORY_TEST_PAUSE
+            .lock()
+            .unwrap()
+            .insert(
+                format!("bot-profile-pause:{tid}"),
+                crate::core::commands::MergeTestPause {
+                    entered: entered_tx,
+                    release: release_rx,
+                },
+            );
+        let change: crate::api::Command = serde_json::from_value(serde_json::json!({
+            "type":"change_thread", "reqId":"r", "clientRequestId":"race-c", "threadId":tid, "modelSelection":c
+        })).unwrap();
+        let changing_host = host.clone();
+        let changing = tokio::spawn(async move { changing_host.command(change).await });
+        tokio::time::timeout(Duration::from_secs(10), entered_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        let worker_host = host.clone();
+        let mut worker = tokio::spawn(async move { reconcile_locked(&worker_host).await });
+        // On the old implementation the pass completes and restores B while C's profile write
+        // is paused. The fixed implementation waits on ChangeThread's per-thread fence.
+        let _ = tokio::time::timeout(Duration::from_millis(500), &mut worker).await;
+        let pending = super::super::registry::persisted_pending_deferred_switch(
+            &host,
+            &host.store().card(&tid).unwrap(),
+        );
+        let _ = release_tx.send(());
+        changing.await.unwrap().unwrap();
+        if !worker.is_finished() {
+            worker.await.unwrap();
+        }
+        assert_eq!(
+            pending,
+            Some(c.clone()),
+            "reconciliation replaced the newer pending selection"
+        );
+        assert_eq!(host.bot(&bot.bot_id).unwrap().default_model_selection, c);
+        assert!(codex.finish_turn(&tid, "done"));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while host.store().card(&tid).unwrap().engine.provider_instance_id != c.instance_id {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("newer switch applied after turn");
+        host.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn queued_reconcile_does_not_switch_after_shutdown_begins() {
+        use crate::engine::{
+            EngineFactory,
+            fake::{FakeEngine, FakeScript},
+        };
+        use std::{
+            collections::BTreeMap,
+            sync::{Arc, atomic::Ordering},
+            time::Duration,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let factories: BTreeMap<String, Arc<dyn EngineFactory>> = ["codex", "claudeAgent"]
+            .into_iter()
+            .map(|name| {
+                (
+                    name.into(),
+                    Arc::new(FakeEngine::new(FakeScript::default())) as Arc<dyn EngineFactory>,
+                )
+            })
+            .collect();
+        let host = Host::open_with_factories(
+            crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            factories,
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        let _reconcile = host.inner.bot_reconcile_lock.lock().await;
+        let bot = host.bots_snapshot().into_iter().next().unwrap();
+        let card = host.store().card(&bot.session_thread_id).unwrap();
+        let original = super::super::registry::thread_selection(&card);
+        let desired = ModelSelection {
+            instance_id: "claudeAgent".into(),
+            model: "test-model".into(),
+            options: None,
+        };
+        super::super::registry::update_bot(&host, &bot.bot_id, |b| {
+            b.default_model_selection = desired.clone()
+        })
+        .unwrap();
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        crate::core::commands::MEMORY_TEST_PAUSE
+            .lock()
+            .unwrap()
+            .insert(
+                format!("switch-pause:{}", bot.session_thread_id),
+                crate::core::commands::MergeTestPause {
+                    entered: entered_tx,
+                    release: release_rx,
+                },
+            );
+        let (reply, result) = tokio::sync::oneshot::channel();
+        assert!(host.send(
+            &bot.session_thread_id,
+            crate::core::actor::Msg::ReconcileBotProvider {
+                bot_id: bot.bot_id,
+                selection: desired.clone(),
+                expected_profile: desired,
+                expected: original.clone(),
+                reply,
+            }
+        ));
+        tokio::time::timeout(Duration::from_secs(10), entered_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        host.inner.shutting_down.store(true, Ordering::SeqCst);
+        let _ = release_tx.send(());
+        tokio::time::timeout(Duration::from_secs(10), result)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            super::super::registry::thread_selection(
+                &host.store().card(&bot.session_thread_id).unwrap()
+            ),
+            original
         );
         host.shutdown().await;
     }
