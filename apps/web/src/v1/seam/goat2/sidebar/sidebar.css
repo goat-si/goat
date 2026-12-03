@@ -2,8 +2,9 @@
    blue means needs you, nothing else; unread is a bold row, never a dot). Only these selectors are restyled; the lifted
    files stay verbatim. Listed in docs/PROVENANCE.md. */
 
-/* Launch summary dots (SidebarLaunchGroup DOT_CLASS): needs you blue, running grey ring, finished green. v1 has no
-   failed dot state, so a failed child shows as finished. Keep dots circular and allow long summary text to shrink. */
+/* Launch summary dots (Goat2SidebarLaunchGroup / GOAT 1 SidebarLaunchGroup DOT_CLASS):
+   keep GOAT 1's semantic status fills (needs-you = bg-warning, running = bg-info, failed = bg-destructive,
+   done = bg-success), keep dots circular, and allow long summary text to shrink. */
 :where([data-goat2-thread-list]) [data-launch-group] > button > span.tabular-nums {
   flex-shrink: 1;
   min-width: 0;
@@ -13,16 +14,6 @@
 }
 :where([data-goat2-thread-list]) [data-launch-group] > button > span[aria-hidden] > span {
   flex-shrink: 0;
-}
-:where([data-goat2-thread-list]) [data-launch-group] > button > span[aria-hidden] > span.bg-warning {
-  background-color: var(--goat2-accent-blue, #0169cc);
-}
-:where([data-goat2-thread-list]) [data-launch-group] > button > span[aria-hidden] > span.bg-info {
-  background-color: transparent;
-  box-shadow: inset 0 0 0 1.25px var(--goat2-muted, #5d5d5d);
-}
-:where([data-goat2-thread-list]) [data-launch-group] > button > span[aria-hidden] > span.bg-success {
-  background-color: var(--goat2-status-live, #00bc7d);
 }
 
 /* Unread (SidebarThreadRow "done" status, a bg-info dot): no dot. The bold title comes from per-row rules the list
