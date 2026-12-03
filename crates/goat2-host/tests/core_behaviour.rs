@@ -1011,6 +1011,104 @@ async fn caps_limit_runs_to_four_and_starts_to_two() {
 }
 
 #[tokio::test]
+async fn codex_compact_steer_is_queued_until_the_active_turn_finishes() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "compact-queue", Some("first")).await;
+    eventually("active run accepted", || {
+        count(&t, &id, "run.accepted") == 1
+    })
+    .await;
+    let sent = send(&t, &id, "compact-queued", " /COMPACT ", InputMode::Steer).await;
+    let input_id = sent.input_id.unwrap();
+    assert!(sent.run_id.is_none());
+    assert_eq!(
+        steers_of(&t, &id),
+        0,
+        "compaction must never steer the active turn"
+    );
+    assert!(events(&t, &id).iter().any(|e| matches!(e,
+        LogEvent::InputAccepted(a) if a.input_id == input_id && a.mode == InputMode::Followup)));
+    let refused = t
+        .host
+        .command(ClientFrame::PromoteToSteer {
+            req_id: "r".into(),
+            client_request_id: "compact-promote".into(),
+            thread_id: id.clone(),
+            input_id: input_id.clone(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.reason, "steer_refused");
+    assert_eq!(steers_of(&t, &id), 0);
+    t.fake.finish_turn(&id, "done");
+    eventually("compaction starts separately", || turns(&t, &id).len() == 2).await;
+    assert_eq!(turns(&t, &id)[1], vec![input_id.to_string()]);
+    assert_eq!(t.fake.turn_texts(&id)[1], " /COMPACT ");
+    t.fake.finish_turn(&id, "done");
+}
+
+#[tokio::test]
+async fn compact_guard_keeps_other_steers_and_non_codex_behavior() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "compact-normal", Some("first")).await;
+    eventually("active run accepted", || {
+        count(&t, &id, "run.accepted") == 1
+    })
+    .await;
+    assert!(
+        send(&t, &id, "compact-text", "/compact extra", InputMode::Steer)
+            .await
+            .run_id
+            .is_some()
+    );
+    assert_eq!(steers_of(&t, &id), 1);
+    let with_context = t
+        .host
+        .command(ClientFrame::SendInput {
+            machine: None,
+            context_records: Some(vec![goat2_contracts::ComposerContextRecord::App {
+                mention_id: "app1".into(),
+                app_bundle_id: "example.app".into(),
+                name: None,
+            }]),
+            req_id: "context".into(),
+            client_request_id: "compact-context".into(),
+            thread_id: id.clone(),
+            text: "/compact".into(),
+            mode: InputMode::Steer,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+    assert!(with_context.run_id.is_some());
+    assert_eq!(steers_of(&t, &id), 2);
+
+    let other = setup(manual()).await;
+    other
+        .fake
+        .set_driver(goat2_contracts::EngineDriver::ClaudeAgent);
+    let other_id = start_user_thread(&other, "compact-other", Some("first")).await;
+    eventually("other active run accepted", || {
+        count(&other, &other_id, "run.accepted") == 1
+    })
+    .await;
+    assert!(
+        send(
+            &other,
+            &other_id,
+            "compact-other-steer",
+            "/compact",
+            InputMode::Steer
+        )
+        .await
+        .run_id
+        .is_some()
+    );
+    assert_eq!(steers_of(&other, &other_id), 1);
+}
+
+#[tokio::test]
 async fn declined_steer_is_requeued_as_followup_with_the_same_input_id() {
     let t = setup(manual()).await;
     let id = start_user_thread(&t, "steer", Some("first")).await;

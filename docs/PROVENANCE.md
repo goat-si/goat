@@ -3772,3 +3772,5 @@ The real-host Playwright fixture replays the repository’s recorded `crates/goa
 Codex compaction: `crates/goat2-engine-codex/src/engine.rs` ports `compactThread` from GOAT 1 `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts:7114-7155` at `aff016ec4486d50c56662e879ab93d4ad5d371b8`, using `thread/compact/start` and associating the reported native turn with the GOAT run. GOAT 2 bounds the wait for that turn and ends the session on an unknown outcome. The host keeps bot briefs pending; a fork with undelivered portable history must receive a regular message first.
 
 Codex advertises only `/compact` until GOAT 2 implements the native `/goal` and `/feedback` execution paths. The host splits collect-mode batches around a bare Codex compaction so it reaches the same follow-up path used by the footer.
+
+The host queues a bare Codex compaction submitted as a steer and refuses promotion of a queued compaction into a steer, adapting GOAT 1 `apps/server/src/orchestration-v2/Orchestrator.ts:4192-4202` and `apps/web/src/components/ChatView.tsx:2582` at `aff016ec4486d50c56662e879ab93d4ad5d371b8`.

@@ -2545,6 +2545,18 @@ impl Actor {
             .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
         let mut mode = crate::bot::input_mode(&self.host, &card, &input.from, input.mode)
             .unwrap_or_else(|| input_mode_for(card.follow_up_mode.clone()));
+        // Native Codex compaction runs as its own turn (v1 Orchestrator.ts:4192-4202).
+        // Record the follow-up mode before admission so it survives restarts and queue edits.
+        if mode == InputMode::Steer
+            && matches!(self.phase, Phase::Running(_))
+            && self.is_codex_compact(
+                &input.text,
+                input.attachments.is_empty(),
+                input.context_records.is_empty(),
+            )
+        {
+            mode = InputMode::Followup;
+        }
         // When a bot provider switch is queued behind an active run, queue new user messages
         // as follow-ups rather than steering them into the old provider's finishing turn.
         if self.deferred_bot_switch.is_some()
@@ -2797,6 +2809,16 @@ impl Actor {
         Ok(InputAck { input_id, run_id })
     }
 
+    fn is_codex_compact(&self, text: &str, no_attachments: bool, no_context: bool) -> bool {
+        no_attachments
+            && no_context
+            && text.trim().eq_ignore_ascii_case("/compact")
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.driver == goat2_contracts::EngineDriver::Codex)
+    }
+
     /// Steer a queued input into the running turn. `Ok(Some(run))` = joined that run;
     /// `Ok(None)` = stays queued for the next turn (not running, or declined after admission,
     /// v1 `EffectWorker.ts:310-360`); `Err` = refused, fails closed (v1
@@ -2805,6 +2827,16 @@ impl Actor {
         let Phase::Running(run) = &self.phase else {
             return Ok(None); // Not running: it starts the next turn.
         };
+        if self.is_codex_compact(
+            &q.text,
+            q.attachments.is_empty(),
+            q.context_records.is_empty(),
+        ) {
+            return Err(Refusal::new(
+                Reason::SteerRefused,
+                "Context compaction must run as a separate turn. Queue it or wait for the active turn to finish.",
+            ));
+        }
         // A Stop reached this turn: it starts the next run once the engine answers.
         if run.stopping || self.resend_blocked() || run.turn_id.is_empty() {
             return Ok(None);
