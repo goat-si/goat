@@ -7,7 +7,7 @@ import { PanelLayoutControls } from "../../components/chat/PanelLayoutControls";
 import { selectThreadPanelOpen, useRightPanelStore } from "../../rightPanelStore";
 import { V1Boundary } from "../V1Boundary";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
-import { GOAT2_NEW_THREAD_DRAFT_ID } from "./newThreadDraft";
+import { GOAT2_NEW_THREAD_DRAFT_ID, useNewThreadDraft } from "./newThreadDraft";
 import { NEW_THREAD_DETAILS_HANDLE, newThreadDetailsAnchor, useNewThreadDetailsPresentation } from "./newThreadDetails";
 import { useThreadRightPanel } from "./rightPanel/V1ThreadRightPanel";
 import { useThreadTerminalDrawer } from "./V1ThreadTerminal";
@@ -19,6 +19,8 @@ export function NewThreadDetailsToggle() {
   const open = useRightPanelStore((s) => selectThreadPanelOpen(s.threadPanelVisibilityByThreadKey, DRAFT_REF, presentation));
   const terminalDrawer = useThreadTerminalDrawer(null, null);
   const rightPanel = useThreadRightPanel(null);
+  const draft = useNewThreadDraft();
+  if (draft.machine) return null;
   return (
     <V1Boundary data-new-thread-details-toggle="" style={{ display: "flex", alignItems: "center" }}>
       {/* The card's popover anchors to the chat column's header row, as v1 anchors it to the chat header

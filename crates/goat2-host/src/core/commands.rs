@@ -1165,6 +1165,7 @@ fn is_reserved_read_command(frame: &Command) -> bool {
     matches!(
         frame,
         Command::ListWorktrees { .. }
+            | Command::GetMachineNewThreadOptions { .. }
             | Command::ListComputerUseApps { .. }
             | Command::ListDesktopApps { .. }
             | Command::NativeAppIconUrl { .. }
@@ -1203,6 +1204,16 @@ pub(crate) async fn handle_merge_back_for(
 }
 
 async fn handle_read_command(host: &Host, key: String, frame: Command) -> CommandReply {
+    if let Command::GetMachineNewThreadOptions { machine, .. } = &frame {
+        crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
+        return crate::mcp::remote_dispatch::ui_new_thread_options(host, machine)
+            .await
+            .map(|options| CommandValue {
+                machine_new_thread_options: Some(options),
+                ..CommandValue::default()
+            })
+            .map_err(|refusal| refusal.error);
+    }
     if let Command::ListWorktrees { repo, .. } = &frame {
         crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
         let repo = repo.as_ref().map(|r| std::path::PathBuf::from(r.as_str()));
@@ -2834,6 +2845,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::TrustMachine { .. }
         | Command::WorkspaceWriteFile { .. } => 0,
         Command::OpenMachine { .. }
+        | Command::GetMachineNewThreadOptions { .. }
         | Command::SetMachineInterest { .. }
         | Command::StartThread { .. } => 1,
         Command::AnswerPhonePairing { .. }

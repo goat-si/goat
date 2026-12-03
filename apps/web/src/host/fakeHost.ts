@@ -2376,8 +2376,8 @@ export class FakeHost implements Transport {
       case "answer_secret_request":
         // Refused in command() before the dedupe cache; never reached.
         return this.unavailable("not_available", "unavailable", "answer_secret_request is not available in the demo host.");
-      case "retry_thread":
-        return this.unavailable("not_available", "unavailable", "retry_thread is not available in the demo host.");
+      case "get_machine_new_thread_options": case "retry_thread":
+        return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
       case "change_thread_workspace":
       case "handoff_worktree":
         return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);

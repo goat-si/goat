@@ -303,6 +303,7 @@ export type * from "./MachineColorRecord.ts";
 export type * from "./MachineColorSetInput.ts";
 export type * from "./MachineColorSetResult.ts";
 export type * from "./MachineInterest.ts";
+export type * from "./MachineNewThreadOptions.ts";
 export type * from "./MachinePath.ts";
 export type * from "./MachineRef.ts";
 export type * from "./MachineState.ts";
