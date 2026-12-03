@@ -2304,6 +2304,7 @@ impl McpHost for Host {
                 "displayName": display_name, "models": models,
                 "executionLocation": provider.capabilities.sessions.execution_location,
                 "followUp": {"supported": provider.capabilities.sessions.follow_up.supported},
+                "planMode": provider.plan_mode,
                 "canRunChildTask": can_run, "canRunCrossProviderChildTask": can_run,
                 "constraints": constraints,
             });

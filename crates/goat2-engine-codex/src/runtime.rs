@@ -144,18 +144,38 @@ pub fn service_tier(selection: &ModelSelection) -> Option<String> {
 }
 
 /// v1 CodexTurnStartParams.ts:201-207: Codex keeps no per-thread choice, so every turn sends
-/// the collaboration mode with the model and effort. Part 1 has no Plan interaction mode.
-pub fn collaboration_mode(model: &str, effort: Option<&str>) -> Value {
+/// the collaboration mode with the model and effort.
+pub fn collaboration_mode(
+    model: &str,
+    effort: Option<&str>,
+    mode: &goat2_contracts::ProviderInteractionMode,
+) -> Value {
     let mut settings = json!({ "model": model });
     if let Some(effort) = effort {
         settings["reasoning_effort"] = json!(effort);
     }
-    json!({ "mode": "default", "settings": settings })
+    let mode = if matches!(mode, goat2_contracts::ProviderInteractionMode::Default) {
+        "default"
+    } else {
+        "plan"
+    };
+    json!({ "mode": mode, "settings": settings })
 }
 
 #[cfg(test)]
 mod forward_mode_tests {
     use super::*;
+
+    #[test]
+    fn collaboration_mode_can_select_plan() {
+        use goat2_contracts::ProviderInteractionMode::{Default, Plan};
+        for (mode, expected) in [(Default, "default"), (Plan, "plan"), (Default, "default")] {
+            assert_eq!(
+                collaboration_mode("test-model", None, &mode)["mode"],
+                expected
+            );
+        }
+    }
 
     #[test]
     fn future_runtime_mode_uses_approval_required_policy() {

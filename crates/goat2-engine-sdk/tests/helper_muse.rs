@@ -59,6 +59,7 @@ async fn muse_fake_turn_crosses_helper_and_validates_items() {
                 attachments: Vec::new(),
             }],
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: model,
                 runtime_mode: RuntimeMode::ApprovalRequired,
@@ -159,6 +160,7 @@ async fn muse_fake_turn_crosses_helper_and_validates_items() {
             &continuation,
             Vec::new(),
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 model_selection: ModelSelection {
                     instance_id: ProviderInstanceId::from("muse"),
                     model: "muse-example".into(),
@@ -288,6 +290,7 @@ async fn muse_updated_approval_reaches_the_host_under_a_new_key() {
                 attachments: Vec::new(),
             }],
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 model_selection: model,
                 runtime_mode: RuntimeMode::ApprovalRequired,
                 run_id: None,

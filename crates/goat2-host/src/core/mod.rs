@@ -395,7 +395,7 @@ impl HostOptions {
             refresh_busy_within: crate::providers::PROBE_DEADLINE,
             stop_agents_wait: Duration::from_secs(10),
             provider_handoff: true,
-            plan_mode_enabled: false,
+            plan_mode_enabled: true,
             auto_settle_after: Some(Duration::from_millis(
                 (crate::thread_actions::rules::DEFAULT_AUTO_SETTLE_AFTER_DAYS
                     * crate::thread_actions::rules::DAY_MS) as u64,

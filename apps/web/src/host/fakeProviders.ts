@@ -63,8 +63,10 @@ const agentAuth = (instanceId: string): ProviderAuthState => ({
 /** Boards 1PBB-2 / 1QAN-2: every local v1 driver kind (providerDriverMeta.ts) with the state the boards show. Grok and
  * fx are installed but not added (catalog "On this Mac"); Muse is off and not installed (catalog "1-click install"). */
 export function demoProviderEntries(at: string): ServerProviderEntry[] {
-  const e = (instanceId: string, driver: string, p: ProviderProbeResult, extra: Partial<ServerProviderEntry> = {}): ServerProviderEntry =>
-    ({ instanceId, driver, showInteractionModeToggle: ["codex", "claudeAgent", "cursor", "acpRegistry"].includes(driver), enabled: true, capabilities: CAPABILITIES as ProviderCapabilities, probe: p, ...extra });
+  const e = (instanceId: string, driver: string, p: ProviderProbeResult, extra: Partial<ServerProviderEntry> = {}): ServerProviderEntry => {
+    const supported = ["codex", "cursor"].includes(driver) || (driver === "opencode" && Number(p.version?.trim().replace(/^v/, "").split(".")[0]) >= 2);
+    return { instanceId, driver, showInteractionModeToggle: supported, planMode: supported ? { supported: true } : { supported: false, reason: "the selected provider does not support Plan mode" }, enabled: true, capabilities: CAPABILITIES as ProviderCapabilities, probe: p, ...extra };
+  };
   const codexModels = [codexModel("gpt-6.1-sol", "GPT-6.1 Sol", true, true), codexModel("gpt-6.1-terra", "GPT-6.1 Terra"), codexModel("gpt-6-luna", "GPT-6 Luna"), codexModel("gpt-6-astra", "GPT-6 Astra")];
   return [
     e("codex", "codex", probe(at, { installed: true, version: "0.167.0", cli: "present", status: "ready", binaryPath: "/Users/you/.local/bin/codex",

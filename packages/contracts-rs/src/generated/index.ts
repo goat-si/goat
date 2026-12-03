@@ -492,6 +492,7 @@ export type * from "./ProviderOptionDescriptor.ts";
 export type * from "./ProviderOptionRole.ts";
 export type * from "./ProviderOptionSelection.ts";
 export type * from "./ProviderOptionSelectionValue.ts";
+export type * from "./ProviderPlanMode.ts";
 export type * from "./ProviderProbeResult.ts";
 export type * from "./ProviderRequestKind.ts";
 export type * from "./ProviderRetry.ts";

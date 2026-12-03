@@ -95,13 +95,9 @@ async fn interaction_mode_provider_launch_change_refreshes_legacy_cards() {
         StallRecorder::open(dir.path()).unwrap(),
     )
     .unwrap();
-    let request = serde_json::json!({"type":"start_thread","reqId":"r","clientRequestId":"legacy","kind":"user","modelSelection":{"instanceId":"codex","model":"m"}});
-    let id = host
-        .command(serde_json::from_value(request).unwrap())
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
+    // Directly create an old-format card: new StartThread commands now store Default.
+    let id = ThreadId::new("legacy");
+    host.create(&id, created("legacy")).unwrap();
     let mut updates = host.watch_cards();
     let instance = host.inner.providers.instance("codex").unwrap();
     let patch = ProviderConfigPatch(std::collections::BTreeMap::from([(
@@ -112,8 +108,11 @@ async fn interaction_mode_provider_launch_change_refreshes_legacy_cards() {
         .providers
         .set_instance(&host, instance, &patch, &[])
         .unwrap();
-    let CardUpdate::Refreshed(card) = updates.try_recv().unwrap() else {
-        panic!("expected a card refresh");
+    let card = loop {
+        match updates.try_recv().unwrap() {
+            CardUpdate::Refreshed(card) if card.id == id => break card,
+            _ => continue,
+        }
     };
     assert_eq!(card.id, id);
     assert!(card.engine.interaction_mode.is_none());

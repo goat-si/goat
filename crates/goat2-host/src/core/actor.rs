@@ -4884,6 +4884,11 @@ impl Actor {
             run_id: Some(run_id.clone()),
             model_selection: card.engine.model_selection.clone(),
             runtime_mode: card.engine.runtime_mode.clone(),
+            interaction_mode: if self.host.is_thread_in_plan_mode(&self.id) {
+                goat2_contracts::ProviderInteractionMode::Plan
+            } else {
+                goat2_contracts::ProviderInteractionMode::Default
+            },
         };
         // A completed run proves the engine accepted this fork's context before this start.
         // Other outcomes may be declines, so retain the log check for those cases.
@@ -9171,17 +9176,17 @@ mod switch_blocker_tests {
             ..FakeScript::default()
         });
         codex.set_probe(Ok(probe("gpt-6.1-terra")));
-        let claude = FakeEngine::new(FakeScript::default());
-        claude.set_supports_plan_mode(true);
-        claude.set_probe(Ok(probe("claude-sonnet-4-6")));
+        let cursor = FakeEngine::new(FakeScript::default());
+        cursor.set_supports_plan_mode(true);
+        cursor.set_probe(Ok(probe("cursor-model")));
         let factories: BTreeMap<String, Arc<dyn EngineFactory>> = [
             (
                 "codex".to_owned(),
                 Arc::new(codex.clone()) as Arc<dyn EngineFactory>,
             ),
             (
-                "claudeAgent".to_owned(),
-                Arc::new(claude) as Arc<dyn EngineFactory>,
+                "cursor".to_owned(),
+                Arc::new(cursor) as Arc<dyn EngineFactory>,
             ),
         ]
         .into_iter()
@@ -9237,7 +9242,7 @@ mod switch_blocker_tests {
         .await
         .expect("codex turn active");
 
-        // Defer a switch to claudeAgent while codex is running.
+        // Defer a switch to cursor while codex is running.
         host.command(ClientFrame::UpdateBot {
             req_id: "r".into(),
             client_request_id: "drop-ub-1".into(),
@@ -9246,8 +9251,8 @@ mod switch_blocker_tests {
             purpose: None,
             face: None,
             default_model_selection: Some(ModelSelection {
-                instance_id: ProviderInstanceId::new("claudeAgent"),
-                model: "claude-sonnet-4-6".into(),
+                instance_id: ProviderInstanceId::new("cursor"),
+                model: "cursor-model".into(),
                 options: None,
             }),
             instructions: None,
@@ -9261,8 +9266,8 @@ mod switch_blocker_tests {
             client_request_id: "deferred-plan-change".into(),
             thread_id: tid.clone(),
             model_selection: Some(ModelSelection {
-                instance_id: ProviderInstanceId::new("claudeAgent"),
-                model: "claude-sonnet-4-6".into(),
+                instance_id: ProviderInstanceId::new("cursor"),
+                model: "cursor-model".into(),
                 options: None,
             }),
             runtime_mode: None,
@@ -9276,12 +9281,12 @@ mod switch_blocker_tests {
             Some(goat2_contracts::ProviderInteractionMode::Plan)
         );
 
-        // Disable claudeAgent before the active turn finishes.
+        // Disable cursor before the active turn finishes.
         host.command(ClientFrame::SetProviderInstance {
             req_id: "r".into(),
-            client_request_id: "drop-disable-claude".into(),
-            instance_id: "claudeAgent".into(),
-            driver: "claudeAgent".into(),
+            client_request_id: "drop-disable-cursor".into(),
+            instance_id: "cursor".into(),
+            driver: "cursor".into(),
             acp_agent_id: None,
             enabled: false,
             display_name: None,

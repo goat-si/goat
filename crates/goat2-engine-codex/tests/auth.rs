@@ -897,6 +897,7 @@ async fn start_turn_on(f: &CodexEngineFactory) -> goat2_engine_api::EngineHandle
                 attachments: Vec::new(),
             }],
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: selection,
                 runtime_mode: RuntimeMode::ApprovalRequired,

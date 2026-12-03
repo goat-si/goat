@@ -73,6 +73,7 @@ fn setup(thread: &str) -> (HelperFactory, SessionSpec, TurnSettings) {
         skills: Default::default(),
     };
     let settings = TurnSettings {
+        interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
         run_id: None,
         model_selection: model,
         runtime_mode: RuntimeMode::FullAccess,

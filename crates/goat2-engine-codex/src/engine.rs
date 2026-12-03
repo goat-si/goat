@@ -2033,6 +2033,7 @@ impl Actor {
         params.collaboration_mode = Some(runtime::collaboration_mode(
             &selection.model,
             effort.as_deref(),
+            &settings.interaction_mode,
         ));
         params.additional_context = self.context.clone();
         let attempt = dispatch.attempt;
