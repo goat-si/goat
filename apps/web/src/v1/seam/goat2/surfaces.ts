@@ -396,3 +396,8 @@ export const V1SetupScriptApprovalCard: typeof Api.V1SetupScriptApprovalCard = S
 export const V1SoftDeletedThreadsShelf: typeof Api.V1SoftDeletedThreadsShelf = SoftDeletedThreadsShelfComp;
 export const ProviderUpdatesAction: typeof Api.ProviderUpdatesAction = ProviderUpdatesActionComp;
 export const UpdateEverythingDialog: typeof Api.UpdateEverythingDialog = UpdateEverythingDialogComp;
+
+import { ThreadComposerBannerStack as ThreadComposerBannerStackComp } from "./composer/ThreadComposerBannerStack.tsx";
+import { deriveStopAgentsTargetsForChildren as deriveStopAgentsTargetsForChildrenFn } from "./composer/threadComposerBanners.ts";
+export const V1ThreadComposerBannerStack: typeof Api.V1ThreadComposerBannerStack = ThreadComposerBannerStackComp;
+export const deriveStopAgentsTargetsForChildren: typeof Api.deriveStopAgentsTargetsForChildren = deriveStopAgentsTargetsForChildrenFn;

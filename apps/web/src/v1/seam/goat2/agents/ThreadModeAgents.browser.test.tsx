@@ -141,8 +141,9 @@ it.each([0, 1, 3, 30])('integrates %i agents with the real thread column', async
     await vi.waitFor(() => expect(host.querySelector('[data-goat2-dock]')?.textContent).toContain('Merge PR #7712'))
     expect(host.querySelector('[data-testid="agent-summary"]')).toBeNull()
     expect(host.querySelectorAll('[data-goat2-composer] [data-agent-row]')).toHaveLength(0)
-    if (count >= 4) {
-      await vi.waitFor(() => expect(host.querySelector('[data-testid="agent-running-chip"]')).not.toBeNull())
+    expect(host.querySelector('[data-testid="agent-running-chip"]')).toBeNull()
+    if (count >= 1) {
+      await vi.waitFor(() => expect(host.querySelector('[data-composer-banner-drawer="true"]')).not.toBeNull())
       expect(host.textContent).not.toContain('View all')
     }
     if (count === 30) {

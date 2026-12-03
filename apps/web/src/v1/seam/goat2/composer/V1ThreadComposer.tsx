@@ -19,6 +19,7 @@ import { selectUsage, type UsageSelection } from "../../../../agents/usageSelect
 import { deriveComposerUsageThreshold } from "../../../../composer/usageThreshold.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useProviderEntries, useProviderFeed } from "../../../../providers/context.tsx";
+import { ComposerBanner } from "../../../components/chat/ComposerBanner";
 import { ComposerSurface } from "../../../components/chat/ComposerSurface";
 import { ComposerAttachAction, ComposerAttachButton } from "../../../components/chat/ComposerAttachAction";
 import { ComposerFooterModeControls, type RuntimeModeOption } from "../../../components/chat/ComposerFooterControls";
@@ -141,6 +142,8 @@ export function V1ThreadComposer(props: {
   readonly picker: ReactNode;
   readonly send: ReactNode;
   readonly banner?: ReactNode;
+  /** Attached GOAT 1 ComposerBanner.Column content (ComposerBannerStack, Tasks tab/drawer) docked above the composer seam. */
+  readonly bannerDock?: ReactNode;
   /** Optional status strip rendered above the composer surface (e.g. Computer Use live status pill or Esc stop notice). */
   readonly statusStrip?: ReactNode;
   readonly drawer?: ReactNode;
@@ -412,9 +415,6 @@ export function V1ThreadComposer(props: {
         data-chat-composer-stack="true"
         className="group/composer-stack pointer-events-auto relative z-10 mx-auto w-full max-w-(--chat-content-max-width)"
       >
-        {props.stashBadge ? (
-          <div className="mb-1 flex items-center justify-end">{props.stashBadge}</div>
-        ) : null}
         <ComposerSurface.Shell>
           <ComposerSurface.Host>
             <div className="relative z-10">
@@ -435,6 +435,10 @@ export function V1ThreadComposer(props: {
                 ) : null}
                 {props.banner}
                 {props.stashMenu}
+                <ComposerBanner.Dock>
+                  <ComposerBanner.Column>{props.bannerDock}</ComposerBanner.Column>
+                  {props.stashBadge}
+                </ComposerBanner.Dock>
                 <div className="relative">
                   <ComposerSurface.Main>
                     <div

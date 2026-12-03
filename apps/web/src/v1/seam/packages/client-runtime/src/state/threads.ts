@@ -12,6 +12,7 @@ import {
   type OrchestrationV2ThreadShell,
 } from "@goat/contracts";
 import type { PendingSubagentRequest } from "@goat/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
 import type * as Option from "effect/Option";
 
 export type EnvironmentThreadStatus = "empty" | "cached" | "synchronizing" | "live" | "deleted";
@@ -61,4 +62,16 @@ export function subagentRequest(thread: OrchestrationV2ThreadShell): PendingSuba
     return null;
   }
   return isPendingApprovalRequest(request) ? "approval" : "user_input";
+}
+
+// Lifted verbatim from v1 packages/client-runtime/src/state/threadShell.ts:104-112 @916b5ccc1b2
+// (re-exported by threads.ts) for ThreadActivityBanners.childInputBannerItem.
+export function childThreadInputsTitle(
+  children: ReadonlyArray<Pick<EnvironmentThreadShell, "hasPendingApprovals">>,
+): string {
+  const approvals = children.filter((child) => child.hasPendingApprovals).length;
+  const need = approvals === 0 ? "input" : approvals === children.length ? "approval" : "you";
+  return children.length === 1
+    ? `Subagent needs ${need}`
+    : `${children.length} subagents need ${need}`;
 }

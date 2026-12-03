@@ -1,0 +1,275 @@
+// GOAT 2 desktop adapter mounting GOAT 1's verbatim ComposerBannerStack, ThreadActivityBanners,
+// and ComposerTasksBadge/Content/Drawer above the unified two-row composer.
+import { useState, type ReactNode } from "react";
+import { RunId, ThreadId, type OrchestrationV2ProviderGoal } from "@goat/contracts";
+import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+import type { RunStartHoldPresentation } from "@goat/client-runtime/state/thread-execution";
+import type { LogLine, ThreadCard, TurnItem } from "@goat2/contracts-rs";
+import type { AgentEntry } from "../../../../agents/model.ts";
+import { ComposerBanner } from "../../../components/chat/ComposerBanner";
+import {
+  ComposerBannerStack,
+  type ComposerBannerStackContent,
+  type ComposerBannerStackItem,
+} from "../../../components/chat/ComposerBannerStack";
+import {
+  ComposerTasksBadge,
+  ComposerTasksContent,
+  ComposerTasksDrawer,
+} from "../../../components/chat/ComposerTasksBadge";
+import {
+  backgroundWorkBannerItem,
+  branchMismatchBannerItem,
+  childInputBannerItem,
+  goalBannerItem,
+  runStopBannerItem,
+  startHoldBannerItem,
+} from "../../../components/chat/ThreadActivityBanners";
+import {
+  branchMismatchKey,
+  deriveChildInputShells,
+  deriveComposerTasksPresentation,
+  derivePendingBackgroundWorkTasks,
+  dismissBranchMismatchForSession,
+  extractThreadGoal,
+  extractThreadStartHold,
+  isBranchMismatchDismissedForSession,
+  shouldShowBranchMismatchBanner,
+} from "./threadComposerBanners.ts";
+
+export interface ComposerRunStopBannerInput {
+  readonly state: "stopping" | "unresponsive";
+  readonly runId: string;
+  readonly requestedAt: string;
+  readonly background: boolean;
+  readonly cloud: boolean;
+  readonly forceStopSupported: boolean;
+}
+
+export interface ThreadComposerBannerStackProps {
+  readonly threadId: string;
+  readonly card: ThreadCard;
+  readonly cards: Readonly<Record<string, ThreadCard>>;
+  readonly lines: ReadonlyArray<LogLine>;
+  readonly runningItems: Readonly<Record<string, TurnItem>>;
+  readonly agents: ReadonlyArray<AgentEntry>;
+  readonly isRunning: boolean;
+  readonly fenced: boolean;
+  readonly parentAwaitingUser: boolean;
+  readonly hasBlockingTopDrawer: boolean;
+  readonly composerHasContent: boolean;
+  readonly runStop?: ComposerRunStopBannerInput | null;
+  readonly forceStopping?: boolean;
+  readonly onForceStop?: () => void;
+  readonly goal?: OrchestrationV2ProviderGoal | null;
+  readonly startHold?: RunStartHoldPresentation | null;
+  readonly stoppingHeldTurn?: boolean;
+  readonly onStopHeldTurn?: () => void;
+  readonly stoppingBackgroundWork: boolean;
+  readonly currentCheckoutBranch: string | null;
+  readonly restoringBranch: boolean;
+  readonly onOpenThread: (threadId: string) => void;
+  readonly onStopBackgroundWork: () => Promise<void>;
+  readonly onSendGoalCommand: (text: string, failureMessage: string) => Promise<void>;
+  readonly onRestoreBranch: (branch: string) => void;
+  readonly attachedAbove?: ReactNode;
+}
+
+export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps) {
+  const [tasksOpen, setTasksOpen] = useState(false);
+  const [tasksThreadId, setTasksThreadId] = useState(props.threadId);
+  const [branchMismatchDismissTick, setBranchMismatchDismissTick] = useState(0);
+  const [shownBranchMismatchKey, setShownBranchMismatchKey] = useState<string | null>(null);
+
+  const tasks = deriveComposerTasksPresentation(props.lines, props.runningItems, props.isRunning);
+  if (
+    tasksOpen &&
+    (tasks === null || props.hasBlockingTopDrawer || tasksThreadId !== props.threadId)
+  ) {
+    setTasksOpen(false);
+  }
+  if (tasksThreadId !== props.threadId) {
+    setTasksThreadId(props.threadId);
+  }
+
+  const toggleTasks = () => setTasksOpen((open) => !open);
+
+  const v1ThreadId = ThreadId.make(props.threadId);
+  const items: ComposerBannerStackItem[] = [];
+
+  if (props.runStop) {
+    items.push(
+      runStopBannerItem({
+        threadId: v1ThreadId,
+        stop: {
+          ...props.runStop,
+          runId: RunId.make(props.runStop.runId),
+        },
+        canForceStop: Boolean(props.onForceStop),
+        forceStopping: props.forceStopping === true,
+        onForceStop: props.onForceStop ?? (() => {}),
+      }),
+    );
+  }
+
+  const startHold = props.startHold !== undefined ? props.startHold : extractThreadStartHold(props.card);
+  if (startHold) {
+    items.push(
+      startHoldBannerItem({
+        threadId: v1ThreadId,
+        hold: startHold,
+        canStop: Boolean(props.onStopHeldTurn),
+        stopping: props.stoppingHeldTurn === true,
+        onStop: props.onStopHeldTurn ?? (() => {}),
+      }),
+    );
+  }
+
+  const childInputs = deriveChildInputShells({
+    parentThreadId: props.card.id,
+    cards: props.cards,
+    agents: props.agents,
+  });
+  const childInputBanner = childInputBannerItem({
+    childThreadInputs: childInputs as ReadonlyArray<EnvironmentThreadShell>,
+    parentAwaitingUser: props.parentAwaitingUser,
+    onOpenThread: (targetId) => props.onOpenThread(String(targetId)),
+  });
+  if (childInputBanner) items.push(childInputBanner);
+
+  const goal = props.goal !== undefined ? props.goal : extractThreadGoal(props.card);
+  if (goal) {
+    items.push(
+      goalBannerItem({
+        threadId: v1ThreadId,
+        goal,
+        isWorking: props.isRunning,
+        onSendCommand: props.onSendGoalCommand,
+      }),
+    );
+  }
+
+  const backgroundTasks = derivePendingBackgroundWorkTasks({
+    parentThreadId: props.card.id,
+    cards: props.cards,
+    agents: props.agents,
+    runningItems: props.runningItems,
+    isParentRunning: props.isRunning,
+    fenced: props.fenced,
+  });
+  const backgroundBanner =
+    backgroundTasks.length > 0
+      ? backgroundWorkBannerItem({
+          threadId: v1ThreadId,
+          tasks: backgroundTasks,
+          stopDisabled: props.isRunning || props.fenced || props.stoppingBackgroundWork,
+          stopping: props.stoppingBackgroundWork,
+          onStop: props.onStopBackgroundWork,
+          onOpenThread: (targetId) => props.onOpenThread(String(targetId)),
+        })
+      : null;
+  if (backgroundBanner) items.push(backgroundBanner);
+
+  // Branch mismatch applies only to local non-worktree threads whose checkout moved off threadBranch.
+  const threadBranch =
+    !props.card.machine && !props.card.workspace?.worktreePath
+      ? props.card.workspace?.branch?.trim() || null
+      : null;
+  const currentBranch = props.currentCheckoutBranch?.trim() || null;
+  const branchMismatch =
+    threadBranch && currentBranch && threadBranch !== currentBranch
+      ? { threadBranch, currentBranch }
+      : null;
+  const mismatchKey = branchMismatchKey(props.threadId, branchMismatch);
+  void branchMismatchDismissTick;
+  const showBranchMismatch = shouldShowBranchMismatchBanner({
+    hasMismatch: branchMismatch !== null,
+    isDismissed: isBranchMismatchDismissedForSession(mismatchKey),
+    composerHasContent: props.composerHasContent,
+    wasShownForCurrentMismatch: mismatchKey !== null && shownBranchMismatchKey === mismatchKey,
+  });
+  if (showBranchMismatch && mismatchKey !== null && shownBranchMismatchKey !== mismatchKey) {
+    setShownBranchMismatchKey(mismatchKey);
+  }
+  if (!branchMismatch && shownBranchMismatchKey !== null) {
+    setShownBranchMismatchKey(null);
+  }
+  if (branchMismatch && mismatchKey && showBranchMismatch) {
+    items.push(
+      branchMismatchBannerItem({
+        mismatchKey,
+        mismatch: branchMismatch,
+        restoreDisabled: props.isRunning || props.fenced || props.restoringBranch,
+        restoring: props.restoringBranch,
+        onRestore: () => props.onRestoreBranch(branchMismatch.threadBranch),
+        onDismiss: () => {
+          dismissBranchMismatchForSession(mismatchKey);
+          setBranchMismatchDismissTick((tick) => tick + 1);
+        },
+      }),
+    );
+  }
+
+  const hasBannerItems = items.length > 0;
+  const activityStackItem: ComposerBannerStackContent | null =
+    hasBannerItems && !props.hasBlockingTopDrawer && tasks !== null
+      ? {
+          id: "composer-activity",
+          variant: "default",
+          priority: "activity",
+          content: (
+            <ComposerTasksContent
+              expanded={tasksOpen}
+              onToggle={toggleTasks}
+              progress={tasks.progress}
+              steps={tasks.steps}
+            />
+          ),
+        }
+      : null;
+
+  const stackEntries: ReadonlyArray<ComposerBannerStackItem | ComposerBannerStackContent> =
+    activityStackItem ? [activityStackItem, ...items] : items;
+
+  const showStandaloneTasksDrawer =
+    !activityStackItem && tasksOpen && !props.hasBlockingTopDrawer && tasks !== null;
+  const showStandaloneTasksTab =
+    !hasBannerItems && !props.hasBlockingTopDrawer && !tasksOpen && tasks !== null;
+
+  if (
+    stackEntries.length === 0 &&
+    !props.attachedAbove &&
+    !showStandaloneTasksDrawer &&
+    !showStandaloneTasksTab
+  ) {
+    return null;
+  }
+
+  return (
+    <>
+      <ComposerBannerStack
+        key={props.threadId}
+        className="relative z-0"
+        items={stackEntries}
+        attachedAbove={props.attachedAbove}
+      />
+      {showStandaloneTasksDrawer && tasks ? (
+        <ComposerTasksDrawer
+          onCollapse={toggleTasks}
+          progress={tasks.progress}
+          steps={tasks.steps}
+        />
+      ) : null}
+      {showStandaloneTasksTab && tasks ? (
+        <ComposerBanner.Attachment>
+          <ComposerTasksBadge
+            expanded={false}
+            onToggle={toggleTasks}
+            progress={tasks.progress}
+            steps={tasks.steps}
+          />
+        </ComposerBanner.Attachment>
+      ) : null}
+    </>
+  );
+}

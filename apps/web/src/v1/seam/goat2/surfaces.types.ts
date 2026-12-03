@@ -880,6 +880,7 @@ export declare const V1ThreadComposer: ComponentType<{
   readonly picker: ReactNode;
   readonly send: ReactNode;
   readonly banner?: ReactNode;
+  readonly bannerDock?: ReactNode;
   readonly statusStrip?: ReactNode;
   readonly drawer?: ReactNode;
   readonly stashBadge?: ReactNode;
@@ -925,6 +926,47 @@ export declare const V1ThreadComposer: ComponentType<{
   /** The new thread's toolbar under the composer (v1 context strip). */
   readonly contextStrip?: ReactNode;
 }>;
+
+/** Attached GOAT 1 ComposerBannerStack + ThreadActivityBanners + ComposerTasksBadge for desktop thread composers. */
+export interface V1ComposerRunStopBannerInput {
+  readonly state: "stopping" | "unresponsive";
+  readonly runId: string;
+  readonly requestedAt: string;
+  readonly background: boolean;
+  readonly cloud: boolean;
+  readonly forceStopSupported: boolean;
+}
+
+export declare const V1ThreadComposerBannerStack: ComponentType<{
+  readonly threadId: string;
+  readonly card: import("@goat2/contracts-rs").ThreadCard;
+  readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
+  readonly lines: ReadonlyArray<import("@goat2/contracts-rs").LogLine>;
+  readonly runningItems: Readonly<Record<string, import("@goat2/contracts-rs").TurnItem>>;
+  readonly agents: ReadonlyArray<import("../../../agents/model.ts").AgentEntry>;
+  readonly isRunning: boolean;
+  readonly fenced: boolean;
+  readonly parentAwaitingUser: boolean;
+  readonly hasBlockingTopDrawer: boolean;
+  readonly composerHasContent: boolean;
+  readonly runStop?: V1ComposerRunStopBannerInput | null;
+  readonly forceStopping?: boolean;
+  readonly onForceStop?: () => void;
+  readonly stoppingBackgroundWork: boolean;
+  readonly currentCheckoutBranch: string | null;
+  readonly restoringBranch: boolean;
+  readonly onOpenThread: (threadId: string) => void;
+  readonly onStopBackgroundWork: () => Promise<void>;
+  readonly onSendGoalCommand: (text: string, failureMessage: string) => Promise<void>;
+  readonly onRestoreBranch: (branch: string) => void;
+  readonly attachedAbove?: ReactNode;
+}>;
+
+/** Collects active direct child thread targets for stopping pending background subagents. */
+export declare function deriveStopAgentsTargetsForChildren(
+  parentThreadId: string,
+  cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>,
+): ReadonlyArray<import("@goat2/contracts-rs").StopAgentTarget>;
 
 /** Builds a readable inline `composer-thread` chip insertion (`[Thread: <title>](thread:<id>)` or `thread:<host>:<id>`, W5-S3). */
 export declare function createV1ThreadChipInsertion(
