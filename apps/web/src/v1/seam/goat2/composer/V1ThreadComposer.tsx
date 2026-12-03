@@ -160,6 +160,8 @@ export function V1ThreadComposer(props: {
   readonly providerUsage?: UsageSelection | null | undefined;
   readonly onSwitchModel?: (() => void) | undefined;
   readonly attachments?: ComposerUploads | null | undefined;
+  /** Hide the left attach/snapshot controls when the surface does not accept file attachments (e.g. subagent detail). */
+  readonly showAttach?: boolean | undefined;
   readonly editorRef?: { readonly current: ComposerEditorHandle | null } | undefined;
   /** The thread runs on another machine: a dropped folder's local path means nothing there (GOAT 1 refuses too). */
   readonly folderDropRemote?: boolean | undefined;
@@ -479,29 +481,31 @@ export function V1ThreadComposer(props: {
                         data-chat-composer-footer="true"
                         className="flex min-w-0 flex-nowrap items-center justify-between gap-0 overflow-visible ps-1.25 pe-3 pb-2 [--composer-control-text-scale:0.8] sm:ps-2.5 sm:pe-4"
                       >
-                        <span
-                          data-composer-attach="true"
-                          aria-disabled={!canAttach || undefined}
-                          className={cn("inline-flex items-center gap-0.5", !canAttach && "opacity-60")}
-                        >
-                          {canAttach ? (
-                            <ComposerAttachAction
-                              addComposerAttachments={addComposerAttachments}
-                              focusComposer={focusEditor}
-                            />
-                          ) : (
-                            <span inert className="inline-flex">
-                              <ComposerAttachButton onOpenPicker={noop} />
-                            </span>
-                          )}
-                          {uploads !== null ? (
-                            <ComposerSnapShotButton
-                              canAttach={canAttach}
-                              onCaptured={handleSnapShotCaptured}
-                              focusComposer={focusEditor}
-                            />
-                          ) : null}
-                        </span>
+                        {props.showAttach !== false ? (
+                          <span
+                            data-composer-attach="true"
+                            aria-disabled={!canAttach || undefined}
+                            className={cn("inline-flex items-center gap-0.5", !canAttach && "opacity-60")}
+                          >
+                            {canAttach ? (
+                              <ComposerAttachAction
+                                addComposerAttachments={addComposerAttachments}
+                                focusComposer={focusEditor}
+                              />
+                            ) : (
+                              <span inert className="inline-flex">
+                                <ComposerAttachButton onOpenPicker={noop} />
+                              </span>
+                            )}
+                            {uploads !== null ? (
+                              <ComposerSnapShotButton
+                                canAttach={canAttach}
+                                onCaptured={handleSnapShotCaptured}
+                                focusComposer={focusEditor}
+                              />
+                            ) : null}
+                          </span>
+                        ) : null}
                         <div
                           data-chat-composer-controls="left"
                           data-chat-composer-footer-controls="true"

@@ -913,6 +913,7 @@ export declare const V1ThreadComposer: ComponentType<{
   } | null | undefined;
   readonly onSwitchModel?: (() => void) | undefined;
   readonly attachments?: ComposerUploads | null | undefined;
+  readonly showAttach?: boolean | undefined;
   readonly editorRef?: { readonly current: V1ComposerEditorHandle | null } | undefined;
   readonly folderDropRemote?: boolean | undefined;
   /** W5-S3: Target identity key for v1 pointer-based thread context drag-and-drop. */

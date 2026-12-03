@@ -64,6 +64,16 @@ afterEach(() => {
 });
 
 describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & variant='bot'", () => {
+  it("hides the attach control when showAttach is false", () => {
+    act(() => root.render(createElement(V1ThreadComposer, {
+      variant: "thread",
+      showAttach: false,
+      input: null,
+      picker: null,
+      send: createElement("button", { "data-test-send": "true" }, "Send"),
+    })));
+    expect(host.querySelector('[data-composer-attach="true"]')).toBeNull();
+  });
   it.each(["thread", "bot"] as const)("places voice immediately before send for %s", (variant) => {
     act(() => root.render(createElement(V1ThreadComposer, {
       variant, input: null, picker: null,

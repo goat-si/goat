@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { V1ThreadTimeline } from '@v1/surfaces'
+import { V1Boundary, V1ThreadTimeline } from '@v1/surfaces'
 import type { LogLine, TurnItem } from '../host/wire'
 import type { AgentEntry } from './model'
 import type { AgentDetailData } from './AgentDetail'
@@ -133,8 +133,19 @@ export function nativeLines(agent: AgentEntry, data: Extract<AgentDetailData, { 
 export function AgentTranscript({ agent, data, onOpenThread }: { agent: AgentEntry; data: Extract<AgentDetailData, { kind: 'available' }>; onOpenThread: (threadId: string) => void }) {
   const native = useMemo(() => nativeLines(agent, data), [agent, data])
   const thread = data.thread
-  return <div className="relative flex min-h-0 flex-1 flex-col">
-    <V1ThreadTimeline threadId={agent.childThreadId ?? agent.parentThreadId} lines={thread?.lines ?? native} streaming={thread?.streaming ?? {}} {...(thread ? { running: thread.running, streamKinds: thread.streamKinds } : {})} onOpenThread={onOpenThread} />
-    {!thread && data.activity && <p className="px-4 py-2 text-sm text-muted-foreground whitespace-pre-wrap">{data.activity}</p>}
-  </div>
+  const timelineThreadId = agent.childThreadId ?? agent.parentThreadId
+  return (
+    <V1Boundary data-timeline={timelineThreadId} style={{ display: 'flex', flex: 1, flexDirection: 'column', minHeight: 0, minWidth: 0 }}>
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+        <V1ThreadTimeline
+          threadId={timelineThreadId}
+          lines={thread?.lines ?? native}
+          streaming={thread?.streaming ?? {}}
+          {...(thread ? { running: thread.running, streamKinds: thread.streamKinds, ...(thread.cwd ? { cwd: thread.cwd } : {}), ...(thread.stopped !== undefined ? { stopped: thread.stopped } : {}) } : {})}
+          onOpenThread={onOpenThread}
+        />
+        {!thread && data.activity && <p className="px-4 py-2 text-sm text-muted-foreground whitespace-pre-wrap">{data.activity}</p>}
+      </div>
+    </V1Boundary>
+  )
 }

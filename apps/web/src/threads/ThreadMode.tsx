@@ -120,7 +120,9 @@ function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevision, on
         const items = view.lines.slice(-256).flatMap((line) => line.type === "item.completed" && (!agent.runId || line.runId === agent.runId) && isKnownTurnItem(line.item) ? [line.item] : []);
         const response = items.filter((item) => item.type === "assistant_message" && item.phase === "final_answer").at(-1);
         const activity = items.filter((item) => item.type !== "assistant_message" && item.type !== "user_message").slice(-20).map((item) => item.title || item.type.replaceAll("_", " ")).join("\n") || null;
-        const data = { kind: "available" as const, activity, finalResponse: response && response.type === "assistant_message" ? response.text : null, thread: { lines: view.lines, streaming: view.streaming, running: view.running, streamKinds: view.streamKinds } };
+        const childCard = client.getSnapshot().state.cards[child];
+        const childCwd = effectiveThreadCwd(childCard);
+        const data = { kind: "available" as const, activity, finalResponse: response && response.type === "assistant_message" ? response.text : null, thread: { lines: view.lines, streaming: view.streaming, running: view.running, streamKinds: view.streamKinds, ...(childCwd ? { cwd: childCwd } : {}), ...(childCard?.fenced ? { stopped: true } : {}) } };
         if (settled) onUpdate?.(data); else { settled = true; resolve(data); }
       };
       unsubscribe = client.subscribe(update);

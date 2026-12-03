@@ -161,7 +161,7 @@ it('opens the real Agents panel from thread details in ThreadMode', async () => 
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Details for Panel agent 0"]')).not.toBeNull())
     document.querySelector<HTMLButtonElement>('[aria-label="Details for Panel agent 0"]')!.click()
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Agent detail"]')?.textContent).toContain('Old run answer'))
-    expect(document.querySelector('[aria-label="Agent detail"] textarea[aria-label^="Message "]')).not.toBeNull()
+    expect(document.querySelector('[aria-label="Agent detail"] [data-goat2-composer-editor="true"][aria-label^="Message "]')).not.toBeNull()
     const answer = item('panel-child-0', 'run-0', 'new-answer', parent.card.updatedAt, { type: 'assistant_message', messageId: 'new', text: 'New run answer', phase: 'final_answer', streaming: false } as never)
     deliver({ type: 'thread_event', subId: childSub, threadId: 'panel-child-0', line: line(2, parent.card.updatedAt, { type: 'item.completed', runId: 'run-0', engineLocator: null, item: answer }) })
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Agent detail"]')?.textContent).toContain('New run answer'))

@@ -1,5 +1,5 @@
 import { LegendList } from '@legendapp/list/react'
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import type { BotProfile, ServerProviderEntry } from '@goat2/contracts-rs'
 import { useWebT, webT, type WebTranslationKey } from '../i18n/index.ts'
 import { AgentAvatar } from './AgentAvatar'
@@ -113,9 +113,10 @@ export function matchesAgentQuery(agent: AgentEntry, entryIndex: number, normali
   return fields.some(value => value?.toLowerCase().includes(normalizedQuery))
 }
 
-export function AgentsVirtualList({ entries, providers, bot, activeKey, results, pending, stopEnabled, onDetail, onOpenThread, onStop }: {
+export function AgentsVirtualList({ entries, providers, bot, activeKey, results, pending, stopEnabled, toolbarAction, runningCount, onDetail, onOpenThread, onStop }: {
   entries: readonly AgentEntry[]; providers: readonly ServerProviderEntry[]; bot: BotProfile | null; activeKey: string | null
   results: ReadonlyMap<string, StopResult>; pending: ReadonlySet<string>; stopEnabled: boolean
+  toolbarAction?: ReactNode; runningCount?: number
   onDetail: (agent: AgentEntry) => void; onOpenThread: (threadId: string) => void; onStop: (agent: AgentEntry) => void
 }) {
   const tr = useWebT()
@@ -148,33 +149,40 @@ export function AgentsVirtualList({ entries, providers, bot, activeKey, results,
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {showSearch && (
-        <div className="shrink-0 border-b border-border px-3 py-2">
-          <div className="flex items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs focus-within:border-foreground/40 focus-within:ring-2 focus-within:ring-ring">
-            <input
-              type="search"
-              value={query}
-              onChange={event => setQuery(event.target.value)}
-              placeholder={tr('agents.filterPlaceholder')}
-              aria-label={tr('agents.filterAria')}
-              className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none"
-            />
-            {normalizedQuery && (
-              <span className="shrink-0 tabular-nums text-muted-foreground" data-agent-filter-count="">
-                {visible.length} / {ordered.length}
-              </span>
-            )}
-            {query && (
-              <button
-                type="button"
-                onClick={() => setQuery('')}
-                aria-label={tr('agents.clearFilter')}
-                className="shrink-0 rounded px-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                {tr('agents.clear')}
-              </button>
-            )}
-          </div>
+      {(showSearch || toolbarAction) && (
+        <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
+          {showSearch ? (
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs focus-within:border-foreground/40 focus-within:ring-2 focus-within:ring-ring">
+              <input
+                type="search"
+                value={query}
+                onChange={event => setQuery(event.target.value)}
+                placeholder={tr('agents.filterPlaceholder')}
+                aria-label={tr('agents.filterAria')}
+                className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none"
+              />
+              {normalizedQuery && (
+                <span className="shrink-0 tabular-nums text-muted-foreground" data-agent-filter-count="">
+                  {visible.length} / {ordered.length}
+                </span>
+              )}
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery('')}
+                  aria-label={tr('agents.clearFilter')}
+                  className="shrink-0 rounded px-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {tr('agents.clear')}
+                </button>
+              )}
+            </div>
+          ) : (
+            <span className="min-w-0 flex-1 text-xs tabular-nums text-muted-foreground">
+              {runningCount && runningCount > 0 ? `${runningCount} ${tr('agents.status.working').toLowerCase()}` : ''}
+            </span>
+          )}
+          {toolbarAction}
         </div>
       )}
       {normalizedQuery && visible.length === 0 ? (
@@ -213,7 +221,7 @@ export function AgentsVirtualList({ entries, providers, bot, activeKey, results,
                   )}
                   <div
                     data-agent-row={agent.key}
-                    className={`group relative flex min-w-0 overflow-hidden items-center gap-2 px-3 py-2 text-sm ${activeKey === agent.key ? 'bg-muted' : ''}`}
+                    className={`group relative flex min-w-0 overflow-hidden items-center gap-2.5 px-3 py-2 text-sm transition-colors hover:bg-accent/60 ${activeKey === agent.key ? 'bg-muted' : ''}`}
                   >
                     <AgentAvatar agent={agent} provider={providers.find(p => p.instanceId === agent.providerInstanceId) ?? null} bot={bot} />
                     <button
