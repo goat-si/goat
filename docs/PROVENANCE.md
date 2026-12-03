@@ -3782,3 +3782,5 @@ The real-host Playwright fixture replays the repository’s recorded `crates/goa
 - `apps/web/src/v1/seam/state/projectClones.ts` adapts `apps/web/src/state/projectClones.ts:16-49 @ 916b5ccc1b2` to the host clone feed; `apps/web/src/v1/seam/state/sourceControl.ts` adapts `packages/client-runtime/src/state/sourceControl.ts:37-76 @ 916b5ccc1b2` to host clone commands and in-session retry inputs.
 
 Thread-scoped workspace files adapt v1 `components/files/FileBrowserPanel.tsx`, `FilePreviewPanel.tsx`, `projectFilesQueryState.ts`, `useFileSaveCoordinator.ts`, `useFileTreeActions.ts`, and `components/chat/ProposedPlanCard.tsx` @ `916b5ccc1b2`: thread identity is carried through file queries, edit sessions and saves; project-level calls stay unscoped.
+
+| `apps/web/src/v1/seam/goat2/NewThreadMachinePicker.tsx`, `NewThreadToolbar.tsx` | `apps/web/src/components/BranchToolbar.tsx:812-855`, `BranchToolbarEnvironmentSelector.tsx:124-155` @ `916b5ccc1b2` | Adapted GOAT 1 context-strip ordering and xs control styling for GOAT 2 machine selection; the existing native machine select and remote workspace rules remain GOAT 2 seams. |
