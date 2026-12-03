@@ -2,12 +2,12 @@
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
-pub(super) struct Source {
+pub struct Source {
     pub name: &'static str,
     pub json: &'static str,
 }
 
-pub(super) const SOURCES: &[Source] = &[
+pub const SOURCES: &[Source] = &[
     Source {
         name: "registry.json",
         json: include_str!("registry.json"),
@@ -111,7 +111,7 @@ pub(super) const SOURCES: &[Source] = &[
 ];
 
 /// Parse each source as an array and reject ambiguous paths, names, or source names.
-pub(super) fn load(sources: &[Source]) -> Result<Vec<Value>, serde_json::Error> {
+pub fn load(sources: &[Source]) -> Result<Vec<Value>, serde_json::Error> {
     fn duplicate(what: &str, value: &str) -> serde_json::Error {
         serde_json::Error::io(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -151,7 +151,7 @@ pub(super) fn load(sources: &[Source]) -> Result<Vec<Value>, serde_json::Error> 
 }
 
 /// FNV-1a over length-delimited source names and JSON bytes, in source order.
-pub(super) fn fingerprint(sources: &[Source]) -> String {
+pub fn fingerprint(sources: &[Source]) -> String {
     let mut hash = 0x811c9dc5u32;
     for source in sources {
         for bytes in [source.name.as_bytes(), source.json.as_bytes()] {
