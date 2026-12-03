@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { act, createElement } from "react";
+import { act, createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
@@ -77,16 +77,101 @@ describe("ModelChip IME guards (W7-3c)", () => {
   const entries = demoProviderEntries("2026-11-30T11:55:00.000Z");
   const initialSelection: Selection = { instanceId: "codex", model: "gpt-6.1-sol" };
 
-  it("exposes a separate effort control that updates only the selected option", () => {
+  it("opens the composer effort slider without a native select", () => {
     const onChange = vi.fn();
     render(<ProvidersProvider port={makePort(entries)}><ModelChip selection={initialSelection} onChange={onChange} label="Thread" /></ProvidersProvider>);
-    const control = document.querySelector<HTMLSelectElement>("[data-model-effort]");
-    expect(control).not.toBeNull();
-    expect(control!.options.length).toBeGreaterThan(1);
-    const choice = [...control!.options].find((option) => option.value !== control!.value)!;
-    act(() => { control!.value = choice.value; control!.dispatchEvent(new Event("change", { bubbles: true })); });
-    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ ...initialSelection, options: expect.arrayContaining([expect.objectContaining({ value: choice.value })]) }));
-    expect(document.querySelector("[data-model-chip-label]")?.textContent).not.toContain(` · ${choice.textContent}`);
+    const trigger = document.querySelector<HTMLButtonElement>("button[data-model-effort]");
+    expect(trigger).not.toBeNull();
+    expect(document.querySelector("select[data-model-effort]")).toBeNull();
+    act(() => trigger!.click());
+    expect(document.querySelector('[data-effort-layer] input[type="range"]')).not.toBeNull();
+    act(() => document.dispatchEvent(keyDownEvent("Escape")));
+    expect(document.querySelector("[data-effort-layer]")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("moves focus to the slider on open and keeps user focus across pending changes", async () => {
+    let setApplying!: (value: boolean) => void;
+    const port = makePort(entries);
+    function Harness() {
+      const [applying, set] = useState(false);
+      setApplying = set;
+      return <ProvidersProvider port={port}><ModelChip selection={initialSelection} onChange={vi.fn()} label="Thread" applying={applying} /></ProvidersProvider>;
+    }
+    const host = render(<Harness />);
+    const trigger = document.querySelector<HTMLButtonElement>("[data-model-effort]")!;
+    trigger.focus();
+    await act(async () => { trigger.click(); });
+    const slider = document.querySelector<HTMLInputElement>('[data-effort-layer] input[type="range"]')!;
+    expect(document.activeElement).toBe(slider);
+    act(() => setApplying(true));
+    expect(document.activeElement).toBe(slider);
+    const other = document.createElement("button");
+    host.appendChild(other);
+    other.focus();
+    act(() => setApplying(false));
+    expect(document.activeElement).toBe(other);
+  });
+
+  it("hides the effort control when there is only one reasoning choice", () => {
+    const altered = structuredClone(entries);
+    const model = altered.find((entry) => entry.instanceId === "codex")!.probe.models.find((item) => item.slug === initialSelection.model)!;
+    const reasoning = model.capabilities!.optionDescriptors!.find((option) => option.id === "reasoningEffort")!;
+    if (reasoning.type !== "select") throw new Error("expected select descriptor");
+    reasoning.options.splice(1);
+    render(<ProvidersProvider port={makePort(altered)}><ModelChip selection={initialSelection} onChange={vi.fn()} label="Thread" /></ProvidersProvider>);
+    expect(document.querySelector("[data-model-effort]")).toBeNull();
+  });
+
+  it("restores effort focus after Escape during a pending change", () => {
+    let setApplying!: (value: boolean) => void;
+    const port = makePort(entries);
+    function Harness() {
+      const [applying, set] = useState(false);
+      setApplying = set;
+      return <ProvidersProvider port={port}><ModelChip selection={initialSelection} onChange={vi.fn()} label="Thread" applying={applying} /></ProvidersProvider>;
+    }
+    const host = render(<Harness />);
+    const trigger = document.querySelector<HTMLButtonElement>("[data-model-effort]")!;
+    act(() => trigger.click());
+    act(() => setApplying(true));
+    act(() => document.dispatchEvent(keyDownEvent("Escape")));
+    expect(document.querySelector("[data-effort-layer]")).toBeNull();
+    act(() => setApplying(false));
+    expect(document.activeElement).toBe(trigger);
+    act(() => trigger.click());
+    act(() => setApplying(true));
+    act(() => document.dispatchEvent(keyDownEvent("Escape")));
+    const other = document.createElement("button");
+    host.appendChild(other);
+    other.focus();
+    act(() => setApplying(false));
+    expect(document.activeElement).toBe(other);
+    other.blur();
+    act(() => setApplying(true));
+    act(() => setApplying(false));
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("disables the effort control and explains an in-flight model change", () => {
+    render(<ProvidersProvider port={makePort(entries)}><ModelChip selection={initialSelection} onChange={vi.fn()} label="Thread" applying /></ProvidersProvider>);
+    const trigger = document.querySelector<HTMLButtonElement>("[data-model-effort]")!;
+    expect(trigger.disabled).toBe(true);
+    expect(trigger.title).toBe("Applying model change…");
+  });
+
+  it("shows the provider's Fast Mode switch and changes only that option", () => {
+    const altered = structuredClone(entries);
+    const model = altered.find((entry) => entry.instanceId === "codex")!.probe.models.find((item) => item.slug === initialSelection.model)!;
+    model.capabilities!.optionDescriptors!.push({ type: "boolean", id: "fastMode", label: "Fast Mode", currentValue: false });
+    const onChange = vi.fn();
+    render(<ProvidersProvider port={makePort(altered)}><ModelChip selection={initialSelection} onChange={onChange} label="Thread" /></ProvidersProvider>);
+    act(() => document.querySelector<HTMLButtonElement>("[data-model-effort]")!.click());
+    const toggle = document.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Fast Mode"]')!;
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    act(() => toggle.click());
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ options: expect.arrayContaining([{ id: "fastMode", value: true }]) }));
   });
 
   it("ignores document Escape during IME composition (isComposing: true and keyCode: 229) without closing the popover", () => {
