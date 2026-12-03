@@ -973,7 +973,8 @@ impl MemoryService {
                             VectorRebuildOutcome::Superseded | VectorRebuildOutcome::Skipped,
                         )) => {}
                         Ok(Err(err)) => {
-                            tracing::warn!(%err, "failed to build semantic vector index after Bekko download");
+                            mm.record_semantic_failure(&err);
+                            tracing::warn!(%err, "semantic index build failed; using Exact+FTS5 fallback after Bekko download");
                         }
                         Err(err) => {
                             tracing::warn!(%err, "semantic vector index worker failed after Bekko download");
@@ -1032,7 +1033,8 @@ impl MemoryService {
                     }
                     Ok(Ok(VectorRebuildOutcome::Superseded | VectorRebuildOutcome::Skipped)) => {}
                     Ok(Err(err)) => {
-                        tracing::warn!(%err, "failed to sync semantic vector index after prewarm");
+                        mm.record_semantic_failure(&err);
+                        tracing::warn!(%err, "semantic index sync failed; using Exact+FTS5 fallback after prewarm");
                     }
                     Err(err) => {
                         tracing::warn!(%err, "semantic vector index worker failed after prewarm");
