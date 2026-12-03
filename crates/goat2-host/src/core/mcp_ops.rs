@@ -505,18 +505,7 @@ fn normalize_runtime_mode(mode: &goat2_contracts::RuntimeMode) -> goat2_contract
     }
 }
 
-/// Whether a mode string represents read-only Plan mode (e.g. `"plan"`, `"plan_mode"`,
-/// `"plan-mode"`, `"architect/plan"`, `"readonly_plan"`), avoiding false positives such as
-/// `"explanation"`.
-pub(crate) fn is_plan_mode_key(text: &str) -> bool {
-    let tail = text.trim().rsplit(['#', '/']).next().unwrap_or("").trim();
-    let key: String = tail
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
-    key == "plan" || key.starts_with("plan") || key.ends_with("plan") || key.contains("planmode")
-}
+pub(crate) use goat2_host_engines::providers::is_plan_mode_key;
 
 pub(crate) fn is_plan_mode_option_id(id: &str) -> bool {
     let key: String = id

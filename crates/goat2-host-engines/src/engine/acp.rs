@@ -931,8 +931,7 @@ fn invalid(error: goat2_engine_acp::registry::schema::SchemaError) -> RegistryRe
 }
 
 /// The message of [RegistryRefusal::ShapeMismatch].
-pub(crate) const REGISTRY_SHAPE_MISMATCH: &str =
-    "The ACP Registry answer does not fit the GOAT 2 wire.";
+pub const REGISTRY_SHAPE_MISMATCH: &str = "The ACP Registry answer does not fit the GOAT 2 wire.";
 
 /// The crate's v1 shapes as the wire's (same JSON).
 fn to_contract<T: serde::Serialize, U: serde::de::DeserializeOwned>(

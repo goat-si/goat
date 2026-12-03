@@ -21,6 +21,7 @@ mod mcp_terminal;
 #[cfg(all(test, unix))]
 mod mcp_terminal_tests;
 pub(crate) mod pr_watch;
+mod providers_host;
 pub(crate) mod queue_policy;
 mod restart_recovery_helpers;
 pub mod sched;
@@ -528,29 +529,7 @@ fn refuse(state: &mut GateState) -> bool {
     }
 }
 
-/// The link an engine asked the person to open to sign in (`EngineEvent::AuthRequired.url`), kept
-/// for as long as its `signin` request is open. Memory only: such links often carry one-time
-/// codes in their query, so they never go into the thread log, whose `request.opened` keeps a
-/// bounded summary without them. The providers module hands the link to the UI as
-/// `ServerProviderAuth.action` (`goat2_contracts::AcpRegistryUrlAuthAction`).
-#[derive(Clone, PartialEq, Eq)]
-pub struct SigninLink {
-    pub thread_id: ThreadId,
-    pub request_id: RequestId,
-    pub url: String,
-    pub message: String,
-}
-
-impl std::fmt::Debug for SigninLink {
-    // The URL stays out of logs and panic messages.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SigninLink")
-            .field("thread_id", &self.thread_id)
-            .field("request_id", &self.request_id)
-            .field("url", &"<redacted>")
-            .finish_non_exhaustive()
-    }
-}
+pub use goat2_host_engines::SigninLink;
 
 /// Last sequence number given out, and each open link with the number it was set with.
 type SigninLinks = (u64, HashMap<RequestId, (u64, SigninLink)>);
