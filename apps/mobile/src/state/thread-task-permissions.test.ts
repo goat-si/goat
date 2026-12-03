@@ -361,6 +361,7 @@ describe("mobile task permissions", () => {
   });
 
   it("keeps a connected read-only task's draft instead of queueing it with another environment's grant", async () => {
+    state.serverConfig = { ...state.serverConfig, providers: [{ instanceId: "codex", showInteractionModeToggle: true }] } as unknown as ServerConfig;
     const composer = useThreadComposerState();
     expect(await composer.onSendMessage()).toBeNull();
     expect(state.enqueue).not.toHaveBeenCalled();

@@ -111,7 +111,7 @@ describe("resumeThread", () => {
     await resumeHeldQueue({
       ...base,
       draft: { runtimeMode: "approval-required", interactionMode: "plan" },
-      provider: undefined,
+      provider: { showInteractionModeToggle: true },
     });
 
     expect(calls.map((call) => call.command)).toEqual([
@@ -120,6 +120,17 @@ describe("resumeThread", () => {
       "resumeQueue",
     ]);
     expect(calls[0]?.input).toMatchObject({ runtimeMode: "approval-required" });
+  });
+
+  it("does not change a mirrored Plan thread when the capability is absent", async () => {
+    const { calls, base } = setup();
+    await resumeHeldQueue({
+      ...base,
+      thread: { ...base.thread, interactionMode: "plan" },
+      draft: { interactionMode: "default" },
+      provider: {},
+    });
+    expect(calls.map((call) => call.command)).toEqual(["resumeQueue"]);
   });
 
   it("a refused mode change resumes nothing from either Resume", async () => {
