@@ -82,17 +82,27 @@ test("changed files appear exactly once under the final answer after the run fin
   await expect(card).toBeVisible();
   await expect(card).toHaveCount(1);
   await expect(timeline.locator('[data-message-id="cf-final"]')).toContainText("All changes are complete.");
-  await expect(timeline.locator('[data-message-id="cf-final"]')).toContainText("2 changed files");
+  await expect(timeline.locator('[data-message-id="cf-final"]')).toContainText("2 files changed");
   expect(await timeline.locator('[data-message-id="cf-final"]').evaluate((row) => {
     const answer = row.querySelector("[data-thread-find-text]");
     const card = row.querySelector("[data-changed-files-card]");
     const copy = row.querySelector('[aria-label="Copy message"]');
     return Boolean(answer && card && copy && (answer.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING) && (card.compareDocumentPosition(copy) & Node.DOCUMENT_POSITION_FOLLOWING));
   })).toBe(true);
+  await expect(card).toHaveAttribute("data-changed-files-state", "collapsed");
+  const toggle = card.locator('[data-changed-files-header] button').first();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(card.locator('[data-changed-file-row]')).toHaveCount(0);
+  await toggle.click();
+  await expect(card).toHaveAttribute("data-changed-files-state", "tree");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
   await expect(card.locator('[data-changed-file-row="README.md"]')).toBeVisible();
   await card.getByRole("button", { name: /src/ }).click();
   await expect(card.locator('[data-changed-file-row="src/example.ts"]')).toBeVisible();
   await page.screenshot({ path: `${screenshots}/after.png` });
+  await toggle.click();
+  await expect(card.locator('[data-changed-file-row]')).toHaveCount(0);
+  await toggle.click();
   await card.getByRole("button", { name: "Open diff" }).click();
   await expect(page.locator("[data-diff-panel-not-git]")).toBeVisible();
   await page.evaluate(() => { const fake = (window as unknown as { __goat2Fake: FixtureHost }).__goat2Fake; fake.drop(); fake.reconnect(); });
@@ -112,6 +122,7 @@ test("bot chat exposes the finished turn's files and opens Diff", async ({ page 
   await finishFixture(page, "t-reviewer");
   const card = page.locator(`[data-changed-files-card="${runId}"]`);
   await expect(card).toBeVisible();
+  await card.locator('[data-changed-files-header] button').first().click();
   await card.locator('[data-changed-file-row="README.md"]').click();
   await expect(page.locator("[data-diff-panel-not-git]")).toBeVisible();
   await page.getByRole("tab", { name: "Diff" }).hover();
@@ -135,7 +146,9 @@ test("opening a thread replays a finished turn with its files under the final an
   const card = page.locator(`[data-changed-files-card="${runId}"]`);
   await expect(card).toBeVisible();
   await expect(card).toHaveCount(1);
-  await expect(timeline.locator('[data-message-id="cf-final"]')).toContainText("2 changed files");
+  await expect(timeline.locator('[data-message-id="cf-final"]')).toContainText("2 files changed");
+  await expect(card).toHaveAttribute("data-changed-files-state", "collapsed");
+  await card.locator('[data-changed-files-header] button').first().click();
   await expect(card.locator('[data-changed-file-row="README.md"]')).toBeVisible();
 });
 
@@ -153,22 +166,26 @@ for (const surface of ["thread", "bot"] as const) {
     await appendLargeFixture(page, id);
     await expect(timeline).toContainText("The project is updated.");
     const card = page.locator(`[data-changed-files-card="${runId}"]`);
-    await expect(card).toContainText("28 changed files");
+    await expect(card).toHaveAttribute("data-changed-files-state", "collapsed");
+    await expect(card).toContainText("28 files changed");
     await expect(card).toContainText("+84");
     await expect(card).toContainText("-56");
     await expect(card.locator(".text-diff-addition-foreground").first()).toHaveText("+84");
     await expect(card.locator(".text-diff-deletion-foreground").first()).toHaveText("-56");
-    expect((await card.boundingBox())!.height).toBeLessThanOrEqual(160);
+    expect((await card.boundingBox())!.height).toBeLessThanOrEqual(48);
     await page.screenshot({ path: `${screenshots}/${surface}-28-collapsed.png` });
+    await card.locator('[data-changed-files-header] button').first().click();
+    await expect(card).toHaveAttribute("data-changed-files-state", "tree");
     await expect(card.getByText("packages/shared/deep")).toBeVisible();
-    await expect(card.getByRole("button", { name: /packages\/shared\/deep/ })).toContainText("+78");
-    await expect(card.getByRole("button", { name: /packages\/shared\/deep/ })).toContainText("-52");
     await expect(card.locator('[data-changed-file-row="README.md"]')).toBeVisible();
     await card.getByRole("button", { name: "Expand all folders" }).click();
     await expect(card.locator('[data-changed-file-row="packages/shared/deep/components/file-1.tsx"]')).toBeVisible();
-    expect((await card.boundingBox())!.height).toBeLessThanOrEqual(340);
+    await expect(card.locator("[data-changed-file-row]")).toHaveCount(20);
+    const showAll = card.locator(`[data-changed-files-show-all="${runId}"]`);
+    await expect(showAll).toHaveText("Show all 28 files");
+    expect((await card.boundingBox())!.height).toBeLessThanOrEqual(360);
     await page.screenshot({ path: `${screenshots}/${surface}-28-open.png` });
-    await card.getByRole("button", { name: "Open diff" }).click();
+    await showAll.click();
     await expect(page.locator("[data-diff-panel-not-git]")).toHaveCount(0);
     await expect(page.getByRole("button", { name: /Diff scope/ })).toBeVisible();
     await expect(page.getByText("Loading code...")).toHaveCount(0, { timeout: 30_000 });
@@ -181,7 +198,7 @@ test("a bot answer shows files discovered only by the host checkpoint", async ({
   const timeline = page.locator('[data-bot-timeline="t-reviewer"]');
   await expect(timeline).toBeVisible();
   await appendLargeFixture(page, "t-reviewer", true);
-  await expect(page.locator(`[data-changed-files-card="${runId}"]`)).toContainText("28 changed files");
+  await expect(page.locator(`[data-changed-files-card="${runId}"]`)).toContainText("28 files changed");
   await expect(page.locator(`[data-changed-files-card="${runId}"]`)).toContainText("+84");
 });
 
@@ -190,13 +207,14 @@ test("reopening a thread reuses its completed turn diff", async ({ page }) => {
   await page.getByTestId("sidebar-settled-shelf-toggle").click();
   await page.locator(`[data-sidebar-row="goat2-local:${threadId}"][data-testid=sidebar-row-card]`).click();
   await appendLargeFixture(page, threadId, true);
-  await expect(page.locator(`[data-changed-files-card="${runId}"]`)).toContainText("28 changed files");
+  await expect(page.locator(`[data-changed-files-card="${runId}"]`)).toContainText("28 files changed");
   const count = () => page.evaluate(() => (window as unknown as { __goat2Fake: { csDiffCalls?: number } }).__goat2Fake.csDiffCalls ?? 0);
   expect(await count()).toBe(1);
   await page.locator('[data-sidebar-row="goat2-local:t-billing"][data-testid=sidebar-row-card]').click();
   await expect(page.locator('[data-timeline="t-billing"]')).toBeVisible();
   await page.locator(`[data-sidebar-row="goat2-local:${threadId}"][data-testid=sidebar-row-card]`).click();
-  await expect(page.locator(`[data-changed-files-card="${runId}"]`)).toContainText("28 changed files");
+  await expect(page.locator(`[data-changed-files-card="${runId}"]`)).toContainText("28 files changed");
+  await expect(page.locator(`[data-changed-files-card="${runId}"]`)).toHaveAttribute("data-changed-files-state", "collapsed");
   expect(await count()).toBe(1);
 });
 
@@ -222,5 +240,8 @@ test("interrupted commentary shows binary changes beneath the message", async ({
   await expect(row).toContainText("Updating the image.");
   const card = row.locator(`[data-changed-files-card="${runId}"]`);
   await expect(card).toBeVisible();
+  await expect(card).toHaveAttribute("data-changed-files-state", "collapsed");
+  await expect(card.locator("[data-changed-file-row]")).toHaveCount(0);
+  await card.locator('[data-changed-files-header] button').first().click();
   await expect(card.locator('[data-changed-file-row="image.png"] [data-changed-file-binary]')).toHaveText("Binary");
 });

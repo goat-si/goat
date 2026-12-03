@@ -93,6 +93,8 @@ struct IndexTurn {
     /// The same list with whitespace ignored (the WebSocket default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     files_ws: Option<Vec<DiffFileStat>>,
+    #[serde(default)]
+    binary_stats: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     totals: Option<CheckpointFileTotals>,
 }
@@ -284,6 +286,7 @@ impl IndexTurn {
             start: None,
             files: None,
             files_ws: None,
+            binary_stats: false,
             totals: None,
         }
     }
@@ -473,7 +476,7 @@ impl CheckpointService {
     /// its own run's entry wherever that entry stands, else takes its turn number from an entry
     /// that is not another run's reservation; a reservation (`pending` / `cancelled`, no commit) of
     /// another run that shares the number stays beside it, so every run keeps its own entry
-    /// (reviews r1, r4, r5). Readers never write the result; the seal persists it.
+    /// (reviews r1, r4, r5). The seal and turn-list cache misses persist entries.
     async fn index(&self, thread: &ThreadId, cwd: &Path) -> ThreadIndex {
         let mut index = self.read_index_file(thread).unwrap_or(ThreadIndex {
             v: INDEX_VERSION,
@@ -507,6 +510,7 @@ impl CheckpointService {
                         start: from_ref.start.or(known.start),
                         files: known.files.filter(|_| same_commit),
                         files_ws: known.files_ws.filter(|_| same_commit),
+                        binary_stats: same_commit && known.binary_stats,
                         totals: known.totals.filter(|_| same_commit),
                         ..from_ref
                     };
@@ -830,6 +834,7 @@ impl CheckpointService {
                 start: None,
                 files: None,
                 files_ws: None,
+                binary_stats: false,
                 totals: None,
             })
         });
@@ -1150,6 +1155,7 @@ impl CheckpointService {
             }) {
                 entry.files = files;
                 entry.files_ws = files_ws;
+                entry.binary_stats = true;
                 entry.totals = totals_all;
             }
         });
@@ -1488,7 +1494,14 @@ impl CheckpointService {
             return Ok(());
         };
         list.files = match (&entry.files, &entry.files_ws, ignore_whitespace) {
-            (Some(files), _, false) | (_, Some(files), true) => files.clone(),
+            (Some(files), _, false) | (_, Some(files), true)
+                if entry.binary_stats
+                    || !files
+                        .iter()
+                        .any(|f| f.binary.is_none() && f.additions == 0 && f.deletions == 0) =>
+            {
+                files.clone()
+            }
             _ => {
                 let files = turn_files(cwd, &from, &to, ignore_whitespace).await?;
                 if files.len() <= INDEX_FILES_MAX {
@@ -1505,6 +1518,13 @@ impl CheckpointService {
                                 && current.commit.as_deref() == Some(&to)
                                 && current.start == entry.start
                         }) {
+                            // A single version flag covers both variants; discard any legacy
+                            // sibling before marking this entry upgraded.
+                            if !current.binary_stats {
+                                current.files = None;
+                                current.files_ws = None;
+                            }
+                            current.binary_stats = true;
                             if ignore_whitespace {
                                 current.files_ws = Some(files.clone());
                             } else {
@@ -2434,6 +2454,7 @@ async fn rebuild_index(thread: &ThreadId, cwd: &Path) -> ThreadIndex {
             start,
             files: None,
             files_ws: None,
+            binary_stats: false,
             totals: None,
         });
     }
