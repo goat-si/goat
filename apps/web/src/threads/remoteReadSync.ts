@@ -110,6 +110,10 @@ interface RemoteReadClient {
   command(body: CommandBody): Promise<CommandResult>;
 }
 
+/** Shown once when this device's own host is too old to forward remote read marks. */
+export const HOST_WITHOUT_REMOTE_READS_NOTICE =
+  "Read marks for threads on other machines stay on this device until this Mac's GOAT host is updated.";
+
 /** Sends one remote read mark (the position this device read) to the machine that owns the thread. */
 export function sendRemoteRead(
   client: RemoteReadClient,

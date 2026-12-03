@@ -8,22 +8,27 @@ import type { CommandBody, CommandResult, ThreadCard } from "../host/wire.ts";
 
 const sent: CommandBody[] = [];
 let answers: Array<(r: CommandResult) => void> = [];
+let support: boolean | null = true;
 const fakeClient = {
   command: (body: CommandBody) => {
     sent.push(body);
     return new Promise<CommandResult>((resolve) => answers.push(resolve));
   },
+  remoteMarkRead: () => support,
 };
 vi.mock("../host/HostProvider.tsx", () => ({ useClient: () => fakeClient }));
 vi.mock("@v1/surfaces", () => ({ remoteReadToast: vi.fn() }));
 
 const { useRemoteReadSync } = await import("./useRemoteReadSync.ts");
+const surfaces = await import("@v1/surfaces");
+const { HOST_WITHOUT_REMOTE_READS_NOTICE } = await import("./remoteReadSync.ts");
 
 const card = (id: string) => ({ id, machine: { nodeId: "air", name: "macbookair" }, appliedSeq: 3, unread: true }) as unknown as ThreadCard;
 
 afterEach(() => {
   sent.length = 0;
   answers = [];
+  support = true;
   document.body.innerHTML = "";
 });
 
@@ -47,6 +52,38 @@ describe("useRemoteReadSync", () => {
       await act(async () => answer({ type: "command_result", reqId: "r", ok: true }));
     }
     expect(sent.map((b) => (b as { threadId: string }).threadId).sort()).toEqual(["t0", "t1", "t2", "t3", "t4", "t5"]);
+    act(() => root.unmount());
+  });
+});
+
+describe("useRemoteReadSync and this device's own host", () => {
+  it("sends nothing until its host says it forwards remote read marks, and tells the person once when it does not", async () => {
+    const cards = { h0: card("h0"), h1: card("h1") };
+    const positions = { h0: { seq: 3, excerpt: "" }, h1: { seq: 3, excerpt: "" } };
+    function Shell({ tick }: { tick: number }) {
+      useRemoteReadSync(cards, tick > 1 ? { ...positions } : positions);
+      return null;
+    }
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const toast = vi.mocked(surfaces.remoteReadToast);
+    toast.mockClear();
+    // No host status yet: nothing goes out, nothing is said.
+    support = null;
+    await act(async () => root.render(createElement(Shell, { tick: 0 })));
+    expect(sent).toEqual([]);
+    expect(toast).not.toHaveBeenCalled();
+    // An older host (it would ignore the machine and mark a same-id local thread): nothing goes out, one note.
+    support = false;
+    await act(async () => root.render(createElement(Shell, { tick: 1 })));
+    await act(async () => root.render(createElement(Shell, { tick: 2 })));
+    expect(sent).toEqual([]);
+    expect(toast.mock.calls).toEqual([[HOST_WITHOUT_REMOTE_READS_NOTICE]]);
+    // The host is updated: the kept reads go to their machine.
+    support = true;
+    await act(async () => root.render(createElement(Shell, { tick: 3 })));
+    expect(sent.map((b) => (b as { threadId: string }).threadId).sort()).toEqual(["h0", "h1"]);
     act(() => root.unmount());
   });
 });

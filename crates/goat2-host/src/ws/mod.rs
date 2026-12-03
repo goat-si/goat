@@ -2082,6 +2082,7 @@ async fn host_status(
                         max: goat2_contracts::MAX_PHONES as u8,
                     }),
                     workspace_files_thread_scope: true,
+                    remote_mark_read: true,
                     // v1 KeepAwake.ts:27: capability depends on the host platform.
                     keep_awake_while_agents_work: crate::keep_awake::supports_keep_awake(
                         std::env::consts::OS,

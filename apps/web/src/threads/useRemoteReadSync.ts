@@ -5,9 +5,10 @@ import { remoteReadToast } from "@v1/surfaces";
 import { useClient } from "../host/HostProvider.tsx";
 import type { ThreadCard } from "../host/wire.ts";
 import type { ReadPosition } from "./readState.ts";
-import { REMOTE_READ_RETRY_MS, RemoteReadSync, pendingRemoteReads, sendRemoteRead } from "./remoteReadSync.ts";
+import { HOST_WITHOUT_REMOTE_READS_NOTICE, REMOTE_READ_RETRY_MS, RemoteReadSync, pendingRemoteReads, sendRemoteRead } from "./remoteReadSync.ts";
 
 const remoteReads = new RemoteReadSync();
+let toldHostWithoutRemoteReads = false;
 
 /**
  * Remote reads made here that their machine has not confirmed (just made, it was offline, this device was offline, or
@@ -27,9 +28,20 @@ export function useRemoteReadSync(
   useEffect(() => {
     const pass = () => {
       const { cards: now, positions: read } = inputs.current;
-      for (const pending of pendingRemoteReads(now, read, remoteReads, Date.now()))
+      const pending = pendingRemoteReads(now, read, remoteReads, Date.now());
+      // Only a host that said it forwards remote read marks gets one: an older host would ignore `machine` and mark a
+      // local thread with the same id. Until its status arrives nothing is sent; an older host keeps the reads here.
+      const support = client.remoteMarkRead();
+      if (support !== true) {
+        if (support === false && pending.length > 0 && !toldHostWithoutRemoteReads) {
+          toldHostWithoutRemoteReads = true;
+          remoteReadToast(HOST_WITHOUT_REMOTE_READS_NOTICE);
+        }
+        return;
+      }
+      for (const read of pending)
         // Each finished send makes room for the next pending one (at most MAX_REMOTE_READS_IN_FLIGHT at once).
-        void sendRemoteRead(client, remoteReads, pending.key, pending.card, pending.seq, remoteReadToast).then(() => current.current());
+        void sendRemoteRead(client, remoteReads, read.key, read.card, read.seq, remoteReadToast).then(() => current.current());
     };
     current.current = pass;
     pass();

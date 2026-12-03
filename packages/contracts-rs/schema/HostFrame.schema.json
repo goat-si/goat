@@ -20581,6 +20581,10 @@
         "pressure": {
           "$ref": "#/$defs/HostPressure"
         },
+        "remoteMarkRead": {
+          "description": "This host forwards `mark_read` naming another machine to that machine (a host before this\nfield ignores `machine` and would mark a same-id local thread). Omitted when false.",
+          "type": "boolean"
+        },
         "remoteThreadContext": {
           "description": "True when this host resolves remote `@thread` composer context records\n(`ComposerContextRecord::Thread.machine`) through cross-host peer reads. Omitted when\nfalse, as a host before this field sends.",
           "type": "boolean"
