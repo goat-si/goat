@@ -137,7 +137,133 @@ function isTriggerBoundaryBefore(text: string, index: number): boolean {
 }
 
 /**
+ * Returns true when `cursorInput` sits inside a Markdown inline code span (`` `...` `` /
+ * ``` ``...`` ```) or inside a fenced code block (```` ``` ```` / `~~~`).
+ * Follows CommonMark fence and inline code rules:
+ * - Fenced blocks open at a line start with 0..3 leading spaces and >=3 backticks or tildes
+ *   (backtick fence info strings cannot contain backticks) and close on a line with 0..3 spaces,
+ *   >= opening length of the same fence char, and only optional trailing spaces/tabs.
+ * - Inline code spans open with N backticks outside fences and close only on an exact run of N
+ *   backticks; backslashes escape backticks only outside inline code, and unclosed inline spans
+ *   do not cross blank-line paragraph breaks.
+ */
+export function isCursorInMarkdownCodeContext(text: string, cursorInput: number): boolean {
+  const cursor = Number.isFinite(cursorInput)
+    ? Math.max(0, Math.min(text.length, Math.floor(cursorInput)))
+    : text.length;
+  if (cursor <= 0) return false;
+
+  let fenceChar: "`" | "~" | null = null;
+  let fenceLength = 0;
+  let inlineBacktickLength = 0;
+  let i = 0;
+
+  while (i < cursor) {
+    const atLineStart = i === 0 || text[i - 1] === "\n";
+    if (atLineStart) {
+      let lineEnd = text.indexOf("\n", i);
+      if (lineEnd === -1) lineEnd = text.length;
+
+      // Blank line resets any unclosed inline code span (paragraph break).
+      if (fenceChar === null && inlineBacktickLength > 0 && i > 0) {
+        let p = i;
+        while (p < lineEnd && (text[p] === " " || text[p] === "\t" || text[p] === "\r")) {
+          p += 1;
+        }
+        if (p === lineEnd && lineEnd < cursor) {
+          inlineBacktickLength = 0;
+          i = lineEnd + 1;
+          continue;
+        }
+      }
+
+      if (inlineBacktickLength === 0) {
+        // CommonMark allows up to 3 leading spaces before a code fence.
+        let p = i;
+        let spaces = 0;
+        while (p < lineEnd && text[p] === " " && spaces < 3) {
+          p += 1;
+          spaces += 1;
+        }
+        const marker = text[p];
+        if (fenceChar !== null) {
+          // Check for closing fence of same character and >= opening length.
+          if (marker === fenceChar) {
+            let run = 0;
+            while (p + run < lineEnd && text[p + run] === fenceChar) run += 1;
+            if (run >= fenceLength) {
+              let tail = p + run;
+              while (
+                tail < lineEnd &&
+                (text[tail] === " " || text[tail] === "\t" || text[tail] === "\r")
+              ) {
+                tail += 1;
+              }
+              if (tail === lineEnd) {
+                // Closing fence line ends the block once the cursor is past its newline.
+                if (lineEnd >= cursor) return true;
+                fenceChar = null;
+                fenceLength = 0;
+                i = lineEnd + 1;
+                continue;
+              }
+            }
+          }
+          // Still inside the fenced block; skip to next line.
+          if (lineEnd >= cursor) return true;
+          i = lineEnd + 1;
+          continue;
+        } else if (marker === "`" || marker === "~") {
+          let run = 0;
+          while (p + run < lineEnd && text[p + run] === marker) run += 1;
+          if (run >= 3) {
+            const infoStart = p + run;
+            const hasBacktickInInfo =
+              marker === "`" && text.slice(infoStart, lineEnd).includes("`");
+            if (!hasBacktickInInfo) {
+              fenceChar = marker;
+              fenceLength = run;
+              if (lineEnd >= cursor) return true;
+              i = lineEnd + 1;
+              continue;
+            }
+          }
+        }
+      }
+    }
+
+    const ch = text[i] ?? "";
+    if (inlineBacktickLength === 0) {
+      if (ch === "\\" && i + 1 < cursor) {
+        i += 2;
+        continue;
+      }
+      if (ch === "`") {
+        let run = 0;
+        while (i + run < cursor && text[i + run] === "`") run += 1;
+        inlineBacktickLength = run;
+        i += run;
+        continue;
+      }
+    } else if (ch === "`") {
+      let run = 0;
+      while (i + run < cursor && text[i + run] === "`") run += 1;
+      if (run === inlineBacktickLength) {
+        inlineBacktickLength = 0;
+      }
+      i += run;
+      continue;
+    }
+
+    i += 1;
+  }
+
+  return fenceChar !== null || inlineBacktickLength > 0;
+}
+
+/**
  * GOAT 2 desktop-aligned composer trigger detection (`apps/web/src/v1/seam/goat2/composer/composerTriggerEngine.ts:61-130`):
+ * - Suppressed inside Markdown inline code spans and fenced code blocks
  * - `@` and `$` trigger at start of input, after whitespace, or after `(` (prevents `a@b.com`, `foo$bar`)
  * - `$` requires empty query or letter/`_` start and rejects currency amounts (`$5`, `$10k`, `$9.99`, `($5)`, `$!`)
  * - `@` supports bounded multi-token queries up to 2 spaces / 32 chars (rejects newlines, tabs, double spaces)
@@ -151,6 +277,7 @@ export function detectMobileComposerTrigger(
     ? Math.max(0, Math.min(text.length, Math.floor(cursorInput)))
     : text.length;
   if (cursor <= 0) return null;
+  if (isCursorInMarkdownCodeContext(text, cursor)) return null;
 
   // 1. `@` trigger with bounded multi-token support (`@pr 123`, `@visual studio`).
   let scan = cursor - 1;

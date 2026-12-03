@@ -173,6 +173,36 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     selectedThreadCreation.outcome.resolvedThreadId !== selectedThreadRef.threadId
       ? selectedThreadCreation.outcome.resolvedThreadId
       : null;
+  const [resolvedThreadHandoff, setResolvedThreadHandoff] = useState<{
+    readonly environmentId: EnvironmentId;
+    readonly fromThreadId: ThreadId;
+    readonly toThreadId: ThreadId;
+  } | null>(null);
+  let activeResolvedHandoff = resolvedThreadHandoff;
+  if (resolvedCreationThreadId !== null && selectedThreadRef !== null) {
+    if (
+      activeResolvedHandoff === null ||
+      activeResolvedHandoff.environmentId !== selectedThreadRef.environmentId ||
+      activeResolvedHandoff.toThreadId !== resolvedCreationThreadId
+    ) {
+      activeResolvedHandoff = {
+        environmentId: selectedThreadRef.environmentId,
+        fromThreadId: selectedThreadRef.threadId,
+        toThreadId: resolvedCreationThreadId,
+      };
+      setResolvedThreadHandoff(activeResolvedHandoff);
+    }
+  } else if (
+    activeResolvedHandoff !== null &&
+    environmentId !== null &&
+    threadIdRaw !== null &&
+    (activeResolvedHandoff.environmentId !== environmentId ||
+      (activeResolvedHandoff.fromThreadId !== threadIdRaw &&
+        activeResolvedHandoff.toThreadId !== threadIdRaw))
+  ) {
+    activeResolvedHandoff = null;
+    setResolvedThreadHandoff(null);
+  }
   const redirectedCreationRef = useRef<string | null>(null);
   const syncResolvedThreadParams = useEffectEvent(
     (targetEnvironmentId: EnvironmentId, targetThreadId: ThreadId) => {
@@ -261,7 +291,19 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
         selectedThreadKey ===
           scopedThreadKey(selectedThreadRef.environmentId, resolvedCreationThreadId)))
   ) {
-    return <ThreadRouteContent {...props} selectedThreadDetailState={selectedThreadDetailState} />;
+    const resolvedFromThreadId =
+      activeResolvedHandoff !== null &&
+      activeResolvedHandoff.environmentId === selectedThread.environmentId &&
+      activeResolvedHandoff.toThreadId === selectedThread.id
+        ? activeResolvedHandoff.fromThreadId
+        : null;
+    return (
+      <ThreadRouteContent
+        {...props}
+        selectedThreadDetailState={selectedThreadDetailState}
+        resolvedFromThreadId={resolvedFromThreadId}
+      />
+    );
   }
 
   const stillHydrating = threadRouteIsHydrating({
@@ -321,6 +363,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
 function ThreadRouteContent(
   props: ThreadRouteScreenProps & {
     readonly selectedThreadDetailState: ReturnType<typeof useSelectedThreadDetailState>;
+    readonly resolvedFromThreadId: ThreadId | null;
   },
 ) {
   const gt = useSafeGT();
@@ -1119,6 +1162,7 @@ function ThreadRouteContent(
         }
         canOperateThread={canOperateThread}
         selectedThread={selectedThreadWithDraftSettings ?? selectedThread}
+        resolvedFromThreadId={props.resolvedFromThreadId}
         selectedThreadDetailRef={selectedThreadDetailRef}
         contentPresentation={contentPresentation}
         screenTone={connectionTone(routeConnectionState)}

@@ -4,6 +4,7 @@ import {
   EnvironmentAuthorizationError,
   EnvironmentId,
   ThreadId,
+  TurnItemId,
   type AuthSessionState,
 } from "@goat/contracts";
 import { Goat2PenConnectionTarget } from "@goat/client-runtime/connection";
@@ -15,6 +16,15 @@ const state = vi.hoisted(() => ({
   session: null as Pick<AuthSessionState, "authenticated" | "scopes"> | null,
   phase: "connected" as "connected" | "offline",
   assetAtom: {},
+  assetResult: null as AsyncResult.AsyncResult<
+    { readonly relativeUrl: string; readonly expiresAt: number },
+    unknown
+  > | null,
+  inlineAtomResult: null as AsyncResult.AsyncResult<
+    | { readonly status: "inline"; readonly dataUrl: string; readonly mimeType: string }
+    | { readonly status: "unavailable" },
+    unknown
+  > | null,
   mint: vi.fn(),
   fetchPenAssetToCache: vi.fn(),
   connection: { _tag: "Some", value: { httpBaseUrl: "https://host.test" } } as
@@ -30,13 +40,29 @@ vi.mock("react", () => ({
 }));
 vi.mock("@effect/atom-react", () => ({
   RegistryContext: {},
-  useAtomValue: (atom: unknown) =>
-    atom === state.assetAtom
-      ? AsyncResult.success({ relativeUrl: "/api/assets/image.png", expiresAt: 1 })
-      : AsyncResult.initial(false),
+  useAtomValue: (atom: unknown) => {
+    if (atom === state.assetAtom) {
+      return (
+        state.assetResult ?? AsyncResult.success({ relativeUrl: "/api/assets/image.png", expiresAt: 1 })
+      );
+    }
+    if (
+      state.inlineAtomResult !== null &&
+      typeof atom === "object" &&
+      atom !== null &&
+      "__inlineToolImage" in atom
+    ) {
+      return state.inlineAtomResult;
+    }
+    return AsyncResult.initial(false);
+  },
 }));
 vi.mock("./session", () => ({
-  environmentSession: { sessionStateAtom: () => ({}), preparedConnectionValueAtom: () => ({}) },
+  environmentSession: {
+    sessionStateAtom: () => ({}),
+    preparedConnectionValueAtom: () => ({}),
+    transportSessionValueAtom: () => ({}),
+  },
   usePreparedConnection: () => state.connection,
 }));
 vi.mock("../connection/penHttpTunnel", async (importOriginal) => ({
@@ -53,7 +79,14 @@ vi.mock("./query", () => ({
   useEnvironmentQuery: () => ({ data: state.session, error: null }),
 }));
 vi.mock("./projectClones", () => ({ environmentProjectCloneListAtom: () => null }));
-vi.mock("../connection/runtime", () => ({ connectionAtomRuntime: {} }));
+vi.mock("../connection/runtime", () => ({
+  connectionAtomRuntime: {
+    atom: () => ({
+      __inlineToolImage: true,
+      pipe: () => ({ __inlineToolImage: true }),
+    }),
+  },
+}));
 vi.mock("@goat/client-runtime/state/assets", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@goat/client-runtime/state/assets")>()),
   createAssetEnvironmentAtoms: () => ({ createUrl: state.assetQuery }),
@@ -70,6 +103,8 @@ beforeEach(() => {
   state.connection = { _tag: "Some", value: { httpBaseUrl: "https://host.test" } };
   state.session = null;
   state.phase = "connected";
+  state.assetResult = null;
+  state.inlineAtomResult = null;
   state.assetQuery.mockReset().mockReturnValue(state.assetAtom);
   state.mint
     .mockReset()
@@ -207,4 +242,47 @@ it("enforces known filesystem:read denial on Pen refresh while keeping direct HT
   );
   expect(state.mint).toHaveBeenCalledTimes(1);
   expect(state.fetchPenAssetToCache).toHaveBeenCalledTimes(1);
+});
+
+it("resolves inline-only Pen tool-output images as data URLs without Pen HTTP tunnel caching and reports unavailable ones explicitly", () => {
+  const penTarget = new Goat2PenConnectionTarget({
+    environmentId,
+    label: "Mac Studio",
+    connectionId: "pen:aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    nodeId: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    noisePub: "B".repeat(43),
+    relays: ["wss://relay.example"],
+    phoneKeyRef: "goat.pen.key.aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  });
+  const toolImageResource = {
+    _tag: "tool-output-image" as const,
+    threadId,
+    itemId: TurnItemId.make("inline-item-1"),
+    index: 0,
+  };
+  state.connection = {
+    _tag: "Some",
+    value: { target: penTarget, httpBaseUrl: "http://pen.invalid" },
+  };
+  state.assetResult = AsyncResult.failure(
+    Cause.fail(new AssetWorkspaceAssetNotFoundError({ resource: toolImageResource })),
+  );
+  state.inlineAtomResult = AsyncResult.success({
+    status: "inline",
+    dataUrl: "data:image/png;base64,AAAA",
+    mimeType: "image/png",
+  });
+
+  expect(useAssetUrlState(environmentId, toolImageResource)).toEqual({
+    _tag: "Success",
+    url: "data:image/png;base64,AAAA",
+    expiresAt: Number.MAX_SAFE_INTEGER,
+  });
+  expect(state.fetchPenAssetToCache).not.toHaveBeenCalled();
+
+  state.inlineAtomResult = AsyncResult.success({ status: "unavailable" });
+  expect(useAssetUrlState(environmentId, toolImageResource)).toEqual({
+    _tag: "Failure",
+    reason: "tool-image-unavailable",
+  });
 });

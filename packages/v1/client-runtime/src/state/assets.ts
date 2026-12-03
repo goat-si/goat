@@ -92,8 +92,17 @@ export type AssetUrlState =
       readonly fileRevision?: string;
     };
 
+export {
+  GOAT2_INLINE_TOOL_OUTPUT_IMAGE_METHOD,
+  type Goat2InlineToolOutputImageInput,
+  type Goat2InlineToolOutputImageResult,
+} from "../goat2/mediaMethods.ts";
+
 export const MISSING_FILE_ACCESS_MESSAGE =
   "This connection cannot read host files. Pair again with a new link to view it.";
+
+export const TOOL_IMAGE_UNAVAILABLE_MESSAGE =
+  "This tool image is no longer stored on the host.";
 
 export function blockedAssetUrlState(
   resource: AssetResource | null,

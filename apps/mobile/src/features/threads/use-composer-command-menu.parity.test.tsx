@@ -503,4 +503,50 @@ describe("mobile composer trigger parity with GOAT 2 desktop ($ / @ / /)", () =>
       await mounted.cleanup();
     }
   });
+
+  it("keeps the suggestion popover closed when typing @, $, or / inside inline code spans or fenced code blocks", async () => {
+    const provider = makeProvider([
+      makeSkill("cxc-dev", {
+        displayName: "CXC Dev",
+        description: "Development workflow",
+        scope: "personal",
+      }),
+    ]);
+
+    const mounted = await mountMenu({
+      initialDraft: "run `foo $cxc",
+      provider,
+      offersSideChat: true,
+    });
+    try {
+      expect(mounted.state.menu?.trigger).toBeNull();
+      expect(shouldShowComposerMenu(mounted.state.menu!)).toBe(false);
+      expect(mounted.container.textContent).not.toContain("CXC Dev");
+
+      // Fenced code block suppresses @ and /
+      const fenced = "```ts\n@app";
+      await act(async () => mounted.state.setDraft?.(fenced));
+      await act(async () =>
+        mounted.state.menu?.onSelectionChange({ start: fenced.length, end: fenced.length }),
+      );
+      expect(mounted.state.menu?.trigger).toBeNull();
+      expect(mounted.container.textContent).not.toContain("Apps");
+
+      // Closing the inline code span allows the next trigger to open the popover
+      const afterSpan = "run `code` $cxc";
+      await act(async () => mounted.state.setDraft?.(afterSpan));
+      await act(async () =>
+        mounted.state.menu?.onSelectionChange({ start: afterSpan.length, end: afterSpan.length }),
+      );
+      expect(mounted.state.menu?.trigger).toEqual({
+        kind: "skill",
+        query: "cxc",
+        rangeStart: 11,
+        rangeEnd: 15,
+      });
+      expect(mounted.container.textContent).toContain("CXC Dev");
+    } finally {
+      await mounted.cleanup();
+    }
+  });
 });

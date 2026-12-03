@@ -15,14 +15,106 @@ import {
   type AttachmentCreateUploadUrlResult,
 } from "@goat/contracts";
 import { isKnownTurnItem, type AttachmentImageMimeType } from "@goat2/contracts-rs";
-import { toolOutputImageBlocks } from "@goat/shared/toolOutput";
+import {
+  MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH,
+  readToolOutputImage,
+  toolOutputImageBlocks,
+} from "@goat/shared/toolOutput";
 import * as Effect from "effect/Effect";
+import { decodeScopedTurnItemId } from "./threadProjection.ts";
 import {
   getGoat2AttachmentThread,
   getGoat2ThreadCwd,
   type Goat2Wire,
 } from "./threadRegistry.ts";
 import { Goat2CommandError } from "./wire.ts";
+
+export const GOAT2_INLINE_TOOL_OUTPUT_IMAGE_METHOD = "goat2.inlineToolOutputImage" as const;
+
+export type Goat2InlineToolOutputImageResult =
+  | { readonly status: "inline"; readonly dataUrl: string; readonly mimeType: string }
+  | { readonly status: "unavailable" };
+
+export interface Goat2InlineToolOutputImageInput {
+  readonly threadId: string;
+  readonly itemId: string;
+  readonly index: number;
+}
+
+const MAX_CACHED_INLINE_TOOL_IMAGE_ITEMS = 32;
+const BASE64_CHARS_RE = /^[A-Za-z0-9+/=]+$/;
+
+const inlineToolImageCacheByWire = new WeakMap<
+  Goat2Wire,
+  Map<string, ReadonlyArray<Goat2InlineToolOutputImageResult>>
+>();
+
+function inlineToolImageCacheKey(threadId: string, itemId: string): string {
+  return JSON.stringify([threadId, itemId]);
+}
+
+function getWireInlineToolImageCache(
+  wire: Goat2Wire,
+): Map<string, ReadonlyArray<Goat2InlineToolOutputImageResult>> {
+  let cache = inlineToolImageCacheByWire.get(wire);
+  if (cache === undefined) {
+    cache = new Map();
+    inlineToolImageCacheByWire.set(wire, cache);
+  }
+  return cache;
+}
+
+function writeInlineToolImageCache(
+  wire: Goat2Wire,
+  key: string,
+  entries: ReadonlyArray<Goat2InlineToolOutputImageResult>,
+): void {
+  const cache = getWireInlineToolImageCache(wire);
+  cache.delete(key);
+  cache.set(key, entries);
+  if (cache.size > MAX_CACHED_INLINE_TOOL_IMAGE_ITEMS) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+}
+
+function extractInlineToolImageEntries(
+  output: unknown,
+): ReadonlyArray<Goat2InlineToolOutputImageResult> {
+  return toolOutputImageBlocks(output).map((block): Goat2InlineToolOutputImageResult => {
+    const image = readToolOutputImage(block);
+    if (!image?.data) return { status: "unavailable" };
+    const compact = image.data.replace(/\s+/g, "");
+    if (
+      compact.length === 0 ||
+      compact.length > MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH ||
+      !BASE64_CHARS_RE.test(compact)
+    ) {
+      return { status: "unavailable" };
+    }
+    return {
+      status: "inline",
+      dataUrl: `data:${image.mimeType};base64,${compact}`,
+      mimeType: image.mimeType,
+    };
+  });
+}
+
+function buildGetTurnItemCommand(threadId: string, itemId: string) {
+  const scoped = decodeScopedTurnItemId(itemId);
+  return scoped !== null
+    ? ({
+        type: "get_turn_item",
+        threadId,
+        itemId: scoped.itemId,
+        runId: scoped.runId,
+      } as const)
+    : ({
+        type: "get_turn_item",
+        threadId,
+        itemId,
+      } as const);
+}
 
 function mapAssetError(resource: AssetResource, error: unknown): AssetAccessError {
   if (error instanceof Goat2CommandError) {
@@ -130,18 +222,17 @@ export function createGoat2AssetUrl(
 
   if (resource._tag === "tool-output-image") {
     return wire
-      .command({
-        type: "get_turn_item",
-        threadId: resource.threadId,
-        itemId: resource.itemId,
-      })
+      .command(buildGetTurnItemCommand(resource.threadId, resource.itemId))
       .pipe(
         Effect.flatMap((value) => {
           const item = value?.turnItem;
+          const cacheKey = inlineToolImageCacheKey(resource.threadId, resource.itemId);
           if (!item || !isKnownTurnItem(item) || item.type !== "dynamic_tool" || item.outputOmitted === true) {
+            writeInlineToolImageCache(wire, cacheKey, []);
             return Effect.fail(new AssetWorkspaceAssetNotFoundError({ resource }));
           }
-          const block = toolOutputImageBlocks(item.output)[resource.index];
+          const blocks = toolOutputImageBlocks(item.output);
+          const block = blocks[resource.index];
           const attachmentId =
             typeof block === "object" &&
             block !== null &&
@@ -150,6 +241,7 @@ export function createGoat2AssetUrl(
               ? ((block as Record<string, unknown>)["attachmentId"] as string).trim()
               : "";
           if (!attachmentId) {
+            writeInlineToolImageCache(wire, cacheKey, extractInlineToolImageEntries(item.output));
             return Effect.fail(new AssetWorkspaceAssetNotFoundError({ resource }));
           }
           return wire
@@ -245,9 +337,38 @@ export function createGoat2AttachmentUploadUrl(
   );
 }
 
+export function resolveGoat2InlineToolOutputImage(
+  wire: Goat2Wire,
+  input: Goat2InlineToolOutputImageInput,
+): Effect.Effect<Goat2InlineToolOutputImageResult, never> {
+  if (!Number.isInteger(input.index) || input.index < 0) {
+    return Effect.succeed({ status: "unavailable" });
+  }
+  const cacheKey = inlineToolImageCacheKey(input.threadId, input.itemId);
+  const cached = getWireInlineToolImageCache(wire).get(cacheKey);
+  if (cached !== undefined) {
+    return Effect.succeed(cached[input.index] ?? { status: "unavailable" });
+  }
+  return wire.command(buildGetTurnItemCommand(input.threadId, input.itemId)).pipe(
+    Effect.map((value): Goat2InlineToolOutputImageResult => {
+      const item = value?.turnItem;
+      if (!item || !isKnownTurnItem(item) || item.type !== "dynamic_tool" || item.outputOmitted === true) {
+        writeInlineToolImageCache(wire, cacheKey, []);
+        return { status: "unavailable" };
+      }
+      const entries = extractInlineToolImageEntries(item.output);
+      writeInlineToolImageCache(wire, cacheKey, entries);
+      return entries[input.index] ?? { status: "unavailable" };
+    }),
+    Effect.catch(() => Effect.succeed<Goat2InlineToolOutputImageResult>({ status: "unavailable" })),
+  );
+}
+
 export const registerGoat2MediaMethods = () => ({
   [WS_METHODS.assetsCreateUrl]: (wire: Goat2Wire, input: unknown) =>
     createGoat2AssetUrl(wire, input as AssetCreateUrlInput),
   [WS_METHODS.attachmentsCreateUploadUrl]: (wire: Goat2Wire, input: unknown) =>
     createGoat2AttachmentUploadUrl(wire, input as AttachmentCreateUploadUrlInput),
+  [GOAT2_INLINE_TOOL_OUTPUT_IMAGE_METHOD]: (wire: Goat2Wire, input: unknown) =>
+    resolveGoat2InlineToolOutputImage(wire, input as Goat2InlineToolOutputImageInput),
 });

@@ -188,15 +188,39 @@ function ThreadStreamHaptics(props: { readonly threadRef: ScopedThreadRef | null
 }
 
 // Anchors, the submitted message, follow state and pending scrolls belong to
-// one thread, so the body remounts when the thread changes.
+// one thread, so the body remounts when the thread changes — EXCEPT across a
+// first-send draft-to-host threadId handoff (`resolvedFromThreadId`), which
+// keeps the body, feed, and composer mounted in place.
 export function ThreadDetailScreen(props: ThreadDetailScreenProps) {
   const [statusRequests, setStatusRequests] = useState<
     Record<string, BackgroundWorkStopRequest | undefined>
   >({});
+  const currentThreadKey = scopedThreadKey(props.environmentId, props.selectedThread.id);
+  const resolvedFromKey =
+    props.resolvedFromThreadId != null
+      ? scopedThreadKey(props.environmentId, props.resolvedFromThreadId)
+      : null;
+  const [bodyIdentity, setBodyIdentity] = useState(() => ({
+    activeThreadKey: currentThreadKey,
+    mountKey: currentThreadKey,
+  }));
+  let nextBodyIdentity = bodyIdentity;
+  if (currentThreadKey !== bodyIdentity.activeThreadKey) {
+    const isSameThreadHandoff =
+      resolvedFromKey !== null &&
+      (resolvedFromKey === bodyIdentity.activeThreadKey ||
+        resolvedFromKey === bodyIdentity.mountKey);
+    nextBodyIdentity = {
+      activeThreadKey: currentThreadKey,
+      mountKey: isSameThreadHandoff ? bodyIdentity.mountKey : currentThreadKey,
+    };
+    setBodyIdentity(nextBodyIdentity);
+  }
   return (
     <ThreadDetailBody
-      key={scopedThreadKey(props.environmentId, props.selectedThread.id)}
+      key={nextBodyIdentity.mountKey}
       {...props}
+      bodyMountKey={nextBodyIdentity.mountKey}
       statusRequests={statusRequests}
       setStatusRequests={setStatusRequests}
     />
@@ -204,6 +228,7 @@ export function ThreadDetailScreen(props: ThreadDetailScreenProps) {
 }
 function ThreadDetailBody(
   props: ThreadDetailScreenProps & {
+    readonly bodyMountKey: string;
     statusRequests: Record<string, BackgroundWorkStopRequest | undefined>;
     setStatusRequests: React.Dispatch<
       React.SetStateAction<Record<string, BackgroundWorkStopRequest | undefined>>
@@ -1020,9 +1045,9 @@ function ThreadDetailBody(
       scope.abort();
       if (overlayRepinTimerRef.current !== null) clearTimeout(overlayRepinTimerRef.current);
       cancelComposerHeightSettle();
-      finishThreadMessageJump(selectedThreadKey);
     };
-  }, [cancelComposerHeightSettle, selectedThreadKey]);
+  }, [cancelComposerHeightSettle, props.bodyMountKey]);
+  useEffect(() => () => finishThreadMessageJump(selectedThreadKey), [selectedThreadKey]);
   const handleToggleUserInputCollapsed = () => {
     if (activeUserInputRequestId === null) {
       return;
@@ -1243,7 +1268,7 @@ function ThreadDetailBody(
             }
           />
           <RenderErrorBoundary
-            key={selectedThreadKey}
+            key={props.bodyMountKey}
             resetKeys={[props.threadCwd]}
             renderFallback={(fallback) => (
               <RenderFailureView
@@ -1322,7 +1347,7 @@ function ThreadDetailBody(
 
       {showContent ? (
         <ThreadBrowserFloat
-          key={selectedThreadKey}
+          key={props.bodyMountKey}
           environmentId={props.environmentId}
           threadId={props.selectedThread.id}
           enabled={serverBrowserEnabled}

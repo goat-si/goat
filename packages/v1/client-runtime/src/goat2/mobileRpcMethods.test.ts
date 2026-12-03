@@ -23,7 +23,11 @@ import * as Stream from "effect/Stream";
 import { describe, expect, it } from "vite-plus/test";
 import { Goat2PenConnectionTarget, type PreparedConnection } from "../connection/model.ts";
 import { answerGoat2SecretRequest, openGoat2Handoff, respondGoat2Handoff } from "./handoffMethods.ts";
-import { createGoat2AssetUrl, createGoat2AttachmentUploadUrl } from "./mediaMethods.ts";
+import {
+  createGoat2AssetUrl,
+  createGoat2AttachmentUploadUrl,
+  resolveGoat2InlineToolOutputImage,
+} from "./mediaMethods.ts";
 import {
   discoverGoat2SourceControl,
   getGoat2PullRequestChecks,
@@ -294,6 +298,119 @@ describe("GOAT 2 mobile RPC methods", () => {
         expect.objectContaining({ type: "create_asset_url", threadId: "t-1", attachmentId: "timg_mob_1" }),
       ]),
     );
+  });
+
+  it("resolves older inline-only tool-output images as data URLs without re-fetching after createGoat2AssetUrl and reports omitted images unavailable", async () => {
+    const result = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          let getTurnItemCalls = 0;
+          const host = makeHostDouble({
+            command: (frame) => {
+              if (frame.type === "get_turn_item") {
+                getTurnItemCalls += 1;
+                if (frame.itemId === "inline-item-1") {
+                  return {
+                    type: "command_result",
+                    ok: true,
+                    value: {
+                      turnItem: {
+                        id: "inline-item-1",
+                        threadId: "t-1",
+                        runId: "r-1",
+                        providerThreadId: null,
+                        providerTurnId: null,
+                        nativeItemRef: null,
+                        parentItemId: null,
+                        ordinal: 1,
+                        status: "completed",
+                        title: null,
+                        startedAt: "2026-12-03T08:48:16.000Z",
+                        completedAt: "2026-12-03T08:48:16.000Z",
+                        updatedAt: "2026-12-03T08:48:16.000Z",
+                        type: "dynamic_tool",
+                        toolName: "view_image",
+                        input: null,
+                        output: [
+                          { type: "image", mimeType: "image/png", data: "AAAA" },
+                          { type: "image", mimeType: "image/png" },
+                        ],
+                      },
+                    },
+                  };
+                }
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: {
+                    turnItem: {
+                      id: "omitted-item-1",
+                      threadId: "t-1",
+                      runId: "r-1",
+                      providerThreadId: null,
+                      providerTurnId: null,
+                      nativeItemRef: null,
+                      parentItemId: null,
+                      ordinal: 2,
+                      status: "completed",
+                      title: null,
+                      startedAt: "2026-12-03T08:48:16.000Z",
+                      completedAt: "2026-12-03T08:48:16.000Z",
+                      updatedAt: "2026-12-03T08:48:16.000Z",
+                      type: "dynamic_tool",
+                      toolName: "view_image",
+                      input: null,
+                      output: null,
+                      outputOmitted: true,
+                    },
+                  },
+                };
+              }
+              return undefined;
+            },
+          });
+          const wire = yield* makeGoat2Wire(host.socket);
+          yield* wire.hello;
+          const assetError = yield* Effect.flip(
+            createGoat2AssetUrl(wire, {
+              resource: {
+                _tag: "tool-output-image",
+                threadId: ThreadId.make("t-1"),
+                itemId: TurnItemId.make("inline-item-1"),
+                index: 0,
+              },
+            }),
+          );
+          const inline = yield* resolveGoat2InlineToolOutputImage(wire, {
+            threadId: "t-1",
+            itemId: "inline-item-1",
+            index: 0,
+          });
+          const stripped = yield* resolveGoat2InlineToolOutputImage(wire, {
+            threadId: "t-1",
+            itemId: "inline-item-1",
+            index: 1,
+          });
+          const omitted = yield* resolveGoat2InlineToolOutputImage(wire, {
+            threadId: "t-1",
+            itemId: "omitted-item-1",
+            index: 0,
+          });
+          return { assetError, inline, stripped, omitted, getTurnItemCalls };
+        }),
+      ),
+    );
+
+    expect(result.assetError._tag).toBe("AssetWorkspaceAssetNotFoundError");
+    expect(result.inline).toEqual({
+      status: "inline",
+      dataUrl: "data:image/png;base64,AAAA",
+      mimeType: "image/png",
+    });
+    expect(result.stripped).toEqual({ status: "unavailable" });
+    expect(result.omitted).toEqual({ status: "unavailable" });
+    // 1 call for inline-item-1 (cached for both index 0 & 1) + 1 call for omitted-item-1
+    expect(result.getTurnItemCalls).toBe(2);
   });
 
   it("refuses secret answers locally without transmitting when host does not advertise secret_requests, and sends them when advertised", async () => {

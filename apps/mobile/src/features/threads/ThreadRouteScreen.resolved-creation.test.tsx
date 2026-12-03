@@ -151,6 +151,7 @@ vi.mock("./ThreadScreenHost", () => ({
   },
   ThreadScreenBinding: (props: {
     readonly selectedThread?: { readonly id?: string; readonly title?: string };
+    readonly resolvedFromThreadId?: string | null;
     readonly header?: ReactNode;
   }) =>
     createElement(
@@ -158,6 +159,7 @@ vi.mock("./ThreadScreenHost", () => ({
       {
         "data-testid": "thread-screen-binding",
         "data-thread-id": props.selectedThread?.id ?? "",
+        "data-resolved-from-thread-id": props.resolvedFromThreadId ?? "",
       },
       props.header,
     ),
@@ -560,6 +562,11 @@ describe("ThreadRouteScreen resolved creation threadId handoff", () => {
       expect(container.querySelector('[data-testid="thread-screen-binding"]')?.getAttribute("data-thread-id")).toBe(
         String(HOST_THREAD_ID),
       );
+      expect(
+        container
+          .querySelector('[data-testid="thread-screen-binding"]')
+          ?.getAttribute("data-resolved-from-thread-id"),
+      ).toBe(String(LOCAL_THREAD_ID));
     } finally {
       await act(async () => {
         root.unmount();

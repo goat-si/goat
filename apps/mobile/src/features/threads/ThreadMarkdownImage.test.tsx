@@ -4,13 +4,14 @@ import * as Option from "effect/Option";
 import { AtomRegistry } from "effect/reactivity";
 import { fetch } from "expo/fetch";
 import { parse } from "react-native-svg";
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { EnvironmentId, ThreadId, TurnItemId } from "@goat/contracts";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 const state = vi.hoisted(() => ({
   url: "https://host/api/assets/expired/image.png",
+  assetState: null as Record<string, unknown> | null,
   load: (_event: { source: { width: number; height: number } }) => {},
   refresh: vi.fn<() => Promise<string | null>>(),
 }));
@@ -41,7 +42,7 @@ vi.mock("../../state/session", async () => {
   };
 });
 vi.mock("../../state/assets", () => ({
-  useAssetUrlState: () => ({ _tag: "Success", url: state.url }),
+  useAssetUrlState: () => state.assetState ?? { _tag: "Success", url: state.url },
   useRefreshAssetUrl: () => state.refresh,
 }));
 vi.mock("expo-image", () => ({
@@ -111,6 +112,7 @@ function renderImage() {
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   state.url = "https://host/api/assets/expired/image.png";
+  state.assetState = null;
   state.refresh.mockReset();
   container = document.createElement("div");
   root = createRoot(container);
@@ -347,4 +349,54 @@ it("preserves the tapped workspace image fragment in the preview", () => {
   expect(onPressPreview).toHaveBeenCalledWith(
     expect.objectContaining({ resource, srcFragment: "#view" }),
   );
+});
+
+it("shows an explicit unavailable message for a tool-output image no longer stored on the host", () => {
+  state.assetState = { _tag: "Failure", reason: "tool-image-unavailable" };
+  const resource = {
+    _tag: "tool-output-image",
+    threadId: ThreadId.make("thread"),
+    itemId: TurnItemId.make("item-1"),
+    index: 0,
+  } as const;
+  act(() =>
+    root.render(
+      <ThreadMarkdownImage
+        environmentId={EnvironmentId.make("remote")}
+        resource={resource}
+        alt="Old screenshot"
+        onPressPreview={() => undefined}
+      />,
+    ),
+  );
+  expect(container.querySelector("img")).toBeNull();
+  expect(container.textContent).toContain(
+    "Image unavailable. This tool image is no longer stored on the host.",
+  );
+  expect(container.textContent).not.toContain("Tap to retry");
+});
+
+it("renders an inline-only tool-output image directly from its resolved data URL", () => {
+  state.assetState = {
+    _tag: "Success",
+    url: "data:image/png;base64,AAAA",
+    expiresAt: Number.MAX_SAFE_INTEGER,
+  };
+  const resource = {
+    _tag: "tool-output-image",
+    threadId: ThreadId.make("thread"),
+    itemId: TurnItemId.make("item-inline"),
+    index: 0,
+  } as const;
+  act(() =>
+    root.render(
+      <ThreadMarkdownImage
+        environmentId={EnvironmentId.make("remote")}
+        resource={resource}
+        alt="Inline screenshot"
+        onPressPreview={() => undefined}
+      />,
+    ),
+  );
+  expect(container.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,AAAA");
 });

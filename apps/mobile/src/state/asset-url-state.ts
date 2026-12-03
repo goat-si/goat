@@ -1,7 +1,11 @@
 import type { EnvironmentConnectionPhase } from "@goat/client-runtime/connection";
 import type { AssetUrlState as SharedAssetUrlState } from "@goat/client-runtime/state/assets";
 
-export type AssetUrlFailureReason = "disconnected" | "failed" | "missing-file-access";
+export type AssetUrlFailureReason =
+  | "disconnected"
+  | "failed"
+  | "missing-file-access"
+  | "tool-image-unavailable";
 
 export type AssetUrlState =
   | { readonly _tag: "Loading" }

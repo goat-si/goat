@@ -2,7 +2,10 @@ import { useAtomValue } from "@effect/atom-react";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { MISSING_FILE_ACCESS_MESSAGE } from "@goat/client-runtime/state/assets";
+import {
+  MISSING_FILE_ACCESS_MESSAGE,
+  TOOL_IMAGE_UNAVAILABLE_MESSAGE,
+} from "@goat/client-runtime/state/assets";
 import type { AssetResource, EnvironmentId } from "@goat/contracts";
 import { Image } from "expo-image";
 import {
@@ -368,14 +371,20 @@ export function ThreadMarkdownImage(props: {
         resource: props.resource,
       })}
       unavailable={assetUrl._tag === "Failure"}
-      onRetry={async () => {
-        const url = await refreshAssetUrl();
-        return url === null ? null : url + (props.srcFragment ?? "");
-      }}
+      onRetry={
+        assetUrl._tag === "Failure" && assetUrl.reason === "tool-image-unavailable"
+          ? undefined
+          : async () => {
+              const url = await refreshAssetUrl();
+              return url === null ? null : url + (props.srcFragment ?? "");
+            }
+      }
       unavailableDetail={
         assetUrl._tag === "Failure" && assetUrl.reason === "missing-file-access"
           ? MISSING_FILE_ACCESS_MESSAGE
-          : undefined
+          : assetUrl._tag === "Failure" && assetUrl.reason === "tool-image-unavailable"
+            ? TOOL_IMAGE_UNAVAILABLE_MESSAGE
+            : undefined
       }
       knownSize={assetUrl._tag === "Success" ? assetUrl.imageDimensions : undefined}
       format={

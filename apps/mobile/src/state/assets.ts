@@ -7,8 +7,11 @@ import {
   createAssetEnvironmentAtoms,
   createProjectFaviconUrlAtomFamily,
   EMPTY_ASSET_URL_ATOM,
+  GOAT2_INLINE_TOOL_OUTPUT_IMAGE_METHOD,
   makeRevisionedAssetUrlFamily,
   MISSING_FILE_ACCESS_MESSAGE,
+  type Goat2InlineToolOutputImageInput,
+  type Goat2InlineToolOutputImageResult,
 } from "@goat/client-runtime/state/assets";
 import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
 import {
@@ -62,6 +65,42 @@ const revisionedAssetUrl = makeRevisionedAssetUrlFamily(assetEnvironment.createU
 const EMPTY_PEN_ASSET_ATOM = Atom.make(AsyncResult.initial<string, unknown>(false)).pipe(
   Atom.withLabel("mobile:pen-asset:empty"),
 );
+
+const EMPTY_INLINE_TOOL_IMAGE_ATOM = Atom.make(
+  AsyncResult.initial<Goat2InlineToolOutputImageResult, never>(false),
+).pipe(Atom.withLabel("mobile:inline-tool-image:empty"));
+
+type InlineToolImageClient = {
+  readonly [GOAT2_INLINE_TOOL_OUTPUT_IMAGE_METHOD]?: (
+    input: Goat2InlineToolOutputImageInput,
+  ) => Effect.Effect<Goat2InlineToolOutputImageResult, unknown>;
+};
+
+const goat2InlineToolImageAtom = Atom.family((key: string) => {
+  const [environmentId, threadId, itemId, index] = JSON.parse(key) as [
+    EnvironmentId,
+    string,
+    string,
+    number,
+  ];
+  return connectionAtomRuntime
+    .atom((get) => {
+      const session = get(environmentSession.transportSessionValueAtom(environmentId));
+      if (session._tag !== "Some") {
+        return Effect.succeed<Goat2InlineToolOutputImageResult>({ status: "unavailable" });
+      }
+      const method = (session.value.client as unknown as InlineToolImageClient)[
+        GOAT2_INLINE_TOOL_OUTPUT_IMAGE_METHOD
+      ];
+      if (typeof method !== "function") {
+        return Effect.succeed<Goat2InlineToolOutputImageResult>({ status: "unavailable" });
+      }
+      return method({ threadId, itemId, index }).pipe(
+        Effect.catch(() => Effect.succeed<Goat2InlineToolOutputImageResult>({ status: "unavailable" })),
+      );
+    })
+    .pipe(Atom.setIdleTTL(5 * 60_000), Atom.withLabel("mobile:goat2-inline-tool-image"));
+});
 
 const MAX_PEN_AUTO_RESIGN_RETRIES = 1;
 
@@ -339,9 +378,41 @@ export function useAssetUrlState(
     preparedConnection._tag === "Some" && isPenTarget(preparedConnection.value.target)
       ? preparedConnection.value.target
       : null;
+  const shouldResolveInlineToolImage =
+    environmentId !== null &&
+    penTarget !== null &&
+    connectionPhase === "connected" &&
+    resource !== null &&
+    resource._tag === "tool-output-image" &&
+    derived._tag === "Failure" &&
+    derived.reason === "failed";
+  const inlineToolImage = useAtomValue(
+    shouldResolveInlineToolImage
+      ? goat2InlineToolImageAtom(
+          JSON.stringify([environmentId, resource.threadId, resource.itemId, resource.index]),
+        )
+      : EMPTY_INLINE_TOOL_IMAGE_ATOM,
+  );
+  const resolvedDerived: AssetUrlState = shouldResolveInlineToolImage
+    ? inlineToolImage._tag === "Success"
+      ? inlineToolImage.value.status === "inline"
+        ? {
+            _tag: "Success",
+            url: inlineToolImage.value.dataUrl,
+            expiresAt: Number.MAX_SAFE_INTEGER,
+          }
+        : { _tag: "Failure", reason: "tool-image-unavailable" }
+      : inlineToolImage._tag === "Failure"
+        ? { _tag: "Failure", reason: "tool-image-unavailable" }
+        : { _tag: "Loading" }
+    : derived;
+  const isInlineDataUrl =
+    resolvedDerived._tag === "Success" && resolvedDerived.url.startsWith("data:");
   const needsPenCache =
-    derived._tag === "Success" && (isPenHttpUrl(derived.url) || penTarget !== null);
-  const penRelativeUrl = needsPenCache ? safePenRequestPath(derived.url) : null;
+    resolvedDerived._tag === "Success" &&
+    !isInlineDataUrl &&
+    (isPenHttpUrl(resolvedDerived.url) || penTarget !== null);
+  const penRelativeUrl = needsPenCache ? safePenRequestPath(resolvedDerived.url) : null;
   const resourceKey =
     environmentId !== null && resource !== null ? penAssetResourceKey(environmentId, resource) : null;
   const loadPriority = options?.priority ?? "normal";
@@ -365,18 +436,18 @@ export function useAssetUrlState(
         )
       : EMPTY_PEN_ASSET_ATOM,
   );
-  if (!needsPenCache) return derived;
+  if (!needsPenCache) return resolvedDerived;
   if (penTarget === null || penRelativeUrl === null) {
     return { _tag: "Failure", reason: "disconnected" };
   }
   if (penAsset._tag === "Success") {
-    return { ...derived, url: penAsset.value };
+    return { ...resolvedDerived, url: penAsset.value };
   }
   if (penAsset._tag === "Failure") {
     return result.waiting ? { _tag: "Loading" } : { _tag: "Failure", reason: "failed" };
   }
   const cachedUri = peekPenMediaStreamUrl(penTarget, penRelativeUrl);
-  return cachedUri !== null ? { ...derived, url: cachedUri } : { _tag: "Loading" };
+  return cachedUri !== null ? { ...resolvedDerived, url: cachedUri } : { _tag: "Loading" };
 }
 
 export function useAssetUrl(
@@ -419,6 +490,32 @@ export function useRefreshAssetUrl(
     const resourceKey = penAssetResourceKey(environmentId, resource);
     const result = await createUrl({ environmentId, input: { resource } });
     penAutoResignMapFor(registry).delete(resourceKey);
+    if (result._tag === "Failure" && resource._tag === "tool-output-image") {
+      const nextConnection = registry.get(connectionAtom);
+      if (nextConnection._tag === "Some" && isPenConnection(nextConnection.value)) {
+        const transport = registry.get(environmentSession.transportSessionValueAtom(environmentId));
+        const method =
+          transport._tag === "Some"
+            ? (transport.value.client as unknown as InlineToolImageClient)[
+                GOAT2_INLINE_TOOL_OUTPUT_IMAGE_METHOD
+              ]
+            : undefined;
+        if (typeof method === "function") {
+          const inline = await Effect.runPromise(
+            method({
+              threadId: resource.threadId,
+              itemId: resource.itemId,
+              index: resource.index,
+            }).pipe(
+              Effect.catch(() =>
+                Effect.succeed<Goat2InlineToolOutputImageResult>({ status: "unavailable" }),
+              ),
+            ),
+          );
+          if (inline.status === "inline") return inline.dataUrl;
+        }
+      }
+    }
     if (options?.reportError && result._tag === "Failure") throw squashAtomCommandFailure(result);
     // Signing can wait through a reconnect; use the destination connection that answered.
     const nextConnection = registry.get(connectionAtom);
