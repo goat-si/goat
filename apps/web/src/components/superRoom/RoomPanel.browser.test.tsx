@@ -176,6 +176,59 @@ it("retains the chosen audience across sends and restores it separately for each
   await expect.element(select).toHaveValue("note");
 });
 
+it("previews explicit recipients over broadcast, identifies offline members, and keeps notes silent", async () => {
+  const providers = ["codex", "builder"].map((handle) => ({
+    handle,
+    label: handle,
+    modelSelection: { instanceId: handle, model: "model" },
+  }));
+  read.mockReset().mockResolvedValue({
+    _tag: "Success",
+    value: {
+      enabled: true,
+      limit: 2,
+      defaultHandle: "codex",
+      providers,
+      members: [...providers, { handle: "offline" }].map((p) => ({ ...p, threadId: p.handle })),
+      messages: [],
+      deliveries: [],
+    },
+  });
+  change.mockReset().mockResolvedValue({ _tag: "Success" });
+  await using screen = await render(
+    <RoomPanel
+      environmentId={EnvironmentId.make("groups")}
+      projectId={ProjectId.make(randomUUID())}
+    />,
+  );
+  const mode = screen.getByRole("combobox", { name: "Reply mode" });
+  const draft = screen.getByRole("textbox");
+  const send = screen.getByRole("button", { name: "Post", exact: true });
+  await userEvent.selectOptions(mode, "all");
+  await draft.fill("Everyone?");
+  await expect.element(screen.getByRole("status")).toHaveTextContent("Unavailable: offline");
+  await expect.element(send).toBeDisabled();
+  await draft.fill("@missing review");
+  await expect.element(screen.getByRole("status")).toHaveTextContent("Unknown provider @missing");
+  await expect.element(send).toBeDisabled();
+  await draft.fill("@builder review this");
+  expect((mode.element() as HTMLSelectElement).selectedOptions[0]?.text).toBe("Will wake @builder");
+  await send.click();
+  expect(change.mock.lastCall?.[0].input.change).toMatchObject({
+    mode: "auto",
+    text: "@builder review this",
+  });
+  await expect.element(mode).toHaveValue("all");
+  await userEvent.selectOptions(mode, "note");
+  await draft.fill("logs from @missing @offline @codex");
+  await expect.element(send).toBeEnabled();
+  await send.click();
+  expect(change.mock.lastCall?.[0].input.change).toMatchObject({
+    mode: "note",
+    text: "logs from @missing @offline @codex",
+  });
+});
+
 it("opens at the latest message, preserves history reading, and follows a successful post", async () => {
   let messages = Array.from({ length: 16 }, (_, i) => ({
     seq: i + 1,

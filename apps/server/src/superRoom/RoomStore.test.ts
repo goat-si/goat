@@ -468,7 +468,7 @@ it.effect("routes human posts by room preference, mentions, broadcast, or note",
   Effect.gen(function* () {
     const { store } = yield* fixture;
     const room = "routing";
-    const change = (input: import("@goat/contracts").SuperRoomChange) =>
+    const change = (input: Parameters<typeof store.change>[1]) =>
       store.change(project, input, roster, room);
     yield* change({ kind: "create" });
     assert.equal((yield* store.read(project, undefined, room))?.defaultHandle, "developer");
@@ -480,10 +480,12 @@ it.effect("routes human posts by room preference, mentions, broadcast, or note",
     yield* post("three", "note", "@tester FYI");
     yield* post("four", "all", "opinions?");
     yield* post("four", "all", "opinions?");
+    yield* post("five", "all", "@reviewer @reviewer only you");
+    assert.isTrue(yield* Effect.isFailure(post("unknown", "all", "@missing do not broadcast")));
     const view = (yield* store.read(project, undefined, room))!;
     assert.deepEqual(
       view.messages.map((m) => view.deliveries.filter((d) => d.seq === m.seq).map((d) => d.handle)),
-      [["tester"], ["developer"], [], ["developer", "reviewer", "tester"]],
+      [["tester"], ["developer"], [], ["developer", "reviewer", "tester"], ["reviewer"]],
     );
     const job = (yield* store.pending).find((j) => j.handle === "reviewer")!;
     yield* store.sent(job, "run");
@@ -493,7 +495,7 @@ it.effect("routes human posts by room preference, mentions, broadcast, or note",
       null,
       roster,
     );
-    assert.lengthOf((yield* store.read(project, undefined, room))!.deliveries, 5);
+    assert.lengthOf((yield* store.read(project, undefined, room))!.deliveries, 6);
     yield* change({ kind: "membership", active: false, handle: "tester" });
     assert.equal((yield* store.read(project, undefined, room))?.defaultHandle, "developer");
   }).pipe(Effect.provide(db)),

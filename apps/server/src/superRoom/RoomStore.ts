@@ -2,6 +2,7 @@ import {
   ModelSelection,
   ProjectId,
   ThreadId,
+  roomAudienceTokens,
   roomMentionTokens,
   resolveRoomMention,
   type RoomProvider,
@@ -253,12 +254,7 @@ export const makeRoomStore = Effect.gen(function* () {
       .map((provider) => provider.handle);
     const targets = new Set<RoomProvider>();
     const roster = membership.filter((member) => member.active);
-    let tokens = roomMentionTokens(input.text);
-    if (input.mode === "all") tokens = roster.map((m) => m.handle);
-    if (input.mode === "auto" && !tokens.length) {
-      const handle = defaultMember(room, roster);
-      if (handle) tokens = [handle];
-    }
+    const tokens = roomAudienceTokens(roomMentionTokens(input.text), input.mode, roster, defaultMember(room, roster));
     if (input.mode && !tokens.length)
       return yield* refused("Choose a member or save this message as a note.");
     for (const token of tokens) {

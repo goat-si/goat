@@ -128,6 +128,18 @@ export function roomMentionTokens(text: string) {
   }
   return [...tokens];
 }
+/** Explicit recipients override the room preference for this post. Notes never dispatch. */
+export function roomAudienceTokens(
+  mentions: readonly string[],
+  mode: "auto" | "all" | "note" | undefined,
+  roster: readonly { handle: string }[],
+  defaultHandle: string | null | undefined,
+): readonly string[] {
+  if (mode === "note") return [];
+  if (mentions.length || !mode) return mentions;
+  if (mode === "all") return roster.map((member) => member.handle);
+  return defaultHandle ? [defaultHandle] : [];
+}
 export function resolveRoomMention(token: string, handles: readonly string[]) {
   if (handles.includes(token)) return token;
   const matches = handles.filter((handle) => handle.toLowerCase() === token.toLowerCase());

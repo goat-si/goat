@@ -3,6 +3,7 @@ import { scopeProjectRef, scopeThreadRef } from "@goat/client-runtime/environmen
 import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
 import {
   ROOM_MESSAGE_LIMIT,
+  roomAudienceTokens,
   roomMentions,
   roomMentionTokens,
   resolveRoomMention,
@@ -153,26 +154,28 @@ export default function RoomPanel({ environmentId, projectId, roomId }: Target) 
   }
   const disabled = !canWrite || busy;
   const canManageMembers = config?.environment.capabilities.superRoomSessions === true;
-  const availableMembers = !canManageMembers
-    ? (data?.providers ?? [])
-    : (data?.providers.filter((p) => data.members.some((m) => m.handle === p.handle)) ?? []);
-  const handles = availableMembers.map((p) => p.handle);
-  const addresses = roomAddresses(data?.providers ?? [], data?.members);
   const routing = data?.defaultHandle !== undefined;
+  const availableMembers =
+    routing || canManageMembers
+      ? (data?.providers.filter((p) => data.members.some((m) => m.handle === p.handle)) ?? [])
+      : (data?.providers ?? []);
+  const handles: readonly string[] = availableMembers.map((p) => p.handle);
+  const members = data?.members ?? [];
+  const rosterHandles = routing ? members.map((member) => member.handle) : handles;
+  const addresses = roomAddresses(data?.providers ?? [], members);
   const note = routing && mode === "note";
-  const broadcast = routing && mode === "all";
   const encoded = note ? text.trim() : addresses.encode(text.trim());
-  const targets = roomMentions(encoded, handles);
-  const unknown =
-    !note &&
-    !broadcast &&
-    roomMentionTokens(encoded).find((token) => !resolveRoomMention(token, handles));
-  const unavailable =
-    routing &&
-    !note &&
-    (broadcast
-      ? !data?.members.length || availableMembers.length !== data.members.length
-      : !targets.length && !availableMembers.some((m) => m.handle === data?.defaultHandle));
+  const mentions = note ? [] : roomMentionTokens(encoded);
+  const audience = roomAudienceTokens(mentions, routing ? mode : undefined, members, data?.defaultHandle);
+  const unknown = audience.find((token) => !resolveRoomMention(token, rosterHandles));
+  const targets = [
+    ...new Set(audience.flatMap((token) => resolveRoomMention(token, rosterHandles) ?? [])),
+  ];
+  const offline = targets.filter((handle) => !handles.includes(handle));
+  const unavailable = routing && !note && (offline.length > 0 || !audience.length);
+  const directedLabel = gt("Will wake {members}", {
+    members: targets.map((h) => "@" + addresses.name(h)).join(", "),
+  });
   const status = {
     queued: gt("Queued"),
     running: gt("Running"),
@@ -487,7 +490,7 @@ export default function RoomPanel({ environmentId, projectId, roomId }: Target) 
                     kind: "post",
                     requestId,
                     text: encoded,
-                    ...(routing ? { mode } : {}),
+                    ...(routing ? { mode: !note && mentions.length ? "auto" : mode } : {}),
                   })
                 ) {
                   setText("");
@@ -499,7 +502,8 @@ export default function RoomPanel({ environmentId, projectId, roomId }: Target) 
                 value={text}
                 placeholder={routing ? gt("Room message") : undefined}
                 disabled={disabled || (!data.enabled && !note)}
-                providers={note ? [] : availableMembers}
+                mentionsEnabled={!note}
+                providers={availableMembers}
                 address={addresses.name}
                 onChange={(value) => {
                   setText(value);
@@ -520,10 +524,8 @@ export default function RoomPanel({ environmentId, projectId, roomId }: Target) 
                       }}
                     >
                       <option value="auto">
-                        {targets.length
-                          ? gt("Will wake {members}", {
-                              members: targets.map((h) => "@" + addresses.name(h)).join(", "),
-                            })
+                        {mentions.length && mode === "auto" && !unknown
+                          ? directedLabel
                           : data.defaultHandle
                             ? gt("Direct messages are answered by {member}", {
                                 member: addresses.name(data.defaultHandle),
@@ -531,7 +533,9 @@ export default function RoomPanel({ environmentId, projectId, roomId }: Target) 
                             : gt("Direct message to group")}
                       </option>
                       <option value="all">
-                        {gt("@All members")} ({data.members.length})
+                        {mentions.length && mode === "all" && !unknown
+                          ? directedLabel
+                          : gt("@All members") + " (" + data.members.length + ")"}
                       </option>
                       <option value="note">{gt("Note only")}</option>
                     </select>
@@ -540,13 +544,17 @@ export default function RoomPanel({ environmentId, projectId, roomId }: Target) 
                     <p className="text-xs text-muted-foreground" role="status">
                       {unknown
                         ? gt("Unknown provider @{handle}", { handle: unknown })
-                        : unavailable
-                          ? gt("Choose available members or save as a note")
-                          : targets.length
-                            ? gt("Will wake {members}", {
-                                members: targets.map((h) => "@" + addresses.name(h)).join(", "),
-                              })
-                            : gt("No members will be woken")}
+                        : offline.length
+                          ? gt("Unavailable: {members}", {
+                              members: offline.map(addresses.name).join(", "),
+                            })
+                          : unavailable
+                            ? gt("Choose available members or save as a note")
+                            : targets.length
+                              ? gt("Will wake {members}", {
+                                  members: targets.map((h) => "@" + addresses.name(h)).join(", "),
+                                })
+                              : gt("No members will be woken")}
                     </p>
                   )}
                 </div>

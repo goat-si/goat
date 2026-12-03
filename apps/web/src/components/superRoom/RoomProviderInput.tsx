@@ -9,6 +9,7 @@ export function RoomProviderInput({
   value,
   disabled,
   providers,
+  mentionsEnabled = true,
   address,
   onChange,
 }: {
@@ -16,6 +17,7 @@ export function RoomProviderInput({
   value: string;
   disabled: boolean;
   providers: readonly RoomProvider[];
+  mentionsEnabled?: boolean;
   address: (handle: string) => string;
   onChange: (value: string) => void;
 }) {
@@ -25,7 +27,9 @@ export function RoomProviderInput({
   const [caret, setCaret] = useState(0);
   const [index, setIndex] = useState(0);
   const [dismissed, setDismissed] = useState(false);
-  const token = /(?:^|[^a-zA-Z0-9_.@+-])@([\p{L}\p{N}_ -]*)$/u.exec(value.slice(0, caret))?.[1];
+  const token = mentionsEnabled
+    ? /(?:^|[^a-zA-Z0-9_.@+-])@([\p{L}\p{N}_ -]*)$/u.exec(value.slice(0, caret))?.[1]
+    : undefined;
   const query = token?.toLowerCase();
   const candidates =
     !disabled && !dismissed && query !== undefined
@@ -63,7 +67,8 @@ export function RoomProviderInput({
     <>
       <Textarea
         unstyled
-        className="block w-full text-sm [&_textarea]:min-h-14 [&_textarea]:resize-none [&_textarea]:px-1 [&_textarea]:py-2"
+        size="sm"
+        className="block w-full [&_textarea]:resize-none"
         ref={ref}
         aria-label={gt("Room message")}
         value={value}
