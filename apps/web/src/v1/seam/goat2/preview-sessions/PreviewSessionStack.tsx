@@ -1,7 +1,7 @@
 // Adapted from GOAT 1 PreviewSessionStack / AgentScreenCard @ aff016ec4486.
 import { useEffect, useState } from "react";
 import { GlobeIcon, MonitorIcon, MousePointerClickIcon, PinIcon, SquareIcon, MaximizeIcon, MinimizeIcon, XIcon } from "../../../components/solar/index.tsx";
-import { selectActiveRightPanel } from "../../../rightPanelStore.ts";
+import { selectThreadRightPanelState } from "../../../rightPanelStore.ts";
 import { PreviewSessionStackSurface } from "./PreviewSessionStackSurface.tsx";
 import { usePreviewSessionStack } from "./previewSessionStackStore.ts";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
@@ -98,7 +98,7 @@ const EMPTY: readonly string[] = [];
 export function PreviewSessionStack({ onOpenThread, threadId }: { readonly onOpenThread: (threadId: string) => void; readonly threadId?: string }) {
   const { cards, stopped, client } = useComputerUseSessions();
   const ref = threadId ? scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)) : null;
-  const panelOpen = useRightPanelStore((state) => ref ? selectActiveRightPanel(state.byThreadKey, ref) !== null : false);
+  const panelOpen = useRightPanelStore((state) => ref ? selectThreadRightPanelState(state.byThreadKey, ref).isOpen : false);
   const shown = usePreviewSessionStack((state) => threadId ? state.shown[threadId] !== false : true);
   const takeOver = (card: PreviewCard) => {
     if (!client) return;

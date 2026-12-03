@@ -45,3 +45,28 @@ it("remeasures a Details portal mounted, resized and removed after the stack", a
     await expect.poll(() => stack().getBoundingClientRect().top).toBe(initial);
   } finally { await act(async () => root.unmount()); portal.remove(); host.remove(); }
 });
+it("delivers Escape to the active emergency stop in every card state", async () => {
+  const { PreviewSessionCards } = await import("./PreviewSessionStack.tsx");
+  const { useEscEmergencyStop } = await import("../cua/ComputerUseEscStopNotice.tsx");
+  const { usePreviewSessionStack } = await import("./previewSessionStackStore.ts");
+  const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
+  const card = { id: "safety", threadId: "safety-thread", target: "Calendar", thread: "Thread", status: "working" as const, kind: "desktop" as const };
+  let stops = 0;
+  function View({ visible, height, cards }: { visible: boolean; height: number; cards: boolean }) {
+    useEscEmergencyStop({ active: true, onEmergencyStop: () => { stops++; } });
+    return <div data-agent-screen-stack-position style={{ height, overflow: "hidden" }}><PreviewSessionCards stackVisible={visible} threadId="safety-thread" cards={cards ? [card] : []} stopped={false} onStop={() => {}} onTakeOver={() => {}} onResume={() => {}} /></div>;
+  }
+  const render = async (visible: boolean, height: number, cards = true) => { await act(async () => root.render(<View visible={visible} height={height} cards={cards} />)); };
+  const click = async (label: string) => { await act(async () => host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click()); };
+  const escape = async () => { const before = stops; await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))); expect(stops).toBe(before + 1); };
+  try {
+    usePreviewSessionStack.setState({ shown: {}, hidden: {}, narrow: {}, revealed: {}, expanded: {} });
+    await render(true, 500); await click("Pin"); await escape();
+    await click("Expand"); await escape();
+    await click("Expand"); await render(false, 500); await escape();
+    await render(true, 0); await escape();
+    await render(true, 500); await click("Close"); await escape();
+    usePreviewSessionStack.setState({ hidden: {}, narrow: { "safety-thread": true }, revealed: {} });
+    await render(false, 500); await escape();
+  } finally { await act(async () => root.unmount()); host.remove(); usePreviewSessionStack.setState({ shown: {}, hidden: {}, narrow: {}, revealed: {}, expanded: {} }); }
+});

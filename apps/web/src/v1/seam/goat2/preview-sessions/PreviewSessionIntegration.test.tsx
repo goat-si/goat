@@ -110,3 +110,23 @@ it("gives a repeated target a new identity for a new run", () => {
   const second = collectComputerUseSessions(state, [{ ...cursor, runId: "run-two" }], Date.now())[0];
   expect(first).toBeDefined(); expect(second).toBeDefined(); expect(second!.id).not.toBe(first!.id);
 });
+
+
+it("hides the docked stack for an open empty right-panel launcher", async () => {
+  const now = new Date().toISOString();
+  const state = emptyState();
+  state.cards.t = { ...thread_card__example, id: "t", title: "Thread", activeRunId: "r", status: "running", archivedAt: null, fenced: null, machine: null } as never;
+  const call = item("t", "r", "call", now, { type: "dynamic_tool", toolName: "goat_screen_run", outputMeta: { screenRun: { targets: [{ kind: "app", label: "Calendar" }] } } });
+  state.threads.t = { ...emptyThread("t", null), lines: [line(1, now, { type: "item.completed", runId: "r", engineLocator: null, item: call })] };
+  const snapshot = { state, connection: "open", computerUseState: { emergencyStopped: false } };
+  const client = { setDocumentHidden: () => {}, getSnapshot: () => snapshot, subscribe: () => () => {}, watchThread: () => () => {}, subscribeAgentCursor: () => () => {}, subscribeAgentCursorReset: () => () => {} };
+  const ref = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("t"));
+  const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
+  try {
+    await act(async () => root.render(<HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}><PreviewSessionStack threadId="t" onOpenThread={() => {}} /></HostProvider>));
+    expect(container.querySelector("article")).not.toBeNull();
+    await act(async () => useRightPanelStore.getState().show(ref));
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).activeSurfaceId).toBeNull();
+    expect(container.querySelector("article")).toBeNull();
+  } finally { await act(async () => { useRightPanelStore.getState().close(ref); root.unmount(); }); container.remove(); }
+});
