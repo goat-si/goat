@@ -8026,7 +8026,7 @@ async fn shutdown_kills_only_the_engines_that_do_not_stop_within_the_budget() {
 }
 
 // Lane R-L, final review a3d3d2f7ab finding 2: once shutdown began nothing launches an engine: a
-// start requested meanwhile is acknowledged but its engine never starts.
+// start requested meanwhile is refused and no engine starts.
 #[tokio::test]
 async fn a_start_requested_after_shutdown_began_never_launches_an_engine() {
     let t = setup_with(manual(), |_| {}).await;
@@ -8037,16 +8037,28 @@ async fn a_start_requested_after_shutdown_began_never_launches_an_engine() {
     let host = t.host.clone();
     let shutdown = tokio::spawn(async move { host.shutdown().await });
     eventually("shutdown under way", || shut_down(&t, &held)).await;
-    let late = start_user_thread(&t, "late", Some("go")).await;
+    let starts_before = t
+        .fake
+        .calls()
+        .into_iter()
+        .filter(|c| matches!(c, FakeCall::Start { .. }))
+        .count();
+    let mut late = start_frame("late", ThreadKind::User, None, None);
+    if let ClientFrame::StartThread { text, .. } = &mut late {
+        *text = Some("go".into());
+    }
+    let error = t.host.command(late).await.unwrap_err();
+    assert_eq!(error.reason, "not_available");
+    assert_eq!(error.message, "host is shutting down");
     shutdown.await.unwrap();
     let starts: Vec<_> = t
         .fake
         .calls()
         .into_iter()
-        .filter(|c| matches!(c, FakeCall::Start { thread_id, .. } if thread_id == &late))
+        .filter(|c| matches!(c, FakeCall::Start { .. }))
         .collect();
-    assert!(
-        starts.is_empty(),
+    assert_eq!(
+        starts.len(), starts_before,
         "no engine started after shutdown began: {starts:?}"
     );
 }
