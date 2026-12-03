@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { HostSupervisor, groupAlive, killGroup, parseAnnounce, type HostPhase, type HostState } from "./hostSupervisor.ts";
+import { cleanHostTestEnv } from "./test-fixtures/cleanTestEnv.ts";
 
 const FAKE_HOST = fileURLToPath(new URL("./test-fixtures/fake-host.mjs", import.meta.url));
 
@@ -61,7 +62,7 @@ async function harness(
   const supervisor = new HostSupervisor({
     command: process.execPath,
     args: [FAKE_HOST],
-    env: { ...process.env, ...fakeEnv, GOAT2_HOST_PORT: String(port), FAKE_HOST_PIDS: pidsFile, FAKE_HOST_MODE: mode },
+    env: cleanHostTestEnv({ ...fakeEnv, GOAT2_HOST_PORT: String(port), FAKE_HOST_PIDS: pidsFile, FAKE_HOST_MODE: mode }),
     healthUrl: (announce) => `http://127.0.0.1:${announce.port ?? port}/health`,
     healthIntervalMs: 20,
     stopGraceMs: 300,
@@ -411,4 +412,39 @@ test("a /health 200 seen before the start line is not carried over", async () =>
   await settle(400);
   assert.equal(h.supervisor.state.phase, "starting");
   await h.supervisor.stop();
+});
+
+test("self-hosted GOAT env vars are scrubbed so fake hosts never touch an inherited GOAT2_DATA_DIR", async () => {
+  const canaryDir = mkdtempSync(join(tmpdir(), "goat2-selfhost-canary-"));
+  const cleaned = cleanHostTestEnv(
+    { GOAT2_HOST_PORT: "12345" },
+    {
+      PATH: "/usr/bin:/bin",
+      GOAT2_DATA_DIR: canaryDir,
+      GOAT2_HOST_PORT: "3874",
+      GOAT2_HOST_OWNER: "app",
+      GOAT2_APP_OWNER_ID: "live-app-owner",
+      GOAT2_ENGINE_HELPER_ENTRY: "/Applications/GOAT 2 (Nightly).app/Contents/Resources/engine-helper/dist/main.js",
+      GOAT2_FORGE_HELPER_ENTRY: "/Applications/GOAT 2 (Nightly).app/Contents/Resources/forge-helper/dist/main.js",
+      GOAT_ACP_MCP_ENDPOINT: "http://127.0.0.1:9999/mcp",
+      T3CODE_WORKTREE: "/tmp/t3",
+      T3_ACP_MCP_ENDPOINT: "http://127.0.0.1:9998/mcp",
+      ELECTRON_RUN_AS_NODE: "1",
+    },
+  );
+  assert.equal(cleaned.PATH, "/usr/bin:/bin");
+  assert.equal(cleaned.GOAT2_HOST_PORT, "12345");
+  for (const key of [
+    "GOAT2_DATA_DIR",
+    "GOAT2_HOST_OWNER",
+    "GOAT2_APP_OWNER_ID",
+    "GOAT2_ENGINE_HELPER_ENTRY",
+    "GOAT2_FORGE_HELPER_ENTRY",
+    "GOAT_ACP_MCP_ENDPOINT",
+    "T3CODE_WORKTREE",
+    "T3_ACP_MCP_ENDPOINT",
+    "ELECTRON_RUN_AS_NODE",
+  ]) {
+    assert.equal(cleaned[key], undefined, `${key} must be scrubbed`);
+  }
 });
