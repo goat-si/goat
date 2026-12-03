@@ -29,6 +29,9 @@ export function rememberRemoteMachine(wire: object, machine: MachineRef | undefi
   refs.set(machine.nodeId, machine);
 }
 
+export const remoteMachineName = (wire: object, nodeId: string): string | undefined =>
+  machines.get(wire)?.get(nodeId)?.name || undefined;
+
 export const wireThread = (id: string, wire?: object) => {
   const remote = decodeRemoteMachineThreadId(id);
   return remote
