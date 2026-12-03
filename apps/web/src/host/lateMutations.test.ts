@@ -76,7 +76,7 @@ describe("late mutation results", () => {
     const starts = transport.sent.filter(f => f.type === "start_thread");
     expect(starts).toHaveLength(1);
     expect(retry.error?.message).toContain(sent.clientRequestId);
-    expect(retry.error?.message).toContain("reconcile manually");
+    expect(retry.error?.message).toContain("Check the sidebar");
     expect(client.isStartPending()).toBe(false);
     transport.close();
   });
@@ -94,15 +94,54 @@ describe("late mutation results", () => {
       transport.emit({ type: "command_result", reqId: sent.reqId, ok: false, error: { code: "unavailable", reason: "unknown_outcome", message: "unknown", retryable: true } });
       expect((await first).error?.message).toContain(sent.clientRequestId);
       await vi.advanceTimersByTimeAsync(31 * 60_000);
-      // A remounted consumer uses the same client; neither the same nor a changed draft can clear the key.
-      for (const next of [body, { ...body, text: "changed" }, body]) {
-        const result = await client.startThread(next);
-        expect(result).toMatchObject({ ok: false, error: { code: "unknown_outcome", retryable: false } });
-        expect(result.error?.message).toContain(sent.clientRequestId);
-      }
-      expect(transport.sent.filter(f => f.type === "start_thread")).toHaveLength(1);
+      // A remounted consumer uses the same client. A different draft can start, but
+      // neither its pending nor successful result clears the original reservation.
+      const other = client.startThread({ ...body, text: "changed" });
+      const starts = transport.sent.filter(f => f.type === "start_thread");
+      expect(starts).toHaveLength(2);
+      const otherSent = starts[1];
+      if (!otherSent || otherSent.type !== "start_thread") throw new Error("missing second start");
+      expect(otherSent.clientRequestId).not.toBe(sent.clientRequestId);
+      expect(client.isStartPending()).toBe(true);
+      const duplicate = client.startThread({ ...body, text: "changed" });
+      expect(transport.sent.filter(f => f.type === "start_thread")).toHaveLength(2);
+      const blocked = await client.startThread(body);
+      expect(blocked).toMatchObject({ ok: false, error: { code: "unknown_outcome", retryable: false } });
+      expect(blocked.error?.message).toContain(sent.clientRequestId);
+      transport.emit({ type: "command_result", reqId: otherSent.reqId, ok: true });
+      expect(await other).toMatchObject({ ok: true });
+      expect(await duplicate).toMatchObject({ ok: true });
+      const retry = await client.startThread(body);
+      expect(retry.error?.message).toContain(sent.clientRequestId);
+      expect(transport.sent.filter(f => f.type === "start_thread")).toHaveLength(2);
       transport.close();
     } finally { vi.useRealTimers(); }
+  });
+
+  it("retains each uncertain draft when a later start also disconnects", async () => {
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const firstBody = { type: "start_thread" as const, kind: "user" as const, text: "first" };
+    const secondBody = { ...firstBody, text: "second" };
+    transport.open();
+    const first = client.startThread(firstBody);
+    const firstSent = transport.sent.find(f => f.type === "start_thread");
+    if (!firstSent || firstSent.type !== "start_thread") throw new Error("missing first start");
+    transport.close();
+    await first;
+    transport.open();
+    const second = client.startThread(secondBody);
+    const starts = transport.sent.filter(f => f.type === "start_thread");
+    expect(starts).toHaveLength(2);
+    const secondSent = starts[1];
+    if (!secondSent || secondSent.type !== "start_thread") throw new Error("missing second start");
+    transport.close();
+    await second;
+    transport.open();
+    expect((await client.startThread(firstBody)).error?.message).toContain(firstSent.clientRequestId);
+    expect((await client.startThread(secondBody)).error?.message).toContain(secondSent.clientRequestId);
+    expect(transport.sent.filter(f => f.type === "start_thread")).toHaveLength(2);
+    transport.close();
   });
 
 });

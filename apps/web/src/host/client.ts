@@ -1724,32 +1724,34 @@ export class HostClient {
     return this.command({ type: "list_worktrees", ...input });
   }
 
-  private startAttempt: { fingerprint: string; id: string; pending: Promise<CommandResult> | null; uncertain: boolean } | null = null;
+  private startAttempt: { fingerprint: string; id: string; pending: Promise<CommandResult> | null } | null = null;
+  private uncertainStarts = new Map<string, string>();
   private startListeners = new Set<() => void>();
   subscribeStart = (listener: () => void) => { this.startListeners.add(listener); return () => { this.startListeners.delete(listener); }; };
   isStartPending = () => this.startAttempt?.pending != null;
 
   startThread(body: CommandBody<"start_thread">): Promise<CommandResult> {
     const fingerprint = JSON.stringify(body);
-    let attempt = this.startAttempt;
+    const attempt = this.startAttempt;
     // The wire does not identify a host process, so even a reconnected host with the
     // same card epoch cannot prove it still has this in-memory reservation.
-    if (attempt?.uncertain) {
-      return Promise.resolve({ type: "command_result", reqId: newId(), ok: false, error: { code: "unknown_outcome", reason: "unknown_outcome", message: `The previous thread start may have completed. Check the host's threads and reconcile manually before starting another. Request key: ${attempt.id}`, retryable: false } });
+    const uncertainId = this.uncertainStarts.get(fingerprint);
+    if (uncertainId) {
+      return Promise.resolve({ type: "command_result", reqId: newId(), ok: false, error: { code: "unknown_outcome", reason: "unknown_outcome", message: `This thread may have started. Check the sidebar for it. This draft cannot be started again, but you can start a different draft. Request key: ${uncertainId}`, retryable: false } });
     }
     if (attempt && attempt.fingerprint !== fingerprint) {
       return Promise.resolve({ type: "command_result", reqId: newId(), ok: false, error: { code: "unknown_outcome", reason: "unknown_outcome", message: "The previous thread start is still pending. Wait for its result before starting another.", retryable: false } });
     }
     if (attempt?.pending) return attempt.pending;
-    attempt ??= { fingerprint, id: newId(), pending: null, uncertain: false };
-    this.startAttempt = attempt;
-    const current = attempt;
+    const current = { fingerprint, id: newId(), pending: null as Promise<CommandResult> | null };
+    this.startAttempt = current;
     current.pending = this.command(body, current.id).then(result => {
       current.pending = null;
       if (!result.ok && (result.error?.code === "unknown_outcome" || result.error?.reason === "unknown_outcome")) {
-        current.uncertain = true;
-        result = { ...result, error: { ...result.error!, code: "unknown_outcome", message: `The thread start may have completed. Check the host's threads and reconcile manually before starting another. Request key: ${current.id}`, retryable: false } };
-      } else this.startAttempt = null;
+        this.uncertainStarts.set(fingerprint, current.id);
+        result = { ...result, error: { ...result.error!, code: "unknown_outcome", message: `This thread may have started. Check the sidebar for it. This draft cannot be started again, but you can start a different draft. Request key: ${current.id}`, retryable: false } };
+      }
+      this.startAttempt = null;
       for (const listener of this.startListeners) listener();
       return result;
     });
