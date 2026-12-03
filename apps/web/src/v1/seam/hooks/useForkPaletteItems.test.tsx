@@ -346,7 +346,7 @@ describe("useForkPaletteItems parity with GOAT 1 & host fork_thread command", ()
     });
     expect(items.map((item) => item.value)).toEqual(["action:fork-thread"]);
     expect(items[0]?.disabled).toBe(true);
-    expect(items[0]?.description).toBe("Fork thread in same worktree on Remote Mac isn't available yet · Local threads only for now");
+    expect(items[0]?.description).toBe("Can't fork threads on Remote Mac yet.");
     await act(async () => { await items[0]!.run(); });
     expect(commandSpy).not.toHaveBeenCalled();
 

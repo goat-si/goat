@@ -106,11 +106,11 @@ it("blocks remote pin and settle shortcuts with an explanation", () => {
   const deps = makeDeps("threads");
   const command = vi.fn();
   const notifyError = vi.fn();
-  for (const [key, label] of [["p", "Pin thread"], ["s", "Mark done"]]) {
+  for (const [key, detail] of [["p", "Can't pin threads on Mac Studio yet."], ["s", "Can't mark threads done on Mac Studio yet."]]) {
     const event = makeEvent(key!, { metaKey: true, shiftKey: true });
     expect(dispatchDailyShortcut(event, { ...deps, client: { command } as never, state: { ...deps.state, ui: { ...deps.state.ui, threadId: card.id }, cards: { [card.id]: card } }, notifyError })).toBe(true);
     expect(event.prevented()).toBe(true);
-    expect(notifyError).toHaveBeenCalledWith(`${label} on Mac Studio isn't available yet · Local threads only for now`);
+    expect(notifyError).toHaveBeenCalledWith(detail);
   }
   expect(command).not.toHaveBeenCalled();
 });

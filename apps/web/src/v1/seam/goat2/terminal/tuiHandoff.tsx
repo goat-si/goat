@@ -22,6 +22,7 @@ import { focusTerminal } from "../../../lib/terminalFocus";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../../terminalUiStateStore";
 import { initialTerminalGrid } from "../../state/terminal";
 import { threadTerminals, type ThreadTerminals } from "../../state/threadTerminals";
+import { remoteSurfaceMessage } from "../remote/RemoteSurfaceNotice";
 import { measureDrawerTerminalGrid } from "./drawerGrid";
 import { threadRefOf } from "./projectScriptRun";
 import { drawerActionButton, useDrawerActionGroup } from "./terminalMove";
@@ -64,7 +65,7 @@ export async function openThreadTuiInDrawer(
   client: HostClient, threadId: string, scope?: ParentNode | null,
 ): Promise<string | null> {
   const machine = findThreadCard(client.getSnapshot().state.cards, threadId)?.machine;
-  if (machine) return `Terminal on ${machine.name.trim() || machine.nodeId} isn't available yet · Local threads only for now`;
+  if (machine) return remoteSurfaceMessage("Terminal", machine);
   const registry = threadTerminals(client, threadId);
   if (opening.has(registry)) return null;
   opening.add(registry);

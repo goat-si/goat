@@ -81,7 +81,7 @@ describe("V1ThreadDetailsPopover and NewThreadDetailsToggle live panel controls"
     act(() => root.render(startedDetails(card)));
     cleanup = () => { act(() => root.unmount()); container.remove(); };
     act(() => capturedControls.at(-1)!.onToggleThreadPanel());
-    expect(document.body.textContent).toContain("Version control on mac-studio isn't available yet · Local threads only for now");
+    expect(document.body.textContent).toContain("Version control on mac-studio is not available yet, Local threads only for now");
     expect(document.body.textContent).not.toContain("Open in Finder");
     expect(document.body.textContent).not.toContain("Open in editor");
   });

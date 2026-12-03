@@ -38,6 +38,7 @@ import { threadTerminals, type ThreadTerminals } from "../../state/threadTermina
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { getResolvedKeybindings } from "../keybindingsStore";
 import { environmentProjectsOf } from "../sidebar/sidebarProjects";
+import { remoteSurfaceMessage } from "../remote/RemoteSurfaceNotice";
 
 /** v1 useChatTerminalActions.ts:45-46. */
 export const SCRIPT_TERMINAL_GRID = { cols: 120, rows: 30 };
@@ -124,7 +125,7 @@ export function runProjectScriptInDrawer(input: {
   readonly script: Pick<ProjectScript, "name" | "command">;
 }): Promise<string | null> {
   const machine = findThreadCard(input.client.getSnapshot().state.cards, input.threadId)?.machine;
-  if (machine) return Promise.resolve(`Terminal on ${machine.name.trim() || machine.nodeId} isn't available yet · Local threads only for now`);
+  if (machine) return Promise.resolve(remoteSurfaceMessage("Terminal", machine));
   const registry = threadTerminals(input.client, input.threadId);
   // The drawer may be closed (not mounted): the run holds the registry itself until the drawer has taken the terminal.
   // It holds it from the start, also while it waits for an earlier run, so the list stays in.

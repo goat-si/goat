@@ -143,7 +143,7 @@ describe("ProjectContentSearchDialog", () => {
     renderDialog(makeFakeHostClient(search));
     await act(async () => { vi.advanceTimersByTime(500); });
     expect(search).not.toHaveBeenCalled();
-    expect(container.textContent).toContain("Content search on mac-studio isn't available yet · Local threads only for now");
+    expect(container.textContent).toContain("Content search on mac-studio is not available yet, Local threads only for now");
   });
 
   it("does not query on empty input, runs workspace_search_contents with flags, and highlights matchRanges", async () => {

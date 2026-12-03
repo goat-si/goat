@@ -1,6 +1,7 @@
 import { ThreadId } from "@goat/contracts";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { describe, expect, it } from "vitest";
+import { setWebLocaleForTest } from "../../../../i18n";
 import { HostClient } from "../../../../host/client.ts";
 import { memoryStorage } from "../../../../host/outbox.ts";
 import type { ConnectionState, Transport } from "../../../../host/transport.ts";
@@ -58,6 +59,18 @@ describe("tuiHandoffBlocker", () => {
 });
 
 describe("openThreadTuiInDrawer", () => {
+  it("returns the localized remote terminal notice without opening a terminal", async () => {
+    const machine = { name: " mac-studio ", nodeId: "remote-node" };
+    const client = { getSnapshot: () => ({ state: { cards: { remote: { id: "remote", machine } } } }) } as unknown as HostClient;
+    try {
+      setWebLocaleForTest("en");
+      expect(await openThreadTuiInDrawer(client, "remote")).toBe("Terminal on mac-studio is not available yet, Local threads only for now");
+      setWebLocaleForTest("ko");
+      expect(await openThreadTuiInDrawer(client, "remote")).toBe("mac-studio의 터미널은 아직 사용할 수 없습니다 · 현재는 로컬 스레드만 지원합니다");
+    } finally {
+      setWebLocaleForTest(null);
+    }
+  });
   it("sends one terminal_open_tui for two quick clicks and opens the drawer on the TUI terminal", async () => {
     const { client, sent, reply, remove } = host();
     const threadId = "t-tui";
