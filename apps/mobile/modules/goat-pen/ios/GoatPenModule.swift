@@ -325,7 +325,7 @@ public class GoatPenModule: Module {
           let maxBytes = (options["maxBytes"] as? NSNumber)?.int64Value ?? 0
           let keepPartial = (options["keepPartial"] as? Bool) ?? false
           let appendOn206 = (options["appendOn206"] as? Bool) ?? false
-          let result = try op.fetchToSinkResume(identity, node: target, service: service, method: method, path: path, headersJSON: headersJSON, sinkPath: normalizeFilePath(rawSinkPath), maxBytes: maxBytes, timeoutMs: timeout, keepPartial: keepPartial, appendOn206: appendOn206)
+          let result = try op.fetch(toSinkResume: identity, node: target, service: service, method: method, path: path, headersJSON: headersJSON, sinkPath: normalizeFilePath(rawSinkPath), maxBytes: maxBytes, timeoutMs: timeout, keepPartial: keepPartial, appendOn206: appendOn206)
           self.lock.lock(); if self.opens[requestId] === op { self.opens.removeValue(forKey: requestId) }; self.lock.unlock()
           let response: [String: Any] = [
             "status": result.status(),
