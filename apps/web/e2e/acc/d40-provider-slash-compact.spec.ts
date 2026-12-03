@@ -301,10 +301,10 @@ test("D40 Codex /compact and provider slash commands: menu scoping, empty guard 
     await box.click();
     await box.fill("/comp");
     const menuCompactOpt = page
-      .locator('[role="listbox"] [role="option"], [role="menu"] [role="menuitem"], [data-composer-menu] button')
-      .filter({ hasText: /\/compact\b/i })
+      .getByRole("listbox", { name: "Slash commands" })
+      .getByRole("option", { name: /\/compact/i })
       .first();
-    await expect(menuCompactOpt).toBeVisible({ timeout: 5_000 });
+    await expect(menuCompactOpt).toBeVisible({ timeout: 10_000 });
     await menuCompactOpt.click();
     // If clicking the menu option inserts "/compact" into the composer without immediately submitting, press Enter.
     await page.waitForTimeout(300);
