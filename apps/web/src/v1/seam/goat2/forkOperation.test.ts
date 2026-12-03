@@ -2,7 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { forkOperation } from "./forkOperation";
 import { installPalettePort, type PaletteHostPort } from "./palette/palettePort";
 
-const notices = vi.hoisted(() => ({ add: vi.fn(() => "toast"), update: vi.fn(), close: vi.fn() }));
+const notices = vi.hoisted(() => ({
+  add: vi.fn((_notice: { title?: string; actionProps?: { onClick: () => void } }) => "toast"),
+  update: vi.fn(), close: vi.fn(),
+}));
 vi.mock("../../components/ui/toast", () => ({ toastManager: notices }));
 
 afterEach(() => { installPalettePort(null); vi.useRealTimers(); vi.clearAllMocks(); });
@@ -35,9 +38,10 @@ describe("fork operation", () => {
     answer({ ok: true, value: { threadId: "child" } });
     await pending;
     expect(open).not.toHaveBeenCalled();
-    const notice = notices.add.mock.calls.at(-1)?.[0] as any;
-    expect(notice.title).toBe("Fork created");
-    notice.actionProps.onClick();
+    const notice = notices.add.mock.calls.at(-1)?.[0];
+    expect(notice?.title).toBe("Fork created");
+    expect(notice?.actionProps?.onClick).toBeTypeOf("function");
+    notice?.actionProps?.onClick();
     expect(open).toHaveBeenCalledWith("child");
   });
 
