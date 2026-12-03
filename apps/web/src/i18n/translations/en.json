@@ -1,4 +1,10 @@
 {
+  "split.resize": "Resize thread pane",
+  "split.paneWidth": "Pane width",
+  "split.narrow": "Narrow",
+  "split.default": "Default",
+  "split.wide": "Wide",
+  "split.back": "Back",
   "split.open": "Split thread",
   "split.search": "Search threads",
   "split.empty": "No matching threads",
