@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use super::audit_lock::AuditDirLock;
 use crate::screen::app_port::{AppCallCtx, AppMethod, Effect};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -174,26 +174,9 @@ const GENERATIONS: usize = 4;
 const ACTIVE: &str = "computer-audit.jsonl";
 const PREFIX: &str = "computer-audit.jsonl.";
 
-/// Machine-readable reason why the computer-use audit log is degraded or unavailable.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AuditErrorCode {
-    AuditOpenFailed,
-    AuditRotationFailed,
-    AuditPruneFailed,
-    AuditWriteFailed,
-}
-
-impl AuditErrorCode {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::AuditOpenFailed => "audit_open_failed",
-            Self::AuditRotationFailed => "audit_rotation_failed",
-            Self::AuditPruneFailed => "audit_prune_failed",
-            Self::AuditWriteFailed => "audit_write_failed",
-        }
-    }
-}
+// Moved down to goat2-host-screen (PART_HOT Wave 1c) so the app port names it without screen
+// depending on cua; `crate::cua::audit_log::AuditErrorCode` keeps resolving.
+pub use crate::screen::audit_error::AuditErrorCode;
 
 /// Secret-safe structured description of the latest computer-use audit log failure.
 #[derive(Debug, Clone, PartialEq, Eq)]

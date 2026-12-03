@@ -1,7 +1,7 @@
 [package]
 name = "goat2-host-screen"
 version = "0.0.0"
-description = "GOAT 2 host: screen and cursor. Planned (PART_HOT Wave 1b); empty until its lane moves the code."
+description = "GOAT 2 host: screen and cursor (cell processes, tab relay, browser helper, app port, agent cursor), moved out of goat2-host (PART_HOT Wave 1c)."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -13,3 +13,40 @@ workspace = true
 # Layer check (docs/structure/41_host_crates.md, scripts/check-layers.py).
 [package.metadata.goat2]
 layer = 2
+# The secure-input and blocked-host checks the screen cells call (crate::secrets::...).
+same_layer_deps = ["goat2-host-secrets"]
+
+[features]
+# The tab relay's test switch and fake desktop (screen::relay::{serve_for_tests, fake}) for goat2-host's
+# tests; turned on only from goat2-host's dev-dependencies.
+test-support = []
+
+[dependencies]
+goat2-contracts.workspace = true
+goat2-host-api.workspace = true
+goat2-host-kit.workspace = true
+goat2-host-secrets.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+rand.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+tempfile.workspace = true

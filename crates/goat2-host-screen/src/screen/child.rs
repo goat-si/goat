@@ -386,7 +386,7 @@ pub(super) async fn spawn_retry<T>(mut spawn: impl FnMut() -> io::Result<T>) -> 
 }
 
 /// The app engine's refusal while computer-use permission waits for the person (P3-U G36).
-pub(crate) const PERMISSION_PENDING: &str = "computer_use_permission_pending";
+pub const PERMISSION_PENDING: &str = "computer_use_permission_pending";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ChildError {
@@ -899,7 +899,7 @@ impl ScreenChild {
         Self::spawn_inner(path, None).await
     }
 
-    pub(crate) async fn spawn_cancellable(
+    pub async fn spawn_cancellable(
         path: &Path,
         cancel: watch::Receiver<bool>,
     ) -> Result<Self, ChildError> {

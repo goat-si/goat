@@ -506,8 +506,8 @@ impl TabRelay {
     }
 
     /// Tests on a platform where the relay is off by default turn it on.
-    #[cfg(test)]
-    pub(crate) fn serve_for_tests(&self) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn serve_for_tests(&self) {
         self.enabled
             .store(true, std::sync::atomic::Ordering::SeqCst);
         self.guide_platform
@@ -951,23 +951,23 @@ impl TabPort for TabRelay {
 }
 
 /// A scripted desktop attached to a relay, for P3-S tests. Not used by production code.
-#[cfg(test)]
-pub(crate) mod fake {
+#[cfg(any(test, feature = "test-support"))]
+pub mod fake {
     use super::*;
 
     type Answer = dyn Fn(&ScreenTabRequest) -> Option<ScreenTabOutcome> + Send + Sync;
 
     /// Records every request the relay sends and answers each with the script's outcome (None:
     /// never answers).
-    pub(crate) struct FakeDesktop {
+    pub struct FakeDesktop {
         pub seq: u64,
         pub sent: Arc<Mutex<Vec<(String, String, ScreenTabRequest)>>>,
     }
 
-    pub(crate) const EPOCH: &str = "0123456789abcdef0123456789abcdef";
+    pub const EPOCH: &str = "0123456789abcdef0123456789abcdef";
 
     impl FakeDesktop {
-        pub(crate) fn attach(
+        pub fn attach(
             relay: &Arc<TabRelay>,
             answer: impl Fn(&ScreenTabRequest) -> Option<ScreenTabOutcome> + Send + Sync + 'static,
         ) -> Self {
@@ -1022,12 +1022,12 @@ pub(crate) mod fake {
             Self { seq, sent }
         }
 
-        pub(crate) fn requests(&self) -> Vec<(String, String, ScreenTabRequest)> {
+        pub fn requests(&self) -> Vec<(String, String, ScreenTabRequest)> {
             self.sent.lock().unwrap().clone()
         }
     }
 
-    pub(crate) fn tab(thread_key: &str, tab_id: &str, generation: u64) -> ScreenTabRef {
+    pub fn tab(thread_key: &str, tab_id: &str, generation: u64) -> ScreenTabRef {
         ScreenTabRef {
             thread_id: ThreadId::new(thread_key),
             tab_id: goat2_contracts::screen_relay::ScreenRelayTabId::new(tab_id).unwrap(),

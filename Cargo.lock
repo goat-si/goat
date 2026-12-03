@@ -1506,6 +1506,29 @@ version = "0.0.0"
 [[package]]
 name = "goat2-host-screen"
 version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "futures-util",
+ "goat2-contracts",
+ "goat2-host-api",
+ "goat2-host-kit",
+ "goat2-host-secrets",
+ "libc",
+ "rand 0.9.5",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "goat2-host-search"
