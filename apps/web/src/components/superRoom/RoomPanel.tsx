@@ -39,6 +39,7 @@ import { shouldPreserveAssistantLineBreaks } from "@goat/shared/markdownPipeline
 import { useProject } from "../../state/entities";
 import ChatMarkdown from "../ChatMarkdown";
 import { MESSAGE_HEADING_LEVEL } from "../chat/TimelineRowParts";
+import { RoomAnswerComparison } from "./RoomAnswerComparison";
 import { RoomReplyActions } from "./RoomReplyActions";
 import { RoomMessageRow } from "./RoomMessageRow";
 import { RoomProviderInput } from "./RoomProviderInput";
@@ -478,6 +479,19 @@ export default function RoomPanel({ environmentId, projectId, roomId }: Target) 
                             {gt("Retry {member}", { member: addresses.name(d.handle) })}
                           </Button>
                         ))}
+                    {answers.length >= 2 && (
+                      <RoomAnswerComparison
+                        answers={answers}
+                        members={availableMembers}
+                        defaultHandle={data.defaultHandle}
+                        environmentId={environmentId}
+                        cwd={project?.workspaceRoot ?? undefined}
+                        name={addresses.name}
+                        format={addresses.format}
+                        disabled={disabled || !data.enabled}
+                        onReview={startReview}
+                      />
+                    )}
                     {deliveries.length > 0 && (
                         <details className="mt-2 text-xs text-muted-foreground">
                           <summary className="w-fit max-w-full cursor-pointer rounded-sm hover:text-foreground">
