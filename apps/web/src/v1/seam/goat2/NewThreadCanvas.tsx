@@ -3,8 +3,8 @@
 // the workspace row (BranchToolbar panel layout), Open in, the project's scripts with Add project script, and Select ref.
 // Props are v1's for a draft; GOAT 2 has one machine and no editors list from the host. Script edits use update_project.
 // The header's thread panel control (NewThreadDetailsToggle.tsx) shows, hides or (narrow canvas) opens it as a popover.
-// GOAT 2 difference: the composer remains normal-flow rather than an overlay; ThreadMode's composer area consumes
-// ChatCanvas's lane insets, so it moves beside an inline card without the lifted composer needing a GOAT 2 branch.
+// GOAT 2 difference: the composer remains normal-flow rather than an overlay. The draft keeps its hero and composer
+// centered in the full canvas; started threads consume ChatCanvas's lane insets to clear an inline card.
 import { ProjectId, type ThreadId } from "@goat/contracts";
 import { useEffect, type ReactNode } from "react";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
