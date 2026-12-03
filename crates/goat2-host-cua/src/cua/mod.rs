@@ -19,6 +19,8 @@ pub mod driver;
 pub mod driver_outcome;
 pub mod engine;
 pub mod helper;
+#[cfg(unix)]
+mod helper_stdio;
 pub mod human_input;
 pub mod input_log;
 pub mod js;

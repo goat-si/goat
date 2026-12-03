@@ -539,28 +539,28 @@ impl Drop for ActiveHelperGuard {
 /// `cua-driver` so the host/helper can discard driver-generated events defense-in-depth.
 pub const DRIVER_EVENT_USER_DATA_TAG: i64 = 0x474F_4154_4355_4131;
 
-/// Callback invoked immediately when the helper's overlay safety channel emits `{"personStop": ...}`.
+/// Callback invoked immediately when the helper's fd 3 safety channel emits `{"personStop": ...}`.
 pub type EmergencyStopCallback = std::sync::Arc<dyn Fn(String) + Send + Sync>;
 
-/// Callback invoked when the helper's overlay safety channel emits `{"humanInput": ...}`.
+/// Callback invoked when the helper's fd 3 safety channel emits `{"humanInput": ...}`.
 pub type HumanInputCallback =
     std::sync::Arc<dyn Fn(i64, Option<super::input_log::InputKind>) + Send + Sync>;
 
-/// Callbacks wired to the helper's overlay/safety channel.
+/// Callbacks wired to the helper's fd 3 safety/overlay channel.
 #[derive(Default, Clone)]
 pub struct DriverCallbacks {
     pub on_emergency_stop: Option<EmergencyStopCallback>,
     pub on_human_input: Option<HumanInputCallback>,
 }
 
-/// Overlay command acknowledgement sent back over the overlay channel (`{"ack": <seq>, "ok"?: <bool>, "reason"?: <str>}`).
+/// Overlay command acknowledgement sent back over fd 3 (`{"ack": <seq>, "ok"?: <bool>, "reason"?: <str>}`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverlayAck {
     pub ok: bool,
     pub reason: Option<String>,
 }
 
-/// Result of sending an overlay command and waiting for its matching overlay `ack`.
+/// Result of sending an overlay command and waiting for its matching fd 3 `ack`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OverlayHideOutcome {
     NoChannel,
@@ -679,7 +679,7 @@ fn is_driver_tagged_user_data(val: Option<&Value>) -> bool {
     }
 }
 
-/// Parses an overlay `{"humanInput": ...}` frame into `(at_ms, kind)`, discarding driver-tagged
+/// Parses an fd 3 `{"humanInput": ...}` frame into `(at_ms, kind)`, discarding driver-tagged
 /// `GOATCUA1` events and malformed/negative/non-finite ages.
 fn parse_human_input_event(
     msg: &Value,
@@ -740,6 +740,14 @@ pub struct DriverKillHandle {
 
 struct OverlayTaskGuard(Vec<tokio::task::JoinHandle<()>>);
 
+/// The MCP transport of a started driver: the bare driver over rmcp's child pipes, or the helper
+/// over a socket with its overlay on fd 3 (Unix, super::helper_stdio).
+enum DriverTransport {
+    Direct(TokioChildProcess),
+    #[cfg(unix)]
+    Helper(super::helper_stdio::HelperProcess),
+}
+
 impl Drop for OverlayTaskGuard {
     fn drop(&mut self) {
         for task in self.0.drain(..) {
@@ -750,7 +758,7 @@ impl Drop for OverlayTaskGuard {
 
 impl DriverKillHandle {
     /// Queues an overlay command JSON line (`{"seq":0,"command":<command>}\n`) on the helper's
-    /// overlay channel without taking/closing the sender, so non-blocking callbacks and drop guards
+    /// fd 3 channel without taking/closing the sender, so non-blocking callbacks and drop guards
     /// can hide or transition the overlay without holding the engine mutex.
     pub fn send_overlay_command(&self, command: Value) {
         if let Some(tx) = self.overlay_tx.as_ref() {
@@ -906,7 +914,7 @@ impl CuaDriver {
     }
 
     /// Start the driver with an optional immediate emergency-stop callback wired to the helper's
-    /// overlay/safety channel (`{"personStop": ...}`).
+    /// fd 3 overlay/safety channel (`{"personStop": ...}`).
     pub async fn start_with_callbacks(
         launch: &DriverLaunch,
         manifest_text: &str,
@@ -943,7 +951,7 @@ impl CuaDriver {
         .await
     }
 
-    /// Start the driver with overlay/safety callbacks (`personStop`, `humanInput`, and
+    /// Start the driver with fd 3 overlay/safety callbacks (`personStop`, `humanInput`, and
     /// overlay command `ack` tracking).
     pub async fn start_with_driver_callbacks(
         launch: &DriverLaunch,
@@ -953,7 +961,7 @@ impl CuaDriver {
         Self::start_with_driver_callbacks_and_options(launch, manifest_text, callbacks, &[]).await
     }
 
-    /// Start the driver with overlay/safety callbacks and allowlisted display-mask
+    /// Start the driver with fd 3 overlay/safety callbacks and allowlisted display-mask
     /// environment entries (`CUA_DRIVER_ALLOWED_PIDS`, `CUA_DRIVER_EXCLUDED_BUNDLES`).
     pub async fn start_with_driver_callbacks_and_options(
         launch: &DriverLaunch,
@@ -967,7 +975,17 @@ impl CuaDriver {
         } = callbacks;
         write_private(&launch.state_dir, MANIFEST_FILE, manifest_text)
             .map_err(|e| CuaError::Start(format!("writing the capability manifest: {e}")))?;
-        let mut command = tokio::process::Command::new(&launch.executable);
+        // Unix: the helper starts through /bin/sh, which puts its overlay socket on fd 3
+        // (super::helper_stdio, no pre_exec hook).
+        let through_sh = cfg!(unix) && launch.helper.is_some();
+        let mut command = if through_sh {
+            let mut sh = tokio::process::Command::new("/bin/sh");
+            sh.args(["-c", super::helper_stdio::TRAMPOLINE])
+                .arg(&launch.executable);
+            sh
+        } else {
+            tokio::process::Command::new(&launch.executable)
+        };
         if launch.helper.is_some() {
             command
                 .arg("--mcp")
@@ -983,104 +1001,109 @@ impl CuaDriver {
             .kill_on_drop(true);
 
         #[cfg(unix)]
-        let mut overlay_pair: Option<(
-            std::os::unix::net::UnixStream,
-            std::os::fd::OwnedFd,
-        )> = None;
-        #[cfg(unix)]
         if launch.helper.is_some() {
             command.process_group(0);
-            let (host_stream, child_stream) = std::os::unix::net::UnixStream::pair()
-                .map_err(|e| CuaError::Start(format!("overlay channel socketpair: {e}")))?;
-            host_stream
-                .set_nonblocking(true)
-                .map_err(|e| CuaError::Start(format!("overlay channel nonblocking: {e}")))?;
-            // The helper's end goes by its own number (`--overlay-fd <n>`, Overlay.swift), never
-            // dup2'd onto 3 in a pre_exec hook (std would fork on macOS). Until it is dropped right
-            // after the spawn, a host child started on another thread inherits it too; such a child
-            // runs as the same user, so writing overlay lines or holding the end open (a later EOF
-            // when the helper exits) gives it nothing it could not do by signalling the helper.
-            let child_end = goat2_engine_api::process::inheritable_copy(std::os::fd::AsFd::as_fd(
-                &child_stream,
-            ))
-            .map_err(|e| CuaError::Start(format!("overlay channel descriptor: {e}")))?;
-            command
-                .arg("--overlay-fd")
-                .arg(std::os::fd::AsRawFd::as_raw_fd(&child_end).to_string());
-            overlay_pair = Some((host_stream, child_end));
+            // /bin/sh, not the spawn, would fail to run a missing helper: refuse it here as the
+            // spawn did.
+            use std::os::unix::fs::PermissionsExt;
+            if !std::fs::metadata(&launch.executable)
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            {
+                let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+                return Err(CuaError::Start(format!(
+                    "{}: {missing}",
+                    launch.executable.display()
+                )));
+            }
         }
 
         let _active_helper = launch.helper.is_some().then(ActiveHelperGuard::acquire);
-        let (transport, stderr) = TokioChildProcess::builder(command)
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| CuaError::Start(format!("{}: {e}", launch.executable.display())))?;
+        let start_error =
+            |e: std::io::Error| CuaError::Start(format!("{}: {e}", launch.executable.display()));
+        #[cfg(unix)]
+        let mut overlay_stream: Option<std::os::unix::net::UnixStream> = None;
+        let (transport, pid, stderr) = if through_sh {
+            #[cfg(unix)]
+            {
+                let spawned = super::helper_stdio::spawn(command).map_err(start_error)?;
+                overlay_stream = Some(spawned.overlay);
+                (
+                    DriverTransport::Helper(spawned.process),
+                    spawned.pid,
+                    spawned.stderr,
+                )
+            }
+            #[cfg(not(unix))]
+            unreachable!("through_sh is false off Unix")
+        } else {
+            let (transport, stderr) = TokioChildProcess::builder(command)
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(start_error)?;
+            let pid = transport.id();
+            (DriverTransport::Direct(transport), pid, stderr)
+        };
 
         let mut overlay_tx: Option<tokio::sync::mpsc::UnboundedSender<String>> = None;
         let mut overlay_tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
         let overlay_acks: PendingOverlayAcks = Default::default();
         #[cfg(unix)]
-        if let Some((host_stream, child_end)) = overlay_pair {
-            // Close the child socket end in the parent immediately after spawn so EOF fires
-            // cleanly when the helper exits.
-            drop(child_end);
-            if let Ok(tokio_stream) = tokio::net::UnixStream::from_std(host_stream) {
-                let (read_half, mut write_half) = tokio_stream.into_split();
-                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-                overlay_tx = Some(tx);
-                overlay_tasks.push(tokio::spawn(async move {
-                    use tokio::io::AsyncWriteExt;
-                    while let Some(line) = rx.recv().await {
-                        if write_half.write_all(line.as_bytes()).await.is_err() {
-                            break;
-                        }
-                        if write_half.flush().await.is_err() {
-                            break;
+        if let Some(host_stream) = overlay_stream
+            && let Ok(tokio_stream) = tokio::net::UnixStream::from_std(host_stream)
+        {
+            let (read_half, mut write_half) = tokio_stream.into_split();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+            overlay_tx = Some(tx);
+            overlay_tasks.push(tokio::spawn(async move {
+                use tokio::io::AsyncWriteExt;
+                while let Some(line) = rx.recv().await {
+                    if write_half.write_all(line.as_bytes()).await.is_err() {
+                        break;
+                    }
+                    if write_half.flush().await.is_err() {
+                        break;
+                    }
+                }
+            }));
+            let acks_reader = overlay_acks.clone();
+            overlay_tasks.push(tokio::spawn(async move {
+                let mut lines = tokio::io::BufReader::new(read_half).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+                        continue;
+                    };
+                    if msg.get("personStop").is_some_and(|v| !v.is_null())
+                        && let Some(cb) = on_emergency_stop.as_ref()
+                    {
+                        cb(super::leases::EMERGENCY_STOP_ESC_REASON.to_owned());
+                    }
+                    if let Some(seq) = msg.get("ack").and_then(Value::as_u64) {
+                        let ok = msg.get("ok").and_then(Value::as_bool).unwrap_or(true);
+                        let reason = msg.get("reason").and_then(Value::as_str).map(str::to_owned);
+                        if let Some(waiter) = acks_reader
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&seq)
+                        {
+                            let _ = waiter.send(OverlayAck { ok, reason });
                         }
                     }
-                }));
-                let acks_reader = overlay_acks.clone();
-                overlay_tasks.push(tokio::spawn(async move {
-                    let mut lines = tokio::io::BufReader::new(read_half).lines();
-                    while let Ok(Some(line)) = lines.next_line().await {
-                        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
-                            continue;
-                        };
-                        if msg.get("personStop").is_some_and(|v| !v.is_null())
-                            && let Some(cb) = on_emergency_stop.as_ref()
-                        {
-                            cb(super::leases::EMERGENCY_STOP_ESC_REASON.to_owned());
-                        }
-                        if let Some(seq) = msg.get("ack").and_then(Value::as_u64) {
-                            let ok = msg.get("ok").and_then(Value::as_bool).unwrap_or(true);
-                            let reason =
-                                msg.get("reason").and_then(Value::as_str).map(str::to_owned);
-                            if let Some(waiter) = acks_reader
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .remove(&seq)
-                            {
-                                let _ = waiter.send(OverlayAck { ok, reason });
-                            }
-                        }
-                        if let Some((at, kind)) = parse_human_input_event(&msg, now_wall_ms())
-                            && let Some(cb) = on_human_input.as_ref()
-                        {
-                            cb(at, kind);
-                        }
+                    if let Some((at, kind)) = parse_human_input_event(&msg, now_wall_ms())
+                        && let Some(cb) = on_human_input.as_ref()
+                    {
+                        cb(at, kind);
                     }
-                    // Channel closed (EOF/error): wake every pending ack waiter immediately.
-                    acks_reader
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clear();
-                }));
-            }
+                }
+                // Channel closed (EOF/error): wake every pending ack waiter immediately.
+                acks_reader
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clear();
+            }));
         }
         #[cfg(not(unix))]
         let _ = (on_emergency_stop, on_human_input);
 
-        let pid = transport.id();
         let group = launch.helper.as_ref().and(pid).map(ProcessGroup);
         let hello: std::sync::Arc<std::sync::Mutex<Option<HelperHello>>> = Default::default();
         if let Some(stderr) = stderr {
@@ -1100,10 +1123,12 @@ impl CuaDriver {
                 }
             });
         }
-        let client = ()
-            .serve(transport)
-            .await
-            .map_err(|e| CuaError::Start(format!("MCP initialize failed: {e}")))?;
+        let client = match transport {
+            DriverTransport::Direct(transport) => ().serve(transport).await,
+            #[cfg(unix)]
+            DriverTransport::Helper(transport) => ().serve(transport).await,
+        }
+        .map_err(|e| CuaError::Start(format!("MCP initialize failed: {e}")))?;
         let version = client
             .peer_info()
             .and_then(|info| info.server_info.as_ref().map(|i| i.version.clone()))
@@ -1170,7 +1195,7 @@ impl CuaDriver {
     }
 
     /// Sends a native overlay command JSON line (`{"seq": N, "command": <command>}\n`) to the
-    /// helper over the overlay channel. Returns `true` when queued on an active overlay channel.
+    /// helper over fd 3. Returns `true` when queued on an active overlay channel.
     pub fn send_overlay(&self, command: Value) -> bool {
         let Some(tx) = self.overlay_tx.as_ref() else {
             return false;
@@ -1187,7 +1212,7 @@ impl CuaDriver {
     }
 
     /// Sends a native overlay command JSON line (`{"seq": N, "command": <command>}\n`) to the
-    /// helper over overlay fd and waits up to `timeout` for the matching `{"ack": N, ...}` reply.
+    /// helper over fd 3 and waits up to `timeout` for the matching `{"ack": N, ...}` reply.
     pub async fn send_overlay_and_wait(
         &self,
         command: Value,
@@ -2377,11 +2402,9 @@ import json, os, sys, threading
 
 sys.stderr.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}}}) + "\n")
 sys.stderr.flush()
-# The host names the overlay socket's descriptor (never a fixed 3).
-CH = int(sys.argv[sys.argv.index("--overlay-fd") + 1])
 
 def fd3_loop():
-    fd = os.dup(CH)
+    fd = os.dup(3)
     f_in = os.fdopen(fd, "r", buffering=1)
     with open({ready_file:?}, "w") as rf:
         rf.write("ready\n")
@@ -2392,16 +2415,16 @@ def fd3_loop():
         cmd = msg.get("command", {{}})
         mode = cmd.get("mode")
         if mode == "ok":
-            os.write(CH, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+            os.write(3, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
         elif mode == "fail":
-            os.write(CH, (json.dumps({{"ack": seq, "ok": False, "reason": "panel_failed"}}) + "\n").encode())
+            os.write(3, (json.dumps({{"ack": seq, "ok": False, "reason": "panel_failed"}}) + "\n").encode())
         elif mode == "emit_human":
             # Send GOATCUA1-tagged event (must be filtered) then real keyboard event.
-            os.write(CH, (json.dumps({{"humanInput": {{"source": "pointer", "ageMs": 5, "userData": {tag}}}}}) + "\n").encode())
-            os.write(CH, (json.dumps({{"humanInput": {{"source": "keyboard", "ageMs": 15}}}}) + "\n").encode())
-            os.write(CH, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+            os.write(3, (json.dumps({{"humanInput": {{"source": "pointer", "ageMs": 5, "userData": {tag}}}}}) + "\n").encode())
+            os.write(3, (json.dumps({{"humanInput": {{"source": "keyboard", "ageMs": 15}}}}) + "\n").encode())
+            os.write(3, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
         elif mode == "close":
-            os.close(CH)
+            os.close(3)
             f_in.close()
             return
         # mode == "silent": intentionally do not ack
