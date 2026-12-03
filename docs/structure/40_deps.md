@@ -16,6 +16,7 @@ flowchart BT
   desktop["apps/desktop"] -. "spawns (target: or attaches)" .-> host
 ```
 
+- Planned (PART_HOT, 2026-12-03): `goat2-host` splits into layered `goat2-host-*` crates; target graph and layer rules in [41_host_crates.md](41_host_crates.md). This file keeps describing the real graph until each crate lands.
 - Only `goat2-host` combines crates. Store and drivers never depend on each other or on the host.
 - Engines plug in through `goat2-engine-api` (`EngineFactory` / `EngineSession` / `EngineEvent`, owned by lane E); every driver (Codex now, Claude/ACP in Part 2) implements it.
 - `apps/web` reaches the host only through `packages/contracts-rs` types over WebSocket; no Node
