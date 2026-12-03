@@ -7,8 +7,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { openThreadFindForId } from "@v1/surfaces";
 import { addComposerFolders, notifyFileAttachmentsUnavailable } from "@v1/surfaces";
-import { remoteReadToast } from "@v1/surfaces";
-import { REMOTE_READ_RETRY_MS, RemoteReadSync, pendingRemoteReads, sendRemoteRead } from "./remoteReadSync.ts";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import { useV1ProviderCommands } from "@v1/surfaces";
 import * as P from "../paper/parts.tsx";
@@ -216,7 +214,6 @@ export const FROM_SIDE_CHAT_PREFIX = "From side chat:";
 // Read visits outlive thread mode: a read still in flight when the view unmounts settles against the same generations as
 // reads made after it comes back (readState.ts ReadVisits).
 const visits = new ReadVisits<ReadPosition>();
-const remoteReads = new RemoteReadSync();
 /** Refusal reasons meaning the host does not serve mark_read at all (lane C: unavailable/not_available; the demo host). */
 const HOST_WITHOUT_READ_STATE = new Set(["not_available", "fake_host_unsupported"]);
 
@@ -318,29 +315,6 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // If the person explicitly marked the open thread unread, leaving it keeps that manual unread mark intact.
   const markReadRef = useRef(markRead);
   markReadRef.current = markRead;
-  // Remote reads made here that their machine has not confirmed (just made, it was offline, this device was offline,
-  // or the read was made before remote read marks existed): sent when cards or read positions change, and every
-  // REMOTE_READ_RETRY_MS so a failed one is tried again even when that machine's link resumes without new cards.
-  const remoteReadInputs = useRef({ cards: snap.cards, positions: ui.readPositions ?? {} });
-  remoteReadInputs.current = { cards: snap.cards, positions: ui.readPositions ?? {} };
-  // The current pass: a send that finishes runs it (not the pass of an effect run that has ended), nothing once unmounted.
-  const remoteReadPass = useRef<() => void>(() => {});
-  // ratchet-allow react-effect-hooks -- Syncs read marks to an external system (the machine that owns the thread) when its cards arrive.
-  useEffect(() => {
-    const pass = () => {
-      const { cards, positions } = remoteReadInputs.current;
-      for (const read of pendingRemoteReads(cards, positions, remoteReads, Date.now()))
-        // Each finished send makes room for the next pending one (at most MAX_REMOTE_READS_IN_FLIGHT at once).
-        void sendRemoteRead(client, remoteReads, read.key, read.card, read.seq, remoteReadToast).then(() => remoteReadPass.current());
-    };
-    remoteReadPass.current = pass;
-    pass();
-    const timer = setInterval(pass, REMOTE_READ_RETRY_MS);
-    return () => {
-      clearInterval(timer);
-      if (remoteReadPass.current === pass) remoteReadPass.current = () => {};
-    };
-  }, [snap.cards, ui.readPositions, client]);
   const selectedLoaded = selected !== null;
   // The open thread id that already showed the new-thread hero (cards caught up, no card for it): a later cards_reset
   // keeps that draft on screen instead of blanking it (the blank pane is only for a card that has not arrived yet).

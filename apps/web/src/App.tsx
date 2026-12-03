@@ -67,6 +67,7 @@ import { useMemoryDreamReview } from "./settings/memory/useMemoryDreamReview.ts"
 import { RouteSuspenseFallback } from "./components/RouteSuspenseFallback.tsx";
 import { hasChunkReloadGuard, LazyRouteBoundary, LazyRouteLoaded, workspaceRecoveryRoute } from "./components/LazyRouteBoundary.tsx";
 import { RootErrorBoundary } from "./components/RootErrorBoundary.tsx";
+import { useRemoteReadSync } from "./threads/useRemoteReadSync.ts";
 
 const SettingsRouteContent = lazy(() => import("./settings/SettingsRouteContent.tsx").then((m) => ({ default: m.SettingsRouteContent })));
 
@@ -174,6 +175,8 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const inbox = useV1InboxSummary();
   // Cards and bots only: streamed text in an open thread does not re-render the workspace.
   const hostState = useHostSelector((s) => s.state, (a, b) => a.cards === b.cards && a.bots === b.bots);
+  // Remote threads' read marks go to the machine that owns them, whichever mode is open (threads/useRemoteReadSync.ts).
+  useRemoteReadSync(hostState.cards, ui.readPositions);
   const connection = useHostSelector((s) => s.connection, Object.is);
   const demo = useHostSelector((s) => s.demo, Object.is);
   const client = useClient();

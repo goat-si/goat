@@ -17,13 +17,17 @@ interface RemoteReadCard {
   readonly unread?: boolean | undefined;
 }
 
-/** Why a remote mark_read did not land: retried later, kept here, or a real refusal. */
+/** Refusals that will not change by trying again (the thread is gone, the frame or the person is refused). */
+const REFUSED_CODES: ReadonlySet<string> = new Set(["not_found", "invalid_request", "invalid_argument", "permission_denied"]);
+
+/**
+ * Why a remote mark_read did not land: kept here (an older machine), a refusal, or else retried later. Anything not a
+ * definite refusal is retried, timeouts and unknown outcomes included (mark_read is idempotent).
+ */
 export function classifyRemoteReadFailure(error: NonNullable<CommandResult["error"]> | undefined): RemoteReadFailure {
   if (!error) return "pending";
   if (error.reason === "remote_outdated") return "local_only";
-  if (error.retryable || error.reason === "peer_unreachable" || error.reason === "not_connected" || error.reason === "unknown_outcome")
-    return "pending";
-  return "failed";
+  return REFUSED_CODES.has(error.code) ? "failed" : "pending";
 }
 
 export function remoteReadNotice(failure: RemoteReadFailure, machineName: string): string {

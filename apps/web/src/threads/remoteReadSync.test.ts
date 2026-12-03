@@ -92,6 +92,9 @@ describe("remote read sync", () => {
     expect(classifyRemoteReadFailure({ code: "unavailable", reason: "not_connected", message: "", retryable: false })).toBe("pending");
     expect(classifyRemoteReadFailure({ code: "failed_precondition", reason: "remote_outdated", message: "", retryable: false })).toBe("local_only");
     expect(classifyRemoteReadFailure({ code: "not_found", reason: "thread_not_found", message: "", retryable: false })).toBe("failed");
+    // The browser gives up after 15 s while the peer route may take 30 s: that is not a refusal.
+    expect(classifyRemoteReadFailure({ code: "unknown_outcome", reason: "no_answer", message: "", retryable: false })).toBe("pending");
+    expect(classifyRemoteReadFailure({ code: "timeout", reason: "no_answer", message: "", retryable: true })).toBe("pending");
   });
 });
 
