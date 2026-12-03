@@ -913,6 +913,14 @@ async fn dispatch(
 ) -> SurfaceResult {
     let host = service.host.as_ref();
     match path {
+        "browser_site_note.read" => {
+            host.site_note_read(caller, decode!(args, e, api::SiteNoteReadArgs))
+                .await
+        }
+        "browser_site_note.write" => {
+            host.site_note_write(caller, decode!(args, e, api::SiteNoteWriteArgs))
+                .await
+        }
         "screen.run" => {
             let request = match serde_json::from_value::<goat2_contracts::ScreenRunRequest>(args) {
                 Ok(request) => request,
@@ -1540,6 +1548,12 @@ impl Service {
         }
         // Decode before reserving: invalid calls must never hold a key.
         let valid = match path {
+            "browser_site_note.read" => {
+                serde_json::from_value::<api::SiteNoteReadArgs>(args.clone()).map(|_| ())
+            }
+            "browser_site_note.write" => {
+                serde_json::from_value::<api::SiteNoteWriteArgs>(args.clone()).map(|_| ())
+            }
             "screen.run" => {
                 serde_json::from_value::<goat2_contracts::ScreenRunRequest>(args.clone())
                     .map(|_| ())

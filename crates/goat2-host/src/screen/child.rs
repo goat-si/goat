@@ -411,6 +411,7 @@ pub struct ChildRunOutput {
 
 /// A booted child, killed when dropped. Only one cell may run at a time.
 pub struct ScreenChild {
+    site_notes: Option<Arc<super::site_notes::SiteNotesStore>>,
     #[cfg(not(windows))]
     child: Child,
     #[cfg(not(windows))]
@@ -894,6 +895,9 @@ fn spawn_write_task(
 }
 
 impl ScreenChild {
+    pub(super) fn set_site_notes(&mut self, store: Option<Arc<super::site_notes::SiteNotesStore>>) {
+        self.site_notes = store;
+    }
     pub async fn spawn(path: &Path) -> Result<Self, ChildError> {
         Self::spawn_inner(path, None).await
     }
@@ -946,6 +950,7 @@ impl ScreenChild {
             let input = child.stdin.take().ok_or(ChildError::Protocol)?;
             let output = BufReader::new(child.stdout.take().ok_or(ChildError::Protocol)?);
             Self {
+                site_notes: None,
                 child,
                 input,
                 output,
@@ -958,6 +963,7 @@ impl ScreenChild {
             }
             let spawned = super::win_sandbox::platform::spawn_sandboxed(path)?;
             Self {
+                site_notes: None,
                 process: spawned.process,
                 job: spawned.job,
                 input: spawned.stdin,
@@ -1227,6 +1233,7 @@ impl ScreenChild {
             cell_id: cell_id.to_owned(),
         };
 
+        let site_notes = self.site_notes.as_deref();
         let input = &mut self.input;
         let output = &mut self.output;
         let work = async {
@@ -1873,7 +1880,7 @@ impl ScreenChild {
                                         secret_requests: secret_requests.as_deref(),
                                         binding_hints,
                                     };
-                                    let (body, may_have_landed) = super::tabs::call(
+                                    let (mut body, may_have_landed) = super::tabs::call(
                                         tab_port.as_deref(),
                                         &ctx,
                                         method,
@@ -1904,12 +1911,24 @@ impl ScreenChild {
                                     {
                                         actions.lock().unwrap().note_tab_url(url);
                                     }
+                                    let pending_note = site_notes.and_then(|store| {
+                                        super::tabs::prepare_site_note(
+                                            store,
+                                            thread,
+                                            method,
+                                            &mut body,
+                                            app_limits.return_bytes as usize,
+                                        )
+                                    });
                                     let mut reply = json!({"t":"reply", "cellId":cell_id, "callId":frame["callId"]});
                                     reply
                                         .as_object_mut()
                                         .unwrap()
                                         .extend(body.as_object().cloned().unwrap_or_default());
                                     send_frame(input, &reply).await?;
+                                    if let Some(note) = pending_note {
+                                        note.commit();
+                                    }
                                     record_screen_call(&actions, &frame, &body, call_started);
                                     continue;
                                 }

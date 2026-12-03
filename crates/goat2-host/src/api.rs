@@ -759,6 +759,19 @@ pub struct Caller {
     pub kind: ThreadKind,
 }
 
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteNoteReadArgs {
+    pub origin: String,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteNoteWriteArgs {
+    pub origin: String,
+    pub text: String,
+}
+
 /// `thread.start` / `goat_thread_start` input: lane C's [goat2_contracts::ThreadStartMcpInput]
 /// (C5-41, v1 task.create). [thread_start_input] and [thread_start_target] build one with every
 /// optional field absent, for struct-update syntax.
@@ -1754,6 +1767,22 @@ pub trait McpHost: Send + Sync + 'static {
         args: goat2_contracts::ScreenRunRequest,
         screen_capable: bool,
     ) -> SurfaceResult;
+    async fn site_note_read(&self, _caller: &Caller, _args: SiteNoteReadArgs) -> SurfaceResult {
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "site_notes_unavailable",
+            "Site notes are unavailable.",
+            false,
+        )
+    }
+    async fn site_note_write(&self, _caller: &Caller, _args: SiteNoteWriteArgs) -> SurfaceResult {
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "site_notes_unavailable",
+            "Site notes are unavailable.",
+            false,
+        )
+    }
     async fn thread_start(&self, caller: &Caller, args: ThreadStartMcpInput) -> SurfaceResult;
     async fn thread_send(&self, caller: &Caller, args: ThreadSendArgs) -> SurfaceResult;
     async fn workspace_list(&self, caller: &Caller, args: WorkspaceListArgs) -> SurfaceResult;

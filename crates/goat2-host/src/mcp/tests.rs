@@ -1239,6 +1239,36 @@ async fn call(url: &str, token: &str, name: &str, args: Value) -> Value {
     assert_eq!(result["isError"], value["status"] == "error");
     value
 }
+
+#[tokio::test]
+async fn site_note_routes_are_discoverable_and_validate_arguments() {
+    let (url, _) = serve().await;
+    for (path, name, args) in [
+        (
+            "browser_site_note.read",
+            "goat_browser_site_note_read",
+            json!({"origin":"https://example.test"}),
+        ),
+        (
+            "browser_site_note.write",
+            "goat_browser_site_note_write",
+            json!({"origin":"https://example.test", "text":"guide"}),
+        ),
+    ] {
+        let described = call(&url, "good", "goat_describe", json!({"path":path})).await;
+        assert_eq!(described["value"]["entry"]["name"], name);
+        let result = call(&url, "good", "goat_call", json!({"path":path, "args":args})).await;
+        assert_eq!(result["error"]["reason"], "site_notes_unavailable");
+        let invalid = call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path":path, "args":{"origin":42}}),
+        )
+        .await;
+        assert_eq!(invalid["error"]["reason"], "invalid_params");
+    }
+}
 #[tokio::test]
 async fn thread_turn_diff_direct_and_call_use_driver_budget() {
     let (url, _) = serve().await;

@@ -10,20 +10,43 @@
 // GOAT 2's trust rule (app origin, top frame: main.ts trustedInvoke) and this file adds "is the manager's window".
 // Guest messages never come here: they use the guest's own webContents.ipc (v1 Manager.ts:1420-1422).
 import { annotationHandlers, installAnnotationEventForwarding } from "./annotationIpc.ts";
+import { resolvePartitionScope } from "./BrowserSession.ts";
 import * as Channels from "./channels.ts";
 import { normalizeCaptureFailure } from "./captureErrors.ts";
 import type { PreviewManager } from "./Manager.ts";
 import {
-  GOAT2_BROWSER_PARTITION,
   MAX_KEYBINDING_VALUE_LENGTH,
   MAX_KEYBINDINGS_COUNT,
+  type DesktopPreviewClearDataInput,
   type DesktopPreviewColorScheme,
+  type DesktopPreviewDownloadRecord,
   type DesktopPreviewFindInput,
+  type DesktopPreviewPasskeysStatus,
   type DesktopPreviewTabDefaults,
   type DesktopPreviewWebviewConfig,
   type PreviewForwardedShortcut,
 } from "./previewContracts.ts";
 import { PREVIEW_WEBVIEW_PREFERENCES } from "./WebviewPreferences.ts";
+
+export interface PreviewSessionsIpcPort {
+  getSession(input: {
+    readonly environmentId: string;
+    readonly profileId?: string | undefined;
+    readonly incognito?: boolean | undefined;
+  }): Promise<unknown>;
+  clearCookies(partitions?: ReadonlyArray<string>): Promise<void>;
+  clearCache(partitions?: ReadonlyArray<string>): Promise<void>;
+}
+
+export interface PreviewDownloadsIpcPort {
+  listDownloads(): ReadonlyArray<DesktopPreviewDownloadRecord>;
+  cancelDownload(id: string): boolean;
+  onUpdate(listener: (record: DesktopPreviewDownloadRecord) => void): () => void;
+}
+
+export interface PreviewPasskeysIpcPort {
+  status(): DesktopPreviewPasskeysStatus | Promise<DesktopPreviewPasskeysStatus>;
+}
 
 export interface PreviewIpcEvent {
   readonly sender: Electron.WebContents;
@@ -157,14 +180,75 @@ const decodeFindInPage = (payload: unknown): DesktopPreviewFindInput => {
   };
 };
 
-/** v1 getPreviewConfig, GOAT 2: one persistent partition for every environment and profile (slice 1). */
-export const previewWebviewConfig = (): DesktopPreviewWebviewConfig => ({
-  partition: GOAT2_BROWSER_PARTITION,
-  webPreferences: PREVIEW_WEBVIEW_PREFERENCES,
-});
+const decodeClearData = (channel: string, payload: unknown): DesktopPreviewClearDataInput => {
+  if (payload === undefined || payload === null) return {};
+  const input = record(channel, payload);
+  const environmentId = input["environmentId"];
+  if (environmentId !== undefined && (typeof environmentId !== "string" || environmentId.trim().length === 0)) {
+    throw new PreviewIpcPayloadError(channel, "environmentId must be a non-empty string");
+  }
+  const profileId = input["profileId"];
+  if (profileId !== undefined && typeof profileId !== "string") {
+    throw new PreviewIpcPayloadError(channel, "profileId must be a string");
+  }
+  const incognito = input["incognito"];
+  if (incognito !== undefined && typeof incognito !== "boolean") {
+    throw new PreviewIpcPayloadError(channel, "incognito must be a boolean");
+  }
+  if ((profileId !== undefined || incognito === true) && environmentId === undefined) {
+    throw new PreviewIpcPayloadError(channel, "environmentId is required when profileId or incognito is specified");
+  }
+  return { environmentId, profileId, incognito };
+};
+
+const resolveClearPartitions = async (
+  sessions: PreviewSessionsIpcPort,
+  input: DesktopPreviewClearDataInput,
+): Promise<ReadonlyArray<string> | undefined> => {
+  if (input.profileId === undefined && input.incognito !== true) return undefined;
+  const environmentId = input.environmentId!;
+  // Register the session first so unopened profiles on disk still get cleared.
+  await sessions.getSession({
+    environmentId,
+    profileId: input.profileId,
+    incognito: input.incognito,
+  });
+  const scope = resolvePartitionScope(environmentId, input.profileId, input.incognito);
+  return [scope.partition];
+};
+
+const decodeDownloadId = (channel: string, payload: unknown): string => {
+  const input = record(channel, payload);
+  const downloadId = input["downloadId"];
+  if (typeof downloadId !== "string" || downloadId.length === 0 || downloadId.trim() !== downloadId) {
+    throw new PreviewIpcPayloadError(channel, "downloadId must be a trimmed, non-empty string");
+  }
+  return downloadId;
+};
+
+/** Resolves the webview partition and preferences for default, named, or incognito browser profiles. */
+export const previewWebviewConfig = (input?: {
+  readonly environmentId?: string | undefined;
+  readonly profileId?: string | undefined;
+  readonly incognito?: boolean | undefined;
+}): DesktopPreviewWebviewConfig => {
+  const scope = resolvePartitionScope(input?.environmentId ?? "default", input?.profileId, input?.incognito);
+  return {
+    partition: scope.partition,
+    webPreferences: PREVIEW_WEBVIEW_PREFERENCES,
+    ...(scope.incognito ? { incognito: true } : {}),
+  };
+};
+
+interface PreviewIpcPorts {
+  readonly sessions?: PreviewSessionsIpcPort | undefined;
+  readonly downloads?: PreviewDownloadsIpcPort | undefined;
+  readonly passkeys?: PreviewPasskeysIpcPort | undefined;
+}
 
 const handlers = (
   manager: PreviewManager,
+  ports: PreviewIpcPorts,
 ): ReadonlyArray<readonly [channel: string, handle: (payload: unknown) => unknown]> => {
   const tabMethod = (channel: string, invoke: (tabId: string) => Promise<void>) =>
     [channel, (payload: unknown) => invoke(tabIdOf(channel, record(channel, payload)))] as const;
@@ -305,15 +389,69 @@ const handlers = (
     ],
     [
       Channels.PREVIEW_GET_CONFIG_CHANNEL,
-      (payload) => {
+      async (payload) => {
         const channel = Channels.PREVIEW_GET_CONFIG_CHANNEL;
         const input = record(channel, payload);
-        // v1 EnvironmentId / BrowserProfileId: GOAT 2 has one browser profile, so both are checked and unused.
-        if (typeof input["environmentId"] !== "string" || input["environmentId"].trim().length === 0)
+        const environmentId = input["environmentId"];
+        if (typeof environmentId !== "string" || environmentId.trim().length === 0)
           throw new PreviewIpcPayloadError(channel, "environmentId must be a non-empty string");
-        if (input["profileId"] !== undefined && typeof input["profileId"] !== "string")
+        const profileId = input["profileId"];
+        if (profileId !== undefined && typeof profileId !== "string")
           throw new PreviewIpcPayloadError(channel, "profileId must be a string");
-        return previewWebviewConfig();
+        const incognito = input["incognito"];
+        if (incognito !== undefined && typeof incognito !== "boolean")
+          throw new PreviewIpcPayloadError(channel, "incognito must be a boolean");
+        // Ensure the partition session and its permission/download/UA handlers exist before `<webview>` attaches.
+        if (!ports.sessions) throw new Error("Browser sessions are unavailable");
+        await ports.sessions.getSession({ environmentId, profileId, incognito });
+        return previewWebviewConfig({ environmentId, profileId, incognito });
+      },
+    ],
+    [
+      Channels.PREVIEW_CLEAR_COOKIES_CHANNEL,
+      async (payload) => {
+        const input = decodeClearData(Channels.PREVIEW_CLEAR_COOKIES_CHANNEL, payload);
+        if (ports.sessions === undefined) throw new Error("Browser sessions are unavailable");
+        const partitions = await resolveClearPartitions(ports.sessions, input);
+        await ports.sessions.clearCookies(partitions);
+      },
+    ],
+    [
+      Channels.PREVIEW_CLEAR_CACHE_CHANNEL,
+      async (payload) => {
+        const input = decodeClearData(Channels.PREVIEW_CLEAR_CACHE_CHANNEL, payload);
+        if (ports.sessions === undefined) throw new Error("Browser sessions are unavailable");
+        const partitions = await resolveClearPartitions(ports.sessions, input);
+        await ports.sessions.clearCache(partitions);
+      },
+    ],
+    [
+      Channels.PREVIEW_DOWNLOADS_LIST_CHANNEL,
+      (payload) => {
+        if (payload !== undefined) {
+          throw new PreviewIpcPayloadError(Channels.PREVIEW_DOWNLOADS_LIST_CHANNEL, "expected no payload");
+        }
+        if (!ports.downloads) throw new Error("Browser downloads are unavailable");
+        return [...ports.downloads.listDownloads()];
+      },
+    ],
+    [
+      Channels.PREVIEW_DOWNLOAD_CANCEL_CHANNEL,
+      (payload) => {
+        const downloadId = decodeDownloadId(Channels.PREVIEW_DOWNLOAD_CANCEL_CHANNEL, payload);
+        if (!ports.downloads) throw new Error("Browser downloads are unavailable");
+        return ports.downloads.cancelDownload(downloadId);
+      },
+    ],
+    [
+      Channels.PREVIEW_PASSKEYS_STATUS_CHANNEL,
+      async (payload) => {
+        if (payload !== undefined) {
+          throw new PreviewIpcPayloadError(Channels.PREVIEW_PASSKEYS_STATUS_CHANNEL, "expected no payload");
+        }
+        return ports.passkeys
+          ? await ports.passkeys.status()
+          : { configured: false, bridgeEnabled: false, platform: process.platform };
       },
     ],
     ...annotationHandlers(manager, (channel, problem) => new PreviewIpcPayloadError(channel, problem)),
@@ -353,9 +491,16 @@ export const installPreviewIpc = (input: {
   readonly ipcMain: PreviewIpcMain;
   readonly manager: PreviewManager;
   readonly isTrustedAppFrame: (event: PreviewIpcEvent) => boolean;
+  readonly sessions?: PreviewSessionsIpcPort | undefined;
+  readonly downloads?: PreviewDownloadsIpcPort | undefined;
+  readonly passkeys?: PreviewPasskeysIpcPort | undefined;
   readonly log?: (line: string) => void;
 }): (() => void) => {
-  const registered = handlers(input.manager);
+  const registered = handlers(input.manager, {
+    sessions: input.sessions,
+    downloads: input.downloads,
+    passkeys: input.passkeys,
+  });
   for (const [channel, handle] of registered) {
     input.ipcMain.removeHandler(channel);
     input.ipcMain.handle(channel, async (event, payload) => {
@@ -364,8 +509,8 @@ export const installPreviewIpc = (input: {
         input.log?.(`preview ipc refused ${channel}: ${reason}`);
         throw new DesktopIpcSenderRefusedError({ channel, reason });
       }
-      // getPreviewConfig, captureScreenshot, startRecording (a failure) and saveRecording answer with a value; every
-      // other method resolves to undefined (v1 Schema.Void).
+      // getPreviewConfig, captureScreenshot, startRecording (a failure), saveRecording, downloads and passkeys status
+      // answer with a value; every other method resolves to undefined (v1 Schema.Void).
       return await handle(payload);
     });
   }
@@ -374,10 +519,13 @@ export const installPreviewIpc = (input: {
   };
 };
 
-/** v1 installPreviewEventForwarding (state changes, open-link requests, recording inputs; GOAT 2 recording private). */
+/** v1 installPreviewEventForwarding (state changes, open-link requests, recording inputs; GOAT 2 recording private & downloads). */
 export const installPreviewEventForwarding = (
   manager: PreviewManager,
   send: (channel: string, ...args: ReadonlyArray<unknown>) => void,
+  options?: {
+    readonly downloads?: Pick<PreviewDownloadsIpcPort, "onUpdate"> | undefined;
+  },
 ): (() => void) => {
   const offState = manager.subscribeStateChanges((tabId, state) =>
     send(Channels.PREVIEW_STATE_CHANGE_CHANNEL, tabId, state),
@@ -392,6 +540,9 @@ export const installPreviewEventForwarding = (
     send(Channels.PREVIEW_FIND_RESULT_CHANNEL, event),
   );
   const offAnnotation = installAnnotationEventForwarding(manager, send);
+  const offDownloadUpdate = options?.downloads?.onUpdate((record) =>
+    send(Channels.PREVIEW_DOWNLOAD_UPDATE_CHANNEL, record),
+  );
   return () => {
     offState();
     offOpenLink();
@@ -400,5 +551,6 @@ export const installPreviewEventForwarding = (
     offRecordingPrivate();
     offFindResult();
     offAnnotation();
+    offDownloadUpdate?.();
   };
 };

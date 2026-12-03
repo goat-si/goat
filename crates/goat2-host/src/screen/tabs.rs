@@ -238,6 +238,48 @@ pub(super) struct TabCallCtx<'a> {
     pub binding_hints: &'a super::ScreenBindingHints,
 }
 
+/// Attach only to an authoritative page URL returned by a desktop page read or tab selection.
+/// Navigation returns a dispatch receipt and generic verification evidence, not a destination;
+/// defer delivery until a later read rather than trusting the requested URL or redirect target.
+pub(super) fn prepare_site_note<'a>(
+    store: &'a super::site_notes::SiteNotesStore,
+    thread: &str,
+    method: TabMethod,
+    body: &mut Value,
+    limit: usize,
+) -> Option<super::site_notes::Delivery<'a>> {
+    if !matches!(
+        method,
+        TabMethod::Open
+            | TabMethod::SelectTab
+            | TabMethod::Observe
+            | TabMethod::ReadPage
+            | TabMethod::Status
+    ) {
+        return None;
+    }
+    let result = body.get_mut("result")?;
+    let value = result.get("v")?;
+    let url = if matches!(method, TabMethod::Open | TabMethod::SelectTab) {
+        value.get("tab").and_then(|t| t.get("url"))
+    } else {
+        value.get("url")
+    }?
+    .as_str()?
+    .to_owned();
+    let delivery = store.reserve_delivery(thread, &url)?;
+    let value = result.get_mut("v")?.as_object_mut()?;
+    if value.contains_key("siteNote") {
+        return None;
+    }
+    value.insert("siteNote".into(), json!(&delivery.text));
+    if json_byte_len(result) > limit {
+        result.get_mut("v")?.as_object_mut()?.remove("siteNote");
+        return None;
+    }
+    Some(delivery)
+}
+
 fn tab_cursor_ref(ctx: &TabCallCtx<'_>, tab_ref: &ScreenTabRef) -> ScreenTargetRef {
     ScreenTargetRef {
         thread_id: goat2_contracts::ThreadId::new(ctx.thread),
@@ -3619,6 +3661,117 @@ mod tests {
     use crate::screen::relay::fake::{EPOCH, FakeDesktop, tab};
     use crate::screen::relay::{TabPort, TabRelay};
     use crate::screen::supervisor::Supervisor;
+
+    #[test]
+    fn site_note_budget_counts_receipts_and_dropped_reservation_retries() {
+        use crate::screen::site_notes::SiteNotesStore;
+        let store = SiteNotesStore::new();
+        let mut body = json!({"result":{"v":{"url":"https://github.com/repo"},"c":"confirmed","e":{"detail":"evidence"}}});
+        let original = body.clone();
+        let limit = serde_json::to_vec(&body["result"]).unwrap().len();
+        assert!(
+            super::prepare_site_note(&store, "t", super::TabMethod::Status, &mut body, limit)
+                .is_none()
+        );
+        assert_eq!(body, original);
+        let pending =
+            super::prepare_site_note(&store, "t", super::TabMethod::Status, &mut body, 4096)
+                .unwrap();
+        let mut concurrent = original.clone();
+        assert!(
+            super::prepare_site_note(&store, "t", super::TabMethod::Status, &mut concurrent, 4096)
+                .is_none()
+        );
+        drop(pending);
+        let pending =
+            super::prepare_site_note(&store, "t", super::TabMethod::Status, &mut concurrent, 4096)
+                .unwrap();
+        pending.commit();
+        let mut again = original;
+        assert!(
+            super::prepare_site_note(&store, "t", super::TabMethod::Status, &mut again, 4096)
+                .is_none()
+        );
+        assert_eq!(concurrent["result"]["e"]["detail"], "evidence");
+    }
+
+    #[test]
+    fn site_note_uses_returned_page_origin_and_never_fetch_origin() {
+        let store = crate::screen::site_notes::SiteNotesStore::new();
+        let mut fetch = json!({"result":{"v":{"url":"https://github.com/private"}}});
+        assert!(
+            super::prepare_site_note(&store, "t", super::TabMethod::Fetch, &mut fetch, 4096)
+                .is_none()
+        );
+        assert!(!store.has_touched("t", "https://github.com"));
+        let mut redirect = json!({"result":{"v":{"url":"https://www.youtube.com/"}}});
+        assert!(
+            super::prepare_site_note(&store, "t", super::TabMethod::Status, &mut redirect, 4096)
+                .is_some()
+        );
+        assert!(!store.has_touched("t", "https://github.com"));
+        assert!(store.has_touched("t", "https://www.youtube.com"));
+    }
+
+    #[test]
+    fn navigation_receipt_defers_site_note_until_actual_page_read() {
+        let store = crate::screen::site_notes::SiteNotesStore::new();
+        // ScreenTabVerify attaches generic evidence to the dispatch receipt; the host moves
+        // it into c/e and does not receive a destination URL from navigation.
+        let mut value =
+            json!({"_verification":{"verdict":"confirmed","evidence":["observed:url_changed"]}});
+        let (verdict, evidence) =
+            super::classify_browser_action_outcome(super::TabMethod::Navigate, &mut value);
+        let mut navigation = json!({"result":{"v":value,"c":verdict.unwrap(),"e":evidence}});
+        let original = navigation.clone();
+        assert!(
+            super::prepare_site_note(
+                &store,
+                "t",
+                super::TabMethod::Navigate,
+                &mut navigation,
+                4096
+            )
+            .is_none()
+        );
+        assert_eq!(navigation, original);
+        assert!(!store.has_touched("t", "https://github.com"));
+        assert!(!store.has_touched("t", "https://www.youtube.com"));
+
+        // Even an unexpected URL in a navigation value must not authorize the requested origin.
+        navigation["result"]["v"]["url"] = json!("https://github.com/requested");
+        assert!(
+            super::prepare_site_note(
+                &store,
+                "t",
+                super::TabMethod::Navigate,
+                &mut navigation,
+                4096
+            )
+            .is_none()
+        );
+        assert!(!store.has_touched("t", "https://github.com"));
+
+        // A subsequent desktop status read identifies the actual redirected page.
+        let mut status = json!({"result":{"v":{"url":"https://www.youtube.com/redirected","navPhase":"loaded"}}});
+        let pending =
+            super::prepare_site_note(&store, "t", super::TabMethod::Status, &mut status, 4096)
+                .unwrap();
+        assert!(
+            status["result"]["v"]["siteNote"]
+                .as_str()
+                .unwrap()
+                .contains("https://www.youtube.com")
+        );
+        assert!(!store.has_touched("t", "https://github.com"));
+        assert!(store.has_touched("t", "https://www.youtube.com"));
+        pending.commit();
+        let mut again = json!({"result":{"v":{"url":"https://www.youtube.com/redirected"}}});
+        assert!(
+            super::prepare_site_note(&store, "t", super::TabMethod::Status, &mut again, 4096)
+                .is_none()
+        );
+    }
     use base64::Engine as _;
     use goat2_contracts::screen_relay::{
         ScreenRelayRequestId, ScreenRelayValue, ScreenTabOutcome, ScreenTabReceipt,

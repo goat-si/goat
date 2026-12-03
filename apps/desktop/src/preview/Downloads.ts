@@ -1,0 +1,480 @@
+// Electron `will-download` manager for the desktop preview browser (GOAT 2 Wave 2 Lane W2-H: S2-12).
+// Pure TypeScript with injectable filesystem/clock ports so every path-sanitization, collision, progress,
+// cancellation, and history-retention rule is unit-testable under `node:test`.
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync } from "node:fs";
+import { extname, join } from "node:path";
+import type { DesktopPreviewDownloadRecord, DesktopPreviewDownloadState } from "./previewContracts.ts";
+
+export const DEFAULT_MAX_COMPLETED_DOWNLOADS = 200;
+export const DEFAULT_MAX_CONCURRENT_PER_WEB_CONTENTS = 3;
+export const DEFAULT_MAX_GLOBAL_ACTIVE_DOWNLOADS = 16;
+export const DEFAULT_MAX_DOWNLOADS_PER_WINDOW = 10;
+export const DEFAULT_RATE_WINDOW_MS = 60_000;
+export const DEFAULT_PROGRESS_THROTTLE_MS = 250;
+export const MAX_DOWNLOAD_URL_LENGTH = 2_048;
+const MAX_FILENAME_UTF8_BYTES = 200;
+const MAX_PRESERVED_EXT_UTF8_BYTES = 24;
+const MAX_COLLISION_ATTEMPTS = 1_000;
+const WINDOWS_RESERVED_BASENAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+
+export interface DownloadWebContentsLike {
+  readonly id: number;
+}
+
+export interface DownloadItemLike {
+  getURL(): string;
+  getFilename(): string;
+  getMimeType(): string;
+  getSavePath(): string;
+  setSavePath(path: string): void;
+  getTotalBytes(): number;
+  getReceivedBytes(): number;
+  getState(): DesktopPreviewDownloadState;
+  cancel(): void;
+  on(event: "updated", listener: (event: unknown, state: "progressing" | "interrupted") => void): unknown;
+  off(event: "updated", listener: (event: unknown, state: "progressing" | "interrupted") => void): unknown;
+  once(
+    event: "done",
+    listener: (event: unknown, state: "completed" | "cancelled" | "interrupted") => void,
+  ): unknown;
+  off(
+    event: "done",
+    listener: (event: unknown, state: "completed" | "cancelled" | "interrupted") => void,
+  ): unknown;
+}
+
+export interface DownloadSessionLike {
+  on(
+    event: "will-download",
+    listener: (event: unknown, item: DownloadItemLike, webContents: DownloadWebContentsLike) => void,
+  ): unknown;
+  off(
+    event: "will-download",
+    listener: (event: unknown, item: DownloadItemLike, webContents: DownloadWebContentsLike) => void,
+  ): unknown;
+}
+
+export type DownloadSaveDecision =
+  | { readonly mode: "dialog" }
+  | { readonly mode: "auto"; readonly dir: string }
+  | { readonly mode: "cancel"; readonly reason: string };
+
+export interface DownloadSaveContext {
+  readonly webContents: DownloadWebContentsLike;
+  readonly filename: string;
+  readonly url: string;
+}
+
+export interface BrowserDownloadManagerDeps {
+  /**
+   * Optional save-target policy. Defaults to `{ mode: "dialog" }` (preserving Electron's native
+   * Save dialog so untrusted pages cannot silently write into `~/Downloads` without consent).
+   */
+  readonly resolveSaveTarget?: (context: DownloadSaveContext) => DownloadSaveDecision;
+  readonly getDownloadsDir?: () => string;
+  readonly pathExists?: (filePath: string) => boolean;
+  readonly mkdir?: (dir: string) => void;
+  readonly now?: () => number;
+  readonly maxCompletedHistory?: number;
+  readonly maxConcurrentPerWebContents?: number;
+  readonly maxGlobalActive?: number;
+  readonly maxDownloadsPerWindow?: number;
+  readonly rateWindowMs?: number;
+  readonly progressThrottleMs?: number;
+  readonly log?: (line: string) => void;
+}
+
+export interface BrowserDownloadManager {
+  readonly installOnSession: (session: DownloadSessionLike) => void;
+  readonly listDownloads: () => ReadonlyArray<DesktopPreviewDownloadRecord>;
+  readonly getDownload: (id: string) => DesktopPreviewDownloadRecord | undefined;
+  readonly cancelDownload: (id: string) => boolean;
+  readonly onUpdate: (listener: (record: DesktopPreviewDownloadRecord) => void) => () => void;
+  readonly dispose: () => void;
+}
+
+const utf8ByteLength = (value: string): number => Buffer.byteLength(value, "utf8");
+
+/** Slices `value` to at most `maxBytes` UTF-8 bytes without splitting multi-byte code points or surrogate pairs. */
+const sliceUtf8Bytes = (value: string, maxBytes: number): string => {
+  if (maxBytes <= 0 || value.length === 0) return "";
+  if (utf8ByteLength(value) <= maxBytes) return value;
+  let bytes = 0;
+  let end = 0;
+  for (const ch of value) {
+    const chBytes = utf8ByteLength(ch);
+    if (bytes + chBytes > maxBytes) break;
+    bytes += chBytes;
+    end += ch.length;
+  }
+  return value.slice(0, end);
+};
+
+/**
+ * Sanitizes a download URL for in-memory retention and IPC forwarding:
+ * keeps only the scheme for `data:` / `blob:` URLs (avoiding multi-MB base64 payloads)
+ * and caps all other URLs at `MAX_DOWNLOAD_URL_LENGTH` characters.
+ */
+export const sanitizeDownloadUrl = (raw: string): string => {
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f]/g, "").trim();
+  const schemeMatch = /^(data|blob):/i.exec(cleaned);
+  const scheme = schemeMatch?.[1];
+  if (scheme !== undefined) {
+    return `${scheme.toLowerCase()}:`;
+  }
+  if (cleaned.length <= MAX_DOWNLOAD_URL_LENGTH) return cleaned;
+  return `${cleaned.slice(0, MAX_DOWNLOAD_URL_LENGTH - 1)}…`;
+};
+
+/**
+ * Sanitizes a browser-supplied download filename: strips path components (`/` and `\`), control/NUL/bidi
+ * characters, Windows-illegal characters, and leading/trailing dots and spaces; prefixes Windows reserved
+ * device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`); prevents `..` traversal;
+ * caps length by UTF-8 bytes (safe for 255-byte filesystems with CJK/emoji) while preserving the file
+ * extension; falls back to `"download"` if empty.
+ */
+export const sanitizeDownloadFilename = (raw: string): string => {
+  const withoutTrailingSep = raw.replace(/[\\/]+$/g, "");
+  const segments = withoutTrailingSep.split(/[\\/]/);
+  const base = segments[segments.length - 1] ?? "";
+  let cleaned = base
+    .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, "")
+    .replace(/[<>:"|?*]/g, "_")
+    .replace(/^[.\s]+/, "")
+    .replace(/[.\s]+$/, "");
+
+  if (cleaned.length === 0 || cleaned === "." || cleaned === "..") {
+    return "download";
+  }
+
+  const firstDot = cleaned.indexOf(".");
+  const baseStem = firstDot > 0 ? cleaned.slice(0, firstDot) : cleaned;
+  if (WINDOWS_RESERVED_BASENAME_RE.test(baseStem)) {
+    cleaned = `_${cleaned}`;
+  }
+
+  if (utf8ByteLength(cleaned) > MAX_FILENAME_UTF8_BYTES) {
+    const dot = cleaned.lastIndexOf(".");
+    const ext = dot > 0 ? cleaned.slice(dot) : "";
+    const extBytes = utf8ByteLength(ext);
+    if (extBytes > 0 && extBytes <= MAX_PRESERVED_EXT_UTF8_BYTES && extBytes < MAX_FILENAME_UTF8_BYTES) {
+      const stem = sliceUtf8Bytes(cleaned.slice(0, dot), MAX_FILENAME_UTF8_BYTES - extBytes).replace(
+        /[.\s]+$/,
+        "",
+      );
+      cleaned = `${stem.length > 0 ? stem : "download"}${ext}`;
+    } else {
+      cleaned = sliceUtf8Bytes(cleaned, MAX_FILENAME_UTF8_BYTES).replace(/[.\s]+$/, "") || "download";
+    }
+  }
+
+  return cleaned;
+};
+
+/**
+ * Picks a non-colliding path inside `dir` for `filename` (`report.pdf` -> `report (1).pdf`, etc.),
+ * falling back to a random UUID suffix after a bounded number of collision checks.
+ */
+export const resolveUniqueSavePath = (
+  dir: string,
+  filename: string,
+  exists: (filePath: string) => boolean,
+): string => {
+  const safeName = sanitizeDownloadFilename(filename);
+  const initial = join(dir, safeName);
+  if (!exists(initial)) return initial;
+
+  const ext = extname(safeName);
+  const hasExt = ext.length > 0 && ext.length < safeName.length;
+  const stem = hasExt ? safeName.slice(0, safeName.length - ext.length) : safeName;
+  const suffix = hasExt ? ext : "";
+
+  for (let index = 1; index <= MAX_COLLISION_ATTEMPTS; index += 1) {
+    const candidate = join(dir, `${stem} (${index})${suffix}`);
+    if (!exists(candidate)) return candidate;
+  }
+
+  return join(dir, `${stem}-${randomUUID().slice(0, 8)}${suffix}`);
+};
+
+interface ActiveDownloadEntry {
+  readonly item: DownloadItemLike;
+  readonly savePath: string;
+  readonly webContentsId: number | null;
+  readonly detach: () => void;
+}
+
+export function createBrowserDownloadManager(deps: BrowserDownloadManagerDeps = {}): BrowserDownloadManager {
+  const pathExists = deps.pathExists ?? existsSync;
+  const mkdir =
+    deps.mkdir ??
+    ((dir: string) => {
+      mkdirSync(dir, { recursive: true });
+    });
+  const now = deps.now ?? (() => Date.now());
+  const maxCompletedHistory = Math.max(1, deps.maxCompletedHistory ?? DEFAULT_MAX_COMPLETED_DOWNLOADS);
+  const maxConcurrentPerWebContents = Math.max(
+    1,
+    deps.maxConcurrentPerWebContents ?? DEFAULT_MAX_CONCURRENT_PER_WEB_CONTENTS,
+  );
+  const maxGlobalActive = Math.max(1, deps.maxGlobalActive ?? DEFAULT_MAX_GLOBAL_ACTIVE_DOWNLOADS);
+  const maxDownloadsPerWindow = Math.max(1, deps.maxDownloadsPerWindow ?? DEFAULT_MAX_DOWNLOADS_PER_WINDOW);
+  const rateWindowMs = Math.max(1_000, deps.rateWindowMs ?? DEFAULT_RATE_WINDOW_MS);
+  const progressThrottleMs = Math.max(0, deps.progressThrottleMs ?? DEFAULT_PROGRESS_THROTTLE_MS);
+  const resolveSaveTarget = deps.resolveSaveTarget ?? ((): DownloadSaveDecision => ({ mode: "dialog" }));
+
+  let disposed = false;
+  const installedSessions = new WeakSet<DownloadSessionLike>();
+  const sessionCleanups = new Set<() => void>();
+  const records = new Map<string, DesktopPreviewDownloadRecord>();
+  const activeDownloads = new Map<string, ActiveDownloadEntry>();
+  const reservedPaths = new Set<string>();
+  const recentStartsByContents = new Map<number, Array<number>>();
+  const listeners = new Set<(record: DesktopPreviewDownloadRecord) => void>();
+
+  const activeCountForContents = (webContentsId: number): number => {
+    let count = 0;
+    for (const active of activeDownloads.values()) {
+      if (active.webContentsId === webContentsId) count += 1;
+    }
+    return count;
+  };
+
+  const checkAndRecordRateLimit = (webContentsId: number | null, timestamp: number): string | null => {
+    if (activeDownloads.size >= maxGlobalActive) {
+      return `global active download cap (${maxGlobalActive}) reached`;
+    }
+    if (webContentsId === null) return null;
+    if (activeCountForContents(webContentsId) >= maxConcurrentPerWebContents) {
+      return `per-tab concurrent download cap (${maxConcurrentPerWebContents}) reached`;
+    }
+    const cutoff = timestamp - rateWindowMs;
+    const recent = (recentStartsByContents.get(webContentsId) ?? []).filter((t) => t > cutoff);
+    if (recent.length >= maxDownloadsPerWindow) {
+      recentStartsByContents.set(webContentsId, recent);
+      return `per-tab download rate limit (${maxDownloadsPerWindow}/${rateWindowMs}ms) reached`;
+    }
+    recent.push(timestamp);
+    recentStartsByContents.set(webContentsId, recent);
+    // Keep the rate-limit map bounded across closed tabs.
+    if (recentStartsByContents.size > 256) {
+      for (const [key, times] of recentStartsByContents) {
+        if (times.every((t) => t <= cutoff)) recentStartsByContents.delete(key);
+      }
+    }
+    return null;
+  };
+
+  const emit = (record: DesktopPreviewDownloadRecord): void => {
+    for (const listener of [...listeners]) {
+      try {
+        listener(record);
+      } catch (error) {
+        deps.log?.(`download listener error: ${String(error)}`);
+      }
+    }
+  };
+
+  const pruneCompletedHistory = (): void => {
+    let terminalCount = 0;
+    for (const [id, record] of records) {
+      if (!activeDownloads.has(id) && record.state !== "progressing") {
+        terminalCount += 1;
+      }
+    }
+    if (terminalCount <= maxCompletedHistory) return;
+    let toRemove = terminalCount - maxCompletedHistory;
+    for (const [id, record] of records) {
+      if (toRemove <= 0) break;
+      if (activeDownloads.has(id) || record.state === "progressing") continue;
+      records.delete(id);
+      toRemove -= 1;
+    }
+  };
+
+  const finalizeDownload = (
+    id: string,
+    terminalState: "completed" | "cancelled" | "interrupted",
+  ): DesktopPreviewDownloadRecord | undefined => {
+    const active = activeDownloads.get(id);
+    if (active !== undefined) {
+      active.detach();
+      activeDownloads.delete(id);
+      reservedPaths.delete(active.savePath);
+    }
+    const current = records.get(id);
+    if (current === undefined) return undefined;
+    const updated: DesktopPreviewDownloadRecord = {
+      ...current,
+      receivedBytes: active ? active.item.getReceivedBytes() : current.receivedBytes,
+      totalBytes: active ? active.item.getTotalBytes() : current.totalBytes,
+      savePath: (active ? active.item.getSavePath() : "") || current.savePath,
+      state: terminalState,
+      completedAt: now(),
+    };
+    records.set(id, updated);
+    pruneCompletedHistory();
+    emit(updated);
+    return updated;
+  };
+
+  const installOnSession = (session: DownloadSessionLike): void => {
+    if (disposed || installedSessions.has(session)) return;
+    installedSessions.add(session);
+
+    const onWillDownload = (
+      _event: unknown,
+      item: DownloadItemLike,
+      webContents: DownloadWebContentsLike,
+    ): void => {
+      if (disposed) return;
+      const webContentsId = typeof webContents?.id === "number" ? webContents.id : null;
+      const startedAt = now();
+      const limitReason = checkAndRecordRateLimit(webContentsId, startedAt);
+      if (limitReason !== null) {
+        deps.log?.(`download refused (${limitReason}): ${sanitizeDownloadFilename(item.getFilename())}`);
+        item.cancel();
+        return;
+      }
+
+      const id = randomUUID();
+      const filename = sanitizeDownloadFilename(item.getFilename());
+      const url = sanitizeDownloadUrl(item.getURL());
+      let savePath = item.getSavePath();
+      if (savePath.length === 0) {
+        const decision = resolveSaveTarget({ webContents, filename, url });
+        if (decision.mode === "cancel") {
+          deps.log?.(`download cancelled by policy (${decision.reason}): ${filename}`);
+          item.cancel();
+          return;
+        }
+        if (decision.mode === "auto") {
+          const targetDir = decision.dir || deps.getDownloadsDir?.() || "";
+          if (targetDir.length === 0) {
+            deps.log?.(`download cancelled: empty auto-save directory for ${filename}`);
+            item.cancel();
+            return;
+          }
+          try {
+            mkdir(targetDir);
+          } catch (error) {
+            deps.log?.(`download directory creation failed (${targetDir}): ${String(error)}`);
+          }
+          savePath = resolveUniqueSavePath(
+            targetDir,
+            filename,
+            (candidate) => reservedPaths.has(candidate) || pathExists(candidate),
+          );
+          reservedPaths.add(savePath);
+          item.setSavePath(savePath);
+        }
+        // mode === "dialog": leave savePath unset so Electron prompts the user with its native Save dialog.
+      }
+
+      const initial: DesktopPreviewDownloadRecord = {
+        id,
+        url,
+        filename,
+        mimeType: item.getMimeType(),
+        savePath,
+        totalBytes: item.getTotalBytes(),
+        receivedBytes: item.getReceivedBytes(),
+        state: "progressing",
+        startedAt,
+        completedAt: null,
+        webContentsId,
+      };
+      records.set(id, initial);
+
+      let lastEmittedAt = startedAt;
+      const onUpdated = (_updateEvent: unknown, state: "progressing" | "interrupted"): void => {
+        if (disposed || !activeDownloads.has(id)) return;
+        const current = records.get(id);
+        if (current === undefined) return;
+        const nextState = state === "interrupted" ? "interrupted" : "progressing";
+        const nextSavePath = item.getSavePath() || current.savePath;
+        const updated: DesktopPreviewDownloadRecord = {
+          ...current,
+          receivedBytes: item.getReceivedBytes(),
+          totalBytes: item.getTotalBytes(),
+          savePath: nextSavePath,
+          state: nextState,
+        };
+        records.set(id, updated);
+        const timestamp = now();
+        const significantChange = nextState !== current.state || nextSavePath !== current.savePath;
+        if (significantChange || progressThrottleMs === 0 || timestamp - lastEmittedAt >= progressThrottleMs) {
+          lastEmittedAt = timestamp;
+          emit(updated);
+        }
+      };
+
+      const onDone = (_doneEvent: unknown, state: "completed" | "cancelled" | "interrupted"): void => {
+        if (disposed || !activeDownloads.has(id)) return;
+        finalizeDownload(id, state);
+      };
+
+      const detach = (): void => {
+        item.off("updated", onUpdated);
+        item.off("done", onDone);
+      };
+
+      activeDownloads.set(id, { item, savePath, webContentsId, detach });
+      item.on("updated", onUpdated);
+      item.once("done", onDone);
+      emit(initial);
+    };
+
+    session.on("will-download", onWillDownload);
+    sessionCleanups.add(() => {
+      session.off("will-download", onWillDownload);
+    });
+  };
+
+  const cancelDownload = (id: string): boolean => {
+    const active = activeDownloads.get(id);
+    const current = records.get(id);
+    if (active === undefined || current === undefined || current.state !== "progressing") {
+      return false;
+    }
+    active.item.cancel();
+    // If `item.cancel()` did not synchronously trigger `"done"`, finalize immediately and detach listeners.
+    if (activeDownloads.has(id)) {
+      finalizeDownload(id, "cancelled");
+    }
+    return true;
+  };
+
+  const onUpdate = (listener: (record: DesktopPreviewDownloadRecord) => void): (() => void) => {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  };
+
+  const dispose = (): void => {
+    if (disposed) return;
+    disposed = true;
+    for (const cleanup of sessionCleanups) {
+      cleanup();
+    }
+    sessionCleanups.clear();
+    for (const active of activeDownloads.values()) {
+      active.detach();
+    }
+    activeDownloads.clear();
+    reservedPaths.clear();
+    recentStartsByContents.clear();
+    listeners.clear();
+  };
+
+  return {
+    installOnSession,
+    listDownloads: () => [...records.values()],
+    getDownload: (id) => records.get(id),
+    cancelDownload,
+    onUpdate,
+    dispose,
+  };
+}

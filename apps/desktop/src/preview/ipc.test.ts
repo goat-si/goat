@@ -2,10 +2,11 @@
 // check, v1's payload checks, and event forwarding.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { installPreviewEventForwarding, installPreviewIpc, type PreviewIpcEvent } from "./ipc.ts";
+import { installPreviewEventForwarding, installPreviewIpc, type PreviewIpcEvent, type PreviewSessionsIpcPort, type PreviewDownloadsIpcPort } from "./ipc.ts";
+import { resolvePartitionScope } from "./BrowserSession.ts";
 import { calls, makeTestManager, makeTestPreviewWebContents } from "../test-fixtures/previewTestkit.ts";
 
-const setup = () => {
+const setup = (withSessions = true, ports?: { sessions?: PreviewSessionsIpcPort; downloads?: PreviewDownloadsIpcPort }) => {
   const { manager, setFromId } = makeTestManager();
   const mainFrame = { parent: null, url: "goat2-dev://app/" };
   const appContents = { isDestroyed: () => false, mainFrame };
@@ -23,6 +24,8 @@ const setup = () => {
   const uninstall = installPreviewIpc({
     ipcMain,
     manager,
+    ...(withSessions ? { sessions: { getSession: async () => ({}), clearCookies: async () => {}, clearCache: async () => {} } } : {}),
+    ...ports,
     isTrustedAppFrame: (event) => event.senderFrame?.url.startsWith("goat2-dev://app") === true,
   });
   const invoke = (channel: string, payload: unknown, event: PreviewIpcEvent = { sender: appContents, senderFrame: mainFrame } as never) =>
@@ -52,7 +55,7 @@ describe("preview ipc", () => {
     await assert.rejects(invoke("desktop:preview-create-tab", { tabId: "t" }), { ...refused, reason: "not-app-origin" });
   });
 
-  it("checks payloads as v1's schemas did and returns the one browser partition", async () => {
+  it("checks payloads and prepares browser partitions", async () => {
     const { invoke, setFromId, appContents } = setup();
     const payloadError = { _tag: "PreviewIpcPayloadError" };
     await assert.rejects(invoke("desktop:preview-create-tab", { tabId: " padded " }), payloadError);
@@ -82,6 +85,36 @@ describe("preview ipc", () => {
     await invoke("desktop:preview-zoom-in", { tabId: "tab_1" });
     assert.deepEqual(calls(guest.setZoomFactor).at(-1), [1.5]);
     await assert.rejects(invoke("desktop:preview-go-back", { tabId: "missing" }), { _tag: "PreviewTabNotFoundError" });
+  });
+
+  it("refuses operations when their optional backends are absent", async () => {
+    const { invoke } = setup(false);
+    await assert.rejects(invoke("desktop:preview-get-config", { environmentId: "local" }), /sessions are unavailable/);
+    await assert.rejects(invoke("desktop:preview-clear-cookies", undefined), /sessions are unavailable/);
+    await assert.rejects(invoke("desktop:preview-clear-cache", undefined), /sessions are unavailable/);
+    await assert.rejects(invoke("desktop:preview-downloads-list", undefined), /downloads are unavailable/);
+    await assert.rejects(invoke("desktop:preview-download-cancel", { downloadId: "d" }), /downloads are unavailable/);
+  });
+
+  it("prepares the requested session and routes profile clearing and downloads", async () => {
+    const calls: unknown[] = [];
+    const sessions: PreviewSessionsIpcPort = {
+      getSession: async (input) => { calls.push(input); },
+      clearCookies: async (partitions) => { calls.push(partitions); },
+      clearCache: async (partitions) => { calls.push(partitions); },
+    };
+    const downloads: PreviewDownloadsIpcPort = {
+      listDownloads: () => [], cancelDownload: (id) => { calls.push(id); return true; }, onUpdate: () => () => {},
+    };
+    const { invoke } = setup(true, { sessions, downloads });
+    const input = { environmentId: "local", profileId: "work", incognito: true };
+    const partition = resolvePartitionScope("local", "work", true).partition;
+    assert.equal((await invoke("desktop:preview-get-config", input) as { partition: string }).partition, partition);
+    await invoke("desktop:preview-clear-cookies", input);
+    await invoke("desktop:preview-clear-cache", input);
+    assert.deepEqual(await invoke("desktop:preview-downloads-list", undefined), []);
+    assert.equal(await invoke("desktop:preview-download-cancel", { downloadId: "download-1" }), true);
+    assert.deepEqual(calls, [input, input, [partition], input, [partition], "download-1"]);
   });
 
   // v1 ipc/methods/preview.ts:266-291,507-515 and contracts ipc.ts:1078-1082.

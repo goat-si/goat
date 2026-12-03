@@ -3817,6 +3817,42 @@ impl McpHost for Host {
         }
     }
 
+    async fn site_note_read(
+        &self,
+        caller: &Caller,
+        args: crate::api::SiteNoteReadArgs,
+    ) -> SurfaceResult {
+        let _guard = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(error) => return *error,
+        };
+        match self
+            .site_notes()
+            .read_agent(caller.thread_id.as_str(), &args.origin)
+        {
+            Ok(note) => SurfaceResult::ok(serde_json::json!({"note": note})),
+            Err(error) => site_note_error(error, true),
+        }
+    }
+
+    async fn site_note_write(
+        &self,
+        caller: &Caller,
+        args: crate::api::SiteNoteWriteArgs,
+    ) -> SurfaceResult {
+        let _guard = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(error) => return *error,
+        };
+        match self
+            .site_notes()
+            .write_agent(caller.thread_id.as_str(), &args.origin, &args.text)
+        {
+            Ok(()) => SurfaceResult::ok(serde_json::json!({"ok": true})),
+            Err(error) => site_note_error(error, false),
+        }
+    }
+
     async fn thread_start(&self, caller: &Caller, args: ThreadStartMcpInput) -> SurfaceResult {
         if args.mode == Some(StartMode::Wait)
             && crate::mcp::code_run::current_active_code_cell().is_some()
@@ -8829,6 +8865,18 @@ pub(crate) fn render_permits() -> &'static std::sync::Arc<tokio::sync::Semaphore
     })
 }
 
+fn site_note_error(error: crate::screen::site_notes::SiteNoteError, read: bool) -> SurfaceResult {
+    use crate::screen::site_notes::SiteNoteError;
+    let reason = error.code();
+    let (code, message) = match error {
+        SiteNoteError::Storage(_) => (ErrorCode::Unavailable, "Site note storage failed.".to_owned()),
+        SiteNoteError::Untouched if read => (ErrorCode::InvalidRequest, "Site notes are readable only for sites this thread has opened.".to_owned()),
+        SiteNoteError::Secret => (ErrorCode::InvalidRequest, "Do not save secrets in site notes; use tab.fillSecret in goat_screen_run or handoff.create for secrets.".to_owned()),
+        _ => (ErrorCode::InvalidRequest, format!("Site note rejected: {reason}.")),
+    };
+    SurfaceResult::err(code, reason, message, false)
+}
+
 #[cfg(test)]
 mod handoff_tests {
     use std::sync::Arc;
@@ -8849,6 +8897,61 @@ mod handoff_tests {
 
     fn test_host() -> (tempfile::TempDir, Host, ThreadId, Caller) {
         test_host_with_app(None)
+    }
+
+    #[tokio::test]
+    async fn site_note_agent_api_enforces_visit_and_returns_v1_shapes() {
+        use crate::api::{SiteNoteReadArgs, SiteNoteWriteArgs};
+        use serde_json::json;
+        let (_dir, host, thread, caller) = test_host();
+        let read = |origin: &str| SiteNoteReadArgs {
+            origin: origin.into(),
+        };
+        let write = |origin: &str, text: &str| SiteNoteWriteArgs {
+            origin: origin.into(),
+            text: text.into(),
+        };
+        let origin = "https://example.test";
+        assert!(
+            matches!(host.site_note_read(&caller, read(origin)).await, SurfaceResult::Error { error } if error.reason == "untouched")
+        );
+        assert!(
+            matches!(host.site_note_write(&caller, write(origin, "guide")).await, SurfaceResult::Error { error } if error.reason == "untouched")
+        );
+        host.site_notes()
+            .peek_delivery(thread.as_str(), "https://example.test/page");
+        assert!(
+            matches!(host.site_note_read(&caller, read(origin)).await, SurfaceResult::Ok { value, .. } if value == json!({"note":null}))
+        );
+        assert!(
+            matches!(host.site_note_write(&caller, write(origin, "password: hunter2")).await, SurfaceResult::Error { error } if error.reason == "secret")
+        );
+        assert!(
+            matches!(host.site_note_write(&caller, write(origin, &"x".repeat(1025))).await, SurfaceResult::Error { error } if error.reason == "too_large")
+        );
+        assert!(
+            matches!(host.site_note_write(&caller, write("file:///etc/passwd", "guide")).await, SurfaceResult::Error { error } if error.reason == "invalid_origin")
+        );
+        assert!(
+            matches!(host.site_note_write(&caller, write("https://EXAMPLE.test:443/path", "guide")).await, SurfaceResult::Ok { value, .. } if value == json!({"ok":true}))
+        );
+        assert!(
+            matches!(host.site_note_read(&caller, read(origin)).await, SurfaceResult::Ok { value, .. } if value["note"]["origin"] == origin && value["note"]["text"] == "guide" && value["note"]["author"] == "agent" && value["note"]["updatedAt"].is_string())
+        );
+        let other = ThreadId::new("site_note_other");
+        let mut other_caller = caller.clone();
+        other_caller.thread_id = other.clone();
+        host.runtime_update(&other, |rt| rt.active_run = Some(caller.run_id.clone()));
+        assert!(
+            matches!(host.site_note_read(&other_caller, read(origin)).await, SurfaceResult::Error { error } if error.reason == "untouched")
+        );
+        assert!(
+            matches!(host.site_note_write(&other_caller, write(origin, "other")).await, SurfaceResult::Error { error } if error.reason == "untouched")
+        );
+        host.runtime_update(&thread, |rt| rt.active_run = None);
+        assert!(
+            matches!(host.site_note_write(&caller, write(origin, "late")).await, SurfaceResult::Error { error } if error.reason == "no_active_run")
+        );
     }
     fn test_host_with_app(
         app_engine: Option<Arc<dyn crate::screen::app_port::AppEngine>>,

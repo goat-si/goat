@@ -214,6 +214,35 @@ export type DesktopPreviewAgentTabRequest =
 export interface DesktopPreviewWebviewConfig {
   partition: string;
   webPreferences: string;
+  incognito?: boolean;
+}
+
+export type DesktopPreviewDownloadState = "progressing" | "completed" | "cancelled" | "interrupted";
+
+export interface DesktopPreviewDownloadRecord {
+  readonly id: string;
+  readonly url: string;
+  readonly filename: string;
+  readonly mimeType: string;
+  readonly savePath: string;
+  readonly totalBytes: number;
+  readonly receivedBytes: number;
+  readonly state: DesktopPreviewDownloadState;
+  readonly startedAt: number;
+  readonly completedAt: number | null;
+  readonly webContentsId: number | null;
+}
+
+export interface DesktopPreviewClearDataInput {
+  readonly environmentId?: string | undefined;
+  readonly profileId?: string | undefined;
+  readonly incognito?: boolean | undefined;
+}
+
+export interface DesktopPreviewPasskeysStatus {
+  readonly configured: boolean;
+  readonly bridgeEnabled: boolean;
+  readonly platform: string;
 }
 
 /** Apply zoom and color scheme at creation to avoid flashing browser defaults. */
@@ -319,7 +348,13 @@ export interface DesktopPreviewBridge {
   findInPage: (input: DesktopPreviewFindInput) => Promise<void>;
   stopFindInPage: (tabId: string) => Promise<void>;
   onFindResult: (listener: (event: DesktopPreviewFindResult) => void) => () => void;
-  getPreviewConfig: (environmentId: string, profileId?: string) => Promise<DesktopPreviewWebviewConfig>;
+  getPreviewConfig: (
+    environmentId: string,
+    profileId?: string,
+    options?: { readonly incognito?: boolean | undefined },
+  ) => Promise<DesktopPreviewWebviewConfig>;
+  clearCookies: (input?: DesktopPreviewClearDataInput) => Promise<void>;
+  clearCache: (input?: DesktopPreviewClearDataInput) => Promise<void>;
   onStateChange: (listener: (tabId: string, state: DesktopPreviewTabState) => void) => () => void;
   onOpenLink: (listener: (event: DesktopPreviewOpenLinkEvent) => void) => () => void;
   /** GOAT 2: the automation port opens or closes an agent Browser tab of a thread (scoped thread key). */
@@ -354,6 +389,14 @@ export interface DesktopPreviewBridge {
     setSendEnabled: (tabId: string, enabled: boolean) => Promise<void>;
     onCaptured: (listener: (event: DesktopPreviewAnnotationCapturedEvent) => void) => () => void;
     onPickStateChange: (listener: (event: DesktopPreviewPickStateEvent) => void) => () => void;
+  };
+  downloads: {
+    list: () => Promise<ReadonlyArray<DesktopPreviewDownloadRecord>>;
+    cancel: (downloadId: string) => Promise<boolean>;
+    onUpdate: (listener: (record: DesktopPreviewDownloadRecord) => void) => () => void;
+  };
+  passkeys: {
+    getStatus: () => Promise<DesktopPreviewPasskeysStatus>;
   };
 }
 

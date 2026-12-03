@@ -123,6 +123,9 @@ import {
   type BrowserPermissionResponseDecision,
 } from "./preview/BrowserPermissions.ts";
 import { installBrowserClientHints } from "./preview/BrowserClientHints.ts";
+import { createBrowserSessionManager } from "./preview/BrowserSession.ts";
+import { createBrowserDownloadManager } from "./preview/Downloads.ts";
+import { createElectronPreviewPasskeys } from "./preview/Passkeys.ts";
 import {
   PREVIEW_CREATE_LOCAL_FILE_URL_CHANNEL,
   PREVIEW_PERMISSION_DOCK_READY_CHANNEL,
@@ -138,7 +141,6 @@ import {
 } from "./preview/LocalPreviewProtocol.ts";
 import { createPreviewManager } from "./preview/Manager.ts";
 import { createScreenRelay, type RelaySocket, type ScreenRelayTarget } from "./screen/ScreenRelay.ts";
-import { GOAT2_BROWSER_PARTITION } from "./preview/previewContracts.ts";
 import { installGuestContextMenu } from "./window/guestContextMenu.ts";
 import {
   inspectorAllowed,
@@ -266,9 +268,10 @@ const log = (line: string) => desktopLog.write(`${new Date().toISOString()} ${li
     log("NODE_OPTIONS asked for a Node inspector: removed for the host and its helpers (no inspector)");
 }
 
-// Lane P3-B: the built-in browser (docs/structure/10_processes.md proposal: main also runs the browser manager, and
-// each open browser tab is one sandboxed <webview> guest with preview/guestPreload.cjs). Guests run only in the
-// one persistent session GOAT2_BROWSER_PARTITION (will-attach-webview refuses every other partition).
+// Lane P3-B / W2-H: the built-in browser (docs/structure/10_processes.md proposal: main also runs the browser
+// manager, and each open browser tab is one sandboxed <webview> guest with preview/guestPreload.cjs). Guests run
+// only in registered BrowserSession partitions (default, profile, or ephemeral incognito; will-attach-webview refuses
+// any unrecognized or unregistered partition).
 const GUEST_PRELOAD = join(HERE, "preview", "guestPreload.cjs");
 const backgroundThrottling = createBackgroundThrottlingController({ log });
 const previewManager = createPreviewManager(
@@ -775,7 +778,11 @@ function createWindow(): BrowserWindow {
   // preload, whatever the element asked for.
   previewManager.setMainWindow(win);
   win.webContents.on("will-attach-webview", (event, webPreferences, params) => {
-    if (typeof params.partition !== "string" || params.partition !== GOAT2_BROWSER_PARTITION) {
+    if (
+      typeof params.partition !== "string" ||
+      !browserSessions.isPartition(params.partition) ||
+      browserSessions.getSessionByPartition(params.partition) === undefined
+    ) {
       log(`refused <webview> with partition ${String(params.partition)}`);
       event.preventDefault();
       return;
@@ -792,6 +799,8 @@ function createWindow(): BrowserWindow {
   // v1 DesktopWindow.ts:585-588.
   win.webContents.on("did-attach-webview", (_event, contents) => {
     installGuestContextMenu(win, contents, log);
+    const detachPasskeys = previewPasskeys.attachGuest(contents);
+    contents.once("destroyed", detachPasskeys);
     void previewManager.prepareWebview(contents);
   });
   win.once("ready-to-show", () => {
@@ -989,10 +998,6 @@ const trustedInvoke = (event: {
     return false;
   }
 };
-// Lane P3-B: the built-in browser's handlers answer only the manager's window, in its top frame, on the app's
-// origin (preview/ipc.ts); its state and open-link events go to the app's own pages.
-installPreviewIpc({ ipcMain, manager: previewManager, isTrustedAppFrame: trustedInvoke, log });
-
 const desktopUpdaterBackend = createDesktopUpdaterBackend({
   appVersion: app.getVersion(),
   isPackaged: app.isPackaged,
@@ -1071,11 +1076,6 @@ const desktopPasskeyController = installDesktopPasskeyIpc({
       .map((win) => win.webContents),
   log,
 });
-installPreviewEventForwarding(previewManager, (channel, ...args) => {
-  for (const win of liveAppWindows()) {
-    if (isAppUrl(win.webContents.getURL())) win.webContents.send(channel, ...args);
-  }
-});
 const localPreviewProtocol = createLocalPreviewProtocol();
 const permissionDockReadyContents = new Set<Electron.WebContents>();
 const livePermissionDockContents = (): Electron.WebContents[] => {
@@ -1102,6 +1102,72 @@ const permissionDock = createBrowserPermissionDockBridge({
     }
   },
 });
+// Safe default save policy (`mode: "dialog"`): keeps Electron's native Save dialog for guest downloads
+// instead of silently writing untrusted page files into ~/Downloads, while enforcing concurrency & rate limits.
+const browserDownloads = createBrowserDownloadManager({ log });
+const previewPasskeys = createElectronPreviewPasskeys({
+  app,
+  dialog,
+  BrowserWindow,
+  webContents,
+  log,
+});
+const browserSessions = createBrowserSessionManager<Electron.Session>({
+  fromPartition: (partition) => session.fromPartition(partition),
+  platform: process.platform,
+  showMessageBox: (options, parentWindow) =>
+    parentWindow instanceof BrowserWindow && !parentWindow.isDestroyed()
+      ? dialog.showMessageBox(parentWindow, options)
+      : dialog.showMessageBox(options),
+  showErrorBox: (title, content) => dialog.showErrorBox(title, content),
+  getHostWindow: (contents) => {
+    const wc = contents as Electron.WebContents;
+    if (wc.isDestroyed()) return undefined;
+    const host = wc.hostWebContents ?? wc;
+    if (host.isDestroyed()) return undefined;
+    return BrowserWindow.fromWebContents(host) ?? undefined;
+  },
+  onSessionCreated: (browserSession) => {
+    localPreviewProtocol.installOnSession(browserSession.protocol);
+    const permissions = installBrowserPermissions(browserSession, {
+      platform: process.platform,
+      promptPermission: permissionDock.promptPermission,
+      getMediaAccessStatus: (device) => systemPreferences.getMediaAccessStatus(device),
+      askForMediaAccess: (device) => systemPreferences.askForMediaAccess(device),
+      showMediaBlocked: async (requester, message, detail) => {
+        const owner = BrowserWindow.fromWebContents(requester.hostWebContents ?? requester);
+        const options = { type: "info" as const, buttons: ["OK"], message, detail };
+        await (owner ? dialog.showMessageBox(owner, options) : dialog.showMessageBox(options));
+      },
+    });
+    // v1 BrowserSession.ts:845-870: client hints on page loads (Electron sends them on subresources only).
+    installBrowserClientHints(browserSession);
+    browserDownloads.installOnSession(browserSession);
+    previewPasskeys.installSessionHandlers(browserSession);
+    return { clearOriginDecisions: () => permissions.clearOriginDecisions() };
+  },
+  log,
+});
+// Lane P3-B / W2-H: the built-in browser's handlers answer only the manager's window, in its top frame, on the app's
+// origin (preview/ipc.ts); its state, open-link, and download events go to the app's own pages.
+installPreviewIpc({
+  ipcMain,
+  manager: previewManager,
+  sessions: browserSessions,
+  downloads: browserDownloads,
+  passkeys: previewPasskeys,
+  isTrustedAppFrame: trustedInvoke,
+  log,
+});
+installPreviewEventForwarding(
+  previewManager,
+  (channel, ...args) => {
+    for (const win of liveAppWindows()) {
+      if (isAppUrl(win.webContents.getURL())) win.webContents.send(channel, ...args);
+    }
+  },
+  { downloads: browserDownloads },
+);
 ipcMain.on(PREVIEW_PERMISSION_DOCK_READY_CHANNEL, (event, payload: unknown) => {
   if (!trustedInvoke(event)) return;
   const active =
@@ -1458,7 +1524,7 @@ if (!app.requestSingleInstanceLock()) {
     else reveal(win);
   });
 
-  void app.whenReady().then(() => {
+  void app.whenReady().then(async () => {
     desktopTray = installDesktopTray({ platform: process.platform, appName: DISPLAY_NAME,
       createImage: () => nativeImage.createEmpty(), createTray: image => {
         const tray = new Tray(image);
@@ -1512,23 +1578,14 @@ if (!app.requestSingleInstanceLock()) {
       defaultApp: process.defaultApp,
       log,
     });
-    // Isolated local file preview protocol and non-modal per-origin permission bridge on the one guest session,
-    // installed before any guest can attach.
-    const browserSession = session.fromPartition(GOAT2_BROWSER_PARTITION);
-    localPreviewProtocol.installOnSession(browserSession.protocol);
-    installBrowserPermissions(browserSession, {
-      platform: process.platform,
-      promptPermission: permissionDock.promptPermission,
-      getMediaAccessStatus: (device) => systemPreferences.getMediaAccessStatus(device),
-      askForMediaAccess: (device) => systemPreferences.askForMediaAccess(device),
-      showMediaBlocked: async (requester, message, detail) => {
-        const owner = BrowserWindow.fromWebContents(requester.hostWebContents ?? requester);
-        const options = { type: "info" as const, buttons: ["OK"], message, detail };
-        await (owner ? dialog.showMessageBox(owner, options) : dialog.showMessageBox(options));
-      },
+    // Configure Touch ID WebAuthn passkeys and local dev self-signed cert override before any guest attaches.
+    previewPasskeys.configure();
+    app.on("certificate-error", (event, contents, url, error, certificate, callback, isMainFrame) => {
+      browserSessions.handleCertificateError(event, contents, url, error, certificate, callback, isMainFrame);
     });
-    // v1 BrowserSession.ts:845-870: client hints on page loads (Electron sends them on subresources only).
-    installBrowserClientHints(browserSession);
+    // Prime the default persistent browser session (protocol, permissions, client hints, downloads, passkeys)
+    // before any window or guest <webview> can attach.
+    await browserSessions.getSession({ environmentId: "default" });
     // The last login-shell answer starts the host at once; the probe refreshes it for later starts.
     // Without one (first launch, new shell), every host start waits for the probe, the menu's Start
     // Host included: started from Finder the host would otherwise not find codex & co, and a running
@@ -1628,6 +1685,7 @@ app.on("will-quit", (event) => {
   powerGuard.releaseAll();
   permissionDock.destroy();
   macSnapShotIpc.dispose();
+  browserDownloads.dispose();
   localPreviewProtocol.revokeAll();
   cuaHostFeed.stop();
   if (previewClosedForQuit) {

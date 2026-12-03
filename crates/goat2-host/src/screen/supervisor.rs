@@ -1338,6 +1338,7 @@ pub struct Supervisor {
     app_engine: Option<Arc<dyn super::app_port::AppEngine>>,
     tab_port: Option<Arc<dyn super::relay::TabPort>>,
     cursor_phases: Option<crate::cursor::ScreenCursorPhases>,
+    site_notes: Option<Arc<super::site_notes::SiteNotesStore>>,
     secret_requests: Mutex<Option<Arc<crate::secrets::SecretRequests>>>,
     threads: Mutex<HashMap<String, Arc<Thread>>>,
     slots: Arc<Semaphore>,
@@ -1348,6 +1349,13 @@ pub struct Supervisor {
 }
 
 impl Supervisor {
+    pub fn with_site_notes(
+        mut self,
+        store: Option<Arc<super::site_notes::SiteNotesStore>>,
+    ) -> Self {
+        self.site_notes = store;
+        self
+    }
     pub fn new(path: PathBuf) -> Self {
         Self::with_idle(path, IDLE)
     }
@@ -1393,6 +1401,7 @@ impl Supervisor {
             app_engine: None,
             tab_port: None,
             cursor_phases: None,
+            site_notes: None,
             secret_requests: Mutex::new(None),
             threads: Mutex::new(HashMap::new()),
             slots: Arc::new(Semaphore::new(CAPACITY)),
@@ -1578,6 +1587,7 @@ impl Supervisor {
             child = Some(spawned);
         }
         let mut child = child.expect("child was spawned");
+        child.child().set_site_notes(self.site_notes.clone());
         let reset = request.reset;
         let cell_id = request.cell_id.to_owned();
         let secret_requests = self.secret_requests.lock().unwrap().clone();

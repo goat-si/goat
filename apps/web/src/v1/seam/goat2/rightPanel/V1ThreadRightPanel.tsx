@@ -676,6 +676,8 @@ function PresentRightPanel(
       closeShortcutLabel={terminalShortcutLabels.close}
       onAddTerminalContext={handleAddTerminalContext}
     /></AppAtomRegistryProvider>
+  ) : activeSurface.kind === "preview" && remoteMachine ? (
+    <RemoteSurfaceNotice surface="Browser" machine={remoteMachine} />
   ) : activeSurface.kind === "preview" ? (
     <LazyRouteBoundary key={browserRecoveryRoute(scopedThreadKey(ref), activeSurface.resourceId)} route={browserRecoveryRoute(scopedThreadKey(ref), activeSurface.resourceId)}><Suspense fallback={<RouteSuspenseFallback />}>
       <V1BrowserTab
@@ -775,12 +777,14 @@ function PresentRightPanel(
     });
   };
   const addBrowserInProfile = (profileId: string) => {
+    if (remoteMachine) { store().openBrowser(ref, null); return; }
     const nextTabId = randomUUID();
     openGoat2BrowserTab(ref, nextTabId, null, undefined, profileId);
     store().openBrowser(ref, nextTabId);
   };
   const duplicateBrowser = (surface: RightPanelSurface) => {
     if (surface.kind !== "preview" || !surface.resourceId) return;
+    if (remoteMachine) { store().openBrowser(ref, null); return; }
     const session = previewSessions[surface.resourceId];
     const sourceTab = browser.tabs[surface.resourceId];
     const url =
@@ -850,9 +854,9 @@ function PresentRightPanel(
       activeSurfaceId={activeSurface?.id ?? null}
       pendingSurfaceIds={NO_PENDING}
       unreadSurfaceIds={unreadSurfaceIds}
-      previewSessions={previewSessions}
-      desktopByTabId={browser.desktopByTabId}
-      previewRuntimeTabId={previewRuntimeTabId}
+      previewSessions={remoteMachine ? {} : previewSessions}
+      desktopByTabId={remoteMachine ? {} : browser.desktopByTabId}
+      previewRuntimeTabId={remoteMachine ? undefined : previewRuntimeTabId}
       terminalLabelsById={terminalLabels}
       agentsCount={props.agentsCount ?? 0}
       onActivate={(surface) => {
