@@ -327,10 +327,9 @@ export function useThreadComposerState() {
     serverConfig?.providers ?? [],
   );
   const interactionMode = selectedThread
-    ? resolveProviderInteractionMode(
-        selectedProvider,
-        selectedDraft.interactionMode ?? selectedThread.interactionMode,
-      )
+    ? selectedThreadCreation !== null
+      ? resolveProviderInteractionMode(selectedProvider, selectedDraft.interactionMode ?? selectedThread.interactionMode)
+      : selectedThread.interactionMode
     : null;
   const canSwitchThreadProvider = threadAllowsProviderSwitch({
     thread: selectedThreadShell,
@@ -773,10 +772,7 @@ export function useThreadComposerState() {
       context: draft.context,
       modelSelection,
       runtimeMode: draft.runtimeMode ?? thread.runtimeMode,
-      interactionMode: resolveProviderInteractionMode(
-        provider,
-        draft.interactionMode ?? thread.interactionMode,
-      ),
+      // Existing thread modes live on the host; no queued override is needed.
       ...(compactBeforeSend
         ? { compactBeforeSend, dispatchMode: "queue" as const }
         : followUpDispatchMode === null
@@ -957,6 +953,11 @@ export function useThreadComposerState() {
       updateComposerDraftSettings(selectedThreadKey, { interactionMode: mode });
       return;
     }
+    if (!readEnvironmentScope(selectedThreadShell.environmentId, AuthOrchestrationOperateScope)) {
+      updateComposerDraftSettings(selectedThreadKey, { interactionMode: mode });
+      Dialog.alert("Mode not changed", "This connection does not have permission to change the mode.");
+      return;
+    }
     if (changingInteractionMode.current) return;
     changingInteractionMode.current = true;
     const key = selectedThreadKey;
@@ -965,13 +966,13 @@ export function useThreadComposerState() {
       input: { threadId: selectedThreadShell.id, interactionMode: mode, createdAt: new Date().toISOString() },
     }).then((result) => {
       changingInteractionMode.current = false;
+      updateComposerDraftSettings(key, { interactionMode: undefined });
       if (result._tag === "Failure") {
         Dialog.alert("Mode not changed", commandFailureText(result));
-      } else {
-        updateComposerDraftSettings(key, { interactionMode: mode });
       }
     }, () => {
       changingInteractionMode.current = false;
+      updateComposerDraftSettings(key, { interactionMode: undefined });
       Dialog.alert("Mode not changed", "The change was not saved. Try again.");
     });
   };

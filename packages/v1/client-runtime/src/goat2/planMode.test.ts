@@ -7,6 +7,7 @@ import { subscribeGoat2ProviderUpdates, toV1ServerProvider } from "./providersCo
 import { makeHostDouble } from "./testing/hostDouble.ts";
 import { recordGoat2ThreadCardMeta } from "./threadRegistry.ts";
 import { makeGoat2Wire } from "./wire.ts";
+import { rememberRemoteMachine } from "./remoteThreadIdentity.ts";
 
 const provider: ServerProviderEntry = {
   instanceId: "codex", driver: "codex", enabled: true, showInteractionModeToggle: false, planMode: { supported: true },
@@ -90,7 +91,7 @@ it("omits default on start and refuses a remote mode switch without a frame", as
     yield* launchGoat2Thread(wire, { ...input, interactionMode: "default", commandId: CommandId.make("default"), workspaceStrategy: { type: "root" } });
     return yield* Effect.flip(dispatchGoat2Command(wire, { type: "thread.interaction-mode.set", commandId: CommandId.make("remote"), threadId: ThreadId.make("goat2-remote:studio:remote-thread"), interactionMode: "plan" }));
   })));
-  expect(String(error)).toContain("studio");
+  expect(String(error)).toContain("the remote Mac");
   const frames = host.sent.filter((f) => "clientRequestId" in f);
   expect(frames).toHaveLength(1);
   expect(frames[0]).not.toHaveProperty("interactionMode");
@@ -122,4 +123,18 @@ it("allows returning a thread to Build even when Plan is no longer advertised", 
     yield* dispatchGoat2Command(wire, { type: "thread.interaction-mode.set", commandId: CommandId.make("build"), threadId, interactionMode: "default" });
   })));
   expect(host.sent).toContainEqual(expect.objectContaining({ type: "change_thread", threadId, interactionMode: "default" }));
+});
+
+
+it("names the remote Mac, or uses a human fallback, when refusing a mode switch", async () => {
+  for (const name of ["Studio Mac", undefined]) {
+    const host = makeHostDouble();
+    const error = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket);
+      if (name) rememberRemoteMachine(wire, { nodeId: "studio", name });
+      return yield* Effect.flip(dispatchGoat2Command(wire, { type: "thread.interaction-mode.set", commandId: CommandId.make("remote-name"), threadId: ThreadId.make("goat2-remote:studio:remote-thread"), interactionMode: "plan" }));
+    })));
+    expect(String(error)).toContain(name ?? "the remote Mac");
+    expect(host.sent.filter((frame) => "clientRequestId" in frame)).toHaveLength(0);
+  }
 });

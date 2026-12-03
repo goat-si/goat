@@ -326,6 +326,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       props.connectionState !== "connected" || props.queueCount > 0 || attachmentsUploading,
   });
   const sendLabel = sendPresentation.label;
+  const onUpdateInteractionMode = isRemoteMachineThread(props.selectedThread)
+    ? undefined
+    : props.onUpdateInteractionMode;
   const composerMenu = useComposerCommandMenu({
     draftMessage: draftMessage,
     ownerKey: composerDraftKey,
@@ -350,7 +353,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     onOpenModelPicker: openSettings,
     onUpdateInteractionMode:
       selectedProviderStatus?.showInteractionModeToggle === true
-        ? props.onUpdateInteractionMode
+        ? onUpdateInteractionMode
         : undefined,
     offersUsageLimits: usageLimitsOffered,
     ...modelMentions,
@@ -571,7 +574,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     runtimeMode: currentRuntimeMode,
     onUpdateRuntimeMode: props.onUpdateRuntimeMode,
     interactionMode: props.selectedThread.interactionMode,
-    onUpdateInteractionMode: props.onUpdateInteractionMode,
+    onUpdateInteractionMode,
   } satisfies ExistingThreadSettingsRouteSession;
   function openSettings() {
     settingsRoutePresentation.present(settingsRouteSession);

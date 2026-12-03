@@ -268,7 +268,12 @@ export function createThreadOutboxDelivery(): {
       }
     }
 
-    if (settings.interactionMode !== thread.interactionMode) {
+    if (
+      queuedMessage.interactionMode !== undefined &&
+      serverConfig.providers.find((provider) => provider.instanceId === settings.modelSelection.instanceId)
+        ?.showInteractionModeToggle === true &&
+      settings.interactionMode !== thread.interactionMode
+    ) {
       if (!hasAccess()) return true;
       const interactionResult = await runDeliveryCommand(threadEnvironment.setInteractionMode, {
         environmentId: queuedMessage.environmentId,

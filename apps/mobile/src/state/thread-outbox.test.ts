@@ -347,7 +347,7 @@ describe("thread outbox", () => {
     });
   });
 
-  it("normalizes queued plan mode against the queued provider, not the current thread", () => {
+  it("preserves the host mode when the queued provider has no mode toggle", () => {
     const codex = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.6-sol" };
     const antigravity = {
       instanceId: ProviderInstanceId.make("google-personal"),
@@ -374,7 +374,7 @@ describe("thread outbox", () => {
     ).toEqual({
       modelSelection: antigravity,
       runtimeMode: "approval-required",
-      interactionMode: "default",
+      interactionMode: "plan",
     });
     expect(
       resolveQueuedThreadSettings(
