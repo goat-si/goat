@@ -1056,21 +1056,29 @@ async fn close_thread_tears_down_live_and_ended_terminals_leaving_other_threads_
     }
 }
 
+// Copy in a child so a concurrent fork cannot inherit a writable handle to the executable.
+fn write_test_script(path: &std::path::Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let source = path.with_extension("src");
+    std::fs::write(&source, body).unwrap();
+    let status = std::process::Command::new("cp")
+        .arg(&source)
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 #[tokio::test]
 async fn close_thread_without_running_core_never_spawns_hc() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("hc-was-spawned");
     let sentinel = dir.path().join("fake-hc");
-    std::fs::write(
+    write_test_script(
         &sentinel,
-        format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
-    )
-    .unwrap();
-    let mut perms = std::fs::metadata(&sentinel).unwrap().permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&sentinel, perms).unwrap();
+        &format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
+    );
 
     let terminals = TerminalService::new(TerminalConfig {
         data_dir: PathBuf::from(DATA),
@@ -2021,19 +2029,13 @@ async fn host_startup_preserves_terminals_for_unindexed_or_corrupt_thread_folder
 #[cfg(unix)]
 #[tokio::test]
 async fn reap_orphan_terminals_without_running_core_never_spawns_hc() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("hc-was-spawned");
     let sentinel = dir.path().join("fake-hc");
-    std::fs::write(
+    write_test_script(
         &sentinel,
-        format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
-    )
-    .unwrap();
-    let mut perms = std::fs::metadata(&sentinel).unwrap().permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&sentinel, perms).unwrap();
+        &format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
+    );
 
     let terminals = TerminalService::new(TerminalConfig {
         data_dir: PathBuf::from(DATA),

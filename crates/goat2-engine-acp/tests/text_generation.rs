@@ -2,8 +2,11 @@
 //! fx, and ACP Registry) using the crate's deterministic `acp_mock_agent` binary.
 #![cfg(unix)]
 
+#[cfg(unix)]
+#[path = "support/script.rs"]
+mod test_script;
+
 use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -328,18 +331,16 @@ async fn acp_text_generation_cancels_permissions_refuses_fs_hides_raw_errors_and
     let dir = scratch_dir("drop");
     let pid_file = dir.join("agent.pid");
     let wrapper = dir.join("run-mock.sh");
-    std::fs::write(
+    test_script::write_script(
         &wrapper,
-        format!(
+        &format!(
             "#!/bin/sh\nprintf '%s' \"$$\" > \"{}.tmp\" && mv \"{}.tmp\" \"{}\"\nexec \"{}\" \"$@\"\n",
             pid_file.display(),
             pid_file.display(),
             pid_file.display(),
             MOCK,
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let reg = AcpEngineFactory::new(Arc::new(RegistryAgentFlavor::new(
         "test-agent",
         LaunchCommand::new(&wrapper, Vec::<String>::new()),
@@ -384,18 +385,16 @@ async fn acp_text_generation_kills_process_group_if_dropped_during_slow_session_
     let delete_seen = dir.join("delete-seen.txt");
     std::fs::write(&delete_seen, "").unwrap();
     let wrapper = dir.join("run-mock.sh");
-    std::fs::write(
+    test_script::write_script(
         &wrapper,
-        format!(
+        &format!(
             "#!/bin/sh\nprintf '%s' \"$$\" > \"{}.tmp\" && mv \"{}.tmp\" \"{}\"\nexec \"{}\" \"$@\"\n",
             pid_file.display(),
             pid_file.display(),
             pid_file.display(),
             MOCK,
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
 
     let reg = AcpEngineFactory::new(Arc::new(RegistryAgentFlavor::new(
         "test-agent",

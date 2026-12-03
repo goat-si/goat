@@ -2981,12 +2981,10 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn probe_grants_captures_full_fields_and_bounded_stderr_diagnostics() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("fake-grants-helper");
         let bundle_id = "si.goat.goat2.dev.computer-use";
-        std::fs::write(
+        super::super::test_script::write_fake_executable(
             &exe,
             format!(
                 r#"#!/usr/bin/env python3
@@ -3014,9 +3012,7 @@ sys.stdout.flush()
 "#,
                 bundle_id = bundle_id,
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let app = HelperApp {
             app: dir.path().join("FakeHelper.app"),
             executable: exe,
@@ -3048,16 +3044,12 @@ sys.stdout.flush()
     #[cfg(unix)]
     #[tokio::test]
     async fn probe_hello_and_grants_include_stderr_diagnostics_on_failure() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("failing-helper");
-        std::fs::write(
+        super::super::test_script::write_fake_executable(
             &exe,
             "#!/bin/sh\necho 'tcc-read-error: dyld missing symbol' >&2\nexit 1\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         let err_hello = probe_hello(&exe, "si.goat.goat2.dev.computer-use", deadline)

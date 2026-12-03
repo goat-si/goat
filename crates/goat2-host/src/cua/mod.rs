@@ -37,5 +37,8 @@ pub mod terminal;
 pub use driver::{CuaDriver, CuaError, DriverLaunch, ToolReply};
 pub use permissions::{HostTcc, Permission, PermissionStatus};
 
+#[cfg(all(test, unix))]
+mod test_script;
+
 #[cfg(test)]
 mod v1_reply_tests;

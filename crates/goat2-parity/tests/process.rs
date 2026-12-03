@@ -22,7 +22,18 @@ impl Temp {
     }
     fn runner(&self, body: &str) -> ProcessTarget {
         let p = self.0.join("runner.sh");
-        fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        let source = self.0.join("runner.src");
+        fs::write(&source, format!("#!/bin/sh\n{body}\n")).unwrap();
+        // Each run needs a fresh inode, written only by a child that exits before exec.
+        if p.exists() {
+            fs::remove_file(&p).unwrap();
+        }
+        let copied = std::process::Command::new("cp")
+            .arg(&source)
+            .arg(&p)
+            .status()
+            .unwrap();
+        assert!(copied.success());
         fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
         ProcessTarget {
             name: "v1".into(),

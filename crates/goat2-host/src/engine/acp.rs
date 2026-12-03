@@ -1902,6 +1902,21 @@ fn private_dir(dir: &Path) {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    // Copy in a child so a concurrent fork cannot inherit a writable handle to the executable.
+    fn write_test_script(path: &std::path::Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let source = path.with_extension("src");
+        std::fs::write(&source, body).unwrap();
+        let status = std::process::Command::new("cp")
+            .arg(&source)
+            .arg(path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
     use super::*;
     use goat2_contracts::{BlobRef, ChatAttachment, ChatAttachmentType, ThreadId};
     use goat2_engine_api::EngineFactory;
@@ -1976,11 +1991,9 @@ mod tests {
     async fn an_antigravity_row_change_reaches_the_probe_changes() {
         use futures_util::StreamExt;
         use goat2_engine_acp::wire::SessionSetup;
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let agent = dir.path().join("agy");
-        std::fs::write(&agent, b"#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_test_script(&agent, "#!/bin/sh\nexit 0\n");
         let source = RegistrySource::new(dir.path()).unwrap();
         let mut changes = std::pin::pin!(source.probe_changes());
         let factory = antigravity_factory(dir.path(), Some(&agent));
@@ -2035,11 +2048,9 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_registry_agent_factory_is_built_from_the_catalog() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let agent = dir.path().join("my-agent");
-        std::fs::write(&agent, "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_test_script(&agent, "#!/bin/sh\nexit 0\n");
         let catalog = registry_catalog(dir.path()).unwrap();
         let settings = RegistrySettings {
             source: goat2_engine_acp::registry::settings::Source::Local,
@@ -2455,8 +2466,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn local_presets_and_custom_local_acp_commands_wire_end_to_end() {
-        use std::os::unix::fs::PermissionsExt;
-
         // 1. Built-in presets map cleanly via registry_agent_settings and *_from_config.
         let omp = registry_agent_settings("omp");
         assert_eq!(omp.source, Source::Local);
@@ -2476,7 +2485,7 @@ mod tests {
         // 2. Custom local ACP command (no acpAgentId) resolves and probes end-to-end without network.
         let dir = tempfile::tempdir().unwrap();
         let agent = dir.path().join("custom-local-acp");
-        std::fs::write(
+        write_test_script(
             &agent,
             r#"#!/usr/bin/env python3
 import json, sys
@@ -2509,9 +2518,7 @@ for line in sys.stdin:
     sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": req_id, "result": result}) + "\n")
     sys.stdout.flush()
 "#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
 
         let (source, _index) = counting_source(dir.path(), serde_json::json!([]));
         let config = BTreeMap::from([

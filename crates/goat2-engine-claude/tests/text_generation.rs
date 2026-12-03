@@ -2,7 +2,10 @@
 //! `ClaudeTextGeneration.ts`), against a fake `claude` script.
 #![cfg(unix)]
 
-use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
+#[path = "../../goat2-engine-acp/tests/support/script.rs"]
+mod test_script;
+
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -65,8 +68,7 @@ fn fake(mode: &str) -> (ClaudeEngineFactory, PathBuf) {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let script = dir.join("claude");
-    std::fs::write(&script, SCRIPT).unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    test_script::write_script(&script, &SCRIPT);
     let mut options = ClaudeEngineOptions::default();
     options.launch.binary = script;
     options.launch.launch_args = vec!["--settings".into(), r#"{"env":{"CUSTOM_FLAG":"1"}}"#.into()];

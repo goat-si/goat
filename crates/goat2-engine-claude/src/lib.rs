@@ -19,3 +19,7 @@ pub mod util;
 pub use capabilities::claude_capabilities;
 pub use engine::{AttachmentResolver, ClaudeEngineFactory, ClaudeEngineOptions, ClaudeSession};
 pub use launch::{LaunchOptions, PermissionMode};
+
+#[cfg(all(test, unix))]
+#[path = "../../goat2-engine-acp/tests/support/script.rs"]
+mod test_script;

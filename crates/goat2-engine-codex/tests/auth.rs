@@ -3,6 +3,10 @@
 
 mod support;
 
+#[cfg(unix)]
+#[path = "../../goat2-engine-acp/tests/support/script.rs"]
+mod test_script;
+
 use std::time::Duration;
 
 use goat2_contracts::{
@@ -278,7 +282,6 @@ async fn logout_signs_the_instance_out_and_methods_name_the_account() {
 #[cfg(unix)]
 #[tokio::test]
 async fn an_instance_signs_in_inside_its_own_home() {
-    use std::os::unix::fs::PermissionsExt;
     let root = std::env::temp_dir().join(format!("goat2-auth-home-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("shared")).unwrap();
@@ -286,16 +289,14 @@ async fn an_instance_signs_in_inside_its_own_home() {
     let root = root.canonicalize().unwrap();
     let record = root.join("record");
     let wrapper = root.join("codex");
-    std::fs::write(
+    test_script::write_script(
         &wrapper,
-        format!(
+        &format!(
             "#!/bin/sh\nprintf '%s\\n' \"$CODEX_HOME\" > '{}'\nexec '{}' \"$@\"\n",
             record.display(),
             env!("CARGO_BIN_EXE_goat2-fake-codex")
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let mut o = options(session(vec![
         expect(json!({"id": 2, "method": "account/logout", "params": {}})),
         emit(json!({"id": 2, "result": {}})),
@@ -334,7 +335,6 @@ struct Multi {
 #[cfg(unix)]
 impl Multi {
     fn new(name: &str, transcripts: Vec<Vec<Entry>>) -> (Self, CodexEngineOptions) {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("goat2-auth-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -348,16 +348,14 @@ impl Multi {
             .unwrap();
         }
         let wrapper = dir.join("codex");
-        std::fs::write(
+        test_script::write_script(
             &wrapper,
-            format!(
+            &format!(
                 "#!/bin/sh\nd='{}'\nn=$(cat \"$d/count\" 2>/dev/null || echo 0)\necho $((n+1)) > \"$d/count\"\necho $$ > \"$d/pid$n\"\nGOAT2_FAKE_CODEX_TRANSCRIPT=\"$d/t$n.json\" GOAT2_FAKE_CODEX_REALTIME=1 exec '{}' \"$@\"\n",
                 dir.display(),
                 env!("CARGO_BIN_EXE_goat2-fake-codex")
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let options = CodexEngineOptions {
             program: wrapper,
             kill_grace: Duration::from_millis(500),

@@ -2153,9 +2153,50 @@ mod tests {
     }
 
     #[cfg(unix)]
+    use super::super::test_script::write_fake_executable;
+
+    #[cfg(unix)]
+    fn spawn_fake_child(
+        command: &mut std::process::Command,
+    ) -> std::io::Result<std::process::Child> {
+        for attempt in 0..50 {
+            match command.spawn() {
+                Err(error) if error.raw_os_error() == Some(libc::ETXTBSY) && attempt < 49 => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                result => return result,
+            }
+        }
+        unreachable!()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fake_child_retries_text_file_busy_without_masking_other_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("busy-child");
+        write_fake_executable(&script, "#!/bin/sh\nexit 0\n");
+        let writer = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&script)
+            .unwrap();
+        let error = std::process::Command::new(&script).spawn().unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::ETXTBSY));
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            drop(writer);
+        });
+        let mut child = spawn_fake_child(&mut std::process::Command::new(&script)).unwrap();
+        release.join().unwrap();
+        assert!(child.wait().unwrap().success());
+        let error = spawn_fake_child(&mut std::process::Command::new(dir.path().join("missing")))
+            .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn driver_kill_now_sends_sigterm_first_and_escalates_to_sigkill_if_ignored() {
-        use std::os::unix::fs::PermissionsExt;
         use std::os::unix::process::{CommandExt, ExitStatusExt};
 
         let dir = tempfile::tempdir().unwrap();
@@ -2164,7 +2205,7 @@ mod tests {
         let ready1 = dir.path().join("child1.ready");
         let cleaned1 = dir.path().join("child1.cleaned");
         let script1 = dir.path().join("graceful-child.py");
-        std::fs::write(
+        write_fake_executable(
             &script1,
             format!(
                 r#"#!/usr/bin/env python3
@@ -2184,13 +2225,9 @@ while True:
                 cleaned = cleaned1.display().to_string(),
                 ready = ready1.display().to_string(),
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script1, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut child1 = std::process::Command::new(&script1)
-            .process_group(0)
-            .spawn()
-            .unwrap();
+        );
+        let mut child1 =
+            spawn_fake_child(std::process::Command::new(&script1).process_group(0)).unwrap();
         let wait_ready1 = std::time::Instant::now();
         while !ready1.exists() {
             assert!(
@@ -2225,7 +2262,7 @@ while True:
         // 2. Child ignoring SIGTERM: must be forcefully killed with SIGKILL after the 200ms grace.
         let ready2 = dir.path().join("child2.ready");
         let script2 = dir.path().join("stubborn-child.py");
-        std::fs::write(
+        write_fake_executable(
             &script2,
             format!(
                 r#"#!/usr/bin/env python3
@@ -2239,13 +2276,9 @@ while True:
 "#,
                 ready = ready2.display().to_string(),
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script2, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut child2 = std::process::Command::new(&script2)
-            .process_group(0)
-            .spawn()
-            .unwrap();
+        );
+        let mut child2 =
+            spawn_fake_child(std::process::Command::new(&script2).process_group(0)).unwrap();
         let wait_ready2 = std::time::Instant::now();
         while !ready2.exists() {
             assert!(
@@ -2287,20 +2320,16 @@ while True:
         let gc_ready = dir.path().join("gc.ready");
         let gc_pid_file = dir.path().join("gc.pid");
         let script3 = dir.path().join("zombie-leader.sh");
-        std::fs::write(
+        write_fake_executable(
             &script3,
             format!(
                 "#!/bin/sh\n/bin/sleep 30 &\necho $! > \"{pidf}\"\necho ready > \"{ready}\"\nexit 0\n",
                 pidf = gc_pid_file.display(),
                 ready = gc_ready.display(),
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script3, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut child3 = std::process::Command::new(&script3)
-            .process_group(0)
-            .spawn()
-            .unwrap();
+        );
+        let mut child3 =
+            spawn_fake_child(std::process::Command::new(&script3).process_group(0)).unwrap();
         let wait_gc = std::time::Instant::now();
         while !gc_ready.exists() || is_child_pid_running(child3.id()) {
             assert!(
@@ -2343,8 +2372,6 @@ while True:
     #[cfg(unix)]
     #[tokio::test]
     async fn fd3_overlay_ack_human_input_and_channel_close() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = tempfile::tempdir().unwrap();
         let ready_file = dir.path().join("fd3.ready");
         let exe = dir.path().join("fake-helper-fd3");
@@ -2407,8 +2434,7 @@ for raw in sys.stdin:
             tag = DRIVER_EVENT_USER_DATA_TAG,
             version = version,
         );
-        std::fs::write(&exe, script).unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_fake_executable(&exe, script);
 
         let helper = HelperApp {
             app: dir.path().join("FakeHelper.app"),

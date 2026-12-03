@@ -918,9 +918,7 @@ mod tests {
 
     #[cfg(unix)]
     fn executable(path: &Path, body: &[u8]) {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::write(path, body).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_script::write_script(path, std::str::from_utf8(body).unwrap());
     }
 
     /// v1 resolve (AntigravityInstallation.ts:272-308) and completedRelease (:189-226): the
@@ -1201,12 +1199,10 @@ mod tests {
     fn antigravity_probe_sets_can_logout_from_agent_capability_and_auth_mode() {
         let dir = tempfile::tempdir().unwrap();
         let agy = dir.path().join("agy");
-        std::fs::write(&agy, "#!/bin/sh\nexit 0\n").unwrap();
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::test_script::write_script(&agy, "#!/bin/sh\nexit 0\n");
+        #[cfg(not(unix))]
+        std::fs::write(&agy, "#!/bin/sh\nexit 0\n").unwrap();
         let profile_dir = dir.path().join("profile");
         let build = |auth: crate::agents::antigravity_auth::AntigravityAuthConfig,
                      can_logout: bool| {

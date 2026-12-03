@@ -1249,10 +1249,23 @@ async fn p0_1_workspace_confinement_and_thread_binding() {
 }
 
 #[cfg(unix)]
+// Copy in a child so a concurrent fork cannot inherit a writable handle to the executable.
+fn write_test_script(path: &std::path::Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let source = path.with_extension("src");
+    std::fs::write(&source, body).unwrap();
+    let status = std::process::Command::new("cp")
+        .arg(&source)
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn p0_2_and_p1_7_gh_cli_env_allowlist_redacted_errors_and_rfc3339() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("fake-gh.sh");
     let fail_marker = dir.path().join("fail-auth");
@@ -1293,10 +1306,7 @@ esac
 "#,
         fail = fail_marker.display()
     );
-    std::fs::write(&script, body).unwrap();
-    let mut perms = std::fs::metadata(&script).unwrap().permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&script, perms).unwrap();
+    write_test_script(&script, &body);
 
     // 1. Missing binary -> Unavailable.
     let missing = GhCliPrDriver::new(dir.path().join("does-not-exist-gh"));

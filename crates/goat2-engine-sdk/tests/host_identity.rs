@@ -2,6 +2,10 @@
 //! not the engine helper, not a Pi/OmO session, not the Pi version probe. Own test binary because it
 //! sets process environment variables.
 
+#[cfg(unix)]
+#[path = "../../goat2-engine-acp/tests/support/script.rs"]
+mod test_script;
+
 use goat2_engine_api::EngineFactory;
 use goat2_engine_sdk::process::{ChildProcess, Launch};
 use goat2_engine_sdk::{PiFactory, PiProfile};
@@ -39,21 +43,18 @@ async fn launched_children_do_not_inherit_the_host_ui_token() {
 #[cfg(unix)]
 #[tokio::test]
 async fn the_pi_version_probe_does_not_inherit_the_host_ui_token() {
-    use std::os::unix::fs::PermissionsExt;
     set_host_env();
     let dir = std::env::temp_dir().join(format!("goat2-sdk-identity-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let out = dir.join("env.txt");
     let script = dir.join("pi");
-    std::fs::write(
+    test_script::write_script(
         &script,
-        format!(
+        &format!(
             "#!/bin/sh\nprintf '[%s][%s][%s][%s][%s]' \"$GOAT2_HOST_TOKEN\" \"$GOAT2_PASSKEY_BRIDGE_TOKEN\" \"$GOAT2_PASSKEY_BRIDGE_SOCKET\" \"$GOAT2_PASSKEY_HELPER\" \"$GOAT2_SDK_IDENTITY_TEST_SETTING\" > '{}'\nexit 3\n",
             out.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let factory = PiFactory::new(PiProfile::Pi).with_binary(&script);
     // The fake fails its version command on purpose; only the environment it saw matters.
     let _ = factory.probe().await;

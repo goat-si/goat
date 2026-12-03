@@ -3,6 +3,10 @@
 
 mod support;
 
+#[cfg(unix)]
+#[path = "../../goat2-engine-acp/tests/support/script.rs"]
+mod test_script;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -2170,20 +2174,17 @@ fn instance_root(name: &str) -> std::path::PathBuf {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_session_for_an_instance_starts_in_its_own_home() {
-    use std::os::unix::fs::PermissionsExt;
     let root = instance_root("start");
     let record = root.join("record");
     let wrapper = root.join("codex");
-    std::fs::write(
+    test_script::write_script(
         &wrapper,
-        format!(
+        &format!(
             "#!/bin/sh\nprintf '%s\\n' \"$CODEX_HOME\" > '{}'\nexec '{}' \"$@\"\n",
             record.display(),
             env!("CARGO_BIN_EXE_goat2-fake-codex")
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let t = load("codex-0.167.0/basic.json");
     let mut o = options(&t);
     o.program = wrapper;
@@ -2235,15 +2236,12 @@ async fn a_session_whose_home_cannot_be_laid_out_does_not_start() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_failed_instance_start_keeps_stderr_out_and_redacts_its_home() {
-    use std::os::unix::fs::PermissionsExt;
     let root = instance_root("stderr");
     let wrapper = root.join("codex");
-    std::fs::write(
+    test_script::write_script(
         &wrapper,
-        "#!/bin/sh\necho \"cannot open $CODEX_HOME/auth.json\" >&2\nexit 1\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        &"#!/bin/sh\necho \"cannot open $CODEX_HOME/auth.json\" >&2\nexit 1\n",
+    );
     let t = load("codex-0.167.0/basic.json");
     let mut o = options(&t);
     o.program = wrapper;

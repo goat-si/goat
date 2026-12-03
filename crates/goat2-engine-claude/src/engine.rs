@@ -4343,8 +4343,6 @@ mod external_mcp_tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn fake_claude_receives_external_mcp_set_servers_and_redacts_secrets() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = std::env::temp_dir().join(format!("goat2-claude-mcp-{}", util::uuid()));
         std::fs::create_dir_all(&dir).unwrap();
         let captured = dir.join("captured.jsonl");
@@ -4369,10 +4367,7 @@ for line in sys.stdin:
 "#,
             captured = captured.to_string_lossy()
         );
-        std::fs::write(&fake_cli, script).unwrap();
-        let mut perms = std::fs::metadata(&fake_cli).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&fake_cli, perms).unwrap();
+        crate::test_script::write_script(&fake_cli, &script);
 
         let mut options = ClaudeEngineOptions::default();
         options.launch.binary = fake_cli;
@@ -4475,8 +4470,6 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[tokio::test]
     async fn live_rate_limit_events_emit_merged_provider_usage_and_resolve_probed_overage_name() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = std::env::temp_dir().join(format!("goat2-claude-live-usage-{}", util::uuid()));
         std::fs::create_dir_all(&dir).unwrap();
         let fake_cli = dir.join("fake-claude");
@@ -4524,10 +4517,7 @@ for line in sys.stdin:
             sys.stdout.write(json.dumps({"type": "rate_limit_event", "rate_limit_info": info}) + "\n")
         sys.stdout.flush()
 "#;
-        std::fs::write(&fake_cli, script).unwrap();
-        let mut perms = std::fs::metadata(&fake_cli).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&fake_cli, perms).unwrap();
+        crate::test_script::write_script(&fake_cli, &script);
 
         let mut options = ClaudeEngineOptions::default();
         options.launch.binary = fake_cli;
@@ -4613,8 +4603,6 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[tokio::test]
     async fn session_started_before_probe_merges_live_five_hour_with_probed_windows() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = std::env::temp_dir().join(format!("goat2-claude-shared-merge-{}", util::uuid()));
         std::fs::create_dir_all(&dir).unwrap();
         let fake_cli = dir.join("fake-claude");
@@ -4661,10 +4649,7 @@ for line in sys.stdin:
         }) + "\n")
         sys.stdout.flush()
 "#;
-        std::fs::write(&fake_cli, script).unwrap();
-        let mut perms = std::fs::metadata(&fake_cli).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&fake_cli, perms).unwrap();
+        crate::test_script::write_script(&fake_cli, &script);
 
         let mut options = ClaudeEngineOptions::default();
         options.launch.binary = fake_cli;
@@ -4777,8 +4762,6 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[tokio::test]
     async fn bedrock_probe_routes_canonical_model_to_wire_model_on_start_session() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = std::env::temp_dir().join(format!("goat2-claude-route-start-{}", util::uuid()));
         std::fs::create_dir_all(&dir).unwrap();
         let fake_cli = dir.join("fake-claude");
@@ -4818,10 +4801,7 @@ for line in sys.stdin:
     sys.stdout.write(json.dumps(resp) + "\n")
     sys.stdout.flush()
 "#;
-        std::fs::write(&fake_cli, script).unwrap();
-        let mut perms = std::fs::metadata(&fake_cli).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&fake_cli, perms).unwrap();
+        crate::test_script::write_script(&fake_cli, &script);
 
         let mut options = ClaudeEngineOptions::default();
         options.launch.binary = fake_cli;
@@ -4910,8 +4890,6 @@ for line in sys.stdin:
     #[tokio::test]
     async fn transient_probe_failure_preserves_routes_and_generate_text_uses_them_while_unauth_clears()
      {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir =
             std::env::temp_dir().join(format!("goat2-claude-route-preserve-{}", util::uuid()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -4965,10 +4943,7 @@ for line in sys.stdin:
     sys.stdout.write(json.dumps(resp) + "\n")
     sys.stdout.flush()
 "#;
-        std::fs::write(&fake_cli, script).unwrap();
-        let mut perms = std::fs::metadata(&fake_cli).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&fake_cli, perms).unwrap();
+        crate::test_script::write_script(&fake_cli, &script);
 
         let mut options = ClaudeEngineOptions::default();
         options.launch.binary = fake_cli;
@@ -5065,8 +5040,6 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[tokio::test]
     async fn probe_instance_full_returns_merged_live_windows_when_live_event_beats_probe() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = std::env::temp_dir().join(format!("goat2-claude-p2-1-{}", util::uuid()));
         std::fs::create_dir_all(&dir).unwrap();
         let fake_cli = dir.join("fake-claude");
@@ -5116,10 +5089,7 @@ for line in sys.stdin:
         }) + "\n")
         sys.stdout.flush()
 "#;
-        std::fs::write(&fake_cli, script).unwrap();
-        let mut perms = std::fs::metadata(&fake_cli).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&fake_cli, perms).unwrap();
+        crate::test_script::write_script(&fake_cli, &script);
 
         let mut options = ClaudeEngineOptions::default();
         options.launch.binary = fake_cli;

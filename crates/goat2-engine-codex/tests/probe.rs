@@ -3,6 +3,10 @@
 
 mod support;
 
+#[cfg(unix)]
+#[path = "../../goat2-engine-acp/tests/support/script.rs"]
+mod test_script;
+
 use std::time::Duration;
 
 use goat2_contracts::{
@@ -633,12 +637,10 @@ async fn a_malformed_nested_model_field_fails_the_catalog() {
 
 #[cfg(unix)]
 fn script(name: &str, body: &str) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let dir = std::env::temp_dir().join(format!("goat2-probe-bin-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("codex");
-    std::fs::write(&path, body).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    test_script::write_script(&path, &body);
     path
 }
 
@@ -1010,21 +1012,18 @@ async fn an_instance_environment_cannot_move_the_shared_home() {
 async fn an_instance_binary_inside_its_home_is_reported_without_the_path() {
     use goat2_contracts::ProviderInstanceId;
     use goat2_engine_api::{LaunchSpec, ProviderTarget};
-    use std::os::unix::fs::PermissionsExt;
     let root = fresh_dir("binary");
     std::fs::create_dir_all(root.join("shared")).unwrap();
     let instance = root.join("instance");
     std::fs::create_dir_all(instance.join("bin")).unwrap();
     let binary = instance.join("bin/codex");
-    std::fs::write(
+    test_script::write_script(
         &binary,
-        format!(
+        &format!(
             "#!/bin/sh\nexec '{}' \"$@\"\n",
             env!("CARGO_BIN_EXE_goat2-fake-codex")
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let target = ProviderTarget {
         instance_id: ProviderInstanceId::new("codex_2"),
         launch: Some(LaunchSpec {

@@ -5292,7 +5292,6 @@ mod tests {
         dir: &std::path::Path,
         flag: &std::path::Path,
     ) -> super::super::driver::HelperApp {
-        use std::os::unix::fs::PermissionsExt;
         const SCRIPT: &str = r#"#!/bin/sh
 echo '{"type":"hello","protocol":1,"pid":4242,"bundleId":"si.goat.goat2.dev.computer-use"}'
 read line
@@ -5300,10 +5299,8 @@ if [ -f "$FLAG" ]; then g=true; else g=false; fi
 echo '{"id":"grants","result":{"accessibility":'$g',"screenRecording":'$g'}}'
 read line
 "#;
-        let exe = dir.join("fake-helper");
         let script = SCRIPT.replace("$FLAG", &flag.display().to_string());
-        std::fs::write(&exe, script).unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let exe = write_fake_mcp_executable(dir, "fake-helper", &script);
         super::super::driver::HelperApp {
             app: dir.join("Fake.app"),
             executable: exe,
@@ -6406,11 +6403,8 @@ read line
     #[cfg(unix)]
     #[tokio::test]
     async fn wait_for_grants_reports_helper_unreachable_without_false_permission_request() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let exe = dir.path().join("silent-helper");
-        std::fs::write(&exe, "#!/bin/sh\nexit 1\n").unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let exe = write_fake_mcp_executable(dir.path(), "silent-helper", "#!/bin/sh\nexit 1\n");
         let helper = super::super::driver::HelperApp {
             app: dir.path().join("Silent.app"),
             executable: exe,
@@ -6917,10 +6911,8 @@ read line
         name: &str,
         script_body: &str,
     ) -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join(name);
-        std::fs::write(&path, script_body).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        super::super::test_script::write_fake_executable(&path, script_body);
         path
     }
 

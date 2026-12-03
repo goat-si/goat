@@ -8,6 +8,10 @@
 //!
 //! All network calls use a local loopback TCP server; no real network access occurs.
 
+#[cfg(unix)]
+#[path = "support/script.rs"]
+mod test_script;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -111,9 +115,7 @@ async fn wait_for_terminal_phase(
 
 #[cfg(unix)]
 fn write_executable(path: &Path, script: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::write(path, script).expect("write script");
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    test_script::write_script(path, script);
 }
 
 #[cfg(unix)]

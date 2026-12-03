@@ -2,8 +2,11 @@
 //! `runCodexJson`), against a fake `codex` script that records what it was given.
 #![cfg(unix)]
 
+#[cfg(unix)]
+#[path = "../../goat2-engine-acp/tests/support/script.rs"]
+mod test_script;
+
 use std::ffi::OsString;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -49,8 +52,7 @@ fn fake(mode: &str) -> (CodexEngineFactory, PathBuf) {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let script = dir.join("codex");
-    std::fs::write(&script, SCRIPT).unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    test_script::write_script(&script, &SCRIPT);
     let options = CodexEngineOptions {
         program: script,
         extra_args: [

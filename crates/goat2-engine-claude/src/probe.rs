@@ -937,11 +937,7 @@ mod tests {
     /// gate: Error where Ready was expected). The fake proves it starts before any probe deadline
     /// is armed (AGENTS.md: fake child, short deadline).
     fn install_fake_cli(path: &std::path::Path, script: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::write(path, script).unwrap();
-        let mut perms = std::fs::metadata(path).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(path, perms).unwrap();
+        crate::test_script::write_script(path, script);
         let until = Instant::now() + Duration::from_secs(10);
         loop {
             let run = std::process::Command::new(path).arg("--version").output();
