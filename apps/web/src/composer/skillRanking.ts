@@ -232,7 +232,7 @@ export function mergeCatalogAndProviderSkills(
       ? input.activeSource
       : resolveActiveSkillSource(input.providerDriver);
 
-  const filteredCatalog = dedupeComposerSkills(input.catalogSkills).filter((skill) => {
+  const filteredCatalog = dedupeComposerSkills(input.catalogSkills.map((skill) => ({ ...skill, pickBehavior: skill.pickBehavior ?? "skill-chip" as const }))).filter((skill) => {
     if (skill.source === "goat" && disabledGlobal.has(skill.name)) return false;
     if (skill.source === "builtIn" && disabledBuiltIn.has(skill.name)) return false;
     return true;
@@ -291,6 +291,7 @@ export function mergeCatalogAndProviderSkills(
     const displayName = rawSkill.displayName?.trim();
     const description = rawSkill.shortDescription?.trim() || rawSkill.description?.trim();
     const entry: ComposerSkillEntry = {
+      pickBehavior: "provider-text",
       name: trimmedName,
       ...(displayName ? { displayName } : {}),
       ...(description ? { description } : {}),

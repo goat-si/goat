@@ -10,7 +10,7 @@ import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts/settings";
 import type * as Api from "./surfaces.types.ts";
 export { addComposerFolders, notifyFileAttachmentsUnavailable } from "./composer/folderDrop.ts";
 import { ProviderInstanceId } from "@goat/contracts";
-import { resolveProviderSlashCommandsForCwd } from "../../packages/client-runtime/src/providerSkills.ts";
+import { resolveProviderSkillsForCwd, resolveProviderSlashCommandsForCwd } from "../../packages/client-runtime/src/providerSkills.ts";
 import { useProviderWorkspaceSnapshotRefresh } from "../../components/chat/useProviderWorkspaceSnapshotRefresh.ts";
 import { GOAT2_ENVIRONMENT_ID } from "./environment.ts";
 import { toServerProvider } from "./providerPort.ts";
@@ -216,7 +216,8 @@ export const useV1ComposerTriggers: typeof Api.useV1ComposerTriggers = useCompos
 export const useV1ProviderCommands: typeof Api.useV1ProviderCommands = (entry, cwd) => {
   const { refresh } = useProviderWorkspaceSnapshotRefresh({ environmentId: GOAT2_ENVIRONMENT_ID,
     gitCwd: cwd, instanceId: entry ? ProviderInstanceId.make(entry.instanceId) : undefined });
-  return { commands: entry ? resolveProviderSlashCommandsForCwd(toServerProvider(entry), cwd) : [], refresh };
+  const provider = entry ? toServerProvider(entry) : undefined;
+  return { commands: provider ? resolveProviderSlashCommandsForCwd(provider, cwd) : [], skills: provider ? resolveProviderSkillsForCwd(provider, cwd) : [], refresh };
 };
 export const V1BotFace: typeof Api.V1BotFace = BotFaceForCards;
 export const V1BotFaceAt: typeof Api.V1BotFaceAt = BotFaceDrawing;
