@@ -1243,6 +1243,7 @@ impl Host {
         let pen_links: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>> =
             Arc::default();
         let fleet_pen_links = pen_links.clone();
+        let fleet_pen_proto = crate::pen_service::pen_channel(&opts.data_dir).proto();
         let fleet_peers: crate::service::fleet_updater::RemotePeersFn = Arc::new(move || {
             let links = fleet_pen_links
                 .lock()
@@ -1255,43 +1256,27 @@ impl Host {
                 .bound_members()
                 .into_iter()
                 .map(|(pen_node_id, device_id, name)| {
-                    let label = if name.trim().is_empty() {
-                        device_id.clone()
-                    } else {
-                        name.clone()
-                    };
-                    let ssh_host = if !name.trim().is_empty() {
-                        format!("pen-{}", name.trim())
-                    } else {
-                        format!("pen-{pen_node_id}")
-                    };
-                    crate::service::fleet_updater::FleetTarget {
-                        id: device_id.clone(),
-                        host: ssh_host.clone(),
-                        machine_label: label,
-                        is_local: false,
-                        platform: "unknown".to_owned(),
-                        aliases: vec![
-                            device_id,
-                            pen_node_id.clone(),
-                            format!("pen-{pen_node_id}"),
-                            name,
-                            ssh_host,
-                        ],
-                    }
+                    crate::service::fleet_updater::pen_member_target(
+                        fleet_pen_proto,
+                        &pen_node_id,
+                        &device_id,
+                        &name,
+                    )
                 })
                 .collect()
         });
         let release_base_url = std::env::var("GOAT2_RELEASE_BASE_URL")
             .ok()
             .filter(|s| !s.trim().is_empty());
+        let fleet_backend = crate::service::fleet_updater::LiveFleetBackend::new(
+            "This machine",
+            crate::server::version(),
+            release_base_url,
+            fleet_peers,
+        )
+        .with_desktop_app_path(goat2_fleet::desktop_app::installed_path(&opts.data_dir));
         let default_fleet_updater = Arc::new(crate::service::fleet_updater::FleetUpdater::new(
-            Arc::new(crate::service::fleet_updater::LiveFleetBackend::new(
-                "This machine",
-                crate::server::version(),
-                release_base_url,
-                fleet_peers,
-            )),
+            Arc::new(fleet_backend),
         ));
         let client_tokens = crate::auth::ClientTokenStore::new(&opts.data_dir);
         let host = Self {

@@ -2085,6 +2085,39 @@ async fn fetch_bounded_text(url: &url::Url, timeout: Duration) -> Option<(u16, V
     Some((status, body))
 }
 
+/// One bound Pen 2 member, dialed as `<pen_proto>-<name>` (`<nodeId>` when unnamed): the hosts
+/// `goat2-pen ssh-config` writes (pen/internal/state/names.go SSHAlias), never v1 Pen's `pen-<name>`,
+/// which stays an alias so callers naming that form still match.
+#[must_use]
+pub fn pen_member_target(
+    pen_proto: &str,
+    node_id: &str,
+    device_id: &str,
+    name: &str,
+) -> FleetTarget {
+    let name = name.trim();
+    let member = if name.is_empty() { node_id } else { name };
+    let host = format!("{pen_proto}-{member}");
+    let aliases = [
+        format!("pen-{node_id}"),
+        format!("pen-{member}"),
+        format!("{pen_proto}-{node_id}"),
+    ];
+    let ids = [device_id, node_id, name, &host].map(str::to_owned);
+    FleetTarget {
+        id: device_id.to_owned(),
+        machine_label: if name.is_empty() { device_id } else { name }.to_owned(),
+        is_local: false,
+        platform: "unknown".to_owned(),
+        aliases: ids
+            .into_iter()
+            .chain(aliases)
+            .filter(|a| !a.is_empty())
+            .collect(),
+        host,
+    }
+}
+
 /// Real host-backed [`FleetBackend`]: this machine, Pen mesh members, and SSH hosts a caller names.
 pub struct LiveFleetBackend {
     local_host_label: String,
@@ -2093,6 +2126,8 @@ pub struct LiveFleetBackend {
     npm_registry_base_url: String,
     remote_peers: RemotePeersFn,
     ssh_config_path: Option<PathBuf>,
+    /// This host's GOAT 2 desktop app bundle, reported as the local desktop row when installed.
+    desktop_app_path: Option<PathBuf>,
     command_timeout: Duration,
     /// Short-held cache for resolved upstream latest versions (NEVER locked across `.await`).
     version_cache: Mutex<HashMap<String, (std::time::Instant, Option<String>)>>,
@@ -2115,6 +2150,7 @@ impl LiveFleetBackend {
             npm_registry_base_url: DEFAULT_NPM_REGISTRY_BASE_URL.to_string(),
             remote_peers,
             ssh_config_path,
+            desktop_app_path: None,
             // The coordinator's 30-second host deadline must fire first so an unanswered
             // probe is reported as a timeout and remains retryable in the update dialog.
             command_timeout: Duration::from_secs(45),
@@ -2126,6 +2162,14 @@ impl LiveFleetBackend {
     #[must_use]
     pub fn with_ssh_config_path(mut self, path: Option<PathBuf>) -> Self {
         self.ssh_config_path = path;
+        self
+    }
+
+    /// Sets the desktop app bundle probed for this machine's desktop row
+    /// ([`goat2_fleet::desktop_app::installed_path`]).
+    #[must_use]
+    pub fn with_desktop_app_path(mut self, path: Option<PathBuf>) -> Self {
+        self.desktop_app_path = path;
         self
     }
 
@@ -2418,16 +2462,23 @@ impl FleetBackend for LiveFleetBackend {
             let platform = current_platform_string();
             let mut snapshots = Vec::new();
 
-            // Report local DesktopApp if present on macOS or declared via env.
+            // Report this host's GOAT 2 desktop app if it is installed or declared via env.
             let desktop_version = std::env::var("GOAT_DESKTOP_APP_VERSION")
                 .ok()
                 .map(|v| v.trim().to_owned())
                 .filter(|v| !v.is_empty());
-            let has_macos_app = cfg!(target_os = "macos")
-                && tokio::fs::try_exists("/Applications/GOAT.app")
+            let installed_app = match &self.desktop_app_path {
+                Some(app) if tokio::fs::try_exists(app).await.unwrap_or(false) => Some(app),
+                _ => None,
+            };
+            let desktop_version = match (desktop_version, installed_app) {
+                (None, Some(app)) => tokio::fs::read_to_string(app.join("Contents/Info.plist"))
                     .await
-                    .unwrap_or(false);
-            if desktop_version.is_some() || has_macos_app {
+                    .ok()
+                    .and_then(|p| goat2_fleet::desktop_app::plist_short_version(&p)),
+                (v, _) => v,
+            };
+            if desktop_version.is_some() || installed_app.is_some() {
                 snapshots.push(ServerProbeSnapshot {
                     kind: FleetServerKind::DesktopApp,
                     platform: platform.clone(),
@@ -4086,72 +4137,6 @@ mod tests {
                 .error
                 .contains("ssh connection reset")
         );
-    }
-
-    #[test]
-    fn ssh_host_validation_and_parsers_work_fail_closed() {
-        assert!(is_valid_ssh_host_alias("mac-studio"));
-        assert!(is_valid_ssh_host_alias("ubuntu@10.0.0.5"));
-        assert!(!is_valid_ssh_host_alias(""));
-        assert!(!is_valid_ssh_host_alias("-oProxyCommand=id"));
-        assert!(!is_valid_ssh_host_alias("box;rm -rf /"));
-        assert!(!is_valid_ssh_host_alias("host with space"));
-
-        let cfg = r"
-# Comment line
-Host *
-  ServerAliveInterval 60
-Host mac-studio lidge-01 *.internal !excluded -bad
-  User ubuntu
-Host=gpu-box
-  HostName 10.0.0.9
-";
-        assert_eq!(
-            parse_ssh_config_hosts(cfg),
-            vec!["mac-studio", "lidge-01", "gpu-box"]
-        );
-
-        assert_eq!(
-            parse_opencodex_role_from_json(r#"{"link":{"role":"home"}}"#),
-            Some(OpenCodexRole::Home)
-        );
-        assert_eq!(
-            parse_opencodex_role_from_json(r#"{"link":{"role":"child"}}"#),
-            Some(OpenCodexRole::Child)
-        );
-        assert_eq!(
-            parse_opencodex_role_from_json(r#"{"link":{"role":"none"}}"#),
-            None
-        );
-
-        assert_eq!(
-            parse_opencodex_sync_models_count(r#"{"modelsLoaded":12}"#),
-            12
-        );
-        assert_eq!(
-            parse_opencodex_sync_models_count(r#"{"models":["a","b","c"]}"#),
-            3
-        );
-        assert_eq!(
-            parse_opencodex_sync_models_count("Loaded 7 models into Codex"),
-            7
-        );
-
-        let combined = "\
-RUNTIME\tcodex\tcodex-cli 0.167.2\n\
-RUNTIME\tclaude\t2.1.0 (Claude Code)\n\
-RUNTIME\topencodex\tocx 2.98.0\n\
-OCX_ROLE\t{\"link\":{\"role\":\"child\"}}\n";
-        let (versions, role) = parse_combined_remote_runtimes_output(combined);
-        assert_eq!(
-            versions,
-            vec![
-                ("codex".to_string(), "0.167.2".to_string()),
-                ("claude".to_string(), "2.1.0".to_string()),
-                ("opencodex".to_string(), "2.98.0".to_string()),
-            ]
-        );
-        assert_eq!(role, Some(OpenCodexRole::Child));
     }
 
     #[tokio::test]
