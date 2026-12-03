@@ -2137,6 +2137,24 @@ async fn legacy_launch_args_plan_reaches_code_cell_and_cua_checks() {
         McpHost::is_plan_mode(&running.host, &caller).await,
         "legacy launch arguments must reach the Plan check used by screen code cells"
     );
+    let fork = McpHost::thread_fork(
+        &running.host,
+        &caller,
+        goat2_host::api::ThreadForkArgs {
+            thread_id: None,
+            source_point: goat2_host::api::MergeBackSourcePoint::LatestStable,
+            title: None,
+            workspace: Some(goat2_host::api::ForkWorkspace::Worktree {
+                include_uncommitted: None,
+            }),
+            client_request_id: "legacy-plan-fork".into(),
+        },
+    )
+    .await;
+    assert!(
+        matches!(fork, goat2_host::api::SurfaceResult::Error { ref error } if error.reason == "plan_mode_read_only"),
+        "legacy Plan must refuse a worktree fork: {fork:?}"
+    );
     assert!(
         running
             .host

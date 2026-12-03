@@ -2327,7 +2327,7 @@ impl McpHost for Host {
             "inheritedModel": safe(&inherited.model).then_some(&inherited.model),
             "inheritedOptions": inherited_options,
             "runtimeMode": card.engine.runtime_mode,
-            "interactionMode": if crate::core::is_plan_mode_card(&card) { "plan" } else { "default" },
+            "interactionMode": if self.is_thread_in_plan_mode(&card.id) { "plan" } else { "default" },
             "providers": rows,
             "features": {"appOwnedSubagents": true, "asyncPolling": true, "cancellation": false,
                 "batchThreadCreation": false, "threadManagement": true, "incrementalThreadRead": false,
@@ -6038,22 +6038,12 @@ impl McpHost for Host {
         if let Err(e) = self.mcp_fork_target(caller, args.thread_id.as_ref()) {
             return (*e).into();
         }
-        if self
-            .inner
-            .store
-            .card(&caller.thread_id)
-            .is_some_and(|caller_card| crate::core::is_plan_mode_card(&caller_card))
-        {
+        if self.is_thread_in_plan_mode(&caller.thread_id) {
             if fork_worktree_options(args.workspace.clone()).is_some() {
                 return crate::core::plan_mode_read_only_error("thread.fork (worktree)");
             }
             let source_id = args.thread_id.as_ref().unwrap_or(&caller.thread_id);
-            if self
-                .inner
-                .store
-                .card(source_id)
-                .is_none_or(|src| !crate::core::is_plan_mode_card(&src))
-            {
+            if !self.is_thread_in_plan_mode(source_id) {
                 return crate::core::interaction_mode_escalation_denied_error("thread.fork");
             }
         }
