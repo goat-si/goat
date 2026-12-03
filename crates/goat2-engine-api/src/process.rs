@@ -169,6 +169,49 @@ impl Drop for GroupGuard {
     }
 }
 
+/// Lower a just-spawned child's CPU priority to the calling thread's priority plus `nice`
+/// (clamped to -20..=19), from the host right after the spawn.
+///
+/// Use this instead of a `Command::pre_exec` hook: any hook makes std fork and exec instead of
+/// `posix_spawn`, and on macOS a fork while another host thread is inside a libSystem
+/// once-initializer (libnotify, reached through `getpwuid_r` and name lookups) aborts the forked
+/// child in `_notify_fork_child` (SIGKILL) before exec (goat2-engine-acp `process.rs`).
+///
+/// Not atomic: between the spawn and this call the child runs at the host's priority. On macOS
+/// the call then applies to the whole process; on Linux the nice value is per thread, so threads
+/// or children the child makes in those microseconds keep the host's priority. A child that has
+/// already exited (`ESRCH`) has nothing left to lower.
+#[cfg(unix)]
+pub fn lower_spawned_priority(pid: u32, nice: i32) -> std::io::Result<()> {
+    // SAFETY: plain syscalls on the calling thread and our own just-spawned child. getpriority can
+    // legitimately return -1, so errno is cleared first and read back.
+    unsafe {
+        *errno_location() = 0;
+        let current = libc::getpriority(libc::PRIO_PROCESS, 0);
+        if current == -1 && *errno_location() != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let target = (current + nice).clamp(-20, 19);
+        if libc::setpriority(libc::PRIO_PROCESS, pid as libc::id_t, target) != 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() != Some(libc::ESRCH) {
+                return Err(error);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+unsafe fn errno_location() -> *mut libc::c_int {
+    unsafe { libc::__error() }
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
+unsafe fn errno_location() -> *mut libc::c_int {
+    unsafe { libc::__errno_location() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

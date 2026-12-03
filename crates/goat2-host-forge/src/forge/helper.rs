@@ -789,25 +789,15 @@ impl Inner {
             command.env("ELECTRON_RUN_AS_NODE", "1");
         }
         #[cfg(unix)]
-        {
-            command.process_group(0);
-            // getpriority is read in the forked child so an already-niced calling thread is respected.
-            // SAFETY: the closure invokes only async-signal-safe libc calls and constructs an OS error on failure.
-            unsafe {
-                command.pre_exec(|| {
-                    *errno_location() = 0;
-                    let inherited = libc::getpriority(libc::PRIO_PROCESS, 0);
-                    if inherited == -1 && *errno_location() != 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    if libc::setpriority(libc::PRIO_PROCESS, 0, (inherited + 10).min(19)) != 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
-        }
+        command.process_group(0);
         let mut child = command.spawn().map_err(|_| ForgeError::Unavailable)?;
+        // The calling thread's priority plus 10, set from the host after the spawn: a pre_exec hook
+        // would make std fork on macOS (the window is described at lower_spawned_priority).
+        #[cfg(unix)]
+        if let Some(pid) = child.id() {
+            goat2_engine_api::process::lower_spawned_priority(pid, 10)
+                .map_err(|_| ForgeError::Unavailable)?;
+        }
         let stdin = child.stdin.take().ok_or(ForgeError::Transport)?;
         let stdout = child.stdout.take().ok_or(ForgeError::Transport)?;
         let (writer, receiver) = mpsc::channel(QUEUE_CAPACITY + 1);
@@ -1326,16 +1316,6 @@ fn receive_drained_frame(generation: &Generation, bytes: &[u8]) -> bool {
         return true;
     }
     receive_frame(generation, bytes)
-}
-
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-unsafe fn errno_location() -> *mut libc::c_int {
-    unsafe { libc::__error() }
-}
-
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
-unsafe fn errno_location() -> *mut libc::c_int {
-    unsafe { libc::__errno_location() }
 }
 
 fn receive_frame(generation: &Generation, bytes: &[u8]) -> bool {

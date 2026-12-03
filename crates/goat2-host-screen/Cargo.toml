@@ -23,6 +23,7 @@ test-support = []
 
 [dependencies]
 goat2-contracts.workspace = true
+goat2-engine-api.workspace = true
 goat2-host-api.workspace = true
 goat2-host-kit.workspace = true
 goat2-host-secrets.workspace = true
