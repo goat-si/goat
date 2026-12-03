@@ -79,6 +79,11 @@ pub trait ApprovalDesk: Send + Sync {
         Ok(())
     }
 
+    /// Latest typed computer-use audit failure code, if the audit log is degraded or unavailable.
+    fn audit_error_code(&self) -> Option<super::audit_log::AuditErrorCode> {
+        None
+    }
+
     /// Whether `thread` is currently running in read-only Plan mode (CUA is hard-refused).
     async fn plan_mode(&self, _thread: &ThreadId) -> bool {
         false
@@ -312,6 +317,7 @@ struct ActivityHandle {
     pause: Arc<std::sync::Mutex<ScreenPause>>,
     session_locked: Arc<std::sync::atomic::AtomicBool>,
     escape_tap_available: Arc<std::sync::atomic::AtomicBool>,
+    desk: Arc<dyn ApprovalDesk>,
     activity_tx: tokio::sync::watch::Sender<CuaActivityState>,
     expiry_task: Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
 }
@@ -383,6 +389,7 @@ impl ActivityHandle {
             escape_tap_available: self
                 .escape_tap_available
                 .load(std::sync::atomic::Ordering::Acquire),
+            audit_error: self.desk.audit_error_code(),
         };
         (state, next_expiry)
     }
@@ -618,7 +625,6 @@ impl EngineStopHandle {
             .keys()
             .cloned()
             .collect();
-        self.activity.clear_all();
         if let Some(mut kill) = self
             .active_kill
             .lock()
@@ -627,6 +633,7 @@ impl EngineStopHandle {
         {
             kill.kill_now();
         }
+        self.activity.clear_all();
         *self.ready.lock().unwrap_or_else(|e| e.into_inner()) = None;
         pause_all_cursors_with(
             &self.cursor_phases,
@@ -1290,6 +1297,7 @@ impl CuaAppEngine {
                 emergency_stopped: false,
                 session_locked: false,
                 escape_tap_available: initial_escape_tap,
+                audit_error: None,
             })
             .0,
             overlay_hide_ack_timeout: std::sync::RwLock::new(Duration::from_millis(250)),
@@ -1349,6 +1357,7 @@ impl CuaAppEngine {
             pause: self.pause.clone(),
             session_locked: self.session_locked.clone(),
             escape_tap_available: self.escape_tap_available.clone(),
+            desk: self.desk.clone(),
             activity_tx: self.activity_tx.clone(),
             expiry_task: self.activity_expiry_task.clone(),
         }
@@ -1395,8 +1404,6 @@ impl CuaAppEngine {
             .store(locked, std::sync::atomic::Ordering::SeqCst);
         if locked {
             hide_active_overlay_with_reason(&self.active_kill, "screen_locked");
-            self.pause_all_cursors(CursorHideReason::Ended);
-            self.activity_handle().clear_all();
             if let Some(mut kill) = self
                 .active_kill
                 .lock()
@@ -1405,6 +1412,8 @@ impl CuaAppEngine {
             {
                 kill.kill_now();
             }
+            self.pause_all_cursors(CursorHideReason::Ended);
+            self.activity_handle().clear_all();
             let mut inner = self.inner.lock().await;
             let released = inner.leases.release_all();
             let now = now_ms();
@@ -4947,8 +4956,18 @@ impl AppEngine for CuaAppEngine {
     ) -> Result<AppReply, AppError> {
         let started = std::time::Instant::now();
         let attempt = super::audit_log::Record::new(&ctx, method, None, false, None);
-        if self.desk.audit(&attempt).is_err() {
-            tracing::error!(target: "goat2_host::cua", "computer audit attempt write failed");
+        let desk = self.desk.clone();
+        let attempt_res = tokio::task::spawn_blocking(move || desk.audit(&attempt))
+            .await
+            .unwrap_or_else(|_| Err(std::io::Error::other("computer audit task failed")));
+        self.publish_activity();
+        if let Err(err) = attempt_res {
+            tracing::error!(
+                target: "goat2_host::cua",
+                audit_code = self.desk.audit_error_code().map(|c| c.as_str()),
+                io_kind = ?err.kind(),
+                "computer audit attempt write failed"
+            );
             if method.is_effecting() && method != AppMethod::EndForeground {
                 return Err(not_sent(
                     "computer_audit_unavailable",
@@ -4983,8 +5002,18 @@ impl AppEngine for CuaAppEngine {
             );
         }
         terminal.classify(result.as_ref().err());
-        if self.desk.audit(&terminal).is_err() {
-            tracing::error!(target: "goat2_host::cua", "computer audit outcome write failed");
+        let desk = self.desk.clone();
+        let terminal_res = tokio::task::spawn_blocking(move || desk.audit(&terminal))
+            .await
+            .unwrap_or_else(|_| Err(std::io::Error::other("computer audit task failed")));
+        self.publish_activity();
+        if let Err(err) = terminal_res {
+            tracing::error!(
+                target: "goat2_host::cua",
+                audit_code = self.desk.audit_error_code().map(|c| c.as_str()),
+                io_kind = ?err.kind(),
+                "computer audit outcome write failed"
+            );
             if method.is_effecting()
                 && (effect.may_have_landed()
                     || (method == AppMethod::EndForeground && result.is_ok()))

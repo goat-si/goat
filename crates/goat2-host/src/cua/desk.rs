@@ -21,12 +21,25 @@ use super::engine::ApprovalDesk;
 use super::manifest::app_key;
 use crate::core::Host;
 
+#[derive(Default)]
+enum DeskAuditState {
+    #[default]
+    Unattached,
+    Open(std::sync::Arc<super::audit_log::AuditLog>),
+    Failed(std::path::PathBuf),
+}
+
 /// The desk for the host it is attached to after the host opens (the engine is built first).
 /// It holds the host weakly: the host owns the engine, which owns the desk (E2 review P3).
 #[derive(Default)]
 pub struct HostDesk {
     host: OnceLock<std::sync::Weak<crate::core::Inner>>,
-    audit: OnceLock<Option<super::audit_log::AuditLog>>,
+    audit: std::sync::Mutex<DeskAuditState>,
+    /// Shared audit failure snapshot updated under the serialized writer/open lock and read by
+    /// status/activity paths without blocking on audit I/O.
+    audit_status: std::sync::Arc<std::sync::Mutex<Option<super::audit_log::AuditFailure>>>,
+    #[cfg(test)]
+    on_audit_enter: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>>,
     /// Revokes since the engine last looked: (thread, app_key) -> app. The running engine drops
     /// these apps at once; the log record keeps them revoked for later runs and restarts.
     /// Deduplicated and bounded; on overflow `revoke_all` forces a fail-closed cache drop.
@@ -49,10 +62,53 @@ pub enum DeskError {
 
 impl HostDesk {
     pub fn attach(&self, host: &Host) {
-        let _ = self
-            .audit
-            .set(super::audit_log::AuditLog::open(&host.inner.opts.data_dir).ok());
+        {
+            let mut audit = self.audit.lock().unwrap_or_else(|e| e.into_inner());
+            if matches!(*audit, DeskAuditState::Unattached) {
+                *audit = match super::audit_log::AuditLog::open_detailed_with_status(
+                    &host.inner.opts.data_dir,
+                    self.audit_status.clone(),
+                ) {
+                    Ok(log) => DeskAuditState::Open(std::sync::Arc::new(log)),
+                    Err(_) => DeskAuditState::Failed(host.inner.opts.data_dir.clone()),
+                };
+            }
+        }
         let _ = self.host.set(std::sync::Arc::downgrade(&host.inner));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_test_audit_log(
+        &self,
+        dir: &std::path::Path,
+        max_bytes: u64,
+    ) -> std::io::Result<std::sync::Arc<super::audit_log::AuditLog>> {
+        let log = std::sync::Arc::new(
+            super::audit_log::AuditLog::open_with_limit_and_status(
+                dir,
+                max_bytes,
+                self.audit_status.clone(),
+            )
+            .map_err(|failure| failure.into_io_error())?,
+        );
+        *self.audit.lock().unwrap_or_else(|e| e.into_inner()) = DeskAuditState::Open(log.clone());
+        Ok(log)
+    }
+
+    pub fn audit_failure(&self) -> Option<super::audit_log::AuditFailure> {
+        self.audit_status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn audit_error_code(&self) -> Option<super::audit_log::AuditErrorCode> {
+        self.audit_failure().map(|failure| failure.code)
+    }
+
+    pub fn audit_diagnostic(&self) -> Option<String> {
+        self.audit_failure()
+            .map(|failure| failure.diagnostic_message())
     }
 
     /// The apps a person always-allowed in `thread` and has not revoked (C5-47
@@ -878,11 +934,44 @@ enum RequestState {
 #[async_trait]
 impl ApprovalDesk for HostDesk {
     fn audit(&self, record: &super::audit_log::Record) -> std::io::Result<()> {
-        match self.audit.get() {
-            None => Ok(()),
-            Some(None) => Err(std::io::Error::other("computer audit unavailable")),
-            Some(Some(log)) => log.append(record),
+        #[cfg(test)]
+        if let Some(tx) = self
+            .on_audit_enter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            let _ = tx.send(());
         }
+        let log = {
+            let mut audit = self.audit.lock().unwrap_or_else(|e| e.into_inner());
+            match &*audit {
+                DeskAuditState::Unattached => return Ok(()),
+                DeskAuditState::Open(log) => log.clone(),
+                DeskAuditState::Failed(dir) => {
+                    let dir = dir.clone();
+                    match super::audit_log::AuditLog::open_detailed_with_status(
+                        &dir,
+                        self.audit_status.clone(),
+                    ) {
+                        Ok(log) => {
+                            let log = std::sync::Arc::new(log);
+                            *audit = DeskAuditState::Open(log.clone());
+                            log
+                        }
+                        Err(failure) => {
+                            *audit = DeskAuditState::Failed(dir);
+                            return Err(failure.into_io_error());
+                        }
+                    }
+                }
+            }
+        };
+        log.append(record)
+    }
+
+    fn audit_error_code(&self) -> Option<super::audit_log::AuditErrorCode> {
+        HostDesk::audit_error_code(self)
     }
 
     async fn plan_mode(&self, thread: &ThreadId) -> bool {
@@ -1132,14 +1221,28 @@ mod tests {
         let desk = Arc::new(HostDesk::default());
         let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
         opts.cua_desk = Some(desk.clone());
-        let _host = Host::open(
+        let host = Host::open(
             opts,
             Arc::new(store),
             Arc::new(FakeEngine::new(FakeScript::default())),
             StallRecorder::open(dir.path()).unwrap(),
         )
         .unwrap();
-        let engine = super::super::engine::CuaAppEngine::new(None, None, desk);
+        let engine = super::super::engine::CuaAppEngine::new(None, None, desk.clone());
+        assert_eq!(
+            host.cua_activity_state().audit_error,
+            Some(super::super::audit_log::AuditErrorCode::AuditOpenFailed)
+        );
+        assert_eq!(
+            engine.cua_activity_state().audit_error,
+            Some(super::super::audit_log::AuditErrorCode::AuditOpenFailed)
+        );
+        let perms = host.read_computer_use_permissions().await;
+        let diag = perms
+            .diagnostic_reason
+            .as_deref()
+            .expect("audit open failure must surface in computer-use status");
+        assert!(diag.contains("audit_open_failed"), "diag: {diag}");
         let ctx = AppCallCtx {
             thread: ThreadId::new("thread"),
             run_id: RunId::new("run"),
@@ -1153,11 +1256,286 @@ mod tests {
             deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(1),
         };
         let error = engine
-            .call(ctx, AppMethod::LaunchApp, serde_json::json!({}))
+            .call(ctx.clone(), AppMethod::LaunchApp, serde_json::json!({}))
             .await
             .unwrap_err();
         assert_eq!(error.code(), "computer_audit_unavailable");
         assert!(error.nothing_sent());
+
+        // Repairing the directory lets the next audited call open the log without a host restart
+        // and clears both CUA status surfaces.
+        let mut events = engine.watch_cua_activity();
+        assert_eq!(
+            events.borrow_and_update().audit_error,
+            Some(super::super::audit_log::AuditErrorCode::AuditOpenFailed)
+        );
+        std::fs::remove_dir(dir.path().join("computer-audit.jsonl")).unwrap();
+        let recovered = engine
+            .call(ctx, AppMethod::LaunchApp, serde_json::json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(recovered.code(), "invalid_argument");
+        assert!(events.has_changed().unwrap());
+        assert_eq!(events.borrow_and_update().audit_error, None);
+        assert_eq!(host.cua_activity_state().audit_error, None);
+        assert_eq!(engine.cua_activity_state().audit_error, None);
+        let perms_after = host.read_computer_use_permissions().await;
+        if let Some(diag) = perms_after.diagnostic_reason.as_deref() {
+            assert!(
+                !diag.contains("audit_open_failed") && !diag.contains("computer_audit_unavailable"),
+                "stale startup audit diagnostic remained after recovery: {diag}"
+            );
+        }
+        let written = std::fs::read_to_string(dir.path().join("computer-audit.jsonl")).unwrap();
+        assert_eq!(written.lines().count(), 2);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn emergency_stop_and_session_lock_do_not_block_on_stalled_audit_reopen() {
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::screen::app_port::{AppCallCtx, AppEngine, AppLimits, AppMethod};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, mpsc};
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("computer-audit.jsonl")).unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let desk = Arc::new(HostDesk::default());
+        let engine = Arc::new(super::super::engine::CuaAppEngine::new(
+            None,
+            None,
+            desk.clone(),
+        ));
+        let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
+        opts.cua_desk = Some(desk.clone());
+        opts.app_engine = Some(engine.clone());
+        let host = Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+
+        // Hold the desk's audit open/retry mutex on an OS thread with an independent watchdog
+        // timeout so any deadlock regression fails within 10s rather than hanging forever.
+        let (locked_tx, locked_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let watchdog_fired = Arc::new(AtomicBool::new(false));
+        let stalled_desk = desk.clone();
+        let watchdog_flag = watchdog_fired.clone();
+        let stall_thread = std::thread::spawn(move || {
+            let _guard = stalled_desk.audit.lock().unwrap();
+            locked_tx.send(()).unwrap();
+            if release_rx.recv_timeout(Duration::from_secs(10)).is_err() {
+                watchdog_flag.store(true, Ordering::SeqCst);
+            }
+        });
+        locked_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        // Start a real CuaAppEngine::call on this single-worker current_thread runtime and wait
+        // until it enters HostDesk::audit() and stalls on the audit mutex.
+        let (entered_tx, entered_rx) = mpsc::channel();
+        *desk.on_audit_enter.lock().unwrap() = Some(entered_tx);
+        let ctx = AppCallCtx {
+            thread: ThreadId::new("thread"),
+            run_id: RunId::new("run"),
+            turn_id: "turn".into(),
+            cell_id: "cell".into(),
+            call_id: 1,
+            binding: None,
+            target_ref: None,
+            binding_hints: Default::default(),
+            limits: AppLimits::default(),
+            deadline: tokio::time::Instant::now() + Duration::from_secs(5),
+        };
+        let call_engine = engine.clone();
+        let call_task = tokio::spawn(async move {
+            call_engine
+                .call(ctx, AppMethod::LaunchApp, serde_json::json!({}))
+                .await
+        });
+        // Yield once so the spawned task dispatches spawn_blocking on this single-worker runtime.
+        tokio::task::yield_now().await;
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("call must enter HostDesk::audit on the blocking pool");
+
+        // While the real call is stalled inside audit I/O on a single-worker runtime, status
+        // reads, emergency stop, and session lock must still complete promptly.
+        let status = host.cua_activity_state();
+        assert_eq!(
+            status.audit_error,
+            Some(super::super::audit_log::AuditErrorCode::AuditOpenFailed)
+        );
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            engine.emergency_stop_all("stall test"),
+        )
+        .await
+        .expect("emergency_stop_all must not block on stalled audit I/O");
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            engine.on_session_lock(true, &["screen_locked".into()]),
+        )
+        .await
+        .expect("on_session_lock must not block on stalled audit I/O");
+        assert!(engine.is_emergency_stopped());
+        assert!(engine.is_session_locked());
+        assert!(
+            !call_task.is_finished(),
+            "call should still be stalled until lock release"
+        );
+        assert!(
+            !watchdog_fired.load(Ordering::SeqCst),
+            "independent watchdog fired before safety paths completed"
+        );
+
+        let _ = release_tx.send(());
+        stall_thread.join().unwrap();
+        let err = call_task.await.unwrap().unwrap_err();
+        assert_eq!(err.code(), "computer_audit_unavailable");
+        assert!(err.nothing_sent());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn runtime_rotation_failure_surfaces_in_cua_status_and_recovers() {
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::screen::app_port::{AppCallCtx, AppEngine, AppLimits, AppMethod};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::Arc;
+
+        // SAFETY: geteuid has no preconditions or memory side effects.
+        if unsafe { libc::geteuid() == 0 } {
+            return;
+        }
+        struct RestorePerms(std::path::PathBuf);
+        impl Drop for RestorePerms {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let audit_dir = dir.path().join("audit");
+        let ctx = AppCallCtx {
+            thread: ThreadId::new("thread"),
+            run_id: RunId::new("run"),
+            turn_id: "turn".into(),
+            cell_id: "cell".into(),
+            call_id: 1,
+            binding: None,
+            target_ref: None,
+            binding_hints: Default::default(),
+            limits: AppLimits::default(),
+            deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(1),
+        };
+        let sample =
+            super::super::audit_log::Record::new(&ctx, AppMethod::LaunchApp, None, false, None);
+        let sample_len = serde_json::to_vec(&sample).unwrap().len() as u64 + 1;
+        // Large enough for a single attempt or terminal record, small enough that a second record rotates.
+        let limit = sample_len + 128;
+        let desk = Arc::new(HostDesk::default());
+        let log = desk.open_test_audit_log(&audit_dir, limit).unwrap();
+        log.append(&sample).unwrap();
+        let engine = Arc::new(super::super::engine::CuaAppEngine::new(
+            None,
+            None,
+            desk.clone(),
+        ));
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
+        opts.cua_desk = Some(desk.clone());
+        opts.app_engine = Some(engine.clone());
+        let host = Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+
+        let mut events = engine.watch_cua_activity();
+        assert_eq!(host.cua_activity_state().audit_error, None);
+
+        // Make audit dir unwritable so the next effecting call's rotation fails closed.
+        let (
+            error,
+            active_len,
+            status_during_failure,
+            event_changed,
+            event_state,
+            perms_during_failure,
+        ) = {
+            std::fs::set_permissions(&audit_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+            let _restore = RestorePerms(audit_dir.clone());
+            let error = engine
+                .call(ctx.clone(), AppMethod::LaunchApp, serde_json::json!({}))
+                .await
+                .unwrap_err();
+            let event_changed = events.has_changed().unwrap();
+            let event_state = *events.borrow_and_update();
+            let active_len = std::fs::metadata(audit_dir.join("computer-audit.jsonl"))
+                .unwrap()
+                .len();
+            let status_during_failure = host.cua_activity_state();
+            let perms_during_failure = host.read_computer_use_permissions().await;
+            (
+                error,
+                active_len,
+                status_during_failure,
+                event_changed,
+                event_state,
+                perms_during_failure,
+            )
+        };
+
+        assert_eq!(error.code(), "computer_audit_unavailable");
+        assert!(error.nothing_sent());
+        assert!(active_len <= limit);
+        assert_eq!(
+            status_during_failure.audit_error,
+            Some(super::super::audit_log::AuditErrorCode::AuditRotationFailed)
+        );
+        assert!(event_changed);
+        assert_eq!(
+            event_state.audit_error,
+            Some(super::super::audit_log::AuditErrorCode::AuditRotationFailed)
+        );
+        let diag = perms_during_failure
+            .diagnostic_reason
+            .as_deref()
+            .expect("rotation failure must surface in computer_use_permissions");
+        assert!(diag.contains("audit_rotation_failed"), "diag: {diag}");
+        assert!(diag.contains("permission denied"), "diag: {diag}");
+        assert!(
+            !diag.contains(&audit_dir.to_string_lossy().to_string()),
+            "diagnostic must not leak audit directory path"
+        );
+
+        // Restoring write permissions lets the next audit write rotate and clear the status error.
+        let _ = engine
+            .call(ctx, AppMethod::ListApps, serde_json::json!({}))
+            .await;
+        assert!(events.has_changed().unwrap());
+        assert_eq!(events.borrow_and_update().audit_error, None);
+        assert_eq!(host.cua_activity_state().audit_error, None);
+        let perms_after_recovery = host.read_computer_use_permissions().await;
+        if let Some(diag) = perms_after_recovery.diagnostic_reason.as_deref() {
+            assert!(
+                !diag.contains("audit_rotation_failed")
+                    && !diag.contains("computer_audit_unavailable"),
+                "stale audit diagnostic remained after recovery: {diag}"
+            );
+        }
     }
 
     /// Owner 2026-12-01 on a real host: a person's send starts a person run (and a thread no

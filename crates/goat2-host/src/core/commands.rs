@@ -8464,7 +8464,11 @@ impl Host {
     /// Live computer-use activity and safety state snapshot.
     pub fn cua_activity_state(&self) -> crate::screen::app_port::CuaActivityState {
         if let Some(engine) = self.inner.opts.app_engine.as_ref() {
-            return engine.cua_activity_state();
+            let mut state = engine.cua_activity_state();
+            if state.audit_error.is_none() {
+                state.audit_error = self.cua_desk().and_then(|desk| desk.audit_error_code());
+            }
+            return state;
         }
         let emergency_stopped = self.inner.computer_use_state.borrow().emergency_stopped;
         crate::screen::app_port::CuaActivityState {
@@ -8472,6 +8476,7 @@ impl Host {
             emergency_stopped,
             session_locked: false,
             escape_tap_available: crate::cua::permissions::input_monitoring_granted(),
+            audit_error: self.cua_desk().and_then(|desk| desk.audit_error_code()),
         }
     }
 
@@ -8493,6 +8498,11 @@ impl Host {
         let busy = crate::cua::driver::is_helper_busy();
         let (launch, diagnostic) =
             crate::cua::status::resolve_launch_for(&self.inner.opts.data_dir, busy).await;
+        let audit_diagnostic = self.cua_desk().and_then(|desk| desk.audit_diagnostic());
+        let diagnostic = match (audit_diagnostic, diagnostic) {
+            (Some(audit), Some(helper)) => Some(format!("{audit}; {helper}")),
+            (a, b) => a.or(b),
+        };
         let has_helper = launch.as_ref().is_some_and(|l| l.helper.is_some());
         let probed =
             crate::cua::status::read_with_meta_and_input_monitoring(launch, enabled, diagnostic)

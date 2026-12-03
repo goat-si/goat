@@ -696,4 +696,173 @@ mod tests {
 
         server_task.abort();
     }
+
+    #[tokio::test]
+    async fn lifecycle_cua_routes_surface_audit_failure_in_status_and_permissions() {
+        use crate::core::HostOptions;
+        use crate::cua::audit_log::AuditErrorCode;
+        use crate::cua::desk::HostDesk;
+        use crate::cua::engine::CuaAppEngine;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::screen::app_port::{AppCallCtx, AppEngine, AppLimits, AppMethod};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        use futures_util::StreamExt;
+        use goat2_contracts::{RunId, ThreadId};
+
+        async fn next_ndjson_json<S, E>(stream: &mut S, buf: &mut Vec<u8>) -> serde_json::Value
+        where
+            S: futures_util::Stream<Item = Result<axum::body::Bytes, E>> + Unpin,
+            E: std::fmt::Debug,
+        {
+            loop {
+                if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+                    let line = buf.drain(..=pos).collect::<Vec<_>>();
+                    let text = std::str::from_utf8(&line).unwrap().trim();
+                    if !text.is_empty() {
+                        return serde_json::from_str(text).unwrap();
+                    }
+                }
+                let chunk = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
+                    .await
+                    .expect("timed out waiting for NDJSON line")
+                    .expect("NDJSON stream ended early")
+                    .unwrap();
+                buf.extend_from_slice(&chunk);
+            }
+        }
+
+        let dir = crate::server::test_support::private_tempdir();
+        std::fs::create_dir(dir.path().join("computer-audit.jsonl")).unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let desk = Arc::new(HostDesk::default());
+        let cua = Arc::new(CuaAppEngine::new(None, None, desk.clone()));
+        let mut opts = HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "secret-ui-token".into(),
+            dir.path().to_string_lossy().into_owned(),
+        );
+        opts.cua_desk = Some(desk.clone());
+        opts.app_engine = Some(cua.clone());
+        let host = Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        let lc = lifecycle(dir.path());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, router(host, lc)).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+        let auth = "Bearer secret-ui-token";
+
+        let status_json: serde_json::Value = client
+            .get(format!("{base}/lifecycle/cua/status"))
+            .header("Authorization", auth)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(status_json["auditError"], json!("audit_open_failed"));
+        assert_eq!(
+            status_json["auditError"],
+            json!(AuditErrorCode::AuditOpenFailed)
+        );
+
+        let events_resp = client
+            .get(format!("{base}/lifecycle/cua/events"))
+            .header("Authorization", auth)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(events_resp.status(), reqwest::StatusCode::OK);
+        let mut stream = events_resp.bytes_stream();
+        let mut ndjson_buf = Vec::new();
+        let first_json = next_ndjson_json(&mut stream, &mut ndjson_buf).await;
+        assert_eq!(first_json["auditError"], json!("audit_open_failed"));
+
+        let perms_body: goat2_contracts::ComputerUsePermissions = client
+            .get(format!("{base}/lifecycle/cua/permissions"))
+            .header("Authorization", auth)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let diag = perms_body
+            .diagnostic_reason
+            .as_deref()
+            .expect("audit failure must surface in /lifecycle/cua/permissions");
+        assert!(diag.contains("audit_open_failed"), "diag: {diag}");
+        assert!(
+            !diag.contains(&dir.path().to_string_lossy().to_string()),
+            "diagnostic must not leak host data directory path"
+        );
+
+        // Repairing the directory and issuing an audited call clears auditError on the wire.
+        std::fs::remove_dir(dir.path().join("computer-audit.jsonl")).unwrap();
+        let ctx = AppCallCtx {
+            thread: ThreadId::new("thread"),
+            run_id: RunId::new("run"),
+            turn_id: "turn".into(),
+            cell_id: "cell".into(),
+            call_id: 1,
+            binding: None,
+            target_ref: None,
+            binding_hints: Default::default(),
+            limits: AppLimits::default(),
+            deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(1),
+        };
+        let _ = cua
+            .call(ctx, AppMethod::ListApps, serde_json::json!({}))
+            .await;
+
+        let cleared_json = next_ndjson_json(&mut stream, &mut ndjson_buf).await;
+        assert!(
+            cleared_json.get("auditError").is_none(),
+            "recovery NDJSON frame must omit auditError: {cleared_json}"
+        );
+
+        let status_after: serde_json::Value = client
+            .get(format!("{base}/lifecycle/cua/status"))
+            .header("Authorization", auth)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            status_after.get("auditError").is_none(),
+            "status after recovery must omit auditError: {status_after}"
+        );
+
+        let perms_after: goat2_contracts::ComputerUsePermissions = client
+            .get(format!("{base}/lifecycle/cua/permissions"))
+            .header("Authorization", auth)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if let Some(diag) = perms_after.diagnostic_reason.as_deref() {
+            assert!(
+                !diag.contains("audit_open_failed") && !diag.contains("computer_audit_unavailable"),
+                "stale audit diagnostic remained on /lifecycle/cua/permissions: {diag}"
+            );
+        }
+
+        server_task.abort();
+    }
 }

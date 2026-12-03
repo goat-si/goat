@@ -2,10 +2,10 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use crate::screen::app_port::{AppCallCtx, AppMethod, Effect};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -173,25 +173,269 @@ const GENERATIONS: usize = 4;
 const ACTIVE: &str = "computer-audit.jsonl";
 const PREFIX: &str = "computer-audit.jsonl.";
 
+/// Machine-readable reason why the computer-use audit log is degraded or unavailable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuditErrorCode {
+    AuditOpenFailed,
+    AuditRotationFailed,
+    AuditPruneFailed,
+    AuditWriteFailed,
+}
+
+impl AuditErrorCode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AuditOpenFailed => "audit_open_failed",
+            Self::AuditRotationFailed => "audit_rotation_failed",
+            Self::AuditPruneFailed => "audit_prune_failed",
+            Self::AuditWriteFailed => "audit_write_failed",
+        }
+    }
+}
+
+/// Secret-safe structured description of the latest computer-use audit log failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditFailure {
+    pub code: AuditErrorCode,
+    pub operation: &'static str,
+    pub io_kind: io::ErrorKind,
+}
+
+fn io_kind_label(kind: io::ErrorKind) -> &'static str {
+    match kind {
+        io::ErrorKind::PermissionDenied => "permission denied",
+        io::ErrorKind::StorageFull => "storage full",
+        io::ErrorKind::ReadOnlyFilesystem => "read-only filesystem",
+        io::ErrorKind::AlreadyExists => "target already exists",
+        io::ErrorKind::IsADirectory => "is a directory",
+        io::ErrorKind::DirectoryNotEmpty => "directory not empty",
+        io::ErrorKind::NotFound => "not found",
+        io::ErrorKind::ResourceBusy => "resource busy",
+        io::ErrorKind::WouldBlock => "locked by another writer",
+        io::ErrorKind::InvalidData => "invalid data",
+        _ => "i/o error",
+    }
+}
+
+impl AuditFailure {
+    fn new(code: AuditErrorCode, operation: &'static str, io_kind: io::ErrorKind) -> Self {
+        Self {
+            code,
+            operation,
+            io_kind,
+        }
+    }
+
+    fn open(op: &'static str, err: &io::Error) -> Self {
+        Self::new(AuditErrorCode::AuditOpenFailed, op, err.kind())
+    }
+
+    fn rotation(op: &'static str, err: &io::Error) -> Self {
+        Self::new(AuditErrorCode::AuditRotationFailed, op, err.kind())
+    }
+
+    fn rotation_exhausted() -> Self {
+        Self::new(
+            AuditErrorCode::AuditRotationFailed,
+            "generation_exhausted",
+            io::ErrorKind::Other,
+        )
+    }
+
+    fn prune(op: &'static str, err: &io::Error) -> Self {
+        Self::new(AuditErrorCode::AuditPruneFailed, op, err.kind())
+    }
+
+    fn write(op: &'static str, err: &io::Error) -> Self {
+        Self::new(AuditErrorCode::AuditWriteFailed, op, err.kind())
+    }
+
+    /// Single-line, secret-safe diagnostic message for host logs and computer-use status.
+    pub fn diagnostic_message(&self) -> String {
+        match self.code {
+            AuditErrorCode::AuditOpenFailed => format!(
+                "computer_audit_unavailable ({}): audit log open failed during {} ({})",
+                self.code.as_str(),
+                self.operation,
+                io_kind_label(self.io_kind),
+            ),
+            AuditErrorCode::AuditRotationFailed if self.operation == "generation_exhausted" => {
+                format!(
+                    "computer_audit_unavailable ({}): audit log rotation failed (generation sequence exhausted); writes paused within size cap",
+                    self.code.as_str(),
+                )
+            }
+            AuditErrorCode::AuditRotationFailed => format!(
+                "computer_audit_unavailable ({}): audit log rotation failed during {} ({}); writes paused within size cap",
+                self.code.as_str(),
+                self.operation,
+                io_kind_label(self.io_kind),
+            ),
+            AuditErrorCode::AuditPruneFailed => format!(
+                "computer_audit_unavailable ({}): audit log prune failed during {} ({}); writes paused within size cap",
+                self.code.as_str(),
+                self.operation,
+                io_kind_label(self.io_kind),
+            ),
+            AuditErrorCode::AuditWriteFailed => format!(
+                "computer_audit_unavailable ({}): audit log write failed during {} ({}); writes paused",
+                self.code.as_str(),
+                self.operation,
+                io_kind_label(self.io_kind),
+            ),
+        }
+    }
+
+    pub fn into_io_error(&self) -> io::Error {
+        io::Error::new(self.io_kind, self.diagnostic_message())
+    }
+
+    fn log_error(&self) {
+        tracing::error!(
+            target: "goat2_host::cua::audit",
+            code = self.code.as_str(),
+            operation = self.operation,
+            io_kind = ?self.io_kind,
+            "{}",
+            self.diagnostic_message()
+        );
+    }
+}
+
+struct WriterState {
+    file: Option<File>,
+    pending_dir_sync: bool,
+    pending_prune: bool,
+    pending_rotation: bool,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TestFault {
+    PartialWrite,
+    RenameFull,
+    SyncDirFail,
+    CreateActiveFull,
+    CreateActiveAndRestoreFail,
+    PostRotatePruneFail,
+}
+
+#[cfg(test)]
+fn take_fault(slot: &Mutex<Option<TestFault>>, expected: TestFault) -> bool {
+    let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if *guard == Some(expected) {
+        *guard = None;
+        true
+    } else {
+        false
+    }
+}
+
 pub struct AuditLog {
-    file: Mutex<Option<File>>,
+    state: Mutex<WriterState>,
+    last_failure: Arc<Mutex<Option<AuditFailure>>>,
     dir: PathBuf,
     // The separate stable inode stays locked across renames and until the writer is dropped.
     _lock: File,
     max_bytes: u64,
     #[cfg(test)]
-    fail_partial: std::sync::atomic::AtomicBool,
+    fault: Mutex<Option<TestFault>>,
 }
 
 fn open_file(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
-    options.create(true).append(true).read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        options
+            .create(true)
+            .append(true)
+            .read(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW);
     }
-    options.open(path)
+    #[cfg(not(unix))]
+    {
+        // On Windows `append(true)` omits FILE_WRITE_DATA, which makes `set_len` fail with
+        // ERROR_ACCESS_DENIED during torn-tail recovery and partial-write rollback. Writers are
+        // serialized under the lock and seek to EOF before appending.
+        options.create(true).write(true).read(true);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "audit path is not a regular file",
+        ));
+    }
+    Ok(file)
+}
+
+fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let from_c = CString::new(from.as_os_str().as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid source path"))?;
+        let to_c = CString::new(to.as_os_str().as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid target path"))?;
+        // SAFETY: both pointers are NUL-terminated C strings valid for the duration of the syscall.
+        if unsafe { libc::renamex_np(from_c.as_ptr(), to_c.as_ptr(), libc::RENAME_EXCL) } == 0 {
+            return Ok(());
+        }
+        Err(io::Error::last_os_error())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let from_c = CString::new(from.as_os_str().as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid source path"))?;
+        let to_c = CString::new(to.as_os_str().as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid target path"))?;
+        // SAFETY: both pointers are NUL-terminated C strings valid for the duration of the syscall.
+        if unsafe {
+            libc::renameat2(
+                libc::AT_FDCWD,
+                from_c.as_ptr(),
+                libc::AT_FDCWD,
+                to_c.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        } == 0
+        {
+            return Ok(());
+        }
+        let err = io::Error::last_os_error();
+        if matches!(
+            err.raw_os_error(),
+            Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP)
+        ) {
+            std::fs::hard_link(from, to)?;
+            if let Err(unlink_err) = std::fs::remove_file(from) {
+                let _ = std::fs::remove_file(to);
+                return Err(unlink_err);
+            }
+            return Ok(());
+        }
+        Err(err)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        match std::fs::symlink_metadata(to) {
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "rotation target exists",
+                ));
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+        std::fs::rename(from, to)
+    }
 }
 
 fn sync_dir(dir: &Path) -> io::Result<()> {
@@ -216,6 +460,9 @@ fn generations(dir: &Path) -> io::Result<Vec<(u64, PathBuf)>> {
             continue;
         };
         if suffix.len() == 20 && suffix.bytes().all(|b| b.is_ascii_digit()) {
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
             let number = suffix.parse::<u64>().map_err(io::Error::other)?;
             result.push((number, entry.path()));
         }
@@ -224,89 +471,359 @@ fn generations(dir: &Path) -> io::Result<Vec<(u64, PathBuf)>> {
     Ok(result)
 }
 
-fn prune(dir: &Path) -> io::Result<()> {
-    let entries = generations(dir)?;
-    let excess = entries.len().saturating_sub(GENERATIONS);
-    for (_, path) in entries.into_iter().take(excess) {
-        std::fs::remove_file(path)?;
-        sync_dir(dir)?;
-    }
-    Ok(())
+struct PruneError {
+    err: io::Error,
+    dir_sync_failed: bool,
 }
 
-fn rotate_files(dir: &Path, guard: &mut Option<File>) -> io::Result<()> {
-    let Some(next) = generations(dir)
-        .ok()
-        .and_then(|entries| entries.last().map_or(Some(1), |(n, _)| n.checked_add(1)))
-    else {
-        return Ok(());
-    };
+fn prune_to(dir: &Path, max_generations: usize) -> Result<(), PruneError> {
+    let entries = generations(dir).map_err(|err| PruneError {
+        err,
+        dir_sync_failed: false,
+    })?;
+    let excess = entries.len().saturating_sub(max_generations);
+    let mut first_err: Option<io::Error> = None;
+    let mut dir_sync_failed = false;
+    for (_, path) in entries.into_iter().take(excess) {
+        match std::fs::remove_file(path) {
+            Ok(()) => {
+                if let Err(err) = sync_dir(dir) {
+                    dir_sync_failed = true;
+                    if first_err.is_none() {
+                        first_err = Some(err);
+                    }
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => {
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+            }
+        }
+    }
+    match first_err {
+        Some(err) => Err(PruneError {
+            err,
+            dir_sync_failed,
+        }),
+        None => Ok(()),
+    }
+}
+
+fn rotate_files(
+    dir: &Path,
+    state: &mut WriterState,
+    #[cfg(test)] fault: &Mutex<Option<TestFault>>,
+) -> Result<(), AuditFailure> {
+    let entries =
+        generations(dir).map_err(|err| AuditFailure::rotation("list_generations", &err))?;
+    let next = entries
+        .last()
+        .map_or(Some(1), |(n, _)| n.checked_add(1))
+        .ok_or_else(AuditFailure::rotation_exhausted)?;
     let active = dir.join(ACTIVE);
     let archive = dir.join(format!("{PREFIX}{next:020}"));
-    drop(guard.take());
-    if std::fs::rename(&active, &archive).is_err() {
-        *guard = Some(recover(open_file(&active)?)?);
-        return Ok(());
+    match std::fs::symlink_metadata(&archive) {
+        Ok(_) => {
+            return Err(AuditFailure::rotation(
+                "target_exists",
+                &io::Error::new(io::ErrorKind::AlreadyExists, "rotation target exists"),
+            ));
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(AuditFailure::rotation("inspect_target", &err)),
     }
-    let _ = sync_dir(dir);
+    // Reclaim excess generations before creating the next archive so rotation stays within
+    // the 4-generation cap even in a tight/full directory and fails closed if pruning fails.
+    if entries.len() >= GENERATIONS
+        && let Err(prune_err) = prune_to(dir, GENERATIONS.saturating_sub(1))
+    {
+        if prune_err.dir_sync_failed {
+            state.pending_dir_sync = true;
+        }
+        return Err(AuditFailure::prune("pre_rotate_prune", &prune_err.err));
+    }
+    drop(state.file.take());
+    #[cfg(test)]
+    let rename_res = if take_fault(fault, TestFault::RenameFull) {
+        Err(io::Error::new(
+            io::ErrorKind::StorageFull,
+            "injected full directory on rename",
+        ))
+    } else {
+        rename_no_replace(&active, &archive)
+    };
+    #[cfg(not(test))]
+    let rename_res = rename_no_replace(&active, &archive);
+    if let Err(err) = rename_res {
+        match open_file(&active).and_then(recover) {
+            Ok(file) => state.file = Some(file),
+            Err(reopen_err) => {
+                tracing::error!(
+                    target: "goat2_host::cua::audit",
+                    io_kind = ?reopen_err.kind(),
+                    "computer-use audit active reopen failed after rotation rename error"
+                );
+            }
+        }
+        return Err(AuditFailure::rotation("rename", &err));
+    }
+    let rename_sync_err = sync_dir(dir).err();
+    if let Some(err) = rename_sync_err.as_ref() {
+        tracing::warn!(
+            target: "goat2_host::cua::audit",
+            io_kind = ?err.kind(),
+            "computer-use audit directory sync failed after rename"
+        );
+    }
     #[cfg(test)]
     rotation_test_handshake();
-    match open_file(&active).and_then(recover) {
+    #[cfg(test)]
+    let mut restore_should_fail = false;
+    #[cfg(test)]
+    let open_res = if take_fault(fault, TestFault::CreateActiveFull) {
+        Err(io::Error::new(
+            io::ErrorKind::StorageFull,
+            "injected full directory on create active",
+        ))
+    } else if take_fault(fault, TestFault::CreateActiveAndRestoreFail) {
+        restore_should_fail = true;
+        Err(io::Error::new(
+            io::ErrorKind::StorageFull,
+            "injected full directory on create active",
+        ))
+    } else {
+        open_file(&active).and_then(recover)
+    };
+    #[cfg(not(test))]
+    let open_res = open_file(&active).and_then(recover);
+    match open_res {
         Ok(file) => {
-            *guard = Some(file);
-            // Maintenance failure must not disable the live writer.
-            let _ = sync_dir(dir);
-            let _ = prune(dir);
+            state.file = Some(file);
+            state.pending_rotation = false;
+            #[cfg(test)]
+            let post_sync_res = if take_fault(fault, TestFault::SyncDirFail) {
+                Err(io::Error::new(
+                    io::ErrorKind::ReadOnlyFilesystem,
+                    "injected directory sync failure after rotation",
+                ))
+            } else {
+                sync_dir(dir)
+            };
+            #[cfg(not(test))]
+            let post_sync_res = sync_dir(dir);
+            let dir_sync_err = post_sync_res.err().or(rename_sync_err);
+            state.pending_dir_sync = dir_sync_err.is_some();
+            #[cfg(test)]
+            let prune_res = if take_fault(fault, TestFault::PostRotatePruneFail) {
+                Err(PruneError {
+                    err: io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "injected post-rotate prune failure",
+                    ),
+                    dir_sync_failed: false,
+                })
+            } else {
+                prune_to(dir, GENERATIONS)
+            };
+            #[cfg(not(test))]
+            let prune_res = prune_to(dir, GENERATIONS);
+            if let Err(prune_err) = prune_res {
+                if prune_err.dir_sync_failed {
+                    state.pending_dir_sync = true;
+                }
+                state.pending_prune = true;
+                return Err(AuditFailure::prune("post_rotate_prune", &prune_err.err));
+            }
+            state.pending_prune = false;
+            if let Some(err) = dir_sync_err {
+                return Err(AuditFailure::rotation("sync_dir", &err));
+            }
             Ok(())
         }
-        Err(error) => {
-            // Restore the old name before resuming writes. If restoration fails, fail closed.
-            std::fs::rename(&archive, &active)?;
-            *guard = Some(recover(open_file(&active)?)?);
-            let _ = error;
-            Ok(())
+        Err(open_err) => {
+            // Restore the old name so existing records remain intact and future retries can
+            // succeed once space or permissions recover, while still failing closed now.
+            #[cfg(test)]
+            let restore_res = if restore_should_fail {
+                Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "injected restore failure",
+                ))
+            } else {
+                rename_no_replace(&archive, &active)
+                    .and_then(|()| open_file(&active).and_then(recover))
+            };
+            #[cfg(not(test))]
+            let restore_res = rename_no_replace(&archive, &active)
+                .and_then(|()| open_file(&active).and_then(recover));
+            match restore_res {
+                Ok(file) => {
+                    if let Err(sync_err) = sync_dir(dir) {
+                        state.pending_dir_sync = true;
+                        tracing::error!(
+                            target: "goat2_host::cua::audit",
+                            io_kind = ?sync_err.kind(),
+                            "computer-use audit directory sync failed after restore"
+                        );
+                    }
+                    state.file = Some(file);
+                }
+                Err(restore_err) => {
+                    tracing::error!(
+                        target: "goat2_host::cua::audit",
+                        io_kind = ?restore_err.kind(),
+                        "computer-use audit restore failed after active open error; writer closed"
+                    );
+                }
+            }
+            Err(AuditFailure::rotation("create_active", &open_err))
         }
     }
 }
 
 impl AuditLog {
     pub fn open(dir: &Path) -> io::Result<Self> {
-        Self::open_with_limit(dir, MAX_BYTES)
+        Self::open_detailed(dir).map_err(|failure| failure.into_io_error())
     }
 
-    fn open_with_limit(dir: &Path, max_bytes: u64) -> io::Result<Self> {
+    pub fn open_detailed(dir: &Path) -> Result<Self, AuditFailure> {
+        Self::open_with_limit_and_status(dir, MAX_BYTES, Arc::new(Mutex::new(None)))
+    }
+
+    pub fn open_detailed_with_status(
+        dir: &Path,
+        status: Arc<Mutex<Option<AuditFailure>>>,
+    ) -> Result<Self, AuditFailure> {
+        Self::open_with_limit_and_status(dir, MAX_BYTES, status)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_with_limit(dir: &Path, max_bytes: u64) -> io::Result<Self> {
+        Self::open_with_limit_detailed(dir, max_bytes).map_err(|failure| failure.into_io_error())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_with_limit_detailed(
+        dir: &Path,
+        max_bytes: u64,
+    ) -> Result<Self, AuditFailure> {
+        Self::open_with_limit_and_status(dir, max_bytes, Arc::new(Mutex::new(None)))
+    }
+
+    pub(crate) fn open_with_limit_and_status(
+        dir: &Path,
+        max_bytes: u64,
+        last_failure: Arc<Mutex<Option<AuditFailure>>>,
+    ) -> Result<Self, AuditFailure> {
+        let fail = |failure: AuditFailure| {
+            failure.log_error();
+            *last_failure.lock().unwrap_or_else(|e| e.into_inner()) = Some(failure.clone());
+            failure
+        };
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
-            let mut builder = std::fs::DirBuilder::new();
-            builder.recursive(true).mode(0o700).create(dir)?;
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)
+                .map_err(|err| fail(AuditFailure::open("create_dir", &err)))?;
         }
         #[cfg(not(unix))]
-        std::fs::create_dir_all(dir)?;
-        let lock = open_file(&dir.join("computer-audit.lock"))?;
-        lock.try_lock().map_err(io::Error::other)?;
-        prune(dir)?;
-        let file = recover(open_file(&dir.join(ACTIVE))?)?;
-        sync_dir(dir)?;
-        let oversized = file.metadata()?.len() > max_bytes;
-        let mut guard = Some(file);
-        if oversized {
-            // A failed maintenance rotation must not prevent audit writes.
-            rotate_files(dir, &mut guard)?;
+        std::fs::create_dir_all(dir).map_err(|err| fail(AuditFailure::open("create_dir", &err)))?;
+        let lock = open_file(&dir.join("computer-audit.lock"))
+            .map_err(|err| fail(AuditFailure::open("open_lock", &err)))?;
+        if let Err(err) = lock.try_lock() {
+            let io_err = match err {
+                std::fs::TryLockError::WouldBlock => {
+                    io::Error::new(io::ErrorKind::WouldBlock, "audit lock busy")
+                }
+                std::fs::TryLockError::Error(io_err) => io_err,
+            };
+            return Err(fail(AuditFailure::open("lock", &io_err)));
         }
-        let file = guard.ok_or_else(|| io::Error::other("audit unavailable"))?;
+        prune_to(dir, GENERATIONS)
+            .map_err(|prune_err| fail(AuditFailure::prune("open_prune", &prune_err.err)))?;
+        let file = open_file(&dir.join(ACTIVE))
+            .and_then(recover)
+            .map_err(|err| fail(AuditFailure::open("open_active", &err)))?;
+        sync_dir(dir).map_err(|err| fail(AuditFailure::open("sync_dir", &err)))?;
+        let oversized = file
+            .metadata()
+            .map_err(|err| fail(AuditFailure::open("stat_active", &err)))?
+            .len()
+            > max_bytes;
+        let mut state = WriterState {
+            file: Some(file),
+            pending_dir_sync: false,
+            pending_prune: false,
+            pending_rotation: false,
+        };
+        #[cfg(test)]
+        let fault = Mutex::new(None);
+        if oversized {
+            rotate_files(
+                dir,
+                &mut state,
+                #[cfg(test)]
+                &fault,
+            )
+            .map_err(fail)?;
+        }
+        if state.file.is_none() {
+            return Err(fail(AuditFailure::open(
+                "open_active",
+                &io::Error::other("audit unavailable"),
+            )));
+        }
+        *last_failure.lock().unwrap_or_else(|e| e.into_inner()) = None;
         Ok(Self {
-            file: Mutex::new(Some(file)),
+            state: Mutex::new(state),
+            last_failure,
             dir: dir.to_owned(),
             _lock: lock,
             max_bytes,
             #[cfg(test)]
-            fail_partial: false.into(),
+            fault,
         })
     }
 
-    fn rotate(&self, guard: &mut Option<File>) -> io::Result<()> {
-        rotate_files(&self.dir, guard)
+    pub fn last_failure(&self) -> Option<AuditFailure> {
+        self.last_failure
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn error_code(&self) -> Option<AuditErrorCode> {
+        self.last_failure().map(|failure| failure.code)
+    }
+
+    pub fn diagnostic(&self) -> Option<String> {
+        self.last_failure()
+            .map(|failure| failure.diagnostic_message())
+    }
+
+    fn record_failure(&self, failure: AuditFailure) -> io::Error {
+        failure.log_error();
+        let err = failure.into_io_error();
+        *self.last_failure.lock().unwrap_or_else(|e| e.into_inner()) = Some(failure);
+        err
+    }
+
+    fn clear_failure(&self) {
+        *self.last_failure.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    fn rotate(&self, state: &mut WriterState) -> Result<(), AuditFailure> {
+        rotate_files(
+            &self.dir,
+            state,
+            #[cfg(test)]
+            &self.fault,
+        )
     }
 
     pub fn append(&self, record: &Record) -> io::Result<()> {
@@ -315,27 +832,110 @@ impl AuditLog {
         if bytes.len() as u64 > self.max_bytes {
             return Err(io::Error::other("audit record exceeds generation limit"));
         }
-        let mut guard = self
-            .file
-            .lock()
-            .map_err(|_| io::Error::other("audit lock poisoned"))?;
-        let offset = guard
-            .as_ref()
-            .ok_or_else(|| io::Error::other("audit unavailable"))?
-            .metadata()?
-            .len();
-        if offset > 0 && offset.saturating_add(bytes.len() as u64) > self.max_bytes {
-            self.rotate(&mut guard)?;
+        let mut state = match self.state.lock() {
+            Ok(state) => state,
+            Err(_) => {
+                return Err(self.record_failure(AuditFailure::write(
+                    "lock_poisoned",
+                    &io::Error::other("audit lock poisoned"),
+                )));
+            }
+        };
+        if state.file.is_none() {
+            match open_file(&self.dir.join(ACTIVE)).and_then(recover) {
+                Ok(file) => {
+                    let len = match file.metadata() {
+                        Ok(meta) => meta.len(),
+                        Err(err) => {
+                            return Err(
+                                self.record_failure(AuditFailure::open("stat_active", &err))
+                            );
+                        }
+                    };
+                    state.file = Some(file);
+                    state.pending_dir_sync = true;
+                    state.pending_prune = true;
+                    if len == 0 {
+                        state.pending_rotation = false;
+                    } else if len > self.max_bytes {
+                        state.pending_rotation = true;
+                    }
+                }
+                Err(err) => {
+                    return Err(self.record_failure(AuditFailure::open("reopen_active", &err)));
+                }
+            }
         }
-        let file = guard
-            .as_mut()
-            .ok_or_else(|| io::Error::other("audit unavailable"))?;
-        let offset = file.metadata()?.len();
+        if state.pending_dir_sync {
+            #[cfg(test)]
+            let sync_res = if take_fault(&self.fault, TestFault::SyncDirFail) {
+                Err(io::Error::new(
+                    io::ErrorKind::ReadOnlyFilesystem,
+                    "injected directory sync failure on retry",
+                ))
+            } else {
+                sync_dir(&self.dir)
+            };
+            #[cfg(not(test))]
+            let sync_res = sync_dir(&self.dir);
+            if let Err(err) = sync_res {
+                return Err(self.record_failure(AuditFailure::rotation("sync_dir", &err)));
+            }
+            state.pending_dir_sync = false;
+        }
+        if state.pending_prune {
+            if let Err(prune_err) = prune_to(&self.dir, GENERATIONS) {
+                if prune_err.dir_sync_failed {
+                    state.pending_dir_sync = true;
+                }
+                return Err(self.record_failure(AuditFailure::prune("retry_prune", &prune_err.err)));
+            }
+            state.pending_prune = false;
+        }
+        let Some(active_ref) = state.file.as_ref() else {
+            return Err(self.last_failure().map_or_else(
+                || io::Error::other("audit unavailable"),
+                |failure| failure.into_io_error(),
+            ));
+        };
+        let offset = match active_ref.metadata() {
+            Ok(meta) => meta.len(),
+            Err(err) => return Err(self.record_failure(AuditFailure::write("stat_active", &err))),
+        };
+        let needs_rotation = state.pending_rotation
+            || (offset > 0 && offset.saturating_add(bytes.len() as u64) > self.max_bytes);
+        if needs_rotation {
+            // Keep rotation pending if a pre-swap failure occurs so a later shorter record cannot
+            // bypass the obstructed/failed maintenance step and clear the diagnostic.
+            state.pending_rotation = true;
+            if let Err(failure) = self.rotate(&mut state) {
+                return Err(self.record_failure(failure));
+            }
+            state.pending_rotation = false;
+        }
+        let Some(file) = state.file.as_mut() else {
+            return Err(self.last_failure().map_or_else(
+                || io::Error::other("audit unavailable"),
+                |failure| failure.into_io_error(),
+            ));
+        };
+        let offset = match file.metadata() {
+            Ok(meta) => meta.len(),
+            Err(err) => return Err(self.record_failure(AuditFailure::write("stat_active", &err))),
+        };
+        if offset.saturating_add(bytes.len() as u64) > self.max_bytes {
+            state.pending_rotation = true;
+            return Err(self.record_failure(AuditFailure::rotation(
+                "cap_exceeded",
+                &io::Error::other("active audit file exceeds generation limit"),
+            )));
+        }
+        #[cfg(not(unix))]
+        if let Err(err) = file.seek(SeekFrom::End(0)) {
+            return Err(self.record_failure(AuditFailure::write("seek", &err)));
+        }
         #[cfg(test)]
-        let write = if self
-            .fail_partial
-            .swap(false, std::sync::atomic::Ordering::SeqCst)
-        {
+        let write = if take_fault(&self.fault, TestFault::PartialWrite) {
             file.write_all(&bytes[..bytes.len() / 2])
                 .and_then(|()| Err(io::Error::other("injected partial write")))
         } else {
@@ -344,11 +944,17 @@ impl AuditLog {
         #[cfg(not(test))]
         let write = file.write_all(&bytes).and_then(|()| file.sync_all());
         if let Err(error) = write {
-            if file.set_len(offset).and_then(|()| file.sync_all()).is_err() {
-                *guard = None;
+            if let Err(rollback_err) = file.set_len(offset).and_then(|()| file.sync_all()) {
+                tracing::error!(
+                    target: "goat2_host::cua::audit",
+                    io_kind = ?rollback_err.kind(),
+                    "computer-use audit rollback failed after write error; writer closed"
+                );
+                state.file = None;
             }
-            return Err(error);
+            return Err(self.record_failure(AuditFailure::write("write", &error)));
         }
+        self.clear_failure();
         Ok(())
     }
 }
@@ -389,366 +995,5 @@ fn recover(mut file: File) -> io::Result<File> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::screen::app_port::{AppBinding, AppLimits};
-    use goat2_contracts::{RunId, ThreadId};
-    use std::sync::Arc;
-
-    fn context() -> AppCallCtx {
-        AppCallCtx {
-            thread: ThreadId::new("thread-1"),
-            run_id: RunId::new("run-1"),
-            turn_id: "turn".into(),
-            cell_id: "cell-1".into(),
-            call_id: 7,
-            binding: Some(AppBinding {
-                pid: 42,
-                window_id: 7,
-            }),
-            target_ref: None,
-            binding_hints: Default::default(),
-            limits: AppLimits::default(),
-            deadline: tokio::time::Instant::now(),
-        }
-    }
-
-    #[test]
-    fn bounded_generations_keep_newest_records_and_lock_writer() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut log = AuditLog::open(dir.path()).unwrap();
-        log.max_bytes = 1024;
-        assert!(AuditLog::open(dir.path()).is_err());
-        for call in 0..100 {
-            let mut ctx = context();
-            ctx.call_id = call;
-            log.append(&Record::new(&ctx, AppMethod::Click, None, false, None))
-                .unwrap();
-        }
-        drop(log);
-        let log = AuditLog::open(dir.path()).unwrap();
-        let files = generations(dir.path()).unwrap();
-        assert_eq!(files.len(), GENERATIONS);
-        let mut calls = Vec::new();
-        for path in files
-            .into_iter()
-            .map(|(_, p)| p)
-            .chain(std::iter::once(dir.path().join(ACTIVE)))
-        {
-            let data = std::fs::read_to_string(path).unwrap();
-            assert!(data.len() <= 1024);
-            for line in data.lines() {
-                calls.push(
-                    serde_json::from_str::<serde_json::Value>(line).unwrap()["call"]
-                        .as_u64()
-                        .unwrap(),
-                );
-            }
-        }
-        assert!(calls[0] > 0);
-        assert_eq!(calls.last(), Some(&99));
-        assert!(calls.windows(2).all(|pair| pair[1] == pair[0] + 1));
-        drop(log);
-    }
-
-    // The test binary is the child, so no real computer-use driver is involved.
-    #[test]
-    fn rotation_kill_child() {
-        let Some(dir) = std::env::var_os("GOAT2_AUDIT_CHILD_DIR") else {
-            return;
-        };
-        let mut log = AuditLog::open(Path::new(&dir)).unwrap();
-        log.max_bytes = 1;
-        let record = Record::new(&context(), AppMethod::Click, None, false, None);
-        // Existing active data forces rotation before this oversized test record is written.
-        log.max_bytes = serde_json::to_vec(&record).unwrap().len() as u64 + 1;
-        log.append(&record).unwrap();
-    }
-
-    #[test]
-    fn lock_probe_child() {
-        let Some(dir) = std::env::var_os("GOAT2_AUDIT_LOCK_PROBE") else {
-            return;
-        };
-        let expected_locked = std::env::var_os("GOAT2_AUDIT_EXPECT_LOCKED").is_some();
-        assert_eq!(AuditLog::open(Path::new(&dir)).is_err(), expected_locked);
-    }
-
-    #[test]
-    fn lock_excludes_other_processes_until_drop() {
-        let dir = tempfile::tempdir().unwrap();
-        let log = AuditLog::open(dir.path()).unwrap();
-        let probe = |locked: bool| {
-            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-            command
-                .arg("--exact")
-                .arg("cua::audit_log::tests::lock_probe_child")
-                .env("GOAT2_AUDIT_LOCK_PROBE", dir.path());
-            if locked {
-                command.env("GOAT2_AUDIT_EXPECT_LOCKED", "1");
-            } else {
-                command.env_remove("GOAT2_AUDIT_EXPECT_LOCKED");
-            }
-            assert!(command.status().unwrap().success());
-        };
-        probe(true);
-        drop(log);
-        probe(false);
-    }
-
-    #[test]
-    fn killed_between_rename_and_reopen_recovers_retained_records() {
-        use std::time::{Duration, Instant};
-        let dir = tempfile::tempdir().unwrap();
-        let ready = dir.path().join("ready");
-        std::fs::write(dir.path().join(ACTIVE), b"{\"prior\":true}\n").unwrap();
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .arg("--exact")
-            .arg("cua::audit_log::tests::rotation_kill_child")
-            .arg("--nocapture")
-            .env("GOAT2_AUDIT_CHILD_DIR", dir.path())
-            .env("GOAT2_AUDIT_ROTATION_READY", &ready)
-            .spawn()
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !ready.exists() && Instant::now() < deadline {
-            assert!(
-                child.try_wait().unwrap().is_none(),
-                "child exited before rotation"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        if !ready.exists() {
-            child.kill().unwrap();
-            child.wait().unwrap();
-            panic!("child did not reach rotation");
-        }
-        child.kill().unwrap();
-        child.wait().unwrap();
-        let log = AuditLog::open(dir.path()).unwrap();
-        assert!(AuditLog::open(dir.path()).is_err());
-        let files = generations(dir.path()).unwrap();
-        assert_eq!(files.len(), 1);
-        assert_eq!(
-            std::fs::read_to_string(&files[0].1).unwrap(),
-            "{\"prior\":true}\n"
-        );
-        log.append(&Record::new(
-            &context(),
-            AppMethod::Click,
-            None,
-            false,
-            None,
-        ))
-        .unwrap();
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join(ACTIVE))
-                .unwrap()
-                .lines()
-                .count(),
-            1
-        );
-    }
-
-    #[test]
-    fn concurrent_records_are_complete_and_private() {
-        let dir = tempfile::tempdir().unwrap();
-        let log = Arc::new(AuditLog::open(dir.path()).unwrap());
-        std::thread::scope(|scope| {
-            for _ in 0..8 {
-                let log = log.clone();
-                scope.spawn(move || {
-                    for _ in 0..25 {
-                        let mut ctx = context();
-                        ctx.cell_id = "https://SECRET_CANARY/path".into();
-                        log.append(&Record::new(&ctx, AppMethod::TypeText, None, false, None))
-                            .unwrap();
-                    }
-                });
-            }
-        });
-        let bytes = std::fs::read_to_string(dir.path().join("computer-audit.jsonl")).unwrap();
-        assert!(!bytes.contains("SECRET_CANARY"));
-        let lines: Vec<_> = bytes.lines().collect();
-        assert_eq!(lines.len(), 200);
-        for line in lines {
-            let record: serde_json::Value = serde_json::from_str(line).unwrap();
-            assert_eq!(record["outcome"], "attempted");
-            assert_eq!(record["cell"], "invalid_id");
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                std::fs::metadata(dir.path().join("computer-audit.jsonl"))
-                    .unwrap()
-                    .permissions()
-                    .mode()
-                    & 0o777,
-                0o600
-            );
-        }
-    }
-
-    #[test]
-    fn rejects_secret_text_in_every_identifier_and_recovers_torn_tail() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("computer-audit.jsonl");
-        std::fs::write(&path, b"{\"prior\":true}\n{\"broken\":").unwrap();
-        let log = AuditLog::open(dir.path()).unwrap();
-        let mut ctx = context();
-        ctx.thread = ThreadId::new("SECRET_CANARY");
-        ctx.run_id = RunId::new("SECRET_CANARY");
-        ctx.cell_id = "SECRET_CANARY".into();
-        log.append(&Record::new(&ctx, AppMethod::TypeText, None, false, None))
-            .unwrap();
-        let text = std::fs::read_to_string(path).unwrap();
-        assert!(!text.contains("SECRET_CANARY"));
-        assert_eq!(text.lines().count(), 2);
-        for line in text.lines() {
-            serde_json::from_str::<serde_json::Value>(line).unwrap();
-        }
-    }
-
-    #[test]
-    fn partial_write_rolls_back_before_next_record() {
-        let dir = tempfile::tempdir().unwrap();
-        let log = AuditLog::open(dir.path()).unwrap();
-        let record = Record::new(&context(), AppMethod::Click, None, false, None);
-        log.append(&record).unwrap();
-        log.fail_partial
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        assert!(log.append(&record).is_err());
-        log.append(&record).unwrap();
-        let text = std::fs::read_to_string(dir.path().join("computer-audit.jsonl")).unwrap();
-        assert_eq!(text.lines().count(), 2);
-        for line in text.lines() {
-            serde_json::from_str::<serde_json::Value>(line).unwrap();
-        }
-    }
-
-    #[test]
-    fn failed_write_after_rotation_does_not_extend_new_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let record = Record::new(&context(), AppMethod::Click, None, false, None);
-        let size = serde_json::to_vec(&record).unwrap().len() as u64 + 1;
-        let log = AuditLog::open_with_limit(dir.path(), size).unwrap();
-        log.append(&record).unwrap();
-        log.fail_partial
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        assert!(log.append(&record).is_err());
-        assert_eq!(std::fs::metadata(dir.path().join(ACTIVE)).unwrap().len(), 0);
-        log.append(&record).unwrap();
-        let text = std::fs::read_to_string(dir.path().join(ACTIVE)).unwrap();
-        assert_eq!(text.lines().count(), 1);
-        serde_json::from_str::<serde_json::Value>(text.trim()).unwrap();
-        assert_eq!(generations(dir.path()).unwrap().len(), 1);
-    }
-
-    #[test]
-    fn oversized_legacy_rotates_on_open_without_losing_rows() {
-        let dir = tempfile::tempdir().unwrap();
-        let original = b"{\"n\":1}\n{\"n\":2}\n{\"n\":3}\n";
-        std::fs::write(dir.path().join(ACTIVE), original).unwrap();
-        let _log = AuditLog::open_with_limit(dir.path(), 8).unwrap();
-        assert_eq!(
-            std::fs::read(&generations(dir.path()).unwrap()[0].1).unwrap(),
-            original
-        );
-        assert_eq!(std::fs::metadata(dir.path().join(ACTIVE)).unwrap().len(), 0);
-    }
-
-    #[test]
-    fn rotation_failure_keeps_existing_writer_usable() {
-        let dir = tempfile::tempdir().unwrap();
-        let record = Record::new(&context(), AppMethod::Click, None, false, None);
-        let size = serde_json::to_vec(&record).unwrap().len() as u64 + 1;
-        let original = vec![b'x'; size as usize + 1];
-        let mut complete = original.clone();
-        complete.push(b'\n');
-        std::fs::write(dir.path().join(ACTIVE), &complete).unwrap();
-        std::fs::write(
-            dir.path().join(format!("{PREFIX}{:020}", u64::MAX)),
-            b"old\n",
-        )
-        .unwrap();
-        let log = AuditLog::open_with_limit(dir.path(), size).unwrap();
-        log.append(&record).unwrap();
-        let bytes = std::fs::read(dir.path().join(ACTIVE)).unwrap();
-        assert!(bytes.starts_with(&complete));
-        assert_eq!(bytes.len() as u64, complete.len() as u64 + size);
-    }
-
-    #[test]
-    fn initialization_failure_is_reported() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("file");
-        std::fs::write(&file, b"x").unwrap();
-        assert!(AuditLog::open(&file).is_err());
-    }
-
-    #[test]
-    fn bundle_ids_are_bounded_and_success_is_allowed() {
-        let mut record = Record::new(&context(), AppMethod::LaunchApp, None, true, None);
-        record.set_bundle(Some("dev.example.Sidebar-2_helper"));
-        record.classify(None);
-        let value = serde_json::to_value(&record).unwrap();
-        assert_eq!(value["bundle"], "dev.example.Sidebar-2_helper");
-        assert_eq!(value["verdict"], "allowed");
-
-        for invalid in ["https://secret.example/path", "has spaces", "x", ""] {
-            record.set_bundle(Some(invalid));
-            assert!(record.bundle.is_none(), "accepted {invalid}");
-        }
-        record.set_bundle(Some(&"a".repeat(201)));
-        assert!(record.bundle.is_none());
-    }
-
-    #[test]
-    fn accepts_real_thread_id_prefix() {
-        let thread = crate::util::new_id("thr");
-        let ctx = AppCallCtx {
-            thread: ThreadId::new(thread.clone()),
-            ..context()
-        };
-        let value =
-            serde_json::to_value(Record::new(&ctx, AppMethod::Click, None, false, None)).unwrap();
-        assert_eq!(value["thread"], thread);
-    }
-
-    #[test]
-    fn refusals_use_closed_reasons_and_never_keep_target_identifiers() {
-        for (code, expected) in [
-            ("plan_mode_read_only", "plan_mode_read_only"),
-            ("computer_use_disabled", "computer_use_disabled"),
-            (
-                "computer_use_emergency_stopped",
-                "computer_use_emergency_stopped",
-            ),
-            ("screen_locked", "screen_locked"),
-            ("timeout", "timeout"),
-            ("screen_paused", "screen_paused"),
-            ("app_excluded", "app_excluded"),
-            ("SECRET-CANARY", "other_refusal"),
-        ] {
-            let mut record = Record::new(
-                &context(),
-                AppMethod::Click,
-                Some(Effect::NotSent),
-                false,
-                Some(7),
-            );
-            record.classify(Some(&crate::screen::app_port::AppError::new(
-                code,
-                "SECRET-CANARY free-form error",
-                Effect::NotSent,
-            )));
-            let json = serde_json::to_string(&record).unwrap();
-            let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-            assert_eq!(value["refusal"], expected);
-            assert!(value["window"].is_null());
-            assert!(value["bundle"].is_null());
-            assert!(!json.contains("free-form error"));
-        }
-    }
-}
+#[path = "audit_log_tests.rs"]
+mod tests;

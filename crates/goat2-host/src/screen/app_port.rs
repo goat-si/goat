@@ -392,6 +392,8 @@ pub struct CuaActivityState {
     pub emergency_stopped: bool,
     pub session_locked: bool,
     pub escape_tap_available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit_error: Option<crate::cua::audit_log::AuditErrorCode>,
 }
 
 #[async_trait]
