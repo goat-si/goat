@@ -977,13 +977,10 @@ fn sanitize_bridge_detail(raw: Option<&str>, fallback: &str) -> String {
     let Some(detail) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return fallback.to_owned();
     };
-    let redacted = redact::redact_text(detail);
-    let stripped = strip_ansi_and_markup(&redacted);
-    let cleaned: String = stripped
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(MAX_BRIDGE_DETAIL_CHARS)
-        .collect();
+    let stripped = strip_ansi_and_markup(detail);
+    let without_controls: String = stripped.chars().filter(|c| !c.is_control()).collect();
+    let redacted = redact::redact_text(&without_controls);
+    let cleaned: String = redacted.chars().take(MAX_BRIDGE_DETAIL_CHARS).collect();
     if cleaned.trim().is_empty() {
         fallback.to_owned()
     } else {
@@ -1345,6 +1342,15 @@ fn validate_rp_id(rp_id: &str) -> Result<(), PasskeyError> {
         });
     }
 
+    if rp_id == "localhost" {
+        return Ok(());
+    }
+    if rp_id.ends_with(".localhost") {
+        return Err(PasskeyError::InvalidRequest {
+            reason: "rp_id must not be a localhost subdomain",
+        });
+    }
+
     let labels: Vec<&str> = rp_id.split('.').collect();
     if labels.len() < 2 {
         return Err(PasskeyError::InvalidRequest {
@@ -1369,6 +1375,12 @@ fn validate_rp_id(rp_id: &str) -> Result<(), PasskeyError> {
         });
     }
 
+    if super::public_suffix::is_public_suffix(rp_id) {
+        return Err(PasskeyError::InvalidRequest {
+            reason: "rp_id must not be a public suffix",
+        });
+    }
+
     Ok(())
 }
 
@@ -1380,20 +1392,34 @@ fn validate_origin_and_policy(origin: &str, rp_id: &str) -> Result<(), PasskeyEr
         });
     }
 
-    let url = Url::parse(origin).map_err(|_| PasskeyError::InvalidRequest {
-        reason: "origin must be a valid https URL",
-    })?;
-
-    if url.scheme() != "https" {
+    if origin.contains(['?', '#', '\\']) {
         return Err(PasskeyError::InvalidRequest {
-            reason: "origin must use the https scheme",
+            reason: "origin must contain only scheme, host, and optional port",
         });
     }
+    let after_scheme = origin
+        .strip_prefix("https://")
+        .or_else(|| origin.strip_prefix("http://"))
+        .ok_or(PasskeyError::InvalidRequest {
+            reason: "origin must use http or https",
+        })?;
+    if after_scheme
+        .find('/')
+        .is_some_and(|index| index != after_scheme.len() - 1)
+    {
+        return Err(PasskeyError::InvalidRequest {
+            reason: "origin must contain only scheme, host, and optional port",
+        });
+    }
+    let url = Url::parse(origin).map_err(|_| PasskeyError::InvalidRequest {
+        reason: "origin must be a valid URL",
+    })?;
     if !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
         || (url.path() != "/" && !url.path().is_empty())
+        || url.port() == Some(0)
     {
         return Err(PasskeyError::InvalidRequest {
             reason: "origin must contain only scheme, host, and optional port",
@@ -1405,15 +1431,21 @@ fn validate_origin_and_policy(origin: &str, rp_id: &str) -> Result<(), PasskeyEr
             reason: "origin host must be a domain name",
         });
     };
-    if domain.is_empty() || domain.ends_with('.') {
+    let origin_host = domain.to_ascii_lowercase();
+    if origin_host.is_empty()
+        || origin_host.ends_with('.')
+        || origin_host.ends_with(".localhost")
+        || origin_host.parse::<IpAddr>().is_ok()
+        || (url.scheme() == "http" && origin_host != "localhost")
+    {
         return Err(PasskeyError::InvalidRequest {
             reason: "origin host must be a canonical domain without trailing dots",
         });
     }
 
-    let origin_host = domain.to_ascii_lowercase();
     let matches_rp = origin_host == rp_id
-        || (origin_host.len() > rp_id.len()
+        || (rp_id != "localhost"
+            && origin_host.len() > rp_id.len()
             && origin_host.ends_with(rp_id)
             && origin_host.as_bytes()[origin_host.len() - rp_id.len() - 1] == b'.');
     if !matches_rp {
@@ -1471,6 +1503,91 @@ fn validate_text_field(value: &str, reason: &'static str) -> Result<(), PasskeyE
 mod tests {
     use super::*;
     use crate::secrets::blocked_hosts::{BlockedHostCategory, NEEDS_HUMAN_STATUS};
+
+    #[test]
+    fn rp_and_origin_psl_policy() {
+        for (rp, origin) in [
+            ("com", "https://com"),
+            ("co.uk", "https://app.co.uk"),
+            ("org.uk", "https://org.uk"),
+            ("github.io", "https://user.github.io"),
+            ("pages.dev", "https://pages.dev"),
+            ("foo.ck", "https://foo.ck"),
+            ("127.0.0.1", "https://127.0.0.1"),
+            ("::1", "https://[::1]"),
+            ("192.168.1.5", "https://192.168.1.5"),
+            ("app.localhost", "http://app.localhost:3000"),
+        ] {
+            assert!(
+                matches!(validate_rp_id(rp), Err(PasskeyError::InvalidRequest { .. })),
+                "{rp} {origin}"
+            );
+        }
+        for (rp, origin) in [
+            ("www.ck", "https://www.ck"),
+            ("localhost", "http://localhost:3000"),
+            ("localhost", "https://localhost"),
+            ("example.com", "https://app.example.com"),
+            ("example.co.uk", "https://sub.example.co.uk"),
+            ("user.github.io", "https://user.github.io"),
+        ] {
+            assert!(validate_rp_id(rp).is_ok(), "{rp}");
+            assert!(
+                validate_origin_and_policy(origin, rp).is_ok(),
+                "{rp} {origin}"
+            );
+        }
+        for (rp, origin) in [
+            ("example.com", "https://evil-example.com"),
+            ("a.example.com", "https://b.example.com"),
+            ("sub.example.com", "https://example.com"),
+            ("localhost", "https://example.com"),
+        ] {
+            assert!(
+                matches!(
+                    validate_origin_and_policy(origin, rp),
+                    Err(PasskeyError::OriginRpIdMismatch)
+                ),
+                "{rp} {origin}"
+            );
+        }
+        for origin in [
+            "https://app.localhost",
+            "http://example.com",
+            "https://example.com/a/..",
+            "https://127.0.0.1",
+            "https://[::1]",
+            "https://192.168.1.5",
+        ] {
+            assert!(
+                matches!(
+                    validate_origin_and_policy(origin, "localhost"),
+                    Err(PasskeyError::InvalidRequest { .. })
+                ),
+                "{origin}"
+            );
+        }
+
+        // End-to-end request validation must refuse public suffixes and accept localhost/normal cases.
+        let mut psl_assert = sample_assertion_request();
+        psl_assert.rp_id = "co.uk".to_owned();
+        psl_assert.origin = "https://app.co.uk".to_owned();
+        assert!(matches!(
+            validate_assertion_request(&psl_assert),
+            Err(PasskeyError::InvalidRequest { .. })
+        ));
+        let mut priv_reg = sample_registration_request();
+        priv_reg.rp_id = "github.io".to_owned();
+        priv_reg.origin = "https://user.github.io".to_owned();
+        assert!(matches!(
+            validate_registration_request(&priv_reg),
+            Err(PasskeyError::InvalidRequest { .. })
+        ));
+        let mut local_assert = sample_assertion_request();
+        local_assert.rp_id = "localhost".to_owned();
+        local_assert.origin = "http://localhost:3000".to_owned();
+        assert!(validate_assertion_request(&local_assert).is_ok());
+    }
 
     fn sample_challenge() -> String {
         URL_SAFE_NO_PAD.encode([0x42u8; 32])
@@ -2479,6 +2596,24 @@ mod tests {
             let empty_after_strip =
                 sanitize_bridge_detail(Some("\u{1b}[31m<b></b>\u{1b}[0m"), "fallback");
             assert_eq!(empty_after_strip, "fallback");
+            assert_eq!(
+                sanitize_bridge_detail(Some(" clean detail "), "fallback"),
+                "clean detail"
+            );
+        }
+
+        #[test]
+        fn sanitize_bridge_detail_redacts_secrets_split_by_formatting() {
+            for detail in [
+                "sk-\u{1b}[31mABCDEFGHIJKLMNOP1234",
+                "ghp_<b>ABCDEFGHIJKLMNOP1234</b>",
+                "sk-ABCDEFGH\u{0}IJKL\u{85}MNOP1234",
+            ] {
+                assert_eq!(
+                    sanitize_bridge_detail(Some(detail), "fallback"),
+                    "[REDACTED]"
+                );
+            }
         }
 
         #[tokio::test]

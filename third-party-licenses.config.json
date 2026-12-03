@@ -1,6 +1,17 @@
 {
   "customNotices": [
     {
+      "name": "Mozilla Public Suffix List",
+      "bundles": ["desktop"],
+      "license": "MPL-2.0",
+      "version": "2026-12-03",
+      "sourceUrl": "https://publicsuffix.org/list/public_suffix_list.dat",
+      "generatedNotices": [{
+        "licenseId": "MPL-2.0",
+        "preamble": ["Vendored Mozilla Public Suffix List (ICANN and PRIVATE sections, snapshot 2026-12-03) used for WebAuthn RP ID validation in goat2-host, goat2-passkey-helper, and apps/desktop. Regenerate via scripts/update-public-suffix-list.py."]
+      }]
+    },
+    {
       "bundles": ["desktop", "mobile", "web"],
       "license": "MIT",
       "name": "GitHub gemoji alias data",

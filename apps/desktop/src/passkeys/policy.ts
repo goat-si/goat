@@ -1,4 +1,5 @@
 import { isIP } from "node:net";
+import { isVendoredPublicSuffix } from "./publicSuffixList.generated.ts";
 import { PasskeyBridgeError } from "./types.ts";
 
 export type BlockedHostCategory = "identity_provider" | "payment_checkout";
@@ -109,187 +110,6 @@ const ALL_BLOCKED_RULES: readonly BlockedHostRule[] = [
   ...IDENTITY_PROVIDER_HOSTS,
 ];
 
-/**
- * Multi-label public suffixes and shared hosting platforms that must never be accepted as a
- * WebAuthn Relying Party Identifier (`rpId`). Single-label TLDs are rejected separately by the
- * two-label minimum check.
- */
-const PUBLIC_SUFFIXES: ReadonlySet<string> = new Set([
-  // UK
-  "co.uk",
-  "org.uk",
-  "ac.uk",
-  "gov.uk",
-  "me.uk",
-  "net.uk",
-  "sch.uk",
-  "ltd.uk",
-  "plc.uk",
-  // Australia
-  "com.au",
-  "net.au",
-  "org.au",
-  "edu.au",
-  "gov.au",
-  "asn.au",
-  "id.au",
-  // Japan
-  "co.jp",
-  "ne.jp",
-  "or.jp",
-  "go.jp",
-  "ac.jp",
-  "ed.jp",
-  "gr.jp",
-  "lg.jp",
-  "ad.jp",
-  // Korea
-  "co.kr",
-  "or.kr",
-  "go.kr",
-  "ne.kr",
-  "re.kr",
-  "pe.kr",
-  "ac.kr",
-  "es.kr",
-  "ms.kr",
-  "hs.kr",
-  "sc.kr",
-  "kg.kr",
-  "seoul.kr",
-  // Brazil
-  "com.br",
-  "net.br",
-  "org.br",
-  "gov.br",
-  "edu.br",
-  // China / Taiwan / Singapore / Hong Kong
-  "com.cn",
-  "net.cn",
-  "org.cn",
-  "gov.cn",
-  "edu.cn",
-  "ac.cn",
-  "com.tw",
-  "net.tw",
-  "org.tw",
-  "gov.tw",
-  "edu.tw",
-  "idv.tw",
-  "com.sg",
-  "net.sg",
-  "org.sg",
-  "gov.sg",
-  "edu.sg",
-  "com.hk",
-  "net.hk",
-  "org.hk",
-  "gov.hk",
-  "edu.hk",
-  "idv.hk",
-  // New Zealand / South Africa / India / Israel / Indonesia
-  "co.nz",
-  "net.nz",
-  "org.nz",
-  "govt.nz",
-  "ac.nz",
-  "geek.nz",
-  "gen.nz",
-  "co.za",
-  "org.za",
-  "gov.za",
-  "ac.za",
-  "net.za",
-  "co.in",
-  "net.in",
-  "org.in",
-  "gov.in",
-  "ac.in",
-  "edu.in",
-  "res.in",
-  "nic.in",
-  "co.il",
-  "org.il",
-  "ac.il",
-  "gov.il",
-  "co.id",
-  "or.id",
-  "ac.id",
-  "go.id",
-  "web.id",
-  // Other common ccTLD second-level registries
-  "com.mx",
-  "org.mx",
-  "gob.mx",
-  "edu.mx",
-  "com.tr",
-  "net.tr",
-  "org.tr",
-  "gov.tr",
-  "edu.tr",
-  "com.ar",
-  "net.ar",
-  "org.ar",
-  "gov.ar",
-  "edu.ar",
-  "com.my",
-  "net.my",
-  "org.my",
-  "gov.my",
-  "edu.my",
-  "com.ph",
-  "net.ph",
-  "org.ph",
-  "gov.ph",
-  "edu.ph",
-  "com.vn",
-  "net.vn",
-  "org.vn",
-  "gov.vn",
-  "edu.vn",
-  "com.ua",
-  "net.ua",
-  "org.ua",
-  "gov.ua",
-  "edu.ua",
-  "com.pl",
-  "net.pl",
-  "org.pl",
-  "gov.pl",
-  "edu.pl",
-  "co.th",
-  "or.th",
-  "go.th",
-  "ac.th",
-  "in.th",
-  // Public shared hosting / cloud suffixes
-  "github.io",
-  "gitlab.io",
-  "vercel.app",
-  "netlify.app",
-  "pages.dev",
-  "workers.dev",
-  "appspot.com",
-  "web.app",
-  "firebaseapp.com",
-  "herokuapp.com",
-  "fly.dev",
-  "onrender.com",
-  "railway.app",
-  "amazonaws.com",
-  "s3.amazonaws.com",
-  "cloudfront.net",
-  "azurewebsites.net",
-  "cloudapp.net",
-  "googleapis.com",
-  "blogspot.com",
-  "wordpress.com",
-  "tumblr.com",
-  "ngrok.io",
-  "ngrok-free.app",
-  "trycloudflare.com",
-]);
-
 const LOWERCASE_HOSTNAME_PATTERN = /^[a-z0-9.-]+$/;
 const ASCII_ALPHA_PATTERN = /[a-z]/;
 
@@ -326,7 +146,7 @@ export function findBlockedPasskeyRule(host: string, checkParentDomain: boolean)
 }
 
 export function isPublicSuffix(rpId: string): boolean {
-  return PUBLIC_SUFFIXES.has(rpId);
+  return isVendoredPublicSuffix(rpId);
 }
 
 /**
@@ -346,6 +166,9 @@ export function validatePasskeyRpId(rpId: unknown): string {
   if (isIP(rpId) !== 0) {
     throw new PasskeyBridgeError("invalid_request", "rpId must not be an IP address");
   }
+
+  if (rpId === "localhost") return rpId;
+  if (rpId.endsWith(".localhost")) throw new PasskeyBridgeError("invalid_request", "Invalid localhost subdomain");
 
   const labels = rpId.split(".");
   if (labels.length < 2) {
@@ -388,7 +211,7 @@ export function validatePasskeyOriginAndPolicy(origin: unknown, rpId: string): s
     throw new PasskeyBridgeError("invalid_request", "Origin must be a valid https URL");
   }
 
-  if (parsed.protocol !== "https:") {
+  if (!origin.startsWith("https://") && !origin.startsWith("http://")) {
     throw new PasskeyBridgeError("invalid_request", "Origin must use the https scheme");
   }
   if (
@@ -405,7 +228,7 @@ export function validatePasskeyOriginAndPolicy(origin: unknown, rpId: string): s
   }
 
   // Reject non-canonical path segments that normalize to "/" (e.g. "https://example.com/a/..").
-  const rawAfterScheme = origin.slice("https://".length);
+  const rawAfterScheme = origin.slice(origin.indexOf("://") + 3);
   const firstSlash = rawAfterScheme.indexOf("/");
   if (firstSlash !== -1 && firstSlash !== rawAfterScheme.length - 1) {
     throw new PasskeyBridgeError(
@@ -418,6 +241,9 @@ export function validatePasskeyOriginAndPolicy(origin: unknown, rpId: string): s
   if (
     originHost.length === 0 ||
     originHost.endsWith(".") ||
+    originHost.endsWith(".localhost") ||
+    (parsed.protocol === "http:" && originHost !== "localhost") ||
+    parsed.port === "0" ||
     originHost.startsWith("[") ||
     isIP(originHost) !== 0
   ) {
@@ -427,7 +253,7 @@ export function validatePasskeyOriginAndPolicy(origin: unknown, rpId: string): s
     );
   }
 
-  if (!isSameOrSubdomain(originHost, rpId)) {
+  if (rpId === "localhost" ? originHost !== rpId : !isSameOrSubdomain(originHost, rpId)) {
     throw new PasskeyBridgeError(
       "origin_rp_id_mismatch",
       "Passkey origin does not match the relying party identifier",
