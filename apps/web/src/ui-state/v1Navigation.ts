@@ -3,6 +3,9 @@ import type { Project } from "@goat2/contracts-rs";
 import type { UiState } from "./uiState.ts";
 import { SETTINGS_GENERAL_PATH, SETTINGS_PROJECTS_PATH } from "../settings/SettingsMode.tsx";
 import { SETTINGS_MACHINES_PATH } from "../settings/MachinesSettingsPage.tsx";
+import { threadKey } from "../host/threadIdentity.ts";
+
+const GOAT2_LOCAL_ENVIRONMENT_ID = "goat2-local";
 
 export interface V1NavigationTarget {
   readonly pathname: string;
@@ -81,14 +84,21 @@ export function resolveV1Navigation(
     };
   }
 
-  const threadMatch = /^\/[^/]+\/([^/]+)$/.exec(pathname);
+  const threadMatch = /^\/([^/]+)\/([^/]+)$/.exec(pathname);
   if (threadMatch) {
-    const decoded = decodeURIComponent(threadMatch[1]!);
-    const matchBot = ctx.bots.find((b) => b.threadId === decoded);
-    if (matchBot) {
-      return { mode: "bots", botId: matchBot.botId, panelThreadId: null };
+    const envId = decodeURIComponent(threadMatch[1]!);
+    const decoded = decodeURIComponent(threadMatch[2]!);
+    const isRemote = envId.length > 0 && envId !== GOAT2_LOCAL_ENVIRONMENT_ID;
+    if (!isRemote) {
+      const matchBot = ctx.bots.find((b) => b.threadId === decoded);
+      if (matchBot) {
+        return { mode: "bots", botId: matchBot.botId, panelThreadId: null };
+      }
     }
-    return { mode: "threads", threadId: decoded };
+    return {
+      mode: "threads",
+      threadId: isRemote ? threadKey(decoded, { nodeId: envId }) : decoded,
+    };
   }
 
   return null;

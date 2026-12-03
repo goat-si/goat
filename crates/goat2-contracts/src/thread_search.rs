@@ -10,7 +10,8 @@ use ts_rs::TS;
 
 use crate::limits::CARD_TITLE_MAX_CHARS;
 use crate::{
-    ProjectId, RunId, SearchSnippet, ThreadId, ThreadKind, ThreadSearchSource, ThreadStatus,
+    ProjectId, RunId, SearchSnippet, ThreadId, ThreadKind, ThreadKindKnown, ThreadSearchSource,
+    ThreadStatus,
 };
 
 /// v1 `THREAD_SEARCH_QUERY_MAX_LENGTH` (threadSearch.ts:16); the query is trimmed first.
@@ -19,6 +20,8 @@ pub const THREAD_SEARCH_QUERY_MAX_CHARS: usize = 200;
 pub const THREAD_SEARCH_LIMIT_MAX: u32 = 50;
 /// At most this many `projectIds` in one search.
 pub const THREAD_SEARCH_PROJECT_IDS_MAX: usize = 200;
+/// At most this many `kinds` in one search.
+pub const THREAD_SEARCH_KINDS_MAX: usize = 10;
 
 /// `search_threads.limit`: 1..=[THREAD_SEARCH_LIMIT_MAX] (null and other values refused).
 pub(crate) fn search_limit<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
@@ -37,6 +40,18 @@ pub(crate) fn search_project_ids<'de, D: Deserializer<'de>>(
     let ids = Vec::<ProjectId>::deserialize(d)?;
     if ids.len() <= THREAD_SEARCH_PROJECT_IDS_MAX {
         Ok(Some(ids))
+    } else {
+        Err(de::Error::custom("invalid input"))
+    }
+}
+
+/// `search_threads.kinds`: at most [THREAD_SEARCH_KINDS_MAX] known kinds (null/unknown refused).
+pub(crate) fn search_kinds<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Vec<ThreadKind>>, D::Error> {
+    let kinds = Vec::<ThreadKindKnown>::deserialize(d)?;
+    if kinds.len() <= THREAD_SEARCH_KINDS_MAX {
+        Ok(Some(kinds.into_iter().map(ThreadKind::from).collect()))
     } else {
         Err(de::Error::custom("invalid input"))
     }
@@ -113,6 +128,7 @@ pub struct ThreadSearchHit {
     #[ts(optional)]
     #[schemars(with = "String")]
     pub run_id: Option<RunId>,
+    /// Thread kind (`user`, `bot`, `worker`); absent from older peers.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -121,6 +137,7 @@ pub struct ThreadSearchHit {
     #[ts(optional)]
     #[schemars(with = "ThreadKind")]
     pub kind: Option<ThreadKind>,
+    /// Present and `true` when the thread is a side chat; absent otherwise or from older peers.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -129,6 +146,7 @@ pub struct ThreadSearchHit {
     #[ts(optional)]
     #[schemars(with = "bool")]
     pub side_chat: Option<bool>,
+    /// Display name of the remote machine for federated peer hits; absent for local hits or when unnamed.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

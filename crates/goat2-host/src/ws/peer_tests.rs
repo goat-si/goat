@@ -1578,6 +1578,8 @@ async fn peer_search_serves_authorized_members_local_only_and_prevents_fanout_lo
         project_ids: None,
         include_archived: false,
         titles_only: false,
+        kinds: None,
+        exclude_side_chats: false,
         statuses: None,
         updated_after: None,
         updated_before: None,

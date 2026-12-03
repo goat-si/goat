@@ -211,6 +211,71 @@ fn search_index_and_wire_preserve_kind_and_side_chat() {
 }
 
 #[test]
+fn kind_and_side_chat_filters_apply_before_hit_limit_and_ws_clamps_host_name() {
+    let world = World::new();
+    let mut eligible = created("Obsidian older user", None);
+    eligible.kind = ThreadKind::User;
+    world
+        .store()
+        .create(&ThreadId::from("user-older"), eligible)
+        .unwrap();
+    for i in 0..25 {
+        let mut hidden = created(&format!("Obsidian hidden {i}"), None);
+        match i % 3 {
+            0 => hidden.kind = ThreadKind::Bot,
+            1 => hidden.kind = ThreadKind::Worker,
+            _ => {
+                hidden.kind = ThreadKind::User;
+                hidden.side_chat_of = Some(ThreadId::from("user-older"));
+            }
+        }
+        world
+            .store()
+            .create(&ThreadId::from(format!("hidden-{i}")), hidden)
+            .unwrap();
+    }
+    let unfiltered = world
+        .index()
+        .search(&SearchRequest {
+            query: "Obsidian".into(),
+            titles_only: true,
+            limit: 20,
+            ..SearchRequest::default()
+        })
+        .unwrap();
+    assert_eq!(unfiltered.matches.len(), 20);
+    assert!(
+        !unfiltered
+            .matches
+            .iter()
+            .any(|m| m.thread_id.as_str() == "user-older"),
+        "without host-side filtering, 25 newer bot/worker/side-chat rows crowd out the user thread"
+    );
+
+    let filtered = world
+        .index()
+        .search(&SearchRequest {
+            query: "Obsidian".into(),
+            titles_only: true,
+            kinds: Some(vec![ThreadKind::User]),
+            exclude_side_chats: true,
+            limit: 20,
+            ..SearchRequest::default()
+        })
+        .unwrap();
+    assert_eq!(filtered.total, 1);
+    assert_eq!(filtered.matches.len(), 1);
+    assert_eq!(filtered.matches[0].thread_id.as_str(), "user-older");
+
+    let mut hit = filtered.matches[0].clone();
+    hit.host_name = Some(format!("  {}  ", "M".repeat(250)));
+    let wire = super::ws::hit_wire(hit.clone());
+    assert_eq!(wire.host_name.as_deref().map(str::len), Some(200));
+    hit.host_name = Some("   ".into());
+    assert_eq!(super::ws::hit_wire(hit).host_name, None);
+}
+
+#[test]
 fn checked_decision_sees_intervening_card_and_rejects_recreated_thread() {
     let world = World::new();
     let id = world.thread("checked-decision", "before", None);

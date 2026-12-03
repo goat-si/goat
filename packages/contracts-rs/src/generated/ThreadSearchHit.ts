@@ -39,7 +39,19 @@ messageCreatedAt?: string,
  * The run of an answer hit. Message ids can repeat across runs in older logs (ACP before
  * P2-B's fix), so a jump to the hit addresses the turn by (runId, messageId).
  */
-runId?: RunId, kind?: ThreadKind, sideChat?: boolean, hostName?: string,
+runId?: RunId,
+/**
+ * Thread kind (`user`, `bot`, `worker`); absent from older peers.
+ */
+kind?: ThreadKind,
+/**
+ * Present and `true` when the thread is a side chat; absent otherwise or from older peers.
+ */
+sideChat?: boolean,
+/**
+ * Display name of the remote machine for federated peer hits; absent for local hits or when unnamed.
+ */
+hostName?: string,
 /**
  * Remote machine/host identity when the hit came from a federated peer; absent for local hits.
  */

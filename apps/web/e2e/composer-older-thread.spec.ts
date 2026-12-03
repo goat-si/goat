@@ -13,8 +13,15 @@ test("mentions a thread that is in host search but not the loaded cards", async 
     const original = fake.world.threads["t-copy"]!;
     fake.world.threads["t-older-index-only"] = {
       ...original,
-      card: { ...original.card, id: "t-older-index-only", title: "Obsidian archive investigation" },
+      card: { ...original.card, id: "t-older-index-only", title: "Obsidian archive investigation", updatedAt: "2026-11-01T00:00:00Z" },
     };
+    for (let i = 0; i < 24; i++) {
+      const extra = i % 3 === 0 ? { kind: "bot" as const } : i % 3 === 1 ? { kind: "worker" as const } : { sideChatOf: "t-copy" };
+      fake.world.threads[`t-index-crowd-${i}`] = {
+        ...original,
+        card: { ...original.card, ...extra, id: `t-index-crowd-${i}`, title: `Obsidian crowd ${i}`, updatedAt: `2026-11-29T00:00:${String(i).padStart(2, "0")}Z` },
+      };
+    }
     for (const [id, extra] of Object.entries({
       bot: { kind: "bot" as const }, worker: { kind: "worker" as const },
       side: { sideChatOf: "t-copy" }, peer: { machine: { nodeId: "m2", name: "Mac Studio" } },
@@ -35,7 +42,8 @@ test("mentions a thread that is in host search but not the loaded cards", async 
   const older = page.locator('[data-composer-item-id="thread:t-older-index-only"]');
   await expect(older).toBeVisible();
   for (const id of ["bot", "worker", "side"]) await expect(page.locator(`[data-composer-item-id="thread:t-index-${id}"]`)).toHaveCount(0);
-  await expect(page.locator('[data-composer-item-id="thread:m2:t-index-peer"]')).toContainText("Thread · Mac Studio");
+  const peer = page.locator('[data-composer-item-id="thread:m2:t-index-peer"]');
+  await expect(peer).toContainText("Thread · Mac Studio");
   await input.press("End");
   await input.press("i");
   await expect.poll(() => page.evaluate(() => typeof (window as unknown as { releaseComposerSearch?: () => void }).releaseComposerSearch)).toBe("function");
@@ -43,6 +51,10 @@ test("mentions a thread that is in host search but not the loaded cards", async 
   await page.evaluate(() => (window as unknown as { releaseComposerSearch: () => void }).releaseComposerSearch());
   await expect(older).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("mention.png") });
-  await older.click();
-  await expect(input).toContainText("Obsidian archive investigation");
+  await peer.click();
+  await expect(input).toContainText("Obsidian peer");
+  await expect(input.locator('[data-composer-thread-host="m2"]')).toHaveAttribute(
+    "data-composer-chip-source",
+    "[Thread: Obsidian peer](thread:m2:t-index-peer)",
+  );
 });

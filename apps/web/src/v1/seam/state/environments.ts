@@ -1,14 +1,18 @@
 // Seam for v1 apps/web/src/state/environments.ts (goat 916b5ccc1b2): the one GOAT 2 environment, the local host this
 // app's desktop shell started (v1's primary target), connected once the host has sent its provider list.
+import { useContext, useSyncExternalStore } from "react";
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, ServerProvider } from "@goat/contracts";
+import { EnvironmentId, type ServerProvider } from "@goat/contracts";
 import type { ConnectionCatalogEntry, EnvironmentConnectionPresentation } from "@goat/client-runtime/connection";
 import * as Option from "effect/Option";
+import type { ThreadCard } from "@goat2/contracts-rs";
 
+import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
 import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../goat2/environment";
 import { serverEnvironment, type Goat2ServerConfig } from "./server";
 import { hostHttpBase } from "../goat2/timeline/assetUrl.ts";
 import { usePalettePort } from "../goat2/palette/palettePort";
+import { InCommandPalette } from "../goat2/palette/inCommandPalette.ts";
 
 export interface EnvironmentPresentation {
   readonly environmentId: EnvironmentId;
@@ -55,13 +59,69 @@ function useLocal(): EnvironmentPresentation {
   return presentation(serverConfig, palettePort === null ? null : palettePort.connected);
 }
 
+const NO_SUBSCRIBE = () => () => {};
+const EMPTY_CARDS: Readonly<Record<string, ThreadCard>> = {};
+const READ_EMPTY_CARDS = () => EMPTY_CARDS;
+
+function remotePresentation(nodeId: string, label: string): EnvironmentPresentation {
+  const environmentId = EnvironmentId.make(nodeId);
+  return {
+    environmentId,
+    label,
+    displayUrl: null,
+    relayManaged: true,
+    entry: {
+      target: { _tag: "RelayConnectionTarget", label },
+      profile: Option.none(),
+      enabled: true,
+    },
+    // Offline keeps CommandPalette's "Add project" picker local-only while exposing machine names
+    // in projectEnvironmentLocationById and enabling environmentLabelOf search for remote threads.
+    connection: { phase: "offline", error: null, traceId: null },
+    serverConfig: null,
+  };
+}
+
 export function useEnvironments() {
   const local = useLocal();
+  const inPalette = useContext(InCommandPalette);
+  const client = useOptionalHostClient();
+  const palettePort = usePalettePort();
+  const hostCards = useSyncExternalStore(
+    inPalette && client ? client.subscribe : NO_SUBSCRIBE,
+    inPalette && client ? () => client.getSnapshot().state.cards : READ_EMPTY_CARDS,
+    READ_EMPTY_CARDS,
+  );
+  if (!inPalette) {
+    return {
+      isReady: true,
+      networkStatus: "online" as const,
+      environments: [local],
+      presentationById: new Map([[local.environmentId, local]]),
+    };
+  }
+  const remoteLabels = new Map<string, string>();
+  const cards = client ? hostCards : (palettePort?.cards() ?? EMPTY_CARDS);
+  for (const card of Object.values(cards)) {
+    const nodeId = card.machine?.nodeId.trim();
+    if (!nodeId || nodeId === GOAT2_ENVIRONMENT_ID) continue;
+    const name = card.machine?.name.trim();
+    if (name || !remoteLabels.has(nodeId)) {
+      remoteLabels.set(nodeId, name || nodeId);
+    }
+  }
+  const environments: EnvironmentPresentation[] = [local];
+  const presentationById = new Map<EnvironmentId, EnvironmentPresentation>([[local.environmentId, local]]);
+  for (const [nodeId, label] of remoteLabels) {
+    const remote = remotePresentation(nodeId, label);
+    environments.push(remote);
+    presentationById.set(remote.environmentId, remote);
+  }
   return {
     isReady: true,
     networkStatus: "online" as const,
-    environments: [local],
-    presentationById: new Map([[local.environmentId, local]]),
+    environments,
+    presentationById,
   };
 }
 

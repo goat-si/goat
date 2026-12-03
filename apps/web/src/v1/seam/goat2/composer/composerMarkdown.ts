@@ -18,6 +18,7 @@ import {
   unescapeReadableLinkLabel,
 } from "./composerChipNodes.tsx";
 import { matchTabRecordForMarkdownLink } from "./composerContextRecords.ts";
+import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 
 export type ComposerSendShortcut = ClientSettings["sendShortcut"];
 
@@ -320,16 +321,22 @@ function tryChipFromMarkdownLink(
       attrs: createCapabilityChipAttrs("computer-use"),
     };
   }
-  // Thread chip: [Thread: <title>](thread:<id>)
+  // Thread chip: [Thread: <title>](thread:<id>) or [Thread: <title>](thread:<host>:<id>)
   if (href.startsWith("thread:") && /^Thread:\s+/.test(rawLabel)) {
-    const rawId = href.slice("thread:".length);
-    if (rawId.length > 0) {
-      const threadId = safeDecodeURIComponent(rawId);
-      const title = unescapeReadableLinkLabel(rawLabel.replace(/^Thread:\s+/, ""));
-      return {
-        type: "composer-thread",
-        attrs: { threadId, title, source: fullMatch },
-      };
+    const rest = href.slice("thread:".length);
+    if (rest.length > 0) {
+      const colonIdx = rest.indexOf(":");
+      const rawHost = colonIdx > 0 ? safeDecodeURIComponent(rest.slice(0, colonIdx)).trim() : "";
+      const rawId = colonIdx > 0 ? rest.slice(colonIdx + 1) : rest;
+      if (rawId.length > 0) {
+        const host = rawHost && rawHost !== GOAT2_ENVIRONMENT_ID ? rawHost : undefined;
+        const threadId = safeDecodeURIComponent(rawId);
+        const title = unescapeReadableLinkLabel(rawLabel.replace(/^Thread:\s+/, ""));
+        return {
+          type: "composer-thread",
+          attrs: { threadId, ...(host ? { host } : {}), title, source: fullMatch },
+        };
+      }
     }
   }
   // Computer Use app / window chip: [@Name](app:<bundleId>) or [@Name · WindowTitle](app:<bundleId>:<windowId>)

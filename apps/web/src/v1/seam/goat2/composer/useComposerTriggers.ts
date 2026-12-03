@@ -355,7 +355,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
           recordMentionPick(item.id, latchQuery);
           editor?.replaceTriggerWithChip(current, {
             type: "composer-thread",
-            attrs: createThreadChipAttrs(item.threadId, item.title),
+            attrs: createThreadChipAttrs(item.threadId, item.title, item.host),
           });
           break;
         case "pull-request":

@@ -201,6 +201,7 @@ describe("useThreadSearch seam (queries.ts)", () => {
       card: {
         ...template.card,
         id,
+        kind: "user" as const,
         projectId,
         title: `Thread ${id}`,
         updatedAt,
@@ -542,6 +543,82 @@ describe("useThreadSearch seam (queries.ts)", () => {
     expect(searcherB).toHaveBeenCalledTimes(1);
     expect(latest?.isPending).toBe(false);
     expect(latest?.matches.map((m) => m.threadId)).toEqual(["t-from-b"]);
+  });
+
+  it("requests user non-side-chat hits, filters bot/worker/sideChat defensively, and preserves peer host as environmentId", async () => {
+    const searcher = vi.fn<HostThreadSearcher>(async () => ({
+      matches: [
+        {
+          threadId: "t-remote",
+          host: "m2",
+          hostName: "Mac Studio",
+          kind: "user",
+          title: "Remote hit",
+          updatedAt: "2026-11-30T12:00:00.000Z",
+          source: "assistant_message",
+          snippet: "Peer answer matched billing query",
+        },
+        {
+          threadId: "t-bot",
+          kind: "bot",
+          title: "Bot hit",
+          updatedAt: "2026-11-30T12:00:00.000Z",
+          source: "assistant_message",
+          snippet: "Bot billing reply",
+        },
+        {
+          threadId: "t-worker",
+          kind: "worker",
+          title: "Worker hit",
+          updatedAt: "2026-11-30T12:00:00.000Z",
+          source: "assistant_message",
+          snippet: "Worker billing reply",
+        },
+        {
+          threadId: "t-side",
+          kind: "user",
+          sideChat: true,
+          title: "Side hit",
+          updatedAt: "2026-11-30T12:00:00.000Z",
+          source: "assistant_message",
+          snippet: "Side chat billing reply",
+        },
+      ],
+    }));
+
+    installPalettePort({
+      browse: async () => ({ error: { message: "unused" } }),
+      openProjectFolder: async () => ({ error: "unused" }),
+      cards: () => ({}),
+      openThread: () => {},
+      openNewThread: () => {},
+      openBot: () => {},
+      projectsUnavailable: () => null,
+      connected: true,
+      bots: [],
+      searcher,
+    });
+
+    let latest: SearchOutput | null = null;
+    function Harness() {
+      latest = useThreadSearch(ENVS, "billing");
+      return null;
+    }
+
+    await renderAndSettle(createElement(Harness));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(searcher).toHaveBeenCalledWith(
+      expect.objectContaining({ query: "billing", kinds: ["user"], excludeSideChats: true }),
+      expect.any(AbortSignal),
+    );
+    expect(latest?.matches).toHaveLength(1);
+    expect(latest?.matches[0]).toMatchObject({
+      environmentId: "m2",
+      threadId: "t-remote",
+      snippet: "Peer answer matched billing query",
+    });
   });
 });
 

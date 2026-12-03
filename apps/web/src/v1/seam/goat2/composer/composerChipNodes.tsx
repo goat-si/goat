@@ -26,6 +26,7 @@ import {
 import { serializeComposerFileLink } from "../../../packages/shared/src/composerTrigger.ts";
 import { cn } from "../../../lib/utils";
 import { buildNativeAppIconRef, NativeAppLogo } from "../../assets/NativeAppLogo.tsx";
+import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 
 export const COMPOSER_CHIP_NODE_NAMES = [
   "composer-mention",
@@ -107,6 +108,7 @@ export interface TabChipAttrs {
 
 export interface ThreadChipAttrs {
   readonly threadId: string;
+  readonly host?: string | undefined;
   readonly title: string;
   readonly source: string;
 }
@@ -200,19 +202,38 @@ export function createTabChipAttrs(
   };
 }
 
-export function formatThreadChipMarkdown(threadId: string, title: string): string {
+function normalizeRemoteHost(host: string | null | undefined): string | undefined {
+  const clean = host?.trim();
+  return clean && clean !== GOAT2_ENVIRONMENT_ID ? clean : undefined;
+}
+
+export function formatThreadChipMarkdown(
+  threadId: string,
+  title: string,
+  host?: string | null,
+): string {
   const displayTitle = title.trim().length > 0 ? title.trim() : threadId;
   const safeTitle = escapeReadableLinkLabel(displayTitle);
   const safeId = encodeURIComponent(threadId.trim());
+  const remoteHost = normalizeRemoteHost(host);
+  if (remoteHost) {
+    return `[Thread: ${safeTitle}](thread:${encodeURIComponent(remoteHost)}:${safeId})`;
+  }
   return `[Thread: ${safeTitle}](thread:${safeId})`;
 }
 
-export function createThreadChipAttrs(threadId: string, title: string): ThreadChipAttrs {
+export function createThreadChipAttrs(
+  threadId: string,
+  title: string,
+  host?: string | null,
+): ThreadChipAttrs {
   const displayTitle = title.trim().length > 0 ? title.trim() : threadId;
+  const remoteHost = normalizeRemoteHost(host);
   return {
     threadId: threadId.trim(),
+    ...(remoteHost ? { host: remoteHost } : {}),
     title: displayTitle,
-    source: formatThreadChipMarkdown(threadId, displayTitle),
+    source: formatThreadChipMarkdown(threadId, displayTitle, remoteHost),
   };
 }
 
@@ -400,6 +421,7 @@ function ComposerTabNodeView({ node, selected }: NodeViewProps) {
 
 function ComposerThreadNodeView({ node, selected }: NodeViewProps) {
   const threadId = String(node.attrs.threadId ?? "");
+  const host = String(node.attrs.host ?? "").trim();
   const title = String(node.attrs.title ?? "") || threadId;
   const source = String(node.attrs.source ?? "");
   return (
@@ -409,6 +431,7 @@ function ComposerThreadNodeView({ node, selected }: NodeViewProps) {
       className={cn(CHIP_WRAPPER_CLASS, selected && CHIP_SELECTED_CLASS)}
       data-composer-chip="thread"
       data-composer-chip-source={source}
+      data-composer-thread-host={host || undefined}
     >
       <ContextChip
         kind="thread"
@@ -616,6 +639,7 @@ export const ComposerThreadExtension = Node.create({
   addAttributes() {
     return {
       threadId: { default: "" },
+      host: { default: "" },
       title: { default: "" },
       source: { default: "" },
     };

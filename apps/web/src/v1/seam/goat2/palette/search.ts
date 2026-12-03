@@ -2,7 +2,7 @@
 // Matches P5-S SearchRequest / SearchMatch / SearchResults shapes (crates/goat2-host/src/search/mod.rs)
 // while providing instant local fuzzy search over HostState.cards and honest offline/error fallback.
 import { useEffect, useRef, useState } from "react";
-import type { Project, ThreadCard } from "@goat2/contracts-rs";
+import type { Project, ThreadCard, ThreadKindKnown } from "@goat2/contracts-rs";
 import { threadKey } from "../../../../host/threadIdentity.ts";
 
 export const DEFAULT_REMOTE_SEARCH_DEBOUNCE_MS = 160;
@@ -13,6 +13,8 @@ const COMBINED_QUERY_LIMIT = 20;
 export interface PaletteThreadSearchRequest {
   readonly query: string;
   readonly titlesOnly?: boolean;
+  readonly kinds?: ReadonlyArray<ThreadKindKnown>;
+  readonly excludeSideChats?: boolean;
   readonly projectIds?: ReadonlyArray<string>;
   /** Legacy singular project filter; normalized onto wire `projectIds` by `resolveHostThreadSearcher`. */
   readonly projectId?: string;
@@ -266,7 +268,7 @@ export function searchLocalThreads(
   const hits: MergedThreadHit[] = [];
 
   for (const card of Object.values(cards)) {
-    if (card.sideChatOf) continue;
+    if (card.sideChatOf || card.kind === "worker" || card.parent != null) continue;
     const archived = Boolean(card.archivedAt);
     if (!normQuery && archived) continue;
 
@@ -325,10 +327,13 @@ export function mergeThreadSearchResults(
 
   const projectById = new Map<string, Project>(projects.map((p) => [p.id, p]));
   const remoteByThread = new Map<string, PaletteThreadSearchMatch>();
+  const remoteKey = (match: PaletteThreadSearchMatch) =>
+    threadKey(match.threadId, match.host ? { nodeId: match.host } : null);
   for (const match of remoteMatches) {
-    if (match.sideChat === true) continue;
-    if (!remoteByThread.has(match.threadId)) {
-      remoteByThread.set(match.threadId, match);
+    if (match.sideChat === true || match.kind === "worker") continue;
+    const key = remoteKey(match);
+    if (!remoteByThread.has(key)) {
+      remoteByThread.set(key, match);
     }
   }
 
@@ -351,9 +356,10 @@ export function mergeThreadSearchResults(
   }
 
   for (const remote of remoteMatches) {
-    if (remote.sideChat === true || seen.has(remote.threadId)) continue;
-    seen.add(remote.threadId);
-    const card = cards[remote.threadId];
+    const key = remoteKey(remote);
+    if (remote.sideChat === true || remote.kind === "worker" || seen.has(key)) continue;
+    seen.add(key);
+    const card = cards[key] ?? (!remote.host ? cards[remote.threadId] : undefined);
     const status = card?.status ?? remote.status ?? "idle";
     const projectName = projectNameOf(
       card?.projectId ?? remote.projectId,
@@ -361,7 +367,7 @@ export function mergeThreadSearchResults(
       projectById,
     );
     merged.push({
-      threadId: remote.threadId,
+      threadId: key,
       title: (card?.title?.trim() || remote.title?.trim() || "Untitled thread"),
       projectName,
       status,
@@ -475,6 +481,8 @@ export function usePaletteRemoteThreadSearch(input: {
   readonly projectId?: string | undefined;
   readonly debounceMs?: number;
   readonly titlesOnly?: boolean;
+  readonly kinds?: ReadonlyArray<ThreadKindKnown> | undefined;
+  readonly excludeSideChats?: boolean;
 }): RemoteThreadSearchState {
   const {
     query,
@@ -485,17 +493,21 @@ export function usePaletteRemoteThreadSearch(input: {
     projectId,
     debounceMs = DEFAULT_REMOTE_SEARCH_DEBOUNCE_MS,
     titlesOnly = false,
+    kinds,
+    excludeSideChats = false,
   } = input;
   const [state, setState] = useState<InternalRemoteThreadSearchState>(EMPTY_REMOTE_STATE);
   const requestSeqRef = useRef(0);
   const trimmed = query.trim();
   const hasEmptyProjectScope = projectIds !== undefined && projectIds.length === 0;
-  const scopeKey =
+  const projectScopeKey =
     projectIds !== undefined
       ? [...new Set(projectIds)].sort().join("\0")
       : projectId !== undefined
         ? projectId
         : "";
+  const kindsScopeKey = kinds !== undefined ? [...new Set(kinds)].sort().join(",") : "";
+  const scopeKey = `${projectScopeKey}\u0001${kindsScopeKey}\u0001${excludeSideChats ? "1" : "0"}`;
   const effectiveActive = active && !hasEmptyProjectScope;
 
   useEffect(() => {
@@ -522,7 +534,8 @@ export function usePaletteRemoteThreadSearch(input: {
 
     const seq = ++requestSeqRef.current;
     const controller = new AbortController();
-    const wireProjectIds = scopeKey ? scopeKey.split("\0") : undefined;
+    const wireProjectIds = projectScopeKey ? projectScopeKey.split("\0") : undefined;
+    const wireKinds = kindsScopeKey ? (kindsScopeKey.split(",") as ThreadKindKnown[]) : undefined;
     setState((prev) => {
       const related =
         !prev.failed &&
@@ -546,6 +559,8 @@ export function usePaletteRemoteThreadSearch(input: {
         {
           query: trimmed,
           ...(titlesOnly ? { titlesOnly: true } : {}),
+          ...(wireKinds !== undefined ? { kinds: wireKinds } : {}),
+          ...(excludeSideChats ? { excludeSideChats: true } : {}),
           ...(wireProjectIds && wireProjectIds.length <= WIRE_SEARCH_PROJECT_IDS_MAX
             ? { projectIds: wireProjectIds }
             : {}),

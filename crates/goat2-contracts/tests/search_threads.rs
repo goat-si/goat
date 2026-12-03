@@ -66,6 +66,10 @@ fn bad_search_frames_and_answers_are_refused_by_serde_and_schema() {
         frame(json!({"projectIds": null})),
         frame(json!({"includeArchived": null})),
         frame(json!({"titlesOnly": null})),
+        frame(json!({"kinds": null})),
+        frame(json!({"kinds": ["unknown"]})),
+        frame(json!({"kinds": vec!["user"; 11]})),
+        frame(json!({"excludeSideChats": null})),
         frame(json!({"offset": null})),
         frame(json!({"query": ""})),
         frame(json!({"query": "   "})),
@@ -89,6 +93,8 @@ fn bad_search_frames_and_answers_are_refused_by_serde_and_schema() {
     let ids: Vec<String> = (0..200).map(|n| format!("p{n}")).collect();
     for good in [
         frame(json!({"query": "ab", "limit": 1})),
+        frame(json!({"query": "ab", "kinds": ["user"], "excludeSideChats": true})),
+        frame(json!({"query": "ab", "kinds": [], "excludeSideChats": false})),
         frame(json!({"query": "x".repeat(200), "limit": 50, "projectIds": ids})),
     ] {
         assert!(client.is_valid(&good), "schema refused {good}");

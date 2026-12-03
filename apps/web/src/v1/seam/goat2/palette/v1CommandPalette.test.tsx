@@ -311,10 +311,93 @@ describe("V1CommandPalette (G20 verbatim GOAT 1 CommandPalette)", () => {
       await vi.advanceTimersByTimeAsync(250);
     });
     expect(searcher).toHaveBeenCalledWith(
-      expect.objectContaining({ query: "Idempotency" }),
+      expect.objectContaining({ query: "Idempotency", kinds: ["user"], excludeSideChats: true }),
       expect.any(AbortSignal),
     );
     expect(palette.textContent).toContain("Idempotency key verified");
+  });
+
+  it("labels peer threads with their machine name, excludes workers/bots/side-chats, matches peer messages, and routes to the peer environment", async () => {
+    const navigated: Array<{ to?: string }> = [];
+    setGoat2Navigator((options) => {
+      navigated.push({ ...(options.to ? { to: options.to } : {}) });
+    });
+    const remoteCard: ThreadCard = makeCard("t-peer-1", "Deploy checklist on Studio", {
+      updatedAt: "2026-11-30T12:05:00.000Z",
+      projectId: null,
+      engine: {
+        providerInstanceId: "codex",
+        modelSelection: { instanceId: "codex", model: "gpt-6" },
+        runtimeMode: "full-access",
+        cwd: "/Users/jun/Developer/goat",
+      },
+      machine: { nodeId: "m2", name: "Mac Studio" },
+    });
+    const workerCard: ThreadCard = makeCard("t-worker-1", "Deploy worker hidden", {
+      updatedAt: "2026-11-30T12:06:00.000Z",
+      kind: "worker",
+    });
+    const sideCard: ThreadCard = makeCard("t-side-1", "Deploy side hidden", {
+      updatedAt: "2026-11-30T12:06:00.000Z",
+      sideChatOf: "thread-oauth",
+    });
+    const searcher = vi.fn<HostThreadSearcher>(async () => ({
+      matches: [
+        {
+          threadId: "t-peer-1",
+          host: "m2",
+          hostName: "Mac Studio",
+          kind: "user",
+          title: "Deploy checklist on Studio",
+          updatedAt: "2026-11-30T12:05:00.000Z",
+          source: "assistant_message",
+          snippet: "Verified notarized build on Mac Studio",
+          messageId: "msg-peer-1",
+          messageCreatedAt: "2026-11-30T12:04:00.000Z",
+        },
+      ],
+    }));
+
+    renderPalette({
+      cards: () => ({
+        ":remote:[\"m2\",\"t-peer-1\"]": remoteCard,
+        "t-worker-1": workerCard,
+        "t-side-1": sideCard,
+      }),
+      searcher,
+    });
+
+    await act(async () => {
+      dispatchKey(window, "k", { metaKey: true });
+    });
+    const palette = document.querySelector('[data-testid="command-palette"]')!;
+    const input = palette.querySelector("input")!;
+
+    await act(async () => {
+      setInputValue(input, "Deploy");
+    });
+    expect(palette.textContent).toContain("Deploy checklist on Studio");
+    expect(palette.textContent).toContain("Mac Studio");
+    expect(palette.textContent).not.toContain("Deploy worker hidden");
+    expect(palette.textContent).not.toContain("Deploy side hidden");
+
+    // Remote message search hit joins by peer environmentId ("m2")
+    await act(async () => {
+      setInputValue(input, "notarized");
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(palette.textContent).toContain("Verified notarized build on Mac Studio");
+
+    const peerRow = [...palette.querySelectorAll<HTMLElement>('[role="option"]')].find((el) =>
+      el.textContent?.includes("Deploy checklist on Studio"),
+    );
+    expect(peerRow).toBeDefined();
+    await act(async () => {
+      peerRow!.click();
+    });
+    expect(navigated.at(-1)?.to).toContain("/m2/t-peer-1");
   });
 
   it("opens the Add Project flow inside the SAME single CommandPalette, browses folders, and submits open_project_folder", async () => {

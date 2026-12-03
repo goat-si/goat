@@ -125,6 +125,10 @@ pub struct SearchRequest {
     pub include_archived: bool,
     /// Titles only, no message search (v1 `titlesOnly`).
     pub titles_only: bool,
+    /// Only threads with one of these kinds; None searches every kind (applied in SQL before limit).
+    pub kinds: Option<Vec<ThreadKind>>,
+    /// When true, exclude side-chat threads in SQL before limit.
+    pub exclude_side_chats: bool,
     /// Only threads with one of these card statuses.
     pub statuses: Option<Vec<ThreadStatus>>,
     /// RFC 3339 bounds on the thread's last update: `>= after`, `< before`.

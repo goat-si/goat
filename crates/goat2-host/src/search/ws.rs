@@ -9,7 +9,7 @@ use std::sync::Arc;
 use goat2_contracts::limits::CARD_TITLE_MAX_CHARS;
 use goat2_contracts::{
     ClientFrame, CommandValue, HostFrame, ProjectId, RunId, SearchSnippet, THREAD_SEARCH_LIMIT_MAX,
-    ThreadSearchHit, ThreadSearchProgress, ThreadSearchResults,
+    ThreadKind, ThreadSearchHit, ThreadSearchProgress, ThreadSearchResults,
 };
 use serde_json::Value;
 
@@ -47,6 +47,8 @@ pub fn take_frame(frame: ClientFrame) -> Result<Taken, ClientFrame> {
             project_ids,
             include_archived,
             titles_only,
+            kinds,
+            exclude_side_chats,
             limit,
             offset,
         } => Ok(Taken {
@@ -58,6 +60,8 @@ pub fn take_frame(frame: ClientFrame) -> Result<Taken, ClientFrame> {
                 project_ids,
                 include_archived,
                 titles_only,
+                kinds,
+                exclude_side_chats,
                 limit,
                 offset,
             ),
@@ -66,11 +70,14 @@ pub fn take_frame(frame: ClientFrame) -> Result<Taken, ClientFrame> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn request(
     query: String,
     project_ids: Option<Vec<ProjectId>>,
     include_archived: Option<bool>,
     titles_only: Option<bool>,
+    kinds: Option<Vec<ThreadKind>>,
+    exclude_side_chats: Option<bool>,
     limit: Option<u32>,
     offset: Option<u32>,
 ) -> SearchRequest {
@@ -79,6 +86,8 @@ fn request(
         project_ids,
         include_archived: include_archived == Some(true),
         titles_only: titles_only == Some(true),
+        kinds,
+        exclude_side_chats: exclude_side_chats == Some(true),
         limit: limit.unwrap_or(THREAD_SEARCH_LIMIT_MAX) as usize,
         offset: offset.unwrap_or(0) as usize,
         ..SearchRequest::default()

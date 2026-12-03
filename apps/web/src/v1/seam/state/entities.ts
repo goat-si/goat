@@ -2,7 +2,8 @@
 // projects (ACP custom-model editor) and thread shells (which threads a provider change would stop). GOAT 2 has no
 // v1 projects of its own (lane F lists the host projects and the no-project folder), and P2-M does not wire thread shells.
 // Lane F: useThreadShell answers a GOAT 2 card's shell (G6), except inside the thread sidebar.
-import { type EnvironmentId, type ProjectId, type ProviderInstanceId, type RepositoryIdentity, type ScopedProjectRef, type ScopedThreadRef, type ServerConfig, ThreadId } from "@goat/contracts";
+import { type EnvironmentId, OrchestrationProjectShell, type ProjectId, type ProviderInstanceId, type RepositoryIdentity, type ScopedProjectRef, type ScopedThreadRef, type ServerConfig, ThreadId } from "@goat/contracts";
+import * as Schema from "effect/Schema";
 import { findThreadCard, threadKey } from "../../../host/threadIdentity.ts";
 import type { EnvironmentProject, EnvironmentThread, EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import { GOAT2_SCRATCH_ROOT, listedProjects, useListedProjects } from "../goat2/newThreadDraft";
@@ -12,9 +13,10 @@ import type { HostClient } from "../../../host/client.ts";
 import { getActiveHostClient, useHostSelector, useOptionalHostClient } from "../../../host/HostProvider.tsx";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
-import { cardEnvironmentId, cardShell, type Goat2SidebarCard } from "../goat2/sidebar/cardShell";
+import { cardEnvironmentId, cardShell, projectFolderOf, type Goat2SidebarCard } from "../goat2/sidebar/cardShell";
 import { InThreadSidebar } from "../goat2/sidebar/inThreadSidebar";
 import { currentPalettePort, usePalettePort } from "../goat2/palette/palettePort";
+import { InCommandPalette } from "../goat2/palette/inCommandPalette.ts";
 import { readThreadOpensVersion, subscribeThreadOpens } from "./threadOpens";
 
 const EMPTY_KEYS: ReadonlyArray<string> = [];
@@ -82,10 +84,50 @@ export interface Goat2ThreadShell {
   readonly pullRequests: EnvironmentThreadShell["pullRequests"];
 }
 
+const decodePaletteProject = Schema.decodeUnknownSync(Schema.toCodecJson(OrchestrationProjectShell));
+const SYNTHETIC_REMOTE_PROJECT_EPOCH = "1970-01-01T00:00:00.000Z";
+
 /** Lane F (owner new-thread brief part 1): the host's projects (subscribe_projects, published by thread mode) and the
- * no-project folder, as v1 EnvironmentProjects (seam goat2/newThreadDraft.ts), for the draft hero's project picker. */
+ * no-project folder, as v1 EnvironmentProjects (seam goat2/newThreadDraft.ts), for the draft hero's project picker.
+ * Inside CommandPalette, also synthesizes archived project entries for remote thread cards so ThreadCommandSubtitle
+ * shows `<folder> · <Machine>` without polluting pickable local new-thread project groups. */
 export function useProjects(): ReadonlyArray<EnvironmentProject> {
-  return useListedProjects();
+  const localProjects = useListedProjects();
+  const inPalette = useContext(InCommandPalette);
+  const client = useOptionalHostClient();
+  const palettePort = usePalettePort();
+  const hostCards = useSyncExternalStore(
+    inPalette && client ? client.subscribe : NO_SUBSCRIBE,
+    inPalette && client ? () => client.getSnapshot().state.cards : READ_EMPTY_CARDS,
+    READ_EMPTY_CARDS,
+  );
+  if (!inPalette) return localProjects;
+  const cards = client ? hostCards : (palettePort?.cards() ?? EMPTY_CARDS);
+  const seen = new Set(localProjects.map((project) => `${project.environmentId}:${project.id}`));
+  const extra: EnvironmentProject[] = [];
+  for (const card of Object.values(cards)) {
+    if (!card.machine?.nodeId.trim() || card.kind === "bot" || card.kind === "worker") continue;
+    const environmentId = cardEnvironmentId(card);
+    const folder = projectFolderOf(card);
+    const id = folder || "goat2";
+    const key = `${environmentId}:${id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    extra.push({
+      ...decodePaletteProject({
+        id,
+        title: folder || "Thread",
+        workspaceRoot: card.engine.cwd || "/",
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: SYNTHETIC_REMOTE_PROJECT_EPOCH,
+        updatedAt: SYNTHETIC_REMOTE_PROJECT_EPOCH,
+        archivedAt: SYNTHETIC_REMOTE_PROJECT_EPOCH,
+      }),
+      environmentId,
+    });
+  }
+  return extra.length > 0 ? [...localProjects, ...extra] : localProjects;
 }
 
 const EMPTY_CARDS: Readonly<Record<string, ThreadCard>> = {};
@@ -114,7 +156,7 @@ export function useThreadShells(enabled = true): ReadonlyArray<EnvironmentThread
     void opensVersion;
     const out: EnvironmentThreadShell[] = [];
     for (const card of Object.values(cards)) {
-      if (card.kind === "bot") continue;
+      if (card.kind === "bot" || card.kind === "worker") continue;
       const shell = cardShell(card, cards);
       if (shell !== null) out.push(shell);
     }

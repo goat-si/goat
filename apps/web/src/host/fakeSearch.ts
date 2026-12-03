@@ -63,8 +63,11 @@ function bestHit(thread: FakeThread, needle: string, titlesOnly: boolean): Threa
 export function searchFakeThreads(threads: FakeThread[], frame: SearchFrame): ThreadSearchResults {
   const needle = frame.query.trim().toLowerCase();
   const projects = frame.projectIds ? new Set<string>(frame.projectIds) : null;
+  const kinds = frame.kinds ? new Set<string>(frame.kinds) : null;
   const hits = threads
     .filter((t) => frame.includeArchived === true || !t.card.archivedAt)
+    .filter((t) => !kinds || kinds.has(t.card.kind))
+    .filter((t) => frame.excludeSideChats !== true || !t.card.sideChatOf)
     .filter((t) => !projects || (typeof t.card.projectId === "string" && projects.has(t.card.projectId)))
     .flatMap((t) => {
       const hit = bestHit(t, needle, frame.titlesOnly === true);

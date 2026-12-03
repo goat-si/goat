@@ -266,6 +266,24 @@ describe("composerChipNodes + composerMarkdown — round-trip, serialization gua
     expect(modelChip.source).toBe("model:codex/gpt-5.4");
     expect(tabChip.source).toBe("[GOAT Docs](https://example.com/docs?q=1)");
     expect(threadChip.source).toBe("[Thread: Fix flaky test](thread:thr_42)");
+    expect(threadChip.host).toBeUndefined();
+    const remoteThreadChip = createThreadChipAttrs("thr_42", "Remote fix", "m2");
+    expect(remoteThreadChip).toMatchObject({
+      threadId: "thr_42",
+      host: "m2",
+      source: "[Thread: Remote fix](thread:m2:thr_42)",
+    });
+    expect(createThreadChipAttrs("thr_42", "Local fix", "goat2-local").source).toBe(
+      "[Thread: Local fix](thread:thr_42)",
+    );
+    const remoteEditor = createChipEditor(`Compare ${remoteThreadChip.source} now`, true);
+    let parsedRemoteAttrs: Record<string, unknown> | null = null;
+    remoteEditor.state.doc.descendants((node) => {
+      if (node.type.name === "composer-thread") parsedRemoteAttrs = node.attrs as Record<string, unknown>;
+    });
+    expect(parsedRemoteAttrs).toMatchObject({ threadId: "thr_42", host: "m2", title: "Remote fix" });
+    expect(serializeComposerDoc(remoteEditor.state.doc, true)).toBe(`Compare ${remoteThreadChip.source} now`);
+    remoteEditor.destroy();
 
     for (const richText of [true, false]) {
       const editor = createChipEditor(prompt, richText);

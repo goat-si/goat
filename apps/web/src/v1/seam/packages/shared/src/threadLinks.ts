@@ -11,10 +11,46 @@ export * from "../../../../packages/shared/src/threadLinks.ts";
 
 export const CONVERSATION_LINK_PROTOCOL = "conversation";
 export const CONVERSATION_LINK_HREF_PREFIX = `${CONVERSATION_LINK_PROTOCOL}://`;
+export const COMPOSER_THREAD_LINK_PREFIX = "thread:";
 
 /** Antigravity conversation URI: `conversation://<uuid>` (case-insensitive, normalized to lowercase). */
 export const CONVERSATION_LINK_HREF_RE =
   /^conversation:\/\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+/** Parses a composer thread link (`thread:<id>` or `thread:<host>:<id>`) into `{ host?, threadId }`. */
+export function parseComposerThreadLinkHref(
+  href: string,
+): { readonly host: string | null; readonly threadId: string } | null {
+  if (!href.startsWith(COMPOSER_THREAD_LINK_PREFIX)) return null;
+  const rest = href.slice(COMPOSER_THREAD_LINK_PREFIX.length);
+  if (!rest || /\s/.test(rest)) return null;
+  const colonIdx = rest.indexOf(":");
+  if (colonIdx === 0) return null;
+  if (colonIdx > 0) {
+    const rawHost = safeDecode(rest.slice(0, colonIdx)).trim();
+    const rawId = safeDecode(rest.slice(colonIdx + 1)).trim();
+    if (!rawHost || !rawId) return null;
+    return { host: rawHost === "goat2-local" ? null : rawHost, threadId: rawId };
+  }
+  const threadId = safeDecode(rest).trim();
+  return threadId ? { host: null, threadId } : null;
+}
+
+/** Parses a scoped token returned by `parseThreadLinkHref` for remote composer thread chips (`thread:<host>:<id>`). */
+export function parseScopedThreadLinkToken(
+  token: string,
+): { readonly host: string; readonly threadId: string } | null {
+  const parsed = parseComposerThreadLinkHref(token);
+  return parsed && parsed.host ? { host: parsed.host, threadId: parsed.threadId } : null;
+}
 
 /** Parses a `conversation://<uuid>` href and returns the lowercase UUID, or null if invalid. */
 export function parseConversationLinkHref(href: string): string | null {
@@ -33,13 +69,22 @@ export function formatConversationLink(conversationId: string, label: string): s
 }
 
 /**
- * Parses both v1 `goat-thread://v1/<id>` / `t3-thread://v1/<id>` links and Antigravity `conversation://<uuid>`
- * links. Conversation links keep their canonical lowercase `conversation://<uuid>` token so MarkdownThreadLink
- * can distinguish them cleanly from standard thread links without re-parsing the message markdown.
+ * Parses v1 `goat-thread://v1/<id>` / `t3-thread://v1/<id>` links, composer `thread:<id>` / `thread:<host>:<id>`
+ * chips, and Antigravity `conversation://<uuid>` links. Remote composer chips keep a canonical
+ * `thread:<encodedHost>:<encodedId>` token so MarkdownThreadLink routes to the remote machine instead of local.
  */
 export function parseThreadLinkHref(href: string): ThreadId | null {
   const threadId = v1.parseThreadLinkHref(href);
   if (threadId !== null) return threadId;
+  const composerThread = parseComposerThreadLinkHref(href);
+  if (composerThread !== null) {
+    if (composerThread.host) {
+      return ThreadId.make(
+        `${COMPOSER_THREAD_LINK_PREFIX}${encodeURIComponent(composerThread.host)}:${encodeURIComponent(composerThread.threadId)}`,
+      );
+    }
+    return ThreadId.make(composerThread.threadId);
+  }
   const conversationId = parseConversationLinkHref(href);
   if (conversationId !== null) {
     return ThreadId.make(`${CONVERSATION_LINK_HREF_PREFIX}${conversationId}`);

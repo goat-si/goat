@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { threadKey } from "../host/threadIdentity.ts";
 import { resolveV1Navigation } from "./v1Navigation.ts";
 
 const CTX = {
@@ -83,6 +84,14 @@ describe("resolveV1Navigation (CommandPalette & v1 router bridge)", () => {
       mode: "bots",
       botId: "reviewer",
       panelThreadId: null,
+    });
+    expect(resolveV1Navigation({ pathname: "/m2/thread-42" }, CTX)).toEqual({
+      mode: "threads",
+      threadId: threadKey("thread-42", { nodeId: "m2" }),
+    });
+    expect(resolveV1Navigation({ pathname: "/m2/t-rev" }, CTX)).toEqual({
+      mode: "threads",
+      threadId: threadKey("t-rev", { nodeId: "m2" }),
     });
   });
 });

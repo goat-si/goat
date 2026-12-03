@@ -358,6 +358,14 @@ includeArchived?: boolean,
  */
 titlesOnly?: boolean,
 /**
+ * Only threads of these kinds; absent searches every kind (filters in SQL before `limit`).
+ */
+kinds?: Array<ThreadKindKnown>,
+/**
+ * When `true`, exclude side-chat threads in SQL before `limit` (absent = include).
+ */
+excludeSideChats?: boolean,
+/**
  * Page size, 1..=50 (v1 `limit`); 50 when absent.
  */
 limit?: number,

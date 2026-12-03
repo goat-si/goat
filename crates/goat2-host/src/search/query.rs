@@ -11,8 +11,8 @@ use super::rules::{
     MessageMatcher, MessageSearch,
 };
 use super::{
-    SearchIndex, SearchMatch, SearchRequest, SearchResult, SearchResults, kind_from, lock,
-    parse_ms, status_from, status_text,
+    SearchIndex, SearchMatch, SearchRequest, SearchResult, SearchResults, kind_from, kind_text,
+    lock, parse_ms, status_from, status_text,
 };
 
 /// The title with curly apostrophes straight, for matching (the shown title keeps them).
@@ -297,6 +297,18 @@ impl Eligibility {
         let mut params = Vec::new();
         if !req.include_archived {
             sql.push_str(" AND t.archived = 0");
+        }
+        if let Some(kinds) = &req.kinds {
+            sql.push_str(" AND t.kind IN (");
+            sql.push_str(&vec!["?"; kinds.len()].join(", "));
+            sql.push(')');
+            params.extend(kinds.iter().map(|k| Value::Text(kind_text(k))));
+            if kinds.is_empty() {
+                sql.push_str(" AND 0");
+            }
+        }
+        if req.exclude_side_chats {
+            sql.push_str(" AND t.side_chat = 0");
         }
         if let Some(projects) = &req.project_ids {
             sql.push_str(" AND t.project_id IN (");

@@ -895,10 +895,11 @@ export declare const V1ThreadComposer: ComponentType<{
   readonly contextStrip?: ReactNode;
 }>;
 
-/** Builds a readable inline `composer-thread` chip insertion (`[Thread: <title>](thread:<id>)`, W5-S3). */
+/** Builds a readable inline `composer-thread` chip insertion (`[Thread: <title>](thread:<id>)` or `thread:<host>:<id>`, W5-S3). */
 export declare function createV1ThreadChipInsertion(
   threadId: string,
   title: string,
+  host?: string | null,
 ): V1ComposerChipInsertion;
 
 /** Expands composer capability markdown chips into GOAT 1 `<goat_context version="1">` payloads. */

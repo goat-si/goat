@@ -8,6 +8,7 @@ import { V1Boundary } from "../../V1Boundary.tsx";
 import { isConfirmDialogActive } from "../confirmDialog.ts";
 import { getResolvedKeybindings } from "../keybindingsStore.ts";
 import { installPalettePort, type PaletteHostPort } from "./palettePort.ts";
+import { InCommandPalette } from "./inCommandPalette.ts";
 
 export type V1CommandPaletteProps = PaletteHostPort;
 
@@ -69,8 +70,10 @@ export function V1CommandPalette(props: V1CommandPaletteProps) {
   }, []);
 
   return (
-    <V1Boundary data-command-palette-root="" style={{ display: "contents" }}>
-      <CommandPalette>{null}</CommandPalette>
-    </V1Boundary>
+    <InCommandPalette value={true}>
+      <V1Boundary data-command-palette-root="" style={{ display: "contents" }}>
+        <CommandPalette>{null}</CommandPalette>
+      </V1Boundary>
+    </InCommandPalette>
   );
 }

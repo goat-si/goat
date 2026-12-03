@@ -6112,9 +6112,21 @@
           "minLength": 1,
           "type": "string"
         },
+        "excludeSideChats": {
+          "description": "When `true`, exclude side-chat threads in SQL before `limit` (absent = include).",
+          "type": "boolean"
+        },
         "includeArchived": {
           "description": "Archived threads too (default false).",
           "type": "boolean"
+        },
+        "kinds": {
+          "description": "Only threads of these kinds; absent searches every kind (filters in SQL before `limit`).",
+          "items": {
+            "$ref": "#/$defs/ThreadKindKnown"
+          },
+          "maxItems": 10,
+          "type": "array"
         },
         "limit": {
           "description": "Page size, 1..=50 (v1 `limit`); 50 when absent.",

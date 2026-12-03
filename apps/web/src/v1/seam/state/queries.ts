@@ -1,7 +1,7 @@
 // Seam (lane F): replaces v1 apps/web/src/state/queries.ts @916b5cc. v1 queries.ts holds the environment query atoms. Lifted code imports
 // this type (copied verbatim) and, since P3-R 2b, useTurnItemDetail for v1's expanded inspector, read through GOAT 2's get_turn_item.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { type EnvironmentId, type IsoDateTime, MessageId, type OrchestrationV2GetTurnItemResult, type ProjectEntry, type ProjectEntryKind, ProjectId, ThreadId, type TurnItemId } from "@goat/contracts";
+import { EnvironmentId, type IsoDateTime, MessageId, type OrchestrationV2GetTurnItemResult, type ProjectEntry, type ProjectEntryKind, ProjectId, ThreadId, type TurnItemId } from "@goat/contracts";
 import {
   visibleThreadSearch,
   type EnvironmentThreadSearchMatch,
@@ -342,6 +342,8 @@ export function useThreadSearch(
     active,
     connected,
     searcher,
+    kinds: ["user"],
+    excludeSideChats: true,
     ...(scopedProjectIds !== undefined ? { projectIds: scopedProjectIds } : {}),
   });
 
@@ -352,6 +354,7 @@ export function useThreadSearch(
     for (const match of remote.matches) {
       // Local title search already ranks title hits cleanly; never coerce "title" into "assistant".
       if (match.source === "title") continue;
+      if (match.kind === "bot" || match.kind === "worker" || match.sideChat === true) continue;
       if (scopedSet !== null) {
         if (match.projectId == null || !scopedSet.has(match.projectId)) continue;
       }
@@ -359,8 +362,12 @@ export function useThreadSearch(
       if (!snippet) continue;
       const source =
         match.source === "user_message" || match.source === "user" ? "user" : "assistant";
+      const remoteHost = match.host?.trim();
       out.push({
-        environmentId: GOAT2_ENVIRONMENT_ID,
+        environmentId:
+          remoteHost && remoteHost !== GOAT2_ENVIRONMENT_ID
+            ? EnvironmentId.make(remoteHost)
+            : GOAT2_ENVIRONMENT_ID,
         threadId: ThreadId.make(match.threadId),
         projectId: ProjectId.make(match.projectId ?? "goat2"),
         source,

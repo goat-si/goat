@@ -18,6 +18,7 @@ import type {
 } from "@goat2/contracts-rs";
 import { scopedThreadKey } from "@goat/client-runtime/environment";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { resolveModelShortName } from "../../../packages/client-runtime/src/modelShortName.ts";
 import type { ProviderSkillSourceKind } from "../../../packages/client-runtime/src/providerSkills.ts";
 import type {
@@ -426,8 +427,12 @@ export function buildThreadMentionItems(
     updatedAt: string;
   }> = [];
 
+  const activeParts = activeThreadId ? threadKeyParts(activeThreadId) : null;
+  const activeRawId = activeParts?.threadId ?? activeThreadId;
+  const activeHost =
+    activeParts?.nodeId ?? (activeThreadId ? cards[activeThreadId]?.machine?.nodeId : undefined);
   for (const card of Object.values(cards)) {
-    if (card.id === activeThreadId && card.machine?.nodeId === cards[activeThreadId]?.machine?.nodeId) continue;
+    if (card.id === activeRawId && card.machine?.nodeId === activeHost) continue;
     if (card.kind === "bot" || card.kind === "worker" || card.parent != null) continue;
     if (card.archivedAt) continue;
     if (card.sideChatOf) continue;
@@ -473,6 +478,7 @@ export function buildThreadMentionItems(
         kind: "thread",
         category: "Threads",
         threadId: card.id,
+        ...(card.machine ? { host: card.machine.nodeId } : {}),
         title,
         label: title,
         description: card.machine ? `Thread · ${card.machine.name.trim() || card.machine.nodeId}` : cwdBase || "Thread",
@@ -769,6 +775,8 @@ export function useComposerTriggerSources(
     connected: client !== null,
     searcher,
     titlesOnly: true,
+    kinds: ["user"],
+    excludeSideChats: true,
   });
   const shouldSearchFiles =
     !machine && isPathTrigger &&

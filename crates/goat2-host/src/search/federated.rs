@@ -17,8 +17,8 @@ use async_trait::async_trait;
 use futures_util::SinkExt;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use goat2_contracts::{
-    MachineRef, ProjectId, THREAD_SEARCH_PROJECT_IDS_MAX, THREAD_SEARCH_QUERY_MAX_CHARS, ThreadId,
-    ThreadKind, ThreadSearchSource, ThreadStatus,
+    MachineRef, ProjectId, THREAD_SEARCH_KINDS_MAX, THREAD_SEARCH_PROJECT_IDS_MAX,
+    THREAD_SEARCH_QUERY_MAX_CHARS, ThreadId, ThreadKind, ThreadSearchSource, ThreadStatus,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
@@ -49,6 +49,10 @@ pub const PEER_SEARCH_MAX_EXCLUDE: usize = 500;
 /// is cached before probing it again.
 pub const UNSUPPORTED_PEER_TTL: Duration = Duration::from_secs(60);
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 /// Wire request sent over `/mesh/search` after `mesh_hello`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,6 +64,10 @@ pub struct PeerSearchRequest {
     pub include_archived: bool,
     #[serde(default)]
     pub titles_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kinds: Option<Vec<ThreadKind>>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub exclude_side_chats: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub statuses: Option<Vec<ThreadStatus>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -88,6 +96,11 @@ impl PeerSearchRequest {
             }),
             include_archived: req.include_archived,
             titles_only: req.titles_only,
+            kinds: req
+                .kinds
+                .as_ref()
+                .map(|ks| ks.iter().take(THREAD_SEARCH_KINDS_MAX).cloned().collect()),
+            exclude_side_chats: req.exclude_side_chats,
             statuses: req.statuses.clone(),
             updated_after: req.updated_after.clone(),
             updated_before: req.updated_before.clone(),
@@ -114,6 +127,11 @@ impl PeerSearchRequest {
         {
             return Err("too many projectIds");
         }
+        if let Some(kinds) = &self.kinds
+            && kinds.len() > THREAD_SEARCH_KINDS_MAX
+        {
+            return Err("too many kinds");
+        }
         if self.exclude.len() > PEER_SEARCH_MAX_EXCLUDE {
             return Err("too many exclude entries");
         }
@@ -125,6 +143,8 @@ impl PeerSearchRequest {
             project_ids: self.project_ids,
             include_archived: self.include_archived,
             titles_only: self.titles_only,
+            kinds: self.kinds,
+            exclude_side_chats: self.exclude_side_chats,
             statuses: self.statuses,
             updated_after: self.updated_after,
             updated_before: self.updated_before,
@@ -801,6 +821,15 @@ fn merge_federated_results(
                     output.peer_id
                 };
                 for mut hit in output.results.matches {
+                    if let Some(allowed) = &req.kinds
+                        && let Some(kind) = &hit.kind
+                        && !allowed.contains(kind)
+                    {
+                        continue;
+                    }
+                    if req.exclude_side_chats && hit.side_chat == Some(true) {
+                        continue;
+                    }
                     hit.host = Some(host_id.clone());
                     hit.host_name = host_name.clone();
                     peer_hits.push((host_id.clone(), hit));
@@ -1263,6 +1292,24 @@ mod tests {
         let decoded: SearchMatch = serde_json::from_value::<PeerSearchHit>(old).unwrap().into();
         assert_eq!(decoded.kind, None);
         assert_eq!(decoded.side_chat, None);
+
+        let req = SearchRequest {
+            query: "deploy".into(),
+            kinds: Some(vec![ThreadKind::User]),
+            exclude_side_chats: true,
+            limit: 20,
+            ..SearchRequest::default()
+        };
+        let wire = PeerSearchRequest::from_search_request(&req, 20);
+        let wire_json = serde_json::to_value(&wire).unwrap();
+        assert_eq!(wire_json["kinds"], serde_json::json!(["user"]));
+        assert_eq!(wire_json["excludeSideChats"], serde_json::json!(true));
+        let round_tripped = serde_json::from_value::<PeerSearchRequest>(wire_json)
+            .unwrap()
+            .into_local_request()
+            .unwrap();
+        assert_eq!(round_tripped.kinds, Some(vec![ThreadKind::User]));
+        assert!(round_tripped.exclude_side_chats);
     }
 
     #[tokio::test]

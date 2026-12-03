@@ -2344,6 +2344,24 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "bool")]
         titles_only: Option<bool>,
+        /// Only threads of these kinds; absent searches every kind (filters in SQL before `limit`).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::thread_search::search_kinds"
+        )]
+        #[ts(optional, as = "Option<Vec<ThreadKindKnown>>")]
+        #[schemars(with = "Vec<ThreadKindKnown>", length(max = 10))]
+        kinds: Option<Vec<ThreadKind>>,
+        /// When `true`, exclude side-chat threads in SQL before `limit` (absent = include).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        exclude_side_chats: Option<bool>,
         /// Page size, 1..=50 (v1 `limit`); 50 when absent.
         #[serde(
             default,

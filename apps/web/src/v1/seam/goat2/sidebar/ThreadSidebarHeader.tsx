@@ -14,9 +14,10 @@
 // project pre-selected. The scope persists in localStorage across reloads.
 import { useRef, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { Project as WireProject } from "@goat2/contracts-rs";
-import { ThreadId } from "@goat/contracts";
+import { EnvironmentId, ThreadId } from "@goat/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
 import { useOptionalHostClient } from "../../../../host/HostProvider";
+import { threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { openThreadFindOnQuery, type PendingThreadFind } from "../../../components/chat/threadFindStore";
 import { FolderIcon } from "../../../components/solar";
 import { SidebarProjectScope } from "../../../components/sidebar/SidebarProjectScope";
@@ -153,8 +154,13 @@ export function openSidebarSearchResult(
   clearThreadSidebarSearch();
   onOpenThread(threadId);
   if (find) {
+    const remote = threadKeyParts(threadId);
     openThreadFindOnQuery(
-      scopedThreadKey(scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId))),
+      scopedThreadKey(
+        remote
+          ? scopeThreadRef(EnvironmentId.make(remote.nodeId), ThreadId.make(remote.threadId))
+          : scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)),
+      ),
       find,
     );
   }

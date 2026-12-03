@@ -6,6 +6,7 @@ import type {
   ServerProviderModel,
   ThreadCard,
 } from "@goat2/contracts-rs";
+import { threadKeyParts } from "../../../../host/threadIdentity.ts";
 import type { PaletteThreadSearchMatch } from "../palette/search.ts";
 import type {
   ComposerSkillEntry,
@@ -472,7 +473,10 @@ export function buildUnifiedAtMentionItems(
   }
 
   const threadKey = (host: string | undefined, id: string) => host ? `${host}:${id}` : `local:${id}`;
-  const activeHost = input.threadId ? input.cards?.[input.threadId]?.machine?.nodeId : undefined;
+  const activeParts = input.threadId ? threadKeyParts(input.threadId) : null;
+  const activeRawThreadId = activeParts?.threadId ?? input.threadId;
+  const activeHost =
+    activeParts?.nodeId ?? (input.threadId ? input.cards?.[input.threadId]?.machine?.nodeId : undefined);
   const machineNameByHost = new Map<string, string>();
   for (const card of Object.values(input.cards ?? {})) {
     if (card.machine?.name.trim()) machineNameByHost.set(card.machine.nodeId, card.machine.name.trim());
@@ -484,7 +488,7 @@ export function buildUnifiedAtMentionItems(
         ? input.cards[input.threadId]?.projectId ?? null
         : null;
     for (const card of Object.values(input.cards)) {
-      if (card.id === input.threadId && card.machine?.nodeId === activeHost) continue;
+      if (card.id === activeRawThreadId && card.machine?.nodeId === activeHost) continue;
       if (card.kind === "bot" || card.kind === "worker" || card.parent != null) continue;
       if (card.archivedAt) continue;
       if (card.sideChatOf) continue;
@@ -523,7 +527,7 @@ export function buildUnifiedAtMentionItems(
   const seenThreads = new Set(Object.values(input.cards ?? {}).map((card) => threadKey(card.machine?.nodeId, card.id)));
   for (const match of input.searchedThreads ?? []) {
     const key = threadKey(match.host, match.threadId);
-    if (seenThreads.has(key) || (match.threadId === input.threadId && match.host === activeHost) || match.archived || match.kind === "bot" || match.kind === "worker" || match.sideChat === true || match.source !== "title") continue;
+    if (seenThreads.has(key) || (match.threadId === activeRawThreadId && match.host === activeHost) || match.archived || match.kind === "bot" || match.kind === "worker" || match.sideChat === true || match.source !== "title") continue;
     seenThreads.add(key);
     const title = match.title.trim() || match.threadId;
     const threadItem: UnifiedThreadItem = {

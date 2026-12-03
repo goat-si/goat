@@ -1627,13 +1627,15 @@ export class HostClient {
   async searchThreads(input: Omit<CommandBody<"search_threads">, "type">, _signal?: AbortSignal): Promise<SearchThreadsAnswer> {
     // The frame is built from its named fields only: a caller's other keys (the palette's singular projectId) never
     // ride along to the host, which ignores what it does not know (lane G).
-    const { query, projectIds, includeArchived, titlesOnly, limit, offset } = input;
+    const { query, projectIds, includeArchived, titlesOnly, kinds, excludeSideChats, limit, offset } = input;
     const result = await this.command({
       type: "search_threads",
       query,
       ...(projectIds !== undefined ? { projectIds } : {}),
       ...(includeArchived !== undefined ? { includeArchived } : {}),
       ...(titlesOnly !== undefined ? { titlesOnly } : {}),
+      ...(kinds !== undefined ? { kinds } : {}),
+      ...(excludeSideChats !== undefined ? { excludeSideChats } : {}),
       ...(limit !== undefined ? { limit } : {}),
       ...(offset !== undefined ? { offset } : {}),
     });

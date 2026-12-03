@@ -16407,10 +16407,12 @@
           "type": "string"
         },
         "hostName": {
+          "description": "Display name of the remote machine for federated peer hits; absent for local hits or when unnamed.",
           "type": "string"
         },
         "kind": {
-          "$ref": "#/$defs/ThreadKind"
+          "$ref": "#/$defs/ThreadKind",
+          "description": "Thread kind (`user`, `bot`, `worker`); absent from older peers."
         },
         "messageCreatedAt": {
           "description": "When that message was written; absent for a title hit.",
@@ -16428,6 +16430,7 @@
           "type": "string"
         },
         "sideChat": {
+          "description": "Present and `true` when the thread is a side chat; absent otherwise or from older peers.",
           "type": "boolean"
         },
         "snippet": {

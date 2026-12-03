@@ -370,11 +370,13 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       return match ? [[matchKey, match] as const] : [];
     }),
   );
-  const searchResultIds = searchResults.map((thread) => thread.id as string);
+  const searchOpenKey = (thread: EnvironmentThreadShell) =>
+    threadKey(thread.id as string, cardByKey.get(keyOf(thread))?.machine);
+  const searchResultIds = searchResults.map(searchOpenKey);
   const searchResultFinds = new Map(
     threadContentResults.flatMap((thread) => {
       const match = threadSearchMatchByKey.get(threadSearchMatchKey({ environmentId: thread.environmentId, threadId: thread.id }));
-      return match ? [[thread.id as string, findForMessageMatch(match, threadSearch.query)] as const] : [];
+      return match ? [[searchOpenKey(thread), findForMessageMatch(match, threadSearch.query)] as const] : [];
     }),
   );
   const searchResultsKey = `${searchResultIds.join("\n")}\0${threadSearch.query}\0${[...searchResultFinds.entries()].map(([id, f]) => `${id}:${f.query}:${f.start?.entryId ?? ""}`).join("|")}`;
@@ -836,7 +838,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         isSettled={thread.pinnedAt == null && ownRank(thread) === null}
         thread={thread}
         {...rowProject(thread, card)}
-        environmentLabel={card.machine?.name ?? null}
+        environmentLabel={card.machine ? (card.machine.name.trim() || card.machine.nodeId) : null}
         environmentMachine="server"
         providerEntryByInstanceId={providerEntries}
         isHighlighted={searchHighlightedIndex === index}
@@ -845,8 +847,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         searchMatch={threadSearchMatchByKey.get(threadSearchMatchKey({ environmentId: thread.environmentId, threadId: thread.id })) ?? null}
         searchQuery={search.query}
         searchMatchQuery={threadSearch.query}
-        onHighlight={() => setThreadSidebarHighlight(thread.id as string)}
-        onSelect={() => openSidebarSearchResult(threadKey(thread.id as string, card.machine), props.onOpenThread, searchResultFinds.get(thread.id as string) ?? null)}
+        onHighlight={() => setThreadSidebarHighlight(threadKey(thread.id as string, card.machine))}
+        onSelect={() => openSidebarSearchResult(threadKey(thread.id as string, card.machine), props.onOpenThread, searchResultFinds.get(threadKey(thread.id as string, card.machine)) ?? null)}
         onContextMenu={(_ref, position) => openMenu(key, position, true)}
         onFileDropThreads={noop}
       />

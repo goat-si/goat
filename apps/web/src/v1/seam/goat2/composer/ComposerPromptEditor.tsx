@@ -623,19 +623,23 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
             return;
           }
           const { state } = editor;
+          const threadChipKey = (host: string, id: string) => (host ? `${host}:${id}` : `local:${id}`);
           const existingThreadIds = new Set<string>();
           state.doc.descendants((node) => {
             if (node.type.name === "composer-thread") {
-              const id = String(node.attrs.threadId ?? "");
-              if (id) existingThreadIds.add(id);
+              const id = String(node.attrs.threadId ?? "").trim();
+              const host = String(node.attrs.host ?? "").trim();
+              if (id) existingThreadIds.add(threadChipKey(host, id));
             }
           });
           const seenBatchThreadIds = new Set<string>();
           const uniqueChips = chips.filter((chip) => {
             if (chip.type !== "composer-thread") return true;
             const id = chip.attrs.threadId.trim();
-            if (!id || existingThreadIds.has(id) || seenBatchThreadIds.has(id)) return false;
-            seenBatchThreadIds.add(id);
+            const host = (chip.attrs.host ?? "").trim();
+            const key = threadChipKey(host, id);
+            if (!id || existingThreadIds.has(key) || seenBatchThreadIds.has(key)) return false;
+            seenBatchThreadIds.add(key);
             return true;
           });
           if (uniqueChips.length === 0) {

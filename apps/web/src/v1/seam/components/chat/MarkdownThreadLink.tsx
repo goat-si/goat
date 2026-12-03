@@ -6,12 +6,13 @@
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { useSyncExternalStore } from "react";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
+import { EnvironmentId, ThreadId } from "@goat/contracts";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import {
   formatConversationLink,
   formatThreadLink,
   parseConversationLinkHref,
+  parseScopedThreadLinkToken,
   percentDecodedThreadLinkId,
 } from "@goat/shared/threadLinks";
 import { useNavigate } from "@tanstack/react-router";
@@ -34,19 +35,25 @@ function MarkdownStandardThreadLink(props: {
   readonly label: string;
 }) {
   const navigate = useNavigate();
-  const decodedId = percentDecodedThreadLinkId(props.threadId);
-  const written = useThreadShell(scopeThreadRef(props.environmentId, props.threadId));
+  const scoped = parseScopedThreadLinkToken(props.threadId);
+  const targetEnvId = scoped ? EnvironmentId.make(scoped.host) : props.environmentId;
+  const rawThreadId = scoped ? ThreadId.make(scoped.threadId) : props.threadId;
+  const decodedId = percentDecodedThreadLinkId(rawThreadId);
+  const written = useThreadShell(scopeThreadRef(targetEnvId, rawThreadId));
   const decoded = useThreadShell(
-    written === null && decodedId !== null ? scopeThreadRef(props.environmentId, decodedId) : null,
+    written === null && decodedId !== null ? scopeThreadRef(targetEnvId, decodedId) : null,
   );
   const thread = written ?? decoded;
-  const resolvedId = thread?.id ?? decodedId ?? props.threadId;
-  const title = thread?.title.trim() || props.label || resolvedId;
-  const copyMarkdown = formatThreadLink(resolvedId, title);
+  const resolvedId = thread?.id ?? decodedId ?? rawThreadId;
+  const displayLabel = props.label.replace(/^Thread:\s+/, "");
+  const title = thread?.title.trim() || displayLabel || resolvedId;
+  const copyMarkdown = scoped
+    ? `[Thread: ${title}](thread:${encodeURIComponent(scoped.host)}:${encodeURIComponent(resolvedId)})`
+    : formatThreadLink(resolvedId, title);
 
   const handleOpen = () => {
     void navigate({
-      to: `/${encodeURIComponent(props.environmentId)}/${encodeURIComponent(resolvedId)}`,
+      to: `/${encodeURIComponent(targetEnvId)}/${encodeURIComponent(resolvedId)}`,
     });
   };
 
@@ -54,6 +61,7 @@ function MarkdownStandardThreadLink(props: {
     <button
       type="button"
       data-markdown-thread-link={resolvedId}
+      data-markdown-thread-host={scoped?.host}
       data-markdown-copy={copyMarkdown}
       title={`Open thread: ${title}`}
       onClick={handleOpen}

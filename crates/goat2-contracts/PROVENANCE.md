@@ -303,3 +303,4 @@ All rows below are "ported to Rust" (serde + ts-rs + schemars); field names and 
 v1 `structure/decisions/ADR-0023-goat-computer-use-app.md:270-271` @ `916b5ccc1b2` specifies the guided macOS grant and floating guide panel.
 
 - Lane CQ composer search: `ThreadSearchHit.kind`, `sideChat`, and `hostName` are optional absent-only additions to carry the filtering and peer labeling used by v1 `packages/client-runtime/src/composerThreadItems.ts:109-145` and `apps/server/src/orchestration-v2/ThreadSearch.ts:225-236` @ `916b5ccc1b2`. Existing `host` remains the peer identity; old peers can omit the additions.
+- Lane CQ search follow-ups: `ClientFrame::SearchThreads.kinds` and `excludeSideChats` are optional absent-only filters applied in SQL before the hit limit (v1 `apps/server/src/orchestration-v2/ThreadSearch.ts:217-237` @ `916b5ccc1b2`).

@@ -52,7 +52,10 @@ it("debounces title searches, hides stale hits, deduplicates cards, and shows fa
 
     render("obs");
     await act(async () => { await vi.advanceTimersByTimeAsync(200); });
-    expect(search).toHaveBeenCalledWith(expect.objectContaining({ query: "obs", titlesOnly: true }), expect.any(AbortSignal));
+    expect(search).toHaveBeenCalledWith(
+      expect.objectContaining({ query: "obs", titlesOnly: true, kinds: ["user"], excludeSideChats: true }),
+      expect.any(AbortSignal),
+    );
     await act(async () => pending.get("obs")!(answer([
       { threadId: "loaded", title: "Obsidian remote duplicate" }, { threadId: "older", title: "Obsidian old" },
       { threadId: "bot", title: "Obsidian bot", kind: "bot" }, { threadId: "worker", title: "Obsidian worker", kind: "worker" },

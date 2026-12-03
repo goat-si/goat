@@ -11,7 +11,8 @@ import { OfflineTransport } from "../../../../host/transport.ts";
 import { setGoat2Navigator, type NavigateOptions } from "../../npm/tanstack-react-router";
 import { closeThreadFind, useThreadFindStore } from "../../../components/chat/threadFindStore.ts";
 import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
-import { ThreadId } from "@goat/contracts";
+import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { threadKey } from "../../../../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { V1I18n } from "../i18n.tsx";
 import { clearPalettePortStateForTests, installPalettePort } from "../palette/palettePort.ts";
@@ -771,6 +772,136 @@ describe("DECISIONS 2143e084920: ThreadSidebarHeader + ThreadSidebarList inline 
       expect(useThreadFindStore.getState().threadKey).toBe(expectedKey);
       expect(useThreadFindStore.getState().query).toBe("billing");
       expect(useThreadFindStore.getState().start).toEqual({ entryId: "msg-billing-99", occurrence: 0 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("matches remote peer message hits, shows machine label, and opens machine-scoped threadKey on Enter", async () => {
+    vi.useFakeTimers();
+    try {
+      const remoteCard: ThreadCard = {
+        ...makeSidebarCard("t-shared", "Peer billing check"),
+        machine: { nodeId: "m2", name: "Mac Studio" },
+      };
+      const localCard: ThreadCard = makeSidebarCard("t-shared", "Local unrelated");
+      const remoteOpenKey = threadKey("t-shared", remoteCard.machine);
+      const opened: string[] = [];
+      let lastRequest: Record<string, unknown> | null = null;
+      installPalettePort({
+        browse: async () => ({ error: { message: "unused" } }),
+        openProjectFolder: async () => ({ error: "unused" }),
+        cards: () => ({}),
+        openThread: () => {},
+        openNewThread: () => {},
+        openBot: () => {},
+        projectsUnavailable: () => null,
+        connected: true,
+        bots: [],
+        searcher: async (request) => {
+          lastRequest = request as unknown as Record<string, unknown>;
+          return {
+            matches: [
+              {
+                threadId: "t-shared",
+                host: "m2",
+                hostName: "Mac Studio",
+                kind: "user",
+                title: "Peer billing check",
+                source: "assistant_message",
+                snippet: "Verified peer notarization key",
+                messageId: "msg-peer-42",
+                updatedAt: "2026-11-30T12:05:00.000Z",
+              },
+            ],
+          };
+        },
+      });
+
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      const noop = () => {};
+      const hostClient = new HostClient(new OfflineTransport(), {
+        outbox: memoryStorage(),
+        cache: null,
+        demo: null,
+      });
+      act(() => {
+        root.render(
+          createElement(
+            V1I18n,
+            null,
+            createElement(HostProvider, {
+              value: {
+                client: hostClient,
+                now: () => new Date("2026-11-30T12:10:00.000Z"),
+                desktop: false,
+                build: null,
+              },
+              children: createElement(
+                "div",
+                null,
+                createElement(ThreadSidebarHeader, {
+                  projects: [],
+                  onNewThread: noop,
+                  onOpenThread: (id: string) => opened.push(id),
+                }),
+                createElement(ThreadSidebarList, {
+                  cards: {
+                    [localCard.id]: localCard,
+                    [remoteOpenKey]: remoteCard,
+                  },
+                  activeThreadId: null,
+                  now: "2026-11-30T12:10:00.000Z",
+                  foldOpen: false,
+                  onToggleFold: noop,
+                  snoozedOpen: false,
+                  onToggleSnoozed: noop,
+                  onOpenThread: (id: string) => opened.push(id),
+                  onRename: async () => true,
+                  onDelete: async () => {},
+                  onPin: async () => {},
+                  onUnpin: async () => {},
+                  onMarkUnread: async () => {},
+                  onSettle: async () => {},
+                  onUnsnooze: async () => {},
+                  onSnooze: async () => {},
+                  onKeepActive: async () => {},
+                  onClearRead: async () => {},
+                }),
+              ),
+            }),
+          ),
+        );
+      });
+
+      const input = container.querySelector<HTMLInputElement>('input[aria-label="Search threads"]')!;
+      const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      await act(async () => {
+        valueSetter?.call(input, "notarization");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(lastRequest).toMatchObject({ query: "notarization", kinds: ["user"], excludeSideChats: true });
+      const options = [...container.querySelectorAll<HTMLButtonElement>('#sidebar-thread-search-results [role="option"]')];
+      expect(options).toHaveLength(1);
+      expect(options[0]!.textContent).toContain("Peer billing check");
+      expect(options[0]!.textContent).toContain("Verified peer notarization key");
+
+      await act(async () => {
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      });
+      expect(opened).toEqual([remoteOpenKey]);
+      expect(useThreadFindStore.getState().threadKey).toBe(
+        scopedThreadKey(scopeThreadRef(EnvironmentId.make("m2"), ThreadId.make("t-shared"))),
+      );
+      expect(useThreadFindStore.getState().start).toEqual({ entryId: "msg-peer-42", occurrence: 0 });
     } finally {
       vi.useRealTimers();
     }

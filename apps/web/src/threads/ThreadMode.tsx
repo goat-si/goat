@@ -1404,11 +1404,20 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
   const canDropThreadContext = editing === null && dock.active !== "question" && !dock.inputDisabled;
   const handleDropThreadContext = (refs: ReadonlyArray<V1DroppedThreadContextRef>) => {
     const cards = client.getSnapshot().state.cards;
+    const activeHost = card?.machine?.nodeId;
     const chips = refs
-      .filter((ref) => ref.threadId.trim().length > 0 && ref.threadId !== card?.id)
+      .filter((ref) => {
+        const id = ref.threadId.trim();
+        const host = ref.environmentId?.trim();
+        const remoteHost = host && host !== "goat2-local" ? host : undefined;
+        return id.length > 0 && !(id === card?.id && remoteHost === activeHost);
+      })
       .map((ref) => {
-        const title = ref.title?.trim() || cards[ref.threadId]?.title || ref.threadId;
-        return createV1ThreadChipInsertion(ref.threadId, title);
+        const host = ref.environmentId?.trim();
+        const remoteHost = host && host !== "goat2-local" ? host : undefined;
+        const lookupKey = remoteHost ? threadKey(ref.threadId, { nodeId: remoteHost }) : ref.threadId;
+        const title = ref.title?.trim() || cards[lookupKey]?.title || cards[ref.threadId]?.title || ref.threadId;
+        return createV1ThreadChipInsertion(ref.threadId, title, remoteHost);
       });
     if (chips.length > 0) inputRef.current?.insertChips(chips);
   };

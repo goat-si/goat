@@ -11,6 +11,8 @@ import { ScrollToEndButton } from "./TimelineOverlays.tsx";
 import { appAtomRegistry } from "../../../rpc/atomRegistry";
 import { projectEnvironment } from "../../state/projects.ts";
 import { MarkdownFileLink } from "../../components/chat/MarkdownFileLink.tsx";
+import { threadKey } from "../../../../host/threadIdentity.ts";
+import { parseThreadLinkHref } from "../../packages/shared/src/threadLinks.ts";
 import { MarkdownThreadLink } from "../../components/chat/MarkdownThreadLink.tsx";
 import { setGoat2Navigator } from "../../npm/tanstack-react-router.tsx";
 
@@ -178,5 +180,29 @@ describe("Timeline UX closures", () => {
     expect(btn?.textContent).toBe("Fix auth token refresh");
     act(() => btn!.click());
     expect(navigated).toEqual([{ to: "/goat2-local/t-linked" }]);
+
+    // Remote composer thread chip resolves the peer machine's card and routes to /<host>/<threadId>.
+    const remoteKey = threadKey("t-linked", { nodeId: "m2" });
+    state.cards[remoteKey] = {
+      ...state.cards["t-linked"]!,
+      title: "Remote Mac Studio thread",
+      machine: { nodeId: "m2", name: "Mac Studio" },
+    } as never;
+    const parsedRemote = parseThreadLinkHref("thread:m2:t-linked");
+    expect(parsedRemote).toBe("thread:m2:t-linked");
+    const remoteHost = render(
+      <HostProvider value={{ client: fakeClient, now: () => new Date(), desktop: false, build: null }}>
+        <MarkdownThreadLink
+          environmentId={EnvironmentId.make("goat2-local")}
+          threadId={parsedRemote!}
+          label="Thread: Remote Mac Studio thread"
+          markdown="[Thread: Remote Mac Studio thread](thread:m2:t-linked)"
+        />
+      </HostProvider>,
+    );
+    const remoteBtn = remoteHost.querySelector<HTMLButtonElement>('[data-markdown-thread-host="m2"]');
+    expect(remoteBtn?.textContent).toBe("Remote Mac Studio thread");
+    act(() => remoteBtn!.click());
+    expect(navigated.at(-1)).toEqual({ to: "/m2/t-linked" });
   });
 });
