@@ -183,6 +183,7 @@ fn with_boot_records_tracks_and_prunes_stopped_devices() {
 }
 
 #[tokio::test]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs an iOS Simulator host")]
 async fn revoking_project_invalidates_captured_daemon_credential_while_other_project_stays_authorized()
  {
     use axum::extract::State;

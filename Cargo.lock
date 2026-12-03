@@ -1456,12 +1456,33 @@ dependencies = [
 [[package]]
 name = "goat2-host-device"
 version = "0.0.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "futures-util",
+ "goat2-host-kit",
+ "hmac",
+ "libc",
+ "rand 0.9.5",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.28.0",
+ "tracing",
+ "url",
+ "uuid",
+]
 
 [[package]]
 name = "goat2-host-diagnostics"
 version = "0.0.0"
 dependencies = [
  "chrono",
+ "goat2-contracts",
  "goat2-host-kit",
  "goat2-secret-redaction",
  "libc",
@@ -1469,6 +1490,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "tokio",
  "tracing",
  "tracing-subscriber",
  "uuid",
@@ -1581,6 +1603,10 @@ version = "0.0.0"
 [[package]]
 name = "goat2-host-mcp-catalog"
 version = "0.0.0"
+dependencies = [
+ "goat2-contracts",
+ "serde_json",
+]
 
 [[package]]
 name = "goat2-host-memory"
@@ -1619,13 +1645,17 @@ name = "goat2-host-peer"
 version = "0.0.0"
 dependencies = [
  "async-trait",
+ "futures-util",
  "goat2-contracts",
  "goat2-fleet",
  "goat2-host-api",
+ "goat2-host-kit",
  "goat2-mesh",
  "serde",
  "serde_json",
+ "thiserror",
  "tokio",
+ "tokio-tungstenite 0.28.0",
 ]
 
 [[package]]

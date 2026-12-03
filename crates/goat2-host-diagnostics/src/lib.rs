@@ -1,11 +1,13 @@
 //! GOAT 2 host: diagnostics. Structured `host.jsonl` logging, stray process cleanup and the storage
 //! usage/compaction consent guard (CORE-P6-H1), moved out of goat2-host (PART_HOT Wave 1a,
-//! `docs/structure/41_host_crates.md`). goat2-host re-exports this crate as `goat2_host::diagnostics`
-//! and keeps the `HostDiagnostics` service there (its snapshot stamps the facade's `server::version()`).
+//! `docs/structure/41_host_crates.md`), and the `HostDiagnostics` service bundling them (Wave 2
+//! W2-boot; its snapshot reads the version from goat2-host-kit's build info). goat2-host re-exports
+//! this crate as `goat2_host::diagnostics`.
 
 pub(crate) use crate as diagnostics;
-pub(crate) use goat2_host_kit::{auth, util};
+pub(crate) use goat2_host_kit::{auth, stall, util};
 
+pub mod host_diagnostics;
 pub mod host_log;
 pub mod storage;
 pub mod strays;
@@ -15,6 +17,9 @@ pub mod test_support;
 #[cfg(test)]
 mod tests;
 
+pub use host_diagnostics::{
+    HostDiagnostics, HostDiagnosticsOptions, HostDiagnosticsSnapshot, StallSummary,
+};
 pub use host_log::{
     DEFAULT_RING_CAPACITY, HOST_LOG_MAX_BYTES, HOST_LOG_MAX_FILES, HostLogEntry, HostLogLayer,
     HostLogLevel, HostLogStats, HostLogWriter, rotated_log_path,

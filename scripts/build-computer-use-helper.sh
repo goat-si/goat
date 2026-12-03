@@ -12,8 +12,12 @@
 # Prints the built helper's path. Automatically uses GOAT's Developer ID Application identity
 # (team U9ATA49N28) when available in the login keychain (or explicitly via --identity /
 # GOAT2_MAC_SIGN_IDENTITY), with designated requirement pinning bundle id + team so rebuilds keep
-# Accessibility and Screen Recording grants. On machines without the Developer ID cert (or when
-# --ad-hoc / GOAT2_MAC_SIGN_IDENTITY="-" is passed on dev), falls back cleanly to ad-hoc signing.
+# Accessibility and Screen Recording grants. Before compiling, a Developer ID build proves this session
+# can sign (scripts/release/mac-runner-preflight.sh --signing: keychain unlocked, one real codesign;
+# SSH sessions cannot use the login keychain). "auto" (the default) falls back cleanly to ad-hoc only on
+# dev, when the Developer ID cert is missing or cannot sign here; nightly and stable then stop with an
+# error and never ship an ad-hoc helper. An explicit identity never falls back. --ad-hoc /
+# GOAT2_MAC_SIGN_IDENTITY="-" is dev-only.
 # Cached by the hash of everything it is built from (including arch and signing mode) in
 # ~/.cache/goat2/computer-use-helper/<channel>/<hash>/.
 set -euo pipefail
@@ -99,6 +103,36 @@ fi
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="$REPO/apps/desktop/native/computer-use-helper"
+
+# Developer ID signing needs the login keychain, which SSH sessions cannot use: prove it with one real
+# codesign (mac-runner-preflight.sh --signing, on stderr: stdout carries only the helper's path) before
+# compiling. Dev with "auto" falls back to ad-hoc here; nightly, stable and explicit identities stop.
+# Returns 0 with SIGN_TEAM/SIGN_IDENTITY unchanged, or 0 after switching to ad-hoc (dev auto only).
+ensure_signing_works() {
+  [[ -n "$SIGN_TEAM" ]] || return 0
+  local args=(--signing --identity "$SIGN_IDENTITY")
+  [[ $SIGN_AUTO == 1 ]] || args+=(--any-team)
+  if bash "$REPO/scripts/release/mac-runner-preflight.sh" "${args[@]}" >&2; then
+    return 0
+  fi
+  if [[ $SIGN_AUTO == 1 && "$CHANNEL" == "dev" ]]; then
+    echo "WARNING: Developer ID signing does not work in this session for $NAME; falling back cleanly to ad-hoc signing (dev only)." >&2
+    SIGN_TEAM=""
+    SIGN_IDENTITY="-"
+    return 0
+  fi
+  echo "build-computer-use-helper: channel $CHANNEL needs Developer ID signing with '$SIGN_IDENTITY', and this session cannot sign (see FAIL above). SSH sessions cannot use the login keychain: run the build from the logged-in GUI session on this Mac (e.g. a GOAT 2 thread there) or log in at its console." >&2
+  exit 1
+}
+
+if [[ -n "${GOAT2_HELPER_SIGNING_CHECK_ONLY:-}" ]]; then
+  # Test hook (scripts/test-dev-app-signing-preflight.sh): resolve and prove the signing mode, then stop
+  # before the driver fetch, the compile and the cache.
+  ensure_signing_works
+  echo "signing: ${SIGN_TEAM:-ad-hoc}"
+  exit 0
+fi
+
 VERSION="$(sed -n 's/^pub const DRIVER_VERSION: \&str = "\(.*\)";$/\1/p' "$REPO/crates/goat2-host-cua/src/cua/pin.rs")"
 DRIVER_BIN="$("$REPO/scripts/fetch-cua-driver.sh")" \
   || { echo "build-computer-use-helper: the pinned cua-driver could not be fetched and proved" >&2; exit 1; }
@@ -200,9 +234,23 @@ if [[ -d "$FINAL" ]] && verify "$FINAL" "$SIGN_TEAM"; then
   exit 0
 fi
 
+# Cache miss: this run signs, so prove it can before the compile (a cached build above needed no key).
+if [[ -n "$SIGN_TEAM" ]]; then
+  ensure_signing_works
+  if [[ -z "$SIGN_TEAM" ]]; then
+    SIGN_KEY="adhoc"
+    HASH="$(compute_hash "$SIGN_KEY")"
+    FINAL="$CACHE/$HASH/$NAME.app"
+    if [[ -d "$FINAL" ]] && verify "$FINAL" ""; then
+      echo "$FINAL"
+      exit 0
+    fi
+  fi
+fi
+
 echo "==> building $NAME ($BUNDLE_ID, arch $ARCH, input $HASH, signing ${SIGN_TEAM:-ad-hoc})" >&2
 STAGE="$CACHE/$HASH.part"
-rm -rf "$STAGE" "$CACHE/$HASH"
+rm -rf "$STAGE" "${CACHE:?}/${HASH:?}"
 APP="$STAGE/$NAME.app"
 C="$APP/Contents"
 mkdir -p "$C/MacOS" "$C/Resources/cua-driver" "$C/Resources/notices" "$STAGE/work"
@@ -294,5 +342,6 @@ rm -rf "$FINAL"
 mv "$APP" "$FINAL"
 rm -rf "$STAGE"
 # Keep the two newest builds per channel.
+# shellcheck disable=SC2010 # ls -t gives the age order; the entries are this script's hex hash folders
 ls -1dt "$CACHE"/*/ 2>/dev/null | grep -v '\.part/$' | tail -n +3 | while IFS= read -r old; do rm -rf "$old"; done
 echo "$FINAL"

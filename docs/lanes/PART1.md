@@ -159,7 +159,7 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
      - **Every review answers "what does GOAT 1 do here that this slice doesn't?"** (cite v1 `file:line` at the pin): missed
        v1 conditions, half-merged features and cross-lane halves are the bugs reviews kept missing (G12, G16).
   5. **Host changes are checked on macOS and Linux.** A squash that touches `crates/goat2-host` (or a crate it depends on)
-     merged from a Linux machine gets a post-merge `cargo test -p goat2-host` on macbookpro2 within the hour (owner 2026-11-30: mac-studio is reserved for lane G's Dev build gate and its own lanes; its load hit 37-40 on 16 cores from parallel post-merge checks and turned timing tests red). Any Mac gate or check waits while the 1-minute load is above the machine's core count, and from a
+     merged from a Linux machine gets a post-merge `cargo build -p goat2-screen-cell && cargo test -p 'goat2-host*'` on macbookpro2 within the hour (the glob also takes every goat2-host-* crate split out of goat2-host, PART_HOT) (owner 2026-11-30: mac-studio is reserved for lane G's Dev build gate and its own lanes; its load hit 37-40 on 16 cores from parallel post-merge checks and turned timing tests red). Any Mac gate or check waits while the 1-minute load is above the machine's core count, and from a
      Mac a post-merge run on a Linux lane machine; the merging lane owns any OS-only red it finds (fix forward at once).
    - **Where heavy work runs (owner 2026-11-30, revised 23:15: pen-linux is CI-only).** Builds and test runs go to the
      strongest idle machine of the right OS, not to the lane's own machine: Linux full gates (`lane-merge.sh` whole

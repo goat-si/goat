@@ -22,11 +22,18 @@
 #                 and the macOS real-FSEvents test (opt-in since owner 2026-12-01, 3-tier smart verification)
 #   --skip-tests  the default; accepted so callers can say it explicitly
 #   --sign-identity <id>  sign app, goat2-host, and helper with this codesigning identity (or "auto" to
-#                 prefer GOAT Developer ID team U9ATA49N28 and fall back cleanly to ad-hoc; also via
-#                 GOAT2_MAC_SIGN_IDENTITY)
+#                 prefer GOAT Developer ID team U9ATA49N28; Dev falls back cleanly to ad-hoc, Nightly and
+#                 Stable never do; also via GOAT2_MAC_SIGN_IDENTITY)
 #   --ad-hoc      force ad-hoc signing (equivalent to --sign-identity -)
 #   --build-sha <sha> --out-tag <tag>  internal, the remote half: build <sha> in ~/.cache/goat2/devbuild
 #                 and hand the app over in ~/.cache/goat2/devbuild_out/<tag>/
+#
+# Developer ID signing (Nightly, Stable, or an explicit --sign-identity) needs the build Mac's login keychain,
+# which SSH sessions cannot use (codesign then fails with errSecInternalComponent minutes into the build). The
+# machine that signs runs scripts/release/mac-runner-preflight.sh --signing right after the checkout, before
+# any build step: keychain unlocked, the identity present, one real codesign, gh on PATH. On failure it stops
+# within seconds; run the build from the build Mac's logged-in GUI session instead (a GOAT 2 thread on that
+# Mac, whose host is a GUI LaunchAgent) or log in at its console. Dev with auto or --ad-hoc skips the check.
 #
 # Installing (owner 2026-11-28, docs/lanes/PART1.md):
 # - reads the pushed goat2 head with git ls-remote (owner 2026-11-29: only gated merges are pushed, so
@@ -138,6 +145,16 @@ if [[ -n "$SIGN_IDENTITY_ARG" && "$SIGN_IDENTITY_ARG" != "-" && "$SIGN_IDENTITY_
 fi
 
 [[ "$(uname -s)" == "Darwin" ]] || { echo "$APP_NAME packaging is macOS only" >&2; exit 1; }
+# fetch-cua-driver.sh needs gh, and a non-login shell (a GOAT thread, launchd) may lack Homebrew's folder.
+if ! command -v gh >/dev/null 2>&1 && [[ -x /opt/homebrew/bin/gh ]]; then
+  PATH="/opt/homebrew/bin:$PATH"
+fi
+# Developer ID signing is needed for Nightly and Stable (ad-hoc already refused above) and for an explicit
+# identity on Dev; Dev with no identity or "auto" falls back to ad-hoc, and --ad-hoc never signs with a key.
+NEEDS_DEVELOPER_ID=0
+if [[ "$CHANNEL" != "dev" ]] || [[ -n "$SIGN_IDENTITY_ARG" && "$SIGN_IDENTITY_ARG" != "-" && "$SIGN_IDENTITY_ARG" != "auto" ]]; then
+  NEEDS_DEVELOPER_ID=1
+fi
 # GOAT2_DEV_INSPECT=1 builds an app that still accepts a Node inspector (--inspect, SIGUSR1); by default
 # the Electron fuse is off, so no other process can attach to the installed Dev app (owner 2026-11-30).
 GOAT2_DEV_INSPECT="${GOAT2_DEV_INSPECT:-}"
@@ -193,6 +210,30 @@ cleanup() {
 }
 # Installed before any mkdir so no exit path after taking a lock can leave it behind (SIGKILL aside).
 trap cleanup EXIT
+
+# Runs on the machine that signs, in the checkout it builds ($1), before any build step: proves within
+# seconds that this session can sign with Developer ID (scripts/release/mac-runner-preflight.sh --signing).
+signing_preflight() {
+  local preflight="$1/scripts/release/mac-runner-preflight.sh" args out
+  [[ $NEEDS_DEVELOPER_ID == 1 ]] || return 0
+  if [[ ! -f "$preflight" ]] || ! grep -q -- '--signing)' "$preflight"; then
+    echo "==> checks: $COMMIT predates the signing preflight: the keychain is NOT checked before the build"
+    return 0
+  fi
+  args=(--signing)
+  if [[ -n "$SIGN_IDENTITY_ARG" && "$SIGN_IDENTITY_ARG" != "auto" ]]; then
+    args+=(--identity "$SIGN_IDENTITY_ARG")
+    [[ "$CHANNEL" == "dev" ]] && args+=(--any-team)
+  fi
+  echo "==> checks: Developer ID signing preflight on $(hostname -s)"
+  if ! out="$(bash "$preflight" "${args[@]}" 2>&1)"; then
+    printf '%s\n' "$out" | grep -v '^  ok ' >&2
+    echo "$APP_NAME needs Developer ID signing, and this session on $(hostname -s) cannot sign (see FAIL above): not building." >&2
+    echo "SSH sessions cannot use the login keychain. Run the build from the logged-in GUI session on $(hostname -s) (e.g. a GOAT 2 thread on that Mac, whose host is a GUI LaunchAgent), or log in at its console; Dev builds can use --channel dev or --ad-hoc." >&2
+    exit 1
+  fi
+  printf '%s\n' "$out" | grep -E '^  (ok    (signing identity|codesign can)|info)' || true
+}
 
 # On-disk form of a path that may not exist yet: realpath of the existing parent + the last name.
 # On a case-insensitive disk git can record ~/Developer while the folder is ~/developer, and bash's
@@ -325,6 +366,7 @@ cu_helper_check() {
   id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$helper/Contents/Info.plist" 2>/dev/null || true)"
   cdhash="$(codesign -dvvv "$helper" 2>&1 | sed -n 's/^CDHash=//p')"
   driver="$(env -i "$helper/Contents/Resources/cua-driver/cua-driver" --version 2>&1 || true)"
+  # shellcheck disable=SC2015 # the message must run when either the match or the verify fails
   [[ "$id" == "$CU_HELPER_ID" && "$cdhash" == "$want_cdhash" \
     && "$driver" == "cua-driver $want_driver" ]] && codesign --verify --strict --deep "$helper" \
     || { echo "the embedded computer use helper is '$id' cdhash '$cdhash' driver '$driver' (expected $CU_HELPER_ID, $want_cdhash, cua-driver $want_driver) or does not verify: not installing" >&2; return 1; }
@@ -430,6 +472,7 @@ install_app() {
   check_not_replacing_self
   # pgrep -f takes a regex; escape the parentheses and dots in the app path.
   local target_re
+  # shellcheck disable=SC2016 # the sed expression is literal: it escapes regex characters, $ among them
   target_re="$(printf '%s' "$target/Contents/MacOS/" | sed 's/[][\.*^$()+?{}|]/\\&/g')"
   local was_running=0
   if pgrep -f "$target_re" >/dev/null; then
@@ -629,6 +672,9 @@ APP_VERSION="${VERSION_ARG:-0.0.$BUILD_NUMBER}"
 BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 echo "==> $APP_NAME from $BRANCH $COMMIT$DIRTY_MARK"
 
+# Before any build step: a Developer ID build that cannot sign here stops now, not after the compile.
+signing_preflight "$REPO"
+
 # AGENTS.md section 4 and 7, on the machine that builds: enough free space, and kache 2.4.0+ with its
 # daemon and cache settings (disk-preflight.sh runs dev-machine-check.sh). Refuses before any build.
 if [[ -x scripts/disk-preflight.sh && -x scripts/dev-machine-check.sh ]]; then
@@ -774,7 +820,7 @@ CUA_DRIVER_VERSION="$(sed -n 's/^pub const DRIVER_VERSION: \&str = "\(.*\)";$/\1
 echo "==> goat-cu cua-driver $CUA_DRIVER_VERSION"
 CUA_DRIVER_BIN="$("$REPO/scripts/fetch-cua-driver.sh")" \
   || { echo "the pinned cua-driver could not be fetched and proved: not building $APP_NAME" >&2; exit 1; }
-CUA_DRIVER_DIR="$(dirname "$CUA_DRIVER_BIN")"
+[[ -x "$CUA_DRIVER_BIN" ]] || { echo "fetch-cua-driver.sh printed no executable ($CUA_DRIVER_BIN): not building $APP_NAME" >&2; exit 1; }
 # Lane P3-U computer use helper (G36, owner 2026-12-01): "GOAT 2 Computer Use (Dev)" holds computer
 # use's Accessibility and Screen Recording grants and runs the pinned driver as its child (v1's GOAT
 # Computer Use.app, ADR-0023). scripts/build-computer-use-helper.sh builds it from
@@ -1051,6 +1097,7 @@ HC_CHECK="$(env -i "$RES/bin/hc" --version 2>&1 || true)"
 # same code directory hash), intact (strict, deep), and carry the pinned driver.
 cu_helper_check "$APP" || exit 1
 # The screen-cell child must sit beside goat2-host, executable and signed with the bundle.
+# shellcheck disable=SC2015 # the message must run when either the file check or the verify fails
 [[ -x "$RES/bin/goat2-screen-cell" ]] && codesign --verify --strict "$RES/bin/goat2-screen-cell" \
   || { echo "the bundled goat2-screen-cell is missing or unsigned: not installing $APP_NAME" >&2; exit 1; }
 # The bundled forge helper must carry no sourcemaps.
