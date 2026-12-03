@@ -128,12 +128,21 @@ export type FileSaveStatus =
   | "failed"
   | "changed"
   | "deleted"
+  | "bindingInvalid"
+  | "bindingReloadFailed"
   | "reloading"
   | "reloadFailed";
 
 /** File-owned state survives replacement of source and Markdown editors. */
 export class FileSaveSession {
   status: FileSaveStatus = "saved";
+  private bindingInitialized = false;
+  workspaceBindingToken: string | undefined;
+  pinBinding(token: string | undefined): void {
+    if (this.bindingInitialized) return;
+    this.bindingInitialized = true;
+    this.workspaceBindingToken = token;
+  }
   overwrite = false;
   generation = 0;
   readonly coordinators = new Set<FileSaveCoordinator>();
@@ -216,13 +225,15 @@ export class FileSaveSession {
     return (
       this.status === "changed" ||
       this.status === "deleted" ||
+      this.status === "bindingInvalid" ||
+      this.status === "bindingReloadFailed" ||
       this.status === "reloading" ||
       this.status === "reloadFailed"
     );
   }
 
   requestOverwrite(): boolean {
-    if (!this.blocked || this.status === "reloading") return false;
+    if (!this.blocked || this.status === "reloading" || this.status === "bindingInvalid" || this.status === "bindingReloadFailed") return false;
     this.overwrite = true;
     this.setStatus("unsaved");
     return true;

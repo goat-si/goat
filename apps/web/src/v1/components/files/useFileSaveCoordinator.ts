@@ -39,10 +39,8 @@ export function useFileSaveCoordinator({
   const canWriteFiles = useEnvironmentScope(environmentId, AuthFilesystemWriteScope);
   const writeFile = useProjectFileWriter();
   // Pin the binding seen when this editor mounted, including when recovering a dirty draft.
-  const [workspaceBindingToken] = useState(() =>
-    getProjectFileData(environmentId, cwd, relativePath, threadId)?.workspaceBindingToken,
-  );
-  const inputs = { environmentId, threadId, threadRef, cwd, relativePath, onPendingChange, writeFile, fileSession, workspaceBindingToken };
+  fileSession.pinBinding(getProjectFileData(environmentId, cwd, relativePath, threadId)?.workspaceBindingToken);
+  const inputs = { environmentId, threadId, threadRef, cwd, relativePath, onPendingChange, writeFile, fileSession };
   const [current, setCurrent] = useState(() => ({
     inputs,
     session: createFileSaveSession(inputs),
@@ -93,12 +91,10 @@ function createFileSaveSession({
   onPendingChange,
   writeFile,
   fileSession,
-  workspaceBindingToken,
 }: FileSaveOptions & {
   threadId: string | null | undefined;
   fileSession: ReturnType<typeof getProjectFileSaveSession>;
   writeFile: ReturnType<typeof useProjectFileWriter>;
-  workspaceBindingToken: string | undefined;
 }) {
   const coordinatorRef = createRef<FileSaveCoordinator>();
   const persistence = { confirmed: true };
@@ -112,11 +108,13 @@ function createFileSaveSession({
     },
     reload: async () => {
       if (!fileSession.blocked) return;
+      const bindingFailure = fileSession.status === "bindingInvalid" || fileSession.status === "bindingReloadFailed";
       setStatus("reloading");
       const result = await fileSession.enqueue(() =>
         reloadProjectFileData(environmentId, cwd, relativePath, threadId),
       );
-      if (result._tag !== "Success") setStatus("reloadFailed");
+      if (result._tag === "Success") fileSession.workspaceBindingToken = result.value.workspaceBindingToken;
+      else setStatus(bindingFailure ? "bindingReloadFailed" : "reloadFailed");
     },
     change: (contents: string) => coordinatorRef.current?.change(contents),
     recover: (contents: string) => {
@@ -150,7 +148,7 @@ function createFileSaveSession({
                   cwd,
                   relativePath,
                   contents: nextContents,
-                  ...(workspaceBindingToken ? { workspaceBindingToken } : {}),
+                  ...(fileSession.workspaceBindingToken ? { workspaceBindingToken: fileSession.workspaceBindingToken } : {}),
                   ...(expectedVersion !== undefined ? { expectedVersion } : {}),
                   ...(baseline?.textFormat ? { textFormat: baseline.textFormat } : {}),
                 },
@@ -175,7 +173,9 @@ function createFileSaveSession({
                     ? failure.failure
                     : undefined;
                 setStatus(
-                  kind === "changed_on_disk"
+                  kind === "workspace_binding_invalid"
+                    ? "bindingInvalid"
+                    : kind === "changed_on_disk"
                     ? "changed"
                     : kind === "deleted_on_disk"
                       ? "deleted"

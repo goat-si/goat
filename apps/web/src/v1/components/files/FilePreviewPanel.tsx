@@ -600,17 +600,22 @@ function FileSaveStatus({
   coordinator: ReturnType<typeof useFileSaveCoordinator>;
 }) {
   const { status, canWriteFiles } = coordinator;
+  const bindingFailure = status === "bindingInvalid" || status === "bindingReloadFailed";
   const conflict = status === "changed" || status === "deleted" || status === "reloadFailed";
   // Routine autosave states stay quiet (the file tab already marks unsaved
   // edits); only states the user must act on, or is waiting on, take a row.
-  if (!conflict && status !== "failed" && status !== "reloading") return null;
+  if (!conflict && !bindingFailure && status !== "failed" && status !== "reloading") return null;
   return (
     <div
-      role={conflict || status === "failed" ? "alert" : "status"}
+      role={conflict || bindingFailure || status === "failed" ? "alert" : "status"}
       className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-border/60 px-3 py-2 text-xs text-muted-foreground"
     >
       <span className="min-w-48 flex-1">
-        {status === "changed"
+        {status === "bindingInvalid"
+          ? "Workspace changed or was restarted. Your unsaved edits are kept. Copy them before discarding and reloading the current workspace."
+          : status === "bindingReloadFailed"
+            ? "Could not reload the current workspace. Your unsaved edits are kept."
+            : status === "changed"
           ? "File changed on disk. Your unsaved edits are kept."
           : status === "deleted"
             ? "File was deleted on disk. Your unsaved edits are kept; Overwrite will recreate it."
@@ -620,7 +625,11 @@ function FileSaveStatus({
                 ? "Save failed. Your unsaved edits are kept."
                 : "Reloading from disk…"}
       </span>
-      {conflict ? (
+      {bindingFailure ? (
+        <Button size="xs" variant="outline" onClick={() => void coordinator.reload()}>
+          Discard edits and reload
+        </Button>
+      ) : conflict ? (
         <>
           <Button size="xs" variant="outline" onClick={() => void coordinator.reload()}>
             Reload from disk
@@ -699,7 +708,12 @@ function EditableFileSurface({
     editableFileContents(environmentId, cwd, relativePath, contents),
   );
   const [editedContents, setEditedContents] = useState<string | null>(null);
-  if (contents !== (editedContents ?? externalFile.contents)) {
+  // Disabling the editor for a reload tears down its local buffer. Preserve the
+  // draft in the rendered file too, so a failed reload does not hide it.
+  if (saveCoordinator.status === "reloading" && editedContents !== null) {
+    setExternalFile(editableFileContents(environmentId, cwd, relativePath, editedContents));
+    setEditedContents(null);
+  } else if (contents !== (editedContents ?? externalFile.contents)) {
     setExternalFile(editableFileContents(environmentId, cwd, relativePath, contents));
     setEditedContents(null);
   }
