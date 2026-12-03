@@ -12,6 +12,8 @@ struct Trace {
     request_digest: String,
     started: Instant,
     stages: Mutex<Vec<(&'static str, u64)>>,
+    lock_holder: Mutex<Option<&'static str>>,
+    slow_lock_holder: Mutex<Option<(&'static str, u64)>>,
 }
 
 tokio::task_local! { pub(crate) static ACTIVE: SendTrace; }
@@ -26,6 +28,8 @@ impl SendTrace {
             request_digest: format!("{:x}", Sha256::digest(id.as_bytes())),
             started: Instant::now(),
             stages: Mutex::new(Vec::new()),
+            lock_holder: Mutex::new(None),
+            slow_lock_holder: Mutex::new(None),
         })))
     }
 
@@ -55,9 +59,27 @@ impl SendTrace {
                     "requestDigest": &self.0.request_digest,
                     "elapsedUs": elapsed.as_micros().min(u64::MAX as u128) as u64,
                     "stages": *self.0.stages.lock().expect("send trace"),
+                    "commandLockHolderAtWait": *self.0.lock_holder.lock().expect("send trace holder"),
+                    "commandLockHolderAt500ms": *self.0.slow_lock_holder.lock().expect("send trace slow holder"),
                 })),
             );
         }
+    }
+}
+
+pub(crate) fn lock_holder_at_wait(holder: Option<&'static str>) {
+    if let Some(trace) = current() {
+        *trace.0.lock_holder.lock().expect("send trace holder") = holder;
+    }
+}
+
+pub(crate) fn slow_lock_holder(holder: Option<(&'static str, u64)>) {
+    if let Some(trace) = current() {
+        *trace
+            .0
+            .slow_lock_holder
+            .lock()
+            .expect("send trace slow holder") = holder;
     }
 }
 
@@ -88,6 +110,8 @@ mod tests {
             request_digest: "digest".into(),
             started: Instant::now() - Duration::from_millis(600),
             stages: Mutex::new(Vec::new()),
+            lock_holder: Mutex::new(None),
+            slow_lock_holder: Mutex::new(None),
         }));
         slow.mark("frame_decoded");
         slow.finish(Some(&diagnostics));
@@ -108,7 +132,7 @@ mod tests {
         assert_eq!(fields["stages"][0][0], "frame_decoded");
         assert_eq!(fields["stages"][1][0], "mailbox_enqueue_attempt");
         assert_eq!(fields["stages"][2][0], "command_done");
-        assert_eq!(fields.as_object().unwrap().len(), 3);
+        assert_eq!(fields.as_object().unwrap().len(), 5);
     }
 
     #[tokio::test]
@@ -125,5 +149,29 @@ mod tests {
         task.await.unwrap();
         assert_eq!(trace.0.stages.lock().unwrap()[0].0, "mailbox_dequeue");
         assert!(current().is_none());
+    }
+
+    #[tokio::test]
+    async fn records_only_the_observed_static_holder_label() {
+        let dir = tempfile::tempdir().unwrap();
+        let diagnostics = HostDiagnostics::open(dir.path().to_path_buf(), "test".into()).unwrap();
+        let trace = SendTrace::new("private-request-id".into()).unwrap();
+        ACTIVE
+            .scope(trace.clone(), async {
+                lock_holder_at_wait(Some("StopThread"));
+                slow_lock_holder(Some(("StopThread", 650)));
+            })
+            .await;
+        trace.finish(Some(&diagnostics));
+        let entries = diagnostics.host_log().recent(1, None, Some("send_path"));
+        let fields = entries[0].fields.as_ref().unwrap();
+        assert_eq!(fields["commandLockHolderAtWait"], "StopThread");
+        assert_eq!(fields["commandLockHolderAt500ms"][0], "StopThread");
+        assert_eq!(fields["commandLockHolderAt500ms"][1], 650);
+        assert!(
+            !serde_json::to_string(fields)
+                .unwrap()
+                .contains("private-request-id")
+        );
     }
 }

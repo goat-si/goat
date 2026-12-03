@@ -61,7 +61,13 @@ export function ThreadFind({ enabled, threadKey, items, cwd, skills, hasOlder, l
 export function initialFindIndex(items: readonly OrchestrationV2ProjectedTurnItem[], matches: ReturnType<typeof findProjectedMatches>, start: { entryId: string; occurrence: number } | undefined): number {
   if (!start) return 0;
   const ids: string[] = items.map(({ item }) => item.type === "user_message" || item.type === "assistant_message" ? item.messageId : item.id);
-  const anchor = ids.indexOf(start.entryId);
+  const anchor = items.findIndex(({ item }) =>
+    item.type === "user_message"
+      ? item.messageId === start.entryId || item.id === `input:${start.entryId}`
+      : item.type === "assistant_message"
+        ? item.messageId === start.entryId
+        : item.id === start.entryId,
+  );
   if (anchor < 0) return 0;
   const index = matches.findIndex((match) => { const position = ids.indexOf(match.entryId); return position > anchor || (position === anchor && match.occurrence >= start.occurrence); });
   return index < 0 ? 0 : index;

@@ -303,7 +303,7 @@ impl ProcessSpawner for RealProcessSpawner {
     fn spawn(&self, config: &SupervisorConfig) -> Result<Box<dyn PenProcess>, String> {
         let mut cmd = tokio::process::Command::new(&config.binary);
         if self.pen_subcommand {
-            cmd.args(["up", "--foreground", "--service"]);
+            cmd.args(["up", "--foreground", "--service", "--zero-relay-anonymous"]);
         }
         cmd.args(&config.extra_args)
             .env(config.channel.home_env(), &config.pen_home)

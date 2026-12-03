@@ -59,6 +59,7 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
   document.body.innerHTML = "";
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 function renderWithClient(client: HostClient | null, element: React.ReactElement): { container: HTMLDivElement; root: Root } {
@@ -83,6 +84,87 @@ function renderWithClient(client: HostClient | null, element: React.ReactElement
 }
 
 describe("ComputerUseAppsSection", () => {
+  it("skips only proven complete history and waits for this thread's outbox", async () => {
+    const { client, command } = makeMockClient(true);
+    const listeners = new Set<() => void>();
+    let snapshot = { outbox: [] as Array<{ target: { threadId: string }; status: string }>, state: { threads: { t: { caughtUp: true, hasOlder: false, lines: [{ seq: 1, type: "thread.created" }] } } } };
+    Object.assign(client, {
+      subscribe: (cb: () => void) => { listeners.add(cb); return () => listeners.delete(cb); },
+      getSnapshot: () => snapshot,
+    });
+    command.mockResolvedValue({ type: "command_result", reqId: "r", ok: true, value: { computerUseApps: { threadId: "t", apps: [] } } });
+    renderWithClient(client, createElement(ComputerUseAppsSection, { threadId: "t" }));
+    await act(async () => {});
+    expect(command).not.toHaveBeenCalled();
+    act(() => {
+      snapshot = { ...snapshot, outbox: [{ target: { threadId: "t" }, status: "sending" }], state: { threads: { t: { ...snapshot.state.threads.t, hasOlder: true } } } };
+      listeners.forEach((cb) => cb());
+    });
+    expect(command).not.toHaveBeenCalled();
+    await act(async () => { snapshot = { ...snapshot, outbox: [] }; listeners.forEach((cb) => cb()); });
+    expect(command).toHaveBeenCalledTimes(1);
+    act(() => { snapshot = { ...snapshot }; listeners.forEach((cb) => cb()); });
+    expect(command).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips complete empty history but reads when computer use starts without a grant", async () => {
+    const { client, command } = makeMockClient(true);
+    const listeners = new Set<() => void>();
+    let running: Record<string, unknown> = {};
+    Object.assign(client, {
+      subscribe: (cb: () => void) => { listeners.add(cb); return () => listeners.delete(cb); },
+      getSnapshot: () => ({ outbox: [], state: { threads: { t: { caughtUp: true, hasOlder: false, lines: [], running } } } }),
+    });
+    command.mockResolvedValue({ type: "command_result", reqId: "r", ok: true, value: { computerUseApps: { threadId: "t", apps: [] } } });
+    renderWithClient(client, createElement(ComputerUseAppsSection, { threadId: "t" }));
+    await act(async () => {});
+    expect(command).not.toHaveBeenCalled();
+    await act(async () => {
+      running = { cell: { id: "cell", type: "screen_cell" } };
+      listeners.forEach((cb) => cb());
+    });
+    expect(command).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps slow reads quiet and retries failures at 2, 5 and 15 seconds before offering retry", async () => {
+    vi.useFakeTimers();
+    const { client, command } = makeMockClient(true);
+    const slow = deferred<CommandResult>();
+    command.mockImplementationOnce(() => slow.promise).mockRejectedValue(new Error("offline"));
+    const { container } = renderWithClient(client, createElement(ComputerUseAppsSection, { threadId: "t" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(command).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.textContent).toContain("No apps always allowed in this conversation.");
+    expect(container.querySelector('[aria-label="Loading approved apps"]')).toBeNull();
+    await act(async () => { slow.reject(new Error("offline")); });
+    for (const delay of [2_000, 5_000, 15_000]) {
+      expect(container.textContent).not.toContain("Could not load approved apps");
+      await act(async () => { await vi.advanceTimersByTimeAsync(delay); });
+    }
+    expect(command).toHaveBeenCalledTimes(4);
+    expect(container.textContent).toContain("Could not load approved apps");
+    expect(container.textContent).toContain("Retry");
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(command).toHaveBeenCalledTimes(5);
+  });
+
+  it("shares one outstanding read when a thread is reopened while its previous read is pending", async () => {
+    const { client, command } = makeMockClient(true);
+    const pending = deferred<CommandResult>();
+    command.mockImplementation(() => pending.promise);
+    const first = renderWithClient(client, createElement(ComputerUseAppsSection, { threadId: "t" }));
+    const second = renderWithClient(client, createElement(ComputerUseAppsSection, { threadId: "t" }));
+    expect(command).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      pending.resolve({ type: "command_result", reqId: "r", ok: true, value: { computerUseApps: { threadId: "t", apps: [{ app: "Notes" }] } } });
+      await pending.promise;
+    });
+    expect(first.container.textContent).toContain("Notes");
+    expect(second.container.textContent).toContain("Notes");
+  });
+
   it("hides cleanly and sends zero commands when host_status.computerUseApps is false or client is absent", async () => {
     const noClient = renderWithClient(null, createElement(ComputerUseAppsSection, { threadId: "t-1" }));
     expect(noClient.container.textContent).toBe("");
@@ -239,7 +321,7 @@ describe("ComputerUseAppsSection", () => {
       );
     });
     expect(container.textContent).not.toContain("Notes");
-    expect(container.querySelector('[aria-label="Loading approved apps"]')).not.toBeNull();
+    expect(container.textContent).toContain("No apps always allowed in this conversation.");
 
     // Now resolve thread B with "Calendar".
     await act(async () => {
@@ -337,7 +419,7 @@ describe("ComputerUseAppsSection", () => {
         }),
       );
     });
-    expect(container.querySelector('[aria-label="Loading approved apps"]')).not.toBeNull();
+    expect(container.textContent).toContain("No apps always allowed in this conversation.");
 
     // Thread A's revoke resolves first (FIFO WebSocket order).
     await act(async () => {

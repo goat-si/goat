@@ -1,7 +1,7 @@
 // Seam (lane F / MCP-5): replaces v1 apps/web/src/components/chat/TurnMemoryDetails.tsx @916b5cc.
 // Surfaces turn memory provenance as expandable work-log rows, omitting empty groups.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { createContext, useContext, useState, useSyncExternalStore } from "react";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import type { LogLine } from "../../../../host/wire.ts";
@@ -12,9 +12,11 @@ import { Spinner } from "../../../components/ui/spinner";
 import type { TimelineRow } from "../../../components/chat/timelineRowContext";
 import { useTimelineThreadId } from "../../goat2/timeline/threadContext.ts";
 import { WorkLogRow, WorkLogDetails } from "../../../components/chat/WorkLog";
-import { memoryTurnReceipt } from "../../../../host/memoryReview.ts";
+import { createTurnMemoryViewScheduler, turnMemoryKey } from "./turnMemoryViewScheduler.ts";
 import { findHistoryAddress } from "../../goat2/timeline/hostItems.ts";
 import { recallActivity } from "./recallActivity.ts";
+export { useOptionalHostClient, useTimelineThreadId, createTurnMemoryViewScheduler };
+export { selectTimelineMemoryKeys } from "./turnMemoryVisibility.ts";
 
 export type TurnMemoryEntryKind = "recalled" | "provided" | "read" | "write" | "forgotten";
 
@@ -36,6 +38,25 @@ export interface TurnMemoryProvenance {
 
 const NO_SUBSCRIBE = () => () => {};
 const EMPTY_LINES: ReadonlyArray<LogLine> = [];
+const EMPTY_RECEIPTS = new Map();
+export const TurnMemoryViewContext = createContext<ReturnType<typeof createTurnMemoryViewScheduler> | null>(null);
+
+/** Resolve the same source identity used by the memory row, including forked history. */
+export function timelineMemoryKey(
+  row: TimelineRow,
+  client: NonNullable<ReturnType<typeof useOptionalHostClient>>,
+  timelineThreadId: string | null,
+) {
+  const user = row.kind === "message" && row.showMemoryWork ? row :
+    row.kind === "turn-fold" && row.expanded ? row.memoryUserRow : undefined;
+  if (!user || user.message.role !== "user" || user.message.inputIntent === "steer" ||
+      user.message.inputIntent === "promoted_queued_to_steer") return null;
+  const threadId = user.projectedItem?.sourceThreadId ?? user.projectedItem?.item.threadId ?? timelineThreadId;
+  if (!threadId) return null;
+  const address = user.projectedItem ? findHistoryAddress(client, threadId, user.projectedItem.sourceItemId)?.address : undefined;
+  const turnId = address?.originalRunId ?? user.message.runId;
+  return turnId ? { threadId, turnId } : null;
+}
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -288,11 +309,19 @@ const SUMMARY_KEYS: Record<MemoryGroup, WebTranslationKey> = {
   forgotten: "turnMemory.summary.forgotten",
 };
 
+function summaryKey(group: MemoryGroup, count: number): WebTranslationKey {
+  if (count === 1 && group === "recalled") return "turnMemory.summary.recalledOne";
+  if (count === 1 && group === "write") return "turnMemory.summary.savedOne";
+  if (count === 1 && group === "read") return "turnMemory.summary.readOne";
+  if (count === 1 && group === "forgotten") return "turnMemory.summary.forgottenOne";
+  return SUMMARY_KEYS[group];
+}
+
 export function UserMessageTurnMemory({ row }: { readonly row: Extract<TimelineRow, { kind: "message" }> }) {
   const t = useWebT();
   const [open, setOpen] = useState<ReadonlySet<MemoryGroup>>(() => new Set());
   const client = useOptionalHostClient();
-  const [remote, setRemote] = useState<{ key: string; provenance: TurnMemoryProvenance | null } | null>(null);
+  const scheduler = useContext(TurnMemoryViewContext);
   const timelineThreadId = useTimelineThreadId();
   const threadId = row.projectedItem?.sourceThreadId ?? row.projectedItem?.item.threadId ?? timelineThreadId ?? null;
   const address = client && threadId && row.projectedItem
@@ -302,31 +331,18 @@ export function UserMessageTurnMemory({ row }: { readonly row: Extract<TimelineR
     recallActivity.subscribe,
     () => threadId && runId ? recallActivity.getSnapshot(threadId, runId) : null,
   );
-  const receiptKey = JSON.stringify([threadId, runId]);
-  const remoteProvenance = remote?.key === receiptKey ? remote.provenance : null;
+  const receiptKey = threadId && runId ? turnMemoryKey({ threadId, turnId: runId }) : null;
   const canReadSnapshot = client !== null && threadId !== null &&
     typeof client.subscribe === "function" && typeof client.getSnapshot === "function";
   const logLines = useSyncExternalStore(
     canReadSnapshot ? client.subscribe : NO_SUBSCRIBE,
     () => canReadSnapshot ? (client.getSnapshot().state.threads[threadId]?.lines ?? EMPTY_LINES) : EMPTY_LINES,
   );
-  const connection = useSyncExternalStore(
-    canReadSnapshot ? client.subscribe : NO_SUBSCRIBE,
-    () => canReadSnapshot ? client.getSnapshot().connection : "closed",
-  );
+  const receipts = useSyncExternalStore(scheduler?.subscribe ?? NO_SUBSCRIBE, scheduler?.getSnapshot ?? (() => EMPTY_RECEIPTS));
   const inputIntent = row.message.inputIntent;
   const isSteer = inputIntent === "steer" || inputIntent === "promoted_queued_to_steer";
-  const runFinished = logLines.some((line) => line.type === "run.finished" && line.runId === runId);
-  // oxlint-disable-next-line goat/react-effect-budget -- Refresh this turn's structured receipt as its run finishes.
-  useEffect(() => {
-    if (isSteer || !client || !threadId || !runId || connection !== "open" || typeof client.command !== "function") return;
-    let active = true;
-    void memoryTurnReceipt(client, { threadId, turnId: runId }).then((outcome) => {
-      if (active && outcome.ok) setRemote({ key: receiptKey, provenance: outcome.value ? turnMemoryProvenanceFromReceipt(outcome.value) : null });
-    });
-    return () => { active = false; };
-  }, [client, connection, isSteer, runFinished, runId, threadId, receiptKey, activity?.status]);
-
+  const receipt = receiptKey ? receipts.get(receiptKey) : undefined;
+  const remoteProvenance = receipt ? turnMemoryProvenanceFromReceipt(receipt) : null;
   if (isSteer) return null;
   const local = extractTurnMemoryProvenance(row, remoteProvenance ? EMPTY_LINES : logLines, runId);
   const entries = [...(local?.entries ?? [])];
@@ -347,7 +363,7 @@ export function UserMessageTurnMemory({ row }: { readonly row: Extract<TimelineR
     if (group === "recalled" && activity?.status === "finished" && groupEntries.length === 0) {
       return <WorkLogRow key={group} data-turn-memory="recalled"
         icon={<BrainIcon aria-hidden="true" className="size-3.5" />}
-        label={t(SUMMARY_KEYS.recalled, { count: activity.count })} />;
+        label={t(summaryKey("recalled", activity.count), { count: activity.count })} />;
     }
     if (groupEntries.length === 0) return null;
     const expanded = open.has(group);
@@ -358,7 +374,7 @@ export function UserMessageTurnMemory({ row }: { readonly row: Extract<TimelineR
     });
     return <WorkLogRow key={group} data-turn-memory={group}
       icon={<BrainIcon aria-hidden="true" className="size-3.5" />}
-      label={t(SUMMARY_KEYS[group], { count: groupEntries.length })}
+      label={t(summaryKey(group, groupEntries.length), { count: groupEntries.length })}
       trailing={<ChevronRightIcon aria-hidden="true" className={expanded ? "size-3.5 rotate-90" : "size-3.5"} />}
       toggle={{ role: "button", tabIndex: 0, "aria-expanded": expanded, onClick: toggle,
         onKeyDown: (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); toggle(); } } }}>

@@ -1334,7 +1334,9 @@ async fn open_and_handshake_peer_rpc(
             SurfaceResult::err(
                 ErrorCode::Unavailable,
                 "peer_unreachable",
-                format!("Timed out connecting to peer host '{host_name}'"),
+                format!(
+                    "{host_name} did not answer in time: it may be asleep or offline, or its Pen link is down"
+                ),
                 true,
             )
         })?
@@ -1357,7 +1359,7 @@ async fn open_and_handshake_peer_rpc(
         SurfaceResult::err(
             ErrorCode::Unavailable,
             "peer_unreachable",
-            format!("Timed out upgrading RPC stream to peer '{peer_name}'"),
+            format!("GOAT 2 on {peer_name} is not answering: it may be stopped or restarting"),
             true,
         )
     })?
@@ -1365,7 +1367,9 @@ async fn open_and_handshake_peer_rpc(
         SurfaceResult::err(
             ErrorCode::Unavailable,
             "peer_unreachable",
-            format!("Peer '{peer_name}' refused RPC connection: {e}"),
+            format!(
+                "GOAT 2 on {peer_name} is not answering: it may be stopped or restarting ({e})"
+            ),
             true,
         )
     })?;
@@ -1768,6 +1772,7 @@ pub(crate) async fn ui_start_remote(
             ),
         ));
     }
+    let peer_name = client.peer_name.clone();
     let (response, _, _) = send_peer_rpc(client, PeerRpcBody::UiStartThread { request })
         .await
         .map_err(|_| {
@@ -1802,6 +1807,17 @@ pub(crate) async fn ui_start_remote(
         "not_available" | "placement_cordoned" | "too_many_requests" => {
             Err(Refused::passing(Reason::NotAvailable, error.message))
         }
+        // The receiver's project lookup names only an id; say which machine lost it and what to do.
+        "project_not_found" | "project_archived" => Err(crate::api::CommandError {
+            code: error.code,
+            reason: error.reason,
+            message: format!(
+                "{peer_name} no longer has that project (it was removed or archived there); choose another project"
+            ),
+            retryable: false,
+            details: None,
+        }
+        .into()),
         _ => Err(crate::api::CommandError {
             code: error.code,
             reason: error.reason,

@@ -6,9 +6,18 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import ts from "typescript";
 
-export const MAX_FILE_LINES = 1000;
+import {
+  CODE_FILE_PATTERN, DECLARATION_FILE_PATTERN, MAX_FILE_LINES, analyzePlaceholderSource, analyzeRustSource, countLines,
+  isBudgetedFile, isProductionApp, isProductionRust, isTestCode, isWebCode,
+  normalizeRepoPath, scriptKindFor,
+} from "./ratchet-source.ts";
+export { MAX_FILE_LINES, analyzePlaceholderSource, analyzeRustSource, countLines,
+  isBudgetedFile, isTestCode, isWebCode, normalizeRepoPath } from "./ratchet-source.ts";
 
 export const RATCHET_IDS = [
+  "rust-file-lines-over-1000",
+  "rust-unimplemented-macros",
+  "unwired-stub-placeholders",
   "file-lines-over-1000",
   "non-null-assertions",
   "casts-to-any",
@@ -51,6 +60,9 @@ export interface RatchetEvaluation {
 }
 
 export const RATCHET_DESCRIPTIONS: Readonly<Record<RatchetId, string>> = {
+  "rust-file-lines-over-1000": "Production Rust files exceeding 1000 lines",
+  "rust-unimplemented-macros": "Rust todo! and unimplemented! outside tests",
+  "unwired-stub-placeholders": "Unwired placeholder text and null snapshots",
   "file-lines-over-1000": "Authored TS/JS files exceeding 1000 lines (goat/code-budget)",
   "non-null-assertions": "Non-null assertions (x!) outside tests (goat/code-budget)",
   "casts-to-any": "Casts to any (x as any / <any>x) across authored files (goat/code-budget)",
@@ -63,51 +75,6 @@ export const RATCHET_DESCRIPTIONS: Readonly<Record<RatchetId, string>> = {
   "suppression-without-reason": "Lint/TS suppression directives without a reason (goat/require-suppression-reason)",
   "raw-engine-cwd-reads": "Raw engine.cwd reads in goat2-host/web outside the resolver and explicit allowlist",
 };
-
-const CODE_FILE_PATTERN = /\.[cm]?[jt]sx?$/u;
-const DECLARATION_FILE_PATTERN = /\.d\.[cm]?ts$/u;
-const TEST_CODE_PATTERN =
-  /(?:\.(?:test|spec)\.[cm]?[jt]sx?$)|(?:(?:^|\/)(?:test|tests|testUtils|testing|__tests__)\/)/u;
-const GENERATED_PATTERN =
-  /(?:(?:^|\/)_?generated\/)|(?:\.(?:gen|generated|graphql)\.[cm]?[jt]sx?$)/u;
-const IGNORED_DIRS_PATTERN =
-  /(?:^|\/)(?:dist|dist-electron|node_modules|build|coverage|\.vite-plus)\//u;
-const AUTHORED_ROOT_PATTERN =
-  /^(?:apps\/(?:web|desktop|engine-helper|forge-helper|browser-helper)|packages|scripts)\//u;
-
-export function normalizeRepoPath(filePath: string): string {
-  return filePath.replaceAll("\\", "/").replace(/^\.\//u, "");
-}
-
-export function isTestCode(filePath: string): boolean {
-  return TEST_CODE_PATTERN.test(normalizeRepoPath(filePath));
-}
-
-export function isWebCode(filePath: string): boolean {
-  return normalizeRepoPath(filePath).startsWith("apps/web/");
-}
-
-export function isBudgetedFile(filePath: string): boolean {
-  const file = normalizeRepoPath(filePath);
-  if (!CODE_FILE_PATTERN.test(file) || DECLARATION_FILE_PATTERN.test(file)) return false;
-  if (!AUTHORED_ROOT_PATTERN.test(file)) return false;
-  if (IGNORED_DIRS_PATTERN.test(file) || GENERATED_PATTERN.test(file)) return false;
-  // Verbatim-lifted v1 trees are verified by scripts/v1-lift.py --check / manifest.json;
-  // apps/web/src/v1/seam/** is GOAT 2 authored and stays in scope.
-  if (file.startsWith("packages/v1/") || file.startsWith("apps/forge-helper/v1/")) return false;
-  if (file.startsWith("apps/web/src/v1/") && !file.startsWith("apps/web/src/v1/seam/")) {
-    return false;
-  }
-  return true;
-}
-
-export function countLines(text: string): number {
-  let lines = 0;
-  for (let index = text.indexOf("\n"); index !== -1; index = text.indexOf("\n", index + 1)) {
-    lines++;
-  }
-  return text.length > 0 && !text.endsWith("\n") ? lines + 1 : lines;
-}
 
 const EFFECT_HOOKS = new Set(["useEffect", "useLayoutEffect", "useInsertionEffect"]);
 const MANUAL_MEMO_HOOKS = new Set(["useCallback", "useMemo"]);
@@ -299,16 +266,6 @@ function isRawResizeObserverCallee(expr: ts.Expression): boolean {
     );
   }
   return false;
-}
-
-function scriptKindFor(filePath: string): ts.ScriptKind {
-  const lower = filePath.toLowerCase();
-  if (lower.endsWith(".tsx")) return ts.ScriptKind.TSX;
-  if (lower.endsWith(".jsx")) return ts.ScriptKind.JSX;
-  if (lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".cjs")) {
-    return ts.ScriptKind.JS;
-  }
-  return ts.ScriptKind.TS;
 }
 
 interface ScannedComment {
@@ -600,13 +557,14 @@ export function listBudgetedRepoFiles(repoRoot: string): string[] {
   );
   const unique = new Set<string>();
   for (const entry of raw.split("\0")) {
-    if (entry.length === 0 || !isBudgetedFile(entry)) continue;
+    if (entry.length === 0 || !(isBudgetedFile(entry) || isProductionRust(entry) || isProductionApp(entry))) continue;
     try {
       if (NodeFS.statSync(NodePath.join(repoRoot, entry)).isFile()) {
         unique.add(entry);
       }
-    } catch {
-      // Skip paths deleted or inaccessible in the working tree.
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      // A tracked deletion is not part of the working tree.
     }
   }
   return [...unique].sort();
@@ -617,6 +575,9 @@ export function measureRepoRatchets(
   files: readonly string[] = listBudgetedRepoFiles(repoRoot),
 ): Readonly<Record<RatchetId, RatchetFinding[]>> {
   const byRatchet: Record<RatchetId, RatchetFinding[]> = {
+    "rust-file-lines-over-1000": [],
+    "rust-unimplemented-macros": [],
+    "unwired-stub-placeholders": [],
     "file-lines-over-1000": [],
     "non-null-assertions": [],
     "casts-to-any": [],
@@ -632,7 +593,11 @@ export function measureRepoRatchets(
 
   for (const file of files) {
     const text = NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8");
-    for (const finding of analyzeSource(file, text)) {
+    const findings = file.endsWith(".rs") ? analyzeRustSource(file, text) : [
+      ...(isBudgetedFile(file) ? analyzeSource(file, text) : []),
+      ...analyzePlaceholderSource(file, text),
+    ];
+    for (const finding of findings) {
       byRatchet[finding.ratchet].push(finding);
     }
   }
@@ -863,7 +828,7 @@ export function formatRatchetReport(
 ): string {
   const lines: string[] = [];
   const nameWidth = Math.max(...evaluations.map((item) => item.id.length), 10);
-  lines.push(`GOAT 2 Ratchets (${scannedFiles} authored TS/JS files scanned)`);
+  lines.push(`GOAT 2 Ratchets (${scannedFiles} source files scanned)`);
   lines.push("");
   for (const item of evaluations) {
     const tag =

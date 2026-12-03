@@ -363,7 +363,7 @@ export class HostClient {
   private usagePending = new Map<string, { resolve: (snapshot: UsageLedgerSnapshot | null) => void; timer: ReturnType<typeof setTimeout> }>();
   private readonly hostStatusFeed = new HostStatusFeed((frame) => this.send(frame), () => "host-status-" + (++this.subCounter));
   private workspaceFilesThreadScope = false;
-  private readonly hostCapability = new HostCapabilityFeed((frame) => this.send(frame), () => `host-status-${++this.subCounter}`);
+  private readonly hostCapability = new HostCapabilityFeed(this.hostStatusFeed);
   /** In-flight forward-compatible read reqIds settled immediately if an older host replies with unscoped `bad_frame`. */
   private readonly forwardReadReqIds = new Set<string>();
   /** In-flight appearance read/update reqIds isolated so an unsupported appearance `bad_frame` never fails concurrent skill/app reads. */
@@ -373,7 +373,7 @@ export class HostClient {
   private readonly pullRequestWatches = new Set<PullRequestWatch>();
   private readonly pullRequestSubs = new Map<string, PullRequestWatch>();
   /** Paired phones (lane R-E, phones.ts): subscribed only while host_status says the host serves phones. */
-  private readonly phonesFeed = new PhonesFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`);
+  private readonly phonesFeed = new PhonesFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed);
   /** Live memory status feed (MS-H subscribe_memory -> memory_status). */
   private readonly memoryFeed = new MemoryStatusFeedController((frame) => this.send(frame), () => `memory-${++this.subCounter}`);
   /** Per-machine `open_machine` status & error tracking, keyed by `machine.nodeId`. */
@@ -439,13 +439,18 @@ export class HostClient {
       // remote card can never stand in for a local thread with the same id.
       state.cards = Object.fromEntries(Object.entries(cached.cards).map(([key, card]) => [card.machine && key === card.id ? threadKey(card.id, card.machine) : key, card]));
       state.bots = cached.bots;
+      const cachedAcceptedIds = new Set<string>();
       for (const [threadId, lines] of Object.entries(cached.lines ?? {})) {
         const card = cached.cards[threadId];
         const last = lines.at(-1);
         const replayRule = cached.replayRules?.[threadId];
+        for (const line of lines) {
+          if (line.type === "input.accepted" && line.clientRequestId) cachedAcceptedIds.add(line.clientRequestId);
+        }
         state.threads[threadId] = { ...emptyThread(threadId, null), lines, hasOlder: (lines[0]?.seq ?? 1) > 1,
           cursor: card && last ? { epoch: card.epoch, seq: last.seq } : null, ...(replayRule === undefined ? {} : { replayRule }) };
       }
+      if (cachedAcceptedIds.size > 0) this.outbox.onAccepted(cachedAcceptedIds);
       // Cached transcripts are closed threads too: newest by card time are kept, the rest dropped (and not re-saved).
       const byAge = Object.keys(state.threads).sort((a, b) => (cached.cards[a]?.updatedAt ?? "").localeCompare(cached.cards[b]?.updatedAt ?? ""));
       for (const id of byAge.slice(0, Math.max(0, byAge.length - CLOSED_THREADS_KEPT))) delete state.threads[id];
@@ -697,7 +702,6 @@ export class HostClient {
       if (this.usageWatchers > 0) this.subscribeUsage();
       this.phonesFeed.onOpen();
       this.memoryFeed.onOpen();
-      this.hostCapability.onOpen();
       this.hostStatusFeed.onOpen();
       this.machineInterest.onOpen();
       if (this.settingsWatchers.size > 0) this.subscribeSettings();
@@ -716,7 +720,6 @@ export class HostClient {
       this.usagePending.clear();
       this.phonesFeed.onClosed();
       this.memoryFeed.onClosed();
-      this.hostCapability.onClosed();
       this.hostStatusFeed.onClosed();
       this.machineInterest.onClosed();
       this.resetMachineOpenStates();
@@ -1110,7 +1113,6 @@ export class HostClient {
     if (frame.type === "thread_reset" && this.snapshot.state.threads[frame.threadId]?.subId === frame.subId) {
       this.clearThreadAgentCursorsInternal(frame.threadId);
     }
-    if (this.hostCapability.onFrame(frame)) return;
     if (this.hostStatusFeed.onFrame(frame)) return;
     if (this.phonesFeed.onFrame(frame)) return;
     if (this.memoryFeed.onFrame(frame)) return;
@@ -1368,7 +1370,8 @@ export class HostClient {
       return Promise.resolve({ type: "command_result", reqId, ok: false, error: { code: "unavailable", reason: "not_connected", message: "Not connected to the host.", retryable: true } });
     }
     const retain = options?.retainWhileConnected === true || body.type === "fork_thread" || body.type === "start_thread";
-    const readOnly = options?.readOnly === true;
+    // This read also goes through the generic command path in the thread details panel.
+    const readOnly = options?.readOnly === true || body.type === "list_computer_use_apps";
     const effectiveTimeoutMs =
       options?.timeoutMs !== undefined && this.commandTimeoutMs === HostClient.DEFAULT_COMMAND_TIMEOUT_MS
         ? options.timeoutMs

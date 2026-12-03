@@ -4517,7 +4517,7 @@ for line in sys.stdin:
             sys.stdout.write(json.dumps({"type": "rate_limit_event", "rate_limit_info": info}) + "\n")
         sys.stdout.flush()
 "#;
-        crate::test_script::write_script(&fake_cli, &script);
+        crate::test_script::write_script(&fake_cli, script);
 
         let mut options = ClaudeEngineOptions::default();
         options.launch.binary = fake_cli;
@@ -4649,7 +4649,7 @@ for line in sys.stdin:
         }) + "\n")
         sys.stdout.flush()
 "#;
-        crate::test_script::write_script(&fake_cli, &script);
+        crate::test_script::write_script(&fake_cli, script);
 
         let mut options = ClaudeEngineOptions::default();
         options.launch.binary = fake_cli;
@@ -4801,7 +4801,7 @@ for line in sys.stdin:
     sys.stdout.write(json.dumps(resp) + "\n")
     sys.stdout.flush()
 "#;
-        crate::test_script::write_script(&fake_cli, &script);
+        crate::test_script::write_script(&fake_cli, script);
 
         let mut options = ClaudeEngineOptions::default();
         options.launch.binary = fake_cli;
@@ -4943,7 +4943,7 @@ for line in sys.stdin:
     sys.stdout.write(json.dumps(resp) + "\n")
     sys.stdout.flush()
 "#;
-        crate::test_script::write_script(&fake_cli, &script);
+        crate::test_script::write_script(&fake_cli, script);
 
         let mut options = ClaudeEngineOptions::default();
         options.launch.binary = fake_cli;
@@ -5089,7 +5089,7 @@ for line in sys.stdin:
         }) + "\n")
         sys.stdout.flush()
 "#;
-        crate::test_script::write_script(&fake_cli, &script);
+        crate::test_script::write_script(&fake_cli, script);
 
         let mut options = ClaudeEngineOptions::default();
         options.launch.binary = fake_cli;

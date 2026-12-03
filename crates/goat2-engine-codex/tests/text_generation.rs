@@ -52,7 +52,7 @@ fn fake(mode: &str) -> (CodexEngineFactory, PathBuf) {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let script = dir.join("codex");
-    test_script::write_script(&script, &SCRIPT);
+    test_script::write_script(&script, SCRIPT);
     let options = CodexEngineOptions {
         program: script,
         extra_args: [

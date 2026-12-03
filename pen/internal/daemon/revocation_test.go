@@ -673,3 +673,28 @@ func TestDaemonWatchRevocationStreamFailsClosedWhenCacheFull(t *testing.T) {
 		t.Fatalf("CheckTokenRevoked after store-full = %v, want ErrRevocationStreamUnavailable", err)
 	}
 }
+
+func TestRevocationStreamDoesNotFollowCrossOriginRedirect(t *testing.T) {
+	var received atomic.Int32
+	dst := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { received.Add(1) }))
+	defer dst.Close()
+	src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, dst.URL, http.StatusTemporaryRedirect)
+	}))
+	defer src.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	st := shortDir(t)
+	id := identity(t, st, src.URL, "redirect-test")
+	if _, err := mesh.Found(st, id, "redirect-test", 1); err != nil {
+		t.Fatal(err)
+	}
+	d, err := New(Options{Store: st, HostKeyGlob: "none", KnownHosts: "none"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = d.WatchRevocationStream(ctx, src.URL, "test-secret")
+	if got := received.Load(); got != 0 {
+		t.Fatalf("redirected requests: %d", got)
+	}
+}

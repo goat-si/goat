@@ -424,11 +424,23 @@ async fn hidden_home_destinations_are_refused_over_websocket() {
     let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
     let data = tmp.path().join("host-data");
     let mut h = Harness::new(&data, &home, None).await;
-    for (id, path) in [
-        ("ssh", home.join(".ssh/goat-clone-test")),
-        ("config", home.join(".config/goat-clone-test")),
-        ("codex", home.join(".codex/worktrees/goat-clone-test")),
-        ("library", home.join("Library/goat-clone-test")),
+    for (id, path, expected_text) in [
+        ("ssh", home.join(".ssh/goat-clone-test"), "credential store"),
+        (
+            "config",
+            home.join(".config/goat-clone-test"),
+            "hidden home",
+        ),
+        (
+            "codex",
+            home.join(".codex/worktrees/goat-clone-test"),
+            "hidden home",
+        ),
+        (
+            "library",
+            home.join("Library/goat-clone-test"),
+            "hidden home",
+        ),
     ] {
         h.send(json!({"type":"clone_project","reqId":id,"clientRequestId":id,"remoteUrl":"owner/repo","destinationPath":path.display().to_string()})).await;
         let reply = h.until(|f| f["reqId"] == id).await;
@@ -437,8 +449,10 @@ async fn hidden_home_destinations_are_refused_over_websocket() {
             "{reply}"
         );
         let message = reply["error"]["message"].as_str().unwrap();
-        assert!(message.contains(&home.display().to_string()), "{reply}");
-        assert!(message.contains("hidden home"), "{reply}");
+        assert!(message.contains(expected_text), "{reply}");
+        if expected_text == "hidden home" {
+            assert!(message.contains(&home.display().to_string()), "{reply}");
+        }
     }
     h.end().await;
 }

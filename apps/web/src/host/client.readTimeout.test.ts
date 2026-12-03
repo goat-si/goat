@@ -39,6 +39,25 @@ class ScriptedTransport implements Transport {
 }
 
 describe("HostClient read-only timeouts and DF3 pending retention", () => {
+  it("classifies app lists as reads through both paths while revocation remains a write", async () => {
+    vi.useFakeTimers();
+    try {
+      const transport = new ScriptedTransport();
+      const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+      transport.open();
+      const direct = client.command({ type: "list_computer_use_apps", threadId: "t-1" });
+      const wrapped = client.listComputerUseApps("t-1");
+      const revoke = client.revokeComputerUseApp("t-1", "Notes");
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(await direct).toMatchObject({ ok: false, error: { code: "timeout", retryable: true } });
+      expect(await wrapped).toMatchObject({ ok: false, error: { code: "timeout", retryable: true } });
+      expect(await revoke).toMatchObject({ ok: false, error: { code: "unknown_outcome", retryable: false } });
+      client.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("retains gitStatus in pending while connected (like fork_thread) without discarding late replies or resending", async () => {
     vi.useFakeTimers();
     try {

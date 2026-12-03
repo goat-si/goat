@@ -67,37 +67,87 @@ const EMPTY_CAPABILITIES: Record<HostCapabilityField, boolean | null> = {
   hostStatus: null,
 };
 
+type HostStatusWatcherSource = {
+  watch(cb: (status: Extract<HostFrame, { type: "host_status" }> | null) => void): () => void;
+};
+
 /** A shared status subscription owned by its active watchers; reconnects reset the capability. */
 export class HostCapabilityFeed {
   private watchers = new Map<(enabled: boolean | null) => void, HostCapabilityField>();
   private subId: string | null = null;
   private open = false;
   private enabled: Record<HostCapabilityField, boolean | null> = { ...EMPTY_CAPABILITIES };
-  private readonly send: (frame: ClientFrame) => void;
-  private readonly nextId: () => string;
-  constructor(send: (frame: ClientFrame) => void, nextId: () => string) { this.send = send; this.nextId = nextId; }
+  private readonly send: ((frame: ClientFrame) => void) | null;
+  private readonly nextId: (() => string) | null;
+  private readonly statusFeed: HostStatusWatcherSource | null;
+  private stopStatusFeed: (() => void) | null = null;
+  constructor(send: (frame: ClientFrame) => void, nextId: () => string);
+  constructor(statusFeed: HostStatusWatcherSource);
+  constructor(
+    sendOrFeed: ((frame: ClientFrame) => void) | HostStatusWatcherSource,
+    nextId?: () => string,
+  ) {
+    if (typeof sendOrFeed === "function") {
+      this.send = sendOrFeed;
+      this.nextId = nextId ?? (() => "");
+      this.statusFeed = null;
+    } else {
+      this.send = null;
+      this.nextId = null;
+      this.statusFeed = sendOrFeed;
+    }
+  }
   watch(cb: (enabled: boolean | null) => void, field: HostCapabilityField = "computerUsePermissions"): () => void {
     this.watchers.set(cb, field);
-    cb(this.enabled[field]);
-    if (this.watchers.size === 1 && this.open) this.subscribe();
+    if (this.statusFeed !== null) {
+      if (this.watchers.size === 1) {
+        // `statusFeed.watch` replays its latest frame synchronously into `this.set`, delivering the initial value to `cb`.
+        this.stopStatusFeed = this.statusFeed.watch((status) => this.set(status));
+      } else {
+        cb(this.enabled[field]);
+      }
+    } else {
+      cb(this.enabled[field]);
+      if (this.watchers.size === 1 && this.open) this.subscribe();
+    }
     return () => {
       this.watchers.delete(cb);
       if (this.watchers.size === 0) {
-        if (this.subId && this.open) this.send({ type: "unsubscribe", subId: this.subId });
+        if (this.statusFeed !== null) {
+          this.stopStatusFeed?.();
+          this.stopStatusFeed = null;
+        } else if (this.subId && this.open && this.send) {
+          this.send({ type: "unsubscribe", subId: this.subId });
+        }
         this.subId = null;
         this.enabled = { ...EMPTY_CAPABILITIES };
       }
     };
   }
-  onOpen() { this.open = true; this.set(null); if (this.watchers.size) this.subscribe(); }
-  onClosed() { this.open = false; this.subId = null; this.set(null); }
+  onOpen() {
+    if (this.statusFeed !== null) return;
+    this.open = true;
+    this.set(null);
+    if (this.watchers.size) this.subscribe();
+  }
+  onClosed() {
+    if (this.statusFeed !== null) return;
+    this.open = false;
+    this.subId = null;
+    this.set(null);
+  }
   onFrame(frame: HostFrame): boolean {
+    if (this.statusFeed !== null) return false;
     if (!this.subId || !("subId" in frame) || frame.subId !== this.subId) return false;
     if (frame.type === "host_status") this.set(frame);
     else if (frame.type === "error") this.set(null);
     return true;
   }
-  private subscribe() { this.subId = this.nextId(); this.send({ type: "subscribe_host_status", subId: this.subId }); }
+  private subscribe() {
+    if (!this.send || !this.nextId) return;
+    this.subId = this.nextId();
+    this.send({ type: "subscribe_host_status", subId: this.subId });
+  }
   private set(value: null | HostCapabilityFrame) {
     this.enabled = {
       computerUsePermissions: value === null ? null : value.computerUsePermissions === true,

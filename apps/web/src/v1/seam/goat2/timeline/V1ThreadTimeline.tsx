@@ -6,7 +6,7 @@
 // scroll-to-bottom pill (ScrollToEndButton), and optional calm bot presentation (`variant="bot"` for BotChat).
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { LegendListRef } from "@legendapp/list/react";
-import { MessageId, RunId, ThreadId, type AssistantCitation, type OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
+import { RunId, ThreadId, type AssistantCitation, type MessageId, type OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
 import type { ForkWorktreeOptions, ThreadCard } from "@goat2/contracts-rs";
 import type { InlineSkill } from "../../../packages/shared/src/inlineSkills.ts";
 import type { ChatMessage } from "../../../types.ts";
@@ -38,11 +38,16 @@ import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useWebT } from "../../../../i18n/index.ts";
 import { useMainComposer } from "../../../../threads/mainComposer.ts";
 import { useProviderEntries } from "../../../../providers/context.tsx";
-import { upgradeLegacyContextMessage } from "../../../packages/shared/src/composerContextLegacy.ts";
+import { collapseCapabilityContextForDraft } from "../composer/composerCapabilityContext.ts";
 import {
-  collapseCapabilityContextForDraft,
-  extractCapabilityContextForDisplay,
-} from "../composer/composerCapabilityContext.ts";
+  buildOptimisticUserMessages,
+  insertOutboxStatusRows,
+  OUTBOX_STATUS_PREFIX,
+  OutboxBubbleStatus,
+  resolvePendingMessageId,
+  type PendingOutboxMeta,
+  type PendingTimelineMessage,
+} from "./outboxTimeline.tsx";
 import { composerDraftKeyForThread, setComposerDraftText } from "../composer/composerDraftStore.ts";
 import { runProjectScriptInDrawer, setProjectScriptRunError } from "../terminal/projectScriptRun.ts";
 import { useChildCardsForThread } from "./childSubagentRows.ts";
@@ -100,7 +105,7 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   /** The thread waits on the person (the needs-you dock is open): v1 stops the Working line. */
   readonly awaitingUser?: "approval" | "input" | null;
   /** The person's messages the host has not logged yet (GOAT 2's outbox), drawn as v1 optimistic user messages. */
-  readonly pending?: ReadonlyArray<{ readonly id: string; readonly text: string; readonly createdAt: string }>;
+  readonly pending?: ReadonlyArray<PendingTimelineMessage>;
   /** Rows another GOAT 2 surface already shows (P3-A agents section), hidden after v1 derives them; keep it a stable reference. */
   readonly rowsFilter?: (rows: MessagesTimelineRow[]) => MessagesTimelineRow[];
   /** The host admitted an input to start the next run that no run carries yet: working, as v1's connecting phase
@@ -354,9 +359,24 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
       latestEscStopAttachmentId = attachmentId;
     }
   }
+  const outboxById = new Map<string, PendingOutboxMeta>();
+  if (pending) {
+    for (const entry of pending) {
+      if (entry.outbox) outboxById.set(resolvePendingMessageId(entry), entry.outbox);
+    }
+  }
+  const effectiveRowsFilter =
+    outboxById.size > 0
+      ? (rows: MessagesTimelineRow[]) => insertOutboxStatusRows(rowsFilter ? rowsFilter(rows) : rows, outboxById)
+      : rowsFilter;
   const renderCuaOrHtmlRow =
-    projectedLines.computerUseHistoryByAttachmentId.size > 0
+    projectedLines.computerUseHistoryByAttachmentId.size > 0 || outboxById.size > 0
       ? (row: Extract<MessagesTimelineRow, { kind: "html-render" }>) => {
+          if (row.htmlRender.attachmentId.startsWith(OUTBOX_STATUS_PREFIX)) {
+            const outboxId = row.htmlRender.attachmentId.slice(OUTBOX_STATUS_PREFIX.length);
+            const meta = outboxById.get(outboxId);
+            return meta ? <OutboxBubbleStatus id={outboxId} meta={meta} locale={locale} /> : null;
+          }
           const cuaEntry = projectedLines.computerUseHistoryByAttachmentId.get(
             row.htmlRender.attachmentId,
           );
@@ -735,38 +755,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
 
   // v1 shows a message the server has not confirmed as an optimistic user message (session-logic optimisticMessages).
   const optimisticMessages = useMemo<ReadonlyArray<ChatMessage>>(
-    () =>
-      pending && pending.length > 0
-        ? pending.map((m) => {
-            const extracted = extractCapabilityContextForDisplay(m.text);
-            if (extracted) {
-              const upgradedLegacy = upgradeLegacyContextMessage(extracted.text);
-              const records =
-                upgradedLegacy.records.length > 0
-                  ? [...extracted.records, ...upgradedLegacy.records]
-                  : [...extracted.records];
-              return {
-                id: MessageId.make(m.id),
-                role: "user",
-                text: upgradedLegacy.records.length > 0 ? upgradedLegacy.text : extracted.text,
-                context: { version: 1 as const, records },
-                runId: null,
-                streaming: false,
-                createdAt: m.createdAt,
-                updatedAt: m.createdAt,
-              };
-            }
-            return {
-              id: MessageId.make(m.id),
-              role: "user",
-              text: m.text,
-              runId: null,
-              streaming: false,
-              createdAt: m.createdAt,
-              updatedAt: m.createdAt,
-            };
-          })
-        : NO_OPTIMISTIC_MESSAGES,
+    () => (pending && pending.length > 0 ? buildOptimisticUserMessages(pending) : NO_OPTIMISTIC_MESSAGES),
     [pending],
   );
   const entries = useIncrementalTimelineEntries(threadKey, {
@@ -872,7 +861,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
             onContentOverflowChange={setContentOverflows}
             historyControls={historyControls}
             {...(renderCuaOrHtmlRow ? { renderHtmlRender: renderCuaOrHtmlRow } : {})}
-            {...(rowsFilter ? { rowsFilter } : {})}
+            {...(effectiveRowsFilter ? { rowsFilter: effectiveRowsFilter } : {})}
             footer={
               footer || undecodable > 0 || visibleUndoState !== null || checkpointLoadError !== null ? (
                 <>

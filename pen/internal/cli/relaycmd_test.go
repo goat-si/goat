@@ -635,10 +635,20 @@ func TestRelayServeEntitlementFlagsWireVerifierAndEnforceUplinks(t *testing.T) {
 	}
 	pub1B64 := ident.B64.EncodeToString(pub1)
 	pub2B64 := ident.B64.EncodeToString(pub2)
+	const meshID = "mmmmmmmmmmmmmmmmmmmmmmmmmm"
 
 	// --require-entitlement without any keys is refused.
 	if _, err := parseServe([]string{"--plain", "--listen", "127.0.0.1:0", "--require-entitlement"}, &bytes.Buffer{}); err == nil {
 		t.Fatal("--require-entitlement accepted without keys")
+	}
+	if _, err := parseServe([]string{"--plain", "--listen", "127.0.0.1:0", "--entitlement-room", "mesh"}, &bytes.Buffer{}); err == nil {
+		t.Fatal("room without keys accepted")
+	}
+	if _, err := parseServe([]string{"--plain", "--listen", "127.0.0.1:0", "--entitlement-room", "invalid room", "--entitlement-key", "k=" + pub1B64}, &bytes.Buffer{}); err == nil {
+		t.Fatal("invalid room accepted")
+	}
+	if _, err := parseServe([]string{"--plain", "--listen", "127.0.0.1:0", "--entitlement-room", "mesh_cli_01", "--entitlement-key", "k=" + pub1B64}, &bytes.Buffer{}); err == nil {
+		t.Fatal("non-mesh room accepted in spec-enforcing mode")
 	}
 	// Malformed --entitlement-key is refused.
 	if _, err := parseServe([]string{"--plain", "--listen", "127.0.0.1:0", "--entitlement-key", "bad"}, &bytes.Buffer{}); err == nil {
@@ -660,6 +670,7 @@ func TestRelayServeEntitlementFlagsWireVerifierAndEnforceUplinks(t *testing.T) {
 		"--entitlement-key", "k1=" + pub1B64,
 		"--entitlement-keys-file", keysPath,
 		"--entitlement-issuer", "https://auth.example",
+		"--entitlement-room", meshID,
 		"--require-entitlement",
 	}, &bytes.Buffer{})
 	if err != nil {
@@ -687,6 +698,7 @@ func TestRelayServeEntitlementFlagsWireVerifierAndEnforceUplinks(t *testing.T) {
 	// Valid signed entitlement -> 101 Switching Protocols.
 	tok, err := relayserver.SignEntitlement(priv1, "k1", relayserver.Entitlement{
 		AccountID:    "acct_cli_01",
+		Room:         meshID,
 		Tier:         "pro",
 		RelayAllowed: true,
 		NodeID:       id.NodeID(),
@@ -703,4 +715,23 @@ func TestRelayServeEntitlementFlagsWireVerifierAndEnforceUplinks(t *testing.T) {
 		t.Fatalf("authorized uplink failed: %v", err)
 	}
 	ws.CloseNow()
+	for _, room := range []string{"", "wrong_mesh"} {
+		bad, _ := relayserver.SignEntitlement(priv1, "k1", relayserver.Entitlement{AccountID: "acct_cli_01", NodeID: id.NodeID(), Room: room, RelayAllowed: true, ExpiresAt: time.Now().Add(time.Hour).Unix(), Issuer: "https://auth.example"})
+		for _, path := range []string{"/v1/node/" + id.NodeID(), "/v1/account-room/acct_cli_01"} {
+			w, resp, err := websocket.Dial(ctx, "ws://"+ln.Addr().String()+path, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{"Bearer " + bad}}})
+			if err == nil {
+				w.CloseNow()
+				t.Fatalf("room %q accepted on %s", room, path)
+			}
+			if resp == nil || resp.StatusCode != http.StatusForbidden {
+				t.Fatalf("room %q on %s: %v", room, path, err)
+			}
+		}
+	}
+	account, _ := relayserver.SignEntitlement(priv1, "k1", relayserver.Entitlement{AccountID: "acct_cli_01", Room: meshID, RelayAllowed: true, ExpiresAt: time.Now().Add(time.Hour).Unix(), Issuer: "https://auth.example"})
+	w, _, err := websocket.Dial(ctx, "ws://"+ln.Addr().String()+"/v1/account-room/acct_cli_01", &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{"Bearer " + account}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.CloseNow()
 }

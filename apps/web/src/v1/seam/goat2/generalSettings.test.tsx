@@ -681,7 +681,8 @@ describe("generalSnoozePrefs persistence and preset helpers", () => {
 
 describe("GeneralSettingsScreen component integration", () => {
   it("shows why keep awake is unavailable and enables it when supported", async () => {
-    const { fake, client } = await createConnectedHost();
+    const fake = new FakeHost(demoWorld(), { connect: "open", now: () => "2026-11-30T09:00:00.000Z" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "general-settings" });
     const container = mountScreen(client);
     expect(container.textContent).not.toContain("This machine can't keep itself awake.");
     await flushMacrotasks();

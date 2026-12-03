@@ -88,4 +88,63 @@ describe("watchHostStatus", () => {
       client.close();
     }
   });
+
+  it("shares one subscribe_host_status subscription across hostStatusFeed, workspaceFilesThreadScope, hostCapability, and phonesFeed", () => {
+    const sent: import("./wire.ts").ClientFrame[] = [];
+    const hooks: {
+      onFrame: ((frame: import("./wire.ts").HostFrame) => void) | null;
+      onState: ((state: import("./transport.ts").ConnectionState) => void) | null;
+    } = { onFrame: null, onState: null };
+    const transport: import("./transport.ts").Transport = {
+      state: "closed",
+      send(frame) { sent.push(frame); },
+      onFrame(cb) { hooks.onFrame = cb; return () => { hooks.onFrame = null; }; },
+      onState(cb) { hooks.onState = cb; return () => { hooks.onState = null; }; },
+      close() {},
+    };
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    try {
+      const forgeValues: Array<boolean | null> = [];
+      const phonesFeeds: Array<import("./phones.ts").PhonesFeed> = [];
+      const stopForge = client.watchForgeCapability((v) => forgeValues.push(v));
+      const stopPhones = client.watchPhones((feed) => phonesFeeds.push(feed));
+      hooks.onState?.("open");
+      const subs = sent.filter((f) => f.type === "subscribe_host_status");
+      expect(subs).toHaveLength(1);
+      const subId = subs[0]?.type === "subscribe_host_status" ? subs[0].subId : "";
+      expect(forgeValues.at(-1)).toBeNull();
+      expect(phonesFeeds.at(-1)?.known).toBe(false);
+
+      hooks.onFrame?.({
+        type: "host_status",
+        subId,
+        forge: true,
+        workspaceFilesThreadScope: true,
+        phones: { max: 4 },
+      } as import("./wire.ts").HostFrame);
+      expect(forgeValues.at(-1)).toBe(true);
+      expect(phonesFeeds.at(-1)?.known).toBe(true);
+      expect(phonesFeeds.at(-1)?.capacity).toEqual({ max: 4 });
+      expect(sent.filter((f) => f.type === "subscribe_phones")).toHaveLength(1);
+
+      // Late capability watcher receives the cached value immediately without opening another subscription.
+      const lateValues: Array<boolean | null> = [];
+      const stopLate = client.watchForgeCapability((v) => lateValues.push(v));
+      expect(lateValues).toEqual([true]);
+      expect(sent.filter((f) => f.type === "subscribe_host_status")).toHaveLength(1);
+
+      // Disconnect resets capability watchers to null; reconnect opens one fresh subscription.
+      hooks.onState?.("closed");
+      expect(forgeValues.at(-1)).toBeNull();
+      expect(lateValues.at(-1)).toBeNull();
+      hooks.onState?.("open");
+      expect(sent.filter((f) => f.type === "subscribe_host_status")).toHaveLength(2);
+
+      stopLate();
+      stopPhones();
+      stopForge();
+    } finally {
+      client.close();
+    }
+  });
 });

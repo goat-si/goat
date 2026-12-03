@@ -40,7 +40,7 @@ it("renders host sessions, routes each Stop to its own thread, and takes over or
   const root = createRoot(container);
   unmount = () => { act(() => root.unmount()); container.remove(); };
   await act(async () => root.render(<HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}><PreviewSessionStack onOpenThread={opened} /></HostProvider>));
-  const sections = [...container.querySelectorAll("section")];
+  const sections = [...container.querySelectorAll("article")];
   expect(sections).toHaveLength(2);
   const app = sections.find((section) => section.textContent?.includes("Notes"))!;
   const tab = sections.find((section) => section.textContent?.includes("example.test"))!;

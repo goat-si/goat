@@ -37,7 +37,11 @@ use crate::checkpoint::{
 use crate::core::Host;
 use crate::projects::{
     ProjectCreate, ProjectKey, ProjectThreads,
-    clone::{CloneOptions, clone_repository},
+    clone::{
+        CloneEffect, CloneOptions, ClonePathPolicy, admit_clone_with_policy,
+        execute_admitted_clone_with_cleanup_handle,
+    },
+    clone_cleanup::PinnedCleanupHandle,
     frames::{HostThreads, project_error},
     infer_project_title_from_path,
 };
@@ -1538,23 +1542,14 @@ fn default_clone_destination(projects_root: &Path, repo_name: &str) -> PathBuf {
     projects_root.join(format!("{folder_name}-{suffix}"))
 }
 
-async fn cleanup_cloned_destination(projects_root: &Path, cloned_path: &Path) {
-    let root = projects_root.to_path_buf();
-    let target = cloned_path.to_path_buf();
-    let safe_to_remove = tokio::task::spawn_blocking(move || {
-        let Ok(canon_root) = canonicalize_with_nonexistent_tail(&root) else {
-            return false;
-        };
-        let Ok(canon_target) = canonicalize_with_nonexistent_tail(&target) else {
-            return false;
-        };
-        canon_target.starts_with(&canon_root) && canon_target != canon_root
-    })
-    .await
-    .unwrap_or(false);
-    if safe_to_remove {
-        let _ = tokio::fs::remove_dir_all(cloned_path).await;
-    }
+async fn cleanup_cloned_destination(
+    cleanup_handle: Option<PinnedCleanupHandle>,
+    policy: ClonePathPolicy,
+) {
+    let Some(handle) = cleanup_handle else {
+        return;
+    };
+    let _ = tokio::task::spawn_blocking(move || handle.discard(&policy)).await;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1581,9 +1576,21 @@ async fn clone_and_register_destination(
         Ok(v) => v,
         Err(err) => return invalid_params(format!("invalid clone input: {err}")),
     };
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let cloned = match clone_repository(&clone_input, home.as_deref(), clone_opts).await {
-        Ok(res) => res,
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    let data_dir = host.options().data_dir.clone();
+    let managed_worktrees =
+        managed_worktrees_directories("", &[], &data_dir.join("worktrees"), home.as_deref());
+    let policy = ClonePathPolicy::new(
+        home,
+        vec![projects_root.to_path_buf()],
+        data_dir,
+        projects_root.to_path_buf(),
+        managed_worktrees,
+    );
+    let permit = match admit_clone_with_policy(&clone_input, policy.clone()) {
+        Ok(permit) => permit,
         Err(err) => {
             return SurfaceResult::err(
                 ErrorCode::FailedPrecondition,
@@ -1593,11 +1600,26 @@ async fn clone_and_register_destination(
             );
         }
     };
-    let cloned_path = PathBuf::from(cloned.cwd.as_str());
+    let (cloned, cleanup_handle) =
+        match execute_admitted_clone_with_cleanup_handle(permit, clone_opts).await {
+            Ok(res) => res,
+            Err((err, cleanup_handle)) => {
+                if err.effect != CloneEffect::None {
+                    cleanup_cloned_destination(cleanup_handle, policy).await;
+                }
+                return SurfaceResult::err(
+                    ErrorCode::FailedPrecondition,
+                    "clone_failed",
+                    err.detail,
+                    false,
+                );
+            }
+        };
 
-    // Re-check run liveness before registering the project; clean up cloned folder on abort.
+    // Re-check run liveness before registering the project; clean up cloned folder via the pinned
+    // descriptor handle on abort (never re-resolving paths).
     if let Err(e) = host.fence(caller).await {
-        cleanup_cloned_destination(projects_root, &cloned_path).await;
+        cleanup_cloned_destination(cleanup_handle, policy).await;
         return *e;
     }
 
@@ -1609,7 +1631,7 @@ async fn clone_and_register_destination(
     let title = match ProjectText::parse(&raw_title) {
         Ok(t) => t,
         Err(_) => {
-            cleanup_cloned_destination(projects_root, &cloned_path).await;
+            cleanup_cloned_destination(cleanup_handle, policy).await;
             return invalid_params("derived project title is empty");
         }
     };
@@ -1626,7 +1648,7 @@ async fn clone_and_register_destination(
     ) {
         Ok(k) => k,
         Err(res) => {
-            cleanup_cloned_destination(projects_root, &cloned_path).await;
+            cleanup_cloned_destination(cleanup_handle, policy).await;
             return *res;
         }
     };
@@ -1651,7 +1673,7 @@ async fn clone_and_register_destination(
             "remoteUrl": cloned.remote_url,
         })),
         Ok(Err(err)) => {
-            cleanup_cloned_destination(projects_root, &cloned_path).await;
+            cleanup_cloned_destination(cleanup_handle, policy).await;
             let cmd_err = project_error(err);
             SurfaceError {
                 code: cmd_err.code,
@@ -1663,7 +1685,7 @@ async fn clone_and_register_destination(
             .into()
         }
         Err(err) => {
-            cleanup_cloned_destination(projects_root, &cloned_path).await;
+            cleanup_cloned_destination(cleanup_handle, policy).await;
             SurfaceResult::err(ErrorCode::Internal, "internal", err.to_string(), false)
         }
     }

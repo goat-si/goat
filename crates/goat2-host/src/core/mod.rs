@@ -7,6 +7,7 @@
 
 pub mod actor;
 mod card_forward;
+pub(crate) mod command_lock;
 pub(crate) mod command_receipts;
 pub mod commands;
 #[cfg(test)]
@@ -786,7 +787,8 @@ pub(crate) struct Inner {
     /// clientRequestId: a repeat waits for the running one's reply.
     pub(crate) in_flight: Mutex<HashMap<String, commands::InFlight>>,
     pub(crate) fork_cleanup_claims: Mutex<HashMap<String, tokio::sync::watch::Receiver<bool>>>,
-    pub command_lock: tokio::sync::Mutex<()>,
+    pub command_lock: command_lock::CommandLock,
+    pub(crate) change_fences: Mutex<HashMap<ThreadId, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     pub memory_warned: Mutex<HashSet<(ThreadId, u64)>>,
     /// Terminals in herdr-core (lane P3-T); connects on first use.
     pub terminals: Arc<crate::terminal::TerminalService>,
@@ -1386,7 +1388,8 @@ impl Host {
                 held_queues: Mutex::new(held_queues),
                 in_flight: Mutex::new(HashMap::new()),
                 fork_cleanup_claims: Mutex::new(HashMap::new()),
-                command_lock: tokio::sync::Mutex::new(()),
+                command_lock: command_lock::CommandLock::default(),
+                change_fences: Mutex::new(HashMap::new()),
                 memory_warned: Mutex::new(HashSet::new()),
                 terminals,
                 terminal_token_secret,
@@ -4793,7 +4796,7 @@ mod shutdown_tests {
         .unwrap();
         let read = |key: &str| serde_json::json!({"type":"workspace_read_file","clientRequestId":key,"cwd":"/w","relativePath":"a.txt"});
         // Order 1: a command is admitted and running under the lock; the read waits for it.
-        let held = host.inner.command_lock.lock().await;
+        let held = host.inner.command_lock.lock("test").await;
         let waiting = {
             let host = host.clone();
             tokio::spawn(async move { host.reserve_read("k1", read("k1")).await })

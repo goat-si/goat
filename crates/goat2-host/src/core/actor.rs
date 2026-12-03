@@ -1966,6 +1966,8 @@ impl Actor {
                 follow_up_mode,
                 reply,
             } => {
+                #[cfg(test)]
+                super::commands::pause_test_memory(&format!("switch-pause:{}", self.id)).await;
                 let result = Box::pin(self.switch_provider(
                     selection,
                     defer_if_busy,

@@ -22,6 +22,7 @@ import { useHostProjects } from "../host/useHostProjects.ts";
 import { threadProjectLabel } from "./threadProject.ts";
 import type { ThreadCard, TurnItem } from "../host/wire.ts";
 import { cardsSettled, FENCED_TEXT, preparationFailed, type TranscriptEntry, type WorkStep } from "../host/store.ts";
+import { buildPendingTimelineMessages, hasActiveOutboxEntries } from "../host/pendingTimeline.ts";
 import { plannedProps } from "../planned/Planned.tsx";
 import { SETTINGS_COMPUTER_USE_PATH, SETTINGS_PROJECTS_PATH } from "../settings/SettingsMode.tsx";
 import { appendSnapShotContextToMessage } from "../desktop/snapShot.ts";
@@ -949,13 +950,35 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     computerUseState: s.computerUseState ?? INITIAL_COMPUTER_USE_STATE,
   }));
   const desktopCursor = useDesktopAgentCursor(client, card?.id ?? null);
-  const outbox = useMemo(() => (card ? snap.outbox.filter((o) => o.target.threadId === card.id) : []), [snap.outbox, card?.id]);
+  const outbox = useMemo(
+    () =>
+      card
+        ? snap.outbox.filter(
+            (o) =>
+              o.target.threadId === card.id &&
+              (!o.target.machine || !card.machine || o.target.machine.nodeId === card.machine.nodeId) &&
+              !thread.acceptedClientRequestIds.has(o.clientRequestId),
+          )
+        : [],
+    [snap.outbox, card?.id, card?.machine?.nodeId, thread.acceptedClientRequestIds],
+  );
+  const copyOutboxToComposerRef = useRef<(text: string) => void>(() => {});
   // Unlogged messages (outbox) and messages the host admitted to start the next run render as v1's optimistic user
   // message; only inputs the host reports waiting go to the Queued banner (v1 queued_turn, composerTurnPlan.ts:47-50).
-  const pending = useMemo(() => [
-    ...(fenced ? [] : thread.starting).map((s) => ({ id: s.clientRequestId, text: s.text, createdAt: s.at })),
-    ...outbox.map((o) => ({ id: o.clientRequestId, text: o.text, createdAt: o.createdAt })),
-  ], [outbox, thread.starting, fenced]);
+  const pending = useMemo(
+    () =>
+      buildPendingTimelineMessages({
+        starting: thread.starting,
+        outbox,
+        fenced,
+        connection: snap.connection,
+        onRetry: (id) => client.resend(id),
+        onCopyToComposer: (o) => copyOutboxToComposerRef.current(o.text),
+        onDiscard: (id) => client.discard(id),
+      }),
+    [outbox, thread.starting, fenced, snap.connection, client],
+  );
+  const hasActiveOutbox = hasActiveOutboxEntries(snap.connection, outbox);
   const uncertainStop = useRef<{ body: string; key: string } | null>(null);
   const run = async (body: Parameters<typeof client.command>[0], clientRequestId?: string) => {
     setError(null);
@@ -1073,6 +1096,18 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     ...(onOpenComputerUseSettings ? { onOpenComputerUseSettings } : {}),
     locale,
   });
+  copyOutboxToComposerRef.current = (rawText: string) => {
+    const collapsed = collapseV1CapabilityContextForDraft(rawText);
+    if (editing !== null) {
+      setEditing(null);
+      setEditingBlocks("");
+      setEditingDraft("");
+    }
+    dock.onInput(collapsed);
+    requestAnimationFrame(() => {
+      inputRef.current?.focusAtEnd();
+    });
+  };
   const showCuaStrip = hasActiveComputerUseStrip({
     emergencyStopped: snap.computerUseState.emergencyStopped,
     cursorPhase: desktopCursor?.phase ?? null,
@@ -1458,28 +1493,9 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
             cwd={effectiveThreadCwd(card) ?? undefined} awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null}
             history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, error: view.pageError ?? null, onLoadOlder: () => client.readOlder(viewId!) }}
             pending={pending}
-            starting={!fenced && !prepFailed && thread.starting.length > 0}
+            starting={!fenced && !prepFailed && (thread.starting.length > 0 || hasActiveOutbox)}
             // P5-W: a failed workspace preparation's Retry re-prepares the run without a new message (retry_thread).
-            onRetryWorkspacePreparation={retryPreparation}
-            // The outbox's own status (no v1 counterpart): one quiet line per unlogged message under v1's rows.
-            footer={<div className="mx-auto flex w-full max-w-3xl flex-col gap-1 px-5 pb-3">{outbox.map((o) => (
-              // One line at any width (P3-T, right panel open): the message and the status give way (truncated, full text on
-              // hover); Resend and Delete never wrap.
-              <div key={o.clientRequestId} data-outbox={o.status} className="flex min-w-0 justify-end gap-2 text-muted-foreground text-xs">
-                {(() => {
-                  const label = o.text ? summarizeContext(o.text) : (o.attachments?.map((a) => a.name).join(", ") ?? "");
-                  return <span className="min-w-8 max-w-60 shrink truncate" title={o.text || label}>{label}</span>;
-                })()}
-                {(() => {
-                  const status = o.status === "unconfirmed" ? "Not confirmed" : o.status === "failed" ? "Not sent · " + (o.error ?? "") : snap.connection === "open" ? "Sent" : "Sent · starts when the host connects";
-                  return <span className="min-w-0 truncate" title={status}>{status}</span>;
-                })()}
-                {(o.status === "unconfirmed" || o.status === "failed") && <>
-                  <button type="button" className="shrink-0 whitespace-nowrap underline" onClick={() => client.resend(o.clientRequestId)}>Resend</button>
-                  <button type="button" className="shrink-0 whitespace-nowrap underline" onClick={() => client.discard(o.clientRequestId)}>Delete</button>
-                </>}
-              </div>
-            ))}</div>} />
+            onRetryWorkspacePreparation={retryPreparation} />
           </div>
         </V1Boundary>
       ) : card ? (

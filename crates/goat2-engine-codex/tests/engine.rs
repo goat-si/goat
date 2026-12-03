@@ -2240,7 +2240,7 @@ async fn a_failed_instance_start_keeps_stderr_out_and_redacts_its_home() {
     let wrapper = root.join("codex");
     test_script::write_script(
         &wrapper,
-        &"#!/bin/sh\necho \"cannot open $CODEX_HOME/auth.json\" >&2\nexit 1\n",
+        "#!/bin/sh\necho \"cannot open $CODEX_HOME/auth.json\" >&2\nexit 1\n",
     );
     let t = load("codex-0.167.0/basic.json");
     let mut o = options(&t);
