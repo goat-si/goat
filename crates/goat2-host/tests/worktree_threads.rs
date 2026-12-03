@@ -219,6 +219,18 @@ fn turns(t: &T, id: &ThreadId) -> Vec<Vec<String>> {
 
 #[tokio::test]
 async fn skip_setup_requires_the_latest_refusal_run() {
+    // The setup-script digest gate is opt-in (owner ruling); this B1 card flow runs in strict
+    // mode in a child process so the env var never leaks into other tests in this binary.
+    if std::env::var_os("GOAT2_TEST_SETUP_STRICT_CHILD").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["skip_setup_requires_the_latest_refusal_run", "--exact"])
+            .env("GOAT2_TEST_SETUP_STRICT_CHILD", "1")
+            .env("GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST", "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
     let root = project(dir.path());

@@ -5706,6 +5706,57 @@ mod worktree_safety_tests {
         verify_setup_script_digest_for_project,
     };
 
+    async fn strict_prepare(
+        git: &Git,
+        req: &PrepareRequest,
+    ) -> Result<crate::worktree::prepare::Prepared, crate::worktree::prepare::PreparationFailure>
+    {
+        prepare_with_approval(git, req, &SetupScriptApproval::StrictFromDataDir, &|_| {
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn env_enabled_refuses_unapproved_setup() {
+        if std::env::var_os("GOAT2_TEST_PREPARE_STRICT_CHILD").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("env_enabled_refuses_unapproved_setup")
+                .env("GOAT2_TEST_PREPARE_STRICT_CHILD", "1")
+                .env("GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST", "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path(), "project");
+        let marker = dir.path().join("should-not-run");
+        std::fs::write(
+            root.join("goat.json"),
+            serde_json::json!({"scripts": [{
+                "name": "Setup", "command": format!("touch '{}'", marker.display()),
+                "runOnWorktreeCreate": true, "async": false
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+        sh(&root, &["add", "goat.json"]);
+        sh(&root, &["commit", "-qm", "add setup"]);
+        let req = PrepareRequest {
+            project_title: "project".into(), project_root: root,
+            strategy: serde_json::from_value(serde_json::json!({
+                "type": "worktree", "baseRef": "main", "branch": "strict-env", "startFromOrigin": false
+            })).unwrap(),
+            default_dir: dir.path().join("data/worktrees"), worktrees_directory: String::new(),
+            home: Some(dir.path().to_path_buf()), shell: PathBuf::from("/bin/sh"),
+            extras: PrepareExtras::default(), resume: None, planned_branch: None,
+        };
+        let err = prepare(&Git::default(), &req).await.unwrap_err();
+        assert!(err.error.contains("not approved"), "{}", err.error);
+        assert!(!marker.exists());
+    }
+
     #[test]
     fn scratch_path_validation_refuses_raw_tmp_and_accepts_cache_hierarchy() {
         assert!(is_raw_tmp_path(Path::new("/tmp")));
@@ -5852,9 +5903,15 @@ mod worktree_safety_tests {
             planned_branch: None,
         };
 
-        // 0. Default FromDataDir fails closed even BEFORE approved-setup-scripts.json exists.
+        // The default permits an unapproved script before an approval store exists.
         assert!(!data_dir.join(APPROVED_SETUP_SCRIPTS_FILE).exists());
-        let default_err = prepare(&Git::default(), &mk_req("gate-default-missing"))
+        prepare(&Git::default(), &mk_req("gate-default-missing"))
+            .await
+            .unwrap();
+        assert!(sentinel.exists());
+        std::fs::remove_file(&sentinel).unwrap();
+        // Strict mode (B1 card) still refuses an unapproved script with redacted details.
+        let default_err = strict_prepare(&Git::default(), &mk_req("gate-default-strict"))
             .await
             .unwrap_err();
         assert_eq!(
@@ -5874,19 +5931,19 @@ mod worktree_safety_tests {
         );
         assert!(!sentinel.exists());
 
-        let mut retry = mk_req("gate-default-missing");
+        let mut retry = mk_req("gate-default-strict");
         retry.resume = default_err.created.as_deref().cloned();
         assert!(
             retry.resume.is_some(),
             "failure must retain the new checkout"
         );
         retry.extras.skip_setup = true;
-        prepare(&Git::default(), &retry)
+        strict_prepare(&Git::default(), &retry)
             .await
             .expect("skip permits this retry");
         assert!(!sentinel.exists(), "skipped setup must not execute");
         retry.extras.skip_setup = false;
-        let refused_again = prepare(&Git::default(), &retry).await.unwrap_err();
+        let refused_again = strict_prepare(&Git::default(), &retry).await.unwrap_err();
         assert_eq!(
             refused_again.reason,
             goat2_contracts::PreparationFailureReason::SetupScript
@@ -5895,7 +5952,7 @@ mod worktree_safety_tests {
         let checkout = PathBuf::from(&retry.resume.as_ref().unwrap().path);
         sh(&checkout, &["checkout", "-qb", "replacement-branch"]);
         retry.extras.skip_setup = true;
-        let replaced = prepare(&Git::default(), &retry).await.unwrap_err();
+        let replaced = strict_prepare(&Git::default(), &retry).await.unwrap_err();
         assert!(
             replaced.error.contains("recorded branch"),
             "{}",
@@ -5937,11 +5994,17 @@ mod worktree_safety_tests {
         assert!(explicit_err.can_retry);
         assert!(!sentinel.exists());
 
-        // 3. Default FromDataDir fails closed once approved-setup-scripts.json is initialized.
+        // An initialized store does not enable the default gate either.
         ApprovedScriptDigests::new()
             .save_to_data_dir(&data_dir)
             .unwrap();
-        let init_err = prepare(&Git::default(), &mk_req("gate-initialized"))
+        prepare(&Git::default(), &mk_req("gate-initialized"))
+            .await
+            .unwrap();
+        assert!(sentinel.exists());
+        std::fs::remove_file(&sentinel).unwrap();
+        // Strict mode (B1 card) still refuses an unapproved script with redacted details.
+        let init_err = strict_prepare(&Git::default(), &mk_req("gate-initialized-strict"))
             .await
             .unwrap_err();
         assert_eq!(
@@ -5968,7 +6031,7 @@ mod worktree_safety_tests {
         .unwrap();
         sh(&root, &["add", "goat.json"]);
         sh(&root, &["commit", "-qm", "secret in setup"]);
-        let secret_err = prepare(&Git::default(), &mk_req("gate-secret"))
+        let secret_err = strict_prepare(&Git::default(), &mk_req("gate-secret"))
             .await
             .unwrap_err();
         let body = goat2_contracts::TurnItemBody::WorkspacePreparation {
@@ -6039,9 +6102,10 @@ mod worktree_safety_tests {
             .unwrap();
             sh(&root, &["add", "goat.json"]);
             sh(&root, &["commit", "-qm", "setup test"]);
-            let failure = prepare(&Git::default(), &mk_req(&format!("gate-redaction-{index}")))
-                .await
-                .unwrap_err();
+            let failure =
+                strict_prepare(&Git::default(), &mk_req(&format!("gate-redaction-{index}")))
+                    .await
+                    .unwrap_err();
             assert!(failure.setup_script_approval.as_ref().unwrap().command == "***");
             let events = crate::worktree::wiring::prepared_events(&thread_id, None, Err(failure));
             let emitted = store.append(&thread_id, events).unwrap();
@@ -6069,7 +6133,7 @@ mod worktree_safety_tests {
         .unwrap();
         sh(&root, &["add", "goat.json"]);
         sh(&root, &["commit", "-qm", "setup path test"]);
-        let failure = prepare(&Git::default(), &mk_req("gate-redaction-path"))
+        let failure = strict_prepare(&Git::default(), &mk_req("gate-redaction-path"))
             .await
             .unwrap_err();
         assert_eq!(
@@ -6162,7 +6226,7 @@ mod worktree_safety_tests {
             resume: None,
             planned_branch: None,
         };
-        let prepared = prepare(&Git::default(), &req).await.unwrap();
+        let prepared = strict_prepare(&Git::default(), &req).await.unwrap();
         assert!(prepared.workspace.worktree_path.is_some());
         let captured = std::fs::read_to_string(&out_file).unwrap();
         let parts: Vec<&str> = captured.trim_end_matches('\n').split('|').collect();
@@ -6209,7 +6273,18 @@ mod worktree_safety_tests {
             .unwrap(),
             ..req
         };
-        let err = prepare(&Git::default(), &req_tampered).await.unwrap_err();
+        let mut default_req = req_tampered.clone();
+        default_req.strategy = serde_json::from_value(serde_json::json!({
+            "type": "worktree", "baseRef": "main", "branch": "gate-tampered-default",
+            "startFromOrigin": false
+        }))
+        .unwrap();
+        prepare(&Git::default(), &default_req).await.unwrap();
+        assert!(tampered_sentinel.exists());
+        std::fs::remove_file(&tampered_sentinel).unwrap();
+        let err = strict_prepare(&Git::default(), &req_tampered)
+            .await
+            .unwrap_err();
         assert_eq!(
             err.reason,
             goat2_contracts::PreparationFailureReason::SetupScript
@@ -6337,7 +6412,9 @@ mod worktree_safety_tests {
         };
 
         // Approved version runs cleanly.
-        prepare(&Git::default(), &mk_req("local-ok")).await.unwrap();
+        strict_prepare(&Git::default(), &mk_req("local-ok"))
+            .await
+            .unwrap();
         assert!(marker.exists());
         std::fs::remove_file(&marker).unwrap();
 
@@ -6351,7 +6428,7 @@ mod worktree_safety_tests {
         sh(&root, &["add", "scripts/setup.sh"]);
         sh(&root, &["commit", "-qm", "modify local setup script"]);
 
-        let err = prepare(&Git::default(), &mk_req("local-tampered"))
+        let err = strict_prepare(&Git::default(), &mk_req("local-tampered"))
             .await
             .unwrap_err();
         assert_eq!(
@@ -6384,7 +6461,7 @@ mod worktree_safety_tests {
     }
 
     #[tokio::test]
-    async fn corrupt_approval_store_always_fails_closed_under_default_from_data_dir() {
+    async fn corrupt_approval_store_fails_closed_under_strict_from_data_dir() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
         let data_dir = dir.path().join("data");
@@ -6428,7 +6505,7 @@ mod worktree_safety_tests {
             resume: None,
             planned_branch: None,
         };
-        let err = prepare(&Git::default(), &req).await.unwrap_err();
+        let err = strict_prepare(&Git::default(), &req).await.unwrap_err();
         assert_eq!(
             err.reason,
             goat2_contracts::PreparationFailureReason::SetupScript
@@ -6578,6 +6655,15 @@ mod worktree_safety_tests {
 
     #[test]
     fn verify_restore_setup_script_handles_distinct_project_root_and_worktree_path_fail_closed() {
+        let strict_child = std::env::var_os("GOAT2_TEST_RESTORE_STRICT_CHILD").is_some();
+        if !strict_child {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("verify_restore_setup_script_handles_distinct_project_root_and_worktree_path_fail_closed")
+                .env("GOAT2_TEST_RESTORE_STRICT_CHILD", "1")
+                .env("GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST", "1")
+                .status().unwrap();
+            assert!(status.success());
+        }
         let dir = tempfile::tempdir().unwrap();
         let data_dir = dir.path().join("data");
         let project_root = dir.path().join("project-root");
@@ -6607,15 +6693,17 @@ mod worktree_safety_tests {
             run_async: Some(false),
         };
 
-        // Fail-closed by default when approved-setup-scripts.json does not exist yet.
-        let missing_err = crate::worktree::restore::verify_restore_setup_script(
+        let missing = crate::worktree::restore::verify_restore_setup_script(
             &data_dir,
             &project_root,
             &worktree_path,
             &spec,
-        )
-        .unwrap_err();
-        assert!(missing_err.contains("not approved"), "{missing_err}");
+        );
+        if strict_child {
+            assert!(missing.unwrap_err().contains("not approved"));
+        } else {
+            missing.unwrap();
+        }
 
         // Approve scoped to `project_root` with referenced file bytes from `worktree_path`.
         approve_project_setup_script(&data_dir, &project_root, &worktree_path, &spec).unwrap();
@@ -6635,14 +6723,17 @@ mod worktree_safety_tests {
             "#!/bin/sh\necho tampered\n",
         )
         .unwrap();
-        let mismatch_err = crate::worktree::restore::verify_restore_setup_script(
+        let mismatch = crate::worktree::restore::verify_restore_setup_script(
             &data_dir,
             &project_root,
             &worktree_path,
             &spec,
-        )
-        .unwrap_err();
-        assert!(mismatch_err.contains("SHA-256 mismatch"), "{mismatch_err}");
+        );
+        if strict_child {
+            assert!(mismatch.unwrap_err().contains("SHA-256 mismatch"));
+        } else {
+            mismatch.unwrap();
+        }
     }
 
     #[cfg(unix)]
@@ -6885,7 +6976,7 @@ mod worktree_safety_tests {
             resume: None,
             planned_branch: None,
         };
-        let refused = prepare(&Git::default(), &req).await.unwrap_err();
+        let refused = strict_prepare(&Git::default(), &req).await.unwrap_err();
         assert!(
             refused.error.contains("not approved"),
             "bot MCP project_create/update must NOT approve setup scripts: {}",
@@ -6908,7 +6999,9 @@ mod worktree_safety_tests {
             .unwrap(),
             ..req.clone()
         };
-        let refused_after_restart = prepare(&Git::default(), &req_restart).await.unwrap_err();
+        let refused_after_restart = strict_prepare(&Git::default(), &req_restart)
+            .await
+            .unwrap_err();
         assert!(
             refused_after_restart.error.contains("not approved"),
             "host restart must NOT auto-approve bot-written scripts: {}",
@@ -6944,7 +7037,7 @@ mod worktree_safety_tests {
             .unwrap(),
             ..req.clone()
         };
-        prepare(&Git::default(), &req_ok).await.unwrap();
+        strict_prepare(&Git::default(), &req_ok).await.unwrap();
         assert!(marker.exists());
 
         // 5. Updating via person WS with a new setup script updates the persisted SHA-256 approval.
@@ -6993,7 +7086,7 @@ mod worktree_safety_tests {
             .unwrap(),
             ..req.clone()
         };
-        prepare(&Git::default(), &req2).await.unwrap();
+        strict_prepare(&Git::default(), &req2).await.unwrap();
         assert!(marker2.exists());
 
         // 6. Removing the setup script via person WS (saving non-empty scripts without
@@ -7027,7 +7120,7 @@ mod worktree_safety_tests {
             .unwrap(),
             ..req.clone()
         };
-        prepare(&Git::default(), &req3a)
+        strict_prepare(&Git::default(), &req3a)
             .await
             .expect("non-empty scripts without setup must override goat.json without bricking");
         assert!(
@@ -7055,7 +7148,7 @@ mod worktree_safety_tests {
             .unwrap(),
             ..req
         };
-        let refused_after_revoke = prepare(&Git::default(), &req3).await.unwrap_err();
+        let refused_after_revoke = strict_prepare(&Git::default(), &req3).await.unwrap_err();
         assert!(
             refused_after_revoke.error.contains("not approved"),
             "removed script approval must stay revoked after clearing scripts: {}",
@@ -7173,7 +7266,7 @@ mod worktree_safety_tests {
             planned_branch: None,
         };
 
-        prepare(&Git::default(), &mk_req("goat-json-open-ok"))
+        strict_prepare(&Git::default(), &mk_req("goat-json-open-ok"))
             .await
             .expect("goat.json setup script approved via ProjectService::open_folder must prepare cleanly");
         assert!(marker1.exists(), "goat.json v1 setup script must run");
@@ -7197,7 +7290,7 @@ mod worktree_safety_tests {
         sh(&root, &["add", "goat.json"]);
         sh(&root, &["commit", "-qm", "modify goat.json setup script"]);
 
-        let tampered_err = prepare(&Git::default(), &mk_req("goat-json-tampered"))
+        let tampered_err = strict_prepare(&Git::default(), &mk_req("goat-json-tampered"))
             .await
             .unwrap_err();
         assert_eq!(
@@ -7225,7 +7318,7 @@ mod worktree_safety_tests {
             )
             .unwrap();
         assert!(!reopened_created);
-        let still_tampered = prepare(&Git::default(), &mk_req("goat-json-still-tampered"))
+        let still_tampered = strict_prepare(&Git::default(), &mk_req("goat-json-still-tampered"))
             .await
             .unwrap_err();
         assert!(
@@ -7242,7 +7335,7 @@ mod worktree_safety_tests {
             .expect("approve_setup_script(None) must resolve and approve goat.json");
         assert_eq!(reapproved_digest.len(), 64);
 
-        prepare(&Git::default(), &mk_req("goat-json-reapproved-ok"))
+        strict_prepare(&Git::default(), &mk_req("goat-json-reapproved-ok"))
             .await
             .expect("re-approved goat.json setup script must prepare cleanly");
         assert!(
@@ -7268,9 +7361,10 @@ mod worktree_safety_tests {
         let updated = projects.update(patch).unwrap();
 
         // Before approving the new project.scripts script, prepare must fail closed (unapproved).
-        let unapproved_override = prepare(&Git::default(), &mk_req("project-scripts-unapproved"))
-            .await
-            .unwrap_err();
+        let unapproved_override =
+            strict_prepare(&Git::default(), &mk_req("project-scripts-unapproved"))
+                .await
+                .unwrap_err();
         assert!(
             unapproved_override.error.contains("not approved"),
             "unapproved project.scripts override must fail closed: {}",
@@ -7285,7 +7379,7 @@ mod worktree_safety_tests {
             .expect("approve_setup_script(None) must resolve and approve project.scripts");
         assert_eq!(proj_digest.len(), 64);
 
-        prepare(&Git::default(), &mk_req("project-scripts-override-ok"))
+        strict_prepare(&Git::default(), &mk_req("project-scripts-override-ok"))
             .await
             .expect("project.scripts setup script must override goat.json in prepare");
         assert!(
@@ -7394,12 +7488,12 @@ mod worktree_safety_tests {
             planned_branch: None,
         };
 
-        prepare(&Git::default(), &mk_req(&root_a, "seed-a-ok"))
+        strict_prepare(&Git::default(), &mk_req(&root_a, "seed-a-ok"))
             .await
             .expect("seeded goat.json project must prepare cleanly");
         assert!(marker_a.exists());
 
-        prepare(&Git::default(), &mk_req(&root_b, "seed-b-ok"))
+        strict_prepare(&Git::default(), &mk_req(&root_b, "seed-b-ok"))
             .await
             .expect("seeded project.scripts project must prepare cleanly");
         assert!(marker_b.exists());
@@ -7487,7 +7581,7 @@ mod worktree_safety_tests {
 
         // Replaying the exact same WS create_project request must NOT revoke the seeded approval.
         host.command(ws_create.clone()).await.unwrap();
-        prepare(&Git::default(), &mk_req("ws-create-ok"))
+        strict_prepare(&Git::default(), &mk_req("ws-create-ok"))
             .await
             .expect("person WS create_project without explicit scripts must seed goat.json");
         assert!(marker.exists());
@@ -7511,7 +7605,7 @@ mod worktree_safety_tests {
         sh(&root, &["commit", "-qm", "tamper goat.json"]);
 
         host.command(ws_create).await.unwrap();
-        let refused = prepare(&Git::default(), &mk_req("ws-create-tampered"))
+        let refused = strict_prepare(&Git::default(), &mk_req("ws-create-tampered"))
             .await
             .unwrap_err();
         assert!(
@@ -7623,7 +7717,7 @@ mod worktree_safety_tests {
             .unwrap();
             host.command(ws_empty).await.unwrap();
             let _ = std::fs::remove_file(&marker);
-            prepare(&Git::default(), &mk_req(&format!("nf-empty-ok-{idx}")))
+            strict_prepare(&Git::default(), &mk_req(&format!("nf-empty-ok-{idx}")))
                 .await
                 .expect("repeated scripts: [] saves must keep unchanged goat.json approved");
             assert!(marker.exists());
@@ -7648,7 +7742,7 @@ mod worktree_safety_tests {
         .unwrap();
         host.command(ws_dev).await.unwrap();
         let _ = std::fs::remove_file(&marker);
-        prepare(&Git::default(), &mk_req("nf-dev-ok"))
+        strict_prepare(&Git::default(), &mk_req("nf-dev-ok"))
             .await
             .expect("adding Dev script must not brick worktree creation");
         assert!(
@@ -7668,7 +7762,7 @@ mod worktree_safety_tests {
             }))
             .unwrap();
             host.command(ws_clear).await.unwrap();
-            let err = prepare(&Git::default(), &mk_req(&format!("nf-clear-refused-{idx}")))
+            let err = strict_prepare(&Git::default(), &mk_req(&format!("nf-clear-refused-{idx}")))
                 .await
                 .unwrap_err();
             assert!(
@@ -7681,7 +7775,7 @@ mod worktree_safety_tests {
         // 4. Replaying the original create_project request (same clientRequestId) after deliberate
         //    revocation MUST NOT re-seed goat.json (F3).
         host.command(ws_create).await.unwrap();
-        let err_after_replay = prepare(&Git::default(), &mk_req("nf-replay-still-revoked"))
+        let err_after_replay = strict_prepare(&Git::default(), &mk_req("nf-replay-still-revoked"))
             .await
             .unwrap_err();
         assert!(
@@ -7762,7 +7856,7 @@ mod worktree_safety_tests {
         };
 
         // Before upgrade migration runs, preparation is refused fail-closed.
-        let before = prepare(&Git::default(), &mk_req(&root_existing, "before-upgrade"))
+        let before = strict_prepare(&Git::default(), &mk_req(&root_existing, "before-upgrade"))
             .await
             .unwrap_err();
         assert!(before.error.contains("not approved"), "{}", before.error);
@@ -7775,7 +7869,7 @@ mod worktree_safety_tests {
             "upgrade must backfill existing goat.json-only project"
         );
 
-        prepare(&Git::default(), &mk_req(&root_existing, "after-upgrade-ok"))
+        strict_prepare(&Git::default(), &mk_req(&root_existing, "after-upgrade-ok"))
             .await
             .expect("existing goat.json project must prepare cleanly after upgrade");
         assert!(marker_existing.exists());
@@ -7813,7 +7907,7 @@ mod worktree_safety_tests {
             seed_existing_project_approvals_once(&data_dir, &projects.list(false)).unwrap();
         assert_eq!(seeded_again, 0, "backfill must run strictly once per host");
 
-        let later_refused = prepare(&Git::default(), &mk_req(&root_later, "later-refused"))
+        let later_refused = strict_prepare(&Git::default(), &mk_req(&root_later, "later-refused"))
             .await
             .unwrap_err();
         assert!(

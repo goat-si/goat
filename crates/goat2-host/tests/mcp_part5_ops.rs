@@ -429,7 +429,17 @@ async fn worktree_status_and_handoff_bind_thread_and_replay_idempotently() {
     run_git(&repo, &["push", "-q", "-u", "origin", "main"]);
     // Create one local commit ahead of origin/main and two dirty entries.
     std::fs::write(repo.join("ahead.txt"), "one\n").unwrap();
-    run_git(&repo, &["add", "ahead.txt"]);
+    let setup_marker = base.join("mcp-setup-ran");
+    std::fs::write(
+        repo.join("goat.json"),
+        json!({"scripts": [{
+            "name": "Setup", "command": format!("touch '{}'", setup_marker.display()),
+            "runOnWorktreeCreate": true, "async": false
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    run_git(&repo, &["add", "ahead.txt", "goat.json"]);
     run_git(&repo, &["commit", "-q", "-m", "ahead commit"]);
     std::fs::write(repo.join("README.md"), "modified\n").unwrap();
     std::fs::write(repo.join("untracked.txt"), "new\n").unwrap();
@@ -519,6 +529,10 @@ async fn worktree_status_and_handoff_bind_thread_and_replay_idempotently() {
     )
     .await;
     assert_eq!(handed["status"], "ok", "{handed}");
+    assert!(
+        setup_marker.exists(),
+        "unapproved MCP handoff setup script did not run"
+    );
     let wt_path = handed["value"]["worktreePath"].as_str().unwrap().to_owned();
     assert!(
         Path::new(&wt_path).is_dir(),

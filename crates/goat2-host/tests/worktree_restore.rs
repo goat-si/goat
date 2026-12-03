@@ -939,6 +939,15 @@ async fn leftover_set_aside_and_sync_setup_script_and_failure_recovery() {
         start_worktree_thread(&t.host, &project_id, &repo, "feat/setup").await;
     assert!(wt_path.join(".setup-ran").exists());
 
+    // Leave an approval for a different version. Default restore must still execute the
+    // current script without consulting the stored digest.
+    let mut old_spec = setup_spec.clone();
+    old_spec.command = "echo older-version".to_owned();
+    goat2_host::worktree::setup_script::approve_project_setup_script(
+        &t.data, &repo, &repo, &old_spec,
+    )
+    .unwrap();
+
     // Leave only leftover `node_modules/` without `.git`.
     std::fs::remove_dir_all(&wt_path).unwrap();
     std::fs::create_dir_all(wt_path.join("node_modules/pkg")).unwrap();

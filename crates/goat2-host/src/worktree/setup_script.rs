@@ -261,7 +261,7 @@ pub fn setup_script_env_with_options(
 /// File storing SHA-256 approved setup script digests under `<data_dir>`.
 pub const APPROVED_SETUP_SCRIPTS_FILE: &str = "approved-setup-scripts.json";
 /// Environment variable controlling fail-closed SHA-256 enforcement for worktree setup scripts.
-/// Defaults to enabled (`true`); set to `"0"` or `"false"` to explicitly opt out.
+/// Defaults to disabled; set to `"1"` or `"true"` to enable enforcement.
 pub const ENFORCE_SETUP_SCRIPT_DIGEST_ENV: &str = "GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST";
 /// Environment variable enabling strict fail-closed SHA-256 enforcement for unapproved repository
 /// git hooks (e.g. `post-checkout`) during `git worktree add`.
@@ -276,16 +276,15 @@ const APPROVED_SETUP_SCRIPTS_VERSION: u32 = 1;
 /// concurrent approvals/revocations never clobber one another.
 static APPROVAL_STORE_LOCK: Mutex<()> = Mutex::new(());
 
-/// Returns `true` (fail-closed) unless `GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST` is explicitly set to
-/// `"0"` or `"false"`.
+/// Returns `true` only when `GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST` is explicitly set to `"1"` or
+/// `"true"`. When disabled, setup scripts run without a digest check, even if previously approved.
 pub fn setup_script_digest_enforcement_env_enabled() -> bool {
-    match std::env::var(ENFORCE_SETUP_SCRIPT_DIGEST_ENV) {
-        Ok(v) => {
+    std::env::var(ENFORCE_SETUP_SCRIPT_DIGEST_ENV)
+        .ok()
+        .is_some_and(|v| {
             let trimmed = v.trim();
-            !(trimmed == "0" || trimmed.eq_ignore_ascii_case("false"))
-        }
-        Err(_) => true,
-    }
+            trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+        })
 }
 
 /// Returns `true` when `GOAT2_ENFORCE_WORKTREE_HOOK_DIGEST` is explicitly set to `"1"` or
@@ -735,7 +734,7 @@ impl std::fmt::Display for ScriptDigestError {
                 digest,
             } => write!(
                 f,
-                "setup script \"{script_name}\" (sha256:{digest}) is not approved for execution (save the project's scripts in Project Settings to approve this digest, or set {ENFORCE_SETUP_SCRIPT_DIGEST_ENV}=0 to opt out)"
+                "setup script \"{script_name}\" (sha256:{digest}) is not approved for execution (save the project's scripts in Project Settings to approve this digest)"
             ),
             Self::DigestMismatch {
                 script_name,
@@ -1291,13 +1290,13 @@ pub fn seed_existing_project_approvals_once(
 pub enum SetupScriptApproval {
     /// Load approvals from `<data_dir>/approved-setup-scripts.json`.
     ///
-    /// Fails closed by default (even when `approved-setup-scripts.json` has not been created yet)
-    /// unless `GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST` is explicitly set to `"0"` or `"false"` and
-    /// no approval file exists. Corrupt or unreadable approval files always fail closed.
+    /// Enforces only when `GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST` is `"1"` or `"true"`.
+    /// When enabled, missing approvals and corrupt or unreadable stores fail closed; when disabled,
+    /// no digest check is performed, including for previously approved scripts.
     #[default]
     FromDataDir,
     /// Load approvals from `<data_dir>/approved-setup-scripts.json` and always enforce
-    /// fail-closed even when the approval file does not exist yet or the opt-out env var is set.
+    /// fail-closed even when the approval file does not exist or the env var is disabled.
     StrictFromDataDir,
     /// Use an explicit in-memory approval set (always fail-closed for unapproved or modified scripts).
     Explicit(ApprovedScriptDigests),

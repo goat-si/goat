@@ -1526,8 +1526,8 @@ async fn archive_incomplete(
 // Setup script resolution & execution (project scripts + goat.json fallback)
 // ---------------------------------------------------------------------------
 
-/// Verifies a restore setup script against the host's SHA-256 setup-script approval store
-/// using the same fail-closed activation policy as worktree preparation (`prepare.rs`).
+/// When enabled, verifies a restore setup script against the host's SHA-256 approval store
+/// using the same opt-in policy as worktree preparation (`prepare.rs`).
 pub(crate) fn verify_restore_setup_script(
     data_dir: &Path,
     project_root: &Path,
