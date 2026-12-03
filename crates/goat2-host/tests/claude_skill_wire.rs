@@ -40,6 +40,9 @@ struct World {
 }
 impl World {
     async fn new() -> Self {
+        Self::new_with_discovery(true).await
+    }
+    async fn new_with_discovery(discovery: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let workspace = root.join("workspace");
@@ -86,6 +89,13 @@ impl World {
             "GOAT2_FAKE_CLAUDE_SCRIPT".into(),
             script.display().to_string(),
         )];
+        if !discovery {
+            options.launch.env.push(("HOME".into(), String::new()));
+            options
+                .launch
+                .env
+                .push(("USERPROFILE".into(), String::new()));
+        }
         options.write_hook = Some(Arc::new(move |line| {
             if let Ok(v) = serde_json::from_str(line) {
                 let _ = tx.send(v);
@@ -255,6 +265,43 @@ async fn bot_private_instance_collision_and_formatter_reach_claude_wire() {
 }
 
 #[tokio::test]
+async fn bot_padded_authored_text_reaches_claude_normally() {
+    let mut w = World::new().await;
+    let bot = w.bot("claude-private", "claude-sonnet-5-5").await;
+    w.send(&bot, "  plain 한글 message \n").await;
+    let content = w.wire().await;
+    let text = content.as_str().expect("ordinary bot message remains text");
+    assert!(text.contains("plain 한글 message"));
+    w.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn punctuation_and_currency_follow_shared_dispatch_grammar() {
+    let mut w = World::new().await;
+    let bot = w.bot("claude-private", "claude-sonnet-5-5").await;
+    w.send(&bot, "$review. €finish").await;
+    let content = w.wire().await;
+    let blocks = content.as_array().unwrap();
+    assert_eq!(blocks.last().unwrap()["text"], "/finish");
+    let leading = blocks[0]["text"].as_str().unwrap();
+    assert!(leading.contains("HOST_REVIEW_SHOULD_NOT_APPEAR"));
+    assert!(leading.contains("$review."));
+    w.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn unavailable_discovery_keeps_host_skill_and_ordinary_bot_message() {
+    let mut w = World::new_with_discovery(false).await;
+    let bot = w.bot("claude-private", "claude-sonnet-5-5").await;
+    w.send(&bot, "ordinary $review").await;
+    let content = w.wire().await;
+    let text = content.as_str().expect("ordinary text frame");
+    assert!(text.contains("HOST_REVIEW_SHOULD_NOT_APPEAR"));
+    assert!(text.contains("ordinary $review"));
+    w.host.shutdown().await;
+}
+
+#[tokio::test]
 async fn worker_brief_preserves_authored_skill_range_on_claude_wire() {
     let mut w = World::new().await;
     let bot = w.bot("codex", "gpt-6.1-terra").await;
@@ -287,7 +334,7 @@ async fn worker_brief_preserves_authored_skill_range_on_claude_wire() {
     })
     .await
     .unwrap();
-    let mut args = thread_start_input("한글 $review $finish");
+    let mut args = thread_start_input("한글 $review $finish\n");
     let mut target = thread_start_target();
     target.provider_instance_id = Some("claude-private".into());
     target.model = Some("claude-sonnet-5-5".into());

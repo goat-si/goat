@@ -3294,14 +3294,12 @@ impl Inner {
     /// `ClaudeAdapterV2.attachments`).
     async fn content(&self, inputs: &[EngineInput]) -> Result<Value, String> {
         let snapshot = inputs.iter().find_map(|input| input.native_skills.clone());
-        if inputs
-            .iter()
-            .any(|input| input.authored_text.is_some() && input.native_skills.is_none())
-        {
-            return Err("Claude skill inventory is unavailable".into());
-        }
         let skills = snapshot.as_ref().map(|s| s.0.as_slice()).unwrap_or(&[]);
-        let dispatch = crate::skill_dispatch::dispatch(inputs, skills)?;
+        let dispatch = if snapshot.is_some() {
+            crate::skill_dispatch::dispatch(inputs, skills)?
+        } else {
+            None
+        };
         let mut text = inputs
             .iter()
             .map(|input| input.text.as_str())

@@ -23,28 +23,14 @@ pub fn dispatch(
         combined.push_str(&input.text);
         if let Some(range) = range {
             let authored = &input.text[range.clone()];
-            let mut index = 0;
-            for token in authored.split_inclusive(char::is_whitespace) {
-                let word = token.trim_end_matches(char::is_whitespace);
-                if let Some(name) = word.strip_prefix('$') {
-                    if name
-                        .chars()
-                        .next()
-                        .is_some_and(|c| c.is_ascii_alphanumeric())
-                        && name.chars().any(|c| c.is_ascii_alphabetic())
-                        && name
-                            .chars()
-                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '-'))
-                        && let Some(skill) = available.get(name)
-                    {
-                        mentions.push((
-                            offset + range.start + index,
-                            offset + range.start + index + word.len(),
-                            *skill,
-                        ));
-                    }
+            for (token, name) in goat2_engine_api::native_skill_mentions(authored) {
+                if let Some(skill) = available.get(name) {
+                    mentions.push((
+                        offset + range.start + token.start,
+                        offset + range.start + token.end,
+                        *skill,
+                    ));
                 }
-                index += token.len();
             }
         }
     }

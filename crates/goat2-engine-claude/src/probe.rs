@@ -357,13 +357,22 @@ fn env_value(options: &LaunchOptions, key: &str) -> Option<String> {
     std::env::var(key).ok()
 }
 
+fn selected_home(home: Option<String>, user_profile: Option<String>) -> Option<std::path::PathBuf> {
+    home.filter(|v| !v.is_empty())
+        .or_else(|| user_profile.filter(|v| !v.is_empty()))
+        .map(Into::into)
+}
+
 /// Discover using the same selected instance environment as the CLI. Keep private config
 /// paths out of the catalog, including paths named in skill metadata.
 pub(crate) fn skill_discovery_options(
     options: &LaunchOptions,
     cwd: Option<&std::path::Path>,
 ) -> Option<crate::skills::DiscoveryOptions> {
-    let home = std::path::PathBuf::from(env_value(options, "HOME")?);
+    let home = selected_home(
+        env_value(options, "HOME"),
+        env_value(options, "USERPROFILE"),
+    )?;
     let config_override =
         env_value(options, "CLAUDE_CONFIG_DIR").filter(|value| !value.trim().is_empty());
     let base = cwd
@@ -1150,6 +1159,19 @@ pub(crate) async fn probe_with_usage_budget(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selected_home_accepts_windows_profile_without_home() {
+        assert_eq!(
+            selected_home(None, Some("C:/Users/fixture".into())),
+            Some("C:/Users/fixture".into())
+        );
+        assert_eq!(
+            selected_home(Some(String::new()), Some("C:/Users/fixture".into())),
+            Some("C:/Users/fixture".into())
+        );
+        assert_eq!(selected_home(None, None), None);
+    }
 
     #[cfg(unix)]
     #[tokio::test]
