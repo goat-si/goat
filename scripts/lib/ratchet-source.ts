@@ -116,8 +116,32 @@ export function analyzeRustSource(file: string, text: string): RatchetFinding[] 
   if (lines > MAX_FILE_LINES) findings.push({ ratchet: "rust-file-lines-over-1000", file, line: lines, detail: `${lines} lines (> ${MAX_FILE_LINES})` });
   addMatches(findings, file, rustProductionMask(text), /\b(?:todo|unimplemented)\s*!/gu, "rust-unimplemented-macros");
   addMatches(findings, file, rustProductionMask(text, true), PLACEHOLDER, "unwired-stub-placeholders");
+  const hooks: RatchetFinding[] = [];
+  addMatches(hooks, file, rustProductionMask(text), /\bpre_exec\s*\(/gu, "production-pre-exec");
+  findings.push(...hooks.slice(PRE_EXEC_ALLOWLIST[normalizeRepoPath(file)]?.maxMatches ?? 0));
   return findings;
 }
+
+/**
+ * Production Rust files that may keep a `Command::pre_exec` hook, each capped and with its reason. Any hook makes
+ * std fork and exec instead of posix_spawn, and on macOS a fork while another host thread is inside a libSystem
+ * once-initializer aborts the child before exec (goat2-engine-acp `process.rs`). Tests may keep theirs. A lane that
+ * moves one of these files renames its key in the same commit.
+ */
+export const PRE_EXEC_ALLOWLIST: Readonly<Record<string, { readonly maxMatches: number; readonly reason: string }>> = {
+  "crates/goat2-host/src/shell_environment.rs": {
+    maxMatches: 1,
+    reason: "setsid for the login-shell probe: once in main before the runtime; std's setsid also forks on macOS",
+  },
+  "crates/goat2-engine-acp/src/sign_in.rs": {
+    maxMatches: 1,
+    reason: "setsid + TIOCSCTTY for the sign-in terminal, only while a person signs in",
+  },
+  "crates/goat2-engine-claude/src/auth.rs": {
+    maxMatches: 1,
+    reason: "setsid + TIOCSCTTY for the sign-in terminal, only while a person signs in",
+  },
+};
 export function isProductionRust(file: string): boolean {
   return /^crates\/.*\.rs$/u.test(file) && !isTestCode(file) && !/(?:^|\/)tests?\.rs$/u.test(file) && !/(?:^|\/)(?:target|generated|_generated|build|examples|benches)\//u.test(file) && !/(?:_test|_tests|\.test)\.rs$/u.test(file);
 }

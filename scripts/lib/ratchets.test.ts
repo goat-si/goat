@@ -20,3 +20,12 @@ test('placeholder phrases detect literals, JSX and snapshot but not comments or 
   const text = '// coming soon\nconst a = "not available yet";\nconst b = "coming soonish";\nconst c = <X snapshot={null}>coming soon</X>;\nconst d = "snapshot={null}";';
   assert.deepEqual(analyzePlaceholderSource('apps/web/src/a.tsx', text).map(x => x.line), [2, 4, 4]);
 });
+test('pre_exec hooks count in production Rust outside the allowlist cap, never in tests or comments', () => {
+  const hooks = (file: string, text: string) =>
+    analyzeRustSource(file, text).filter(x => x.ratchet === 'production-pre-exec').map(x => x.line);
+  const text = 'cmd.pre_exec(|| Ok(()));\n// cmd.pre_exec(f)\n#[cfg(test)]\nmod tests { fn t() { c.pre_exec(f); } }\ncmd . pre_exec (f);\n';
+  assert.deepEqual(hooks('crates/a/src/lib.rs', text), [1, 5]);
+  assert.deepEqual(hooks('crates/a/tests/spawn.rs', text), []);
+  assert.deepEqual(hooks('crates/goat2-engine-acp/src/sign_in.rs', text), [5]);
+  assert.deepEqual(hooks('crates/goat2-host/src/shell_environment.rs', 'c.pre_exec(f);\n'), []);
+});

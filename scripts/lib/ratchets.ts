@@ -32,6 +32,7 @@ export const RATCHET_IDS = [
   "goat2-host-src-lines",
   "crates-without-layer",
   "crate-layer-violations",
+  "production-pre-exec",
 ] as const;
 
 export type RatchetId = (typeof RATCHET_IDS)[number];
@@ -82,6 +83,8 @@ export const RATCHET_DESCRIPTIONS: Readonly<Record<RatchetId, string>> = {
   "goat2-host-src-lines": "Lines in crates/goat2-host/src: the facade only shrinks while it is split (PART_HOT)",
   "crates-without-layer": "Workspace crates without [package.metadata.goat2] layer (scripts/check-layers.py)",
   "crate-layer-violations": "Crate dependencies on a higher or unlisted same layer (scripts/check-layers.py)",
+  "production-pre-exec":
+    "Command::pre_exec in production Rust outside PRE_EXEC_ALLOWLIST (forces fork on macOS; scripts/lib/ratchet-source.ts)",
 };
 
 const EFFECT_HOOKS = new Set(["useEffect", "useLayoutEffect", "useInsertionEffect"]);
@@ -600,6 +603,7 @@ export function measureRepoRatchets(
     "goat2-host-src-lines": [],
     "crates-without-layer": [],
     "crate-layer-violations": [],
+    "production-pre-exec": [],
   };
 
   for (const file of files) {
