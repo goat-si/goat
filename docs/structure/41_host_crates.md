@@ -33,7 +33,6 @@ flowchart BT
   forge --> worktree
   forge --> secrets
   forge --> assets
-  terminal --> worktree
   terminal --> engines
   facade --> L3
   facade --> L2
@@ -65,6 +64,8 @@ flowchart BT
 | `goat2-host-forge` | 3 | forge (-> worktree, secrets, assets) | - | planned (1c) |
 | `goat2-host-terminal` | 3 | terminal (-> worktree, engines) | - | planned (1c) |
 | `goat2-host` | 6 | facade: core, mcp, ws, cli, bot, control, thread_actions, scheduled_tasks, pen_*, service, server, glue files, 3 bins, `tests/` | src 454k at `513b52078b8`, about 277k after Wave 1c (minus the 177k of the 1c modules) | real |
+| `goat2-host-terminal` | 3 | terminal minus ws.rs (-> engines; terminal/ws.rs, the WebSocket glue, and the tests that need a `Host` stay in the facade) | 5.4k | real (1c, `goat2_hot_1c_terminal`) |
+| `goat2-host` | 6 | facade: core, mcp, ws, cli, bot, control, thread_actions, scheduled_tasks, pen_*, service, server, glue files, 3 bins, `tests/` | about 270k after the split | real |
 
 Wave 2 (design in `docs/lanes/PART_HOT_W2.md`): L1 `goat2-host-mcp-catalog`, L2 `goat2-host-device` and `goat2-host-service`, L3 `goat2-host-mesh`, L4 `goat2-host-ports` (`WsHost`, `McpHost` and the types they name), L5 `goat2-host-core` / `-ws` / `-mcp` / `-cli` (independent of each other), L6 `goat2-host` (server, Pen service, bins, tests).
 

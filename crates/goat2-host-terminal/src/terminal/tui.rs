@@ -6,7 +6,7 @@
 
 pub const LAUNCH_FLAG: &str = "--terminal-tui";
 #[cfg(unix)]
-pub(crate) const LAUNCH_SOCKET: &str = "GOAT2_TERMINAL_LAUNCH_SOCKET";
+pub const LAUNCH_SOCKET: &str = "GOAT2_TERMINAL_LAUNCH_SOCKET";
 
 #[cfg(unix)]
 mod unix {
@@ -34,14 +34,14 @@ mod unix {
     /// own inspector decision. The launcher runs under whichever hc started it, so it never reads that
     /// decision from its own environment; a payload without it (an older host) means no inspector.
     #[derive(serde::Serialize, serde::Deserialize)]
-    pub(crate) struct Payload {
+    pub struct Payload {
         pub args: Vec<OsString>,
         pub env: Vec<(OsString, OsString)>,
         #[serde(default)]
         pub keep_inspector: bool,
     }
 
-    pub(crate) struct Relay {
+    pub struct Relay {
         dir: PathBuf,
         pub socket: PathBuf,
         listener: tokio::net::UnixListener,
@@ -92,11 +92,11 @@ mod unix {
     }
 
     /// Remove this user's relay directories that outlived any hand-off (the host died in one).
-    pub(crate) fn sweep_stale_relays() {
+    pub fn sweep_stale_relays() {
         sweep_relays_in(Path::new("/tmp"), STALE_AFTER);
     }
 
-    pub(crate) fn sweep_relays_in(root: &Path, older_than: Duration) {
+    pub fn sweep_relays_in(root: &Path, older_than: Duration) {
         use std::os::unix::fs::MetadataExt;
         let Ok(entries) = std::fs::read_dir(root) else {
             return;
@@ -138,7 +138,7 @@ mod unix {
     /// The CLI's command from the relay payload and the terminal's own variables. No Node inspector
     /// in its argv or environment unless the host that sent the payload allowed one
     /// (goat2_engine_api::node_inspector); nothing here reads this process's environment.
-    pub(crate) fn cli_command(
+    pub fn cli_command(
         program: &OsStr,
         payload: Payload,
         terminal: impl Iterator<Item = (OsString, OsString)>,
@@ -242,13 +242,13 @@ mod unix {
     }
 }
 
-#[cfg(all(unix, test))]
-pub(crate) use unix::Payload;
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub use unix::Payload;
 #[cfg(unix)]
-pub(crate) use unix::Relay;
+pub use unix::Relay;
 #[cfg(unix)]
 pub use unix::exec;
-#[cfg(all(unix, test))]
-pub(crate) use unix::sweep_relays_in;
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub use unix::sweep_relays_in;
 #[cfg(unix)]
-pub(crate) use unix::sweep_stale_relays;
+pub use unix::sweep_stale_relays;

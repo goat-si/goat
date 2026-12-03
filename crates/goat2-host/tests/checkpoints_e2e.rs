@@ -28,7 +28,7 @@ mod tui {
 }
 #[cfg(unix)]
 #[allow(dead_code)]
-#[path = "../src/terminal/fake_core.rs"]
+#[path = "../../goat2-host-terminal/src/terminal/fake_core.rs"]
 mod fake_core;
 
 #[cfg(unix)]

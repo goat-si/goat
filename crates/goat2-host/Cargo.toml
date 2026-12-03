@@ -150,6 +150,8 @@ goat2-host-core = { workspace = true, features = ["test-support"] }
 goat2-host-ws = { workspace = true, features = ["test-support"] }
 goat2-host-mcp = { workspace = true, features = ["test-support"] }
 goat2-host-cli = { workspace = true, features = ["test-support"] }
+# The fake herdr-core and the TUI launcher hook used by the facade's terminal, ws, core and worktree tests.
+goat2-host-terminal = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 jsonschema.workspace = true
 tempfile.workspace = true

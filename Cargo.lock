@@ -1744,6 +1744,18 @@ dependencies = [
 [[package]]
 name = "goat2-host-terminal"
 version = "0.0.0"
+dependencies = [
+ "goat2-engine-api",
+ "goat2-host-engines",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "uuid",
+]
 
 [[package]]
 name = "goat2-host-testkit"

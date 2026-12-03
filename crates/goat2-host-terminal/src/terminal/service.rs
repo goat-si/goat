@@ -31,7 +31,7 @@ use super::paths;
 
 pub const LABEL_THREAD: &str = "goat2.thread";
 pub const LABEL_DATA: &str = "goat2.data";
-pub(crate) const LABEL_ROLE: &str = "goat2.role";
+pub const LABEL_ROLE: &str = "goat2.role";
 /// Opener identity for an agent-opened terminal (`thread:<threadId>`): only that opener may
 /// mutate the terminal via MCP; person-opened drawer and TUI terminals leave this label absent.
 pub const LABEL_AGENT_OWNER: &str = "goat2.agent_owner";
@@ -453,7 +453,7 @@ const ID_SYMBOLS: &[u8] = b"0123456789bcdfghjkmnpqrstvwxyz";
 
 /// `t7`, or `machine/t7` for a terminal on a machine the core added. Names are refused: the core lets a
 /// later terminal take a name, so only an id pins one terminal.
-pub(crate) fn check_address(address: &str) -> Result<(), TerminalError> {
+pub fn check_address(address: &str) -> Result<(), TerminalError> {
     let (machine, local) = match address.split_once('/') {
         None => (None, address),
         Some((machine, local)) => (Some(machine), local),
@@ -531,19 +531,19 @@ impl TerminalService {
         }
     }
 
-    pub(crate) fn data_dir(&self) -> &std::path::Path {
+    pub fn data_dir(&self) -> &std::path::Path {
         &self.config.data_dir
     }
 
     /// Tests run the real goat2-host binary as the launcher (their own executable is the test
     /// harness).
-    #[cfg(test)]
-    pub(crate) fn set_launcher(&mut self, launcher: PathBuf) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_launcher(&mut self, launcher: PathBuf) {
         self.launcher = Some(launcher);
     }
 
     /// Changes after this call whenever one of this host's terminals may have finished.
-    pub(crate) fn watch_finished(&self) -> tokio::sync::watch::Receiver<u64> {
+    pub fn watch_finished(&self) -> tokio::sync::watch::Receiver<u64> {
         self.finished.subscribe()
     }
 
@@ -725,7 +725,7 @@ impl TerminalService {
 
     /// Serialized by the thread actor with engine admission. The marker survives a host restart
     /// and keeps admission fenced if hc's daemon is down while its holder still runs the CLI.
-    pub(crate) async fn tui_holds(&self, thread_id: &str) -> Result<bool, TerminalError> {
+    pub async fn tui_holds(&self, thread_id: &str) -> Result<bool, TerminalError> {
         let marker = self.tui_marker(thread_id);
         if !tokio::fs::try_exists(&marker)
             .await
@@ -755,7 +755,7 @@ impl TerminalService {
     }
 
     /// Called only from the thread actor, after the idle engine has shut down.
-    pub(crate) async fn open_tui(
+    pub async fn open_tui(
         &self,
         thread_id: &str,
         cwd: &str,
@@ -1809,7 +1809,7 @@ impl TerminalService {
 /// ancestor when the folder or a child directory was already deleted) and resolves `.` / `..`
 /// components on any non-existent suffix so component-wise `Path::starts_with` works across
 /// symlinked roots without ever matching sibling prefixes like `/foo/bar-baz` against `/foo/bar`.
-pub(crate) fn normalize_path_for_match(path: &Path) -> PathBuf {
+pub fn normalize_path_for_match(path: &Path) -> PathBuf {
     if let Ok(canon) = std::fs::canonicalize(path) {
         return canon;
     }
@@ -1851,7 +1851,7 @@ fn cwd_within_normalized(cwd: &str, norm_root: &Path) -> bool {
 
 /// True when `candidate` is equal to or strictly inside `root` by path component boundary.
 #[cfg(test)]
-pub(crate) fn path_within(candidate: &Path, root: &Path) -> bool {
+pub fn path_within(candidate: &Path, root: &Path) -> bool {
     if candidate.as_os_str().is_empty() || root.as_os_str().is_empty() {
         return false;
     }

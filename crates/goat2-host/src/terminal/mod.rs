@@ -1,32 +1,15 @@
-//! Terminals for the drawer and panel tabs (lane P3-T).
+//! Moved to goat2-host-terminal (PART_HOT Wave 1c); `crate::terminal::...` keeps resolving.
 //!
-//! GOAT 2 runs no PTY itself: terminals live in herdr-core (`hc`, Apache-2.0), which keeps them alive
-//! across host and app restarts (decision "CLI runner", PRD part3/stack.md #4). The host talks to the
-//! machine's core over its local socket ([`client`]), lists, attaches and closes only terminals that carry
-//! its own labels ([`service`]), and keeps one bounded replay buffer per attached terminal
-//! ([`history`], port of GOAT v1 `BoundedTerminalHistory.ts`) to fan output out to UI subscribers.
+//! `ws.rs` (the WebSocket handlers) reaches up into the thread host and `crate::ws`, so it stays in
+//! the facade at its old path (PART_HOT sections 2 and 4).
 
-pub mod client;
-pub mod frame;
-pub mod history;
-pub mod paths;
-pub mod service;
-pub mod tui;
+pub use goat2_host_terminal::*;
+
 pub(crate) mod ws;
 
+// Terminal tests that need the facade (a whole `Host`, core, the store, engines or `ws`), split out of
+// `terminal/tests.rs` when the rest moved, and the TUI tests, which drive a whole `Host`.
 #[cfg(all(test, unix))]
-pub(crate) mod fake_core;
-#[cfg(all(test, unix))]
-mod tests;
+mod host_tests;
 #[cfg(all(test, unix))]
 mod tui_tests;
-
-pub use client::{HcClient, HcError, StreamEvent};
-pub use history::{BoundedHistory, HistoryRead};
-pub use service::{
-    LABEL_AGENT_OWNER, LABEL_DATA, LABEL_THREAD, TerminalConfig, TerminalError, TerminalEvent,
-    TerminalInfo, TerminalService,
-};
-
-/// The herdr-core release GOAT 2 is built and tested against (lane G bundles this version).
-pub const HC_PINNED_VERSION: &str = "0.1.22";
