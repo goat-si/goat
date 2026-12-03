@@ -3310,6 +3310,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "binary": {
+          "description": "True when git `--numstat` reported `-` instead of line counts.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "changeType": {
           "type": [
             "string",

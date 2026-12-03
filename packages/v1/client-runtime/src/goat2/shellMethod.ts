@@ -181,6 +181,7 @@ const projectCard = (
   return {
     ...projected,
     remoteMachine: machine,
+    ...(card.openAsks !== undefined ? { remoteOpenAsks: card.openAsks } : {}),
     // needsYou names only the newest request; openAsks also finds older requests.
     // Peers predating openAsks expose only the newest request kind.
     ...(!card.fenced && ((card.openAsks ?? 0) > 0 || (card.openAsks === undefined &&

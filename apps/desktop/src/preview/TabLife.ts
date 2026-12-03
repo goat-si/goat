@@ -50,6 +50,7 @@ export type OpenLinkListener = (event: DesktopPreviewOpenLinkEvent) => void;
 interface ManagedListeners {
   readonly attachmentId: symbol;
   readonly cancelFaviconCapture: () => void;
+  readonly armSlowLoading: () => void;
   readonly dispose: () => void;
   readonly webContents: Electron.WebContents;
 }
@@ -247,7 +248,6 @@ export const createTabLife = (deps: {
     let detachInput: (() => void) | undefined;
     let documentId = 0;
     let rendererUnresponsive = false;
-    let loadingTimedOut = false;
     let loadingTimer: unknown;
     const clearLoadingTimer = () => {
       if (loadingTimer !== undefined) port.clearTimeout(loadingTimer);
@@ -256,22 +256,27 @@ export const createTabLife = (deps: {
     const publishResponsiveness = () => {
       const current = store.get().get(tabId);
       if (!current || current.webContentsId !== wc.id || port.fromId(wc.id) !== wc || wc.isDestroyed()) return;
-      const unresponsive = rendererUnresponsive || loadingTimedOut;
-      if (current.unresponsive !== unresponsive) store.update(tabId, { unresponsive });
+      if (current.unresponsive !== rendererUnresponsive) store.update(tabId, { unresponsive: rendererUnresponsive });
+    };
+    const publishSlowLoading = (slowLoading: boolean) => {
+      const current = store.get().get(tabId);
+      if (!current || current.webContentsId !== wc.id || port.fromId(wc.id) !== wc || wc.isDestroyed()) return;
+      if (current.slowLoading !== slowLoading) store.update(tabId, { slowLoading });
     };
     const onUnresponsive = () => { rendererUnresponsive = true; publishResponsiveness(); };
     const onResponsive = () => { rendererUnresponsive = false; publishResponsiveness(); };
-    const onLoadingStart = () => {
+    const armSlowLoading = () => {
       clearLoadingTimer();
-      loadingTimedOut = false;
-      publishResponsiveness();
-      loadingTimer = port.setTimeout(() => { loadingTimer = undefined; loadingTimedOut = true; publishResponsiveness(); }, 30_000);
+      publishSlowLoading(false);
+      loadingTimer = port.setTimeout(() => { loadingTimer = undefined; publishSlowLoading(true); }, 10_000);
+    };
+    const onLoadingStart = () => {
+      armSlowLoading();
       sync();
     };
     const onLoadingStop = () => {
       clearLoadingTimer();
-      loadingTimedOut = false;
-      publishResponsiveness();
+      publishSlowLoading(false);
       sync();
     };
     let nextRequestId = 0;
@@ -484,7 +489,7 @@ export const createTabLife = (deps: {
       dispose();
       throw error;
     }
-    attached.set(wc.id, { attachmentId, cancelFaviconCapture, dispose, webContents: wc });
+    attached.set(wc.id, { attachmentId, cancelFaviconCapture, armSlowLoading, dispose, webContents: wc });
   };
 
   const createTabUnlocked = (tabId: string, defaults?: DesktopPreviewTabDefaults): PreviewTabState => {
@@ -508,6 +513,7 @@ export const createTabLife = (deps: {
         capturing: false,
         unresponsive: false,
         downloading: false,
+        slowLoading: false,
         updatedAt: store.nowIso(),
       };
       store.set(tabId, state);
@@ -544,6 +550,7 @@ export const createTabLife = (deps: {
       capturing: false,
       unresponsive: false,
       downloading: false,
+      slowLoading: false,
       updatedAt: store.nowIso(),
     };
     store.emit(tabId, closed);
@@ -706,6 +713,7 @@ export const createTabLife = (deps: {
       audible: attachedAudible,
       unresponsive: false,
       downloading: (activeDownloadCounts.get(webContentsId) ?? 0) > 0,
+      slowLoading: false,
       updatedAt: store.nowIso(),
     };
     store.set(tabId, registered);
@@ -721,6 +729,9 @@ export const createTabLife = (deps: {
     // Ownership checks dropped pre-attach audibility events; reconcile through the event path.
     syncTabAudible(tabId, wc, readAudible());
     const latestNavStatus = store.get().get(tabId)?.navStatus;
+    if (latestNavStatus?.kind === "Loading" || wc.isLoadingMainFrame()) {
+      attached.get(webContentsId)?.armSlowLoading();
+    }
     if (
       pendingUrl &&
       latestNavStatus?.kind === "Loading" &&
@@ -843,6 +854,7 @@ export const createTabLife = (deps: {
       capturing: current?.capturing ?? false,
       ...(current?.unresponsive !== undefined ? { unresponsive: current.unresponsive } : {}),
       ...(current?.downloading !== undefined ? { downloading: current.downloading } : {}),
+      slowLoading: false,
       ...(current?.favicon ? { favicon: current.favicon } : {}),
       updatedAt: store.nowIso(),
     };

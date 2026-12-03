@@ -150,6 +150,7 @@ export function HostedBrowserWebview(props: {
   const [webviewGeneration, setWebviewGeneration] = useState(0);
   const [registeredGuestId, setRegisteredGuestId] = useState<number | null>(null);
   const [stalledGuestId, setStalledGuestId] = useState<number | null>(null);
+  const [slowGuest, setSlowGuest] = useState<{ id: number; host: string } | null>(null);
   const [recoverySrc, setRecoverySrc] = useState(initialSrc);
   const active = presentation.visible && presentation.rect !== null;
   const latestHibernate = useRef({ requested: false, version: 0 });
@@ -195,6 +196,7 @@ export function HostedBrowserWebview(props: {
   const reportedShown = useEffectEvent(() => serverDriven && shown);
   const remountCrashedWebview = useEffectEvent(() => {
     setStalledGuestId(null);
+    setSlowGuest(null);
     setRegisteredGuestId(null);
     setRecoverySrc(initialUrl ?? initialSrc);
     setWebviewGeneration((generation) => generation + 1);
@@ -205,6 +207,11 @@ export function HostedBrowserWebview(props: {
     return previewBridge.onStateChange((id, state) => {
       if (id !== runtimeTabId || state.webContentsId !== registeredGuestId) return;
       setStalledGuestId(state.unresponsive === true ? registeredGuestId : null);
+      let host = "";
+      if (state.navStatus.kind !== "Idle") {
+        try { host = new URL(state.navStatus.url).host; } catch { host = state.navStatus.url; }
+      }
+      setSlowGuest(state.slowLoading === true ? { id: registeredGuestId, host } : null);
     });
   }, [runtimeTabId, registeredGuestId]);
 
@@ -468,6 +475,16 @@ export function HostedBrowserWebview(props: {
             >
               {t("browser.preview.stallReload")}
             </button>
+          </div>
+        ) : null}
+        {active && stalledGuestId !== registeredGuestId && slowGuest?.id === registeredGuestId ? (
+          <div data-preview-slow-loading role="status" className="absolute inset-x-0 top-0 z-40 flex items-center gap-2 border-b border-border/70 bg-background/95 px-3 py-2 text-xs text-muted-foreground">
+            <span className="min-w-0 flex-1 truncate">{t("browser.preview.slowLoading", { host: slowGuest.host })}</span>
+            {previewBridge?.stopLoading ? (
+              <button type="button" className="shrink-0 rounded-md px-2 py-1 text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring" onClick={() => { void previewBridge?.stopLoading?.(runtimeTabId).catch(() => undefined); }}>
+                {t("browser.preview.stopLoading")}
+              </button>
+            ) : null}
           </div>
         ) : null}
         {deviceToolbarVisible && effectiveViewport._tag !== "fill" ? (

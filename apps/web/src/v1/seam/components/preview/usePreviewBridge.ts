@@ -102,6 +102,7 @@ export function projectDesktopState(state: DesktopPreviewTabState): DesktopPrevi
     downloading: state.downloading === true,
     controller: state.controller,
     unresponsive: state.unresponsive === true,
+    slowLoading: state.slowLoading === true,
     responsivenessKnown: typeof state.unresponsive === "boolean",
     capturing: state.capturing === true,
     captureKnown: typeof state.capturing === "boolean",

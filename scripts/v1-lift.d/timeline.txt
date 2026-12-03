@@ -170,4 +170,4 @@ packages/client-runtime/src/state/threadWorkflows.ts
 apps/web/src/hooks/useIncrementalTimelineEntries.ts
 # L5 a0364d2e17c (owner 2026-12-03 changed-files card, review APPROVE 5a1c255bc): transitive lifts with recorded adaptations
 adapted:apps/web/src/sessionRevert.ts dbca92a31abcccc2f7d9d75122f7fa5e99da8fa0b85dcb24583b89aa36c54ea1  # GOAT 2: revert mapping skips unresolved summaries (checkpointTurnCount -1); type narrowed for optional stats
-adapted:apps/web/src/types.ts e07d89f3adbe81cae5ee6f45aa141640102e9c7d2175d102262f82fbfb9d16b8  # GOAT 2: TurnDiffFileChange/turn totals additions and deletions optional so unknown stats stay unknown (no fabricated zeros)
+adapted:apps/web/src/types.ts 326e0022383c230af0921ac47556f77f69988ba3750dcd9c1ab9a253f572b648  # GOAT 2: TurnDiffFileChange/turn totals additions and deletions optional so unknown stats stay unknown (no fabricated zeros)
