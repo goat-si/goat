@@ -476,7 +476,7 @@ export function buildThreadMentionItems(
         kind: "thread",
         category: "Threads",
         threadId: card.id,
-        ...(card.machine ? { host: card.machine.nodeId } : {}),
+        ...(card.machine ? { host: card.machine.nodeId, machine: card.machine } : {}),
         title,
         label: title,
         description: card.machine ? `Thread · ${card.machine.name.trim() || card.machine.nodeId}` : cwdBase || "Thread",

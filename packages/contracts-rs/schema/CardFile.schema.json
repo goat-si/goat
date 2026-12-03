@@ -706,6 +706,10 @@
               "const": "thread",
               "type": "string"
             },
+            "machine": {
+              "$ref": "#/$defs/MachineRef",
+              "description": "Origin machine of a remote mentioned thread (same [`crate::MachineRef`] identity carried\nby remote `ThreadCard`s since L1 S2). Absent for local threads; additive so older hosts\nignore it cleanly."
+            },
             "mentionId": {
               "type": "string"
             },

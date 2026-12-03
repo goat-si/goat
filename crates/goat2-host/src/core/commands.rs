@@ -7464,6 +7464,9 @@ impl WsHost for Host {
     fn serves_secrets(&self) -> bool {
         Host::serves_secrets(self)
     }
+    fn serves_remote_thread_context(&self) -> bool {
+        true
+    }
     fn memory(&self) -> Option<Arc<crate::memory::MemoryService>> {
         Some(self.inner.memory.clone())
     }

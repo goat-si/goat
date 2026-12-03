@@ -3605,3 +3605,332 @@ async fn thread_wait_on_launched_thread_suppresses_duplicate_completion_wake() {
 
     peer_a.host.shutdown().await;
 }
+
+#[tokio::test]
+async fn remote_thread_context_reads_remote_same_id_thread_and_fails_closed() {
+    let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+
+    let dialer_a = LoopbackMeshDialer::new("peer-a", "MacBook Pro");
+    dialer_a.register("peer-b", "peer-b", peer_b.streams.clone());
+    peer_a.host.set_peer_dialer(dialer_a.clone());
+
+    let dialer_b = LoopbackMeshDialer::new("peer-b", "Mac Studio");
+    dialer_b.register("peer-a", "peer-a", peer_a.streams.clone());
+    peer_b.host.set_peer_dialer(dialer_b);
+
+    // Seed threads with the EXACT SAME ThreadId ("t-shared-ctx") on BOTH hosts.
+    let shared_id = ThreadId::new("t-shared-ctx");
+    let seed_engine = goat2_contracts::EngineConfig {
+        provider_instance_id: "codex".into(),
+        model_selection: ModelSelection {
+            instance_id: "codex".into(),
+            model: "gpt-6.1-terra".into(),
+            options: None,
+        },
+        runtime_mode: RuntimeMode::Auto,
+        interaction_mode: None,
+        cwd: "/tmp".into(),
+    };
+    let seed_thread = |host: &Host, title: &str, user_text: &str, assistant_text: &str| {
+        host.store()
+            .create(
+                &shared_id,
+                goat2_contracts::ThreadCreated {
+                    kind: ThreadKind::User,
+                    title: title.into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine: seed_engine.clone(),
+                    follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                },
+            )
+            .unwrap();
+        host.store()
+            .append(
+                &shared_id,
+                vec![
+                    LogEvent::InputAccepted(goat2_contracts::InputAccepted {
+                        input_id: goat2_contracts::InputId::new("in-1"),
+                        client_request_id: "cr-seed-1".into(),
+                        from: InputSource::User,
+                        created_by: Some(goat2_contracts::Actor::User),
+                        sender_thread_id: None,
+                        creation_source: None,
+                        kind: None,
+                        source: None,
+                        request_hash: None,
+                        starts_run: true,
+                        mode: InputMode::Followup,
+                        text: user_text.into(),
+                        attachments: Vec::new(),
+                        context_records: Vec::new(),
+                    }),
+                    LogEvent::ItemCompleted(Box::new(goat2_contracts::ItemCompleted {
+                        run_id: RunId::new("run-seed-1"),
+                        engine_locator: None,
+                        blob: None,
+                        item: goat2_contracts::TurnItem {
+                            id: goat2_contracts::ItemId::new("item-ans-1"),
+                            thread_id: shared_id.clone(),
+                            run_id: Some(RunId::new("run-seed-1")),
+                            provider_thread_id: None,
+                            provider_turn_id: None,
+                            native_item_ref: None,
+                            parent_item_id: None,
+                            ordinal: 1,
+                            status: goat2_contracts::TurnItemStatus::Completed,
+                            title: None,
+                            started_at: None,
+                            completed_at: None,
+                            updated_at: "2026-12-03T00:00:00Z".into(),
+                            body: goat2_contracts::TurnItemBody::AssistantMessage {
+                                phase: None,
+                                delivery: None,
+                                message_id: goat2_contracts::MessageId::new("msg-ans-1"),
+                                text: assistant_text.into(),
+                                attachments: None,
+                                streaming: false,
+                            },
+                        },
+                    })),
+                ],
+            )
+            .unwrap();
+    };
+    seed_thread(
+        &peer_a.host,
+        "Local thread on MacBook Pro",
+        "Local question",
+        "LOCAL SECRET ON MACBOOK PRO",
+    );
+    seed_thread(
+        &peer_b.host,
+        "Remote deploy on Mac Studio",
+        "Check Studio deploy",
+        "REMOTE RELEASE VERIFIED ON MAC STUDIO",
+    );
+
+    let start_with_records =
+        |req_id: &str,
+         cr_id: &str,
+         text: &str,
+         records: Vec<goat2_contracts::ComposerContextRecord>| {
+            ClientFrame::StartThread {
+                attachments: None,
+                machine: None,
+                req_id: req_id.into(),
+                client_request_id: cr_id.into(),
+                kind: ThreadKind::User,
+                title: Some(req_id.into()),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                model_selection: Some(ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "gpt-6.1-terra".into(),
+                    options: None,
+                }),
+                runtime_mode: Some(RuntimeMode::Auto),
+                interaction_mode: None,
+                cwd: Some("/tmp".into()),
+                text: Some(text.into()),
+                mode: None,
+                workspace_strategy: None,
+                project_id: None,
+                context_records: Some(records),
+            }
+        };
+
+    let wait_for_prompt = |fake: &FakeEngine, tid: &ThreadId| {
+        let fake = fake.clone();
+        let tid = tid.clone();
+        async move {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Some(texts) = fake.calls().into_iter().find_map(|c| match c {
+                    FakeCall::Turn {
+                        thread_id, texts, ..
+                    } if thread_id == tid => Some(texts),
+                    _ => None,
+                }) {
+                    return texts.join("\n");
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out waiting for Turn on {tid}"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    };
+
+    let remote_record = goat2_contracts::ComposerContextRecord::Thread {
+        mention_id: "thread_1".into(),
+        thread_id: shared_id.as_str().to_owned(),
+        title: Some("Remote deploy on Mac Studio".into()),
+        machine: Some(MachineRef {
+            node_id: "peer-b".into(),
+            name: "Mac Studio".into(),
+        }),
+    };
+
+    // 1. Full peer: agent gets the remote thread's content labelled with Mac Studio, NEVER local.
+    let tid_full = peer_a
+        .host
+        .command(start_with_records(
+            "ctx-full",
+            "cr-ctx-full",
+            "Summarize [Thread: Remote deploy on Mac Studio](thread:peer-b:t-shared-ctx)",
+            vec![remote_record.clone()],
+        ))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let prompt_full = wait_for_prompt(&peer_a.fake, &tid_full).await;
+    assert!(
+        prompt_full.contains("machineNodeId=\"peer-b\""),
+        "{prompt_full}"
+    );
+    assert!(
+        prompt_full.contains("machineName=\"Mac Studio\""),
+        "{prompt_full}"
+    );
+    assert!(
+        prompt_full.contains("[Remote thread on Mac Studio]"),
+        "{prompt_full}"
+    );
+    assert!(prompt_full.contains("Check Studio deploy"), "{prompt_full}");
+    assert!(
+        prompt_full.contains("REMOTE RELEASE VERIFIED ON MAC STUDIO"),
+        "{prompt_full}"
+    );
+    assert!(
+        !prompt_full.contains("LOCAL SECRET ON MACBOOK PRO"),
+        "remote mention must never leak local same-id thread: {prompt_full}"
+    );
+    // Stored InputAccepted preserves machine on context_records without mutating text, and
+    // remote thread mentions explicitly produce zero local screen binding hints.
+    let stored_lines = peer_a.host.store().read_after(&tid_full, 0).unwrap();
+    let accepted = stored_lines
+        .iter()
+        .find_map(|l| match &l.event {
+            LogEvent::InputAccepted(a) if a.client_request_id == "cr-ctx-full" => Some(a),
+            _ => None,
+        })
+        .expect("InputAccepted");
+    assert_eq!(accepted.context_records, vec![remote_record.clone()]);
+    assert!(
+        goat2_host::screen::ScreenBindingHints::from_context_records(&accepted.context_records)
+            .is_empty()
+    );
+    peer_a.fake.finish_turn(&tid_full, "ok");
+
+    // 2. Non-full peer (Worker lacks PeerCapability::RemoteThreads): fail closed, no local fallback.
+    peer_b.access.set_member_role("peer-a", PeerRole::Worker);
+    let tid_nonfull = peer_a
+        .host
+        .command(start_with_records(
+            "ctx-nonfull",
+            "cr-ctx-nonfull",
+            "Read remote thread",
+            vec![remote_record.clone()],
+        ))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let prompt_nonfull = wait_for_prompt(&peer_a.fake, &tid_nonfull).await;
+    assert!(
+        prompt_nonfull.contains("status=\"unavailable\""),
+        "{prompt_nonfull}"
+    );
+    assert!(
+        prompt_nonfull.contains("thread on Mac Studio could not be read:"),
+        "{prompt_nonfull}"
+    );
+    assert!(
+        !prompt_nonfull.contains("LOCAL SECRET ON MACBOOK PRO"),
+        "{prompt_nonfull}"
+    );
+    assert!(
+        !prompt_nonfull.contains("REMOTE RELEASE VERIFIED ON MAC STUDIO"),
+        "{prompt_nonfull}"
+    );
+    peer_a.fake.finish_turn(&tid_nonfull, "ok");
+
+    // 3. Unreachable peer: fail closed with visible note, never falls back to local same-id thread.
+    dialer_a.unregister("peer-b");
+    let tid_offline = peer_a
+        .host
+        .command(start_with_records(
+            "ctx-offline",
+            "cr-ctx-offline",
+            "Read offline remote thread",
+            vec![remote_record],
+        ))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let prompt_offline = wait_for_prompt(&peer_a.fake, &tid_offline).await;
+    assert!(
+        prompt_offline.contains("status=\"unavailable\""),
+        "{prompt_offline}"
+    );
+    assert!(
+        prompt_offline.contains("thread on Mac Studio could not be read:"),
+        "{prompt_offline}"
+    );
+    assert!(
+        !prompt_offline.contains("LOCAL SECRET ON MACBOOK PRO"),
+        "{prompt_offline}"
+    );
+    peer_a.fake.finish_turn(&tid_offline, "ok");
+
+    // 4. Local record (machine: None) keeps today's local behavior unchanged.
+    let local_record = goat2_contracts::ComposerContextRecord::Thread {
+        mention_id: "thread_local".into(),
+        thread_id: shared_id.as_str().to_owned(),
+        title: Some("Local thread on MacBook Pro".into()),
+        machine: None,
+    };
+    let tid_local = peer_a
+        .host
+        .command(start_with_records(
+            "ctx-local",
+            "cr-ctx-local",
+            "Read local thread",
+            vec![local_record],
+        ))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let prompt_local = wait_for_prompt(&peer_a.fake, &tid_local).await;
+    assert!(
+        prompt_local.contains(
+            "<context kind=\"thread\" mentionId=\"thread_local\" threadId=\"t-shared-ctx\" title=\"Local thread on MacBook Pro\" />"
+        ),
+        "{prompt_local}"
+    );
+    assert!(
+        !prompt_local.contains("status=\"unavailable\""),
+        "{prompt_local}"
+    );
+    peer_a.fake.finish_turn(&tid_local, "ok");
+
+    peer_a.host.shutdown().await;
+    peer_b.host.shutdown().await;
+    peer_a.server.abort();
+    peer_b.server.abort();
+}

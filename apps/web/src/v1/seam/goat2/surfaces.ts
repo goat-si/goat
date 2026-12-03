@@ -193,9 +193,9 @@ export { resolveHostThreadSearcher } from "./palette/search.ts";
 export const usePublishHostProjects: typeof Api.usePublishHostProjects = usePublishProjects;
 export const useNewThreadTarget: typeof Api.useNewThreadTarget = useNewTarget;
 export const V1ThreadComposer: typeof Api.V1ThreadComposer = ThreadComposer;
-export const createV1ThreadChipInsertion: typeof Api.createV1ThreadChipInsertion = (threadId, title, host) => ({
+export const createV1ThreadChipInsertion: typeof Api.createV1ThreadChipInsertion = (threadId, title, machineOrHost) => ({
   type: "composer-thread",
-  attrs: createThreadChipAttrs(threadId, title, host),
+  attrs: createThreadChipAttrs(threadId, title, machineOrHost),
 });
 export const expandV1CapabilityChipsForSend: typeof Api.expandV1CapabilityChipsForSend =
   expandCapabilityChipsForSend;

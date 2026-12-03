@@ -107,7 +107,7 @@ it("serves and unsubscribes live host status", async () => {
   await new Promise((resolve) => setTimeout(resolve, 5));
   host.send({ type: "subscribe_host_status", subId: "s" });
   await new Promise((resolve) => setTimeout(resolve, 5));
-  expect(frames).toContainEqual({ type: "host_status", subId: "s", pressure: { level: "ok", since: "2026-01-01T00:00:00Z", reasons: [], loadPerCore: null, eventLoopDelayMs: null }, disk: { level: "ok", since: "2026-01-01T00:00:00Z", availableBytes: 0, totalBytes: 0 }, admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null }, appearanceSync: true });
+  expect(frames).toContainEqual({ type: "host_status", subId: "s", pressure: { level: "ok", since: "2026-01-01T00:00:00Z", reasons: [], loadPerCore: null, eventLoopDelayMs: null }, disk: { level: "ok", since: "2026-01-01T00:00:00Z", availableBytes: 0, totalBytes: 0 }, admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null }, appearanceSync: true, remoteThreadContext: true });
   const status = frames.find((frame) => frame.type === "host_status");
   expect(status).toBeDefined();
   if (!status) throw new Error("missing host status");

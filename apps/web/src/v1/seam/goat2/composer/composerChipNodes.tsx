@@ -25,6 +25,7 @@ import {
 } from "../../../components/solar";
 import { serializeComposerFileLink } from "../../../packages/shared/src/composerTrigger.ts";
 import { cn } from "../../../lib/utils";
+import type { MachineRef } from "@goat2/contracts-rs";
 import { buildNativeAppIconRef, NativeAppLogo } from "../../assets/NativeAppLogo.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 
@@ -109,6 +110,7 @@ export interface TabChipAttrs {
 export interface ThreadChipAttrs {
   readonly threadId: string;
   readonly host?: string | undefined;
+  readonly machineName?: string | undefined;
   readonly title: string;
   readonly source: string;
 }
@@ -216,22 +218,26 @@ export function formatThreadChipMarkdown(
   const safeTitle = escapeReadableLinkLabel(displayTitle);
   const safeId = encodeURIComponent(threadId.trim());
   const remoteHost = normalizeRemoteHost(host);
-  if (remoteHost) {
-    return `[Thread: ${safeTitle}](thread:${encodeURIComponent(remoteHost)}:${safeId})`;
-  }
-  return `[Thread: ${safeTitle}](thread:${safeId})`;
+  return remoteHost
+    ? `[Thread: ${safeTitle}](thread:${encodeURIComponent(remoteHost)}:${safeId})`
+    : `[Thread: ${safeTitle}](thread:${safeId})`;
 }
 
 export function createThreadChipAttrs(
   threadId: string,
   title: string,
-  host?: string | null,
+  machineOrHost?: MachineRef | string | null,
 ): ThreadChipAttrs {
   const displayTitle = title.trim().length > 0 ? title.trim() : threadId;
-  const remoteHost = normalizeRemoteHost(host);
+  const rawHost = typeof machineOrHost === "string" ? machineOrHost : machineOrHost?.nodeId;
+  const remoteHost = normalizeRemoteHost(rawHost);
+  const rawMachineName =
+    typeof machineOrHost === "object" && machineOrHost !== null ? machineOrHost.name.trim() : "";
+  const machineName = remoteHost ? rawMachineName || remoteHost : undefined;
   return {
     threadId: threadId.trim(),
     ...(remoteHost ? { host: remoteHost } : {}),
+    ...(machineName ? { machineName } : {}),
     title: displayTitle,
     source: formatThreadChipMarkdown(threadId, displayTitle, remoteHost),
   };
@@ -640,6 +646,7 @@ export const ComposerThreadExtension = Node.create({
     return {
       threadId: { default: "" },
       host: { default: "" },
+      machineName: { default: "" },
       title: { default: "" },
       source: { default: "" },
     };
