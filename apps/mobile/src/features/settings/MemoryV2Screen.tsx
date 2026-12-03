@@ -850,6 +850,9 @@ function MemoryV2ConnectedScreen({
               <Pressable accessibilityRole="button" disabled={undoBusy || removing} onPress={() => { if (undo.queued && !undo.failed) void cancelQueuedUndo(); else void handleUndoRemove(); }} className="min-h-11 justify-center">
                 <Text textRole="footnote" className="font-goat-medium text-foreground">{undo.failed ? gt("Try again") : undo.queued ? gt("Cancel") : gt("Undo")}</Text>
               </Pressable>
+              {undo.queued && undo.failed ? <Pressable accessibilityRole="button" disabled={undoBusy || removing} onPress={() => { void cancelQueuedUndo(); }} className="min-h-11 justify-center">
+                <Text textRole="footnote" className="font-goat-medium text-foreground">{gt("Cancel")}</Text>
+              </Pressable> : null}
             </View>
             {undo.failed ? <Text textRole="footnote" className="text-foreground">{gt("Could not restore this file. Please try again.")}</Text> : null}
             {!undo.queued ? <Text textRole="footnote" className="text-foreground-muted">{gt("To restore it later, open GOAT on {Machine}.", { Machine: deviceLabel || gt("your computer") })}</Text> : null}

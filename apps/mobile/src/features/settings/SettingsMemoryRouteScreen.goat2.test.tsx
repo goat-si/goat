@@ -12,6 +12,7 @@ let appRoot: ReturnType<typeof renderNative> | undefined;
 afterEach(async () => {
   await view?.unmount(); view = undefined;
   await appRoot?.unmount(); appRoot = undefined;
+  vi.restoreAllMocks();
   const { clearQueuedMemoryUndo } = await import("./memoryUndoQueue");
   await clearQueuedMemoryUndo();
   harness?.dispose(); vi.useRealTimers();
@@ -167,6 +168,72 @@ it("offers manual retry after a queued write fails", async () => {
   await view.click("Try again");
   expect(write).toHaveBeenCalledTimes(2);
   expect(view.container.textContent).toContain("Restored USER.md");
+});
+
+it("cancels a failed queued restore and frees the queue", async () => {
+  const { connect, write, h, view } = await setup();
+  write.mockReturnValueOnce(Effect.fail({ _tag: "Goat2CommandError", reason: "permission_denied", message: "Denied" }) as never);
+  await act(async () => { connect("device-a"); });
+  expect(view.container.textContent).toContain("Try again");
+  await view.click("Cancel");
+  const { MEMORY_UNDO_KEY, readQueuedMemoryUndo, queueMemoryUndo } = await import("./memoryUndoQueue");
+  expect(readQueuedMemoryUndo()).toBeNull();
+  expect(h.secureValues.has(MEMORY_UNDO_KEY)).toBe(false);
+  const { nativeDevice } = await import("../../testing/memoryNativeHarness");
+  await act(async () => { await queueMemoryUndo({ environmentId: nativeDevice, deviceId: "device-b", path: "other.md", content: "other", machine: "Other" }); });
+  expect(readQueuedMemoryUndo()?.path).toBe("other.md");
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
+it("shows and cancels a queued restore after reopening Memory offline", async () => {
+  const { connect, write, h } = await setup();
+  const { InterruptedMemoryUndoNotice } = await import("./InterruptedMemoryUndoNotice");
+  appRoot = renderNative(h, <InterruptedMemoryUndoNotice />);
+  await appRoot.render();
+  await view?.unmount(); view = undefined;
+  const { SettingsMemoryRouteScreen } = await import("./SettingsMemoryRouteScreen");
+  view = renderNative(h, <SettingsMemoryRouteScreen route={{ params: { environmentId: nativeEnv } }} />);
+  await view.render();
+  expect(view.container.textContent).toContain("Will restore USER.md when reconnected");
+  expect(view.container.textContent).toContain("Reconnect this environment to manage its memory.");
+  await view.click("Cancel");
+  const { MEMORY_UNDO_KEY, readQueuedMemoryUndo } = await import("./memoryUndoQueue");
+  expect(readQueuedMemoryUndo()).toBeNull();
+  expect(h.secureValues.has(MEMORY_UNDO_KEY)).toBe(false);
+  await act(async () => { connect("device-a"); });
+  expect(write).not.toHaveBeenCalled();
+});
+
+it("keeps the queued restore visible when cancellation storage fails", async () => {
+  const { h } = await setup();
+  await view?.unmount(); view = undefined;
+  const { SettingsMemoryRouteScreen } = await import("./SettingsMemoryRouteScreen");
+  view = renderNative(h, <SettingsMemoryRouteScreen route={{ params: { environmentId: nativeEnv } }} />);
+  await view.render();
+  const { secureStore } = await import("../../persistence/namespaced-secure-store");
+  vi.spyOn(secureStore, "removeItem").mockRejectedValueOnce(new Error("storage unavailable"));
+  await view.click("Cancel");
+  expect(view.container.textContent).toContain("Could not cancel the restore. Please try again.");
+  expect(view.container.textContent).toContain("Will restore USER.md when reconnected");
+  const { MEMORY_UNDO_KEY, readQueuedMemoryUndo } = await import("./memoryUndoQueue");
+  expect(readQueuedMemoryUndo()?.path).toBe("USER.md");
+  expect(h.secureValues.has(MEMORY_UNDO_KEY)).toBe(true);
+  await view.click("Cancel");
+  expect(readQueuedMemoryUndo()).toBeNull();
+  expect(h.secureValues.has(MEMORY_UNDO_KEY)).toBe(false);
+});
+
+it("does not show a different environment's queued restore", async () => {
+  const { h } = await setup();
+  await view?.unmount(); view = undefined;
+  const { nativeDevice } = await import("../../testing/memoryNativeHarness");
+  await act(async () => { h.registry.set(h.prepared(nativeDevice), Option.none()); });
+  const { SettingsMemoryRouteScreen } = await import("./SettingsMemoryRouteScreen");
+  view = renderNative(h, <SettingsMemoryRouteScreen route={{ params: { environmentId: nativeDevice } }} />);
+  await view.render();
+  expect(view.container.textContent).toContain("Reconnect this environment to manage its memory.");
+  expect(view.container.textContent).not.toContain("Will restore USER.md");
+  expect([...view.container.querySelectorAll("button")].some((button) => button.textContent === "Cancel")).toBe(false);
 });
 
 it("cancels a queued restore", async () => {
