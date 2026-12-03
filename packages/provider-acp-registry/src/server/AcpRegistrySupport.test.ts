@@ -749,8 +749,9 @@ describe("AcpRegistrySupport", () => {
         yield* Deferred.await(lockCreated);
         first.interruptUnsafe(yield* Effect.fiberId);
         yield* Deferred.succeed(finishWrite, undefined);
+        const exit = yield* Fiber.await(first);
         const exists = yield* fs.exists(path.join(cacheDir, "tools", "example-agent", updateLock));
-        expect([Exit.hasInterrupts(yield* Fiber.await(first)), exists]).toEqual([true, false]);
+        expect([Exit.hasInterrupts(exit), exists]).toEqual([true, false]);
       }).pipe(
         Effect.scoped,
         Effect.provide(
