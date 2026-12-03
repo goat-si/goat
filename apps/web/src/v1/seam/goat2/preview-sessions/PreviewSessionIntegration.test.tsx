@@ -1,3 +1,7 @@
+import { useRightPanelStore, selectThreadRightPanelState } from "../../../rightPanelStore.ts";
+import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
+import { ThreadId } from "@goat/contracts";
+import { scopeThreadRef } from "@goat/client-runtime/environment";
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -8,10 +12,7 @@ import { item, line } from "../../../../host/fakeHost.ts";
 import { thread_card__example } from "../../../../../../../packages/contracts-rs/test/fixtures.gen.ts";
 import { PreviewSessionStack } from "./PreviewSessionStack.tsx";
 import { collectComputerUseSessions } from "./useComputerUseSessions.ts";
-import { ThreadId } from "@goat/contracts";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { openGoat2BrowserTab } from "../../previewStateStore.ts";
-import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 
 vi.mock("../../assets/assetUrls.ts", () => ({ useAssetUrls: (_env: unknown, resources: unknown[]) => resources.map(() => "https://example.test/screen.png"), useAssetUrlState: () => ({ _tag: "Failure" }) }));
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
