@@ -75,6 +75,21 @@ impl std::fmt::Debug for MachineDrainRegistry {
     }
 }
 
+/// The drain-state port [goat2_host_peer::access::PeerAccess] binds to (PART_HOT Wave 2 W2-boot).
+impl goat2_host_peer::access::DrainSource for MachineDrainRegistry {
+    fn state(&self, node_id: &str) -> DrainState {
+        MachineDrainRegistry::state(self, node_id)
+    }
+
+    fn add_change_listener(&self, listener: Arc<dyn Fn() + Send + Sync>) -> u64 {
+        MachineDrainRegistry::add_change_listener(self, listener)
+    }
+
+    fn remove_change_listener(&self, id: u64) {
+        MachineDrainRegistry::remove_change_listener(self, id)
+    }
+}
+
 impl Default for MachineDrainRegistry {
     fn default() -> Self {
         Self::new()

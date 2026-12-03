@@ -1,0 +1,198 @@
+#!/usr/bin/env bash
+# Fixture test for scripts/lane-merge.sh (single branch and --batch train). Builds a scratch origin (bare repo) with
+# lane branches in a mktemp folder and runs the script against it with GOAT2_MERGE_SKIP_GATES=1, where the gate is
+# the conflict-marker check: a branch that adds a marker line is the "red" squash the batch bisect must name.
+# Never touches the real origin; it takes this machine's merge lock for a few seconds per merge, like a real merge.
+#
+# usage: scripts/test-lane-merge.sh [--compat <git ref>]
+#   --compat <ref>: also run lane-merge.sh as of <ref> (e.g. the commit before a change) on an identical fixture and
+#   require byte-identical output, exit code and origin refs for every single-branch case.
+# Checks below read "cond && ok ... || fail ...": ok only echoes, so fail runs exactly when cond is false (SC2015);
+# multi-line output is indented with sed (SC2001).
+# shellcheck disable=SC2015,SC2001
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+COMPAT_REF=""
+[ "${1:-}" = --compat ] && COMPAT_REF=${2:?--compat needs a git ref}
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+# Isolate from the caller's git config (signing, hooks, templates) and pin dates, so shas repeat across fixtures.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_DATE="2026-12-04T00:00:00Z" GIT_COMMITTER_DATE="2026-12-04T00:00:00Z"
+export GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid
+export GIT_COMMITTER_NAME=fixture GIT_COMMITTER_EMAIL=fixture@example.invalid
+export GOAT2_MERGE_SKIP_GATES=1
+unset GOAT2_MERGE_DRY GOAT2_MERGE_FULL GOAT2_MERGE_TEST_BASE GOAT2_MERGE_SKIP_TESTS
+
+NEW_SCRIPT="$ROOT/scripts/lane-merge.sh"
+OLD_SCRIPT=""
+if [ -n "$COMPAT_REF" ]; then
+  OLD_SCRIPT="$WORK/lane-merge.old.sh"
+  git -C "$ROOT" show "$COMPAT_REF:scripts/lane-merge.sh" > "$OLD_SCRIPT"
+fi
+
+FAILS=0
+fail() { echo "FAIL: $*"; FAILS=$((FAILS + 1)); }
+ok() { echo "ok: $*"; }
+
+# fixture <dir>: bare origin + seed with goat2 and lane branches; prints nothing.
+#   goat2_a, goat2_b: add a.txt / b.txt        goat2_bad: adds a conflict-marker line (red gate)
+#   goat2_c: adds c.txt                         goat2_x: edits base.txt (conflicts with goat2_y)
+#   goat2_y: edits base.txt differently         goat2_late: approved commit, then one more commit on top
+#   goat2_done: no change against goat2         goat2_other: (on origin only) lands on goat2 later, for the fast path
+fixture() {
+  local d=$1
+  git init -q --bare -b goat2 "$d/origin.git"
+  git clone -q "$d/origin.git" "$d/seed" 2>/dev/null
+  (
+    cd "$d/seed"
+    git checkout -q -b goat2
+    echo base > base.txt; git add base.txt; git commit -q -m base
+    git push -q origin goat2
+    lane() { git checkout -q -b "$1" goat2; shift; "$@"; git push -q origin HEAD; }
+    lane goat2_a sh -c 'echo a > a.txt && git add a.txt && git commit -q -m a1 && echo a2 >> a.txt && git commit -qam a2'
+    lane goat2_b sh -c 'echo b > b.txt && git add b.txt && git commit -q -m b'
+    lane goat2_bad sh -c 'printf "%s %s\n" "<<<<<<<" broken > bad.txt && git add bad.txt && git commit -q -m bad'
+    lane goat2_c sh -c 'echo c > c.txt && git add c.txt && git commit -q -m c'
+    lane goat2_x sh -c 'echo x > base.txt && git commit -qam x'
+    lane goat2_y sh -c 'echo y > base.txt && git commit -qam y'
+    lane goat2_late sh -c 'echo ok > late.txt && git add late.txt && git commit -q -m approved && echo unreviewed > late2.txt && git add late2.txt && git commit -q -m unreviewed'
+    lane goat2_done true
+    git checkout -q -b goat2_other goat2
+    echo other > other.txt; git add other.txt; git commit -q -m other
+  )
+  git clone -q "$d/origin.git" "$d/desk" 2>/dev/null
+  git -C "$d/desk" checkout -q goat2
+}
+sha() { git -C "$1/origin.git" rev-parse "$2"; }
+refs() { git -C "$1/origin.git" for-each-ref --format='%(refname) %(objectname)' refs/heads refs/locks; }
+
+# run <dir> <script> <cwd> args...: sets OUT (stdout+stderr) and RC.
+run() {
+  local d=$1 script=$2 cwd=$3; shift 3
+  set +e
+  OUT=$(cd "$cwd" && bash "$script" "$@" 2>&1)
+  RC=$?
+  set -e
+}
+expect() {  # expect <name> <rc> <grep -E pattern on OUT>
+  if [ "$RC" -ne "$2" ]; then fail "$1: exit $RC, want $2. Output:"; sed 's/^/    /' <<<"$OUT"; return; fi
+  if ! grep -Eq -- "$3" <<<"$OUT"; then fail "$1: output lacks /$3/. Output:"; sed 's/^/    /' <<<"$OUT"; return; fi
+  ok "$1"
+}
+
+# ---- single branch ----------------------------------------------------------------------------------------------
+# single <script> <dir>: runs every single-branch case on a fresh fixture in <dir>; prints a transcript.
+single() {
+  local script=$1 d=$2
+  mkdir -p "$d"; fixture "$d"
+  # Lane worktree on its branch, as the rules require: merge, then the branch is replanted on goat2.
+  git clone -q "$d/origin.git" "$d/lane_a" 2>/dev/null; git -C "$d/lane_a" checkout -q goat2_a
+  run "$d" "$script" "$d/lane_a" goat2_a "lane a work"; echo "## merge goat2_a rc=$RC"; echo "$OUT"; refs "$d"
+  git -C "$d/desk" fetch -q origin
+  run "$d" "$script" "$d/desk" goat2_x "x"; echo "## merge goat2_x rc=$RC"; echo "$OUT"
+  run "$d" "$script" "$d/desk" goat2_y "y"; echo "## conflict goat2_y rc=$RC"; echo "$OUT"
+  run "$d" "$script" "$d/desk" goat2_done "done"; echo "## nothing goat2_done rc=$RC"; echo "$OUT"
+  run "$d" "$script" "$d/desk" goat2_bad "bad"; echo "## gate goat2_bad rc=$RC"; echo "$OUT"
+  run "$d" "$script" "$d/desk" goat2_b; echo "## usage rc=$RC"; echo "$OUT"
+  refs "$d"
+  git -C "$d/origin.git" log --format='%s%n%b' goat2
+}
+
+D=$WORK/single
+single "$NEW_SCRIPT" "$D" > "$WORK/single.new.txt"
+T=$WORK/single.new.txt
+grep -q '^## merge goat2_a rc=0$' "$T" && grep -q '^MERGED goat2_a -> goat2 ' "$T" &&
+  grep -q '^lane branch goat2_a now on goat2 ' "$T" && grep -q '^goat2_a: lane a work (squash of goat2_a@' "$T" &&
+  ok "single: squash-merge, push and replant" || { fail "single: merge goat2_a"; cat "$T"; }
+[ "$(git -C "$D/origin.git" rev-parse goat2_a)" = "$(git -C "$D/origin.git" rev-parse goat2~1)" ] &&
+  ok "single: lane branch replanted on goat2 at its squash" || fail "single: goat2_a not replanted"
+grep -A1 -q '^## conflict goat2_y rc=1$' "$T" && grep -q '^CONFLICT: goat2_y does not merge cleanly into goat2 ' "$T" &&
+  ok "single: conflict stops with exit 1" || { fail "single: conflict"; cat "$T"; }
+grep -q '^## nothing goat2_done rc=0$' "$T" && grep -q '^nothing to merge: goat2_done is already in goat2$' "$T" &&
+  ok "single: nothing to merge" || { fail "single: nothing to merge"; cat "$T"; }
+grep -q '^## gate goat2_bad rc=1$' "$T" && grep -q '^GATE FAILED on ' "$T" &&
+  ok "single: red gate stops with exit 1" || { fail "single: red gate"; cat "$T"; }
+grep -q '^## usage rc=2$' "$T" && grep -q '^usage: scripts/lane-merge.sh \[--full-tests\] goat2_<lane> "<what>"$' "$T" &&
+  ok "single: usage" || { fail "single: usage"; cat "$T"; }
+
+if [ -n "$OLD_SCRIPT" ]; then
+  single "$OLD_SCRIPT" "$WORK/single_old" > "$WORK/single.old.txt"
+  # The fixture folders differ (single vs single_old); the transcripts must not mention them.
+  if diff -u "$WORK/single.old.txt" "$WORK/single.new.txt"; then
+    ok "compat: single-branch transcript byte-identical to lane-merge.sh at $COMPAT_REF ($(wc -l < "$T") lines)"
+  else
+    fail "compat: single-branch transcript differs from lane-merge.sh at $COMPAT_REF"
+  fi
+fi
+
+# ---- batch train ------------------------------------------------------------------------------------------------
+D=$WORK/batch; mkdir -p "$D"; fixture "$D"
+A=$(sha "$D" goat2_a); B=$(sha "$D" goat2_b); C=$(sha "$D" goat2_c); BAD=$(sha "$D" goat2_bad)
+X=$(sha "$D" goat2_x); Y=$(sha "$D" goat2_y); APPROVED=$(sha "$D" goat2_late~1)
+G0=$(sha "$D" goat2)
+
+run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_a@$A" "a" "goat2_bad@$BAD" "bad" "goat2_b@$B" "b" "goat2_c@$C" "c"
+expect "batch: red train exits 1" 1 "^GATE FAILED on "
+expect "batch: bisect names the red squash" 1 "^BROKEN BY squash 2 of 4: goat2_bad@$BAD "
+[ "$(sha "$D" goat2)" = "$G0" ] && ok "batch: red train leaves goat2 untouched" || fail "batch: goat2 moved on a red train"
+[ "$(git -C "$D/desk" symbolic-ref -q --short HEAD)" = goat2 ] && [ -z "$(git -C "$D/desk" status --porcelain)" ] &&
+  ok "batch: desk worktree back on its branch and clean" || fail "batch: desk worktree left dirty or detached"
+
+run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_a@$A" "a" "goat2_b@$B" "b" "goat2_c@$C" "c" "goat2_bad@$BAD" "bad"
+expect "batch: red squash last is found" 1 "^BROKEN BY squash 4 of 4: goat2_bad@$BAD "
+run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_bad@$BAD" "bad" "goat2_a@$A" "a"
+expect "batch: red squash first is found" 1 "^BROKEN BY squash 1 of 2: goat2_bad@$BAD "
+run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_bad@$BAD" "bad"
+expect "batch: train of one red squash" 1 "^BROKEN BY squash 1 of 1: goat2_bad@$BAD"
+
+run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_x@$X" "x" "goat2_y@$Y" "y"
+expect "batch: squash that does not apply stops the train" 1 "^CONFLICT: squash 2 of 2 \(goat2_y@$Y\) does not apply on goat2 $G0 plus squashes 1..1\."
+[ "$(sha "$D" goat2)" = "$G0" ] && ok "batch: conflict leaves goat2 untouched" || fail "batch: goat2 moved on a conflict"
+
+run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_a@$A" "a"  "goat2_b@$B"
+expect "batch: odd argument count is a usage error" 2 "^usage: scripts/lane-merge.sh \[--full-tests\] --batch "
+run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_a" "a"
+expect "batch: entry without @sha is refused" 2 "^bad train entry 'goat2_a'"
+run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_a@$B" "a"
+expect "batch: sha not on its branch is refused" 1 "is not a commit on origin/goat2_a"
+
+# Green train: a, then late (pinned to its approved commit), b, and done (adds nothing).
+run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_a@${A:0:9}" "lane a" "goat2_late@$APPROVED" "late" "goat2_done@$(sha "$D" goat2_done)" "done" "goat2_b@$B" "lane b"
+expect "batch: green train merges" 0 "^MERGED train of 3 squashes \(goat2_a@${A:0:9} goat2_late@$APPROVED goat2_b@$B\) -> goat2 "
+expect "batch: moved branch squashes the approved sha" 0 "^note: origin/goat2_late moved past the approved ${APPROVED:0:11}"
+expect "batch: empty squash is skipped" 0 "^skip: goat2_done@"
+expect "batch: lane branches are left for their lanes" 0 "^lane branches not replanted"
+SUBJECTS=$(git -C "$D/origin.git" log --format=%s "$G0..goat2")
+WANT="goat2_b: lane b (squash of goat2_b@${B:0:11})
+goat2_late: late (squash of goat2_late@${APPROVED:0:11})
+goat2_a: lane a (squash of goat2_a@${A:0:11})"
+[ "$SUBJECTS" = "$WANT" ] && ok "batch: one squash commit per branch, in train order, on top of goat2" ||
+  { fail "batch: commits on goat2:"; sed 's/^/    /' <<<"$SUBJECTS"; }
+git -C "$D/origin.git" cat-file -e goat2:late.txt && ! git -C "$D/origin.git" cat-file -e goat2:late2.txt 2>/dev/null &&
+  ok "batch: commits after the approved sha stay out" || fail "batch: unreviewed commit landed"
+[ "$(git -C "$D/origin.git" rev-parse goat2_a)" = "$A" ] && ok "batch: lane branch refs untouched" || fail "batch: goat2_a was rewritten"
+[ -z "$(git -C "$D/origin.git" for-each-ref refs/locks)" ] && ok "batch: merge lock released" || fail "batch: lock ref left behind"
+
+# Fast path: origin moves (goat2_other lands) after the train was gated on the old goat2. GOAT2_MERGE_TEST_BASE
+# makes the round build on the old goat2 while origin/goat2 is already newer; the paths do not overlap, so the whole
+# train is cherry-picked onto the new goat2 without re-gating.
+G1=$(sha "$D" goat2)
+git -C "$D/seed" push -q origin "goat2_other:goat2" 2>/dev/null || {
+  git -C "$D/seed" fetch -q origin goat2 && git -C "$D/seed" rebase -q origin/goat2 goat2_other && git -C "$D/seed" push -q origin goat2_other:goat2; }
+G2=$(sha "$D" goat2)
+git -C "$D/desk" fetch -q origin
+run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_c@$C" "c" "goat2_x@$X" "x"
+expect "batch: fast path (control run on the current goat2)" 0 "^MERGED train of 2 squashes "
+G3=$(sha "$D" goat2)
+git -C "$D/origin.git" update-ref refs/heads/goat2 "$G2" "$G3"   # undo the control run, keep the fixture
+GOAT2_MERGE_TEST_BASE=$G1 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_c@$C" "c" "goat2_x@$X" "x"
+expect "batch: origin moved without overlap -> cherry-pick the whole train" 0 "fast path: origin moved without overlap"
+[ "$(git -C "$D/origin.git" rev-list --count "$G2..goat2")" = 2 ] && [ "$(sha "$D" goat2~2)" = "$G2" ] &&
+  git -C "$D/origin.git" cat-file -e goat2:other.txt &&
+  ok "batch: fast path keeps both squashes on top of the new goat2" || fail "batch: fast path result"
+
+echo
+if [ "$FAILS" -gt 0 ]; then echo "test-lane-merge: $FAILS failure(s)"; exit 1; fi
+echo "test-lane-merge: all passed"

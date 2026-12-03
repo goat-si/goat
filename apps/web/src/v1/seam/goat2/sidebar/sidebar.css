@@ -4,7 +4,10 @@
 
 /* Launch summary dots (Goat2SidebarLaunchGroup / GOAT 1 SidebarLaunchGroup DOT_CLASS):
    keep GOAT 1's semantic status fills (needs-you = bg-warning, running = bg-info, failed = bg-destructive,
-   done = bg-success), keep dots circular, and allow long summary text to shrink. */
+   done = bg-success), keep dots circular, and allow long summary text to shrink. The done fill is spelled with
+   GOAT 2's status-live token (singleHexTokens.test.ts): #00bc7d is the sRGB value of GOAT 1's --success
+   (emerald-500, oklch(69.6% 0.17 162.48)), so sRGB screens show the same green; wide-gamut screens draw
+   emerald-500 slightly more saturated, and this keeps the pre-W2 GOAT 2 green there. */
 :where([data-goat2-thread-list]) [data-launch-group] > button > span.tabular-nums {
   flex-shrink: 1;
   min-width: 0;
@@ -14,6 +17,9 @@
 }
 :where([data-goat2-thread-list]) [data-launch-group] > button > span[aria-hidden] > span {
   flex-shrink: 0;
+}
+:where([data-goat2-thread-list]) [data-launch-group] > button > span[aria-hidden] > span.bg-success {
+  background-color: var(--goat2-status-live, #00bc7d);
 }
 
 /* Unread (SidebarThreadRow "done" status, a bg-info dot): no dot. The bold title comes from per-row rules the list

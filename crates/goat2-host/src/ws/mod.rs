@@ -48,17 +48,8 @@ use tokio::{
     task::JoinHandle,
 };
 
-/// Kernel send buffer of each connection (set on the listening socket, which accepted sockets
-/// inherit). The host's per-connection queue cap only bounds memory if the kernel cannot hold
-/// megabytes more: Linux autotunes loopback buffers up to tcp_wmem (4 MiB on lidge), so a client
-/// that stopped reading got about 4 MB before the cap filled (P5-N, owner option a).
-/// Linux doubles the requested value for its own bookkeeping, so the ceiling there is 512 KiB.
-pub const WS_SEND_BUFFER_BYTES: u32 = 256 * 1024;
-
-/// Bound the kernel send buffer of a socket that will listen for UI and agent connections.
-pub fn bound_send_buffer(socket: &tokio::net::TcpSocket) -> std::io::Result<()> {
-    socket.set_send_buffer_size(WS_SEND_BUFFER_BYTES)
-}
+// The send buffer bound lives in goat2-host-kit (PART_HOT Wave 2 W2-boot) beside bind_exclusive.
+pub use goat2_host_kit::net::{WS_SEND_BUFFER_BYTES, bound_send_buffer};
 
 /// A loopback listener from the production bind path ([crate::server::bind_exclusive]), so the
 /// ws tests fail if that path stops bounding the send buffer. The port guard lives as long as

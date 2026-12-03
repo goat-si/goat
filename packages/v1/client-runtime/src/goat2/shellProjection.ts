@@ -202,6 +202,8 @@ function shell(
     modelSelection: { ...card.engine.modelSelection, options: card.engine.modelSelection.options ?? undefined },
     runtimeMode: card.engine.runtimeMode, interactionMode: "default",
     branch: card.workspace?.branch ?? null, worktreePath: card.workspace?.worktreePath ?? null,
+    ...(card.effectiveCwd?.trim() ? { effectiveCwd: card.effectiveCwd.trim() } : {}),
+    ...(card.workspace?.mode ? { workspaceMode: card.workspace.mode } : {}),
     lineage: { parentThreadId: parent, relationshipToParent: card.parent ? "subagent" : card.forkedFrom ? "fork" : null, rootThreadId: root },
     ...(launchedBy !== undefined ? { launchedBy } : {}),
     createdBy: attribution.createdBy, creationSource: attribution.creationSource, latestAnswerExcerpt: card.latestAnswerExcerpt.slice(0, 160),

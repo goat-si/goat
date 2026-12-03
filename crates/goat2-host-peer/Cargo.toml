@@ -1,7 +1,7 @@
 [package]
 name = "goat2-host-peer"
 version = "0.0.0"
-description = "GOAT 2 host peer protocol: ws/peer.rs protocol constants and wire types, Peer/PeerCapability/PeerRole, PeerIo, the /mesh/rpc wire types (PeerRpc*) and PeerDialer, the peer panel-frame deserializer and OverflowTrigger, moved out of goat2-host (PART_HOT Wave 0b)."
+description = "GOAT 2 host peer protocol: ws/peer.rs protocol constants and wire types, Peer/PeerCapability/PeerRole, PeerIo, the /mesh/rpc wire types (PeerRpc*) and PeerDialer, the peer panel-frame deserializer and OverflowTrigger (PART_HOT Wave 0b); the peer gate PeerAccess with its DrainSource port, this_hello and the peer hello check, the Pen service name, channel and node (Wave 2 W2-boot); moved out of goat2-host."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -13,14 +13,18 @@ workspace = true
 # Layer check (docs/structure/41_host_crates.md, scripts/check-layers.py).
 [package.metadata.goat2]
 layer = 1
-same_layer_deps = ["goat2-host-api"]
+same_layer_deps = ["goat2-host-api", "goat2-host-kit"]
 
 [dependencies]
 goat2-contracts.workspace = true
 goat2-fleet.workspace = true
 goat2-host-api.workspace = true
+goat2-host-kit.workspace = true
 goat2-mesh.workspace = true
 async-trait.workspace = true
+futures-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true
 tokio.workspace = true
+tokio-tungstenite.workspace = true

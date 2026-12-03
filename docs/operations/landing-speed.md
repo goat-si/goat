@@ -93,17 +93,20 @@ interface is stable, before it lands. Dependent lanes start from its head (PART1
    changed; `pnpm check:ratchets`; the Pen gate when `pen/` changed, the goat-pen Go gate when
    `apps/mobile/modules/goat-pen/go/` changed, the mobile tests when their inputs changed; the conflict-marker
    check. The whole-workspace gate (`--full-tests`) when a squash touches a root manifest or an unowned `crates/`
-   path. `scripts/lane-merge.sh` (`rust_scope`, `gates`, `pen_gate`, `goat_pen_gate`, `mobile_gate`) is the
-   reference; when it gains its batch mode (lane `goat2_speed_ci_batch`), use that instead of running these by hand.
+   path. `scripts/lane-merge.sh --batch goat2_a@<sha> "<what a>" goat2_b@<sha> "<what b>" ...` does steps 3-5 in
+   one command: the squashes in order, this gate once on the tip, then the push. It stops on a squash that does not
+   apply (`CONFLICT: squash k`) and, on a red gate, bisects by squash (`BROKEN BY squash k`); either way nothing is
+   pushed, and the desk drops that branch and its stacked children and reruns. The loop above is the manual fallback.
 5. **Push once**, plain (never force), under the merge locks (PART1 manual fallback shows them). If `goat2` moved
    since `BASE` and the new commits share no path, manifest or contracts with the train, rebase onto it and push
    without re-gating (the `lane-merge.sh` fast path rule); otherwise re-gate.
-6. **CI once, on the tip.** Right after the push, start a run that a later *push* cannot cancel:
-   `gh workflow run ci.yml -R goat-si/goat --ref goat2` (the workflow cancels only `goat2` push runs; a
-   `workflow_dispatch` run is in its own concurrency group). Then find the run and record its `headSha`:
-   `gh run list -R goat-si/goat --workflow ci.yml --event workflow_dispatch -L 3 --json databaseId,headSha,status,conclusion`.
-   The dispatch takes whatever `goat2` is at that moment, which may already be a later tip, and dispatch runs share
-   one group, so a newer pending dispatch replaces an older pending one. That is fine: a run counts for the train
+6. **CI once, on the tip.** Since lane `goat2_speed_ci_batch` a later push no longer cancels a running `goat2`
+   push run: one runs, the newest push waits (an older waiting run is replaced). So the push itself starts the run
+   for the train. If that run was replaced before it started, dispatch one:
+   `gh workflow run ci.yml -R goat-si/goat --ref goat2`. Then find the run and record its `headSha`:
+   `gh run list -R goat-si/goat --workflow ci.yml --branch goat2 -L 3 --json databaseId,event,headSha,status,conclusion`.
+   A dispatch takes whatever `goat2` is at that moment, which may already be a later tip, and runs of one kind share
+   one group, so a newer pending run replaces an older pending one. That is fine: a run counts for the train
    only when `status` is `completed`, `conclusion` is `success` or `failure` (never `cancelled`, `skipped` or
    `timed_out`) and its `headSha` contains the train (`git merge-base --is-ancestor <train tip> <headSha>`). If no
    such run exists yet, dispatch again after the running one ends.
@@ -140,8 +143,8 @@ known red first when it is an early step (Clippy, compile): it hides every later
 
 | # | Change | Expected gain | Effort |
 |---|---|---|---|
-| 1 | A tip CI that finishes: dispatch after each train (section 4.6), or stop cancelling running `goat2` push runs (GitHub keeps one running + one pending per group) | from 1 finished run in 60 to one per CI cycle | minutes |
-| 2 | Rust tests sharded across runners, lint separate (lane `goat2_speed_ci_batch`) | Rust 27 min -> target <= 12 min; tests run even when Clippy is red | in flight |
+| 1 | A tip CI that finishes: dispatch after each train (section 4.6), or stop cancelling running `goat2` push runs (GitHub keeps one running + one pending per group) | from 1 finished run in 60 to one per CI cycle | done: `goat2` push runs are no longer cancelled (lane `goat2_speed_ci_batch`) |
+| 2 | Rust tests sharded across runners, lint separate (lane `goat2_speed_ci_batch`) | Rust 27 min -> 8 min 15 s after job start on a green branch run (47218392872; slowest shard 8 min 7 s), 12 min 22 s with every cache cold; tests run even when Clippy is red | done: `Rust lint` + 6 `Rust tests (<shard>)` jobs (`scripts/ci-rust-tests.sh`) + aggregate `Rust` |
 | 3 | One integration test binary for `goat2-host` (`tests/it/main.rs` + modules) instead of 83 | the 11 min 47 s compile builds and links 241 test binaries, 83 of them goat2-host integration tests; matklad reports a large compile-time cut from this on Cargo | medium |
 | 4 | cargo-nextest (tests from all binaries in parallel; optional build archive reused by shards) | 1.37-3.38x on the run phase, which today runs binaries one after another | medium |
 | 5 | CI on lane branches before READY (a PR into `goat2`, so it can read `goat2`'s cache) | fewer red trains, desk stops waiting on CI | medium |

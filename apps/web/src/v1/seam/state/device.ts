@@ -417,12 +417,81 @@ export async function deviceOpen(
   input: DeviceOpenInput,
   environmentId?: EnvironmentId,
 ): Promise<DeviceSession> {
-  const session = await deviceHttpRequest<DeviceSession>("/api/device/open", {
-    method: "POST",
-    body: input,
-  });
-  if (environmentId !== undefined) void storeForEnvironment(environmentId).fetchState();
-  return session;
+  const opening = openingDeviceKey(input.threadId, input.hostId ?? "local", input.deviceId);
+  userOpeningDevices.set(opening, (userOpeningDevices.get(opening) ?? 0) + 1);
+  let failed = false;
+  try {
+    const session = await deviceHttpRequest<DeviceSession>("/api/device/open", {
+      method: "POST",
+      body: input,
+    });
+    rememberUserOpenedSession(session);
+    if (environmentId !== undefined) void storeForEnvironment(environmentId).fetchState();
+    return session;
+  } catch (cause) {
+    failed = true;
+    throw cause;
+  } finally {
+    const left = (userOpeningDevices.get(opening) ?? 1) - 1;
+    if (left > 0) userOpeningDevices.set(opening, left);
+    else userOpeningDevices.delete(opening);
+    // Sessions held back while the request was open are judged again; one the person did not get is an agent's.
+    if (failed && environmentId !== undefined) void storeForEnvironment(environmentId).fetchState();
+  }
+}
+
+// Sessions this client's person opened through deviceOpen (the Device panel), so the agent-opened watcher
+// (seam/goat2/device/agentOpenedDevices.ts) leaves them to the panel. A request in flight is keyed without
+// openedAt because the host's state event can arrive before the open request answers.
+const userOpeningDevices = new Map<string, number>();
+const userOpenedSessions = new Set<string>();
+const USER_OPENED_SESSIONS_MAX = 64;
+
+const openingDeviceKey = (threadId: string, hostId: string, deviceId: string) =>
+  `${threadId}\u0000${hostId}\u0000${deviceId}`;
+
+/** One live session: `openedAt` tells it apart from an earlier one on the same device (v1 agentOpenedDevices.ts:15-17). */
+export const deviceSessionKey = (session: DeviceSession) =>
+  `${openingDeviceKey(session.threadId, session.hostId, session.deviceId)}\u0000${session.openedAt}`;
+
+function rememberUserOpenedSession(session: DeviceSession): void {
+  userOpenedSessions.add(deviceSessionKey(session));
+  for (const key of userOpenedSessions) {
+    if (userOpenedSessions.size <= USER_OPENED_SESSIONS_MAX) break;
+    userOpenedSessions.delete(key);
+  }
+}
+
+/**
+ * "opened" when the person's open request from this client answered with `session` (the mark is then forgotten),
+ * "opening" while such a request for its device is still in flight, null otherwise.
+ */
+export function consumeUserOpenedDeviceSession(session: DeviceSession): "opened" | "opening" | null {
+  if (userOpenedSessions.delete(deviceSessionKey(session))) return "opened";
+  return userOpeningDevices.has(openingDeviceKey(session.threadId, session.hostId, session.deviceId))
+    ? "opening"
+    : null;
+}
+
+/**
+ * Calls `listener` with each loaded device state of `environmentId` while subscribed. The subscription keeps the
+ * host's device SSE open, like a mounted Device panel does.
+ */
+export function subscribeDeviceState(
+  environmentId: EnvironmentId,
+  listener: (state: DeviceServiceState) => void,
+): () => void {
+  const store = storeForEnvironment(environmentId);
+  let last: DeviceServiceState | null = null;
+  const notify = () => {
+    const snapshot = store.getSnapshot();
+    if (!snapshot.loaded || snapshot.state === last) return;
+    last = snapshot.state;
+    listener(snapshot.state);
+  };
+  const unsubscribe = store.subscribe(notify);
+  notify();
+  return unsubscribe;
 }
 
 export async function deviceClose(
@@ -666,4 +735,6 @@ export function resetDeviceStateStoreForTests(): void {
   }
   storesByEnvironment.clear();
   detailLanes.clear();
+  userOpeningDevices.clear();
+  userOpenedSessions.clear();
 }

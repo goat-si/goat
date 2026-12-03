@@ -17,8 +17,8 @@ use goat2_mesh::pen::discovery::{
     DiscoveryCache, MdnsTransport, UdpMdnsTransport, discover_peers_into_cache, is_valid_peer_addr,
 };
 use goat2_mesh::pen::{
-    DeliveryListener, DiscoveredPeer, MdnsError, PenChannel, PenNode, Registration,
-    RegistrationEvent, ServiceKey, WatchStale, listen_deliveries, register, watch_snapshots,
+    DeliveryListener, DiscoveredPeer, MdnsError, PenNode, Registration, RegistrationEvent,
+    ServiceKey, WatchStale, listen_deliveries, register, watch_snapshots,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -32,8 +32,8 @@ use crate::ws::phone::{
     PhoneGate, PhoneServices, accept_phone_delivery, phone_router_with_services, serve_phones,
 };
 
-/// The service name other hosts dial.
-pub const SERVICE: &str = "goat2";
+// The service name and this host's Pen channel and node live in goat2-host-peer (PART_HOT Wave 2 W2-boot).
+pub use goat2_host_peer::pen::{SERVICE, pen_channel, pen_node};
 
 /// The Pen service name for the replicated Raft control plane (`goat2-raft`).
 ///
@@ -159,32 +159,6 @@ impl RaftReconnectBackoff {
     pub(crate) fn attempts(&self) -> u32 {
         self.attempts
     }
-}
-
-/// The Pen channel of a host: the Dev app's data folder `.goat2-dev` (exactly that name) is Dev, any other release
-/// (lane E P3 on 680b773895: a scratch folder named "x-dev" must not pick Dev).
-pub fn pen_channel(data_dir: &Path) -> PenChannel {
-    let dev = data_dir
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n == ".goat2-dev");
-    if dev {
-        PenChannel::Dev
-    } else {
-        PenChannel::Release
-    }
-}
-
-/// This host's node: `<data dir>/pen` of its channel (never `$GOAT2_PEN_HOME` from the environment).
-pub fn pen_node(data_dir: &Path) -> PenNode {
-    let dir = data_dir.join("pen");
-    let dir = dir.to_string_lossy();
-    PenNode::locate(
-        Some(&dir),
-        Path::new("/"),
-        Path::new("/"),
-        pen_channel(data_dir),
-    )
 }
 
 /// Builds a [`crate::pen_supervisor::SupervisorConfig`] for `data_dir` when a channel-matching
@@ -1329,6 +1303,7 @@ impl Drop for AbortOnDrop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use goat2_mesh::pen::PenChannel;
 
     #[test]
     fn the_channel_and_node_come_from_the_data_folder() {

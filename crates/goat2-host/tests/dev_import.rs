@@ -849,7 +849,7 @@ fn dev_import_allowed_for_owner_paired_device_and_absent_from_mcp_catalog() {
         }
     ));
     // 2. Neither command is exposed in any MCP catalog JSON file (MCP agents remain refused).
-    let catalog_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/mcp/catalog");
+    let catalog_dir = Path::new(goat2_host_mcp_catalog::CATALOG_DIR).join("catalog");
     for entry in std::fs::read_dir(&catalog_dir).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().and_then(|s| s.to_str()) == Some("json") {

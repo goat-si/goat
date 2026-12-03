@@ -55,9 +55,13 @@ const providersAtom = Atom.make<ReadonlyArray<ServerProvider>>([provider]);
 function Transcript({
   connected,
   withoutComposer,
+  threadCwd = cwd,
+  draft = false,
 }: {
   readonly connected: boolean;
   readonly withoutComposer: boolean;
+  readonly threadCwd?: string | null;
+  readonly draft?: boolean;
 }) {
   const providers = useAtomValue(providersAtom);
   const skills = useThreadTranscriptSkills(
@@ -68,8 +72,9 @@ function Transcript({
         modelSelection: { instanceId },
         projectId: ProjectId.make("project"),
       },
-      threadCwd: cwd,
+      threadCwd,
       projectWorkspaceRoot: "/project",
+      ...(draft ? { draftMode: {} as never } : {}),
       serverConfig: { providers },
     },
     withoutComposer,
@@ -125,4 +130,37 @@ it("restores a project skill link in a cold connected transcript without a compo
     if (previousAct === undefined) delete environment.IS_REACT_ACT_ENVIRONMENT;
     else environment.IS_REACT_ACT_ENVIRONMENT = previousAct;
   }
+});
+
+async function renderScans(props: { readonly threadCwd: string | null; readonly draft: boolean }) {
+  const environment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+  const previousAct = environment.IS_REACT_ACT_ENVIRONMENT;
+  environment.IS_REACT_ACT_ENVIRONMENT = true;
+  const registry = AtomRegistry.make();
+  const root = createRoot(document.createElement("div"));
+  fixture.scan.mockReset().mockResolvedValue([provider]);
+  try {
+    await act(async () =>
+      root.render(
+        <RegistryContext.Provider value={registry}>
+          <Transcript connected withoutComposer threadCwd={props.threadCwd} draft={props.draft} />
+        </RegistryContext.Provider>,
+      ),
+    );
+    return fixture.scan.mock.calls.length;
+  } finally {
+    await act(async () => root.unmount());
+    registry.dispose();
+    if (previousAct === undefined) delete environment.IS_REACT_ACT_ENVIRONMENT;
+    else environment.IS_REACT_ACT_ENVIRONMENT = previousAct;
+  }
+}
+
+it("does not scan the project root for a thread whose own folder is unknown", async () => {
+  // A worktree still being prepared (or a remote thread) has no thread cwd: never the main checkout.
+  expect(await renderScans({ threadCwd: null, draft: false })).toBe(0);
+});
+
+it("scans the project root for a new task's draft", async () => {
+  expect(await renderScans({ threadCwd: null, draft: true })).toBeGreaterThan(0);
 });
