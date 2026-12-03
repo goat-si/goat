@@ -17,9 +17,57 @@ vi.mock("./AgentTranscript", () => ({
     ),
 }));
 
-vi.mock("@v1/surfaces", () => ({
-  V1ProviderSubagentRow: () => createElement("div", { "data-testid": "mock-provider-row" }),
-}));
+vi.mock("@v1/surfaces", async () => {
+  const React = await import("react");
+  return {
+    V1ProviderSubagentRow: () => createElement("div", { "data-testid": "mock-provider-row" }),
+    V1Boundary: ({ children }: { children?: unknown }) => createElement("div", null, children as never),
+    V1ThreadComposer: ({ input, picker, send, statusStrip }: {
+      input?: unknown;
+      picker?: unknown;
+      send?: unknown;
+      statusStrip?: unknown;
+    }) => createElement("div", { "data-goat2-composer": "" }, statusStrip as never, input as never, picker as never, send as never),
+    V1ComposerEditor: React.forwardRef(function MockComposerEditor(
+      { value, placeholder, ariaLabel, disabled, onChange }: {
+        value: string;
+        placeholder: string;
+        ariaLabel?: string;
+        disabled?: boolean;
+        onChange: (next: string) => void;
+      },
+      ref,
+    ) {
+      const latestRef = React.useRef(value);
+      latestRef.current = value;
+      React.useImperativeHandle(ref, () => ({
+        focus: () => {},
+        focusAtEnd: () => {},
+        insertText: () => {},
+        insertTextAtCursor: () => {},
+        insertChips: () => {},
+        getValue: () => latestRef.current,
+        getContextRecords: () => [],
+        setValue: (next: string) => {
+          latestRef.current = next;
+          onChange(next);
+        },
+        isCaretAtVisualEdge: () => false,
+        replaceTriggerWithChip: () => {},
+        replaceTriggerWithText: () => {},
+        clearTrigger: () => {},
+      }));
+      return createElement("textarea", {
+        "data-goat2-composer-editor": "true",
+        "aria-label": ariaLabel,
+        placeholder,
+        disabled,
+        value,
+        onChange: (event: { target: { value: string } }) => onChange(event.target.value),
+      });
+    }),
+  };
+});
 
 let cleanup: (() => void) | null = null;
 
