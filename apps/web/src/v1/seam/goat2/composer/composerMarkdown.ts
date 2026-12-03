@@ -6,6 +6,7 @@ import type { Mark as ProseMirrorMark, Node as ProseMirrorNode } from "@tiptap/p
 import type { EditorState } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import type { ClientSettings } from "@goat/contracts/settings";
+import type { ComposerContextRecord } from "@goat2/contracts-rs";
 import { composerFileLinkPath } from "../../../packages/shared/src/composerTrigger.ts";
 import {
   isMarkdownFileLinkLabel,
@@ -16,6 +17,7 @@ import {
   createCapabilityChipAttrs,
   unescapeReadableLinkLabel,
 } from "./composerChipNodes.tsx";
+import { matchTabRecordForMarkdownLink } from "./composerContextRecords.ts";
 
 export type ComposerSendShortcut = ClientSettings["sendShortcut"];
 
@@ -302,6 +304,7 @@ function tryChipFromMarkdownLink(
   rawLabel: string,
   href: string,
   fullMatch: string,
+  tabRecords?: ReadonlyArray<ComposerContextRecord>,
 ): JSONContent | null {
   if (href.startsWith("goat-context://")) return null;
   // Turn capability chip: [@Browser](capability:browser) or [@Computer](capability:computer-use)
@@ -353,6 +356,22 @@ function tryChipFromMarkdownLink(
       };
     }
   }
+  // Saved @tab chip rehydration when matching structured sidecar tabRecords exist (preserves tabId & mentionId).
+  const matchedTab = matchTabRecordForMarkdownLink(rawLabel, href, fullMatch, tabRecords);
+  if (matchedTab) {
+    const decodedTitle = unescapeReadableLinkLabel(rawLabel);
+    return {
+      type: "composer-tab",
+      attrs: {
+        tabId: matchedTab.tabId,
+        title: decodedTitle || matchedTab.title || matchedTab.url || "Browser tab",
+        url: matchedTab.url ?? href,
+        source: fullMatch,
+        isPullRequest: false,
+        mentionId: matchedTab.mentionId,
+      },
+    };
+  }
   // Ordinary HTTP(S) Markdown links stay editable text on re-hydration rather than hijacking into composer-tab chips.
   if (/^https?:\/\//i.test(href)) {
     return null;
@@ -373,7 +392,12 @@ function tryChipFromMarkdownLink(
   return null;
 }
 
-function parseNonCodeSegment(text: string, richText: boolean, parseChips: boolean): JSONContent[] {
+function parseNonCodeSegment(
+  text: string,
+  richText: boolean,
+  parseChips: boolean,
+  tabRecords?: ReadonlyArray<ComposerContextRecord>,
+): JSONContent[] {
   if (text.length === 0) return [];
   if (!parseChips) {
     return parseEmphasisToJson(text, richText);
@@ -397,7 +421,7 @@ function parseNonCodeSegment(text: string, richText: boolean, parseChips: boolea
       if (match.index > 0 && text[match.index - 1] === "!") {
         continue;
       }
-      const chip = tryChipFromMarkdownLink(linkLabel, linkHref, full);
+      const chip = tryChipFromMarkdownLink(linkLabel, linkHref, full, tabRecords);
       if (chip) {
         if (match.index > cursor) {
           nodes.push(...parseEmphasisToJson(text.slice(cursor, match.index), richText));
@@ -454,6 +478,7 @@ function parseInlineMarkdownToJson(
   text: string,
   richText: boolean,
   parseChips = false,
+  tabRecords?: ReadonlyArray<ComposerContextRecord>,
 ): JSONContent[] {
   if (text.length === 0) return [];
   if (!richText && !parseChips) {
@@ -465,7 +490,9 @@ function parseInlineMarkdownToJson(
   let match: RegExpExecArray | null;
   while ((match = INLINE_CODE_PATTERN.exec(text)) !== null) {
     if (match.index > cursor) {
-      nodes.push(...parseNonCodeSegment(text.slice(cursor, match.index), richText, parseChips));
+      nodes.push(
+        ...parseNonCodeSegment(text.slice(cursor, match.index), richText, parseChips, tabRecords),
+      );
     }
     const token = match[0];
     if (richText) {
@@ -477,13 +504,18 @@ function parseInlineMarkdownToJson(
     cursor = match.index + token.length;
   }
   if (cursor < text.length) {
-    nodes.push(...parseNonCodeSegment(text.slice(cursor), richText, parseChips));
+    nodes.push(...parseNonCodeSegment(text.slice(cursor), richText, parseChips, tabRecords));
   }
   return nodes;
 }
 
-function paragraphNode(text: string, richText: boolean, parseChips: boolean): JSONContent {
-  const content = parseInlineMarkdownToJson(text, richText, parseChips);
+function paragraphNode(
+  text: string,
+  richText: boolean,
+  parseChips: boolean,
+  tabRecords?: ReadonlyArray<ComposerContextRecord>,
+): JSONContent {
+  const content = parseInlineMarkdownToJson(text, richText, parseChips, tabRecords);
   return content.length > 0 ? { type: "paragraph", content } : { type: "paragraph" };
 }
 
@@ -494,6 +526,8 @@ function plainTextParagraphNode(text: string): JSONContent {
 export interface ParseMarkdownOptions {
   /** Parse serialized composer inline chip tokens into TipTap chip nodes (requires COMPOSER_CHIP_EXTENSIONS). */
   readonly parseChips?: boolean;
+  /** Optional saved structured tab records used to rehydrate `[title](url)` back into `composer-tab` nodes. */
+  readonly tabRecords?: ReadonlyArray<ComposerContextRecord>;
 }
 
 /**
@@ -506,6 +540,7 @@ export function parseMarkdownToTiptapContent(
   options?: ParseMarkdownOptions,
 ): JSONContent {
   const parseChips = options?.parseChips ?? false;
+  const tabRecords = options?.tabRecords;
   const normalized = markdown.replace(/\r\n?/g, "\n");
   if (normalized.length === 0) {
     return { type: "doc", content: [{ type: "paragraph" }] };
@@ -541,7 +576,7 @@ export function parseMarkdownToTiptapContent(
           continue;
         }
       }
-      plainBlocks.push(paragraphNode(line, false, true));
+      plainBlocks.push(paragraphNode(line, false, true, tabRecords));
       idx += 1;
     }
     return {
@@ -591,7 +626,7 @@ export function parseMarkdownToTiptapContent(
     const headingMatch = /^(#{1,6}) (.*)$/.exec(line);
     if (headingMatch) {
       const level = headingMatch[1]!.length;
-      const content = parseInlineMarkdownToJson(headingMatch[2]!, true, parseChips);
+      const content = parseInlineMarkdownToJson(headingMatch[2]!, true, parseChips, tabRecords);
       blocks.push({
         type: "heading",
         attrs: { level },
@@ -610,7 +645,7 @@ export function parseMarkdownToTiptapContent(
       }
       blocks.push({
         type: "blockquote",
-        content: quoteLines.map((qLine) => paragraphNode(qLine, true, parseChips)),
+        content: quoteLines.map((qLine) => paragraphNode(qLine, true, parseChips, tabRecords)),
       });
       continue;
     }
@@ -620,7 +655,7 @@ export function parseMarkdownToTiptapContent(
       const items: JSONContent[] = [];
       while (i < lines.length && /^[-*+] /.test(lines[i]!)) {
         const itemText = lines[i]!.replace(/^[-*+] /, "");
-        items.push({ type: "listItem", content: [paragraphNode(itemText, true, parseChips)] });
+        items.push({ type: "listItem", content: [paragraphNode(itemText, true, parseChips, tabRecords)] });
         i += 1;
       }
       blocks.push({ type: "bulletList", content: items });
@@ -635,14 +670,14 @@ export function parseMarkdownToTiptapContent(
       while (i < lines.length) {
         const m = /^(\d+)\. (.*)$/.exec(lines[i]!);
         if (!m) break;
-        items.push({ type: "listItem", content: [paragraphNode(m[2]!, true, parseChips)] });
+        items.push({ type: "listItem", content: [paragraphNode(m[2]!, true, parseChips, tabRecords)] });
         i += 1;
       }
       blocks.push({ type: "orderedList", attrs: { start }, content: items });
       continue;
     }
 
-    blocks.push(paragraphNode(line, true, parseChips));
+    blocks.push(paragraphNode(line, true, parseChips, tabRecords));
     i += 1;
   }
 

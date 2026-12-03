@@ -401,6 +401,7 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
     const fake = new FakeHost(world, { connect: "open" });
     const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
     const commandSpy = vi.spyOn(client, "command");
+    const diffSpy = vi.spyOn(client, "vcsDiff");
     const onSetComposerDraft = vi.fn();
 
     await act(async () => {
@@ -413,6 +414,7 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
               lines,
               streaming: {},
               cwd: "/not-a-git-repo",
+              isGitRepo: false,
               onOpenThread: vi.fn(),
               onSetComposerDraft,
             }),
@@ -423,6 +425,7 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
     });
 
     // Non-git workspace must hide "Edit from here" and show "Copy to composer" instead.
+    expect(diffSpy).not.toHaveBeenCalled();
     expect(container.querySelectorAll('button[aria-label="Edit from here"]').length).toBe(0);
     const copyButtons = container.querySelectorAll<HTMLButtonElement>('button[aria-label="Copy to composer"]');
     expect(copyButtons.length).toBe(3);
@@ -525,7 +528,7 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
     expect(onRollbackCheckpoint).not.toHaveBeenCalled();
   });
 
-  it("surfaces vcsDiff load errors instead of silently swallowing them", async () => {
+  it("hides rollback on a background load failure without exposing a raw alert", async () => {
     const world = demoWorld();
     const card = makeCard("t-vcs-err");
     const lines = threeTurnLines(card.id);
@@ -558,10 +561,35 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
     });
 
     const errorBanner = container.querySelector('[data-checkpoint-load-error]');
-    expect(errorBanner).not.toBeNull();
-    expect(errorBanner?.getAttribute("role")).toBe("alert");
-    expect(errorBanner?.textContent).toContain("git checkpoint index unreadable");
+    expect(errorBanner).toBeNull();
+    expect(container.textContent).not.toContain("git checkpoint index unreadable");
+    expect(container.querySelector('[role="status"]')?.textContent).toContain("Checkpoint rollback is unavailable.");
     expect(container.querySelectorAll('button[aria-label="Edit from here"]').length).toBe(0);
+  });
+
+  it("quietly retries a busy checkpoint read and restores rollback availability", async () => {
+    const world = demoWorld();
+    const card = makeCard("t-busy-checkpoint");
+    const lines = threeTurnLines(card.id);
+    world.threads[card.id] = { card, lines };
+    const client = new HostClient(new FakeHost(world, { connect: "open" }), { outbox: memoryStorage(), cache: null, demo: null });
+    const real = client.vcsDiff.bind(client);
+    let attempts = 0;
+    vi.spyOn(client, "vcsDiff").mockImplementation((input) => {
+      if (input.runId !== undefined) return real(input);
+      if (++attempts === 1) return Promise.reject(new Error("too many diff reads in flight on this connection"));
+      return real(input);
+    });
+    await act(async () => {
+      root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null }, children: createElement(V1I18n, { children: createElement(V1ThreadTimeline, { threadId: card.id, lines, streaming: {}, cwd: "/repo", onOpenThread: vi.fn() }) }) }));
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    });
+    expect(attempts).toBeGreaterThan(1);
+    expect(attempts).toBeLessThanOrEqual(3);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(useCheckpointRollbackStore.getState().checkpointsByThread[card.id]?.error).toBeNull();
   });
 
   it("rolls back to Turn 0 (thread start) via HostClient.revertCheckpoint and surfaces host refusals without mutating state", async () => {

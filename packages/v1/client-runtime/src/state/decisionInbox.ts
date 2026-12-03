@@ -409,7 +409,12 @@ export function createDecisionInboxAtoms(input: {
     const flagged = new Map<EnvironmentId, ScopedThreadRef[]>();
     // Threads flagged only for an approval; a known approval handoff may already count them.
     const approvalOnly = new Set<string>();
+    const remoteHints: EnvironmentThreadShell[] = [];
     for (const thread of get(input.threadShellsAtom)) {
+      if (connected.includes(thread.environmentId) && thread.source.remoteMachine && thread.source.remoteNeedsYou) {
+        remoteHints.push(thread);
+        continue;
+      }
       if (
         !connected.includes(thread.environmentId) ||
         (!thread.hasPendingApprovals && !thread.hasPendingUserInput)
@@ -434,6 +439,20 @@ export function createDecisionInboxAtoms(input: {
     }
     let count = 0;
     let total = 0;
+    // Card counts are hints; opening the Inbox reads the actual requests, including load errors.
+    // Older peers only supply a per-thread hint.
+    for (const thread of remoteHints) {
+      const machine = thread.source.remoteMachine;
+      if (machine === undefined) continue;
+      const remoteEnv = resolveConnectedRemoteEnvironment(catalog, connected, machine.nodeId);
+      if (remoteEnv !== undefined && hasLoadedFeed.has(remoteEnv)) continue;
+      const ref = { environmentId: thread.environmentId, threadId: thread.id };
+      if (unique.has(threadKey(ref))) continue;
+      unique.set(threadKey(ref), ref);
+      const openAsks = thread.source.remoteOpenAsks ?? 1;
+      count += openAsks;
+      total += openAsks;
+    }
     for (const environmentId of connected) {
       const feed = feedsByEnvironment.get(environmentId) ?? null;
       if (feed === null) {

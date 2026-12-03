@@ -11,6 +11,7 @@ import type {
 } from "../../../host/wire.ts";
 import { webT } from "../../../i18n/index.ts";
 import { toastManager } from "../../components/ui/toast.tsx";
+import { backgroundDiff } from "../goat2/timeline/backgroundDiff.ts";
 
 export type { CheckpointRestoreSafety };
 
@@ -485,12 +486,12 @@ export function useThreadCheckpoints(input: {
     if (!enabled || !client || !cwd) return;
     if (client.getSnapshot().connection !== "open") return;
     let cancelled = false;
-    void client
-      .vcsDiff({
+    const controller = new AbortController();
+    void backgroundDiff(client, {
         threadId,
         scope: "turn",
         ignoreWhitespace: true,
-      })
+      }, controller.signal)
       .then(
         (list) => {
           if (cancelled) return;
@@ -512,6 +513,7 @@ export function useThreadCheckpoints(input: {
       );
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [client, threadId, cwd, enabled, completedRunCount, rollbackEpoch, isGitRepoHint]);
 

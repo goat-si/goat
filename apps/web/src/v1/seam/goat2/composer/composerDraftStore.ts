@@ -1,7 +1,13 @@
 // Per-thread and new-thread persistent composer draft store (localStorage-backed, bounded, quota-safe).
 // Adapted from GOAT v1 apps/web/src/composerDraftStore.ts & composerDraftPersistStorage.ts (@916b5ccc1b2, MIT).
 import { useCallback } from "react";
+import type { ComposerContextRecord } from "@goat2/contracts-rs";
 import { create } from "zustand";
+import {
+  areContextRecordsEqual,
+  pruneStaleTabContextRecords,
+  sanitizeContextRecords,
+} from "./composerContextRecords.ts";
 import {
   countLines,
   formatLargePasteLabel,
@@ -18,8 +24,11 @@ export const MAX_PERSISTED_TOTAL_CHARS = 1_500_000;
 export interface ComposerDraftEntry {
   readonly text: string;
   readonly largePastes: ReadonlyArray<LargePasteChip>;
+  readonly contextRecords?: ReadonlyArray<ComposerContextRecord>;
   readonly updatedAt: number;
 }
+
+const EMPTY_CONTEXT_RECORDS: ReadonlyArray<ComposerContextRecord> = Object.freeze([]);
 
 export const EMPTY_COMPOSER_DRAFT: ComposerDraftEntry = Object.freeze({
   text: "",
@@ -79,17 +88,29 @@ function sanitizeDraftEntry(raw: unknown): ComposerDraftEntry | null {
     .map(sanitizeLargePasteChip)
     .filter((chip): chip is LargePasteChip => chip !== null);
   if (text.length === 0 && largePastes.length === 0) return null;
+  const contextRecords = pruneStaleTabContextRecords(
+    text,
+    sanitizeContextRecords(candidate.contextRecords),
+  );
   const updatedAt =
     typeof candidate.updatedAt === "number" && Number.isFinite(candidate.updatedAt)
       ? candidate.updatedAt
       : 0;
-  return { text, largePastes, updatedAt };
+  return {
+    text,
+    largePastes,
+    ...(contextRecords.length > 0 ? { contextRecords } : {}),
+    updatedAt,
+  };
 }
 
 function entryCharWeight(entry: ComposerDraftEntry): number {
   let total = entry.text.length;
   for (const paste of entry.largePastes) {
     total += paste.text.length + paste.label.length + 64;
+  }
+  if (entry.contextRecords && entry.contextRecords.length > 0) {
+    total += JSON.stringify(entry.contextRecords).length;
   }
   return total;
 }
@@ -187,16 +208,22 @@ function updateKey(
   updater: (current: ComposerDraftEntry) => {
     readonly text: string;
     readonly largePastes: ReadonlyArray<LargePasteChip>;
+    readonly contextRecords?: ReadonlyArray<ComposerContextRecord>;
   },
 ): void {
   useComposerDraftStoreInternal.setState((state) => {
     const current = state.byKey[key] ?? EMPTY_COMPOSER_DRAFT;
     const nextContent = updater(current);
+    const nextContextRecords = pruneStaleTabContextRecords(
+      nextContent.text,
+      nextContent.contextRecords ?? [],
+    );
     const sameText = nextContent.text === current.text;
     const samePastes =
       nextContent.largePastes.length === current.largePastes.length &&
       nextContent.largePastes.every((p, i) => p === current.largePastes[i]);
-    if (sameText && samePastes) return state;
+    const sameContextRecords = areContextRecordsEqual(nextContextRecords, current.contextRecords);
+    if (sameText && samePastes && sameContextRecords) return state;
 
     const nextByKey: Record<string, ComposerDraftEntry> = { ...state.byKey };
     if (nextContent.text.length === 0 && nextContent.largePastes.length === 0) {
@@ -205,6 +232,7 @@ function updateKey(
       nextByKey[key] = {
         text: nextContent.text,
         largePastes: nextContent.largePastes,
+        ...(nextContextRecords.length > 0 ? { contextRecords: nextContextRecords } : {}),
         updatedAt: Date.now(),
       };
     }
@@ -229,16 +257,37 @@ export function setComposerDraftText(
   updateKey(key, (current) => ({
     text: typeof update === "function" ? update(current.text) : update,
     largePastes: current.largePastes,
+    ...(current.contextRecords ? { contextRecords: current.contextRecords } : {}),
   }));
 }
 
 export function setComposerDraft(
   key: string,
-  next: { readonly text: string; readonly largePastes?: ReadonlyArray<LargePasteChip> },
+  next: {
+    readonly text: string;
+    readonly largePastes?: ReadonlyArray<LargePasteChip>;
+    readonly contextRecords?: ReadonlyArray<ComposerContextRecord>;
+  },
 ): void {
   updateKey(key, (current) => ({
     text: next.text,
     largePastes: next.largePastes ?? current.largePastes,
+    ...(next.contextRecords !== undefined
+      ? { contextRecords: next.contextRecords }
+      : current.contextRecords
+        ? { contextRecords: current.contextRecords }
+        : {}),
+  }));
+}
+
+export function setComposerDraftContextRecords(
+  key: string,
+  contextRecords: ReadonlyArray<ComposerContextRecord>,
+): void {
+  updateKey(key, (current) => ({
+    text: current.text,
+    largePastes: current.largePastes,
+    contextRecords,
   }));
 }
 
@@ -246,6 +295,7 @@ export function addComposerLargePaste(key: string, chip: LargePasteChip): void {
   updateKey(key, (current) => ({
     text: current.text,
     largePastes: [...current.largePastes, chip],
+    ...(current.contextRecords ? { contextRecords: current.contextRecords } : {}),
   }));
 }
 
@@ -253,6 +303,7 @@ export function removeComposerLargePaste(key: string, chipId: string): void {
   updateKey(key, (current) => ({
     text: current.text,
     largePastes: current.largePastes.filter((chip) => chip.id !== chipId),
+    ...(current.contextRecords ? { contextRecords: current.contextRecords } : {}),
   }));
 }
 
@@ -269,12 +320,13 @@ export function expandComposerLargePaste(key: string, chipId: string): string | 
   updateKey(key, (entry) => ({
     text: nextText,
     largePastes: entry.largePastes.filter((item) => item.id !== chipId),
+    ...(entry.contextRecords ? { contextRecords: entry.contextRecords } : {}),
   }));
   return nextText;
 }
 
 export function clearComposerDraft(key: string): void {
-  updateKey(key, () => ({ text: "", largePastes: [] }));
+  updateKey(key, () => ({ text: "", largePastes: [], contextRecords: [] }));
 }
 
 export function useComposerDraft(key: string | null) {
@@ -288,7 +340,11 @@ export function useComposerDraft(key: string | null) {
     [key],
   );
   const setDraft = useCallback(
-    (next: { readonly text: string; readonly largePastes?: ReadonlyArray<LargePasteChip> }) => {
+    (next: {
+      readonly text: string;
+      readonly largePastes?: ReadonlyArray<LargePasteChip>;
+      readonly contextRecords?: ReadonlyArray<ComposerContextRecord>;
+    }) => {
       if (key !== null) setComposerDraft(key, next);
     },
     [key],
@@ -316,6 +372,7 @@ export function useComposerDraft(key: string | null) {
   return {
     text: entry.text,
     largePastes: entry.largePastes,
+    contextRecords: entry.contextRecords ?? EMPTY_CONTEXT_RECORDS,
     setText,
     setDraft,
     addLargePaste,

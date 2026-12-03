@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   selectTab: vi.fn(),
   selectDetail: vi.fn(),
   nowMs: Date.parse("2026-12-01T15:00:00.000Z"),
+  fleetSnapshots: [] as Array<unknown>,
   demo: {
     enabled: false,
     empty: false,
@@ -59,6 +60,12 @@ const mocks = vi.hoisted(() => ({
   inboxSummaryAtom: Symbol("inboxSummaryAtom"),
   threadsAtom: Symbol("threadsAtom"),
   allThreadShellsAtom: Symbol("allThreadShellsAtom"),
+}));
+
+vi.mock("@goat/client-runtime/goat2/fleet-interest", () => ({
+  getMobileFleetSnapshots: () => mocks.fleetSnapshots,
+  subscribeMobileFleetSnapshots: () => () => {},
+  selectMobileFleetMachine: () => {},
 }));
 
 vi.mock("../../components/ui/Chip", () => ({
@@ -213,6 +220,9 @@ vi.mock("./WorkspaceMuseDock", () => ({
 }));
 
 const { BotsTabScreen } = await import("./BotsTabScreen");
+const { resetFleetUiState, selectFleetMachine } = await import("../fleet/fleetModel");
+const { remoteMachineKey } = await import("../fleet/threadMachine");
+const { EnvironmentId } = await import("@goat/contracts");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 function makeShell(overrides: Record<string, unknown> = {}) {
@@ -284,6 +294,8 @@ function renderBots() {
 
 describe("BotsTabScreen live production data", () => {
   beforeEach(() => {
+    resetFleetUiState();
+    mocks.fleetSnapshots = [];
     mocks.navigate.mockReset();
     mocks.openSettings.mockReset();
     mocks.selectTab.mockReset();
@@ -292,6 +304,19 @@ describe("BotsTabScreen live production data", () => {
     mocks.roster.bots = [{ kind: "main", profile: null }];
     mocks.inboxItems = [];
     mocks.threads = [];
+  });
+
+  it("shows a selected remote machine from fleet presence even before it has cards", () => {
+    const environmentId = EnvironmentId.make("env-uuid-mac");
+    mocks.workspace.environments = [{ environmentId, environmentLabel: "Mac", connectionState: "connected" }];
+    mocks.fleetSnapshots = [{ environmentId, localNodeId: "mac", machines: [
+      { status: { machine: { nodeId: "peer", name: "Remote peer" }, state: "online" } },
+    ] }];
+    selectFleetMachine(remoteMachineKey(environmentId, "peer"));
+    const screen = renderBots();
+    expect(screen.host.querySelector('[data-testid="bots-machine-pill"]')?.textContent).toContain("Remote peer");
+    expect(screen.host.querySelector('[data-testid="bots-machine-pill"]')?.textContent).toContain("2/2");
+    screen.unmount();
   });
 
   it("renders deduplicated Now cards with resolved machine labels and working durations, and never demo fixtures", () => {

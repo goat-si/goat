@@ -200,6 +200,7 @@ impl Mesh {
 async fn start_thread(host: &Host) -> ThreadId {
     host.command(ClientFrame::StartThread {
         attachments: None,
+        context_records: None,
         machine: None,
         req_id: "start".into(),
         client_request_id: "start".into(),

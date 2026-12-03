@@ -23,14 +23,15 @@ it("debounces title searches, hides stale hits, deduplicates cards, and shows fa
     new Promise((resolve) => pending.set(query, resolve)),
   );
   const card = blankCard("loaded", "user", "Obsidian loaded", "2026-11-28T10:00:00Z", { botId: null, parent: null, model: "m", cwd: "/repo" });
-  const answer = (matches: Array<{ threadId: string; title: string }>): SearchThreadsAnswer => ({
+  const remoteCard = { ...card, id: "remote-card", title: "Unrelated", machine: { nodeId: "m4", name: " Studio Mini " } };
+  const answer = (matches: Array<{ threadId: string; title: string; kind?: "user" | "bot" | "worker"; sideChat?: boolean; host?: string; hostName?: string }>): SearchThreadsAnswer => ({
     ok: true,
     value: { matches: matches.map((m) => ({ ...m, status: "idle", updatedAt: card.updatedAt, archived: false, source: "title", snippet: "" })), total: matches.length, hasMore: false, nextOffset: null, truncated: false, indexComplete: true },
   });
   function Harness({ query }: { query: string }) {
     const result = useComposerTriggerSources({
       trigger: { kind: "path", query, rangeStart: 0, rangeEnd: query.length + 1 },
-      cwd: null, threadId: "active", cardsOverride: { loaded: card }, sideChatAvailable: false, canFork: false,
+      cwd: null, threadId: "active", cardsOverride: { loaded: card, "remote-card": remoteCard }, sideChatAvailable: false, canFork: false,
       globalSkillsOverride: [], computerUseTargetsOverride: null,
     });
     return createElement(ComposerTriggerMenu, {
@@ -49,23 +50,52 @@ it("debounces title searches, hides stale hits, deduplicates cards, and shows fa
     await act(async () => { await vi.advanceTimersByTimeAsync(200); });
     expect(search).not.toHaveBeenCalled();
 
-    render("obsidian");
+    render("obs");
     await act(async () => { await vi.advanceTimersByTimeAsync(200); });
-    expect(search).toHaveBeenCalledWith(expect.objectContaining({ query: "obsidian", titlesOnly: true }), expect.any(AbortSignal));
-    await act(async () => pending.get("obsidian")!(answer([{ threadId: "loaded", title: "Obsidian remote duplicate" }, { threadId: "older", title: "Obsidian old" }])));
+    expect(search).toHaveBeenCalledWith(expect.objectContaining({ query: "obs", titlesOnly: true }), expect.any(AbortSignal));
+    await act(async () => pending.get("obs")!(answer([
+      { threadId: "loaded", title: "Obsidian remote duplicate" }, { threadId: "older", title: "Obsidian old" },
+      { threadId: "bot", title: "Obsidian bot", kind: "bot" }, { threadId: "worker", title: "Obsidian worker", kind: "worker" },
+      { threadId: "side", title: "Obsidian side", sideChat: true },
+      { threadId: "peer", title: "Obsidian peer", host: "m2", hostName: "Mac Studio" },
+    ])));
     expect(document.querySelectorAll('[data-composer-item-id="thread:loaded"]')).toHaveLength(1);
     expect(document.querySelector('[data-composer-item-id="thread:loaded"]')?.textContent).toContain("Obsidian loaded");
     expect(document.querySelector('[data-composer-item-id="thread:older"]')).not.toBeNull();
+    for (const id of ["bot", "worker", "side"]) expect(document.querySelector(`[data-composer-item-id="thread:${id}"]`)).toBeNull();
+    expect(document.querySelector('[data-composer-item-id="thread:m2:peer"]')?.textContent).toContain("Thread · Mac Studio");
 
-    render("obsidians");
-    expect(document.querySelector('[data-composer-item-id="thread:older"]')).toBeNull();
+    const older = document.querySelector('[data-composer-item-id="thread:older"]');
+    render("obsi");
+    expect(document.querySelector('[data-composer-item-id="thread:older"]')).toBe(older);
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    await act(async () => pending.get("obsi")!(answer([
+      { threadId: "older", title: "Obsidian old" },
+      { threadId: "fallback", title: "Obsidian fallback", host: "m3" },
+    ])));
+    expect(document.querySelector('[data-composer-item-id="thread:older"]')).toBe(older);
+    expect(document.querySelector('[data-composer-item-id="thread:m3:fallback"]')?.textContent).toContain("Thread · m3");
+    render("obsid");
     await act(async () => { await vi.advanceTimersByTimeAsync(200); });
     render("failure");
+    expect(document.querySelector('[data-composer-item-id="thread:older"]')).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(200); });
-    await act(async () => pending.get("obsidians")!(answer([{ threadId: "stale", title: "obsidians stale" }])));
+    await act(async () => pending.get("obsid")!(answer([{ threadId: "stale", title: "obsid stale" }])));
     expect(document.querySelector('[data-composer-item-id="thread:stale"]')).toBeNull();
     await act(async () => pending.get("failure")!({ ok: false, error: { code: "internal", reason: "internal", message: "offline", retryable: true } }));
     expect(document.querySelector('[data-composer-thread-search-error]')?.textContent).toContain("Couldn't search threads.");
+    render("resolved");
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    await act(async () => pending.get("resolved")!(answer([{ threadId: "resolved", title: "Resolved thread", host: "m4" }])));
+    expect(document.querySelector('[data-composer-item-id="thread:m4:resolved"]')?.textContent).toContain("Thread · Studio Mini");
+    render("hidden");
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    await act(async () => pending.get("hidden")!(answer([
+      { threadId: "hidden-bot", title: "Hidden bot", kind: "bot" },
+      { threadId: "hidden-worker", title: "Hidden worker", kind: "worker" },
+      { threadId: "hidden-side", title: "Hidden side", sideChat: true },
+    ])));
+    for (const id of ["hidden-bot", "hidden-worker", "hidden-side"]) expect(document.querySelector(`[data-composer-item-id="thread:${id}"]`)).toBeNull();
   } finally {
     act(() => root.unmount());
     host.remove();

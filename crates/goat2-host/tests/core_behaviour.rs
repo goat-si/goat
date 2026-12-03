@@ -861,6 +861,7 @@ async fn start_user_thread(t: &T, key: &str, text: Option<&str>) -> ThreadId {
     let value = t
         .host
         .command(ClientFrame::StartThread {
+            context_records: None,
             attachments: None,
             machine: None,
             req_id: format!("r-{key}"),
@@ -893,6 +894,7 @@ async fn send(
     t.host
         .command(ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: format!("r-{key}"),
             client_request_id: key.into(),
             thread_id: id.clone(),
@@ -1406,6 +1408,7 @@ async fn commands_are_deduped_by_client_request_id() {
         .host
         .command(ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: "x".into(),
             client_request_id: "dd-1".into(),
             thread_id: id.clone(),
@@ -1426,6 +1429,7 @@ async fn a_child_start_refused_on_the_budget_runs_again_when_resent() {
     let t = setup(manual()).await;
     let parent = start_user_thread(&t, "budget-parent", None).await;
     let start = |key: &str| ClientFrame::StartThread {
+        context_records: None,
         attachments: None,
         req_id: format!("r-{key}"),
         client_request_id: key.into(),
@@ -1609,6 +1613,7 @@ async fn restart_settles_runs_and_wakes_parents() {
                 .append(
                     &unknown_thread,
                     vec![LogEvent::InputAccepted(goat2_contracts::InputAccepted {
+                        context_records: Vec::new(),
                         created_by: None,
                         sender_thread_id: None,
                         creation_source: None,
@@ -1906,6 +1911,7 @@ async fn refused_steer_fails_closed_and_unknown_steer_asks_a_person() {
         .host
         .command(ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: "r".into(),
             client_request_id: "sr-1".into(),
             thread_id: id.clone(),
@@ -2369,6 +2375,7 @@ async fn recovery_tells_apart_two_results_of_the_same_child() {
                     vec![
                         reported("run_b", "second result"),
                         LogEvent::InputAccepted(goat2_contracts::InputAccepted {
+                            context_records: Vec::new(),
                             created_by: None,
                             sender_thread_id: None,
                             creation_source: None,
@@ -3940,6 +3947,7 @@ async fn a_thread_starts_on_its_provider_instance_driver() {
 async fn start_thread_on(t: &T, key: &str, instance: &str) -> ThreadId {
     t.host
         .command(ClientFrame::StartThread {
+            context_records: None,
             attachments: None,
             machine: None,
             req_id: format!("r-{key}"),
@@ -4537,6 +4545,7 @@ async fn each_provider_instance_runs_with_its_own_home() {
     // A thread on the second instance starts with that instance and its home.
     t.host
         .command(ClientFrame::StartThread {
+            context_records: None,
             attachments: None,
             machine: None,
             req_id: "r-home-thread".into(),
@@ -4630,6 +4639,7 @@ async fn a_linked_provider_home_is_never_used() {
     // A thread on it never starts (no fallback to the shared home).
     t.host
         .command(ClientFrame::StartThread {
+            context_records: None,
             attachments: None,
             machine: None,
             req_id: "r-link-thread".into(),
@@ -5496,6 +5506,7 @@ async fn flaky_setup(
 fn send_frame(id: &ThreadId, key: &str, mode: InputMode) -> ClientFrame {
     ClientFrame::SendInput {
         machine: None,
+        context_records: None,
         req_id: format!("r-{key}"),
         client_request_id: key.into(),
         thread_id: id.clone(),
@@ -5666,6 +5677,7 @@ async fn a_failed_log_write_fences_the_thread() {
         .host
         .command(ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: "r".into(),
             client_request_id: "after-fence".into(),
             thread_id: id.clone(),
@@ -5999,6 +6011,7 @@ async fn a_session_signin_left_by_a_restart_is_closed() {
         .host
         .command(ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: "r".into(),
             client_request_id: "wake".into(),
             thread_id: id.clone(),
@@ -7760,6 +7773,7 @@ fn start_frame(
     parent: Option<&ThreadId>,
 ) -> ClientFrame {
     ClientFrame::StartThread {
+        context_records: None,
         attachments: None,
         machine: None,
         req_id: format!("r-{key}"),
@@ -10222,6 +10236,7 @@ async fn rebuilt_dedupe_across_restart_replays_matching_send_and_rejects_mismatc
         .host
         .command(ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: "r2".into(),
             client_request_id: "dr-req-1".into(),
             thread_id: id.clone(),

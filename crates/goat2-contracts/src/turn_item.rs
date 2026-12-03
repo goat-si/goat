@@ -1045,33 +1045,55 @@ pub fn is_screen_tool_call(name: Option<&str>, input: &serde_json::Value) -> boo
         name.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
             .any(|part| names.contains(&part))
     }
+    fn is_prefixed_goat_tool(token: &str, suffix: &str) -> bool {
+        let Some(rest) = token.strip_prefix("goat-") else {
+            return false;
+        };
+        let Some(id) = rest.strip_suffix(suffix) else {
+            return false;
+        };
+        !id.is_empty()
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    }
+    fn has_prefixed_goat_tool(name: &str, suffix: &str) -> bool {
+        name.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+            .any(|part| is_prefixed_goat_tool(part, suffix))
+    }
     fn direct(name: &str) -> bool {
         has_name(
             name,
             &[
                 "goat_screen_run",
+                "goat_goat_screen_run",
                 "goat__goat_screen_run",
                 "mcp__goat__goat_screen_run",
                 "mcp_goat_goat_screen_run",
             ],
-        )
+        ) || has_prefixed_goat_tool(name, "_goat_screen_run")
     }
     fn dispatcher(name: &str) -> bool {
         has_name(
             name,
             &[
                 "goat_call",
+                "goat_goat_call",
                 "goat__goat_call",
                 "mcp__goat__goat_call",
                 "mcp_goat_goat_call",
             ],
-        )
+        ) || has_prefixed_goat_tool(name, "_goat_call")
     }
     fn dispatcher_identity(name: &str) -> bool {
         matches!(
             name,
-            "goat_call" | "goat__goat_call" | "mcp__goat__goat_call" | "mcp_goat_goat_call"
-        )
+            "goat_call"
+                | "goat_goat_call"
+                | "goat__goat_call"
+                | "mcp__goat__goat_call"
+                | "mcp_goat_goat_call"
+        ) || is_prefixed_goat_tool(name, "_goat_call")
     }
     let own = name.unwrap_or_default();
     if direct(own) {
@@ -1240,10 +1262,24 @@ pub fn is_code_run_tool_call(name: Option<&str>, input: &serde_json::Value) -> b
         (!inner.is_empty()).then_some(inner)
     }
 
+    fn is_prefixed_goat_id(id: &str, suffix: &str) -> bool {
+        let Some(rest) = id.strip_prefix("goat-") else {
+            return false;
+        };
+        let Some(thread_part) = rest.strip_suffix(suffix) else {
+            return false;
+        };
+        !thread_part.is_empty()
+            && thread_part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    }
+
     fn is_direct_code_run_id(id: &str) -> bool {
         matches!(
             id,
             "goat_run"
+                | "goat_goat_run"
                 | "goat__goat_run"
                 | "mcp__goat__goat_run"
                 | "mcp_goat_goat_run"
@@ -1252,6 +1288,7 @@ pub fn is_code_run_tool_call(name: Option<&str>, input: &serde_json::Value) -> b
                 | "goat:goat_run"
                 | "@goat/goat_run"
                 | "goat_code_run"
+                | "goat_goat_code_run"
                 | "goat__goat_code_run"
                 | "mcp__goat__goat_code_run"
                 | "mcp_goat_goat_code_run"
@@ -1259,7 +1296,9 @@ pub fn is_code_run_tool_call(name: Option<&str>, input: &serde_json::Value) -> b
                 | "goat.goat_code_run"
                 | "goat:goat_code_run"
                 | "@goat/goat_code_run"
-        ) || id.eq_ignore_ascii_case("code.run")
+        ) || is_prefixed_goat_id(id, "_goat_run")
+            || is_prefixed_goat_id(id, "_goat_code_run")
+            || id.eq_ignore_ascii_case("code.run")
             || id.eq_ignore_ascii_case("mcp__goat__code.run")
             || id.eq_ignore_ascii_case("mcp_goat_code.run")
             || id.eq_ignore_ascii_case("goat__code.run")
@@ -1270,13 +1309,15 @@ pub fn is_code_run_tool_call(name: Option<&str>, input: &serde_json::Value) -> b
     fn is_qualified_code_run_id(id: &str) -> bool {
         matches!(
             id,
-            "goat__goat_run"
+            "goat_goat_run"
+                | "goat__goat_run"
                 | "mcp__goat__goat_run"
                 | "mcp_goat_goat_run"
                 | "goat/goat_run"
                 | "goat.goat_run"
                 | "goat:goat_run"
                 | "@goat/goat_run"
+                | "goat_goat_code_run"
                 | "goat__goat_code_run"
                 | "mcp__goat__goat_code_run"
                 | "mcp_goat_goat_code_run"
@@ -1284,7 +1325,9 @@ pub fn is_code_run_tool_call(name: Option<&str>, input: &serde_json::Value) -> b
                 | "goat.goat_code_run"
                 | "goat:goat_code_run"
                 | "@goat/goat_code_run"
-        ) || id.eq_ignore_ascii_case("mcp__goat__code.run")
+        ) || is_prefixed_goat_id(id, "_goat_run")
+            || is_prefixed_goat_id(id, "_goat_code_run")
+            || id.eq_ignore_ascii_case("mcp__goat__code.run")
             || id.eq_ignore_ascii_case("mcp_goat_code.run")
             || id.eq_ignore_ascii_case("goat__code.run")
             || id.eq_ignore_ascii_case("goat/code.run")
@@ -1295,6 +1338,7 @@ pub fn is_code_run_tool_call(name: Option<&str>, input: &serde_json::Value) -> b
         matches!(
             id,
             "goat_call"
+                | "goat_goat_call"
                 | "goat__goat_call"
                 | "mcp__goat__goat_call"
                 | "mcp_goat_goat_call"
@@ -1302,20 +1346,21 @@ pub fn is_code_run_tool_call(name: Option<&str>, input: &serde_json::Value) -> b
                 | "goat.goat_call"
                 | "goat:goat_call"
                 | "@goat/goat_call"
-        )
+        ) || is_prefixed_goat_id(id, "_goat_call")
     }
 
     fn is_qualified_dispatcher_id(id: &str) -> bool {
         matches!(
             id,
-            "goat__goat_call"
+            "goat_goat_call"
+                | "goat__goat_call"
                 | "mcp__goat__goat_call"
                 | "mcp_goat_goat_call"
                 | "goat/goat_call"
                 | "goat.goat_call"
                 | "goat:goat_call"
                 | "@goat/goat_call"
-        )
+        ) || is_prefixed_goat_id(id, "_goat_call")
     }
 
     fn direct_code_run(raw: &str) -> bool {
@@ -1553,6 +1598,126 @@ mod screen_identity_regressions {
             &json!({"command": "echo goat_run && rm -rf /"}),
         ));
         assert!(!is_screen_tool_call(Some("Bash: goat_run"), &json!({})));
+    }
+
+    #[test]
+    fn opencode_prefixed_goat_screen_tools_are_classified_and_redacted() {
+        for (name, input) in [
+            ("goat_goat_run", json!({"code": "return 1"})),
+            ("goat_goat_code_run", json!({"code": "return 1"})),
+            ("goat-thr_123_goat_run", json!({"code": "return 1"})),
+            ("goat-thr_123_goat_code_run", json!({"code": "return 1"})),
+        ] {
+            assert!(
+                is_code_run_tool_call(Some(name), &input),
+                "expected code_run tool call for {name}: {input}"
+            );
+            assert!(
+                !is_screen_tool_call(Some(name), &input),
+                "code_run tool call must stay separated from screen redaction for {name}"
+            );
+        }
+        for (name, input) in [
+            (
+                "goat_goat_screen_run",
+                json!({"code": "return await screen.capture()"}),
+            ),
+            (
+                "goat_goat_call",
+                json!({"path": "screen.run", "args": {"code": "secret()"}}),
+            ),
+            (
+                "goat-thr_123_goat_screen_run",
+                json!({"code": "return await screen.capture()"}),
+            ),
+            (
+                "goat-a1b2c3d4e5f60718_goat_screen_run",
+                json!({"code": "return await screen.click(1, 2)"}),
+            ),
+            ("goat-thr-123_goat_screen_run", json!({"code": "return 1"})),
+            (
+                "goat-thr_123_goat_call",
+                json!({"path": "screen.run", "args": {"code": "secret()"}}),
+            ),
+            (
+                "use_tool",
+                json!({
+                    "tool_name": "goat-thr_123_goat_call",
+                    "tool_input": {"path": "screen.run", "args": {"code": "secret()"}}
+                }),
+            ),
+        ] {
+            assert!(
+                is_screen_tool_call(Some(name), &input),
+                "expected screen tool call for {name}: {input}"
+            );
+            let mut item = TurnItem {
+                id: ItemId::new("it-1"),
+                thread_id: ThreadId::new("thr_123"),
+                run_id: Some(RunId::new("run-1")),
+                provider_thread_id: None,
+                provider_turn_id: None,
+                native_item_ref: None,
+                parent_item_id: None,
+                ordinal: 0,
+                status: TurnItemStatus::Completed,
+                title: Some("Typed password into login form".into()),
+                started_at: None,
+                completed_at: None,
+                updated_at: "2026-12-02T00:00:00Z".into(),
+                body: TurnItemBody::DynamicTool {
+                    tool_name: Some(name.into()),
+                    input: input.clone(),
+                    output: Some(json!({"secret": "value"})),
+                    output_omitted: Some(false),
+                    tool_summary: Some("sensitive summary".into()),
+                    output_meta: None,
+                },
+            };
+            item.redact_screen_tool();
+            assert_eq!(item.title.as_deref(), Some("Screen tool"));
+            let TurnItemBody::DynamicTool {
+                tool_name,
+                input,
+                output,
+                output_omitted,
+                tool_summary,
+                output_meta,
+            } = item.body
+            else {
+                unreachable!()
+            };
+            assert_eq!(tool_name.as_deref(), Some("goat_screen_run"));
+            assert_eq!(input, serde_json::Value::Null);
+            assert!(output.is_none());
+            assert!(output_omitted.is_none());
+            assert!(tool_summary.is_none());
+            assert!(output_meta.is_none());
+        }
+
+        // Unrelated names and non-screen goat_call routes must NOT be classified as screen calls.
+        for (name, input) in [
+            ("my-goat-foo", json!({})),
+            ("my-goat-thr_123_goat_screen_run", json!({})),
+            ("goat-_goat_screen_run", json!({})),
+            ("goat-bad space_goat_screen_run", json!({})),
+            (
+                "goat-thr_123_goat_call",
+                json!({"path": "thread.read", "args": {"threadId": "thr_123"}}),
+            ),
+            (
+                "use_tool",
+                json!({
+                    "tool_name": "goat-thr_123_goat_call",
+                    "tool_input": {"path": "thread.read", "args": {"threadId": "thr_123"}}
+                }),
+            ),
+        ] {
+            assert!(
+                !is_screen_tool_call(Some(name), &input),
+                "must NOT classify {name} ({input}) as screen tool call"
+            );
+        }
     }
 }
 

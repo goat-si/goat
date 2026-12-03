@@ -3,6 +3,7 @@
 // v1 projects of its own (lane F lists the host projects and the no-project folder), and P2-M does not wire thread shells.
 // Lane F: useThreadShell answers a GOAT 2 card's shell (G6), except inside the thread sidebar.
 import { type EnvironmentId, type ProjectId, type ProviderInstanceId, type RepositoryIdentity, type ScopedProjectRef, type ScopedThreadRef, type ServerConfig, ThreadId } from "@goat/contracts";
+import { findThreadCard, threadKey } from "../../../host/threadIdentity.ts";
 import type { EnvironmentProject, EnvironmentThread, EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import { GOAT2_SCRATCH_ROOT, listedProjects, useListedProjects } from "../goat2/newThreadDraft";
 import { parseScopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
@@ -26,6 +27,13 @@ function stringArrayEqual(a: ReadonlyArray<string>, b: ReadonlyArray<string>): b
   return true;
 }
 
+/** The card a scoped ref names: a remote environment's card sits under its machine-scoped key (L1 S2); this
+ * environment's ref may name a local card or (through its bare id) a remote one. */
+function cardForRef(cards: Readonly<Record<string, ThreadCard>>, ref: Pick<ScopedThreadRef, "environmentId" | "threadId">): ThreadCard | undefined {
+  if (ref.environmentId === GOAT2_ENVIRONMENT_ID) return findThreadCard(cards, ref.threadId) ?? undefined;
+  return cards[threadKey(ref.threadId, { nodeId: ref.environmentId })] ?? undefined;
+}
+
 function matchesRefEnvironment(ref: ScopedThreadRef, card: ThreadCard): boolean {
   return ref.environmentId === GOAT2_ENVIRONMENT_ID || cardEnvironmentId(card) === ref.environmentId;
 }
@@ -47,7 +55,7 @@ export function useExistingServerThreadKeys(candidateKeys: ReadonlyArray<string>
     const existing: string[] = [];
     for (const key of candidateKeys) {
       const ref = parseScopedThreadKey(key);
-      const card = ref ? cards[ref.threadId] : undefined;
+      const card = ref ? cardForRef(cards, ref) : undefined;
       if (ref && card !== undefined && matchesRefEnvironment(ref, card)) {
         existing.push(key);
       }
@@ -333,7 +341,7 @@ export function useThreadShell(ref: ScopedThreadRef | null): EnvironmentThreadSh
   // other cards' frames do not re-render the caller.
   const lookup = useHostSelector((snapshot) => {
     if (activeRef === null) return null;
-    const card = snapshot.state.cards[activeRef.threadId];
+    const card = cardForRef(snapshot.state.cards, activeRef);
     if (!card || !matchesRefEnvironment(activeRef, card)) return null;
     return lookupCardsFor(card, snapshot.state.cards);
   });
@@ -376,7 +384,7 @@ export function useQuietThreadShell(ref: ScopedThreadRef | null): EnvironmentThr
     }
     const { environmentId, threadId } = activeRef;
     const cards = client.getSnapshot().state.cards;
-    const card = cards[threadId];
+    const card = cardForRef(cards, activeRef);
     if (!card || !matchesRefEnvironment(activeRef, card)) {
       if (
         cacheRef.current !== null &&
@@ -413,7 +421,7 @@ export function useQuietThreadShell(ref: ScopedThreadRef | null): EnvironmentThr
 export function readThreadShell(ref: ScopedThreadRef): EnvironmentThreadShell | null {
   const cards = getActiveHostClient()?.getSnapshot().state.cards ?? currentPalettePort()?.cards();
   if (!cards) return null;
-  const card = cards[ref.threadId];
+  const card = cardForRef(cards, ref);
   if (!card || !matchesRefEnvironment(ref, card)) return null;
   return cardShell(card, cards);
 }

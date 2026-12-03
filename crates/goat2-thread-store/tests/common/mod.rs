@@ -67,6 +67,7 @@ pub fn input_mode(id: &str, text: &str, mode: InputMode) -> LogEvent {
         mode,
         text: text.into(),
         attachments: Vec::new(),
+        context_records: Vec::new(),
         client_request_id: format!("cr-{id}"),
         kind: None,
         source: None,

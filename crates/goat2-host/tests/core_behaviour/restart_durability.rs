@@ -222,6 +222,7 @@ fn accepted_input(id: &str) -> LogEvent {
         mode: InputMode::Followup,
         text: id.into(),
         attachments: vec![],
+        context_records: vec![],
         client_request_id: id.into(),
         kind: None,
         source: None,

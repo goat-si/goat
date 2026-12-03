@@ -22,6 +22,7 @@ async fn host() -> (Host, tempfile::TempDir) {
     .unwrap();
     host.start(&[]).await.unwrap();
     host.command(ClientFrame::StartThread {
+        context_records: None,
         attachments: None,
         machine: None,
         req_id: "start".into(),
@@ -70,6 +71,7 @@ async fn a_search_key_is_reserved_with_its_arguments_and_an_identical_repeat_sea
     assert_eq!(first["value"]["searchThreads"]["total"], 1, "{first}");
     // The same key and arguments: searched again, never replayed (a thread made since is found).
     host.command(ClientFrame::StartThread {
+        context_records: None,
         attachments: None,
         machine: None,
         req_id: "start2".into(),

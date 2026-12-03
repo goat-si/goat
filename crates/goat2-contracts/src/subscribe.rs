@@ -2551,6 +2551,9 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "crate::WorkspaceStrategy")]
         workspace_strategy: Option<crate::WorkspaceStrategy>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        context_records: Option<Vec<crate::ComposerContextRecord>>,
     },
     /// Fork an existing thread. An absent runId selects the latest stable boundary. The
     /// command_result returns the target in CommandValue.threadId. clientRequestId makes retries
@@ -2741,6 +2744,9 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "crate::ProjectText")]
         project_id: Option<crate::ProjectId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        context_records: Option<Vec<crate::ComposerContextRecord>>,
     },
     /// Stop the thread's current run (the explicit Stop button).
     StopThread {

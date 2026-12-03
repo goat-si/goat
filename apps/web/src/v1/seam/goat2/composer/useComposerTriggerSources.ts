@@ -424,8 +424,8 @@ export function buildThreadMentionItems(
   }> = [];
 
   for (const card of Object.values(cards)) {
-    if (card.id === activeThreadId) continue;
-    if (card.kind === "bot") continue;
+    if (card.id === activeThreadId && card.machine?.nodeId === cards[activeThreadId]?.machine?.nodeId) continue;
+    if (card.kind === "bot" || card.kind === "worker" || card.parent != null) continue;
     if (card.archivedAt) continue;
     if (card.sideChatOf) continue;
 
@@ -466,13 +466,13 @@ export function buildThreadMentionItems(
       score,
       updatedAt: card.updatedAt ?? "",
       item: {
-        id: `thread:${card.id}`,
+        id: card.machine ? `thread:${card.machine.nodeId}:${card.id}` : `thread:${card.id}`,
         kind: "thread",
         category: "Threads",
         threadId: card.id,
         title,
         label: title,
-        description: cwdBase || "Thread",
+        description: card.machine ? `Thread · ${card.machine.name.trim() || card.machine.nodeId}` : cwdBase || "Thread",
       },
     });
   }
@@ -877,7 +877,7 @@ export function useComposerTriggerSources(
           pathSearchTarget: pathResult.target,
           browserTabs,
           cards,
-          searchedThreads: threadSearch.settledQuery === threadQuery ? threadSearch.matches : [],
+          searchedThreads: threadSearch.matches,
           providers,
           catalogSkills: effectiveCatalogSkills,
           globalSkills: effectiveGlobalSkills,

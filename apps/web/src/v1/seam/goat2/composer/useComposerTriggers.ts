@@ -354,7 +354,9 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
         case "pull-request":
           editor?.replaceTriggerWithChip(current, {
             type: "composer-tab",
-            attrs: createTabChipAttrs(`pr-${item.number}`, `#${item.number} ${item.title}`, item.url),
+            attrs: createTabChipAttrs(`pr-${item.number}`, `#${item.number} ${item.title}`, item.url, {
+              isPullRequest: true,
+            }),
           });
           break;
         case "provider-slash-command":

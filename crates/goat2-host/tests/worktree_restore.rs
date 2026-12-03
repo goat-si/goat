@@ -181,6 +181,7 @@ async fn start_with_strategy(
     let key = format!("start-{}", uuid::Uuid::new_v4().simple());
     let reply = host
         .command(ClientFrame::StartThread {
+            context_records: None,
             req_id: key.clone(),
             client_request_id: key,
             kind: ThreadKind::User,
@@ -265,6 +266,7 @@ async fn status_covers_none_present_and_missing_worktrees() {
     let local_reply = t
         .host
         .command(ClientFrame::StartThread {
+            context_records: None,
             req_id: "local".into(),
             client_request_id: "local".into(),
             kind: ThreadKind::User,
@@ -1146,6 +1148,7 @@ async fn review_p1_regressions_oid_validation_pending_cleanup_stale_trash_and_wa
     t.host
         .command(ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: send_key.clone(),
             client_request_id: send_key,
             thread_id: thread_id.clone(),

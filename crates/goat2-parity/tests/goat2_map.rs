@@ -128,6 +128,7 @@ fn inflight_steer_in_fold_never_proves_enqueue() {
         mode: InputMode::Steer,
         source: InputSource::User,
         attachments: vec![],
+        context_records: vec![],
     });
     let mut aliases = AliasMap::default();
     aliases.register_request("req", "i");
@@ -484,6 +485,7 @@ fn checkpoint_with_inflight_steer_does_not_emit_queue_changed() {
         mode: InputMode::Steer,
         source: InputSource::User,
         attachments: vec![],
+        context_records: vec![],
     }];
     assert!(
         prepared_aliases()

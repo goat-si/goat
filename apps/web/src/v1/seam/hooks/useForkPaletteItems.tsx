@@ -1,6 +1,7 @@
 // Seam (G20) for v1 apps/web/src/hooks/useForkPaletteItems.tsx @916b5ccc1b2:
 // Wires CommandPalette "Fork thread" / "Fork thread in new worktree" actions to GOAT 2's live `fork_thread` host command.
 import { createElement, useRef, useState, useSyncExternalStore } from "react";
+import { findThreadCard } from "../../../host/threadIdentity.ts";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { ThreadId, type EnvironmentId } from "@goat/contracts";
 import type { ForkWorktreeOptions, ThreadCard } from "@goat2/contracts-rs";
@@ -32,7 +33,7 @@ export function useForkPaletteItems(
   const hostCard = useSyncExternalStore(
     client ? client.subscribe : NO_SUBSCRIBE,
     client && activeThread
-      ? () => client.getSnapshot().state.cards[activeThread.id] ?? null
+      ? () => findThreadCard(client.getSnapshot().state.cards, activeThread.id)
       : READ_NULL,
     READ_NULL,
   );

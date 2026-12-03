@@ -98,6 +98,7 @@ export interface ProposedPlan {
   readonly updatedAt: string;
 }
 export type TurnDiffFileChange = Omit<ThreadCheckpointSummary["files"][number], "additions" | "deletions"> & {
+  readonly binary?: boolean | undefined;
   readonly additions?: number | undefined;
   readonly deletions?: number | undefined;
 };

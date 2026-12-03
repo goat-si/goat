@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { EngineHost, EngineModule, EngineSession } from "../../engine.ts";
 import { errorItem, item } from "../../items.ts";
+import { detectGoatScreenCall, extractGoatCallTarget, extractGoatToolName, formatGoatScreenApproval, isNonCacheableGoatApproval, sanitizeApprovalPart, type FormattedApproval } from "../../screenApproval.ts";
 import { failureCategory, safeFailure } from "../../failures.ts";
 import { HelperError, type EngineEvent, type EngineInput, type InitializeParams, type RequestAnswer, type TurnSettings, type TurnStartResult, type SteerResult, type ProbeParams, type ProbeResult } from "../../protocol.ts";
 import { createSafeHost, type SafeEngineHost } from "../../redact.ts";
@@ -451,10 +452,19 @@ class MuseSession implements EngineSession {
     // The request item ID holds only the handle: the turn ID can be Muse's own (a wake turn).
     const base = { id: `request:${key}`, turnId: turn?.id ?? "session", driver: "muse", nativeId: id, status: "waiting" as const, completedAt: null, now: this.host.now() };
     const subject = p.subject ?? {};
-    const prompt = subject.command ?? subject.path ?? subject.host ?? subject.target ?? p.toolName ?? "Muse requests permission";
+    const formatted = approval ? formatMuseApproval(p, id) : undefined;
+    if (approval && (formatted?.isScreen || formatted?.nonCacheable)) {
+      this.pending.set(key, {
+        ...p,
+        runless: !turn,
+        shownQuestions,
+        isScreen: Boolean(formatted?.isScreen),
+        nonCacheable: Boolean(formatted?.nonCacheable),
+      });
+    }
     const kind = subject.kind === "shell" ? "command" : subject.kind === "fileAccess" ? subject.access === "read" ? "file-read" : "file-change" : "permission";
-    const value = approval ? item(base, "approval_request", { requestId: key, requestKind: kind, prompt }) : item(base, "user_input_request", { requestId: key, questions: shownQuestions.map(({ handle, native: q, options }: Native) => ({ id: handle, header: q.header || "Question", question: q.question, options: options.map(({ handle: value, native: o }: Native) => ({ label: o.label, description: o.description || o.label, value })), multiSelect: q.selection?.mode === "multiple", allowCustomAnswer: true, required: true })) });
-    const request = { key, itemId: base.id, kind: approval ? "approval" as const : "question" as const, summary: approval ? prompt : "Muse asks a question", item: turn ? value : { ...value, providerTurnId: null } };
+    const value = approval ? item(base, "approval_request", { requestId: key, requestKind: kind, prompt: formatted!.prompt, ...(formatted!.reason === undefined ? {} : { reason: formatted!.reason }) }) : item(base, "user_input_request", { requestId: key, questions: shownQuestions.map(({ handle, native: q, options }: Native) => ({ id: handle, header: q.header || "Question", question: q.question, options: options.map(({ handle: value, native: o }: Native) => ({ label: o.label, description: o.description || o.label, value })), multiSelect: q.selection?.mode === "multiple", allowCustomAnswer: true, required: true })) });
+    const request = { key, itemId: base.id, kind: approval ? "approval" as const : "question" as const, summary: approval ? formatted!.summary : "Muse asks a question", item: turn ? value : { ...value, providerTurnId: null } };
     if (turn) this.host.emit({ type: "request_opened", turnId: turn.id, ...request });
     else this.host.emit({ type: "session_request_opened", ...request });
   }
@@ -561,8 +571,9 @@ class MuseSession implements EngineSession {
     }
     try {
       if (key.startsWith("approval:")) {
+        const effectiveOutcome = (request.isScreen || request.nonCacheable) && (answer.outcome === "acceptForSession" || answer.outcome === "acceptAlways") ? "accept" : answer.outcome;
         const mapping: Record<string, string[]> = { accept: ["approved"], acceptForSession: ["approvedForSession", "approvedPolicyAmendment"], acceptAlways: ["approvedPolicyAmendment"], decline: ["denied", "deniedPolicyAmendment", "abort"], cancel: ["abort"] };
-        const choices = (request.availableChoices ?? []).filter((choice: Native) => mapping[answer.outcome]?.includes(choice.decision)).filter((choice: Native) => choice.decision !== "approvedPolicyAmendment" || (answer.outcome === "acceptForSession" ? choice.scope === "session" : choice.scope === "localPersistent"));
+        const choices = (request.availableChoices ?? []).filter((choice: Native) => mapping[effectiveOutcome]?.includes(choice.decision)).filter((choice: Native) => choice.decision !== "approvedPolicyAmendment" || (effectiveOutcome === "acceptForSession" ? choice.scope === "session" : choice.scope === "localPersistent"));
         choices.sort((a: Native, b: Native) => (a.scope === "once" ? 0 : a.scope === "session" ? 2 : 4) - (b.scope === "once" ? 0 : b.scope === "session" ? 2 : 4));
         if (!choices.length) throw new HelperError("bad_request", "Muse did not offer this approval decision");
         await this.command("approval/decide", { approvalId: request.approvalId, requirementId: request.currentRequirementId, choiceId: choices[0].choiceId });
@@ -593,6 +604,58 @@ class MuseSession implements EngineSession {
     if (turn?.admitted) this.host.emit({ type: "turn_finished", turnId: turn.id, outcome: { type: "interrupted" } });
     await this.native.close();
   }
+}
+
+export function formatMuseApproval(p: Native, id: string): FormattedApproval {
+  const subject = p.subject ?? {};
+  const callId = typeof p.toolCallId === "string" && p.toolCallId.trim().length > 0 ? p.toolCallId.trim() : id;
+  const serverName = typeof subject.serverName === "string" ? subject.serverName.trim() : typeof subject.server === "string" ? subject.server.trim() : "";
+  const subjectTool = typeof subject.toolName === "string" ? subject.toolName.trim() : typeof subject.tool === "string" ? subject.tool.trim() : "";
+  const serverQualified = serverName.toLowerCase() === "goat" && subjectTool.length > 0 ? `mcp__goat__${subjectTool}` : undefined;
+  const candidates = [
+    typeof p.toolName === "string" ? p.toolName : undefined,
+    typeof subject.toolName === "string" ? subject.toolName : undefined,
+    typeof subject.target === "string" ? subject.target : undefined,
+    serverQualified,
+  ];
+  const inputs = [
+    subject.input,
+    subject.arguments,
+    subject.args,
+    p.input,
+    p.arguments,
+    p.args,
+    subject,
+  ];
+  const patterns = typeof subject.target === "string" ? [subject.target] : [];
+  const screen = detectGoatScreenCall({ candidates, inputs, patterns });
+  if (screen !== undefined) {
+    return formatGoatScreenApproval(screen, callId);
+  }
+  for (const candidate of candidates) {
+    const goatTool = extractGoatToolName(candidate);
+    if (goatTool === undefined) continue;
+    const cleanTool = sanitizeApprovalPart(goatTool);
+    const cleanId = sanitizeApprovalPart(callId);
+    const target = goatTool.toLowerCase() === "goat_call"
+      ? inputs.map((input) => extractGoatCallTarget(input)).find((t) => t !== undefined)
+      : undefined;
+    const toolLabel = target ? `goat.${cleanTool} (${sanitizeApprovalPart(target)})` : `goat.${cleanTool}`;
+    const prompt = typeof p.toolName === "string" && p.toolName.trim().length > 0
+      ? p.toolName
+      : typeof subject.toolName === "string" && subject.toolName.trim().length > 0
+        ? subject.toolName
+        : toolLabel;
+    return {
+      summary: prompt,
+      prompt,
+      reason: cleanId.length > 0 ? `Tool: ${toolLabel}; call ${cleanId}` : `Tool: ${toolLabel}`,
+      isScreen: false,
+      nonCacheable: isNonCacheableGoatApproval({ candidates }),
+    };
+  }
+  const prompt = subject.command ?? subject.path ?? subject.host ?? subject.target ?? p.toolName ?? "Muse requests permission";
+  return { summary: prompt, prompt, isScreen: false, nonCacheable: isNonCacheableGoatApproval({ candidates }) };
 }
 
 export type MuseMcpServerConfig =

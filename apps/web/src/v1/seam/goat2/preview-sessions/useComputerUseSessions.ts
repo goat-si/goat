@@ -36,7 +36,7 @@ export function collectComputerUseSessions(state: HostState, cursors: readonly C
       const age = now - Date.parse(item.completedAt ?? line.at);
       const targetList = item.outputMeta?.screenRun?.targets ?? [];
       // A cell containing several targets does not say which target an image shows.
-      const image = targetList.length === 1 ? images.get(item.id)?.at(-1) : undefined;
+      const image = targetList.length === 1 ? images.get(item.id)?.images.at(-1) : undefined;
       for (const target of targetList) {
         const key = JSON.stringify([target.kind, target.bundleId ?? target.label]);
         if (image) latestImages.set(key, image);

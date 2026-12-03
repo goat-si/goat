@@ -33,6 +33,7 @@ pub(crate) struct RebuiltInput {
     pub thread_id: ThreadId,
     pub text: String,
     pub attachments: Vec<ChatAttachment>,
+    pub context_records: Vec<goat2_contracts::ComposerContextRecord>,
     pub first_input: bool,
     /// The thread's project (thread.created): a resent start_thread that names another project
     /// is not this start.
@@ -63,6 +64,7 @@ impl DedupeEntry {
                     thread_id,
                     text,
                     attachments,
+                    context_records,
                     ..
                 } => {
                     *thread_id == rebuilt.thread_id
@@ -71,12 +73,15 @@ impl DedupeEntry {
                             attachments.as_deref().unwrap_or(&[]),
                             &rebuilt.attachments,
                         )
+                        && context_records.as_deref().unwrap_or(&[])
+                            == rebuilt.context_records.as_slice()
                 }
                 // C5-36: a resent start with other attachments is not this start (review P1)
                 Command::StartThread {
                     text,
                     project_id,
                     attachments,
+                    context_records,
                     ..
                 } => {
                     rebuilt.first_input
@@ -86,6 +91,8 @@ impl DedupeEntry {
                             attachments.as_deref().unwrap_or(&[]),
                             &rebuilt.attachments,
                         )
+                        && context_records.as_deref().unwrap_or(&[])
+                            == rebuilt.context_records.as_slice()
                 }
                 _ => false,
             };
@@ -2239,15 +2246,21 @@ async fn send_input(host: &Host, thread_id: &ThreadId, input: NewInput) -> Execu
 /// thread) the input is the system's, and the thread's actor admits it only while that run is
 /// still its running run: the MCP caller cannot hold its run fence across this send, because that
 /// actor takes the fence to end the run (MB-FENCE).
+#[allow(clippy::too_many_arguments)]
 async fn send_with_attachments(
     host: &Host,
     thread_id: ThreadId,
     text: String,
     mode: goat2_contracts::InputMode,
     attachments: Vec<ChatAttachment>,
+    context_records: Vec<goat2_contracts::ComposerContextRecord>,
     client_request_id: String,
     caller_run: Option<CallerRun>,
 ) -> Executed {
+    // Validate structured composer context records before persisting, binding, or enqueueing.
+    if let Err(msg) = goat2_contracts::validate_composer_context_records(&context_records) {
+        return Err(command_error(Reason::InvalidRequest, msg).into());
+    }
     // Before anything is marked sent: refuse writes onto an archived bot's session thread.
     if crate::bot::registry::bot_of_thread(host, &thread_id)
         .is_some_and(|b| b.archived_at.is_some())
@@ -2313,6 +2326,7 @@ async fn send_with_attachments(
             target_boundary: None,
             text,
             attachments,
+            context_records,
             mode: Some(mode),
             client_request_id,
         },
@@ -2347,6 +2361,7 @@ async fn execute_send_for(host: &Host, frame: Command, caller_run: CallerRun) ->
         mode,
         attachments,
         workspace_strategy,
+        context_records,
         ..
     } = frame
     else {
@@ -2365,6 +2380,7 @@ async fn execute_send_for(host: &Host, frame: Command, caller_run: CallerRun) ->
         text,
         mode,
         attachments.unwrap_or_default(),
+        context_records.unwrap_or_default(),
         client_request_id,
         Some(caller_run),
     )
@@ -2582,6 +2598,7 @@ async fn merge_back(host: &Host, frame: Command, caller_run: Option<CallerRun>) 
         creation_source: None,
         text: summary,
         attachments: vec![],
+        context_records: vec![],
         mode: Some(InputMode::Followup),
         client_request_id: client_request_id.clone(),
         kind: Some(InputKind::MergeBack),
@@ -3699,8 +3716,15 @@ async fn execute_1(
             workspace_strategy,
             project_id,
             attachments,
+            context_records,
             ..
         } => {
+            // S4-03: validate structured composer context records before creating the thread or
+            // resolving attachments.
+            let context_records = context_records.unwrap_or_default();
+            if let Err(msg) = goat2_contracts::validate_composer_context_records(&context_records) {
+                return Err(command_error(Reason::InvalidRequest, msg).into());
+            }
             // C5-36: the first message's attachments are draft uploads no thread bound yet,
             // checked before the thread is made; bound to it right before its first input.
             let mut attachments = attachments.unwrap_or_default();
@@ -3853,10 +3877,18 @@ async fn execute_1(
             if let Some(parent) = &parent_ref {
                 record_child_started(host, parent, &card.id, text.clone().unwrap_or_default())?;
             }
-            // A first message is its text, its attachments or both.
+            // A first message is its text, its attachments, its context records, or any combination.
             let text = match text {
-                Some(text) if !text.trim().is_empty() || !attachments.is_empty() => Some(text),
-                None if !attachments.is_empty() => Some(String::new()),
+                Some(text)
+                    if !text.trim().is_empty()
+                        || !attachments.is_empty()
+                        || !context_records.is_empty() =>
+                {
+                    Some(text)
+                }
+                None if !attachments.is_empty() || !context_records.is_empty() => {
+                    Some(String::new())
+                }
                 _ => None,
             };
             let mut bound = (Vec::new(), 0);
@@ -3894,6 +3926,7 @@ async fn execute_1(
                         target_boundary: None,
                         text,
                         attachments,
+                        context_records,
                         mode: None,
                         client_request_id,
                     },
@@ -4034,9 +4067,34 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 return Err(command_error(Reason::ThreadNotFound, "thread not found").into());
             };
 
+            let card_worktree = card
+                .workspace
+                .as_ref()
+                .and_then(|w| w.worktree_path.clone());
             let cwd = card.engine.cwd.clone();
             let canonical_cwd =
                 std::fs::canonicalize(&cwd).unwrap_or_else(|_| std::path::PathBuf::from(&cwd));
+            // Interim fail-closed guard (P0 data loss): checkpoints are captured and restored in
+            // card.engine.cwd, which for a managed-worktree thread can be the project's main
+            // checkout. Never write files for such a thread until the effective-cwd fix lands.
+            if restore_files
+                && let Some(worktree) = card
+                    .workspace
+                    .as_ref()
+                    .and_then(|w| w.worktree_path.as_deref())
+                    .filter(|p| !p.trim().is_empty())
+                && std::fs::canonicalize(worktree)
+                    .unwrap_or_else(|_| std::path::PathBuf::from(worktree))
+                    != canonical_cwd
+            {
+                return Err(Refused::passing_error(CommandError {
+                    code: Code::Unavailable,
+                    reason: "worktree_rollback_unavailable".to_string(),
+                    message: "Rolling back files is temporarily unavailable for threads that run in a worktree.".to_string(),
+                    retryable: false,
+                    details: None,
+                }));
+            }
             let check_idle = || -> Result<(), RestoreCheckpointError> {
                 let Some(fresh) = host.inner.store.card(&thread_id) else {
                     return Err(RestoreCheckpointError::Busy(
@@ -4118,7 +4176,7 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             let restored = if is_undo {
                 host.inner
                     .checkpoints
-                    .undo_restore_checked(&thread_id, &cwd, check_idle)
+                    .undo_restore_checked(&thread_id, &cwd, card_worktree.as_deref(), check_idle)
                     .await
             } else {
                 host.inner
@@ -4126,6 +4184,7 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     .restore_checkpoint_checked(
                         &thread_id,
                         &cwd,
+                        card_worktree.as_deref(),
                         turn.expect("validated above"),
                         check_idle,
                     )
@@ -4415,8 +4474,13 @@ async fn execute_3(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             mode,
             attachments,
             workspace_strategy,
+            context_records,
             ..
         } => {
+            let context_records = context_records.unwrap_or_default();
+            if let Err(msg) = goat2_contracts::validate_composer_context_records(&context_records) {
+                return Err(command_error(Reason::InvalidRequest, msg).into());
+            }
             if crate::bot::registry::bot_of_thread(host, &thread_id)
                 .is_some_and(|b| b.archived_at.is_some())
             {
@@ -4480,6 +4544,7 @@ async fn execute_3(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 text,
                 mode,
                 attachments.unwrap_or_default(),
+                context_records,
                 client_request_id,
                 None,
             )
@@ -6734,6 +6799,7 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
                             thread_id: id.clone(),
                             text: input.text,
                             attachments: input.attachments,
+                            context_records: input.context_records,
                             first_input,
                             project_id: project_id.clone(),
                         };
@@ -7089,6 +7155,16 @@ impl WsHost for Host {
         request: crate::mcp::remote_dispatch::PeerRpcRequest,
     ) -> crate::mcp::remote_dispatch::PeerRpcResponse {
         crate::mcp::remote_dispatch::handle_peer_rpc(self, peer, request).await
+    }
+
+    async fn handle_peer_rpc_with_access(
+        &self,
+        peer: &crate::ws::peer::Peer,
+        request: crate::mcp::remote_dispatch::PeerRpcRequest,
+        access: &crate::ws::peer::PeerAccess,
+    ) -> crate::mcp::remote_dispatch::PeerRpcResponse {
+        crate::mcp::remote_dispatch::handle_peer_rpc_with_access(self, peer, request, Some(access))
+            .await
     }
 
     fn remote_cards(&self) -> Option<Arc<goat2_mesh::remote::RemoteCards>> {
@@ -7683,6 +7759,7 @@ mod dedupe_tests {
                 thread_id: "t".into(),
                 text: "hi".into(),
                 attachments: files,
+                context_records: Vec::new(),
                 first_input: true,
                 project_id: None,
             }),
@@ -8620,6 +8697,7 @@ mod dedupe_tests {
                 thread_id: thread_id.clone(),
                 text: "hello".into(),
                 attachments: Vec::new(),
+                context_records: Vec::new(),
                 first_input: true,
                 project_id: None,
             }),
@@ -8639,6 +8717,7 @@ mod dedupe_tests {
             mode: goat2_contracts::InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            context_records: None,
         };
         let diff_text = Command::SendInput {
             machine: None,
@@ -8649,6 +8728,7 @@ mod dedupe_tests {
             mode: goat2_contracts::InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            context_records: None,
         };
         let diff_cmd = Command::StopThread {
             machine: None,
@@ -8817,6 +8897,7 @@ mod dedupe_tests {
         //    reasoning effort and drops source-only options.
         let started_id = host
             .command(ClientFrame::StartThread {
+                context_records: None,
                 attachments: None,
                 machine: None,
                 req_id: "r".into(),
@@ -8939,6 +9020,7 @@ mod dedupe_tests {
         // 3. Unstarted thread cross-provider move also sanitizes incompatible options.
         let unstarted_id = host
             .command(ClientFrame::StartThread {
+                context_records: None,
                 attachments: None,
                 machine: None,
                 req_id: "r".into(),

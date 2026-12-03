@@ -698,6 +698,8 @@ export interface DesktopPreviewTabState {
   capturing: boolean;
   /** Additive internal IPC signal; absent on older hosts. */
   unresponsive?: boolean;
+  /** Loading has continued for at least ten seconds; absent on older hosts. */
+  slowLoading?: boolean;
   favicon?: DesktopPreviewFavicon;
   updatedAt: string;
 }

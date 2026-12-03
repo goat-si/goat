@@ -202,7 +202,7 @@ function FocusedDecisionsContent(props: {
                 </Text>
               ) : null}
               <Text className="text-xs text-foreground-muted">
-                {connection?.environmentLabel ?? String(current.ref.environmentId)}
+                {thread?.source?.remoteMachine?.name ?? connection?.environmentLabel ?? String(current.ref.environmentId)}
                 {position > 0 ? ` · ${position} of ${queue.length}` : " · Checking decision"}
               </Text>
               {current.routing.routedTo === "parent" ? (

@@ -824,6 +824,8 @@
   "browser.preview.statusRunning": "Running",
   "browser.preview.statusIdle": "Idle",
   "browser.preview.stallTitle": "Page not responding",
+  "browser.preview.slowLoading": "Still loading {host}…",
+  "browser.preview.stopLoading": "Stop loading",
   "browser.preview.stallWarning": "Unsaved changes may be lost.",
   "browser.preview.stallReload": "Reload page",
   "browser.preview.ageMinutes": "{count}m ago",
@@ -2005,5 +2007,14 @@
   "fleetUpdates.dialog.updating": "Updating...",
   "fleetUpdates.dialog.applyError": "Could not complete fleet update.",
   "fleetUpdates.dialog.applyUnknownOutcome": "Update timed out waiting for a reply and may still be running. Check status before retrying.",
-  "fleetUpdates.dialog.orderEnforcedNote": "OpenCodex Home updated before Children."
+  "fleetUpdates.dialog.orderEnforcedNote": "OpenCodex Home updated before Children.",
+  "changedFiles.headerOne": "{count} changed file",
+  "changedFiles.headerOther": "{count} changed files",
+  "changedFiles.collapseAllFolders": "Collapse all folders",
+  "changedFiles.expandAllFolders": "Expand all folders",
+  "changedFiles.openDiff": "Open diff",
+  "changedFiles.openFullDiff": "Open the full diff",
+  "changedFiles.moreFilesOne": "{count} more file in the full diff",
+  "changedFiles.moreFilesOther": "{count} more files in the full diff",
+  "changedFiles.binary": "Binary"
 }

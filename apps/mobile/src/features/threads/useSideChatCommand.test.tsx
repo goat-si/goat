@@ -60,6 +60,39 @@ vi.mock("./useOpenLinkedThread", () => ({ useOpenLinkedThread: () => test.open }
 
 import { useSideChatCommand } from "./useSideChatCommand";
 
+it.each([false, true])("sends and opens the host-created side chat (fork attempted: %s)", async (hasRun) => {
+  test.shells = [];
+  test.allowed = true;
+  test.fork.mockReset().mockResolvedValue(AsyncResult.failure(Cause.fail(new Error("unsupported"))));
+  test.create.mockReset().mockResolvedValue({ _tag: "Success", value: { sequence: 10, threadId: "host-side" } });
+  test.start.mockReset().mockResolvedValue({ _tag: "Success" });
+  test.open.mockReset();
+  let send: ReturnType<typeof useSideChatCommand> | undefined;
+  function Harness() {
+    const command = useSideChatCommand();
+    useLayoutEffect(() => { send = command; }, [command]);
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  await act(async () => root.render(<Harness />));
+  await act(async () => {
+    await send?.({
+      thread: { id: "host-parent", environmentId: `host-env-${hasRun}`, projectId: "project", title: "Parent",
+        latestRun: hasRun ? {} : null, runtimeMode: "full-access", lineage: { relationshipToParent: "fork" }, sideChatOf: null } as never,
+      threadKey: `host-env-${hasRun}:host-parent`, text: "/side question", connected: true, hasAttachmentsOrContext: false,
+    });
+  });
+  expect(test.create).toHaveBeenCalledWith(expect.objectContaining({ input: expect.objectContaining({
+    threadId: "new-id", sideChatOf: "host-parent",
+  }) }));
+  expect(test.start).toHaveBeenCalledWith(expect.objectContaining({ input: expect.objectContaining({
+    threadId: "host-side", message: expect.objectContaining({ text: "question" }),
+  }) }));
+  expect(test.fork).toHaveBeenCalledTimes(hasRun ? 1 : 0);
+  expect(test.open).toHaveBeenCalledWith({ environmentId: `host-env-${hasRun}`, threadId: "host-side" });
+  await act(async () => root.unmount());
+});
+
 it("creates and opens a scoped side chat, preserving a draft edited during delivery", async () => {
   test.shells = [];
   test.allowed = true;

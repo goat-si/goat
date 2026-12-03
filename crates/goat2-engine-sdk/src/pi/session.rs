@@ -49,6 +49,18 @@ impl Drop for CustomAnswers {
         self.clear();
     }
 }
+/// Screen tool and generic `goat_call` confirmations must never be cached across calls on
+/// `AcceptForSession` (matching Claude's `suppress_always_allow`): a scrubbed screen prompt or
+/// `goat_call` key cannot distinguish different future cells.
+fn is_non_cacheable_approval(title: &str, message: &str) -> bool {
+    matches!(
+        title,
+        "Allow Screen tool?" | "Allow mcp__goat__goat_screen_run?" | "Allow mcp__goat__goat_call?"
+    ) || message.contains("goat_screen_run")
+        || message.contains("screen.run")
+        || message.contains("Tool: goat.goat_call")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PiProfile {
     Pi,
@@ -1061,7 +1073,10 @@ async fn pump(
                                 .unwrap_or("")
                                 .to_owned(),
                         );
-                        if method == "confirm" && state.approvals.contains(&approval_key) {
+                        if method == "confirm"
+                            && !is_non_cacheable_approval(&approval_key.0, &approval_key.1)
+                            && state.approvals.contains(&approval_key)
+                        {
                             if let Err(error) = client.conn.send(&json!({"type":"extension_ui_response","id":id,"confirmed":true})).await {
                                 let process = state.exit(error.to_string(), &tx);
                                 drop(state);
@@ -1509,6 +1524,9 @@ impl EngineFactory for PiFactory {
     fn capabilities(&self) -> ProviderCapabilities {
         crate::capabilities::for_driver(&self.profile.driver()).expect("Pi capabilities")
     }
+    fn screen_approval_identity(&self) -> bool {
+        true
+    }
     async fn probe(&self) -> Result<ProviderProbeResult, EngineError> {
         super::probe::probe(&self.binary, self.profile, &Default::default())
             .await
@@ -1931,7 +1949,10 @@ impl EngineSession for PiSession {
             shared.custom.total += 1;
         }
         shared.requests.remove(key);
-        if method == "confirm" && matches!(answer.outcome, RequestOutcome::AcceptForSession) {
+        if method == "confirm"
+            && matches!(answer.outcome, RequestOutcome::AcceptForSession)
+            && !is_non_cacheable_approval(&approval_key.0, &approval_key.1)
+        {
             shared.approvals.insert(approval_key);
         }
         if let Some(event) = shared.translator.close_request(key) {
@@ -3503,6 +3524,106 @@ mod dialog_lifecycle_tests {
             assert!(killed(&mut outbound).await, "{cached}: Pi was not stopped");
             session.shutdown().await;
         }
+    }
+
+    #[test]
+    fn pi_and_omo_factories_report_screen_approval_identity() {
+        let pi = PiFactory::for_driver(EngineDriver::Pi).expect("Pi factory");
+        let omo = PiFactory::for_driver(EngineDriver::Omo).expect("OmO factory");
+        assert!(pi.screen_approval_identity());
+        assert!(omo.screen_approval_identity());
+    }
+
+    #[test]
+    fn screen_and_goat_call_approvals_are_never_session_cached() {
+        for (title, message) in [
+            ("Allow Screen tool?", "Tool: goat.goat_screen_run"),
+            ("Allow Screen tool?", "Tool: goat.goat_call (screen.run)"),
+            ("Allow mcp__goat__goat_screen_run?", "{}"),
+            ("Allow mcp__goat__goat_call?", "{}"),
+            ("Allow custom?", "Tool: goat.goat_screen_run"),
+            ("Allow custom?", "path: screen.run"),
+            ("Allow custom?", "Tool: goat.goat_call (thread.send)"),
+        ] {
+            assert!(
+                is_non_cacheable_approval(title, message),
+                "must not cache ({title:?}, {message:?})"
+            );
+        }
+        for (title, message) in [
+            ("Allow bash?", "{\"command\":\"ls\"}"),
+            ("Allow edit?", "{\"path\":\"src/main.rs\"}"),
+            (
+                "Allow mcp__goat__goat_thread_send?",
+                "{\"threadId\":\"t1\"}",
+            ),
+        ] {
+            assert!(
+                !is_non_cacheable_approval(title, message),
+                "ordinary confirm should stay cacheable ({title:?}, {message:?})"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn accept_for_session_does_not_cache_screen_or_goat_call_confirm() {
+        let (session, _outbound, _events) = test_session_with_events();
+        let screen_key = (
+            "Allow Screen tool?".to_owned(),
+            "Tool: goat.goat_screen_run".to_owned(),
+        );
+        let bash_key = ("Allow bash?".to_owned(), "{\"command\":\"ls\"}".to_owned());
+        {
+            let mut state = session.shared.lock().await;
+            state.requests.insert(
+                "req-screen".into(),
+                UiRequest {
+                    runless: false,
+                    method: "confirm".into(),
+                    approval_key: screen_key.clone(),
+                    token: "tok-1".into(),
+                    deadline: None,
+                    expiry: None,
+                    route: None,
+                },
+            );
+            state.requests.insert(
+                "req-bash".into(),
+                UiRequest {
+                    runless: false,
+                    method: "confirm".into(),
+                    approval_key: bash_key.clone(),
+                    token: "tok-2".into(),
+                    deadline: None,
+                    expiry: None,
+                    route: None,
+                },
+            );
+        }
+        let accept_session = RequestAnswer {
+            outcome: RequestOutcome::AcceptForSession,
+            text: None,
+            answers: None,
+        };
+        session
+            .answer_request("req-screen", accept_session.clone())
+            .await
+            .unwrap();
+        session
+            .answer_request("req-bash", accept_session)
+            .await
+            .unwrap();
+        let state = session.shared.lock().await;
+        assert!(
+            !state.approvals.contains(&screen_key),
+            "screen confirm must never enter session approval cache"
+        );
+        assert!(
+            state.approvals.contains(&bash_key),
+            "ordinary bash confirm should still enter session approval cache"
+        );
+        drop(state);
+        session.shutdown().await;
     }
 
     #[test]

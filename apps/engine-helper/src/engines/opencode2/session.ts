@@ -13,9 +13,10 @@ import { buildOpenCode2Prompt } from "./attachments.ts";
 import { OpenCode2Projection } from "./events.ts";
 import { formQuestions, formReply } from "./forms.ts";
 import { modelRef, sameModel } from "./modelRef.ts";
-import { cuaMcpServerName, goatMcpServerName, permissionKind, permissionReply, sessionRules, type Rule } from "./permissions.ts";
+import { cuaMcpServerName, formatOpenCode2Approval, goatMcpServerName, permissionKind, permissionReply, sessionRules, type Rule } from "./permissions.ts";
 import { projectToolCompletion } from "./project.ts";
 import { startOpenCode2Runtime, type OpenCode2Runtime } from "./runtime.ts";
+export { formatOpenCode2Approval } from "./permissions.ts";
 
 // reported: steer_updated completed already went out when the stream showed the delivery.
 type Steer = { inputIds: string[]; accepted: boolean; ready: boolean; sent: boolean; invalidated: ReturnType<typeof Promise.withResolvers<void>>; outcome?: "completed" | "cancelled"; reported?: boolean };
@@ -674,14 +675,18 @@ export class OpenCode2Session implements EngineSession {
   private async openPermission(turn: Turn | undefined, request: PermissionRequest) {
     if (this.requests.has(request.id)) return;
     this.requests.set(request.id, { type: "permission", value: request });
-    const kind = permissionKind(request.action, request.source ? turn?.tools.get(request.source.id)?.name : undefined);
+    const tool = request.source ? turn?.tools.get(request.source.id) : undefined;
+    const kind = permissionKind(request.action, tool?.name);
+    const goatServer = this.params.mcp ? goatMcpServerName(this.params.threadId) : undefined;
+    const formatted = formatOpenCode2Approval(request, tool, goatServer);
+    const body = { requestId: request.id, requestKind: kind, prompt: formatted.prompt, ...(formatted.reason === undefined ? {} : { reason: formatted.reason }) };
     if (!turn) {
       this.sessionRequests.add(request.id);
       const base = { id: request.id, nativeId: request.id, turnId: "", driver: "opencode", now: this.host.now(), status: "waiting" as const, completedAt: null };
-      this.host.emit({ type: "session_request_opened", key: request.id, itemId: request.id, kind: "approval", summary: `OpenCode ${request.action} approval`, item: { ...item(base, "approval_request", { requestId: request.id, requestKind: kind }), providerTurnId: null } }); return;
+      this.host.emit({ type: "session_request_opened", key: request.id, itemId: request.id, kind: "approval", summary: formatted.summary, item: { ...item(base, "approval_request", body), providerTurnId: null } }); return;
     }
     const base = { id: request.id, nativeId: request.id, turnId: turn.id, driver: "opencode", now: this.host.now(), status: "waiting" as const, completedAt: null };
-    this.host.emit({ type: "request_opened", turnId: turn.id, key: request.id, itemId: request.id, kind: "approval", summary: `OpenCode ${request.action} approval`, item: item(base, "approval_request", { requestId: request.id, requestKind: kind }) });
+    this.host.emit({ type: "request_opened", turnId: turn.id, key: request.id, itemId: request.id, kind: "approval", summary: formatted.summary, item: item(base, "approval_request", body) });
   }
   private async openForm(turn: Turn | undefined, form: FormInfo) {
     if (this.requests.has(form.id)) return;

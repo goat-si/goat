@@ -10,7 +10,7 @@ import type { ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
 import type { ClientFrame, CommandBody, CommandResult, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard, ThreadId, UsageLedgerSnapshot } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
-import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, EnvironmentThemeRecord, FleetSnapshot, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
+import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, EnvironmentThemeRecord, FleetSnapshot, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 import { MachineInterestCoordinator, type ElevatedMachineInterest, type MachineInterestHoldOptions } from "./machineInterest.ts";
 import { PhonesFeedController, type PhonesFeed } from "./phones.ts";
 import { MemoryStatusFeedController, type MemoryStatusFeed } from "./memory.ts";
@@ -414,7 +414,10 @@ export class HostClient {
     const cached = opts.cache?.load() ?? null;
     const state = emptyState();
     if (cached) {
-      state.cards = cached.cards; state.bots = cached.bots;
+      // A cache written before machine-scoped keys (L1 S2) holds remote cards under their bare id: re-key them so a
+      // remote card can never stand in for a local thread with the same id.
+      state.cards = Object.fromEntries(Object.entries(cached.cards).map(([key, card]) => [card.machine && key === card.id ? threadKey(card.id, card.machine) : key, card]));
+      state.bots = cached.bots;
       for (const [threadId, lines] of Object.entries(cached.lines ?? {})) {
         const card = cached.cards[threadId];
         const last = lines.at(-1);
@@ -1282,8 +1285,14 @@ export class HostClient {
   }
 
   /** Send a message: shows at once (outbox), goes out once the socket is up. */
-  sendMessage(target: OutboxTarget, text: string, mode: InputModeKnown, attachments?: ReadonlyArray<import("@goat2/contracts-rs").ChatAttachmentInput>) {
-    this.outbox.add(target, text, mode, attachments);
+  sendMessage(
+    target: OutboxTarget,
+    text: string,
+    mode: InputModeKnown,
+    attachments?: ReadonlyArray<import("@goat2/contracts-rs").ChatAttachmentInput>,
+    contextRecords?: ReadonlyArray<ComposerContextRecord>,
+  ) {
+    this.outbox.add(target, text, mode, attachments, contextRecords);
     this.flushOutbox();
   }
   resend(clientRequestId: string) {

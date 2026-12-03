@@ -13,6 +13,7 @@ it("treats missing capture and responsiveness signals as unknown", () => {
   expect(projectDesktopState(state)).toMatchObject({ captureKnown: false, responsivenessKnown: false, capturing: false, unresponsive: false });
   expect(projectDesktopState({ ...state, capturing: true, unresponsive: true })).toMatchObject({ captureKnown: true, responsivenessKnown: true, capturing: true, unresponsive: true });
   expect(projectDesktopState({ ...state, downloading: true })).toMatchObject({ downloading: true });
+  expect(projectDesktopState({ ...state, slowLoading: true })).toMatchObject({ slowLoading: true });
 });
 
 it("throws v1's PreviewCaptureFailure for a v1 reason", () => {

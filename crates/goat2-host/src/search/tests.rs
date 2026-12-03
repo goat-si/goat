@@ -47,6 +47,7 @@ fn created(title: &str, project: Option<&str>) -> ThreadCreated {
 
 fn input(id: &str, text: &str) -> LogEvent {
     LogEvent::InputAccepted(InputAccepted {
+        context_records: Vec::new(),
         created_by: None,
         sender_thread_id: None,
         creation_source: None,
@@ -175,6 +176,36 @@ impl World {
 
     fn search(&self, req: SearchRequest) -> Vec<super::SearchMatch> {
         self.index().search(&req).unwrap().matches
+    }
+}
+
+#[test]
+fn search_index_and_wire_preserve_kind_and_side_chat() {
+    let world = World::new();
+    for (id, kind, side) in [
+        ("user", ThreadKind::User, false),
+        ("bot", ThreadKind::Bot, false),
+        ("worker", ThreadKind::Worker, false),
+        ("side", ThreadKind::User, true),
+    ] {
+        let mut card = created("Obsidian metadata", None);
+        card.kind = kind.clone();
+        card.side_chat_of = side.then(|| ThreadId::from("parent"));
+        world.store().create(&ThreadId::from(id), card).unwrap();
+        let hit = world
+            .search(SearchRequest {
+                query: "Obsidian".into(),
+                limit: 50,
+                ..SearchRequest::default()
+            })
+            .into_iter()
+            .find(|m| m.thread_id.as_str() == id)
+            .unwrap();
+        assert_eq!(hit.kind, Some(kind.clone()));
+        assert_eq!(hit.side_chat, side.then_some(true));
+        let wire = super::ws::hit_wire(hit);
+        assert_eq!(wire.kind, Some(kind));
+        assert_eq!(wire.side_chat, side.then_some(true));
     }
 }
 

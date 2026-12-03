@@ -239,6 +239,7 @@ async fn remote_ui_start_creates_thread_on_peer() {
 fn start(target: &str, key: &str, text: &str) -> ClientFrame {
     ClientFrame::StartThread {
         attachments: None,
+        context_records: None,
         machine: Some(MachineRef {
             node_id: target.into(),
             name: target.into(),

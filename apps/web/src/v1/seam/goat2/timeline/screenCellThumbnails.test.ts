@@ -44,11 +44,11 @@ const call = (seq: number, runId: string, start: number, end: number, toolName =
 const cell = (seq: number, runId: string, start: number, end: number, images: unknown[], cellStatus = "completed") =>
   done(seq, runId, { type: "screen_cell", cellStatus, action: "observe", durationMs: 5, images }, start, end);
 
-function mountThumbnails(itemId: string, images: ReadonlyArray<ScreenCellImageRef>) {
+function mountThumbnails(itemId: string, images: ReadonlyArray<ScreenCellImageRef>, cellStatus = "completed") {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  const map = new Map<string, ReadonlyArray<ScreenCellImageRef>>([[itemId, images]]);
+  const map = new Map([[itemId, { images, cellStatus }]]);
   act(() => {
     root.render(
       createElement(
@@ -77,11 +77,11 @@ describe("screenCellImagesByToolItem", () => {
     ];
     const map = screenCellImagesByToolItem(lines);
     expect([...map.keys()]).toEqual(["dynamic_tool3", "dynamic_tool6"]);
-    expect(map.get("dynamic_tool3")?.map((i) => i.attachmentId)).toEqual(["c1.0", "c1.1"]);
-    expect(map.get("dynamic_tool6")?.map((i) => i.attachmentId)).toEqual(["c2.0"]);
+    expect(map.get("dynamic_tool3")?.images.map((i) => i.attachmentId)).toEqual(["c1.0", "c1.1"]);
+    expect(map.get("dynamic_tool6")?.images.map((i) => i.attachmentId)).toEqual(["c2.0"]);
   });
 
-  it("shows nothing for a failed cell, another run's call or a call that does not contain the cell", () => {
+  it("shows a failed cell but not another run or a call that does not contain the cell", () => {
     const lines = [
       cell(2, "r1", 11, 12, [image("f.0")], "failed"),
       call(3, "r1", 10, 13),
@@ -90,16 +90,67 @@ describe("screenCellImagesByToolItem", () => {
       cell(6, "r1", 41, 42, [image("late.0")]),
       call(7, "r1", 30, 33),
     ];
-    expect(screenCellImagesByToolItem(lines).size).toBe(0);
+    expect([...screenCellImagesByToolItem(lines).keys()]).toEqual(["dynamic_tool3"]);
   });
 
   it("keeps at most four images", () => {
     const lines = [cell(2, "r1", 11, 12, ["a", "b", "c", "d", "e"].map(image)), call(3, "r1", 10, 13)];
-    expect(screenCellImagesByToolItem(lines).get("dynamic_tool3")).toHaveLength(4);
+    expect(screenCellImagesByToolItem(lines).get("dynamic_tool3")?.images).toHaveLength(4);
+  });
+});
+
+describe("one-to-one association regressions", () => {
+  it("matches inline result and error cell IDs without trusting a nested value", () => {
+    const c = cell(2, "r1", 11, 12, [image("one")]);
+    const tool = call(3, "r1", 30, 33);
+    const inline = { ...tool, item: { ...tool.item, output: { structuredContent: { status: "ok", value: { cellId: "screen_cell2", value: { cellId: "wrong" } } } } } } as LogLine;
+    expect(screenCellImagesByToolItem([c, inline]).get("dynamic_tool3")?.images[0]?.attachmentId).toBe("one");
+    const error = { ...tool, item: { ...tool.item, output: { structuredContent: { status: "error", error: { cellId: "screen_cell2" } } } } } as LogLine;
+    expect(screenCellImagesByToolItem([c, error]).size).toBe(1);
+    const nestedOnly = { ...tool, item: { ...tool.item, output: { structuredContent: { status: "ok", value: { value: { cellId: "screen_cell2" } } } } } } as LogLine;
+    expect(screenCellImagesByToolItem([c, nestedOnly]).size).toBe(0);
+  });
+  it("uses omitted output fallback including Claude null start, and rejects ambiguity", () => {
+    const c = cell(2, "r1", 11, 12, [image("one")]);
+    const tool = call(3, "r1", 10, 13);
+    const omitted = { ...tool, item: { ...tool.item, startedAt: null, outputOmitted: true } } as LogLine;
+    expect(screenCellImagesByToolItem([c, omitted]).size).toBe(1);
+    expect(screenCellImagesByToolItem([c, cell(4, "r1", 11, 12, [image("two")]), tool]).size).toBe(0);
+    expect(screenCellImagesByToolItem([c, tool, call(5, "r1", 10, 13)]).size).toBe(0);
+    const noEnd = { ...c, item: { ...c.item, completedAt: null } } as LogLine;
+    expect(screenCellImagesByToolItem([noEnd, tool]).size).toBe(0);
+    const noRun = (line: LogLine) => ({ ...line, runId: null, item: { ...line.item, runId: null } }) as LogLine;
+    expect(screenCellImagesByToolItem([noRun(c), noRun(tool)]).size).toBe(0);
+  });
+  it("matches sequential Claude calls with null starts to their own cells", () => {
+    const c1 = cell(2, "r1", 11, 12, [image("one")]);
+    const first = { ...call(3, "r1", 10, 13), item: { ...call(3, "r1", 10, 13).item, startedAt: null, outputOmitted: true } } as LogLine;
+    const c2 = cell(4, "r1", 21, 22, [image("two")]);
+    const second = { ...call(5, "r1", 20, 23), item: { ...call(5, "r1", 20, 23).item, startedAt: null, outputOmitted: true } } as LogLine;
+    const map = screenCellImagesByToolItem([c1, first, c2, second]);
+    expect([...map.keys()]).toEqual(["dynamic_tool3", "dynamic_tool5"]);
+    expect(map.get("dynamic_tool3")?.images[0]?.attachmentId).toBe("one");
+    expect(map.get("dynamic_tool5")?.images[0]?.attachmentId).toBe("two");
+  });
+  it.each(["completed", "failed", "deadline", "stopped", "resource_exhausted"])("carries %s status", (status) => {
+    expect(screenCellImagesByToolItem([cell(2, "r1", 11, 12, [image("one")], status), call(3, "r1", 10, 13)]).get("dynamic_tool3")?.cellStatus).toBe(status);
+  });
+  it("uses the latest occurrence of each item identity", () => {
+    const first = cell(2, "r1", 11, 12, [image("old")]);
+    const latest = { ...first, seq: 4, item: { ...first.item, images: [image("new")] } } as LogLine;
+    expect(screenCellImagesByToolItem([first, call(3, "r1", 10, 13), latest]).get("dynamic_tool3")?.images[0]?.attachmentId).toBe("new");
   });
 });
 
 describe("ScreenCellThumbnails UI states", () => {
+  it.each(["failed", "deadline", "stopped", "resource_exhausted"])("labels %s thumbnails accessibly", (status) => {
+    mockUrls.current = ["https://example.com/screen.png"];
+    const { container } = mountThumbnails("tool", [image("img")], status);
+    const region = container.querySelector("[data-screen-cell-thumbnails]");
+    expect(region?.getAttribute("data-cell-status")).toBe(status);
+    expect(region?.querySelector('[role="status"]')?.textContent).toBe(status === "stopped" ? "Stopped" : "Failed");
+    expect(region?.querySelector('[data-screen-cell-thumb]')).not.toBeNull();
+  });
   it("renders geometry-matched skeletons while asset URLs are resolving", () => {
     mockUrls.current = [undefined, null];
     const { container } = mountThumbnails("tool-1", [image("img-1"), image("img-2")]);

@@ -434,6 +434,143 @@
       ],
       "type": "object"
     },
+    "ComposerContextRecord": {
+      "description": "One structured context reference attached to a composer message.",
+      "oneOf": [
+        {
+          "properties": {
+            "browserInstanceId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "environmentId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "tab",
+              "type": "string"
+            },
+            "mentionId": {
+              "type": "string"
+            },
+            "tabId": {
+              "type": "string"
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "mentionId",
+            "tabId"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "appBundleId": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "app",
+              "type": "string"
+            },
+            "mentionId": {
+              "type": "string"
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "mentionId",
+            "appBundleId"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "appBundleId": {
+              "type": "string"
+            },
+            "appName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "window",
+              "type": "string"
+            },
+            "mentionId": {
+              "type": "string"
+            },
+            "windowId": {
+              "type": "string"
+            },
+            "windowTitle": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "mentionId",
+            "appBundleId",
+            "windowId"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "thread",
+              "type": "string"
+            },
+            "mentionId": {
+              "type": "string"
+            },
+            "threadId": {
+              "type": "string"
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "mentionId",
+            "threadId"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "CursorNameLabel": {
       "description": "When the bot name badge is shown beside the agent cursor.",
       "oneOf": [
@@ -6439,6 +6576,15 @@
           "minLength": 1,
           "type": "string"
         },
+        "contextRecords": {
+          "items": {
+            "$ref": "#/$defs/ComposerContextRecord"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "machine": {
           "$ref": "#/$defs/ClosedMachineRef"
         },
@@ -6590,6 +6736,15 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "contextRecords": {
+          "items": {
+            "$ref": "#/$defs/ComposerContextRecord"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "cwd": {
           "type": [

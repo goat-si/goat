@@ -366,6 +366,7 @@ async fn recv_until(ws: &mut Ws, pred: impl Fn(&Value) -> bool) -> Value {
 async fn start_thread_keyed(host: &Host, key: &str, cwd: &Path) -> String {
     let val = host
         .command(ClientFrame::StartThread {
+            context_records: None,
             attachments: None,
             machine: None,
             req_id: key.into(),

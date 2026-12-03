@@ -183,6 +183,7 @@ async fn say(t: &T, id: &ThreadId, key: &str, text: &str) {
     t.host
         .command(ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: format!("r-{key}"),
             client_request_id: key.into(),
             thread_id: id.clone(),
@@ -206,6 +207,7 @@ async fn say_default(t: &T, id: &ThreadId, key: &str, text: &str) {
     }))
     .unwrap_or_else(|_| ClientFrame::SendInput {
         machine: None,
+        context_records: None,
         req_id: format!("r-{key}"),
         client_request_id: key.into(),
         thread_id: id.clone(),

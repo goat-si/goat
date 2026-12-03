@@ -7,12 +7,20 @@ import { Fragment, Slice, type Node as ProseMirrorNode } from "@tiptap/pm/model"
 import { TextSelection } from "@tiptap/pm/state";
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
+import type { ComposerContextRecord } from "@goat2/contracts-rs";
 import { cn, isMacPlatform } from "../../../lib/utils";
 import { useClientSettings } from "../../hooks/useSettings.ts";
 import {
   COMPOSER_CHIP_EXTENSIONS,
   type ComposerChipInsertion,
 } from "./composerChipNodes.tsx";
+import {
+  areContextRecordsEqual,
+  extractContextRecordsFromMarkdown,
+  extractContextRecordsFromTipTapDoc,
+  mergeContextRecords,
+  pruneStaleTabContextRecords,
+} from "./composerContextRecords.ts";
 import {
   isCaretAtVisualEdge,
   isSelectionInMultilineBlock,
@@ -51,6 +59,7 @@ export interface ComposerEditorHandle {
   readonly insertText: (text: string) => void;
   readonly insertChips: (chips: ReadonlyArray<ComposerChipInsertion>) => void;
   readonly getValue: () => string;
+  readonly getContextRecords: () => ComposerContextRecord[];
   readonly setValue: (markdown: string, options?: { readonly focus?: "start" | "end" | false }) => void;
   readonly isCaretAtVisualEdge: (edge: "start" | "end") => boolean;
   readonly replaceTriggerWithChip: (trigger: EditorTriggerMatch, chip: ComposerChipInsertion) => void;
@@ -79,8 +88,11 @@ export interface ComposerPromptEditorProps {
   readonly extraExtensions?: ReadonlyArray<AnyExtension>;
   /** Collapsed >= 32KB pasted text chips rendered above the editor surface. */
   readonly largePastes?: ReadonlyArray<LargePasteChip>;
+  /** Saved structured context records (e.g. `@tab` sidecars) used to rehydrate chips across draft restores. */
+  readonly contextRecords?: ReadonlyArray<ComposerContextRecord>;
   readonly className?: string;
   readonly onChange: (nextValue: string) => void;
+  readonly onContextRecordsChange?: (records: ReadonlyArray<ComposerContextRecord>) => void;
   readonly onSubmit: (options?: { readonly alternateModifier?: boolean }) => void;
   readonly onHistoryNavigate?: (direction: "backward" | "forward") => boolean;
   readonly onStash?: () => boolean;
@@ -174,8 +186,10 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       enableInlineChips = true,
       extraExtensions,
       largePastes = [],
+      contextRecords,
       className,
       onChange,
+      onContextRecordsChange,
       onSubmit,
       onHistoryNavigate,
       onStash,
@@ -197,6 +211,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
 
     const pasteAsTextArmRef = useRef(createPasteAsTextArm());
     const lastSerializedRef = useRef(value);
+    const lastContextRecordsRef = useRef<ReadonlyArray<ComposerContextRecord>>(contextRecords ?? []);
     const syncingExternalRef = useRef(false);
     const lastMenuEnterPickAtRef = useRef(0);
 
@@ -218,7 +233,9 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       hasChipExtensions,
       sendShortcut,
       macPlatform,
+      contextRecords,
       onChange,
+      onContextRecordsChange,
       onSubmit,
       onHistoryNavigate,
       onStash,
@@ -236,7 +253,9 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       hasChipExtensions,
       sendShortcut,
       macPlatform,
+      contextRecords,
       onChange,
+      onContextRecordsChange,
       onSubmit,
       onHistoryNavigate,
       onStash,
@@ -248,7 +267,11 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
     };
 
     const initialContent = useMemo(
-      () => parseMarkdownToTiptapContent(value, richText, { parseChips: hasChipExtensions }),
+      () =>
+        parseMarkdownToTiptapContent(value, richText, {
+          parseChips: hasChipExtensions,
+          ...(contextRecords && contextRecords.length > 0 ? { tabRecords: contextRecords } : {}),
+        }),
       // Only evaluated when the editor instance mounts or recreates on richText/extensions toggle.
       // eslint-disable-next-line react-hooks/exhaustive-deps
       [richText, hasChipExtensions],
@@ -365,6 +388,11 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
                   lastSerializedRef.current = currentPrompt;
                   cb.onChange(currentPrompt);
                 }
+                const liveRecords = extractContextRecordsFromTipTapDoc(view.state.doc);
+                if (!areContextRecordsEqual(liveRecords, lastContextRecordsRef.current)) {
+                  lastContextRecordsRef.current = liveRecords;
+                  cb.onContextRecordsChange?.(liveRecords);
+                }
                 cb.onSubmit(submission.alternateModifier ? { alternateModifier: true } : undefined);
                 return true;
               }
@@ -463,9 +491,15 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
             trigger: detectTriggerInEditorState(updated.state),
           });
           const serialized = serializeComposerDoc(updated.state.doc, cb.richText);
-          if (serialized === lastSerializedRef.current) return;
-          lastSerializedRef.current = serialized;
-          cb.onChange(serialized);
+          if (serialized !== lastSerializedRef.current) {
+            lastSerializedRef.current = serialized;
+            cb.onChange(serialized);
+          }
+          const liveRecords = extractContextRecordsFromTipTapDoc(updated.state.doc);
+          if (!areContextRecordsEqual(liveRecords, lastContextRecordsRef.current)) {
+            lastContextRecordsRef.current = liveRecords;
+            cb.onContextRecordsChange?.(liveRecords);
+          }
         },
         onSelectionUpdate({ editor: updated, transaction }) {
           if (syncingExternalRef.current) return;
@@ -509,22 +543,38 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
     useEffect(() => {
       if (!editor) return;
       const currentSerialized = serializeComposerDoc(editor.state.doc, richText);
-      if (value === currentSerialized) {
+      const savedRecords =
+        contextRecords && contextRecords.length > 0
+          ? pruneStaleTabContextRecords(value, contextRecords)
+          : undefined;
+      const liveRecords = extractContextRecordsFromTipTapDoc(editor.state.doc);
+      const needsTabRehydration =
+        hasChipExtensions &&
+        savedRecords !== undefined &&
+        savedRecords.some(
+          (record) =>
+            record.kind === "tab" &&
+            !liveRecords.some((live) => live.kind === "tab" && live.tabId === record.tabId),
+        );
+      if (value === currentSerialized && !needsTabRehydration) {
         lastSerializedRef.current = value;
+        lastContextRecordsRef.current = liveRecords;
         return;
       }
       syncingExternalRef.current = true;
       try {
         const nextDoc = parseMarkdownToTiptapContent(value, richText, {
           parseChips: hasChipExtensions,
+          ...(savedRecords && savedRecords.length > 0 ? { tabRecords: savedRecords } : {}),
         });
         editor.commands.setContent(nextDoc, { emitUpdate: false });
         lastSerializedRef.current = value;
+        lastContextRecordsRef.current = extractContextRecordsFromTipTapDoc(editor.state.doc);
       } finally {
         syncingExternalRef.current = false;
       }
       callbacksRef.current.onTriggerEvent?.({ type: "reset", trigger: null });
-    }, [editor, value, richText, hasChipExtensions]);
+    }, [editor, value, richText, hasChipExtensions, contextRecords]);
 
     useImperativeHandle(
       ref,
@@ -612,23 +662,47 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
           if (!editor) return callbacksRef.current.value;
           return serializeComposerDoc(editor.state.doc, callbacksRef.current.richText);
         },
+        getContextRecords: () => {
+          if (!editor) {
+            return extractContextRecordsFromMarkdown(
+              callbacksRef.current.value,
+              callbacksRef.current.contextRecords,
+            );
+          }
+          const live = extractContextRecordsFromTipTapDoc(editor.state.doc);
+          const text = serializeComposerDoc(editor.state.doc, callbacksRef.current.richText);
+          const prunedSaved = pruneStaleTabContextRecords(
+            text,
+            callbacksRef.current.contextRecords ?? [],
+          );
+          return mergeContextRecords(live, extractContextRecordsFromMarkdown(text, prunedSaved));
+        },
         setValue: (markdown: string, options) => {
           if (!editor) {
             callbacksRef.current.onChange(markdown);
+            if (markdown.length === 0) {
+              lastContextRecordsRef.current = [];
+              callbacksRef.current.onContextRecordsChange?.([]);
+            }
             return;
           }
           syncingExternalRef.current = true;
           try {
+            const savedRecords =
+              markdown.length > 0 ? callbacksRef.current.contextRecords : undefined;
             const nextDoc = parseMarkdownToTiptapContent(markdown, callbacksRef.current.richText, {
               parseChips: callbacksRef.current.hasChipExtensions,
+              ...(savedRecords && savedRecords.length > 0 ? { tabRecords: savedRecords } : {}),
             });
             editor.commands.setContent(nextDoc, { emitUpdate: false });
             lastSerializedRef.current = markdown;
+            lastContextRecordsRef.current = extractContextRecordsFromTipTapDoc(editor.state.doc);
           } finally {
             syncingExternalRef.current = false;
           }
           callbacksRef.current.onTriggerEvent?.({ type: "reset", trigger: null });
           callbacksRef.current.onChange(markdown);
+          callbacksRef.current.onContextRecordsChange?.(lastContextRecordsRef.current);
           if (options?.focus === "end") {
             editor.commands.focus("end");
           } else if (options?.focus === "start") {

@@ -119,6 +119,7 @@ async fn start_person_run(
 ) -> (ThreadId, Caller) {
     let id = host
         .command(ClientFrame::StartThread {
+            context_records: None,
             attachments: None,
             machine: None,
             req_id: "r".into(),
@@ -2551,6 +2552,25 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
         node_id: "bbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
         name: "remote-peer".into(),
     };
+    struct BoundPeer;
+    #[async_trait::async_trait]
+    impl crate::mcp::remote_dispatch::PeerDialer for BoundPeer {
+        async fn open_rpc_stream(
+            &self,
+            _host: &str,
+        ) -> Result<
+            crate::mcp::remote_dispatch::OpenedPeerStream,
+            crate::mcp::remote_dispatch::RemoteDialError,
+        > {
+            Err(crate::mcp::remote_dispatch::RemoteDialError::UnknownPeer(
+                "unused".into(),
+            ))
+        }
+        fn is_bound_peer(&self, node_id: &str) -> bool {
+            node_id == "bbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+    }
+    host.set_peer_dialer(std::sync::Arc::new(BoundPeer));
 
     // 1. Keyed remote launch succeeds while Active.
     let first_launch = handle_peer_rpc(
@@ -2765,6 +2785,7 @@ async fn plan_mode_hard_refuses_control_plane_writes_even_in_full_access() {
     let cwd = dir.path().display().to_string();
     let tid = host
         .command(ClientFrame::StartThread {
+            context_records: None,
             attachments: None,
             machine: None,
             req_id: "r-plan".into(),

@@ -14,7 +14,7 @@ import { RAIL_WIDTH, SharedTitlebarControls, TITLEBAR_CONTROLS_LEFT, TITLEBAR_IN
 import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
 import { threadKey } from "../host/threadIdentity.ts";
 import { collapseV1CapabilityContextForDraft, confirmDialog, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, getThreadConfirmations, hasActiveComputerUseStrip, isConfirmDialogActive, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, openCommandPalette, openThreadPullRequest, prepareThreadShells, previewAnnotations, ProviderUpdatesAction, resetNewThreadWorkspace, reviewComments as lineComments, SidebarResizeHandle, sideChat, ThreadComputerUseStrip, ThreadHeaderBreadcrumb, ThreadSidebarHeader, ThreadSidebarList, toggleThreadDiffPanel, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1GitActionsControl, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadPrChip, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline } from "@v1/surfaces";
-import type { AgentCursorPhase, ChatAttachmentInput, RuntimeModeKnown } from "@goat2/contracts-rs";
+import type { AgentCursorPhase, ChatAttachmentInput, ComposerContextRecord, RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import { threadProjectLabel } from "./threadProject.ts";
@@ -1067,7 +1067,11 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
   const followUp = async (
     target: ThreadCard,
     text: string,
-    options?: { readonly alternateModifier?: boolean; readonly attachments?: ReadonlyArray<ChatAttachmentInput> },
+    options?: {
+      readonly alternateModifier?: boolean;
+      readonly attachments?: ReadonlyArray<ChatAttachmentInput>;
+      readonly contextRecords?: ReadonlyArray<ComposerContextRecord>;
+    },
   ): Promise<boolean> => {
     // Lane C C5-3: the host takes nothing for a fenced thread; the text stays in the composer.
     if (target.fenced !== undefined && target.fenced !== null) { setError(FENCED_TEXT); return false; }
@@ -1083,6 +1087,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
         alternateModifier: options?.alternateModifier,
       }),
       options?.attachments,
+      options?.contextRecords,
     );
     return true;
   };
@@ -1107,7 +1112,11 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
   };
   const submitText = async (
     text: string,
-    snapshot: { readonly text: string; readonly largePastes: typeof composer.largePastes },
+    snapshot: {
+      readonly text: string;
+      readonly largePastes: typeof composer.largePastes;
+      readonly contextRecords: ReadonlyArray<ComposerContextRecord>;
+    },
     sentAttachments: ReadonlyArray<ChatAttachmentInput>,
     options?: { readonly alternateModifier?: boolean },
   ) => {
@@ -1126,7 +1135,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
         uploads.items,
       );
       // Text typed while the approval was being declined stays; failed sends preserve draft + largePastes.
-      if (await followUp(card, outgoingText, { ...options, ...(sentAttachments.length > 0 ? { attachments: sentAttachments } : {}) })) {
+      if (await followUp(card, outgoingText, { ...options, ...(sentAttachments.length > 0 ? { attachments: sentAttachments } : {}), ...(snapshot.contextRecords.length > 0 ? { contextRecords: snapshot.contextRecords } : {}) })) {
         if (text) composer.recordSent(text);
         composer.clearAfterSend(snapshot.text, snapshot.largePastes);
         if (sentAttachments.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id));
@@ -1143,7 +1152,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     if (!startable.ok) { setError(startable.reason); return; }
     const outgoingText = appendSnapShotContextToMessage(text, uploads.items);
     const title = (text || sentAttachments[0]?.name || "Attachment").slice(0, 80);
-    const body = { type: "start_thread" as const, kind: "user" as const, title, modelSelection: selectionToSend(startable.selection, providerEntries ?? []), runtimeMode: newRuntimeMode, text: outgoingText, ...(sentAttachments.length > 0 ? { attachments: [...sentAttachments] } : {}), ...(newTarget.machine ? { machine: newTarget.machine } : {}), ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}), ...(newTarget.projectId ? { projectId: newTarget.projectId } : {}), ...(newTarget.workspaceStrategy ? { workspaceStrategy: newTarget.workspaceStrategy } : {}) };
+    const body = { type: "start_thread" as const, kind: "user" as const, title, modelSelection: selectionToSend(startable.selection, providerEntries ?? []), runtimeMode: newRuntimeMode, text: outgoingText, ...(sentAttachments.length > 0 ? { attachments: [...sentAttachments] } : {}), ...(snapshot.contextRecords.length > 0 ? { contextRecords: [...snapshot.contextRecords] } : {}), ...(newTarget.machine ? { machine: newTarget.machine } : {}), ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}), ...(newTarget.projectId ? { projectId: newTarget.projectId } : {}), ...(newTarget.workspaceStrategy ? { workspaceStrategy: newTarget.workspaceStrategy } : {}) };
     const fingerprint = JSON.stringify(body);
     // Only remote starts need a retained key for an uncertain network outcome. Local failures
     // keep the prior behavior: a person's deliberate retry gets a fresh key and can recover.
@@ -1244,7 +1253,14 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     if (!publishes) return;
     return publishMainComposer(card?.id ?? NEW_THREAD_COMPOSER, {
       blocked: card ? followUpBlocked : "Start the thread first.",
-      send: (text) => (cardRef.current ? followUpRef.current(cardRef.current, text) : Promise.resolve(false)),
+      send: (text, options) =>
+        cardRef.current
+          ? followUpRef.current(
+              cardRef.current,
+              text,
+              options?.contextRecords?.length ? { contextRecords: options.contextRecords } : undefined,
+            )
+          : Promise.resolve(false),
       getDraft: () => typeRef.current.draft,
       focusAtEnd: () => inputRef.current?.focusAtEnd(),
       // P3-B Ask: the text joins the draft and the composer takes focus with the caret at the end.
@@ -1277,7 +1293,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     if (!canSendToMain || !mainComposer || !text) return;
     setSendingToMain(true);
     try {
-      if (await mainComposer.send(`${FROM_SIDE_CHAT_PREFIX} ${text}`)) composer.clearAfterSend(snapshot.text, snapshot.largePastes);
+      if (await mainComposer.send(`${FROM_SIDE_CHAT_PREFIX} ${text}`, snapshot.contextRecords.length > 0 ? { contextRecords: snapshot.contextRecords } : undefined)) composer.clearAfterSend(snapshot.text, snapshot.largePastes);
     } finally { if (mounted.current) setSendingToMain(false); }
   };
   const toMain = sideChatOf ? (
@@ -1447,6 +1463,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
           stashBadge={!editing && dock.active !== "question" && composer.stashEntries.length > 0 ? <V1ComposerStashBadge count={composer.stashEntries.length} menuOpen={composer.stashMenuOpen} onToggleMenu={() => composer.setStashMenuOpen((open) => !open)} /> : null}
           stashMenu={!editing && dock.active !== "question" && composer.stashMenuOpen ? <V1ComposerStashMenu entries={composer.stashEntries} shortcutLabel={composer.stashShortcutLabel} onRestore={composer.restoreStashEntry} onDelete={composer.deleteStashEntry} onClose={() => composer.setStashMenuOpen(false)} /> : null}
           input={<>{card && reviewComments.length > 0 && <lineComments.Chips threadId={card.id} comments={reviewComments} />}{card && browserAnnotations.length > 0 && <previewAnnotations.Chips threadId={card.id} annotations={browserAnnotations} />}<V1ComposerEditor ref={inputRef} value={editing !== null ? editingDraft : draft} placeholder={dock.placeholder ?? "Ask anything. @ files, $ skills, / commands"} ariaLabel="Message" disabled={dock.inputDisabled} isRunning={runningPrimary && editing === null && dock.active !== "question"} largePastes={editing !== null ? [] : composer.largePastes}
+            {...(editing === null ? { contextRecords: composer.contextRecords, onContextRecordsChange: composer.setContextRecords } : {})}
             onChange={editing !== null ? setEditingDraft : dock.onInput} onSubmit={(opts) => void submit(opts)}
             onTriggerEvent={triggers.onTriggerEvent} onEditorKeyDown={triggers.onEditorKeyDown}
             onHistoryNavigate={(dir) => (editing !== null || dock.active === "question" ? false : composer.navigateHistory(dir))}

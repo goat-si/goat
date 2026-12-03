@@ -102,6 +102,20 @@ impl ToolIdentity {
         self.is_screen() || self.is_code_run()
     }
 
+    /// True when session-wide / persistent approval caching (`allow_always`) must be suppressed:
+    /// GOAT's screen runner, Code Mode runner, or generic GOAT dispatcher (`goat_call` /
+    /// `surface.call` / `goat_surface_call`), because caching a generic dispatcher or screen cell
+    /// would silently allow later `screen.run` calls without prompting outside full access.
+    pub fn is_non_cacheable_goat(&self) -> bool {
+        self.is_screen()
+            || self.is_code_run()
+            || (self.server == SERVER_NAME
+                && matches!(
+                    self.tool.as_str(),
+                    "goat_call" | "surface.call" | "goat_surface_call"
+                ))
+    }
+
     /// The line the approval shows: `Tool: goat.goat_call (screen.run); call c1`.
     pub fn label(&self) -> String {
         let target = self
@@ -209,12 +223,21 @@ pub fn claim_of(state: &ToolState) -> Claim {
     }
     let input = state.raw_input.as_ref().and_then(Value::as_object);
     let meta = state.meta.as_ref().and_then(Value::as_object);
+    let goose = meta
+        .and_then(|m| m.get("goose"))
+        .and_then(Value::as_object)
+        .and_then(|g| g.get("toolCall"))
+        .and_then(Value::as_object);
+    let goose_goat_server =
+        text(goose, "extensionName").filter(|ext| ext.eq_ignore_ascii_case(SERVER_NAME));
     let server = text(input, "server")
         .or_else(|| text(input, "ServerName"))
-        .or_else(|| text(meta, "serverId"));
+        .or_else(|| text(meta, "serverId"))
+        .or(goose_goat_server);
     let tool = text(input, "tool")
         .or_else(|| text(input, "ToolName"))
-        .or_else(|| text(meta, "toolName"));
+        .or_else(|| text(meta, "toolName"))
+        .or_else(|| goose_goat_server.and_then(|_| text(goose, "toolName")));
     if server.is_some() || tool.is_some() {
         claim.partial = Some((server.map(str::to_owned), tool.map(str::to_owned)));
     }

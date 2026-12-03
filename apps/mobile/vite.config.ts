@@ -218,6 +218,7 @@ const reactTests = [
   "src/native/useRetryingImageSource.test.tsx",
   "src/state/queries.debounce.test.tsx",
   "src/state/use-selected-thread-git-state.test.tsx",
+  "src/state/use-selected-thread-worktree.test.tsx",
   "src/features/terminal/useTerminalExitNavigation.test.tsx",
   "src/features/workspace/useSearchScrollRestoration.test.tsx",
   "src/state/entities.threadLinks.test.tsx",

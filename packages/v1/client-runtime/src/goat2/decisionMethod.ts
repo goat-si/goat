@@ -568,19 +568,6 @@ export function answerGoat2Decision(
         new OrchestratorMcpFailure({ code: "not_found", message: `Decision ${input.id} not found.` }),
       );
     }
-    if (raw?.machine !== undefined || (requestedHost !== undefined && requestedHost !== hello.environmentId)) {
-      const machineLabel =
-        trimNonEmpty(raw?.machine?.name) ??
-        (raw !== undefined ? remoteMachineHost(raw) : undefined) ??
-        requestedHost ??
-        "that machine";
-      return yield* Effect.fail(
-        new OrchestratorMcpFailure({
-          code: "capability_denied",
-          message: `Answer this decision on ${machineLabel} (remote decision answering is read-only until host routing lands).`,
-        }),
-      );
-    }
     if (raw?.truncated === true) {
       return yield* Effect.fail(
         new OrchestratorMcpFailure({
@@ -588,6 +575,11 @@ export function answerGoat2Decision(
           message: "Decision was truncated in the inbox; open its thread to answer it.",
         }),
       );
+    }
+    if (raw?.machine !== undefined && trimNonEmpty(raw.machine.nodeId) === undefined) {
+      return yield* Effect.fail(new OrchestratorMcpFailure({
+        code: "host_unavailable", message: "The remote decision has no machine node ID.",
+      }));
     }
 
     const target = resolveRequestTarget(raw, input.id);
@@ -620,7 +612,7 @@ export function answerGoat2Decision(
       );
     }
 
-    yield* wire.command(body).pipe(Effect.mapError(mapAnswerWireError));
+    yield* wire.command(raw?.machine ? { ...body, machine: raw.machine } : body).pipe(Effect.mapError(mapAnswerWireError));
 
     const updatedAt = new Date().toISOString();
     const projected = raw !== undefined ? projectGoat2DecisionItem(raw, hello.environmentId) : null;

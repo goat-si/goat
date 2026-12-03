@@ -11,6 +11,7 @@ import { safeHost } from "./redact.ts";
 import { client, externalServerUrl, passwordRedactionSecrets, startServer, verifyServerVersion, type Sdk, type Server } from "./runtime.ts";
 import { promptParts } from "./attachments.ts";
 import { contextUsage, type Usage } from "./turnUsage.ts";
+import { detectGoatScreenCall, formatGoatScreenApproval, isNonCacheableGoatApproval, sanitizeApprovalPart, type FormattedApproval } from "../../screenApproval.ts";
 
 type Client = ReturnType<typeof client>;
 type ChildSnapshot = { id: string; permission: PermissionRuleset; metadata: Record<string, unknown> | undefined; parentBases: PermissionRuleset[] };
@@ -18,7 +19,7 @@ type Admission = { id: string; accepted: boolean; observed: boolean; idle: boole
 type SteerReceipt = { inputIds: string[]; accepted: boolean; ready: boolean; observed: boolean };
 type OrderedUsage = { usage: Usage; order: number };
 type Turn = { id: string; settings: TurnSettings; interrupted: boolean; stopPending: boolean; stopIdle: boolean; deferred?: Background; reconciliationFailure?: string; heldOutcome?: TurnOutcome; steers: Map<string, SteerReceipt>; promptIds: Set<string>; usageOwners: Map<string, boolean>; usagePending: Map<string, Map<string, OrderedUsage>>; usagePartIds: Set<string>; usageOrder: number; lastUsage?: OrderedUsage; usageLookup?: object; usageLookupDone?: boolean; maxTokens?: number; controller: AbortController; admission: Admission; parts: Map<string, Part>; roles: Map<string, string>; emitted: Set<string>; sentText: Map<string, string>; earlyDeltas: Map<string, { messageId: string; text: string }>; earlyDeltaBytes: number; reconciling: boolean; admitted: boolean; draining: boolean; queued: Array<{ event: Event; bytes: number }>; queuedBytes: number; todos?: Todo[]; overflow?: boolean };
-type Pending = { type: "permission"; value: PermissionRequest } | { type: "question"; value: QuestionRequest };
+type Pending = { type: "permission"; value: PermissionRequest; isScreen?: boolean; nonCacheable?: boolean } | { type: "question"; value: QuestionRequest };
 type Background = { key: string; promptId: string; promptIds: Set<string>; offered: boolean; withdrawn?: boolean; events: Event[]; bytes: number; settled: boolean; idle: PromiseWithResolvers<void> };
 let lastTime = 0, counter = 0;
 // Adapted from promptAdmission.ts:9-27.
@@ -38,6 +39,36 @@ function promptRejected(error: unknown): boolean {
   if (typeof cause !== "object" || cause === null) return false;
   if ("status" in cause && typeof cause.status === "number") return true;
   return "code" in cause && typeof cause.code === "string" && ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH", "UND_ERR_CONNECT_TIMEOUT"].includes(cause.code);
+}
+
+export function formatOpenCodeApproval(
+  request: PermissionRequest,
+  trackedTool?: Extract<Part, { type: "tool" }>,
+): FormattedApproval {
+  const metadata = request.metadata ?? {};
+  const metaToolName = typeof metadata.toolName === "string" ? metadata.toolName : typeof metadata.tool === "string" ? metadata.tool : undefined;
+  const callId = request.tool?.callID ?? request.id;
+  const candidates = [request.permission, trackedTool?.tool, metaToolName];
+  const screen = detectGoatScreenCall({
+    candidates,
+    inputs: [trackedTool?.state.input, metadata],
+    patterns: request.patterns,
+  });
+  if (screen !== undefined) {
+    return formatGoatScreenApproval(screen, callId);
+  }
+  const permission = request.permission.toLowerCase();
+  const prompt = `OpenCode ${permission} approval`;
+  const toolName = trackedTool?.tool ?? metaToolName;
+  const cleanTool = toolName ? sanitizeApprovalPart(toolName) : "";
+  const cleanCallId = sanitizeApprovalPart(callId);
+  return {
+    summary: prompt,
+    prompt,
+    ...(cleanTool.length > 0 ? { reason: cleanCallId.length > 0 ? `Tool: ${cleanTool}; call ${cleanCallId}` : `Tool: ${cleanTool}` } : {}),
+    isScreen: false,
+    nonCacheable: isNonCacheableGoatApproval({ candidates }),
+  };
 }
 
 export class OpenCodeSession implements EngineSession {
@@ -529,17 +560,27 @@ export class OpenCodeSession implements EngineSession {
       }
     }
   }
+  private findTrackedTool(turn: Turn | undefined, request: PermissionRequest): Extract<Part, { type: "tool" }> | undefined {
+    const callId = request.tool?.callID;
+    if (!turn || !callId) return undefined;
+    for (const part of turn.parts.values()) {
+      if (part.type === "tool" && part.callID === callId) return part;
+    }
+    return undefined;
+  }
   private openRequest(turn: Turn, request: Pending) {
     const key = request.value.id; if (this.requests.has(key)) return;
-    this.requests.set(key, request);
     const base = { ...this.base(key, turn), status: "waiting" as const, completedAt: null };
     if (request.type === "question") {
+      this.requests.set(key, request);
       const questions = request.value.questions.map((q, i) => ({ id: questionId(i, q), header: q.header.trim() || `Question ${i + 1}`, question: q.question.trim() || q.header.trim() || `Question ${i + 1}`, options: q.options, ...(q.multiple === undefined ? {} : { multiSelect: q.multiple }), ...(q.custom === undefined ? {} : { allowCustomAnswer: q.custom }) }));
       this.host.emit({ type: "request_opened", turnId: turn.id, key, itemId: key, kind: "question", summary: "OpenCode question", item: item(base, "user_input_request", { requestId: key, questions }) });
     } else {
       const permission = request.value.permission.toLowerCase();
       const kind = ["edit", "write", "patch", "apply_patch"].includes(permission) ? "file-change" : ["read", "glob", "grep", "lsp", "external_directory"].includes(permission) ? "file-read" : "command";
-      this.host.emit({ type: "request_opened", turnId: turn.id, key, itemId: key, kind: "approval", summary: `OpenCode ${permission} approval`, item: item(base, "approval_request", { requestId: key, requestKind: kind }) });
+      const formatted = formatOpenCodeApproval(request.value, this.findTrackedTool(turn, request.value));
+      this.requests.set(key, { ...request, isScreen: formatted.isScreen, nonCacheable: formatted.nonCacheable });
+      this.host.emit({ type: "request_opened", turnId: turn.id, key, itemId: key, kind: "approval", summary: formatted.summary, item: item(base, "approval_request", { requestId: key, requestKind: kind, prompt: formatted.prompt, ...(formatted.reason === undefined ? {} : { reason: formatted.reason }) }) });
     }
   }
   private settleChild(id: string, status: "completed" | "failed" | "interrupted") {
@@ -552,15 +593,18 @@ export class OpenCodeSession implements EngineSession {
   }
   private openSessionRequest(request: Pending) {
     const key = request.value.id; if (this.requests.has(key)) return;
-    this.requests.set(key, request); this.sessionRequests.add(key);
+    this.sessionRequests.add(key);
     const base = { id: key, nativeId: key, turnId: "", driver: "opencode", now: this.host.now(), status: "waiting" as const, completedAt: null };
     if (request.type === "question") {
+      this.requests.set(key, request);
       const questions = request.value.questions.map((q, i) => ({ id: questionId(i, q), header: q.header.trim() || `Question ${i + 1}`, question: q.question.trim() || q.header.trim() || `Question ${i + 1}`, options: q.options, ...(q.multiple === undefined ? {} : { multiSelect: q.multiple }), ...(q.custom === undefined ? {} : { allowCustomAnswer: q.custom }) }));
       this.host.emit({ type: "session_request_opened", key, itemId: key, kind: "question", summary: "OpenCode question", item: { ...item(base, "user_input_request", { requestId: key, questions }), providerTurnId: null } });
     } else {
       const permission = request.value.permission.toLowerCase();
       const kind = ["edit", "write", "patch", "apply_patch"].includes(permission) ? "file-change" : ["read", "glob", "grep", "lsp", "external_directory"].includes(permission) ? "file-read" : "command";
-      this.host.emit({ type: "session_request_opened", key, itemId: key, kind: "approval", summary: `OpenCode ${permission} approval`, item: { ...item(base, "approval_request", { requestId: key, requestKind: kind }), providerTurnId: null } });
+      const formatted = formatOpenCodeApproval(request.value);
+      this.requests.set(key, { ...request, isScreen: formatted.isScreen, nonCacheable: formatted.nonCacheable });
+      this.host.emit({ type: "session_request_opened", key, itemId: key, kind: "approval", summary: formatted.summary, item: { ...item(base, "approval_request", { requestId: key, requestKind: kind, prompt: formatted.prompt, ...(formatted.reason === undefined ? {} : { reason: formatted.reason }) }), providerTurnId: null } });
     }
   }
   private newTurn(settings: TurnSettings, promptId: string): Turn {
@@ -771,7 +815,7 @@ export class OpenCodeSession implements EngineSession {
     const request = this.requests.get(key); if (!request) throw new HelperError("bad_request", "No open OpenCode request");
     try {
       if (request.type === "permission") {
-        const reply = answer.outcome === "accept" ? "once" : answer.outcome === "acceptAlways" || answer.outcome === "acceptForSession" ? "always" : "reject";
+        const reply = answer.outcome === "accept" ? "once" : answer.outcome === "acceptAlways" || answer.outcome === "acceptForSession" ? (request.isScreen || request.nonCacheable ? "once" : "always") : "reject";
         await this.api.permission.reply({ requestID: key, reply }, { throwOnError: true });
       } else if (answer.outcome === "cancel" || answer.outcome === "decline") {
         await this.api.question.reject({ requestID: key }, { throwOnError: true });

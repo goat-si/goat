@@ -25,6 +25,35 @@ fn answer(matches: Vec<Value>) -> Value {
 }
 
 #[test]
+fn optional_search_hit_metadata_is_nonnull_and_backward_compatible() {
+    let validator =
+        jsonschema::validator_for(&goat2_contracts::codegen::schema_value::<HostFrame>()).unwrap();
+    let old = answer(vec![hit("thread", "snippet")]);
+    assert!(validator.is_valid(&old));
+    assert!(serde_json::from_value::<HostFrame>(old).is_ok());
+    for field in ["kind", "sideChat", "hostName"] {
+        let mut item = hit("thread", "snippet");
+        item[field] = Value::Null;
+        let bad = answer(vec![item]);
+        assert!(!validator.is_valid(&bad), "schema accepted null {field}");
+        assert!(
+            serde_json::from_value::<HostFrame>(bad).is_err(),
+            "serde accepted null {field}"
+        );
+    }
+    for kind in ["bot", "worker", "user"] {
+        let mut item = hit("thread", "snippet");
+        item["kind"] = json!(kind);
+        item["sideChat"] = json!(true);
+        item["hostName"] = json!("Mac Studio");
+        let value = answer(vec![item]);
+        assert!(validator.is_valid(&value));
+        let parsed: HostFrame = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap(), value);
+    }
+}
+
+#[test]
 fn bad_search_frames_and_answers_are_refused_by_serde_and_schema() {
     let client =
         jsonschema::validator_for(&goat2_contracts::codegen::schema_value::<ClientFrame>())

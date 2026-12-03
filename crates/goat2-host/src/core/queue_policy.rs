@@ -153,6 +153,7 @@ mod tests {
                 InputSource::User
             },
             attachments: vec![],
+            context_records: vec![],
             created_by: None,
             sender_thread_id: None,
             creation_source: None,

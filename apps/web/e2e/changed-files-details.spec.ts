@@ -13,12 +13,13 @@ async function appendLargeFixture(page: Page, fixtureThreadId: string, hostOnly 
   await page.evaluate(async ({ fixtureThreadId, runId, hostOnly }) => {
     const modulePath = "/src/host/fakeHost.ts";
     const { item } = await import(/* @vite-ignore */ modulePath);
-    type Frame = { type: string; reqId?: string; threadId?: string; scope?: string; paths?: string[] };
-    const fake = (window as unknown as { __goat2Fake: FixtureHost & { send: (frame: Frame) => void; emit: (frame: unknown) => void } }).__goat2Fake;
+    type Frame = { type: string; reqId?: string; threadId?: string; scope?: string; runId?: string; paths?: string[] };
+    const fake = (window as unknown as { __goat2Fake: FixtureHost & { send: (frame: Frame) => void; emit: (frame: unknown) => void; csDiffCalls?: number } }).__goat2Fake;
     const files = ["README.md", "package.json", ...Array.from({ length: 26 }, (_, i) => `packages/shared/deep/${i % 2 ? "components" : "state"}/file-${i}.${i % 2 ? "tsx" : "ts"}`)];
     const originalSend = fake.send.bind(fake);
     fake.send = (frame) => {
       if (frame.type === "vcs_diff") {
+        if (frame.scope === "turn" && frame.runId === runId) fake.csDiffCalls = (fake.csDiffCalls ?? 0) + 1;
         fake.emit({ type: "vcs_diff", reqId: frame.reqId, threadId: frame.threadId, diff: { scope: frame.scope, state: "ready", runId, turn: 1, from: "1".repeat(40), to: "2".repeat(40), files: files.map((path) => ({ path, previousPath: null, changeType: "change", additions: 3, deletions: 2 })), totals: { count: 28, additions: 84, deletions: 56 }, turns: [{ turn: 1, runId, status: "ready", capturedAt: new Date().toISOString(), files: { count: 28, additions: 84, deletions: 56 } }] } });
       } else if (frame.type === "vcs_patch") {
         const patch = (frame.paths ?? []).map((path) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1,2 @@\n-old\n+new\n+extra\n`).join("");
@@ -182,4 +183,44 @@ test("a bot answer shows files discovered only by the host checkpoint", async ({
   await appendLargeFixture(page, "t-reviewer", true);
   await expect(page.locator(`[data-changed-files-card="${runId}"]`)).toContainText("28 changed files");
   await expect(page.locator(`[data-changed-files-card="${runId}"]`)).toContainText("+84");
+});
+
+test("reopening a thread reuses its completed turn diff", async ({ page }) => {
+  await page.goto("/?fake=1NEM-1");
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  await page.locator(`[data-sidebar-row="goat2-local:${threadId}"][data-testid=sidebar-row-card]`).click();
+  await appendLargeFixture(page, threadId, true);
+  await expect(page.locator(`[data-changed-files-card="${runId}"]`)).toContainText("28 changed files");
+  const count = () => page.evaluate(() => (window as unknown as { __goat2Fake: { csDiffCalls?: number } }).__goat2Fake.csDiffCalls ?? 0);
+  expect(await count()).toBe(1);
+  await page.locator('[data-sidebar-row="goat2-local:t-billing"][data-testid=sidebar-row-card]').click();
+  await expect(page.locator('[data-timeline="t-billing"]')).toBeVisible();
+  await page.locator(`[data-sidebar-row="goat2-local:${threadId}"][data-testid=sidebar-row-card]`).click();
+  await expect(page.locator(`[data-changed-files-card="${runId}"]`)).toContainText("28 changed files");
+  expect(await count()).toBe(1);
+});
+
+test("interrupted commentary shows binary changes beneath the message", async ({ page }) => {
+  await page.goto("/?fake=1NEM-1");
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  await page.locator(`[data-sidebar-row="goat2-local:${threadId}"][data-testid=sidebar-row-card]`).click();
+  const timeline = page.locator(`[data-timeline="${threadId}"]`);
+  await expect(timeline).toBeVisible();
+  await page.evaluate(async ({ threadId, runId }) => {
+    const modulePath = "/src/host/fakeHost.ts";
+    const { item } = await import(/* @vite-ignore */ modulePath);
+    const fake = (window as unknown as { __goat2Fake: FixtureHost }).__goat2Fake;
+    const thread = fake.world.threads[threadId];
+    const at = new Date().toISOString();
+    fake.append(thread, { type: "input.accepted", inputId: "binary-input", from: { kind: "user" }, mode: "followup", text: "Edit image", clientRequestId: "binary-input" });
+    fake.append(thread, { type: "run.started", runId, inputIds: ["binary-input"], generation: 1, engineRef: null });
+    fake.append(thread, { type: "item.completed", runId, engineLocator: null, item: item(threadId, runId, "binary-edit", at, { type: "file_change", fileName: "image.png", changes: [{ operation: "update", path: "image.png", fileType: "binary" }] }) });
+    fake.append(thread, { type: "item.completed", runId, engineLocator: null, item: item(threadId, runId, "binary-commentary", at, { type: "assistant_message", messageId: "binary-commentary", text: "Updating the image.", streaming: false, phase: "commentary" }) });
+    fake.append(thread, { type: "run.finished", runId, outcome: "interrupted" });
+  }, { threadId, runId });
+  const row = timeline.locator('[data-message-id="binary-commentary"]');
+  await expect(row).toContainText("Updating the image.");
+  const card = row.locator(`[data-changed-files-card="${runId}"]`);
+  await expect(card).toBeVisible();
+  await expect(card.locator('[data-changed-file-row="image.png"] [data-changed-file-binary]')).toHaveText("Binary");
 });

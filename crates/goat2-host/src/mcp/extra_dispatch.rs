@@ -3883,6 +3883,9 @@ fn build_cua_foreground_approval_request_opened(
         },
     }));
     let opened = RequestOpened {
+        response_mode: None,
+        restart_questions: None,
+        resumed_after_restart: None,
         code_cell_approval: None,
         computer_use_app: None,
         opened_at: None,
@@ -3899,9 +3902,6 @@ fn build_cua_foreground_approval_request_opened(
         expires_at,
         secret: None,
         handoff: None,
-        response_mode: None,
-        restart_questions: None,
-        resumed_after_restart: None,
     };
     (opened, summary)
 }
@@ -5149,6 +5149,7 @@ mod tests {
     ) -> (ThreadId, Caller) {
         let id = host
             .command(ClientFrame::StartThread {
+                context_records: None,
                 attachments: None,
                 machine: None,
                 req_id: "r".into(),
@@ -5285,6 +5286,7 @@ mod tests {
     ) -> (ThreadId, Caller) {
         let id = host
             .command(ClientFrame::StartThread {
+                context_records: None,
                 attachments: None,
                 machine: None,
                 req_id: "r".into(),
@@ -6160,6 +6162,7 @@ mod tests {
             creation_source: None,
             text: "update".into(),
             attachments: vec![],
+            context_records: Vec::new(),
             mode: Some(InputMode::Followup),
             client_request_id: "pr-watch:queued".into(),
             kind: None,
@@ -6232,6 +6235,7 @@ mod tests {
             creation_source: None,
             text: "final update".into(),
             attachments: vec![],
+            context_records: Vec::new(),
             mode: Some(InputMode::Followup),
             client_request_id: "pr-watch:final".into(),
             kind: None,
@@ -6345,6 +6349,7 @@ mod tests {
             creation_source: None,
             text: "watch update".into(),
             attachments: vec![],
+            context_records: Vec::new(),
             mode: Some(InputMode::Followup),
             client_request_id: "pr-watch:race".into(),
             kind: None,
@@ -6707,6 +6712,7 @@ mod tests {
         for (i, text) in ["first queued", "second queued"].into_iter().enumerate() {
             host.command(ClientFrame::SendInput {
                 machine: None,
+                context_records: None,
                 req_id: format!("qreq-{i}"),
                 client_request_id: format!("qkey-{i}"),
                 thread_id: tid.clone(),
@@ -6886,6 +6892,7 @@ mod tests {
 
         host.command(ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: "qrace-1".into(),
             client_request_id: "qrace-key-1".into(),
             thread_id: tid.clone(),
@@ -8678,6 +8685,7 @@ mod tests {
         for (i, text) in ["queued one", "queued two"].into_iter().enumerate() {
             host.command(ClientFrame::SendInput {
                 machine: None,
+                context_records: None,
                 req_id: format!("aq-{i}"),
                 client_request_id: format!("aqk-{i}"),
                 thread_id: acc_tid.clone(),
@@ -9514,6 +9522,7 @@ mod tests {
     ) -> (ThreadId, Caller) {
         let id = host
             .command(ClientFrame::StartThread {
+                context_records: None,
                 attachments: None,
                 machine: None,
                 req_id: "r".into(),

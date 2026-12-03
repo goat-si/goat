@@ -72,6 +72,7 @@ fn start_run(store: &Store, t: &ThreadId) {
                     mode: InputMode::Followup,
                     text: "go".into(),
                     attachments: Vec::new(),
+                    context_records: Vec::new(),
                     client_request_id: "cr-i1".into(),
                     kind: None,
                     source: None,

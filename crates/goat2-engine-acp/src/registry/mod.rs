@@ -110,13 +110,12 @@ impl AcpFlavor for RegistryAgentFlavor {
     fn driver(&self) -> &str {
         "acpRegistry"
     }
-    /// Off for every registry agent: each reports MCP calls in its own shape (qwen serverId, goose
-    /// extensions, Hermes server names, omp devices, the acp-mcp-call fallback; v1
-    /// acpMcpCallIdentity.ts:67-146), most of which crate::mcp_tool does not read, and GOAT 2 has no
-    /// recorded permission request of any registry agent for a GOAT tool. Enable per agent with a
-    /// recorded shape and a test.
+    /// On: `AcpEngineFactory` enforces `crate::approval_identity::resolve` fail-closed on every
+    /// registry agent permission request, combining `crate::mcp_tool` (including qwen `_meta.serverId`,
+    /// goose extensions, Hermes server names, qualified MCP names, and `acp-mcp-call` fallbacks)
+    /// with cross-source verification so ambiguous or contradictory screen permissions are refused.
     fn screen_approval_identity(&self) -> bool {
-        false
+        true
     }
     fn engine_driver(&self) -> EngineDriver {
         EngineDriver::AcpRegistry {

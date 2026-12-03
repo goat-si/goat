@@ -557,9 +557,11 @@ describe("useQuietThreadShell & readThreadShell (TurnThreadCards unstubbing)", (
     );
     expect(readThreadShell(mismatchedRef)).toBeNull();
 
-    // Machine changes from peer-b to peer-c -> peer-b ref becomes null, peer-c ref resolves!
+    // The thread now lives on peer-c: cards are keyed by machine (L1 S2), so peer-b's card is removed and peer-c's
+    // arrives -> the peer-b ref becomes null and the peer-c ref resolves.
     await act(async () => {
       const published = nextPublish(client);
+      emit({ type: "card_removed", subId: cardsSubId, threadId: remoteCard.id, machine: remoteCard.machine, cardSeq: 2 });
       emit({
         type: "card_changed",
         subId: cardsSubId,

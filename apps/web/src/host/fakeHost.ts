@@ -1636,7 +1636,7 @@ export class FakeHost implements Transport {
         // As the host: with no active run and nothing older waiting the input is admitted to start the next run
         // (startsRun); a person's input runs alone, so behind a run or a start in flight it waits in the queue.
         const startsRun = !this.activeRun(t) && !this.starts.has(t.card.id) && this.queued(t).length === 0;
-        this.append(t, { type: "input.accepted", inputId, from: { kind: "user" }, mode: frame.mode, text: frame.text, clientRequestId: frame.clientRequestId, ...(frame.attachments ? { attachments: frame.attachments.map(({ blob, ...attachment }) => ({ ...attachment, ...(blob == null ? {} : { blob }) })) } : {}), ...(startsRun ? { startsRun: true as const } : {}) });
+        this.append(t, { type: "input.accepted", inputId, from: { kind: "user" }, mode: frame.mode, text: frame.text, clientRequestId: frame.clientRequestId, ...(frame.attachments ? { attachments: frame.attachments.map(({ blob, ...attachment }) => ({ ...attachment, ...(blob == null ? {} : { blob }) })) } : {}), ...(frame.contextRecords?.length ? { contextRecords: frame.contextRecords } : {}), ...(startsRun ? { startsRun: true as const } : {}) });
         if (startsRun) this.admitStart(t, inputId);
         // A send releases a held queue (host: Stop hold): the oldest waiting input runs first.
         else if (!this.activeRun(t) && !this.starts.has(t.card.id)) this.startDemoRun(t, [this.queued(t)[0]!]);
@@ -1873,7 +1873,7 @@ export class FakeHost implements Transport {
         if (unbound) { delete this.world.threads[id]; return unbound; }
         if (frame.text || frame.attachments?.length) {
           const inputId = `in-${frame.clientRequestId}`;
-          this.append(t, { type: "input.accepted", inputId, from: { kind: "user" }, mode: "followup", text: frame.text ?? "", clientRequestId: frame.clientRequestId, ...(frame.attachments?.length ? { attachments: frame.attachments.map(({ blob, ...attachment }) => ({ ...attachment, ...(blob == null ? {} : { blob }) })) } : {}) });
+          this.append(t, { type: "input.accepted", inputId, from: { kind: "user" }, mode: "followup", text: frame.text ?? "", clientRequestId: frame.clientRequestId, ...(frame.attachments?.length ? { attachments: frame.attachments.map(({ blob, ...attachment }) => ({ ...attachment, ...(blob == null ? {} : { blob }) })) } : {}), ...(frame.contextRecords?.length ? { contextRecords: frame.contextRecords } : {}) });
           this.startDemoRun(t, [inputId]);
         } else this.touch(t, {});
         return this.ok({ threadId: id });

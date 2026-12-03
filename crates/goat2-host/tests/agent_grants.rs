@@ -51,6 +51,7 @@ async fn person_run(
 ) -> (ThreadId, Caller) {
     let id = host
         .command(ClientFrame::StartThread {
+            context_records: None,
             attachments: None,
             machine: None,
             req_id: "r".into(),
@@ -427,6 +428,7 @@ async fn always_allow_persists_for_person_runs_and_respects_mode_downgrade() {
     wait_for_idle(&host, &id).await;
     host.command(ClientFrame::SendInput {
         machine: None,
+        context_records: None,
         req_id: "r".into(),
         client_request_id: "msg-2".into(),
         thread_id: id.clone(),
@@ -466,6 +468,7 @@ async fn always_allow_persists_for_person_runs_and_respects_mode_downgrade() {
     .unwrap();
     host.command(ClientFrame::SendInput {
         machine: None,
+        context_records: None,
         req_id: "r".into(),
         client_request_id: "msg-3".into(),
         thread_id: id.clone(),
@@ -601,6 +604,7 @@ async fn worker_run_cannot_offer_or_mint_always_allow_and_parent_cannot_answer()
     wait_for_idle(&host, &child_id).await;
     host.command(ClientFrame::SendInput {
         machine: None,
+        context_records: None,
         req_id: "r".into(),
         client_request_id: "person-followup".into(),
         thread_id: child_id.clone(),

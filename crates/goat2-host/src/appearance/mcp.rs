@@ -414,6 +414,7 @@ mod tests {
     ) -> (ThreadId, Caller) {
         let id = host
             .command(ClientFrame::StartThread {
+                context_records: None,
                 attachments: None,
                 machine: None,
                 req_id: "r".into(),

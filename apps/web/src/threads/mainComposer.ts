@@ -3,12 +3,16 @@
 // not send one now; the side chat's button uses both. A main thread whose composer is not on screen publishes nothing.
 // P3-B: the published composer also takes text into its draft (insert): a Browser tab's Ask puts "<title> <url>" there.
 import { useSyncExternalStore } from "react";
+import type { ComposerContextRecord } from "@goat2/contracts-rs";
 
 export interface MainComposerSend {
   /** Why the main composer could not send a follow-up now, or null when it could. */
   readonly blocked: string | null;
   /** Sends text as the main composer would; resolves false when it did not go out (the text stays where it is). */
-  readonly send: (text: string) => Promise<boolean>;
+  readonly send: (
+    text: string,
+    options?: { readonly contextRecords?: ReadonlyArray<ComposerContextRecord> },
+  ) => Promise<boolean>;
   /** Appends text to the composer's draft (after a space when the draft has text) and focuses the composer. */
   readonly insert: (text: string) => void;
   /** Replaces the composer's draft with text and focuses at end (used by "Edit from here" checkpoint rollback). */

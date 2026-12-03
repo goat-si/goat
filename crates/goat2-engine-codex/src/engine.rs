@@ -201,6 +201,11 @@ impl EngineFactory for CodexEngineFactory {
         crate::capabilities::codex_capabilities()
     }
 
+    /// Codex MCP tool approvals carry verified server/tool identity and screen calls are redacted.
+    fn screen_approval_identity(&self) -> bool {
+        true
+    }
+
     /// v1 `CodexTextGeneration` (src/text_generation.rs): one `codex exec` per call.
     async fn generate_text(
         &self,

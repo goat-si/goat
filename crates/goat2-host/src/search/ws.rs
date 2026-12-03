@@ -250,7 +250,7 @@ fn clamp_utf16(text: String, max: usize) -> String {
     text
 }
 
-fn hit_wire(m: SearchMatch) -> ThreadSearchHit {
+pub(super) fn hit_wire(m: SearchMatch) -> ThreadSearchHit {
     ThreadSearchHit {
         thread_id: m.thread_id,
         project_id: m.project_id,
@@ -264,6 +264,17 @@ fn hit_wire(m: SearchMatch) -> ThreadSearchHit {
         message_created_at: m.message_created_at,
         run_id: m.run_id.map(|run| RunId::from(run.as_str())),
         host: m.host,
+        host_name: m
+            .host_name
+            .map(|n| {
+                n.trim()
+                    .chars()
+                    .take(CARD_TITLE_MAX_CHARS)
+                    .collect::<String>()
+            })
+            .filter(|n| !n.is_empty()),
+        kind: m.kind,
+        side_chat: m.side_chat,
     }
 }
 

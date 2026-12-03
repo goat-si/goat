@@ -759,13 +759,20 @@ async fn phone_voice_transcribe(
 /// security decision before it can compile.
 pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
     match frame {
+        // The optional machine on these reads uses the bound-peer route. Resync is scoped to
+        // the already-authorized subscription. These writes have the same phone policy as their
+        // local equivalents; peer-side authorization still applies.
+        ClientFrame::SubscribeThread { .. }
+        | ClientFrame::ReadPage { .. }
+        | ClientFrame::ResyncItem { .. }
+        | ClientFrame::SendInput { .. }
+        | ClientFrame::StartThread { .. }
+        | ClientFrame::StopThread { .. }
+        | ClientFrame::ResolveRequest { .. } => true,
         // Allowed: mobile workspace, thread, chat, inbox, diff, terminal, search, project, bot, PR,
         // fleet summary/interest, memory read/write/search/forget, and usage ledger
         ClientFrame::SubscribeCards { .. }
-        | ClientFrame::SubscribeThread { .. }
         | ClientFrame::Unsubscribe { .. }
-        | ClientFrame::ReadPage { .. }
-        | ClientFrame::ResyncItem { .. }
         | ClientFrame::SubscribeProjects { .. }
         | ClientFrame::SubscribeInbox { .. }
         | ClientFrame::SubscribeAttention { .. }
@@ -789,12 +796,8 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::SubscribeUsage { .. }
         | ClientFrame::QueryUsage { .. }
         | ClientFrame::Pong { .. }
-        | ClientFrame::SendInput { .. }
-        | ClientFrame::StartThread { .. }
-        | ClientFrame::StopThread { .. }
         | ClientFrame::StopAgents { .. }
         | ClientFrame::ResumeQueue { .. }
-        | ClientFrame::ResolveRequest { .. }
         | ClientFrame::RetryThread { .. }
         | ClientFrame::ForkThread { .. }
         | ClientFrame::MergeBack { .. }
@@ -1079,6 +1082,42 @@ mod tests {
         let decoded: HostFrame =
             serde_json::from_value(value).expect("PhoneHello must round-trip cleanly");
         assert_eq!(decoded, frame);
+    }
+
+    #[test]
+    fn phone_remote_thread_frames_match_local_policy() {
+        let machine = json!({"nodeId": "peer-1", "name": "Peer"});
+        let samples = [
+            json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
+            json!({"type":"read_page","reqId":"r","threadId":"t","before":5,"limit":10}),
+            json!({"type":"send_input","reqId":"r","clientRequestId":"c","threadId":"t","text":"hello","mode":"followup"}),
+            json!({"type":"start_thread","reqId":"r","clientRequestId":"c","threadId":"t","kind":"user"}),
+            json!({"type":"stop_thread","reqId":"r","clientRequestId":"c","threadId":"t"}),
+            json!({"type":"resolve_request","reqId":"r","clientRequestId":"c","threadId":"t","requestId":"q","outcome":"cancel"}),
+        ];
+        for local in samples {
+            let local_frame: ClientFrame = serde_json::from_value(local.clone())
+                .unwrap_or_else(|e| panic!("local {local}: {e}"));
+            let mut remote = local;
+            remote["machine"] = machine.clone();
+            let remote_frame: ClientFrame = serde_json::from_value(remote).expect("remote frame");
+            assert!(phone_frame_allowed(&local_frame));
+            assert_eq!(
+                phone_frame_allowed(&remote_frame),
+                phone_frame_allowed(&local_frame)
+            );
+        }
+        let resync: ClientFrame =
+            serde_json::from_value(json!({"type":"resync_item","subId":"s","itemId":"i"})).unwrap();
+        assert!(phone_frame_allowed(&resync));
+        // This distinct machine field labels a desktop screen relay and must remain denied.
+        let screen: ClientFrame = serde_json::from_value(json!({
+            "type":"desktop_screen_attach", "reqId":"r", "version":2,
+            "epoch":"0123456789abcdef0123456789abcdef", "relayCredential":"A".repeat(43),
+            "machine":"peer-1"
+        }))
+        .unwrap();
+        assert!(!phone_frame_allowed(&screen));
     }
 
     #[test]

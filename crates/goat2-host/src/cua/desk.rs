@@ -26,6 +26,7 @@ use crate::core::Host;
 #[derive(Default)]
 pub struct HostDesk {
     host: OnceLock<std::sync::Weak<crate::core::Inner>>,
+    audit: OnceLock<Option<super::audit_log::AuditLog>>,
     /// Revokes since the engine last looked: (thread, app_key) -> app. The running engine drops
     /// these apps at once; the log record keeps them revoked for later runs and restarts.
     /// Deduplicated and bounded; on overflow `revoke_all` forces a fail-closed cache drop.
@@ -48,6 +49,9 @@ pub enum DeskError {
 
 impl HostDesk {
     pub fn attach(&self, host: &Host) {
+        let _ = self
+            .audit
+            .set(super::audit_log::AuditLog::open(&host.inner.opts.data_dir).ok());
         let _ = self.host.set(std::sync::Arc::downgrade(&host.inner));
     }
 
@@ -873,6 +877,14 @@ enum RequestState {
 
 #[async_trait]
 impl ApprovalDesk for HostDesk {
+    fn audit(&self, record: &super::audit_log::Record) -> std::io::Result<()> {
+        match self.audit.get() {
+            None => Ok(()),
+            Some(None) => Err(std::io::Error::other("computer audit unavailable")),
+            Some(Some(log)) => log.append(record),
+        }
+    }
+
     async fn plan_mode(&self, thread: &ThreadId) -> bool {
         self.host()
             .and_then(|host| host.store().card(thread))
@@ -1105,6 +1117,48 @@ impl ApprovalDesk for HostDesk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn attach_with_unopenable_audit_fails_closed() {
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::screen::app_port::{AppCallCtx, AppEngine, AppLimits, AppMethod};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("computer-audit.jsonl")).unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let desk = Arc::new(HostDesk::default());
+        let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
+        opts.cua_desk = Some(desk.clone());
+        let _host = Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        let engine = super::super::engine::CuaAppEngine::new(None, None, desk);
+        let ctx = AppCallCtx {
+            thread: ThreadId::new("thread"),
+            run_id: RunId::new("run"),
+            turn_id: "turn".into(),
+            cell_id: "cell".into(),
+            call_id: 1,
+            binding: None,
+            target_ref: None,
+            binding_hints: Default::default(),
+            limits: AppLimits::default(),
+            deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(1),
+        };
+        let error = engine
+            .call(ctx, AppMethod::LaunchApp, serde_json::json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "computer_audit_unavailable");
+        assert!(error.nothing_sent());
+    }
 
     /// Owner 2026-12-01 on a real host: a person's send starts a person run (and a thread no
     /// person owns, or an input no person typed, does not); a revoke supersedes Always allow,
@@ -1512,6 +1566,7 @@ mod tests {
             "generation": 1
         });
         let ctx = AppCallCtx {
+            binding_hints: crate::screen::ScreenBindingHints::default(),
             thread: t.clone(),
             run_id: run.clone(),
             turn_id: "turn-1".into(),
@@ -1845,6 +1900,7 @@ mod tests {
         let card = store.card(&t).unwrap();
         let mk_input = |id: &str, from: InputSource, kind: Option<InputKind>| {
             LogEvent::InputAccepted(InputAccepted {
+                context_records: Vec::new(),
                 input_id: InputId::new(id),
                 from,
                 mode: InputMode::Collect,
@@ -2460,6 +2516,7 @@ mod tests {
 
         let engine = CuaAppEngine::new(None, None, desk.clone());
         let mk_ctx = |thread: &ThreadId, run: &RunId| AppCallCtx {
+            binding_hints: crate::screen::ScreenBindingHints::default(),
             thread: thread.clone(),
             run_id: run.clone(),
             turn_id: "turn-1".into(),
@@ -2667,6 +2724,7 @@ mod tests {
 
         let engine = CuaAppEngine::new(None, None, desk.clone());
         let mk_ctx = |thread: &ThreadId, run: &RunId| AppCallCtx {
+            binding_hints: crate::screen::ScreenBindingHints::default(),
             thread: thread.clone(),
             run_id: run.clone(),
             turn_id: "turn-1".into(),
@@ -2841,6 +2899,7 @@ mod tests {
 
         let engine = CuaAppEngine::new(None, None, desk.clone());
         let mk_ctx = |thread: &ThreadId, run: &RunId| AppCallCtx {
+            binding_hints: crate::screen::ScreenBindingHints::default(),
             thread: thread.clone(),
             run_id: run.clone(),
             turn_id: "turn-1".into(),

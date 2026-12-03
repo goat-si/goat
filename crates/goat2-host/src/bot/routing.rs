@@ -186,6 +186,7 @@ pub(crate) async fn opened(host: Host, child: ThreadId, request: RequestOpened) 
     let wake = crate::core::commands::ask(&host, &parent, |tx| {
         Msg::Input(
             NewInput {
+                context_records: Vec::new(),
                 caller_run: None,
                 from: InputSource::System,
                 created_by: None,

@@ -15,6 +15,7 @@ export interface TurnDiffTreeDirectoryNode {
 
 export interface TurnDiffTreeFileNode {
   kind: "file";
+  binary?: boolean;
   name: string;
   path: string;
   stat: TurnDiffStat | null;
@@ -43,7 +44,7 @@ function compareByName(a: { name: string }, b: { name: string }): number {
 }
 
 function readStat(file: TurnDiffFileChange): TurnDiffStat | null {
-  if (typeof file.additions !== "number" || typeof file.deletions !== "number") {
+  if (file.binary === true || typeof file.additions !== "number" || typeof file.deletions !== "number") {
     return null;
   }
   return {
@@ -130,6 +131,7 @@ export function buildTurnDiffTree(files: ReadonlyArray<TurnDiffFileChange>): Tur
 
     currentDirectory.files.push({
       kind: "file",
+      ...(file.binary ? { binary: true } : {}),
       name: fileName,
       path: filePath,
       stat,

@@ -778,6 +778,7 @@ mod tests {
         host1
             .command(ClientFrame::SendInput {
                 machine: None,
+                context_records: None,
                 req_id: "r".into(),
                 client_request_id: "in-1".into(),
                 thread_id: tid.clone(),
@@ -831,6 +832,7 @@ mod tests {
         host1
             .command(ClientFrame::SendInput {
                 machine: None,
+                context_records: None,
                 req_id: "r".into(),
                 client_request_id: "in-2".into(),
                 thread_id: tid.clone(),
@@ -910,6 +912,7 @@ mod tests {
         host1
             .command(ClientFrame::SendInput {
                 machine: None,
+                context_records: None,
                 req_id: "r".into(),
                 client_request_id: "dis-in-1".into(),
                 thread_id: tid.clone(),

@@ -104,6 +104,7 @@ async fn start_running_thread(h: &Harness, title: &str) -> (ThreadId, Caller) {
     let reply = h
         .host
         .command(ClientFrame::StartThread {
+            context_records: None,
             req_id: format!("req-{title}"),
             client_request_id: format!("start-{title}"),
             project_id: None,
@@ -1263,6 +1264,7 @@ async fn p1_2_host_restart_closes_open_secret_cards_and_rejects_under_new_run() 
     host2
         .command(ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: "post-restart-send".into(),
             client_request_id: "post-restart-input".into(),
             thread_id: thread_id.clone(),

@@ -39,6 +39,7 @@ async fn a_detach_while_a_sigterm_shutdown_is_under_way_is_refused() {
     let thread = running
         .host
         .command(ClientFrame::StartThread {
+            context_records: None,
             attachments: None,
             machine: None,
             req_id: "r1".into(),

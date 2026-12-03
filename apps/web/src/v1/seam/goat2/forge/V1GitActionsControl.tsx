@@ -207,6 +207,7 @@ export function V1GitActionsControl({
   gitCwd,
   displayMode = "toolbar",
   compact = false,
+  draftId,
   workspaceMutationId = null,
   onOpenChanges,
   onOpenPullRequest,
@@ -215,7 +216,7 @@ export function V1GitActionsControl({
   const client = useOptionalHostClient();
   const { port, enabled, version } = useForgePort(client);
   const workspaceMutationRevision = useWorkspaceMutationRevision(client, gitCwd);
-  const resolvedThreadId = threadId ?? activeThreadRef?.threadId ?? null;
+  const resolvedThreadId = draftId ? null : threadId ?? activeThreadRef?.threadId ?? null;
   const isPanel = displayMode === "panel";
   const panelAnchorRef = useRef<HTMLDivElement | null>(null);
 
@@ -302,8 +303,8 @@ export function V1GitActionsControl({
 
   if (!gitCwd) return null;
   if (!enabled) return isPanel ? <div className="mx-2 my-2 text-xs text-muted-foreground">Version control unavailable</div> : null;
-  if (isPanel && statusError) return <div role="alert" className="mx-2 my-2 flex items-center gap-2 text-xs text-muted-foreground">
-    <span className="min-w-0 flex-1">{statusError}</span><ThreadDetailsControl size="xs" variant="ghost" onClick={() => { setStatusEntry({ scope: currentScope, status: null, error: null }); setReloadTick((tick) => tick + 1); }}>Retry</ThreadDetailsControl>
+  if (isPanel && statusError) return <div role="alert" className="my-2 flex min-w-0 w-full items-center gap-2 px-2 text-xs text-muted-foreground">
+    <span className="min-w-0 flex-1 break-words">{statusError}</span><ThreadDetailsControl part="meta" className="w-auto shrink-0" size="xs" variant="ghost" onClick={() => { setStatusEntry({ scope: currentScope, status: null, error: null }); setReloadTick((tick) => tick + 1); }}>Retry</ThreadDetailsControl>
   </div>;
   if (gitStatus !== null && !gitStatus.isRepo) return isPanel ? <div className="mx-2 my-2 text-xs text-muted-foreground">No Git repository</div> : null;
   if (compact && !isBusy) return null;

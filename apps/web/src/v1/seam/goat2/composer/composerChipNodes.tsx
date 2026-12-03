@@ -68,7 +68,7 @@ export function unescapeReadableLinkLabel(label: string): string {
     .replace(/\\([\\[\]*_~&])/g, "$1");
 }
 
-function encodeReadableLinkUrl(url: string): string {
+export function encodeReadableLinkUrl(url: string): string {
   return url
     .trim()
     .replaceAll(" ", "%20")
@@ -101,6 +101,8 @@ export interface TabChipAttrs {
   readonly title: string;
   readonly url: string;
   readonly source: string;
+  readonly isPullRequest?: boolean;
+  readonly mentionId?: string;
 }
 
 export interface ThreadChipAttrs {
@@ -181,13 +183,20 @@ export function formatTabChipMarkdown(title: string, url: string): string {
   return `[${safeLabel}](${cleanUrl})`;
 }
 
-export function createTabChipAttrs(tabId: string, title: string, url: string): TabChipAttrs {
+export function createTabChipAttrs(
+  tabId: string,
+  title: string,
+  url: string,
+  options?: { readonly isPullRequest?: boolean; readonly mentionId?: string },
+): TabChipAttrs {
   const displayTitle = title.trim().length > 0 ? title.trim() : url.trim() || "Browser tab";
   return {
     tabId,
     title: displayTitle,
     url: url.trim(),
     source: formatTabChipMarkdown(displayTitle, url),
+    ...(options?.isPullRequest ? { isPullRequest: true } : {}),
+    ...(options?.mentionId ? { mentionId: options.mentionId } : {}),
   };
 }
 
@@ -580,6 +589,8 @@ export const ComposerTabExtension = Node.create({
       title: { default: "" },
       url: { default: "" },
       source: { default: "" },
+      isPullRequest: { default: false },
+      mentionId: { default: "" },
     };
   },
   parseHTML() {

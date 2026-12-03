@@ -31,6 +31,7 @@ impl Fixture {
         host.start(&[]).await.unwrap();
         let thread = host
             .command(ClientFrame::StartThread {
+                context_records: None,
                 attachments: None,
                 machine: None,
                 req_id: "start".into(),

@@ -15,7 +15,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 
-import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
+import { ORCHESTRATION_V2_WS_METHODS, OrchestrationV2DispatchCommandResult } from "./orchestrationV2.ts";
 import {
   WS_METHODS,
   RpcScopeAuthorization,
@@ -46,6 +46,12 @@ const decodeHostForget = Schema.decodeUnknownSync(WsSshHostForgetRpc.payloadSche
  */
 
 describe("WebSocket RPC contracts", () => {
+  it("accepts legacy dispatch results and preserves a host-created thread id", () => {
+    const decode = Schema.decodeUnknownSync(OrchestrationV2DispatchCommandResult);
+    expect(decode({ sequence: 1 })).toEqual({ sequence: 1 });
+    expect(decode({ sequence: 1, threadId: "host-side" })).toEqual({ sequence: 1, threadId: "host-side" });
+  });
+
   it("streams non-negative integer computer use revisions", () => {
     const rpc = WsRpcGroup.requests.get(WS_METHODS.computerUseStatusChanges);
     if (rpc === undefined || !RpcSchema.isStreamSchema(rpc.successSchema)) {
