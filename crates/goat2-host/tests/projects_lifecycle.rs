@@ -195,6 +195,69 @@ async fn wait_for_run_finished(host: &Host, thread_id: &ThreadId, timeout: Durat
 }
 
 #[tokio::test]
+async fn concurrent_create_projects_survive_host_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = [dir.path().join("alpha"), dir.path().join("beta")];
+    for root in &roots {
+        std::fs::create_dir(root).unwrap();
+    }
+    let running = goat2_host::server::start_with_engine(
+        host_config(dir.path()),
+        Some(Arc::new(FakeEngine::new(FakeScript::default()))),
+    )
+    .await
+    .unwrap();
+    let url = format!("{}?token=ui-secret", running.ready.ws_url);
+    let (mut first_ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    let (mut second_ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+
+    let (first, second) = tokio::join!(
+        ws_cmd(
+            &mut first_ws,
+            "one",
+            json!({"type":"create_project", "clientRequestId":"one", "title":"Alpha", "workspaceRoot":roots[0]})
+        ),
+        ws_cmd(
+            &mut second_ws,
+            "two",
+            json!({"type":"create_project", "clientRequestId":"two", "title":"Beta", "workspaceRoot":roots[1]})
+        ),
+    );
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(second["ok"], true, "{second}");
+    let first_project = first["value"]["projectCreated"].clone();
+    let second_project = second["value"]["projectCreated"].clone();
+    assert_ne!(first_project["id"], second_project["id"]);
+
+    drop(first_ws);
+    drop(second_ws);
+    running.shutdown().await;
+    let restarted = goat2_host::server::start_with_engine(
+        host_config(dir.path()),
+        Some(Arc::new(FakeEngine::new(FakeScript::default()))),
+    )
+    .await
+    .unwrap();
+    let (mut ws, _) =
+        tokio_tungstenite::connect_async(format!("{}?token=ui-secret", restarted.ready.ws_url))
+            .await
+            .unwrap();
+    ws.send(Message::text(
+        json!({"type":"subscribe_projects", "subId":"after-restart"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let frame = until(&mut ws, |f| f["subId"] == "after-restart").await;
+    assert_eq!(frame["type"], "projects", "{frame}");
+    let projects = frame["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 2, "{frame}");
+    assert!(projects.contains(&first_project), "{frame}");
+    assert!(projects.contains(&second_project), "{frame}");
+    drop(ws);
+    restarted.shutdown().await;
+}
+
+#[tokio::test]
 async fn title_only_create_scaffolds_git_repo_and_replays_idempotently() {
     let dir = tempfile::tempdir().unwrap();
     let running = goat2_host::server::start_with_engine(
