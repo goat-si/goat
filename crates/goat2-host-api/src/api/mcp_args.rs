@@ -184,7 +184,11 @@ pub struct ThreadLaunchArgs {
     pub scratch: Option<bool>,
     #[serde(default)]
     pub generate_title: Option<bool>,
-    #[serde(default)]
+    /// v1 ModelSelection; providerInstanceId is read as an alias of instanceId.
+    #[serde(
+        default,
+        deserialize_with = "super::mcp_model_target::read_launch_model_selection"
+    )]
     pub model_selection: Option<goat2_contracts::ModelSelection>,
     #[serde(default)]
     pub runtime_mode: Option<goat2_contracts::RuntimeMode>,
@@ -198,20 +202,6 @@ pub struct ThreadLaunchArgs {
     pub report_delivery: Option<ReportDeliveryMode>,
     #[serde(default)]
     pub client_request_id: Option<String>,
-}
-
-/// Target for `task.create`, extending `ThreadStartMcpTarget` with an optional Pen 2 `host`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct TaskCreateTarget {
-    #[serde(default)]
-    pub host: Option<String>,
-    #[serde(default)]
-    pub provider_instance_id: Option<String>,
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub options: Option<ThreadStartMcpOptions>,
 }
 
 /// `task.create`: delegate a bounded task locally (via `thread.start`) or to a remote Pen 2 host.

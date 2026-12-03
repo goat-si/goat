@@ -620,3 +620,119 @@ async fn a_child_runtime_mode_is_inherited_or_lower_never_above() {
         "Child runtime mode full-access is broader than parent mode auto."
     );
 }
+
+/// An agent that copies thread.launch's modelSelection spelling into task.create
+/// (target.instanceId) gets the provider it named; GOAT 1's task.create only knew
+/// providerInstanceId (OrchestratorMcpService.ts:796-880), and GOAT 2 refused instanceId with
+/// "unknown field". Through goat_call, as agents send it. Two different instances, or the other
+/// tool's key, are refused before anything starts, with the right shape in the message.
+#[tokio::test]
+async fn task_create_reads_target_instance_id_as_the_provider() {
+    use goat2_host::api::{LAUNCH_MODEL_EXAMPLE, TASK_TARGET_EXAMPLE};
+    use serde_json::json;
+    let w = world().await;
+    let (parent, _me) = codex_parent(&w, None).await;
+    let token = w
+        .codex
+        .calls()
+        .into_iter()
+        .find_map(|c| match c {
+            FakeCall::Start {
+                thread_id,
+                mcp_token,
+                ..
+            } if thread_id == parent => Some(mcp_token),
+            _ => None,
+        })
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let mcp: Arc<dyn McpHost> = Arc::new(w.host.clone());
+    tokio::spawn(axum::serve(listener, goat2_host::mcp::router(mcp)).into_future());
+    let call = |path: &'static str, args: serde_json::Value| {
+        let (url, token) = (url.clone(), token.clone());
+        async move {
+            let res = reqwest::Client::new()
+                .post(&url)
+                .bearer_auth(&token)
+                .header("accept", "application/json, text/event-stream")
+                .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                    "params":{"name":"goat_call","arguments":{"path":path,"args":args}}}))
+                .send()
+                .await
+                .unwrap();
+            assert!(res.status().is_success());
+            let body: serde_json::Value = res.json().await.unwrap();
+            body["result"]["structuredContent"].clone()
+        }
+    };
+
+    let started = call(
+        "task.create",
+        json!({"task": "summarize the log", "clientRequestId": "alias-1", "target": {
+            "instanceId": "antigravity", "model": "gemini-3-pro",
+            "options": [{ "id": "thinking", "value": "high" }]}}),
+    )
+    .await;
+    assert_eq!(started["status"], "ok", "{started}");
+    assert_eq!(
+        started["value"]["started"]["providerInstanceId"],
+        "antigravity"
+    );
+    let child = started["value"]["started"]["childThreadId"]
+        .as_str()
+        .unwrap();
+    let card = w
+        .host
+        .store()
+        .card(&ThreadId::new(child.to_owned()))
+        .unwrap();
+    assert_eq!(card.engine.provider_instance_id.to_string(), "antigravity");
+    assert_eq!(card.engine.model_selection.model, "gemini-3-pro");
+    assert_eq!(
+        options_of(&card),
+        vec![("thinking".to_owned(), "high".to_owned())]
+    );
+
+    let conflict = json!({"providerInstanceId": "antigravity", "instanceId": "claudeAgent"});
+    for (path, args, says, shape) in [
+        (
+            "task.create",
+            json!({"task": "x", "target": conflict}),
+            "name different provider instances",
+            TASK_TARGET_EXAMPLE,
+        ),
+        (
+            "thread.start",
+            json!({"task": "x", "target": conflict}),
+            "name different provider instances",
+            TASK_TARGET_EXAMPLE,
+        ),
+        (
+            "task.create",
+            json!({"task": "x", "modelSelection": {"instanceId": "antigravity", "model": "m"}}),
+            "task.create has no modelSelection",
+            TASK_TARGET_EXAMPLE,
+        ),
+        (
+            "thread.launch",
+            json!({"title": "t", "modelSelection": {"instanceId": "antigravity",
+                "providerInstanceId": "claudeAgent", "model": "m"}}),
+            "name different provider instances",
+            LAUNCH_MODEL_EXAMPLE,
+        ),
+        (
+            "thread.launch",
+            json!({"title": "t", "target": {"providerInstanceId": "antigravity"}}),
+            "thread.launch has no target",
+            LAUNCH_MODEL_EXAMPLE,
+        ),
+    ] {
+        let out = call(path, args).await;
+        assert_eq!(out["error"]["reason"], "invalid_params", "{path}: {out}");
+        let message = out["error"]["message"].as_str().unwrap();
+        assert!(message.contains(says), "{path}: {message}");
+        assert!(message.contains(shape), "{path}: {message}");
+        assert!(!message.contains("claudeAgent"), "{path}: {message}");
+    }
+}
