@@ -428,6 +428,7 @@ function ComposerTabNodeView({ node, selected }: NodeViewProps) {
 function ComposerThreadNodeView({ node, selected }: NodeViewProps) {
   const threadId = String(node.attrs.threadId ?? "");
   const host = String(node.attrs.host ?? "").trim();
+  const machineName = String(node.attrs.machineName ?? "").trim();
   const title = String(node.attrs.title ?? "") || threadId;
   const source = String(node.attrs.source ?? "");
   return (
@@ -438,6 +439,7 @@ function ComposerThreadNodeView({ node, selected }: NodeViewProps) {
       data-composer-chip="thread"
       data-composer-chip-source={source}
       data-composer-thread-host={host || undefined}
+      data-composer-thread-machine-name={machineName || undefined}
     >
       <ContextChip
         kind="thread"
@@ -644,11 +646,33 @@ export const ComposerThreadExtension = Node.create({
   selectable: true,
   addAttributes() {
     return {
-      threadId: { default: "" },
-      host: { default: "" },
-      machineName: { default: "" },
-      title: { default: "" },
-      source: { default: "" },
+      threadId: {
+        default: "",
+        parseHTML: (el) => el.getAttribute("data-composer-thread-id") ?? el.getAttribute("threadId") ?? "",
+        renderHTML: (attrs) => (attrs.threadId ? { "data-composer-thread-id": String(attrs.threadId) } : {}),
+      },
+      host: {
+        default: "",
+        parseHTML: (el) => el.getAttribute("data-composer-thread-host") ?? el.getAttribute("host") ?? "",
+        renderHTML: (attrs) => (attrs.host ? { "data-composer-thread-host": String(attrs.host) } : {}),
+      },
+      machineName: {
+        default: "",
+        parseHTML: (el) =>
+          el.getAttribute("data-composer-thread-machine-name") ?? el.getAttribute("machineName") ?? "",
+        renderHTML: (attrs) =>
+          attrs.machineName ? { "data-composer-thread-machine-name": String(attrs.machineName) } : {},
+      },
+      title: {
+        default: "",
+        parseHTML: (el) => el.getAttribute("data-composer-thread-title") ?? el.getAttribute("title") ?? "",
+        renderHTML: (attrs) => (attrs.title ? { "data-composer-thread-title": String(attrs.title) } : {}),
+      },
+      source: {
+        default: "",
+        parseHTML: (el) => el.getAttribute("data-composer-chip-source") ?? el.getAttribute("source") ?? "",
+        renderHTML: (attrs) => (attrs.source ? { "data-composer-chip-source": String(attrs.source) } : {}),
+      },
     };
   },
   parseHTML() {

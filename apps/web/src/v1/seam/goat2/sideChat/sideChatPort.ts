@@ -15,14 +15,15 @@ import {
   matchesKeybindingShortcut,
   parseKeybindingShortcut,
 } from "@goat/shared/keybindings";
-import type { ThreadCard } from "@goat2/contracts-rs";
+import type { ComposerContextRecord, ThreadCard } from "@goat2/contracts-rs";
 import { useEffect, useMemo } from "react";
 import { create } from "zustand";
 import { useStore } from "zustand";
 import type { HostClient } from "../../../../host/client.ts";
 import { useClient } from "../../../../host/HostProvider.tsx";
 import { followUpModeOf } from "../../../../host/followUpMode.ts";
-import { webT } from "../../../../i18n/index.ts";
+import { remoteThreadContextUnsupportedError } from "../../../../host/remoteThreadContextCapability.ts";
+import { getWebLocale, webT } from "../../../../i18n/index.ts";
 import { formatShortcutLabel, resolveShortcutCommand, shortcutLabelForCommand } from "../../../keybindings";
 import { getKeyboardLayoutMap } from "../../../keyboardLayout";
 import { isTerminalFocused } from "../../../lib/terminalFocus";
@@ -52,7 +53,7 @@ import {
   sideChatNumber,
 } from "./sideChatTabs";
 import { clearSideChatStart, sideChatStartPending, startSideChat, useSideChatStarts } from "./sideChatStarts";
-import { clearSideChatDrafts } from "./sideChatDrafts";
+import { clearSideChatDrafts, setSideChatDraft } from "./sideChatDrafts";
 
 export { useSideChatDraft } from "./sideChatDrafts";
 
@@ -128,7 +129,15 @@ export function liveSideChats(cards: Cards, parentId: string): EnvironmentThread
  * by the new side thread) and useSideChats asks it once the side chat's card is here; focus moves to its composer once
  * it shows. Returns whether it started.
  */
-export function newSideChat(client: Client, parentId: string, options: { readonly prompt?: string; readonly focus?: boolean } = {}): boolean {
+export function newSideChat(
+  client: Client,
+  parentId: string,
+  options: {
+    readonly prompt?: string;
+    readonly contextRecords?: ReadonlyArray<ComposerContextRecord>;
+    readonly focus?: boolean;
+  } = {},
+): boolean {
   const { cards } = client.getSnapshot().state;
   const parent = cards[parentId];
   if (!parent || parent.sideChatOf) return false;
@@ -137,6 +146,10 @@ export function newSideChat(client: Client, parentId: string, options: { readonl
   // Count ALL sibling side chats (including archived ones) so closing Side 1 never creates a duplicate Side 1.
   const allSiblings = Array.from(labels.values(), (title) => ({ title }));
   const title = nextSideChatTitle(allSiblings);
+  const pendingContextRecords =
+    options.contextRecords && options.contextRecords.length > 0
+      ? [...options.contextRecords]
+      : undefined;
   return startSideChat(parentId, async () => {
     const created = await client.command({ type: "start_thread", kind: "user", title, sideChatOf: parentId });
     const threadId = created.ok ? created.value?.threadId : undefined;
@@ -144,6 +157,11 @@ export function newSideChat(client: Client, parentId: string, options: { readonl
     rememberedTabTitles.set(threadId, title);
     if (options.prompt) {
       asking.add(threadId);
+      if (pendingContextRecords) {
+        askingContextRecords.set(threadId, pendingContextRecords);
+      } else {
+        askingContextRecords.delete(threadId);
+      }
       useSideChatStore.getState().setPendingPrompt(sideKey(threadId), options.prompt);
     }
     if (options.focus) focusRequests.add(threadId);
@@ -249,6 +267,10 @@ function retire(client: Client, parentId: string, entries: readonly SideChatArch
   let failedCount = 0;
   for (const { threadId } of entries) {
     if (closing.has(threadId)) continue;
+    // Cancel any unsent deferred /side question immediately so a late card cannot dispatch it while archiving.
+    asking.delete(threadId);
+    askingContextRecords.delete(threadId);
+    useSideChatStore.getState().takePendingPrompt(sideKey(threadId));
     const task = client.command(retireSideChatCommand(threadId)).then((result) => {
       closing.delete(threadId);
       settledCount += 1;
@@ -299,6 +321,9 @@ export function closeSideChats(client: Client, parentId: string, threadIds: read
   if (emptyIds.length > 0) {
     clearSideChatDrafts(emptyIds);
     for (const threadId of emptyIds) {
+      asking.delete(threadId);
+      askingContextRecords.delete(threadId);
+      useSideChatStore.getState().takePendingPrompt(sideKey(threadId));
       retired.add(threadId);
       useRightPanelStore.getState().closeSurface(refOf(parentId), sideChatSurfaceId(threadId));
       const task = client
@@ -344,23 +369,57 @@ export function takeComposerFocus(threadId: string): boolean {
 }
 
 // Side chats started with a "/side" question that is not asked yet (the question waits in v1 sideChatStore pendingPrompts
-// under the side thread's key).
+// under the side thread's key; its structured contextRecords wait here in memory until sent).
 const asking = new Set<string>();
+const askingContextRecords = new Map<string, ReadonlyArray<ComposerContextRecord>>();
 
 /**
  * Asks each waiting "/side" question once its side chat's card is here, under the side thread's follow-up rule
  * (host/followUpMode.ts). Runs on any client or store change, so it does not wait for the side chat's tab to be on
  * screen (only the active tab of the shown thread is mounted).
  */
-function askWaitingQuestions(client: Pick<HostClient, "getSnapshot" | "sendMessage">): void {
+export function askWaitingQuestions(
+  client: Pick<HostClient, "getSnapshot" | "sendMessage"> & {
+    readonly getRemoteThreadContextSupported?: () => boolean | null;
+  },
+): void {
   if (asking.size === 0) return;
   const { cards } = client.getSnapshot().state;
   for (const threadId of [...asking]) {
+    if (closing.has(threadId) || retired.has(threadId)) {
+      asking.delete(threadId);
+      askingContextRecords.delete(threadId);
+      useSideChatStore.getState().takePendingPrompt(sideKey(threadId));
+      continue;
+    }
     const card = cards[threadId];
     if (!card) continue;
     asking.delete(threadId);
+    const contextRecords = askingContextRecords.get(threadId);
+    askingContextRecords.delete(threadId);
     const prompt = useSideChatStore.getState().takePendingPrompt(sideKey(threadId));
-    if (prompt !== null) client.sendMessage({ threadId }, prompt, followUpModeOf(card));
+    if (prompt !== null) {
+      const unsupportedRemote = remoteThreadContextUnsupportedError(
+        contextRecords ?? [],
+        client.getRemoteThreadContextSupported?.() ?? null,
+        getWebLocale(),
+      );
+      if (unsupportedRemote) {
+        // Keep the user's prompt recoverable in the side chat composer and surface the notice instead of sending to a legacy host.
+        setSideChatDraft(threadId, prompt);
+        if (card.sideChatOf) {
+          useSideChatClose.setState({ error: { parentId: card.sideChatOf, message: unsupportedRemote } });
+        }
+        continue;
+      }
+      client.sendMessage(
+        { threadId },
+        prompt,
+        followUpModeOf(card),
+        undefined,
+        contextRecords && contextRecords.length > 0 ? contextRecords : undefined,
+      );
+    }
   }
 }
 
@@ -411,7 +470,11 @@ export function useSideChats(parentId: string | null, cards: Cards) {
       if (parentId !== null && useSideChatStarts.getState().byParent[parentId]?.state === "failed") clearSideChatStart(parentId);
       useSideChatClose.setState({ error: null });
     },
-    newSideChat: (options?: { readonly prompt?: string; readonly focus?: boolean }) => parentId !== null && newSideChat(client, parentId, options),
+    newSideChat: (options?: {
+      readonly prompt?: string;
+      readonly contextRecords?: ReadonlyArray<ComposerContextRecord>;
+      readonly focus?: boolean;
+    }) => parentId !== null && newSideChat(client, parentId, options),
     showSideChat: () => { if (parentId !== null) showSideChat(client, parentId); },
     toggleSideChat: () => { if (parentId !== null) toggleSideChat(client, parentId); },
     closeSideChats: (threadIds: readonly string[]) => { if (parentId !== null) closeSideChats(client, parentId, threadIds); },

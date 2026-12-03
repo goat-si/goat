@@ -26,6 +26,7 @@ import { threadProjectLabel } from "./threadProject.ts";
 import type { ThreadCard, TurnItem } from "../host/wire.ts";
 import { cardsSettled, FENCED_TEXT, preparationFailed, type TranscriptEntry, type WorkStep } from "../host/store.ts";
 import { buildPendingTimelineMessages, hasActiveOutboxEntries } from "../host/pendingTimeline.ts";
+import { remoteThreadContextUnsupportedError, useRemoteThreadContextSupported } from "../host/remoteThreadContextCapability.ts";
 import { plannedProps } from "../planned/Planned.tsx";
 import { SETTINGS_COMPUTER_USE_PATH, SETTINGS_PROJECTS_PATH } from "../settings/SettingsMode.tsx";
 import { appendSnapShotContextToMessage } from "../desktop/snapShot.ts";
@@ -715,10 +716,13 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           : <V1StartedThreadCanvas key={threadKey(selected.id, selected.machine)} threadId={selected.id} card={selected} cards={snap.cards}
               agents={<V1AgentsDetailsSection threadId={selected.id} card={selected} cards={snap.cards} onOpenThread={open} />}>
             <ThreadColumn card={selected} cards={snap.cards} onStarted={open} onDeleteThread={() => deleteThread(selected.id)} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} hidden={nativePlace !== null} composerAreaRef={setComposerArea}
-            {...(sideChatAvailable ? { onSideCommand: (prompt: string) => {
+            {...(sideChatAvailable ? { onSideCommand: (prompt: string, contextRecords?: ReadonlyArray<ComposerContextRecord>) => {
               // "/side <question>" asks in a new Side tab; plain "/side" goes to the last one (PRD part3/side-chat.md section 5).
               if (prompt === "") { sideChats.showSideChat(); return true; }
-              return sideChats.newSideChat({ prompt });
+              return sideChats.newSideChat({
+                prompt,
+                ...(contextRecords && contextRecords.length > 0 ? { contextRecords } : {}),
+              });
             }, notice: sideChats.notice === null ? null : { text: sideChats.notice, dismiss: sideChats.dismissNotice } } : {})} />
           </V1StartedThreadCanvas>}
         </div>
@@ -879,7 +883,7 @@ export async function executeReturnToBotAction(args: {
 export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenComputerUseSettings, sideChatOf, empty, onSideCommand, notice, hidden, composerAreaRef, splitPane }: {
   card: ThreadCard | null; cards?: Readonly<Record<string, ThreadCard>>; onStarted: (id: string) => void; onOpenComputerUseSettings?: () => void; sideChatOf?: ThreadCard; empty?: ReactNode;
   onDeleteThread?: () => void;
-  onSideCommand?: (prompt: string) => boolean; notice?: { readonly text: string; readonly dismiss: () => void } | null;
+  onSideCommand?: (prompt: string, contextRecords?: ReadonlyArray<ComposerContextRecord>) => boolean; notice?: { readonly text: string; readonly dismiss: () => void } | null;
   hidden?: boolean;
   splitPane?: boolean;
   /** The banners and composer below the timeline: one box the terminal drawer measures (v1's composer overlay). */
@@ -1148,6 +1152,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     }
   };
   const followUpBehavior = useFollowUpBehavior();
+  const remoteThreadContextSupported = useRemoteThreadContextSupported(client);
   // A follow-up to an open thread, from this composer or from its side chat's Send to main thread: while a model change
   // is pending the text stays where it is (sending would race the change); an open approval is declined only when the
   // message really goes out (the dock first), then the text goes out under followUpBehavior (preserving card "collect").
@@ -1182,11 +1187,28 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   const submit = async (options?: { readonly alternateModifier?: boolean }) => {
     if (busy.current) return;
     const snapshot = composer.snapshotForSend();
+    if (!editing) {
+      const unsupportedRemote = remoteThreadContextUnsupportedError(
+        snapshot.contextRecords,
+        remoteThreadContextSupported,
+        locale,
+      );
+      if (unsupportedRemote) {
+        setError(unsupportedRemote);
+        return;
+      }
+    }
     // `/side …` in a main thread opens its side chat with the question instead of sending (v1 useComposerSend.ts:800-818;
     // over an open question it leaves the question pending, v1 sideChatFromComposer.ts:33-67). A side chat has none.
     if (!editing && card && !card.sideChatOf && composer.largePastes.length === 0 && uploads.items.length === 0) {
       const command = onSideCommand ? sideChat.sideChatCommand(snapshot.text) : null;
-      if (command) { if (onSideCommand?.(command.prompt)) composer.clearAfterSend(snapshot.text); return; }
+      if (command) {
+        if (onSideCommand?.(command.prompt, snapshot.contextRecords)) {
+          setError(null);
+          composer.clearAfterSend(snapshot.text);
+        }
+        return;
+      }
     }
     if (!editing && planModeEnabled && dock.active !== "question" && uploads.items.length === 0 && composer.largePastes.length === 0 && reviewComments.length === 0 && browserAnnotations.length === 0) {
       const command = parseStandaloneComposerSlashCommand(snapshot.text);
@@ -1232,6 +1254,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
       );
       // Text typed while the approval was being declined stays; failed sends preserve draft + largePastes.
       if (await followUp(card, outgoingText, { ...options, ...(sentAttachments.length > 0 ? { attachments: sentAttachments } : {}), ...(snapshot.contextRecords.length > 0 ? { contextRecords: snapshot.contextRecords } : {}) })) {
+        setError(null);
         if (text) composer.recordSent(text);
         composer.clearAfterSend(snapshot.text, snapshot.largePastes);
         if (sentAttachments.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id));
@@ -1407,9 +1430,21 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     const snapshot = composer.snapshotForSend();
     const text = composer.buildSubmitPayload(snapshot.text).trim();
     if (!canSendToMain || !mainComposer || !text) return;
+    const unsupportedRemote = remoteThreadContextUnsupportedError(
+      snapshot.contextRecords,
+      remoteThreadContextSupported,
+      locale,
+    );
+    if (unsupportedRemote) {
+      setError(unsupportedRemote);
+      return;
+    }
     setSendingToMain(true);
     try {
-      if (await mainComposer.send(`${FROM_SIDE_CHAT_PREFIX} ${text}`, snapshot.contextRecords.length > 0 ? { contextRecords: snapshot.contextRecords } : undefined)) composer.clearAfterSend(snapshot.text, snapshot.largePastes);
+      if (await mainComposer.send(`${FROM_SIDE_CHAT_PREFIX} ${text}`, snapshot.contextRecords.length > 0 ? { contextRecords: snapshot.contextRecords } : undefined)) {
+        setError(null);
+        composer.clearAfterSend(snapshot.text, snapshot.largePastes);
+      }
     } finally { if (mounted.current) setSendingToMain(false); }
   };
   const toMain = sideChatOf ? (

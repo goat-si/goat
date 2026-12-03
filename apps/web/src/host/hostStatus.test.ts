@@ -4,6 +4,8 @@ import { demoWorld } from "./demoWorld.ts";
 import { FakeHost } from "./fakeHost.ts";
 import type { HostStatus } from "./hostStatus.ts";
 import { memoryStorage } from "./outbox.ts";
+import type { ConnectionState, Transport } from "./transport.ts";
+import type { ClientFrame } from "./wire.ts";
 import { createHostSecretsStore } from "../settings/secrets/hostAdapter.ts";
 
 describe("watchHostStatus", () => {
@@ -144,6 +146,90 @@ describe("watchHostStatus", () => {
       stopPhones();
       stopForge();
     } finally {
+      client.close();
+    }
+  });
+
+  it("treats unscoped bad_frame rejecting subscribe_host_status as unsupported and fails held remote @thread outbox entries", () => {
+    const sent: ClientFrame[] = [];
+    const hooks: {
+      onFrame?: (f: import("./wire.ts").HostFrame) => void;
+      onState?: (s: ConnectionState) => void;
+    } = {};
+    let transportState: ConnectionState = "closed";
+    const transport: Transport = {
+      get state() {
+        return transportState;
+      },
+      send(frame) {
+        sent.push(frame);
+      },
+      onFrame(cb) {
+        hooks.onFrame = cb;
+        return () => {};
+      },
+      onState(cb) {
+        hooks.onState = cb;
+        return () => {};
+      },
+      close() {},
+    };
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const capabilityValues: Array<boolean | null> = [];
+    const stopCapability = client.watchRemoteThreadContextCapability((v) => capabilityValues.push(v));
+    try {
+      client.sendMessage(
+        { threadId: "thr-main" },
+        "[Thread: Air Recall](thread:dev-air:thr-air) check",
+        "followup",
+        undefined,
+        [
+          {
+            kind: "thread",
+            mentionId: "thread_1",
+            threadId: "thr-air",
+            title: "Air Recall",
+            machine: { nodeId: "dev-air", name: "macbookair" },
+          },
+        ],
+      );
+      expect(client.getSnapshot().outbox[0]?.status).toBe("queued");
+
+      // Reconnect: cards_caught_up arrives before the legacy host replies bad_frame to subscribe_host_status.
+      transportState = "open";
+      hooks.onState?.("open");
+      const cardsSub = sent.find((f) => f.type === "subscribe_cards");
+      if (!cardsSub || cardsSub.type !== "subscribe_cards") throw new Error("missing subscribe_cards");
+      hooks.onFrame?.({
+        type: "cards_caught_up",
+        subId: cardsSub.subId,
+        cursor: { epoch: "e1", cardSeq: 0 },
+      } as import("./wire.ts").HostFrame);
+      expect(sent.filter((f) => f.type === "send_input")).toHaveLength(0);
+      expect(client.getSnapshot().outbox[0]?.status).toBe("queued");
+
+      // Legacy host before subscribe_host_status returns unscoped bad_frame without subId.
+      hooks.onFrame?.({
+        type: "error",
+        code: "bad_frame",
+        message: "not a valid subscribe_host_status frame",
+      } as import("./wire.ts").HostFrame);
+
+      expect(client.getRemoteThreadContextSupported()).toBe(false);
+      expect(capabilityValues.at(-1)).toBe(false);
+      // Late capability watchers after the refusal also observe false immediately.
+      const lateCapabilityValues: Array<boolean | null> = [];
+      const stopLateCapability = client.watchRemoteThreadContextCapability((v) =>
+        lateCapabilityValues.push(v),
+      );
+      expect(lateCapabilityValues).toEqual([false]);
+      stopLateCapability();
+
+      expect(sent.filter((f) => f.type === "send_input")).toHaveLength(0);
+      expect(client.getSnapshot().outbox[0]?.status).toBe("failed");
+      expect(client.getSnapshot().outbox[0]?.error).toContain("macbookair");
+    } finally {
+      stopCapability();
       client.close();
     }
   });

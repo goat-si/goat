@@ -2126,6 +2126,7 @@
   "context.hostRejected": "The host did not accept the compaction request.",
   "context.timeout": "The provider did not start compaction. Check the thread and try again.",
   "context.startBotFirst": "Start the bot thread first.",
+  "context.remoteThreadUnsupported": "This GOAT host does not support mentioning threads on another machine ({machines}). Update the host or remove the remote thread mention.",
   "outbox.sending": "Sending",
   "outbox.waitingForHost": "Waiting for the host",
   "outbox.unconfirmed": "Not confirmed",

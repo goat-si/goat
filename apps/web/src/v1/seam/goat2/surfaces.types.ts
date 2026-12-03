@@ -638,8 +638,12 @@ export declare const sideChat: {
     /** A refused start or close, until dismissed. */
     readonly notice: string | null;
     readonly dismissNotice: () => void;
-    /** Starts the next "Side N" in a new tab (prompt asked there, focus on its composer); false while one is starting. */
-    readonly newSideChat: (options?: { readonly prompt?: string; readonly focus?: boolean }) => boolean;
+    /** Starts the next "Side N" in a new tab (prompt asked there with optional contextRecords, focus on its composer); false while one is starting. */
+    readonly newSideChat: (options?: {
+      readonly prompt?: string;
+      readonly contextRecords?: ReadonlyArray<import("@goat2/contracts-rs").ComposerContextRecord>;
+      readonly focus?: boolean;
+    }) => boolean;
     /** The last viewed side chat tab, or a new Side 1 when there is none. */
     readonly showSideChat: () => void;
     readonly toggleSideChat: () => void;

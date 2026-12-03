@@ -2126,6 +2126,7 @@
   "context.hostRejected": "호스트가 압축 요청을 받지 않았어요.",
   "context.timeout": "제공자가 압축을 시작하지 않았어요. 스레드를 확인하고 다시 시도해 주세요.",
   "context.startBotFirst": "먼저 봇 스레드를 시작해 주세요.",
+  "context.remoteThreadUnsupported": "이 GOAT 호스트는 다른 기기의 스레드 멘션({machines})을 지원하지 않습니다. 호스트를 업데이트하거나 원격 스레드 멘션을 제거해 주세요.",
   "outbox.sending": "보내는 중",
   "outbox.waitingForHost": "호스트 연결을 기다리는 중",
   "outbox.unconfirmed": "확인되지 않음",

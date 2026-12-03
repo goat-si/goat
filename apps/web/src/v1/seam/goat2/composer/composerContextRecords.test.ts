@@ -551,4 +551,136 @@ describe("composerContextRecords (S4-03)", () => {
     expect(seenCap).toEqual([null, false, true, null]);
     stop();
   });
+
+  it("preserves host and machineName across HTML copy/paste and async contextRecords hydration", () => {
+    const attrs = createThreadChipAttrs("thr-copy", "Probe Air Copy", {
+      nodeId: "dev-air-copy",
+      name: "macbookair",
+    });
+    const editor = new Editor({
+      extensions: [StarterKit, ...COMPOSER_CHIP_EXTENSIONS],
+      content: {
+        type: "doc",
+        content: [{ type: "paragraph", content: [{ type: "composer-thread", attrs }] }],
+      },
+    });
+    const html = editor.getHTML();
+    editor.destroy();
+
+    const pasted = new Editor({
+      extensions: [StarterKit, ...COMPOSER_CHIP_EXTENSIONS],
+      content: html,
+    });
+    expect(extractContextRecordsFromTipTapDoc(pasted.state.doc)).toEqual([
+      {
+        kind: "thread",
+        mentionId: "thread_1",
+        threadId: "thr-copy",
+        title: "Probe Air Copy",
+        machine: { nodeId: "dev-air-copy", name: "macbookair" },
+      },
+    ]);
+    pasted.destroy();
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    let handle: ComposerEditorHandle | null = null;
+    const markdown = "[Thread: Probe Air Copy](thread:dev-air-copy:thr-copy)";
+    act(() => {
+      root.render(
+        createElement(ComposerPromptEditor, {
+          ref: (inst) => {
+            handle = inst;
+          },
+          value: markdown,
+          placeholder: "Message",
+          onChange: () => {},
+          onSubmit: () => {},
+        }),
+      );
+    });
+    expect(handle!.getContextRecords()).toEqual([
+      {
+        kind: "thread",
+        mentionId: "thread_1",
+        threadId: "thr-copy",
+        title: "Probe Air Copy",
+        machine: { nodeId: "dev-air-copy", name: "dev-air-copy" },
+      },
+    ]);
+    act(() => {
+      root.render(
+        createElement(ComposerPromptEditor, {
+          ref: (inst) => {
+            handle = inst;
+          },
+          value: markdown,
+          placeholder: "Message",
+          contextRecords: [
+            {
+              kind: "thread",
+              mentionId: "thread_1",
+              threadId: "thr-copy",
+              title: "Probe Air Copy",
+              machine: { nodeId: "dev-air-copy", name: "macbookair" },
+            },
+          ],
+          onChange: () => {},
+          onSubmit: () => {},
+        }),
+      );
+    });
+    expect(handle!.getContextRecords()).toEqual([
+      {
+        kind: "thread",
+        mentionId: "thread_1",
+        threadId: "thr-copy",
+        title: "Probe Air Copy",
+        machine: { nodeId: "dev-air-copy", name: "macbookair" },
+      },
+    ]);
+
+    // Stale saved thread record (no chip in text) must NOT trigger setContent re-parse or trigger resets while typing.
+    let resetCount = 0;
+    let currentValue = "hello world";
+    const rerenderPlain = () => {
+      root.render(
+        createElement(ComposerPromptEditor, {
+          ref: (inst) => {
+            handle = inst;
+          },
+          value: currentValue,
+          placeholder: "Message",
+          contextRecords: [
+            {
+              kind: "thread",
+              mentionId: "thread_1",
+              threadId: "thr-stale",
+              title: "Deleted Remote Chip",
+              machine: { nodeId: "dev-air-copy", name: "macbookair" },
+            },
+          ],
+          onChange: (next) => {
+            currentValue = next;
+          },
+          onTriggerEvent: (evt) => {
+            if (evt.type === "reset") resetCount += 1;
+          },
+          onSubmit: () => {},
+        }),
+      );
+    };
+    act(rerenderPlain);
+    const resetsAfterHydrate = resetCount;
+    act(() => {
+      handle!.insertText("!");
+    });
+    act(rerenderPlain);
+    expect(currentValue).toBe("hello world!");
+    expect(resetCount).toBe(resetsAfterHydrate);
+
+    act(() => root.unmount());
+    host.remove();
+  });
 });

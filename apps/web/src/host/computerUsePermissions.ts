@@ -68,7 +68,12 @@ const EMPTY_CAPABILITIES: Record<HostCapabilityField, boolean | null> = {
 };
 
 type HostStatusWatcherSource = {
-  watch(cb: (status: Extract<HostFrame, { type: "host_status" }> | null) => void): () => void;
+  watch(
+    cb: (
+      status: Extract<HostFrame, { type: "host_status" }> | null,
+      event?: "status" | "error" | "reset",
+    ) => void,
+  ): () => void;
 };
 
 /** A shared status subscription owned by its active watchers; reconnects reset the capability. */
@@ -102,7 +107,9 @@ export class HostCapabilityFeed {
     if (this.statusFeed !== null) {
       if (this.watchers.size === 1) {
         // `statusFeed.watch` replays its latest frame synchronously into `this.set`, delivering the initial value to `cb`.
-        this.stopStatusFeed = this.statusFeed.watch((status) => this.set(status));
+        this.stopStatusFeed = this.statusFeed.watch((status, event) =>
+          this.set(status, event === "error"),
+        );
       } else {
         cb(this.enabled[field]);
       }
@@ -148,14 +155,14 @@ export class HostCapabilityFeed {
     this.subId = this.nextId();
     this.send({ type: "subscribe_host_status", subId: this.subId });
   }
-  private set(value: null | HostCapabilityFrame) {
+  private set(value: null | HostCapabilityFrame, errored = false) {
     this.enabled = {
       computerUsePermissions: value === null ? null : value.computerUsePermissions === true,
       computerUseApps: value === null ? null : value.computerUseApps === true,
       desktopApps: value === null ? null : value.desktopApps === true,
       keepAwakeWhileAgentsWork: value === null ? null : value.keepAwakeWhileAgentsWork === true,
       forge: value === null ? null : value.forge === true,
-      remoteThreadContext: value === null ? null : value.remoteThreadContext === true,
+      remoteThreadContext: value === null ? (errored ? false : null) : value.remoteThreadContext === true,
       hostStatus: value === null ? null : true,
     };
     for (const [cb, field] of this.watchers) cb(this.enabled[field]);

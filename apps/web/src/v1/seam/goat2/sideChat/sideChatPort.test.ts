@@ -1,13 +1,16 @@
 // sideChatPort.ts closing: immediate archive (no confirm modal) + 5s Undo toast + safe unarchive reconciliation.
-import type { ThreadCard } from "@goat2/contracts-rs";
+import type { ComposerContextRecord, ThreadCard } from "@goat2/contracts-rs";
 import { afterEach, expect, it, vi } from "vitest";
 import { demoWorld } from "../../../../host/demoWorld.ts";
 import type { CommandResult } from "../../../../host/wire.ts";
 import { toastManager } from "../../../components/ui/toast.tsx";
+import { scopedThreadKey } from "@goat/client-runtime/environment";
+import { useSideChatStore } from "../../../components/sideChat/sideChatStore";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore.ts";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel.tsx";
 import { V1SideChatCloseConfirm } from "./V1SideChatSurface.tsx";
-import { closeSideChats, liveSideChats, SIDE_CHAT_ARCHIVE_UNDO_TIMEOUT_MS, useSideChatClose } from "./sideChatPort";
+import { askWaitingQuestions, closeSideChats, liveSideChats, newSideChat, SIDE_CHAT_ARCHIVE_UNDO_TIMEOUT_MS, useSideChatClose } from "./sideChatPort";
+import { useSideChatDrafts } from "./sideChatDrafts";
 
 const base = demoWorld().threads["t-copy"]!.card;
 function card(id: string, patch: Partial<ThreadCard> = {}): ThreadCard {
@@ -274,4 +277,182 @@ it("archives and toasts only talked-to tabs when closing a mix of empty and talk
   ]);
   expect(toastAddSpy).toHaveBeenCalledTimes(1);
   expect((toastAddSpy.mock.calls[0]?.[0] as { title?: string }).title).toBe("Side 2 archived");
+});
+
+it("forwards local and remote @thread contextRecords from /side to the new side chat sendMessage", async () => {
+  const cards: Record<string, ThreadCard> = {
+    "t-main-ctx": card("t-main-ctx"),
+  };
+  const sentCalls: Array<{
+    target: unknown;
+    text: string;
+    mode: unknown;
+    attachments: unknown;
+    contextRecords: unknown;
+  }> = [];
+  const client = {
+    getSnapshot: () => ({ state: { cards, threads: {} }, outbox: [] }),
+    command: async (body: { type?: string }) => {
+      if (body.type === "start_thread") {
+        return {
+          type: "command_result",
+          reqId: "r-side-ctx",
+          ok: true,
+          value: { threadId: "t-side-ctx-1" },
+        } as unknown as CommandResult;
+      }
+      return { type: "command_result", reqId: "r", ok: true, value: {} } as unknown as CommandResult;
+    },
+    sendMessage: (
+      target: unknown,
+      text: string,
+      mode: unknown,
+      attachments?: unknown,
+      contextRecords?: unknown,
+    ) => {
+      sentCalls.push({ target, text, mode, attachments, contextRecords });
+    },
+  };
+
+  const contextRecords: ComposerContextRecord[] = [
+    { kind: "thread", mentionId: "thread_1", threadId: "thr-local-1", title: "Local Notes" },
+    {
+      kind: "thread",
+      mentionId: "thread_2",
+      threadId: "thr-air-9",
+      title: "Probe Air Recall",
+      machine: { nodeId: "348ed2bc-1234-4567-89ab-0123456789ab", name: "macbookair" },
+    },
+  ];
+
+  const started = newSideChat(client as unknown as Parameters<typeof newSideChat>[0], "t-main-ctx", {
+    prompt: "[Thread: Local Notes](thread:thr-local-1) [Thread: Probe Air Recall](thread:348ed2bc-1234-4567-89ab-0123456789ab:thr-air-9) compare",
+    contextRecords,
+  });
+  expect(started).toBe(true);
+
+  await vi.waitFor(() => {
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, rightPanelThreadRef("t-main-ctx")).surfaces,
+    ).toHaveLength(1);
+  });
+
+  // Side chat card arrives from host -> askWaitingQuestions sends the prompt WITH contextRecords.
+  cards["t-side-ctx-1"] = card("t-side-ctx-1", { title: "Side 1", sideChatOf: "t-main-ctx" });
+  askWaitingQuestions(client as unknown as Parameters<typeof askWaitingQuestions>[0]);
+
+  expect(sentCalls).toHaveLength(1);
+  expect(sentCalls[0]?.target).toEqual({ threadId: "t-side-ctx-1" });
+  expect(sentCalls[0]?.contextRecords).toEqual(contextRecords);
+});
+
+it("blocks deferred /side remote @thread send when host lacks remoteThreadContext and keeps prompt in side chat draft", async () => {
+  const cards: Record<string, ThreadCard> = {
+    "t-main-legacy": card("t-main-legacy"),
+  };
+  const sendMessage = vi.fn();
+  const client = {
+    getSnapshot: () => ({ state: { cards, threads: {} }, outbox: [] }),
+    getRemoteThreadContextSupported: () => false,
+    command: async (body: { type?: string }) => {
+      if (body.type === "start_thread") {
+        return {
+          type: "command_result",
+          reqId: "r-side-legacy",
+          ok: true,
+          value: { threadId: "t-side-legacy-1" },
+        } as unknown as CommandResult;
+      }
+      return { type: "command_result", reqId: "r", ok: true, value: {} } as unknown as CommandResult;
+    },
+    sendMessage,
+  };
+
+  const prompt = "[Thread: Probe Air Recall](thread:348ed2bc-1234-4567-89ab-0123456789ab:thr-air-9) what is it?";
+  const contextRecords: ComposerContextRecord[] = [
+    {
+      kind: "thread",
+      mentionId: "thread_1",
+      threadId: "thr-air-9",
+      title: "Probe Air Recall",
+      machine: { nodeId: "348ed2bc-1234-4567-89ab-0123456789ab", name: "macbookair" },
+    },
+  ];
+  expect(
+    newSideChat(client as unknown as Parameters<typeof newSideChat>[0], "t-main-legacy", {
+      prompt,
+      contextRecords,
+    }),
+  ).toBe(true);
+
+  await vi.waitFor(() => {
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, rightPanelThreadRef("t-main-legacy")).surfaces,
+    ).toHaveLength(1);
+  });
+
+  cards["t-side-legacy-1"] = card("t-side-legacy-1", { title: "Side 1", sideChatOf: "t-main-legacy" });
+  askWaitingQuestions(client as unknown as Parameters<typeof askWaitingQuestions>[0]);
+
+  expect(sendMessage).not.toHaveBeenCalled();
+  expect(useSideChatDrafts.getState().byThread["t-side-legacy-1"]).toBe(prompt);
+  expect(useSideChatClose.getState().error?.parentId).toBe("t-main-legacy");
+  expect(useSideChatClose.getState().error?.message).toContain("macbookair");
+});
+
+it("closing a side chat before its card arrives cancels the pending /side question and clears sideChatStore", async () => {
+  const cards: Record<string, ThreadCard> = {
+    "t-main-close-race": card("t-main-close-race"),
+  };
+  const sendMessage = vi.fn();
+  let resolveArchive!: (r: CommandResult) => void;
+  const archivePending = new Promise<CommandResult>((resolve) => {
+    resolveArchive = resolve;
+  });
+  const client = {
+    getSnapshot: () => ({ state: { cards, threads: {} }, outbox: [] }),
+    command: (body: { type?: string }) => {
+      if (body.type === "start_thread") {
+        return Promise.resolve({
+          type: "command_result",
+          reqId: "r-start",
+          ok: true,
+          value: { threadId: "t-side-race-1" },
+        } as unknown as CommandResult);
+      }
+      return archivePending;
+    },
+    sendMessage,
+  };
+
+  expect(
+    newSideChat(client as unknown as Parameters<typeof newSideChat>[0], "t-main-close-race", {
+      prompt: "do not send after close",
+      contextRecords: [
+        { kind: "thread", mentionId: "thread_1", threadId: "thr-local", title: "Local" },
+      ],
+    }),
+  ).toBe(true);
+
+  await vi.waitFor(() => {
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, rightPanelThreadRef("t-main-close-race")).surfaces,
+    ).toHaveLength(1);
+  });
+
+  // Close the tab BEFORE the side chat card arrives (archive command stays pending).
+  closeSideChats(client as unknown as Parameters<typeof closeSideChats>[0], "t-main-close-race", ["t-side-race-1"]);
+
+  // Card arrives while archive is still in flight -> must NOT dispatch the cancelled question.
+  cards["t-side-race-1"] = card("t-side-race-1", { title: "Side 1", sideChatOf: "t-main-close-race" });
+  askWaitingQuestions(client as unknown as Parameters<typeof askWaitingQuestions>[0]);
+  expect(sendMessage).not.toHaveBeenCalled();
+
+  // Pending prompt store must already be empty too.
+  expect(
+    useSideChatStore.getState().takePendingPrompt(scopedThreadKey(rightPanelThreadRef("t-side-race-1"))),
+  ).toBeNull();
+
+  resolveArchive({ type: "command_result", reqId: "r-archive", ok: true, value: {} } as unknown as CommandResult);
+  await archivePending;
 });
