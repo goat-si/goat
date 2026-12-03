@@ -794,7 +794,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         releasedKeys.current.delete(key);
         setReleaseVersion((v) => v + 1);
       },
-      visit: async (thread) => ((await props.onMarkRead(thread.id as string)) ? "visited" : "failed"),
+      visit: async (thread) => ((await props.onMarkRead(threadKey(thread.id as string, cardByKeyRef.current.get(keyOf(thread))?.machine))) ? "visited" : "failed"),
     }).finally(() => {
       props.takePendingCards();
       for (const key of plan.releaseKeys) {
