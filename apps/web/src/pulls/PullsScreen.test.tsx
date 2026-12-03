@@ -149,6 +149,22 @@ async function flush(ms = 30): Promise<void> {
   });
 }
 
+// Waits, bounded, for a user-visible milestone instead of a fixed sleep. The Pulls route is a lazy chunk
+// (App.tsx PullsMode) and every forge call is async, so on a loaded machine (CI, the full parallel suite) the
+// first render can take longer than any fixed delay.
+async function waitFor<T>(probe: () => T | null | undefined | false, milestone: string, timeoutMs = 5_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = probe();
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error(`timed out after ${timeoutMs} ms waiting for ${milestone}`);
+    await flush(10);
+  }
+}
+
+// Several bounded waits in one test; the per-wait bound above is what catches a real hang.
+const MULTI_STEP_TIMEOUT_MS = 20_000;
+
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 let activeClient: HostClient | null = null;
@@ -255,7 +271,7 @@ describe("Pulls rail route and full-screen main area", () => {
 
     // Verify we start in Bots mode with the bot sidebar visible.
     expect(store.get().mode).toBe("bots");
-    expect(container!.querySelector('[data-bot-row="main"]')).not.toBeNull();
+    await waitFor(() => container!.querySelector('[data-bot-row="main"]'), "the bot sidebar row");
     expect(container!.querySelector("[data-pulls-main]")).toBeNull();
 
     // Click the Pulls button on the left rail.
@@ -267,7 +283,10 @@ describe("Pulls rail route and full-screen main area", () => {
     await act(async () => {
       pullsButton!.click();
     });
-    await flush(80);
+    await waitFor(
+      () => container!.querySelector('[data-pulls-row="github.com/goat-si/goat#411"]'),
+      "the Pulls screen with its PR rows",
+    );
 
     // Pulls screen renders in the main area; did NOT route to threads mode or open thread right-panel PR tab.
     expect(store.get().mode).toBe("pulls");
@@ -299,7 +318,10 @@ describe("Pulls rail route and full-screen main area", () => {
     await act(async () => {
       alphaRow!.click();
     });
-    await flush(60);
+    await waitFor(
+      () => container!.querySelector("[data-pulls-detail-pane]")?.textContent?.includes("goat-si/goat#410"),
+      "the #410 detail pane",
+    );
 
     expect(alphaRow!.getAttribute("aria-current")).toBe("true");
     const detailPane = container!.querySelector("[data-pulls-detail-pane]");
@@ -313,27 +335,27 @@ describe("Pulls rail route and full-screen main area", () => {
     await act(async () => {
       betaRow!.click();
     });
-    await flush(60);
-    expect(betaRow!.getAttribute("aria-current")).toBe("true");
-    expect(container!.querySelector("[data-pulls-detail-pane]")?.textContent).toContain(
-      "goat-si/goat#411",
+    await waitFor(
+      () => container!.querySelector("[data-pulls-detail-pane]")?.textContent?.includes("goat-si/goat#411"),
+      "the #411 detail pane",
     );
+    expect(betaRow!.getAttribute("aria-current")).toBe("true");
 
     // First Escape closes the detail pane (stays on Pulls).
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     });
-    await flush(30);
-    expect(container!.querySelector("[data-pulls-detail-pane]")).toBeNull();
+    await waitFor(() => container!.querySelector("[data-pulls-detail-pane]") === null, "the detail pane to close");
     expect(store.get().mode).toBe("pulls");
 
     // Back navigation returns to Bots mode with the original sidebar list intact.
     await act(async () => {
       window.history.back();
     });
-    await flush(50);
-    expect(store.get().mode).toBe("bots");
-    expect(container!.querySelector('[data-bot-row="main"]')).not.toBeNull();
+    await waitFor(
+      () => store.get().mode === "bots" && container!.querySelector('[data-bot-row="main"]'),
+      "Back to restore the bot sidebar",
+    );
     expect(container!.querySelector("[data-pulls-main]")).toBeNull();
 
     // Enter Pulls again and exit by clicking another rail button (Inbox).
@@ -342,7 +364,7 @@ describe("Pulls rail route and full-screen main area", () => {
         .querySelector<HTMLElement>('[data-rail-dest="pullRequests"] [role="button"]')!
         .click();
     });
-    await flush(50);
+    await waitFor(() => container!.querySelector("[data-pulls-main]"), "the Pulls screen again");
     expect(store.get().mode).toBe("pulls");
 
     const inboxButton = container!.querySelector<HTMLElement>(
@@ -352,10 +374,9 @@ describe("Pulls rail route and full-screen main area", () => {
     await act(async () => {
       inboxButton!.click();
     });
-    await flush(50);
-    expect(store.get().mode).toBe("inbox");
-    expect(container!.querySelector("[data-pulls-main]")).toBeNull();
-  });
+    await waitFor(() => store.get().mode === "inbox", "the Inbox route");
+    await waitFor(() => container!.querySelector("[data-pulls-main]") === null, "the Pulls screen to unmount");
+  }, MULTI_STEP_TIMEOUT_MS);
 
   it("from Threads mode, keeps threadId and thread right-panel state untouched and restores Threads on Back", async () => {
     installForgePort(makeFakeForgePort({ enabled: true }));
@@ -372,7 +393,7 @@ describe("Pulls rail route and full-screen main area", () => {
     await act(async () => {
       pullsButton!.click();
     });
-    await flush(80);
+    await waitFor(() => container!.querySelector("[data-pulls-main]"), "the Pulls screen");
 
     expect(store.get().mode).toBe("pulls");
     expect(store.get().threadId).toBe("t-keep");
@@ -383,12 +404,11 @@ describe("Pulls rail route and full-screen main area", () => {
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     });
-    await flush(60);
+    await waitFor(() => store.get().mode === "threads", "Escape to restore Threads");
 
-    expect(store.get().mode).toBe("threads");
     expect(store.get().threadId).toBe("t-keep");
     expect(container!.querySelector('[data-right-panel="pull-requests"]')).toBeNull();
-  });
+  }, MULTI_STEP_TIMEOUT_MS);
 
   it("supports state, involvement, pagination, and honest unavailable/no-projects/error/partial-error states", async () => {
     const calls: Array<{ state: string; involvement: string; hasCursor: boolean }> = [];
@@ -428,9 +448,11 @@ describe("Pulls rail route and full-screen main area", () => {
     await act(async () => {
       store.set({ mode: "pulls" });
     });
-    await flush(80);
+    await waitFor(
+      () => container!.querySelector('[data-pulls-row="github.com/goat-si/goat#410"]'),
+      "the first page of PR rows",
+    );
 
-    expect(container!.querySelector('[data-pulls-row="github.com/goat-si/goat#410"]')).not.toBeNull();
     expect(container!.querySelector('[data-pulls-row="github.com/goat-si/goat#411"]')).toBeNull();
 
     // Click Load more pull requests.
@@ -441,8 +463,10 @@ describe("Pulls rail route and full-screen main area", () => {
     await act(async () => {
       loadMoreBtn!.click();
     });
-    await flush(60);
-    expect(container!.querySelector('[data-pulls-row="github.com/goat-si/goat#411"]')).not.toBeNull();
+    await waitFor(
+      () => container!.querySelector('[data-pulls-row="github.com/goat-si/goat#411"]'),
+      "the second page row #411",
+    );
     expect(calls.some((call) => call.hasCursor)).toBe(true);
 
     // Switch involvement to Authored.
@@ -453,15 +477,13 @@ describe("Pulls rail route and full-screen main area", () => {
     await act(async () => {
       authoredTab!.click();
     });
-    await flush(60);
-    expect(calls.some((call) => call.involvement === "authored")).toBe(true);
+    await waitFor(() => calls.some((call) => call.involvement === "authored"), "an Authored list request");
 
     // Honest no-projects state when workspace has zero projects.
     await act(async () => {
       host.replaceProjects([]);
     });
-    await flush(60);
-    expect(container!.querySelector("[data-pulls-no-projects]")).not.toBeNull();
+    await waitFor(() => container!.querySelector("[data-pulls-no-projects]"), "the no-projects state");
 
     // Restore project and simulate host error + Retry.
     let failNext = true;
@@ -489,8 +511,7 @@ describe("Pulls rail route and full-screen main area", () => {
     await act(async () => {
       host.replaceProjects([PROJECT_GOAT]);
     });
-    await flush(60);
-    expect(container!.querySelector("[data-pulls-error]")).not.toBeNull();
+    await waitFor(() => container!.querySelector("[data-pulls-error]"), "the error state");
     expect(container!.textContent).toContain("GitHub token expired");
 
     failNext = false;
@@ -501,17 +522,18 @@ describe("Pulls rail route and full-screen main area", () => {
     await act(async () => {
       retryBtn!.click();
     });
-    await flush(60);
+    await waitFor(
+      () => container!.querySelector('[data-pulls-row="github.com/goat-si/goat#410"]'),
+      "Retry to load row #410",
+    );
     expect(container!.querySelector("[data-pulls-error]")).toBeNull();
-    expect(container!.querySelector('[data-pulls-row="github.com/goat-si/goat#410"]')).not.toBeNull();
 
     // Honest unavailable state when forge capability is disabled.
     await act(async () => {
       installForgePort(makeFakeForgePort({ enabled: false }));
     });
-    await flush(50);
-    expect(container!.querySelector("[data-pulls-unavailable]")).not.toBeNull();
-  });
+    await waitFor(() => container!.querySelector("[data-pulls-unavailable]"), "the unavailable state");
+  }, MULTI_STEP_TIMEOUT_MS);
 
   it("clears loadingMore when scope changes mid-flight, shows truncated-without-cursor hint, merges partial load-more errors, and exits cleanly via Escape on first history entry", async () => {
     let resolveStaleLoadMore: ((res: PullRequestListResult) => void) | null = null;
@@ -598,11 +620,10 @@ describe("Pulls rail route and full-screen main area", () => {
         </HostProvider>,
       );
     });
-    await flush(80);
-
     // Partial error banner shows the failed unrelated project.
-    expect(container!.querySelector("[data-pulls-partial-error]")?.textContent).toContain(
-      "Other repo auth failed",
+    await waitFor(
+      () => container!.querySelector("[data-pulls-partial-error]")?.textContent?.includes("Other repo auth failed"),
+      "the partial error banner",
     );
 
     // Start Load more (hangs in-flight).
@@ -613,8 +634,7 @@ describe("Pulls rail route and full-screen main area", () => {
     await act(async () => {
       loadMoreBtn!.click();
     });
-    await flush(20);
-    expect(container!.textContent).toContain("Loading more");
+    await waitFor(() => container!.textContent?.includes("Loading more"), "Load more to be in flight");
 
     // Change involvement mid-flight before Load more settles.
     const authoredTab = [...container!.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((tab) =>
@@ -623,7 +643,8 @@ describe("Pulls rail route and full-screen main area", () => {
     await act(async () => {
       authoredTab!.click();
     });
-    await flush(60);
+    // The Authored page is truncated without a cursor, so its hint marks that the new scope has loaded.
+    await waitFor(() => container!.querySelector("[data-pulls-truncated-notice]"), "the Authored page to load");
 
     // Resolve the stale Load more promise; loadingMore must remain cleared and truncated-without-cursor hint must show.
     await act(async () => {
@@ -647,8 +668,7 @@ describe("Pulls rail route and full-screen main area", () => {
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     });
-    await flush(50);
+    await waitFor(() => store.get().mode === "threads", "Escape to fall back to Threads");
     expect(backSpy).not.toHaveBeenCalled();
-    expect(store.get().mode).toBe("threads");
-  });
+  }, MULTI_STEP_TIMEOUT_MS);
 });

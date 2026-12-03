@@ -631,7 +631,11 @@ describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutte
     expect(entryCss).not.toMatch(/\[data-v1\]\[data-goat2-composer\]/);
 
     const composerSrc = fs.readFileSync(path.join(srcRoot, "v1/seam/goat2/composer/V1ThreadComposer.tsx"), "utf8");
-    expect(composerSrc).toContain('className="flex min-w-0 flex-nowrap items-center justify-between gap-0 overflow-visible ps-1.25 pe-3 pb-2 [--composer-control-text-scale:0.8] sm:ps-2.5 sm:pe-4"');
+    // Footer row keeps its fluid base gutters; the GOAT 1 narrow compacting (ComposerControlsBar: <=560px mode and
+    // effort go icon-only, <=420px the model label too) is layered on in the same cn() call.
+    expect(composerSrc).toContain('"flex min-w-0 flex-nowrap items-center justify-between gap-0 overflow-visible ps-1.25 pe-3 pb-2 [--composer-control-text-scale:0.8] sm:ps-2.5 sm:pe-4",');
+    expect(composerSrc).toContain("@max-[560px]/composer-surface:[&_[data-model-effort-label]]:sr-only");
+    expect(composerSrc).toContain("@max-[420px]/composer-surface:[&_[data-model-chip-label]]:hidden!");
     expect(composerSrc).toContain('className="ms-1 flex shrink-0 flex-nowrap items-center justify-end gap-2"');
     expect(composerSrc).toContain("clamp(12px, 3.5cqi, 24px)");
 
