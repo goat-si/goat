@@ -549,6 +549,10 @@
               "const": "thread",
               "type": "string"
             },
+            "machine": {
+              "$ref": "#/$defs/MachineRef",
+              "description": "Origin machine of a remote mentioned thread (same [`crate::MachineRef`] identity carried\nby remote `ThreadCard`s since L1 S2). Absent for local threads; additive so older hosts\nignore it cleanly."
+            },
             "mentionId": {
               "type": "string"
             },
@@ -778,6 +782,27 @@
           "type": "string"
         }
       ]
+    },
+    "MachineRef": {
+      "properties": {
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029][^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$",
+          "type": "string"
+        },
+        "nodeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "name"
+      ],
+      "type": "object"
     },
     "McpAppRequestBody": {
       "description": "One app request, v1 `McpAppCallToolInput` / `McpAppToolInfoInput` / `McpAppReadResourceInput` /\n`McpAppUpdateModelContextInput` without the shared `threadId` / `itemId` target, which the\nframe carries. The host checks the v1 rules (non-blank `name` and `uri`; the producing tool\ncall restricts each app to its source server).",

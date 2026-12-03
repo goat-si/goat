@@ -4717,10 +4717,33 @@ impl Actor {
         let active_source = active_driver
             .as_deref()
             .and_then(crate::skills::skill_source_for_driver);
-        let pairs: Vec<(QueuedInput, String)> = batch
+        let trusted_record_slices: Vec<&[goat2_contracts::ComposerContextRecord]> = batch
             .iter()
             .zip(inputs.iter())
-            .map(|(q, eng)| (q.clone(), eng.text.clone()))
+            .map(|(q, _)| {
+                if is_trusted_context_input(q) {
+                    q.context_records.as_slice()
+                } else {
+                    &[]
+                }
+            })
+            .collect();
+        let resolved_remote_threads =
+            crate::mcp::remote_dispatch::resolve_remote_thread_contexts_for_batch(
+                &self.host,
+                &self.id,
+                &trusted_record_slices,
+            )
+            .await;
+        let pairs: Vec<(
+            QueuedInput,
+            String,
+            std::collections::HashMap<String, crate::screen::ResolvedRemoteThreadContext>,
+        )> = batch
+            .iter()
+            .zip(inputs.iter())
+            .zip(resolved_remote_threads)
+            .map(|((q, eng), resolved)| (q.clone(), eng.text.clone(), resolved))
             .collect();
         let transformed = tokio::task::spawn_blocking(move || {
             let effective_cwd =
@@ -4741,7 +4764,7 @@ impl Actor {
             };
             pairs
                 .into_iter()
-                .map(|(q, eng_text)| {
+                .map(|(q, eng_text, resolved_threads)| {
                     let prefix_len = if eng_text.ends_with(&q.text) {
                         eng_text.len() - q.text.len()
                     } else {
@@ -4762,8 +4785,10 @@ impl Actor {
                     let with_context = if allow_skills
                         && !q.context_records.is_empty()
                         && let Some(block) =
-                            crate::screen::format_context_records_for_prompt(&q.context_records)
-                    {
+                            crate::screen::format_context_records_for_prompt_with_threads(
+                                &q.context_records,
+                                &resolved_threads,
+                            ) {
                         if with_skills.is_empty() {
                             block
                         } else {

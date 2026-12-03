@@ -3,8 +3,9 @@
 // using the generated `ComposerContextRecord` wire contract from `@goat2/contracts-rs`.
 // Intentionally pure TypeScript with zero React hooks so it can run from TipTap docs,
 // Markdown fallbacks, draft persistence, and submit pipelines alike.
-import type { ComposerContextRecord } from "@goat2/contracts-rs";
+import type { ComposerContextRecord, MachineRef } from "@goat2/contracts-rs";
 import { safeDecodeURIComponent } from "../../../packages/shared/src/markdownLinks.ts";
+import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import {
   encodeReadableLinkUrl,
   formatTabChipMarkdown,
@@ -35,6 +36,8 @@ export interface ProseMirrorNodeLike {
 export type TabContextRecord = Extract<ComposerContextRecord, { readonly kind: "tab" }>;
 
 const MENTION_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
+const MACHINE_NODE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const MAX_MACHINE_REF_CHARS = 256;
 const INLINE_CODE_SPAN_PATTERN = /(`[^`\n]+`)/g;
 const MARKDOWN_LINK_PATTERN = /(?<!!)\[((?:\\.|[^\]\n])+?)\]\(([^\s)\n]+)\)/g;
 const WHITESPACE_CONTROL_PATTERN = /[\r\n\t]+/g;
@@ -87,6 +90,48 @@ function sanitizeOptionalField(raw: unknown): string | undefined {
   return sanitizeRequiredField(raw) ?? undefined;
 }
 
+function sanitizeMachineNodeId(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const cleaned = raw.trim();
+  if (
+    cleaned.length === 0 ||
+    cleaned.length > MAX_MACHINE_REF_CHARS ||
+    cleaned === GOAT2_ENVIRONMENT_ID ||
+    !MACHINE_NODE_ID_PATTERN.test(cleaned)
+  ) {
+    return undefined;
+  }
+  return cleaned;
+}
+
+function sanitizeMachineName(raw: unknown, fallbackNodeId: string): string {
+  if (typeof raw === "string") {
+    const cleaned = stripControlChars(raw.replace(/[\u2028\u2029]/g, " ")).trim();
+    if (cleaned.length > 0) {
+      return cleaned.length <= MAX_MACHINE_REF_CHARS
+        ? cleaned
+        : cleaned.slice(0, MAX_MACHINE_REF_CHARS);
+    }
+  }
+  return fallbackNodeId;
+}
+
+function sanitizeMachineRef(input: {
+  readonly machine?: unknown;
+  readonly host?: unknown;
+  readonly machineName?: unknown;
+}): MachineRef | undefined {
+  if (input.machine !== null && typeof input.machine === "object") {
+    const candidate = input.machine as Record<string, unknown>;
+    const nodeId = sanitizeMachineNodeId(candidate.nodeId);
+    if (!nodeId) return undefined;
+    return { nodeId, name: sanitizeMachineName(candidate.name, nodeId) };
+  }
+  const nodeId = sanitizeMachineNodeId(input.host);
+  if (!nodeId) return undefined;
+  return { nodeId, name: sanitizeMachineName(input.machineName, nodeId) };
+}
+
 function isPullRequestTabId(tabId: string): boolean {
   return tabId.startsWith("pr-");
 }
@@ -100,7 +145,9 @@ export function contextRecordTargetKey(record: ComposerContextRecord): string {
     case "window":
       return `window:${record.appBundleId}:${record.windowId}`;
     case "thread":
-      return `thread:${record.threadId}`;
+      return record.machine
+        ? `thread:${record.machine.nodeId}:${record.threadId}`
+        : `thread:${record.threadId}`;
   }
 }
 
@@ -216,11 +263,15 @@ class RecordCollector {
     readonly threadId: unknown;
     readonly title?: unknown;
     readonly mentionId?: unknown;
+    readonly machine?: unknown;
+    readonly host?: unknown;
+    readonly machineName?: unknown;
   }): void {
     if (this.records.length >= MAX_COMPOSER_CONTEXT_RECORDS) return;
     const threadId = sanitizeRequiredField(input.threadId);
     if (!threadId) return;
-    const key = `thread:${threadId}`;
+    const machine = sanitizeMachineRef(input);
+    const key = machine ? `thread:${machine.nodeId}:${threadId}` : `thread:${threadId}`;
     if (this.seenTargets.has(key)) return;
     this.seenTargets.add(key);
 
@@ -231,6 +282,7 @@ class RecordCollector {
       mentionId,
       threadId,
       ...(title !== undefined ? { title } : {}),
+      ...(machine !== undefined ? { machine } : {}),
     });
   }
 
@@ -308,6 +360,9 @@ export function extractContextRecordsFromTipTapDoc(
           threadId: attrs.threadId,
           title: attrs.title,
           mentionId: attrs.mentionId,
+          machine: attrs.machine,
+          host: attrs.host,
+          machineName: attrs.machineName,
         });
       }
     }
@@ -462,11 +517,28 @@ export function extractContextRecordsFromMarkdown(
     if (href.startsWith("goat-context://")) continue;
 
     if (href.startsWith("thread:") && /^Thread:\s+/.test(rawLabel)) {
-      const rawId = href.slice("thread:".length);
-      if (rawId.length > 0) {
-        const threadId = safeDecodeURIComponent(rawId);
-        const title = unescapeReadableLinkLabel(rawLabel.replace(/^Thread:\s+/, ""));
-        collector.addThread({ threadId, title });
+      const rest = href.slice("thread:".length);
+      if (rest.length > 0) {
+        const colonIdx = rest.indexOf(":");
+        const rawHost = colonIdx > 0 ? safeDecodeURIComponent(rest.slice(0, colonIdx)).trim() : "";
+        const rawId = colonIdx > 0 ? rest.slice(colonIdx + 1) : rest;
+        if (rawId.length > 0) {
+          const threadId = safeDecodeURIComponent(rawId);
+          const title = unescapeReadableLinkLabel(rawLabel.replace(/^Thread:\s+/, ""));
+          const host = rawHost && rawHost !== GOAT2_ENVIRONMENT_ID ? rawHost : undefined;
+          const matchedThread = sidecarTabs?.find(
+            (record): record is Extract<ComposerContextRecord, { readonly kind: "thread" }> =>
+              record.kind === "thread" &&
+              record.threadId === threadId &&
+              (record.machine?.nodeId ?? undefined) === host,
+          );
+          collector.addThread({
+            threadId,
+            title,
+            ...(matchedThread?.mentionId ? { mentionId: matchedThread.mentionId } : {}),
+            ...(matchedThread?.machine ? { machine: matchedThread.machine } : host ? { host } : {}),
+          });
+        }
       }
       continue;
     }
@@ -593,6 +665,7 @@ export function sanitizeContextRecord(raw: unknown): ComposerContextRecord | nul
         threadId: candidate.threadId,
         title: candidate.title,
         mentionId: candidate.mentionId,
+        machine: candidate.machine,
       });
       break;
     default:
@@ -648,7 +721,14 @@ export function areContextRecordsEqual(
         return false;
       }
     } else if (x.kind === "thread" && y.kind === "thread") {
-      if (x.threadId !== y.threadId || x.title !== y.title) return false;
+      if (
+        x.threadId !== y.threadId ||
+        x.title !== y.title ||
+        x.machine?.nodeId !== y.machine?.nodeId ||
+        x.machine?.name !== y.machine?.name
+      ) {
+        return false;
+      }
     }
   }
   return true;

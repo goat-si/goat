@@ -840,7 +840,23 @@ impl MemoryStore {
         }
 
         // 8. Atomic write
-        atomic_write(&self.root, Path::new(&info.path), content.as_bytes())?;
+        if req.base_revision.as_deref() == Some("") {
+            match crate::io::atomic_write_new(&self.root, Path::new(&info.path), content.as_bytes())
+            {
+                Err(MemoryError::Io(err)) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let current = safe_read_to_string(&self.root, Path::new(&info.path))?;
+                    return Err(MemoryError::Conflict {
+                        current_revision: current
+                            .as_ref()
+                            .map_or_else(String::new, |c| revision_for(c.as_bytes())),
+                        current_content: current.unwrap_or_default(),
+                    });
+                }
+                result => result?,
+            }
+        } else {
+            atomic_write(&self.root, Path::new(&info.path), content.as_bytes())?;
+        }
         let revision = revision_for(content.as_bytes());
         let sha = sha256_hex(content.as_bytes());
         let ts_ms = now_ms();
@@ -2538,7 +2554,7 @@ impl MemoryStore {
     pub fn commit_rebuilt_vector_index(
         &mut self,
         expected_epoch: u64,
-        index: VectorIndex,
+        mut index: VectorIndex,
     ) -> Result<Option<u32>, MemoryError> {
         if self.mutation_epoch != expected_epoch {
             return Ok(None);
@@ -3389,6 +3405,10 @@ impl MemoryStore {
 
         let semantic = MemorySemanticStatus {
             indexed_chunks: self.vector_index.chunk_count(),
+            last_built_at: self
+                .vector_index
+                .meta()
+                .and_then(|m| m.last_built_at.clone()),
             model_id: self
                 .vector_index
                 .model_id()
@@ -4005,6 +4025,80 @@ mod watcher_sync_tests {
             actor: "test".to_owned(),
             source: None,
         }
+    }
+
+    #[test]
+    fn create_only_write_refuses_concurrent_create_before_publish() {
+        let dir = TempDir::new().unwrap();
+        let mut store = MemoryStore::open(dir.path(), "dev-a").unwrap();
+        let mut req = make_edit("projects/undo.md", "restored\n");
+        req.base_revision = Some(String::new());
+        crate::io::before_publish(|path| fs::write(path, "concurrent\n").unwrap());
+
+        let err = store.write_file(req).unwrap_err();
+        match err {
+            MemoryError::Conflict {
+                current_revision,
+                current_content,
+            } => {
+                assert_eq!(current_revision, revision_for(b"concurrent\n"));
+                assert_eq!(current_content, "concurrent\n");
+            }
+            other => panic!("expected conflict, got {other:?}"),
+        }
+        assert_eq!(
+            fs::read_to_string(dir.path().join("projects/undo.md")).unwrap(),
+            "concurrent\n"
+        );
+        assert!(
+            fs::read_dir(dir.path().join("projects"))
+                .unwrap()
+                .all(|entry| !entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".tmp."))
+        );
+    }
+
+    #[test]
+    fn create_only_write_succeeds_when_absent() {
+        let dir = TempDir::new().unwrap();
+        let mut store = MemoryStore::open(dir.path(), "dev-a").unwrap();
+        let mut req = make_edit("projects/undo.md", "restored\n");
+        req.base_revision = Some(String::new());
+        assert!(store.write_file(req).unwrap().created);
+        assert_eq!(
+            fs::read_to_string(dir.path().join("projects/undo.md")).unwrap(),
+            "restored\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_only_write_refuses_concurrent_symlink() {
+        let dir = TempDir::new().unwrap();
+        let outside = TempDir::new().unwrap();
+        let target = outside.path().join("target.md");
+        fs::write(&target, "outside\n").unwrap();
+        let mut store = MemoryStore::open(dir.path(), "dev-a").unwrap();
+        let mut req = make_edit("projects/undo.md", "restored\n");
+        req.base_revision = Some(String::new());
+        let link_target = target.clone();
+        crate::io::before_publish(move |path| {
+            std::os::unix::fs::symlink(link_target, path).unwrap()
+        });
+        assert!(matches!(
+            store.write_file(req),
+            Err(MemoryError::SymlinkRefused { .. })
+        ));
+        assert_eq!(fs::read_to_string(target).unwrap(), "outside\n");
+        assert!(
+            fs::symlink_metadata(dir.path().join("projects/undo.md"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
     }
 
     #[test]

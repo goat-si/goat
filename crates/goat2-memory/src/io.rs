@@ -13,6 +13,20 @@ use uuid::Uuid;
 use crate::MemoryError;
 use crate::paths::{is_windows_reserved_stem, resolve_no_symlinks};
 
+#[cfg(test)]
+type BeforePublishHook = Box<dyn FnOnce(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    static BEFORE_PUBLISH: std::cell::RefCell<Option<BeforePublishHook>> =
+        std::cell::RefCell::new(None);
+}
+
+#[cfg(test)]
+pub(crate) fn before_publish(f: impl FnOnce(&Path) + 'static) {
+    BEFORE_PUBLISH.with(|hook| *hook.borrow_mut() = Some(Box::new(f)));
+}
+
 const CROCKFORD_B32: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 /// Normalizes CRLF (`\r\n`) and lone CR (`\r`) line endings to LF (`\n`).
@@ -163,6 +177,24 @@ pub fn ensure_dir_no_symlinks(
 /// Atomically writes `bytes` to `root.join(rel_path)`:
 /// temp file in same directory -> write_all -> sync_all -> rename -> parent dir sync_all.
 pub fn atomic_write(root: &Path, rel_path: &Path, bytes: &[u8]) -> Result<(), MemoryError> {
+    atomic_write_inner(root, rel_path, bytes, false)
+}
+
+/// Publishes a new file only if the destination does not exist, including a dangling symlink.
+pub(crate) fn atomic_write_new(
+    root: &Path,
+    rel_path: &Path,
+    bytes: &[u8],
+) -> Result<(), MemoryError> {
+    atomic_write_inner(root, rel_path, bytes, true)
+}
+
+fn atomic_write_inner(
+    root: &Path,
+    rel_path: &Path,
+    bytes: &[u8],
+    create_only: bool,
+) -> Result<(), MemoryError> {
     if let Some(parent) = rel_path.parent() {
         if !parent.as_os_str().is_empty() {
             ensure_dir_no_symlinks(root, parent)?;
@@ -188,7 +220,20 @@ pub fn atomic_write(root: &Path, rel_path: &Path, bytes: &[u8]) -> Result<(), Me
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
-        fs::rename(&tmp_path, &abs_path)?;
+        #[cfg(test)]
+        BEFORE_PUBLISH.with(|hook| {
+            if let Some(f) = hook.borrow_mut().take() {
+                f(&abs_path);
+            }
+        });
+        if create_only {
+            fs::hard_link(&tmp_path, &abs_path)?;
+            let unlink_result = fs::remove_file(&tmp_path);
+            sync_dir(parent_dir);
+            unlink_result?;
+        } else {
+            fs::rename(&tmp_path, &abs_path)?;
+        }
         sync_dir(parent_dir);
         Ok(())
     })();

@@ -151,6 +151,10 @@ export function HostedBrowserWebview(props: {
   const [registeredGuestId, setRegisteredGuestId] = useState<number | null>(null);
   const [stalledGuestId, setStalledGuestId] = useState<number | null>(null);
   const [slowGuest, setSlowGuest] = useState<{ id: number; host: string } | null>(null);
+  const [waitingForGuest, setWaitingForGuest] = useState<number | null>(null);
+  const waitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reloadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reloadProgress = useRef({ started: false, failed: false });
   const [recoverySrc, setRecoverySrc] = useState(initialSrc);
   const active = presentation.visible && presentation.rect !== null;
   const latestHibernate = useRef({ requested: false, version: 0 });
@@ -195,6 +199,11 @@ export function HostedBrowserWebview(props: {
   const shown = active || pictureInPicture;
   const reportedShown = useEffectEvent(() => serverDriven && shown);
   const remountCrashedWebview = useEffectEvent(() => {
+    if (waitTimer.current !== null) clearTimeout(waitTimer.current);
+    if (reloadTimer.current !== null) clearTimeout(reloadTimer.current);
+    waitTimer.current = null;
+    reloadTimer.current = null;
+    setWaitingForGuest(null);
     setStalledGuestId(null);
     setSlowGuest(null);
     setRegisteredGuestId(null);
@@ -207,6 +216,13 @@ export function HostedBrowserWebview(props: {
     return previewBridge.onStateChange((id, state) => {
       if (id !== runtimeTabId || state.webContentsId !== registeredGuestId) return;
       setStalledGuestId(state.unresponsive === true ? registeredGuestId : null);
+      if (state.unresponsive !== true) {
+        if (waitTimer.current !== null) clearTimeout(waitTimer.current);
+        if (reloadTimer.current !== null) clearTimeout(reloadTimer.current);
+        waitTimer.current = null;
+        reloadTimer.current = null;
+        setWaitingForGuest(null);
+      }
       let host = "";
       if (state.navStatus.kind !== "Idle") {
         try { host = new URL(state.navStatus.url).host; } catch { host = state.navStatus.url; }
@@ -214,6 +230,41 @@ export function HostedBrowserWebview(props: {
       setSlowGuest(state.slowLoading === true ? { id: registeredGuestId, host } : null);
     });
   }, [runtimeTabId, registeredGuestId]);
+
+  useEffect(() => {
+    setWaitingForGuest(null);
+    return () => {
+      if (waitTimer.current !== null) clearTimeout(waitTimer.current);
+      if (reloadTimer.current !== null) clearTimeout(reloadTimer.current);
+      waitTimer.current = null;
+      reloadTimer.current = null;
+    };
+  }, [runtimeTabId, registeredGuestId]);
+
+  const waitForGuest = () => {
+    if (registeredGuestId === null) return;
+    if (waitTimer.current !== null) clearTimeout(waitTimer.current);
+    setWaitingForGuest(registeredGuestId);
+    waitTimer.current = setTimeout(() => {
+      waitTimer.current = null;
+      setWaitingForGuest(null);
+    }, 30_000);
+  };
+  const reloadStalledGuest = () => {
+    if (reloadTimer.current !== null) clearTimeout(reloadTimer.current);
+    reloadProgress.current = { started: false, failed: false };
+    reloadTimer.current = setTimeout(() => {
+      reloadTimer.current = null;
+      remountCrashedWebview();
+    }, 5_000);
+    void previewBridge?.refresh(runtimeTabId).catch(() => {
+      if (reloadTimer.current !== null) {
+        clearTimeout(reloadTimer.current);
+        reloadTimer.current = null;
+        remountCrashedWebview();
+      }
+    });
+  };
 
   const setWebviewRef = (node: HTMLElement | null) => {
     webviewRef.current = node as ElectronWebview | null;
@@ -275,6 +326,18 @@ export function HostedBrowserWebview(props: {
     const restoreDocumentScroll = () => {
       void restoreWebviewDocumentScroll(runtimeTabId, webview);
     };
+    const reloadStartedLoading = () => {
+      if (reloadTimer.current !== null) reloadProgress.current = { started: true, failed: false };
+    };
+    const reloadFailedLoading = (event: Event) => {
+      const failure = event as Event & { isMainFrame?: boolean; errorCode?: number };
+      if (failure.isMainFrame !== false && failure.errorCode !== -3) reloadProgress.current.failed = true;
+    };
+    const reloadFinished = () => {
+      if (!reloadProgress.current.started || reloadProgress.current.failed) return;
+      if (reloadTimer.current !== null) clearTimeout(reloadTimer.current);
+      reloadTimer.current = null;
+    };
     // The desktop clears a destroyed guest's id; nothing reattaches this element, so remount it.
     const unsubscribeState = bridge.onStateChange((changedTabId, state) => {
       if (changedTabId !== runtimeTabId || registeredWebContentsId === null) return;
@@ -290,6 +353,9 @@ export function HostedBrowserWebview(props: {
     webview.addEventListener("did-attach", register);
     webview.addEventListener("dom-ready", register);
     webview.addEventListener("dom-ready", restoreDocumentScroll);
+    webview.addEventListener("did-start-loading", reloadStartedLoading);
+    webview.addEventListener("did-fail-load", reloadFailedLoading);
+    webview.addEventListener("did-stop-loading", reloadFinished);
     webview.addEventListener("render-process-gone", recoverGuest);
     webview.addEventListener("focus", dismissHostPopups);
     webview.addEventListener("ipc-message", guestPointerDown);
@@ -300,7 +366,10 @@ export function HostedBrowserWebview(props: {
       unsubscribeState();
       webview.removeEventListener("did-attach", register);
       webview.removeEventListener("dom-ready", register);
-    webview.removeEventListener("dom-ready", restoreDocumentScroll);
+      webview.removeEventListener("dom-ready", restoreDocumentScroll);
+      webview.removeEventListener("did-start-loading", reloadStartedLoading);
+      webview.removeEventListener("did-fail-load", reloadFailedLoading);
+      webview.removeEventListener("did-stop-loading", reloadFinished);
       webview.removeEventListener("render-process-gone", recoverGuest);
       webview.removeEventListener("focus", dismissHostPopups);
       webview.removeEventListener("ipc-message", guestPointerDown);
@@ -464,14 +533,17 @@ export function HostedBrowserWebview(props: {
       data-preview-viewport={runtimeTabId}
     >
       <div className="relative" style={{ width: layout.canvasWidth, height: layout.canvasHeight }}>
-        {active && stalledGuestId === registeredGuestId && stalledGuestId !== null ? (
+        {active && waitingForGuest !== registeredGuestId && stalledGuestId === registeredGuestId && stalledGuestId !== null ? (
           <div data-preview-stall role="alert" className="absolute inset-x-0 top-0 z-50 flex flex-wrap items-center gap-2 border-b border-border/70 bg-background/95 p-3 text-xs text-foreground shadow-md backdrop-blur-sm">
             <span className="font-medium">{t("browser.preview.stallTitle")}</span>
             <span className="min-w-0 flex-1 text-muted-foreground">{t("browser.preview.stallWarning")}</span>
+            <button type="button" className="shrink-0 rounded-md border border-border/70 bg-popover px-2.5 py-1 font-medium text-popover-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring" onClick={waitForGuest}>
+              {t("browser.preview.stallWait")}
+            </button>
             <button
               type="button"
               className="shrink-0 rounded-md border border-border/70 bg-popover px-2.5 py-1 font-medium text-popover-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
-              onClick={remountCrashedWebview}
+              onClick={reloadStalledGuest}
             >
               {t("browser.preview.stallReload")}
             </button>

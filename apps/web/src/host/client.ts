@@ -2201,6 +2201,8 @@ export class HostClient {
   watchKeepAwakeCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "keepAwakeWhileAgentsWork"); }
   /** True when the host advertises forge + git-actions support on `host_status.forge` (S12 / P3-G). */
   watchForgeCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "forge"); }
+  /** True when the host resolves remote `@thread` composer context records via cross-host peer reads. */
+  watchRemoteThreadContextCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "remoteThreadContext"); }
   /** Live `subscribe_pull_request` / `pull_request_changed` subscription (P3-G / S12). */
   subscribePullRequest(
     input: {

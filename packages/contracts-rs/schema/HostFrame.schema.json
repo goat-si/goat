@@ -2376,6 +2376,10 @@
               "const": "thread",
               "type": "string"
             },
+            "machine": {
+              "$ref": "#/$defs/MachineRef",
+              "description": "Origin machine of a remote mentioned thread (same [`crate::MachineRef`] identity carried\nby remote `ThreadCard`s since L1 S2). Absent for local threads; additive so older hosts\nignore it cleanly."
+            },
             "mentionId": {
               "type": "string"
             },
@@ -8395,7 +8399,6 @@
       "type": "string"
     },
     "MemorySemanticStatus": {
-      "description": "Live status for local semantic search (`hotchpotch/bekko-embedding-v1-a8m`).",
       "properties": {
         "downloadPercent": {
           "format": "uint8",
@@ -8421,6 +8424,12 @@
           "minimum": 0,
           "type": "integer"
         },
+        "lastBuiltAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "modelId": {
           "type": "string"
         },
@@ -8438,6 +8447,16 @@
         },
         "state": {
           "$ref": "#/$defs/MemorySemanticState"
+        },
+        "vectorBuild": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemoryVectorBuildStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -8742,6 +8761,55 @@
       "required": [
         "tombstoneId",
         "totalDevices"
+      ],
+      "type": "object"
+    },
+    "MemoryVectorBuildStatus": {
+      "description": "Live status for local semantic search (`hotchpotch/bekko-embedding-v1-a8m`).",
+      "properties": {
+        "chunks": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "durationMs": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "items": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "outcome": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason",
+        "provider",
+        "items",
+        "chunks",
+        "outcome"
       ],
       "type": "object"
     },
@@ -20321,6 +20389,10 @@
         },
         "pressure": {
           "$ref": "#/$defs/HostPressure"
+        },
+        "remoteThreadContext": {
+          "description": "True when this host resolves remote `@thread` composer context records\n(`ComposerContextRecord::Thread.machine`) through cross-host peer reads. Omitted when\nfalse, as a host before this field sends.",
+          "type": "boolean"
         },
         "screenRelay": {
           "description": "True when this host serves the screen relay to the desktop (P3-S; GOAT2_SCREEN_RELAY on\nand relay protocol 2). The desktop attaches only when this is true. Omitted when false,\nas a host before this field sends.",

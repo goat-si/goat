@@ -118,7 +118,13 @@ forge?: boolean,
  * True when this host serves metadata-only managed secrets WS commands (`list_secrets`,
  * `create_secret`, `rotate_secret`, `revoke_secret`). Omitted when false.
  */
-secrets?: boolean, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string, providers: Array<ServerProviderEntry>,
+secrets?: boolean,
+/**
+ * True when this host resolves remote `@thread` composer context records
+ * (`ComposerContextRecord::Thread.machine`) through cross-host peer reads. Omitted when
+ * false, as a host before this field sends.
+ */
+remoteThreadContext?: boolean, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string, providers: Array<ServerProviderEntry>,
 /**
  * True when this host can move a started thread to another provider instance (G16,
  * `provider.switched`). A UI offers the switch only when this is true AND both

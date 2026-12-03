@@ -19,6 +19,7 @@ interface PreloadHarness {
   readonly sentToHost: RecordedIpcMessage[];
   readonly dispatchIpc: (channel: string, ...args: unknown[]) => void;
   readonly dispatchWindow: (type: string, event: Record<string, unknown>) => void;
+  readonly emitPaint: (name: string) => void;
   readonly flushTimers: () => void;
   readonly advanceTime: (ms: number) => void;
   readonly overlayHosts: () => ReadonlyArray<FakeDomElement>;
@@ -147,7 +148,7 @@ function makeFakeElement(tag: string, attrs: Record<string, string> = {}, rect =
   return el;
 }
 
-function loadGuestPreload(options?: { readonly hoverTarget?: FakeDomElement }): PreloadHarness {
+function loadGuestPreload(options?: { readonly hoverTarget?: FakeDomElement; readonly paintEntries?: ReadonlyArray<{ name: string }> }): PreloadHarness {
   const source = readFileSync(new URL("./guestPreload.cts", import.meta.url), "utf8");
   const transpiled = ts.transpileModule(source, {
     compilerOptions: {
@@ -163,6 +164,12 @@ function loadGuestPreload(options?: { readonly hoverTarget?: FakeDomElement }): 
   let nextTimerId = 1;
   let nowMs = 10_000;
   const timers = new Map<number, () => void>();
+  let paintCallback: ((entries: { getEntries: () => Array<{ name: string }> }) => void) | undefined;
+  class FakePerformanceObserver {
+    static supportedEntryTypes = ["paint"];
+    constructor(callback: typeof paintCallback) { paintCallback = callback; }
+    observe() {}
+  }
 
   const electronMock = {
     ipcRenderer: {
@@ -194,6 +201,8 @@ function loadGuestPreload(options?: { readonly hoverTarget?: FakeDomElement }): 
   const sandbox = {
     Date: MockDate,
     Element: Object,
+    PerformanceObserver: FakePerformanceObserver,
+    performance: { getEntriesByType: (type: string) => type === "paint" ? options?.paintEntries ?? [] : [] },
     require: (specifier: string) => {
       assert.equal(specifier, "electron");
       return electronMock;
@@ -248,6 +257,7 @@ function loadGuestPreload(options?: { readonly hoverTarget?: FakeDomElement }): 
   return {
     sent,
     sentToHost,
+    emitPaint: (name) => paintCallback?.({ getEntries: () => [{ name }] }),
     dispatchIpc: (channel, ...args) => {
       for (const listener of ipcListeners.get(channel) ?? []) {
         listener({}, ...args);
@@ -289,6 +299,19 @@ const keyEvent = (over: Record<string, unknown> = {}): Record<string, unknown> =
 });
 
 describe("guestPreload", () => {
+  it("returns buffered paint entries only for a valid main-process request", () => {
+    const harness = loadGuestPreload({ paintEntries: [{ name: "first-paint" }, { name: "first-contentful-paint" }] });
+    harness.dispatchIpc(GuestProtocol.REQUEST_PAINT_CHANNEL, "invalid");
+    harness.emitPaint("first-paint");
+    assert.equal(harness.sent.length, 0);
+    harness.dispatchIpc(GuestProtocol.REQUEST_PAINT_CHANNEL, 17);
+    assert.deepEqual(harness.sent, [
+      { channel: GuestProtocol.FIRST_PAINT_CHANNEL, payload: { name: "first-paint", request: 17 } },
+      { channel: GuestProtocol.FIRST_PAINT_CHANNEL, payload: { name: "first-contentful-paint", request: 17 } },
+    ]);
+    harness.emitPaint("first-contentful-paint");
+    assert.deepEqual(harness.sent.at(-1), { channel: GuestProtocol.FIRST_PAINT_CHANNEL, payload: { name: "first-contentful-paint", request: 17 } });
+  });
   it("uses the GuestProtocol.ts channel names", () => {
     const source = readFileSync(new URL("./guestPreload.cts", import.meta.url), "utf8");
     const inlined = Object.fromEntries(
@@ -300,11 +323,13 @@ describe("guestPreload", () => {
       "ANNOTATION_THEME_CHANNEL",
       "CANCEL_PICK_CHANNEL",
       "ELEMENT_PICKED_CHANNEL",
+      "FIRST_PAINT_CHANNEL",
       "HUMAN_INPUT_CHANNEL",
       "PAGE_UNHANDLED_SHORTCUT_CHANNEL",
       "POINTER_DOWN_HOST_CHANNEL",
       "RECORDING_CURSOR_CHANNEL",
       "RECORDING_INPUT_CHANNEL",
+      "REQUEST_PAINT_CHANNEL",
       "START_PICK_CHANNEL",
       "THUMB_PRESS_CHANNEL",
     ]);

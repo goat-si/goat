@@ -17,6 +17,7 @@ import { AsyncLock } from "./asyncLock.ts";
 import type { ControlSessions } from "./ControlSession.ts";
 import { detachDestroyedTab, replaceMap } from "./detachDestroyedTab.ts";
 import { captureFavicon, safeHttpOrigin, selectFaviconCandidates } from "./FaviconCapture.ts";
+import { watchFirstPaint } from "./FirstPaintWatch.ts";
 import type { GuestInput } from "./Input.ts";
 import { loadUrlAllowingRedirects, stopLoad } from "./loadUrlAllowingRedirects.ts";
 import {
@@ -50,7 +51,6 @@ export type OpenLinkListener = (event: DesktopPreviewOpenLinkEvent) => void;
 interface ManagedListeners {
   readonly attachmentId: symbol;
   readonly cancelFaviconCapture: () => void;
-  readonly armSlowLoading: () => void;
   readonly dispose: () => void;
   readonly webContents: Electron.WebContents;
 }
@@ -140,6 +140,19 @@ export const createTabLife = (deps: {
   let disposing = false;
   // A guest can fail its first load before registerWebview installs its tab listeners.
   const guestLoadFailures = new Map<number, PreviewAutomationLoadError>();
+  const paintWatches = new Map<number, ReturnType<typeof watchFirstPaint>>();
+  const ensurePaintWatch = (wc: Electron.WebContents) => {
+    let watch = paintWatches.get(wc.id);
+    if (!watch) {
+      watch = watchFirstPaint(wc, port);
+      paintWatches.set(wc.id, watch);
+    }
+    return watch;
+  };
+  const disposePaintWatch = (id: number) => {
+    paintWatches.get(id)?.dispose();
+    paintWatches.delete(id);
+  };
   const activeDownloadCounts = new Map<number, number>();
   const downloadListeners = new Map<number, { readonly wc: Electron.WebContents; readonly listener: (event: Electron.Event, item: Electron.DownloadItem, downloadWebContents: Electron.WebContents) => void }>();
 
@@ -223,6 +236,7 @@ export const createTabLife = (deps: {
   };
 
   const detachListeners = (webContentsId: number): void => {
+    disposePaintWatch(webContentsId);
     const download = downloadListeners.get(webContentsId);
     if (download) {
       download.wc.session.off("will-download", download.listener);
@@ -248,35 +262,17 @@ export const createTabLife = (deps: {
     let detachInput: (() => void) | undefined;
     let documentId = 0;
     let rendererUnresponsive = false;
-    let loadingTimer: unknown;
-    const clearLoadingTimer = () => {
-      if (loadingTimer !== undefined) port.clearTimeout(loadingTimer);
-      loadingTimer = undefined;
-    };
     const publishResponsiveness = () => {
       const current = store.get().get(tabId);
       if (!current || current.webContentsId !== wc.id || port.fromId(wc.id) !== wc || wc.isDestroyed()) return;
       if (current.unresponsive !== rendererUnresponsive) store.update(tabId, { unresponsive: rendererUnresponsive });
     };
-    const publishSlowLoading = (slowLoading: boolean) => {
-      const current = store.get().get(tabId);
-      if (!current || current.webContentsId !== wc.id || port.fromId(wc.id) !== wc || wc.isDestroyed()) return;
-      if (current.slowLoading !== slowLoading) store.update(tabId, { slowLoading });
-    };
     const onUnresponsive = () => { rendererUnresponsive = true; publishResponsiveness(); };
     const onResponsive = () => { rendererUnresponsive = false; publishResponsiveness(); };
-    const armSlowLoading = () => {
-      clearLoadingTimer();
-      publishSlowLoading(false);
-      loadingTimer = port.setTimeout(() => { loadingTimer = undefined; publishSlowLoading(true); }, 10_000);
-    };
     const onLoadingStart = () => {
-      armSlowLoading();
       sync();
     };
     const onLoadingStop = () => {
-      clearLoadingTimer();
-      publishSlowLoading(false);
       sync();
     };
     let nextRequestId = 0;
@@ -429,7 +425,6 @@ export const createTabLife = (deps: {
     const dispose = () => {
       try {
         cancelFaviconCapture();
-        clearLoadingTimer();
         popups?.dispose();
         wc.off("did-start-navigation", navigationStarted);
         wc.off("did-navigate", syncNavigation);
@@ -489,7 +484,7 @@ export const createTabLife = (deps: {
       dispose();
       throw error;
     }
-    attached.set(wc.id, { attachmentId, cancelFaviconCapture, armSlowLoading, dispose, webContents: wc });
+    attached.set(wc.id, { attachmentId, cancelFaviconCapture, dispose, webContents: wc });
   };
 
   const createTabUnlocked = (tabId: string, defaults?: DesktopPreviewTabDefaults): PreviewTabState => {
@@ -729,9 +724,12 @@ export const createTabLife = (deps: {
     // Ownership checks dropped pre-attach audibility events; reconcile through the event path.
     syncTabAudible(tabId, wc, readAudible());
     const latestNavStatus = store.get().get(tabId)?.navStatus;
-    if (latestNavStatus?.kind === "Loading" || wc.isLoadingMainFrame()) {
-      attached.get(webContentsId)?.armSlowLoading();
-    }
+    if (latestNavStatus?.kind === "Loading") ensurePaintWatch(wc).startIfNeeded();
+    ensurePaintWatch(wc).subscribe((slowLoading) => {
+      const current = store.get().get(tabId);
+      if (current?.webContentsId === wc.id && port.fromId(wc.id) === wc && !wc.isDestroyed() && current.slowLoading !== slowLoading)
+        store.update(tabId, { slowLoading });
+    });
     if (
       pendingUrl &&
       latestNavStatus?.kind === "Loading" &&
@@ -779,6 +777,7 @@ export const createTabLife = (deps: {
   // URL tabs can paint before registerWebview; set the background at attach time.
   const prepareWebview = async (wc: Electron.WebContents): Promise<void> => {
     const webContentsId = wc.id;
+    ensurePaintWatch(wc);
     const previousDownload = downloadListeners.get(webContentsId);
     if (previousDownload) previousDownload.wc.session.off("will-download", previousDownload.listener);
     const willDownload = (
@@ -812,6 +811,7 @@ export const createTabLife = (deps: {
       });
     });
     const onDestroyed = () => {
+      disposePaintWatch(webContentsId);
       guestLoadFailures.delete(webContentsId);
       const tabId = store.tabIdForWebContents(webContentsId);
       if (tabId) void detachDestroyedWebContents(tabId, webContentsId).catch(() => undefined);
@@ -936,6 +936,7 @@ export const createTabLife = (deps: {
     disposeReservations: () => {
       disposing = true;
       for (const tabId of [...idleReservations.keys()]) clearReservation(tabId);
+      for (const id of [...paintWatches.keys()]) disposePaintWatch(id);
     },
     reserveIdleTabClose,
     beginIdleTabCleanup,
@@ -966,7 +967,10 @@ export const createTabLife = (deps: {
         deadlineAt,
       ),
     refresh: (tabId: string) => withWebContents("refresh", tabId, (wc) => wc.reload()),
-    stopLoading: (tabId: string) => withWebContents("stopLoading", tabId, stopLoad),
+    stopLoading: (tabId: string) => withWebContents("stopLoading", tabId, (wc) => {
+      stopLoad(wc);
+      paintWatches.get(wc.id)?.cancel();
+    }),
     hardReload: (tabId: string) => withWebContents("hardReload", tabId, (wc) => wc.reloadIgnoringCache()),
     zoomIn: (tabId: string) => applyZoom(tabId, (current) => nextZoomLevel(current, "in")),
     zoomOut: (tabId: string) => applyZoom(tabId, (current) => nextZoomLevel(current, "out")),

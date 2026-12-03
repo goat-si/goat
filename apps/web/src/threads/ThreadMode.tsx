@@ -1422,9 +1422,10 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
       .map((ref) => {
         const host = ref.environmentId?.trim();
         const remoteHost = host && host !== "goat2-local" ? host : undefined;
-        const lookupKey = remoteHost ? threadKey(ref.threadId, { nodeId: remoteHost }) : ref.threadId;
-        const title = ref.title?.trim() || cards[lookupKey]?.title || cards[ref.threadId]?.title || ref.threadId;
-        return createV1ThreadChipInsertion(ref.threadId, title, remoteHost);
+        const targetCard = remoteHost ? cards[threadKey(ref.threadId, { nodeId: remoteHost })] : cards[ref.threadId];
+        const title = ref.title?.trim() || targetCard?.title || ref.threadId;
+        const machine = remoteHost ? (targetCard?.machine ?? { nodeId: remoteHost, name: remoteHost }) : undefined;
+        return createV1ThreadChipInsertion(ref.threadId, title, machine);
       });
     if (chips.length > 0) inputRef.current?.insertChips(chips);
   };

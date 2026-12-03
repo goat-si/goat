@@ -2,6 +2,52 @@ import Foundation
 import AuthenticationServices
 import CoreFoundation
 
+func computePresentationAnchorFrame(screenVisibleFrame: NSRect) -> NSRect {
+    guard screenVisibleFrame.width > 0, screenVisibleFrame.height > 0 else {
+        return NSRect(x: 400, y: 280, width: 480, height: 240)
+    }
+    let width = min(480, screenVisibleFrame.width)
+    let height = min(240, screenVisibleFrame.height)
+    return NSRect(x: screenVisibleFrame.midX - width / 2, y: screenVisibleFrame.midY - height / 2,
+                  width: width, height: height)
+}
+
+struct ProbeRuntimeSnapshot {
+    let osVersion: OperatingSystemVersion
+    let hasPlatformProviderClass: Bool
+    let hasAuthorizationControllerClass: Bool
+    let isCodeSigned: Bool
+    let teamIdentifier: String?
+    let entitlements: [String: Any]
+    let hasProvisioningProfile: Bool
+}
+
+func evaluateProbe(_ snapshot: ProbeRuntimeSnapshot) -> [String: Any] {
+    let osSupported = snapshot.osVersion.majorVersion >= 13
+    let authenticationServicesAvailable = snapshot.hasPlatformProviderClass && snapshot.hasAuthorizationControllerClass
+    let signedWithTeam = snapshot.isCodeSigned && !(snapshot.teamIdentifier ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let browserEntitlement = (snapshot.entitlements["com.apple.developer.web-browser.public-key-credential"] as? Bool) == true
+    let domains = snapshot.entitlements["com.apple.developer.associated-domains"] as? [String] ?? []
+    let hasDomain = domains.contains { entry in
+        let prefix = "webcredentials:"
+        return entry.hasPrefix(prefix) && !entry.dropFirst(prefix.count).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    let appID = snapshot.entitlements["com.apple.application-identifier"] as? String ?? ""
+    let passkeyEntitlementPresent = browserEntitlement || (hasDomain && !appID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    let checks = ["osSupported": osSupported, "authenticationServicesAvailable": authenticationServicesAvailable,
+                  "signedWithTeam": signedWithTeam, "passkeyEntitlementPresent": passkeyEntitlementPresent,
+                  "provisioningProfilePresent": snapshot.hasProvisioningProfile]
+    let supported = osSupported && authenticationServicesAvailable && signedWithTeam && passkeyEntitlementPresent && snapshot.hasProvisioningProfile
+    let reason: String? = !osSupported ? "macOS 13 or later is required" :
+        !authenticationServicesAvailable ? "AuthenticationServices passkey support is unavailable" :
+        !signedWithTeam ? "Passkey helper requires a team signature" :
+        !passkeyEntitlementPresent ? "Passkey helper is missing the required entitlement" :
+        !snapshot.hasProvisioningProfile ? "Passkey helper is missing a provisioning profile" : nil
+    return ["status": "ok", "version": 1, "helper": "goat2-passkey-helper", "platform": "mac_os",
+            "requiresUserPresence": true, "supportsAssertion": supported, "supportsRegistration": supported,
+            "checks": checks, "unavailableReason": reason as Any? ?? NSNull()]
+}
+
 struct BridgeFailure: Error {
     let code: String
     let detail: String
@@ -59,7 +105,7 @@ func validHost(_ host: String) -> Bool {
         labels.count >= 2,
         let last = labels.last,
         !last.isEmpty,
-        last.utf8.allSatisfy({ (97...122).contains($0) })
+        last.utf8.contains(where: { (97...122).contains($0) })
     else { return false }
     return labels.allSatisfy { label in
         !label.isEmpty
@@ -70,6 +116,15 @@ func validHost(_ host: String) -> Bool {
                 (97...122).contains($0) || (48...57).contains($0) || $0 == 45
             }
     }
+}
+
+func validRpId(_ host: String) -> Bool {
+    if host == "localhost" { return true }
+    return validHost(host) && !host.hasSuffix(".localhost") && !PublicSuffixList.isPublicSuffix(host)
+}
+
+func validOriginHost(_ host: String) -> Bool {
+    host == "localhost" || (validHost(host) && !host.hasSuffix(".localhost"))
 }
 
 struct Ceremony {
@@ -100,15 +155,15 @@ func parseRequest(_ data: Data) throws -> Ceremony {
         ["assert", "register"].contains(op),
         let r = payload["request"] as? [String: Any],
         let rp = r["rpId"] as? String,
-        validHost(rp)
+        validRpId(rp)
     else { throw BridgeFailure("invalid_request", "Invalid request") }
     guard
         let origin = r["origin"] as? String,
         origin == origin.trimmingCharacters(in: .whitespacesAndNewlines),
-        origin.hasPrefix("https://"),
+        (origin.hasPrefix("https://") || origin.hasPrefix("http://")),
         !origin.contains("?") && !origin.contains("#") && !origin.contains("\\")
     else { throw BridgeFailure("invalid_request", "Invalid origin") }
-    let afterScheme = String(origin.dropFirst("https://".count))
+    let afterScheme = String(origin.dropFirst(origin.hasPrefix("https://") ? "https://".count : "http://".count))
     if let firstSlash = afterScheme.firstIndex(of: "/"),
         afterScheme.index(after: firstSlash) != afterScheme.endIndex
     {
@@ -116,18 +171,19 @@ func parseRequest(_ data: Data) throws -> Ceremony {
     }
     guard
         let url = URLComponents(string: origin),
-        url.scheme == "https",
+        (url.scheme == "https" || url.scheme == "http"),
         url.user == nil,
         url.password == nil,
         url.query == nil,
         url.fragment == nil,
         (url.path == "" || url.path == "/"),
         let host = url.host?.lowercased(),
-        validHost(host),
+        validOriginHost(host),
+        (url.scheme == "https" || host == "localhost"),
         let portOk = url.port.map({ $0 > 0 && $0 <= 65535 }) ?? Optional(true),
         portOk
     else { throw BridgeFailure("invalid_request", "Invalid origin") }
-    guard host == rp || host.hasSuffix("." + rp) else {
+    guard host == rp || (rp != "localhost" && host.hasSuffix("." + rp)) else {
         throw BridgeFailure("origin_rp_id_mismatch", "Origin does not match relying party")
     }
     guard
@@ -189,12 +245,13 @@ func verifyClientDataJson(
         let actualComponents = URLComponents(string: actual),
         let expectedComponents = URLComponents(string: expectedOrigin)
     else { return false }
+    let defaultPort = expectedComponents.scheme?.lowercased() == "http" ? 80 : 443
     let expectedType = expectedOperation == "assert" ? "webauthn.get" : "webauthn.create"
     return type == expectedType
         && challenge == encode64(expectedChallenge)
-        && actualComponents.scheme?.lowercased() == "https"
+        && actualComponents.scheme?.lowercased() == expectedComponents.scheme?.lowercased()
         && actualComponents.host?.lowercased() == expectedComponents.host?.lowercased()
-        && (actualComponents.port ?? 443) == (expectedComponents.port ?? 443)
+        && (actualComponents.port ?? defaultPort) == (expectedComponents.port ?? defaultPort)
 }
 
 func verifyAllowedCredential(_ credentialId: Data, allowedB64url: [String]) -> Bool {

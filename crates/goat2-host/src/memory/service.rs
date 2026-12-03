@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use goat2_contracts::limits::MEMORY_STATUS_DEBOUNCE_MS;
@@ -147,10 +147,14 @@ fn rebuild_vectors_unlocked(
     cancel: &AtomicBool,
     only_if_needed: bool,
 ) -> Result<VectorRebuildOutcome, MemoryError> {
+    let _build_guard = mm
+        .vector_build_lock
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
     if cancel.load(Ordering::Relaxed) || !mm.is_vector_ready() {
         return Ok(VectorRebuildOutcome::Skipped);
     }
-    let (root, snapshot_epoch, snapshot_stale, chunks) = {
+    let (root, snapshot_epoch, snapshot_stale, chunks, reason) = {
         let s = store.lock().unwrap_or_else(|p| p.into_inner());
         let current_count = s.vector_index().chunk_count();
         let snapshot_stale = mm.status().stale_files;
@@ -168,55 +172,114 @@ fn rebuild_vectors_unlocked(
             });
         }
         let chunks = s.collect_vector_chunks()?;
+        let idx = s.vector_index();
+        let reason = if idx.version_mismatch() {
+            "version_bump"
+        } else if !idx.is_available() {
+            "missing_or_invalid_index"
+        } else if snapshot_stale > 0 {
+            "changed_files"
+        } else if mm.with_ready_embedder(|emb| emb.is_some_and(|e| !idx.is_compatible_with(e))) {
+            "provider_changed"
+        } else {
+            "requested"
+        };
         (
             s.root().to_path_buf(),
             s.mutation_epoch(),
             snapshot_stale,
             chunks,
+            reason,
         )
     };
 
-    let Some((model_id, model_sha256, dimension)) = mm.with_ready_embedder(|emb| {
+    let Some((model_id, model_sha256, dimension, provider)) = mm.with_ready_embedder(|emb| {
         emb.map(|e| {
             (
                 e.model_id().to_owned(),
                 e.model_sha256().to_owned(),
                 e.dimension(),
+                e.execution_provider().unwrap_or("unknown").to_owned(),
             )
         })
     }) else {
         return Ok(VectorRebuildOutcome::Skipped);
     };
 
-    let built = goat2_memory::semantic::VectorIndex::build_in_memory_batched(
-        &root,
-        &model_id,
-        &model_sha256,
-        dimension,
-        &chunks,
-        Some(cancel),
-        |texts| {
-            mm.with_ready_embedder(|emb| match emb {
-                Some(e) => e.embed(texts),
-                None => Err(MemoryError::IndexUnavailable(
-                    "embedder unloaded during vector rebuild".to_owned(),
-                )),
-            })
-        },
-    )?;
+    let items = chunks
+        .iter()
+        .map(|chunk| &chunk.path)
+        .collect::<BTreeSet<_>>()
+        .len();
+    let started = Instant::now();
+    let mut build_status = goat2_contracts::MemoryVectorBuildStatus {
+        reason: reason.to_owned(),
+        provider: provider.clone(),
+        items: items.min(u32::MAX as usize) as u32,
+        chunks: chunks.len().min(u32::MAX as usize) as u32,
+        outcome: "building".to_owned(),
+        duration_ms: None,
+        error: None,
+    };
+    mm.update_vector_build(build_status.clone());
+    tracing::info!(reason, items, "semantic vector index build started");
+    let result: Result<VectorRebuildOutcome, MemoryError> = (|| {
+        let built = goat2_memory::semantic::VectorIndex::build_in_memory_batched(
+            &root,
+            &model_id,
+            &model_sha256,
+            dimension,
+            &chunks,
+            Some(cancel),
+            |texts| {
+                mm.with_ready_embedder(|emb| match emb {
+                    Some(e) => e.embed(texts),
+                    None => Err(MemoryError::IndexUnavailable(
+                        "embedder unloaded during vector rebuild".to_owned(),
+                    )),
+                })
+            },
+        )?;
 
-    if cancel.load(Ordering::Relaxed) {
-        return Ok(VectorRebuildOutcome::Skipped);
-    }
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(VectorRebuildOutcome::Skipped);
+        }
 
-    let mut s = store.lock().unwrap_or_else(|p| p.into_inner());
-    match s.commit_rebuilt_vector_index(snapshot_epoch, built)? {
-        Some(chunks) => Ok(VectorRebuildOutcome::Committed {
-            chunks,
-            cleared_stale: snapshot_stale,
-        }),
-        None => Ok(VectorRebuildOutcome::Superseded),
+        let mut s = store.lock().unwrap_or_else(|p| p.into_inner());
+        match s.commit_rebuilt_vector_index(snapshot_epoch, built)? {
+            Some(chunks) => Ok(VectorRebuildOutcome::Committed {
+                chunks,
+                cleared_stale: snapshot_stale,
+            }),
+            None => Ok(VectorRebuildOutcome::Superseded),
+        }
+    })();
+    let duration_ms = started.elapsed().as_millis() as u64;
+    build_status.duration_ms = Some(duration_ms.min(u32::MAX as u64) as u32);
+    build_status.outcome = match &result {
+        Ok(VectorRebuildOutcome::Committed { .. }) => "committed",
+        Ok(VectorRebuildOutcome::Superseded) => "superseded",
+        Ok(VectorRebuildOutcome::Skipped) => "cancelled",
+        Ok(VectorRebuildOutcome::UpToDate { .. }) => "up_to_date",
+        Err(_) => "failed",
     }
+    .to_owned();
+    if let Err(err) = &result {
+        build_status.error = Some(err.to_string());
+    }
+    mm.update_vector_build(build_status);
+    match &result {
+        Ok(VectorRebuildOutcome::Committed { chunks, .. }) => {
+            tracing::info!(provider = %provider, items, chunks, duration_ms, outcome = "committed", "semantic vector index build finished")
+        }
+        Ok(other) => {
+            tracing::info!(provider = %provider, items, chunks = chunks.len(), duration_ms, outcome = ?other, "semantic vector index build finished")
+        }
+        Err(err) => {
+            tracing::info!(provider = %provider, items, chunks = chunks.len(), duration_ms, error = %err, "semantic vector index build failed")
+        }
+    }
+    result
 }
 
 impl MemoryService {
@@ -895,7 +958,7 @@ impl MemoryService {
             }
             "rebuild" => {
                 self.rebuild_fts_and_vectors().await?;
-                Ok(self.model_manager.status())
+                Ok(self.semantic_status())
             }
             other => Err(MemoryError::InvalidRequest(format!(
                 "unsupported memory semantic action: {other}"
@@ -1097,7 +1160,13 @@ impl MemoryService {
 
     /// Returns the current wire [`MemorySemanticStatus`].
     pub fn semantic_status(&self) -> MemorySemanticStatus {
-        self.model_manager.status()
+        let mut status = self.model_manager.status();
+        let store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+        status.last_built_at = store
+            .vector_index()
+            .meta()
+            .and_then(|m| m.last_built_at.clone());
+        status
     }
 
     /// Renders the exact frozen L1 block a session for `bot_id` would receive (the same
@@ -1556,6 +1625,7 @@ impl MemoryService {
 
         let mut semantic = self.model_manager.status();
         semantic.indexed_chunks = vec_chunks;
+        semantic.last_built_at = snap.semantic.last_built_at.clone();
 
         let last_completed_report_at = self
             .dream
@@ -3349,8 +3419,24 @@ mod tests {
         assert_eq!(sem_status.state, MemorySemanticState::ReadyWarm);
         assert!(sem_status.indexed_chunks > 0);
         assert_eq!(sem_status.stale_files, 0);
+        let build = sem_status
+            .vector_build
+            .as_ref()
+            .expect("vector build status");
+        assert_eq!(build.reason, "missing_or_invalid_index");
+        assert_eq!(build.outcome, "committed");
+        assert_eq!(build.provider, "unknown");
+        assert!(build.items > 0);
+        assert_eq!(build.chunks, sem_status.indexed_chunks);
+        assert!(build.duration_ms.is_some());
+        assert!(build.error.is_none());
         assert!(bin_path.is_file());
         assert!(meta_path.is_file());
+        let built_at = sem_status
+            .last_built_at
+            .as_ref()
+            .expect("last successful build time");
+        assert!(chrono::DateTime::parse_from_rfc3339(built_at).is_ok());
 
         // UI `commands::search` must route through Memory v2 hybrid search (FTS + Bekko vectors).
         let search_cmd = crate::memory::commands::search(
@@ -3377,6 +3463,7 @@ mod tests {
         let snap = svc.refresh_status_now().await.expect("refresh status");
         assert_eq!(snap.semantic.state, MemorySemanticState::ReadyWarm);
         assert_eq!(snap.semantic.indexed_chunks, sem_status.indexed_chunks);
+        assert_eq!(snap.semantic.last_built_at.as_ref(), Some(built_at));
     }
 
     #[tokio::test]

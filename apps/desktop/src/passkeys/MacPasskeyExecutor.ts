@@ -35,6 +35,8 @@ export interface MacPasskeyExecutorOptions {
   readonly log?: (line: string) => void;
 }
 
+type MacPasskeyProbeResult = PasskeyBackendStatus;
+
 const HELPER_BINARY_NAME = "goat2-passkey-helper";
 const ABORT_KILL_GRACE_MS = 1_500;
 const POST_SIGKILL_SAFETY_MS = 2_000;
@@ -117,6 +119,7 @@ export function resolveMacPasskeyHelperPath(options: {
  * native helper binary is unavailable; never fabricates WebAuthn credentials or signatures.
  */
 export class MacPasskeyExecutor implements MacNativePasskeyExecutor {
+  readonly #probeResults = new Map<string, MacPasskeyProbeResult>();
   readonly #platform: NodeJS.Platform;
   readonly #packaged: boolean;
   readonly #execPath: string;
@@ -158,42 +161,53 @@ export class MacPasskeyExecutor implements MacNativePasskeyExecutor {
   async probe(): Promise<boolean> {
     const path = this.resolveHelperPath();
     if (path === null) return false;
-    return await new Promise<boolean>((resolve) => {
+    const unavailable: MacPasskeyProbeResult = {
+      available: false, platform: "mac_os", supportsAssertion: false, supportsRegistration: false,
+      requiresUserPresence: true, unavailableReason: "macOS passkey helper probe failed",
+    };
+    const result = await new Promise<MacPasskeyProbeResult>((resolve) => {
       let child: ChildProcess;
       try {
         child = this.#spawnHelper(path, ["--probe"], { env: buildHelperEnv(this.#env) });
       } catch {
-        resolve(false);
+        resolve(unavailable);
         return;
       }
       let output = "";
       let finished = false;
-      const finish = (value: boolean) => {
+      const finish = (value: MacPasskeyProbeResult) => {
         if (finished) return;
         finished = true;
         clearTimeout(timer);
         resolve(value);
       };
-      const stop = () => { try { child.kill("SIGKILL"); } catch { /* already exited */ } finish(false); };
+      const stop = () => { try { child.kill("SIGKILL"); } catch { /* already exited */ } finish(unavailable); };
       const timer = setTimeout(stop, 5_000);
       child.stderr?.resume();
       child.stdin?.on("error", () => { /* early helper exit */ });
       child.stdin?.end();
       child.stdout?.on("data", (chunk: Buffer) => {
         output += chunk.toString("utf8");
-        if (Buffer.byteLength(output) > MAX_PASSKEY_BRIDGE_MESSAGE_BYTES) {
-          stop();
-        }
+        if (Buffer.byteLength(output) > MAX_PASSKEY_BRIDGE_MESSAGE_BYTES) stop();
       });
-      child.once("error", () => finish(false));
+      child.once("error", () => finish(unavailable));
       child.once("close", (code) => {
         try {
-          const value: unknown = JSON.parse(output);
-          const p = value as Record<string, unknown> | null;
-          finish(code === 0 && p !== null && typeof p === "object" && p.status === "ok" && p.version === 1 && p.helper === HELPER_BINARY_NAME && p.platform === "mac_os" && p.supportsAssertion === true && p.supportsRegistration === true && p.requiresUserPresence === true);
-        } catch { finish(false); }
+          const p: unknown = JSON.parse(output);
+          if (code !== 0 || p === null || typeof p !== "object" || Array.isArray(p)) return finish(unavailable);
+          const v = p as Record<string, unknown>;
+          if (v.status !== "ok" || v.version !== 1 || v.helper !== HELPER_BINARY_NAME || v.platform !== "mac_os" ||
+              v.requiresUserPresence !== true || typeof v.supportsAssertion !== "boolean" || typeof v.supportsRegistration !== "boolean") return finish(unavailable);
+          const available = v.supportsAssertion || v.supportsRegistration;
+          const fallbackReason = available ? null : "macOS passkey helper is unavailable";
+          finish({ available, platform: "mac_os", supportsAssertion: v.supportsAssertion,
+            supportsRegistration: v.supportsRegistration, requiresUserPresence: true,
+            unavailableReason: v.unavailableReason == null ? fallbackReason : sanitizeHelperDetail(v.unavailableReason, "macOS passkey helper is unavailable") });
+        } catch { finish(unavailable); }
       });
     });
+    this.#probeResults.set(path, result);
+    return result.available;
   }
 
   status(): PasskeyBackendStatus {
@@ -221,13 +235,9 @@ export class MacPasskeyExecutor implements MacNativePasskeyExecutor {
       };
     }
 
-    return {
-      available: true,
-      platform: "mac_os",
-      supportsAssertion: true,
-      supportsRegistration: true,
-      requiresUserPresence: true,
-      unavailableReason: null,
+    return this.#probeResults.get(helperPath) ?? {
+      available: false, platform: "mac_os", supportsAssertion: false, supportsRegistration: false,
+      requiresUserPresence: true, unavailableReason: "macOS passkey helper availability has not been probed yet",
     };
   }
 
@@ -252,6 +262,14 @@ export class MacPasskeyExecutor implements MacNativePasskeyExecutor {
 
     if (signal.aborted) {
       throw mapAbortReason(signal.reason);
+    }
+
+    if (!this.#probeResults.has(helperPath)) await this.probe();
+    if (signal.aborted) throw mapAbortReason(signal.reason);
+    const cached = this.#probeResults.get(helperPath);
+    if (!cached || (request.operation === "assert" && !cached.supportsAssertion) ||
+        (request.operation === "register" && !cached.supportsRegistration)) {
+      throw new PasskeyBridgeError("bridge_unavailable", cached?.unavailableReason ?? "macOS passkey helper does not support this operation");
     }
 
     return await new Promise<MacPasskeyBridgeResponse>((resolve, reject) => {

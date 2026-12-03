@@ -332,9 +332,24 @@ function tryChipFromMarkdownLink(
         const host = rawHost && rawHost !== GOAT2_ENVIRONMENT_ID ? rawHost : undefined;
         const threadId = safeDecodeURIComponent(rawId);
         const title = unescapeReadableLinkLabel(rawLabel.replace(/^Thread:\s+/, ""));
+        const savedThread = host
+          ? tabRecords?.find(
+              (record): record is Extract<ComposerContextRecord, { readonly kind: "thread" }> =>
+                record.kind === "thread" &&
+                record.threadId === threadId &&
+                record.machine?.nodeId === host,
+            )
+          : undefined;
+        const machineName = host ? savedThread?.machine?.name || host : undefined;
         return {
           type: "composer-thread",
-          attrs: { threadId, ...(host ? { host } : {}), title, source: fullMatch },
+          attrs: {
+            threadId,
+            ...(host ? { host } : {}),
+            ...(machineName ? { machineName } : {}),
+            title,
+            source: fullMatch,
+          },
         };
       }
     }

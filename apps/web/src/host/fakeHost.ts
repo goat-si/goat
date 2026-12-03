@@ -475,7 +475,8 @@ export class FakeHost implements Transport {
       ...(this.computerUseAppsByThread !== null ? { computerUseApps: true } : {}),
       ...(this.desktopAppsListing !== null ? { desktopApps: true } : {}),
       ...(this.appearanceSyncSupported ? { appearanceSync: true } : {}),
-      ...(this.managedSecrets !== null ? { secrets: true } : {}) } as HostFrame);
+      ...(this.managedSecrets !== null ? { secrets: true } : {}),
+      remoteThreadContext: true } as HostFrame);
   }
   private managedSecrets: ManagedSecretEntry[] | null = null;
   private managedSecretSeq = 0;

@@ -805,6 +805,16 @@ fn memory_v2_limits_types_and_backward_compat_status_snapshot() {
         download_percent: Some(100),
         indexed_chunks: 42,
         stale_files: 0,
+        last_built_at: Some("2026-12-02T04:00:00Z".into()),
+        vector_build: Some(MemoryVectorBuildStatus {
+            reason: "changed_files".into(),
+            provider: "bekko".into(),
+            items: 2,
+            chunks: 42,
+            outcome: "failed".into(),
+            duration_ms: Some(13),
+            error: Some("embedding failed".into()),
+        }),
         ram_bytes: 89 * 1024 * 1024,
         error: None,
     };

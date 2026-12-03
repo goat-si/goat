@@ -375,6 +375,7 @@ export type * from "./MemorySyncPeerState.ts";
 export type * from "./MemorySyncPeerStatus.ts";
 export type * from "./MemorySyncStatusSnapshot.ts";
 export type * from "./MemoryTombstonePurgeProgress.ts";
+export type * from "./MemoryVectorBuildStatus.ts";
 export type * from "./MemoryVersionVector.ts";
 export type * from "./MergeBackSource.ts";
 export type * from "./MergeCapabilities.ts";

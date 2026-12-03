@@ -649,6 +649,12 @@ pub trait WsHost: Send + Sync + 'static {
     fn serves_secrets(&self) -> bool {
         self.files_internal_dir().is_some()
     }
+    /// True when this host resolves remote `@thread` composer context records
+    /// (`ComposerContextRecord::Thread.machine`) through cross-host peer reads: sent as
+    /// `host_status.remoteThreadContext`.
+    fn serves_remote_thread_context(&self) -> bool {
+        false
+    }
     /// Thread files for frames and the URLs that serve them (P3-R asset service); none in hosts
     /// built without it (test doubles).
     fn assets(&self) -> Option<Arc<crate::assets::AssetService>> {

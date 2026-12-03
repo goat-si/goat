@@ -2092,6 +2092,8 @@ async fn host_status(
                     forge: host.serves_forge(),
                     // CORE-P6-SECRETS-FIX: managed secrets vault capability switch.
                     secrets: host.serves_secrets(),
+                    // CQ remote @thread context resolution capability.
+                    remote_thread_context: host.serves_remote_thread_context(),
                 },
             );
             last = Some(value);

@@ -474,6 +474,14 @@ function parseSemanticStatus(raw: unknown): MemorySemanticStatus {
   const state: MemorySemanticState =
     rawState !== null && SEMANTIC_STATES.has(rawState) ? (rawState as MemorySemanticState) : "not_downloaded";
   const dlRaw = readNonNegativeNumber(pickField(rec, "downloadPercent", "download_percent"));
+  const rawBuild = pickField(rec, "vectorBuild", "vector_build");
+  const build = isRecord(rawBuild) ? rawBuild : {};
+  const reason = readNonEmptyString(pickField(build, "reason"));
+  const provider = readNonEmptyString(pickField(build, "provider"));
+  const outcome = readNonEmptyString(pickField(build, "outcome"));
+  const items = readNonNegativeNumber(pickField(build, "items"));
+  const chunks = readNonNegativeNumber(pickField(build, "chunks"));
+  const duration = readNonNegativeNumber(pickField(build, "durationMs", "duration_ms"));
   return {
     enabled: readBool(pickField(rec, "enabled"), false),
     state,
@@ -481,6 +489,10 @@ function parseSemanticStatus(raw: unknown): MemorySemanticStatus {
     ...(dlRaw === null ? {} : { downloadPercent: Math.min(100, Math.round(dlRaw)) }),
     indexedChunks: readInt(rec, "indexedChunks", "indexed_chunks"),
     staleFiles: readInt(rec, "staleFiles", "stale_files"),
+    ...optionalField("lastBuiltAt", readNonEmptyString(pickField(rec, "lastBuiltAt", "last_built_at"))),
+    ...(reason !== null && provider !== null && outcome !== null && items !== null && chunks !== null
+      ? { vectorBuild: { reason, provider, outcome, items, chunks, ...(duration === null ? {} : { durationMs: duration }), ...optionalField("error", readNonEmptyString(pickField(build, "error"))) } }
+      : {}),
     ramBytes: readInt(rec, "ramBytes", "ram_bytes"),
     ...optionalField("error", readNonEmptyString(pickField(rec, "error"))),
   };

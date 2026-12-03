@@ -690,7 +690,7 @@ cp "$CLI_BIN" "$RES/bin/goat2"
 cp "$BRIDGE_BIN" "$RES/bin/goat2-acp-mcp-bridge"
 cp "$SCREEN_CELL_BIN" "$RES/bin/goat2-screen-cell"
 xcrun swiftc -O -gnone -target "$(uname -m)-apple-macos13.0" \
-  -framework Foundation -framework AppKit -framework AuthenticationServices \
+  -framework Foundation -framework AppKit -framework AuthenticationServices -framework Security \
   apps/desktop/native/passkey-helper/*.swift -o "$OUT/goat2-passkey-helper"
 install -m 755 "$OUT/goat2-passkey-helper" "$RES/bin/goat2-passkey-helper"
 rm -f "$OUT/goat2-passkey-helper"
