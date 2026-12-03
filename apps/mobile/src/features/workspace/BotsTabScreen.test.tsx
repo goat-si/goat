@@ -546,4 +546,22 @@ describe("BotsTabScreen live production data", () => {
 
     unmount();
   });
+
+  it("draws its top bar with the shared tab header: account left, machine pill title, + right", () => {
+    const { host, unmount } = renderBots();
+    const header = host.querySelector('[data-testid="workspace-tab-header"]');
+    expect(header).not.toBeNull();
+    expect(
+      header?.querySelector('[data-testid="workspace-tab-header-leading"] button[aria-label="Account"]'),
+    ).not.toBeNull();
+    expect(
+      header?.querySelector('[data-testid="workspace-tab-header-title"] [data-testid="bots-machine-pill"]'),
+    ).not.toBeNull();
+    expect(
+      header?.querySelector(
+        '[data-testid="workspace-tab-header-trailing"] button[aria-label="New chat or bot"]',
+      ),
+    ).not.toBeNull();
+    unmount();
+  });
 });
