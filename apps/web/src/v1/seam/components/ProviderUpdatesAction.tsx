@@ -1,10 +1,9 @@
 // GOAT 2 seam for v1 apps/web/src/components/ProviderUpdatesAction.tsx:
 // Triggers the GOAT 1 parity Fleet Update modal (`UpdateEverythingDialog`).
 // Fail-closed hidden across all entry points until the connected host confirms `fleet_update_check` support.
-import { useEffect, useState, useSyncExternalStore } from "react";
-import type { FleetUpdateCheckResult } from "../../../host/fleetUpdateRpc.ts";
+import { useState, useSyncExternalStore } from "react";
+import { fleetUpdateProbe, type FleetProbeSnapshot } from "../../../host/fleetUpdateProbe.ts";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
-import type { ConnectionState } from "../../../host/transport.ts";
 import { useWebT } from "../../../i18n/index.ts";
 import { SettingsRow } from "../../components/settings/settingsLayout";
 import { CircleArrowUpIcon } from "../../components/solar";
@@ -28,8 +27,8 @@ export interface ProviderUpdatesActionProps {
 }
 
 const NOOP_SUBSCRIBE = () => () => {};
-const DISCONNECTED: ConnectionState = "closed";
-const CHECKING_MORE_POLL_MS = 2_500;
+const EMPTY: FleetProbeSnapshot = { answer: null, settled: null, checking: false, stopped: false, capability: "unknown", displayedCount: null };
+const getEmpty = () => EMPTY;
 
 export function ProviderUpdatesAction({
   variant = "button",
@@ -42,45 +41,17 @@ export function ProviderUpdatesAction({
   const client = useOptionalHostClient();
   const t = useWebT();
 
-  const connection = useSyncExternalStore(
-    client ? client.subscribe : NOOP_SUBSCRIBE,
-    client ? () => client.getSnapshot().connection : () => DISCONNECTED,
-    () => DISCONNECTED,
+  const probe = client ? fleetUpdateProbe(client) : null;
+  const shared = useSyncExternalStore(
+    probe ? (autoCheck ? (variant === "sidebar" ? probe.subscribeAuto : probe.subscribeView) : probe.subscribe) : NOOP_SUBSCRIBE,
+    probe ? probe.getSnapshot : getEmpty,
+    getEmpty,
   );
 
   const [open, setOpen] = useState<boolean>(defaultOpen);
-  const [snapshot, setSnapshot] = useState<FleetUpdateCheckResult | null>(null);
-  const [totalCount, setTotalCount] = useState<number | null>(null);
-  const [capability, setCapability] = useState<"unknown" | "supported" | "unsupported">("unknown");
-
-  // ratchet-allow react-effect-hooks -- Probe fleet_update_check when host connection opens to gate UI fail-closed and track live badge count
-  useEffect(() => {
-    if (!autoCheck || !client || connection !== "open" || open) return;
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const probe = async () => {
-      const answer = await client.fleetUpdateCheck();
-      if (cancelled) return;
-      if (!answer.ok) {
-        if (answer.unsupported) {
-          setCapability("unsupported");
-          setSnapshot(null);
-          setTotalCount(null);
-        }
-        return;
-      }
-      setCapability("supported");
-      setSnapshot(answer.value);
-      const count = countFleetUpdateMachines(answer.value, {});
-      if (count !== null) setTotalCount(count);
-      if (answer.value.checkingMore) timer = setTimeout(() => { void probe(); }, CHECKING_MORE_POLL_MS);
-    };
-    void probe();
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [autoCheck, client, connection, open]);
+  const snapshot = shared.answer?.ok ? shared.answer.value : shared.settled;
+  const totalCount = shared.displayedCount ?? countFleetUpdateMachines(shared.settled, {});
+  const capability = shared.capability;
 
   if (!client) {
     return null;
@@ -118,11 +89,7 @@ export function ProviderUpdatesAction({
       onOpenChange={handleOpenChange}
       {...(initialTab !== undefined ? { initialTab } : {})}
       initialCheck={snapshot}
-      onSnapshotChange={(nextSnapshot, counts) => {
-        setCapability("supported");
-        setSnapshot(nextSnapshot);
-        setTotalCount(counts.total);
-      }}
+      onSnapshotChange={(_nextSnapshot, counts) => probe?.setDisplayedCount(counts.total)}
     />
   );
 
