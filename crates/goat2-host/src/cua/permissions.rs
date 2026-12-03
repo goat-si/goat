@@ -1488,15 +1488,106 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
+    fn responsible_goat_channel_from_disk(pid: u32) -> Option<String> {
+        let exe = executable_of(pid)?;
+        let app = enclosing_app(&exe)?;
+        let main = plist_value(&app, "CFBundleExecutable")?;
+        if exe.file_name()? != std::ffi::OsStr::new(&main) {
+            return None;
+        }
+        let id = plist_value(&app, "CFBundleIdentifier")?;
+        GOAT_APP_BUNDLE_IDS.contains(&id.as_str()).then_some(id)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn assert_responsible_host(host: &HostTcc, expected_goat_channel: Option<&str>) {
+        let HostTcc::Responsible {
+            pid,
+            bundle_id,
+            team_id,
+        } = host
+        else {
+            panic!("expected HostTcc::Responsible on macOS, got {host:?}");
+        };
+        assert!(*pid > 1, "{host:?}");
+        if let Some(expected_id) = expected_goat_channel {
+            assert!(host.is_goat_app(), "expected GOAT app identity: {host:?}");
+            assert_eq!(bundle_id.as_deref(), Some(expected_id), "{host:?}");
+            assert!(
+                GOAT_APP_BUNDLE_IDS.contains(&expected_id),
+                "unexpected GOAT channel bundle id: {expected_id}"
+            );
+            if is_release_or_nightly_goat_bundle_id(expected_id) {
+                assert_eq!(
+                    team_id.as_deref(),
+                    Some(GOAT_DEVELOPER_ID_TEAM),
+                    "release/nightly GOAT app must carry GOAT Team ID: {host:?}"
+                );
+            }
+        } else {
+            assert!(!host.is_goat_app(), "{host:?}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn the_host_reads_its_own_responsible_process_on_macos() {
-        // A test binary is not inside a GOAT app bundle: read, but never a GOAT app.
+        // Outside GOAT 2 (Terminal, SSH, CI) the responsible process is not a GOAT 2 app bundle.
+        // Inside a GOAT 2 Nightly/Dev/Release thread, macOS attributes the test binary to the
+        // enclosing GOAT 2 app; detect that independently from the responsible bundle's Info.plist
+        // and verify the positive identity instead of skipping or weakening the assertion.
         let host = HostTcc::current();
+        let expected_goat_channel = match &host {
+            HostTcc::Responsible { pid, .. } => responsible_goat_channel_from_disk(*pid),
+            _ => None,
+        };
+        assert_responsible_host(&host, expected_goat_channel.as_deref());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn responsible_host_assertions_cover_in_goat_and_non_goat_contexts() {
+        // Positive cases: inside GOAT 2 Release, Nightly, or Dev (Team-ID signed or ad-hoc).
+        for (bundle_id, team_id) in [
+            ("si.goat.goat2", Some(GOAT_DEVELOPER_ID_TEAM)),
+            ("si.goat.goat2.nightly", Some(GOAT_DEVELOPER_ID_TEAM)),
+            ("si.goat.goat2.dev", Some(GOAT_DEVELOPER_ID_TEAM)),
+            ("si.goat.goat2.dev", None),
+        ] {
+            let host = HostTcc::Responsible {
+                pid: 4242,
+                bundle_id: Some(bundle_id.into()),
+                team_id: team_id.map(str::to_owned),
+            };
+            assert_responsible_host(&host, Some(bundle_id));
+        }
+
+        // Negative cases: Terminal, bare SSH binary, or GOAT 1 Nightly.
+        for bundle_id in [
+            None,
+            Some("com.apple.Terminal"),
+            Some("si.goat.desktop.nightly"),
+        ] {
+            let host = HostTcc::Responsible {
+                pid: 4242,
+                bundle_id: bundle_id.map(str::to_owned),
+                team_id: None,
+            };
+            assert_responsible_host(&host, None);
+        }
+
+        // Unsigned Nightly bundle must still fail the positive assertion.
+        let unsigned_nightly = HostTcc::Responsible {
+            pid: 4242,
+            bundle_id: Some("si.goat.goat2.nightly".into()),
+            team_id: None,
+        };
         assert!(
-            matches!(host, HostTcc::Responsible { pid, .. } if pid > 1),
-            "{host:?}"
+            std::panic::catch_unwind(|| {
+                assert_responsible_host(&unsigned_nightly, Some("si.goat.goat2.nightly"));
+            })
+            .is_err()
         );
-        assert!(!host.is_goat_app(), "{host:?}");
     }
     #[test]
     fn the_same_responsible_pid_is_not_enough_when_it_is_not_a_goat_app() {
