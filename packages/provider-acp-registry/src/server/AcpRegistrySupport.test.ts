@@ -721,8 +721,8 @@ describe("AcpRegistrySupport", () => {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const cacheDir = yield* fs.makeTempDirectoryScoped({ prefix: "goat-acp-registry-lock-" });
-        const lockCreated = yield* Deferred.make<void>();
-        const finishWrite = yield* Deferred.make<void>();
+        const lockCreated = Deferred.makeUnsafe<void>();
+        const finishWrite = Deferred.makeUnsafe<void>();
         const updateLock = path.join("1.2.4", "linux-x86_64.lock");
         const resolver = yield* AcpRegistrySupport.makeAcpRegistryCatalog({
           cacheDir,
@@ -745,24 +745,20 @@ describe("AcpRegistrySupport", () => {
         yield* resolver.prepare({ agentId: agent.id });
         agent = { ...agent, version: "1.2.4" };
         yield* resolver.refreshIndex();
-
         const first = yield* resolver.resolve(settings(), cacheDir).pipe(Effect.forkChild);
         yield* Deferred.await(lockCreated);
-        const interruptor = yield* Effect.fiberId;
-        first.interruptUnsafe(interruptor);
+        first.interruptUnsafe(yield* Effect.fiberId);
         yield* Deferred.succeed(finishWrite, undefined);
-        expect(Exit.hasInterrupts(yield* Fiber.await(first))).toBe(true);
-        expect(yield* fs.exists(path.join(cacheDir, "tools", "example-agent", updateLock))).toBe(
-          false,
-        );
+        const exists = yield* fs.exists(path.join(cacheDir, "tools", "example-agent", updateLock));
+        expect([Exit.hasInterrupts(yield* Fiber.await(first)), exists]).toEqual([true, false]);
       }).pipe(
         Effect.scoped,
         Effect.provide(
-          layerResolver((request) =>
+          layerResolver((req) =>
             Effect.succeed(
               HttpClientResponse.fromWeb(
-                request,
-                new Response(request.url === registryUrl ? makeRegistry(agent) : "#!/bin/sh\n"),
+                req,
+                new Response(req.url === registryUrl ? makeRegistry(agent) : "#!/bin/sh\n"),
               ),
             ),
           ),

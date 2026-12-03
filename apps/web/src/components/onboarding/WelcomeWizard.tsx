@@ -1,28 +1,26 @@
 import { useAuth } from "@clerk/react";
 import { useAtomValue } from "@effect/atom-react";
-import type {
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
-  ScopedProjectRef,
-  ServerConfig,
-  ServerProvider,
+import {
+  AuthOrchestrationOperateScope,
+  AuthTerminalOperateScope,
+  AuthTerminalReadScope,
+  CommandId,
+  DEFAULT_AGENT_SESSION_WINDOW_DAYS,
+  defaultInstanceIdForDriver,
+  type EnvironmentId,
+  type ProjectId,
+  ProviderDriverKind,
+  type ProviderInstanceId,
+  type ScopedProjectRef,
+  type ServerConfig,
+  type ServerProvider,
+  ThreadId,
 } from "@goat/contracts";
 import { scopeProjectRef, scopeThreadRef } from "@goat/client-runtime/environment";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@goat/client-runtime/state/runtime";
-import {
-  AuthTerminalOperateScope,
-  AuthTerminalReadScope,
-  CommandId,
-  defaultInstanceIdForDriver,
-  AuthOrchestrationOperateScope,
-  ProviderDriverKind,
-  ThreadId,
-  DEFAULT_AGENT_SESSION_WINDOW_DAYS,
-} from "@goat/contracts";
 import * as Schema from "effect/Schema";
 import {
   ArrowRightIcon,
@@ -32,7 +30,6 @@ import {
   MonitorIcon,
 } from "~/components/solar";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-
 import { TYPOGRAPHY_ADVANCED_STORAGE_KEY } from "../../appearanceFonts";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { hasCloudPublicConfig } from "../../cloud/publicConfig";

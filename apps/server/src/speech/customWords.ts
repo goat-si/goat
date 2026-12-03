@@ -7,10 +7,7 @@ const WORD_CHARACTER = `[[\\p{L}\\p{M}\\p{N}\\p{Pc}]--[${UNSPACED_SCRIPTS}]]`;
 const TOKEN = new RegExp(`${LETTER}(?:[^\\s${UNSPACED_SCRIPTS}]*${LETTER})?`, "gv");
 
 /** Fuzzy-matches preferred terms and rewrites aliases to their preferred spelling. */
-export function makeSpeechTextCorrector(
-  words: readonly string[],
-  dictionary: SpeechCustomWords = [],
-) {
+function makeSpeechTextCorrector(words: readonly string[], dictionary: SpeechCustomWords = []) {
   const MATCH_THRESHOLD = 0.18;
 
   const matchKey = (value: string) =>

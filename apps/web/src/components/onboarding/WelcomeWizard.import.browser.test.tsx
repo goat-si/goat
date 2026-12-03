@@ -504,7 +504,7 @@ import { initializeI18n } from "../../i18n/initializeI18n";
 
 it("updates the computer pairing action with the onboarding language", async () => {
   initializeI18n(() => {});
-  using fixture = setup();
+  using _fixture = setup();
   const content = (
     <RegistryContext.Provider value={appAtomRegistry}>
       <WelcomeWizard localAvailable onDone={state.onDone} />

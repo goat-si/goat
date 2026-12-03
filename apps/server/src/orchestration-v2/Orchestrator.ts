@@ -49,7 +49,7 @@ import {
   preparedRunState,
   WORKSPACE_PREPARATION_INPUT,
 } from "./preparationItem.ts";
-import { dispatchPreparedRunRetry } from "./PreparedRunRetry.ts";
+import { dispatchPreparedRunRetry, retryablePreparationFailurePatch } from "./PreparedRunRetry.ts";
 import { threadHasUnfinishedWork } from "./threadUnfinishedWork.ts";
 import { usageLimitHoldsQueue, usageLimitHoldsQueuedRuns } from "./usageLimitQueue.ts";
 import { wakeWorkStartedAt } from "./wakeWorkStartedAt.ts";
@@ -9262,15 +9262,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...state.run,
         status: "failed",
         terminationCause: { kind: "preparation_failed" },
-        ...(state.run.workspacePreparation !== undefined &&
-        command.failure.code !== CHANNEL_WORKER_RELEASE_DENIED
-          ? {
-              preparation: {
-                generation: state.run.preparation?.generation ?? 0,
-                retryableFailure: true,
-              },
-            }
-          : {}),
+        ...retryablePreparationFailurePatch(state.run, command.failure.code),
         completedAt: now,
       },
     });

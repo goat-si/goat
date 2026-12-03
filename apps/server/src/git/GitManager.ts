@@ -16,7 +16,7 @@ import {
   isPullRequestWorktreeLocalBranchName,
   resolvePullRequestWorktreeLocalBranchName,
 } from "./pullRequestBranchName.ts";
-import { publishedRemoteName, appendUnique } from "./gitPublishedBranch.ts";
+import { publishedRemoteName, resolveSavedUpstream, appendUnique } from "./gitPublishedBranch.ts";
 import { resolveLastKnownPr } from "./lastKnownPr.ts";
 import { shippedByMergedPr } from "./shippedByMergedPr.ts";
 import * as Arr from "effect/Array";
@@ -1430,14 +1430,8 @@ export const make = Effect.gen(function* () {
         Effect.orElseSucceed(() => null),
       );
       if (remoteName !== null && remoteName !== headContext.remoteName) {
-        return {
-          headContext: yield* resolveBranchHeadContext(cwd, {
-            branch: details.branch,
-            upstreamRef: null,
-            remoteName,
-          }),
-          lookup: true,
-        };
+        const next = { ...details, upstreamRef: null, remoteName };
+        return { headContext: yield* resolveBranchHeadContext(cwd, next), lookup: true };
       }
     }
     // A fork's default branch can be a PR head. When that fork is origin it is also where new
@@ -2243,11 +2237,7 @@ export const make = Effect.gen(function* () {
           detail: `Saved upstream for ${branch} is incomplete.`,
         });
       }
-      remoteName = publishedRemoteName(savedRemoteName);
-      if (remoteName !== null) {
-        const upstreamBranch = savedRemoteRef.replace(/^refs\/heads\//, "");
-        upstreamRef = `${remoteName}/${upstreamBranch}`;
-      }
+      ({ remoteName, upstreamRef } = resolveSavedUpstream(savedRemoteName, savedRemoteRef));
     } else if (!localBranchExists) {
       const trackingRemotes = yield* remember(
         `trackingRemotes\u0000${branch}`,

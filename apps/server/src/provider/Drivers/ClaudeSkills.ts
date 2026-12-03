@@ -19,6 +19,11 @@ import { parseSkillFrontmatter } from "../../skills/SkillFrontmatter.ts";
 import { expandHomePath } from "@goat/provider-core/server/pathExpansion";
 
 import { claudeAccountConfigPath, readClaudeOauthAccount } from "../claudeResetCredits.ts";
+import {
+  isReservedSyncedSkillName,
+  resolveClaudeSkillOverride,
+  syncedSkillRootForBucket,
+} from "./ClaudeSyncedSkills.ts";
 
 type ClaudeSkillScope = "user" | "project";
 
@@ -725,31 +730,14 @@ const discoverPluginSkillRoots = Effect.fn("discoverPluginSkillRoots")(function*
   return roots;
 });
 
-const SYNCED_SKILL_PREFIX = "anthropic-skills";
-
-const discoverSyncedSkillRoot = Effect.fn("discoverSyncedSkillRoot")(function* (
+const discoverSyncedSkillRoot = (
   config: Pick<ClaudeSettings, "homePath">,
   configDirPath: string,
   environment: NodeJS.ProcessEnv,
-) {
-  const fileSystem = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const bucket = yield* resolveSyncedPluginBucket(config, configDirPath, environment);
-  if (bucket === undefined) return [];
-  const syncedPath = path.join(configDirPath, "skills", "synced");
-  const hasBucketMarker = yield* fileSystem
-    .exists(path.join(syncedPath, `.bucket-${bucket}`))
-    .pipe(Effect.orElseSucceed(() => false));
-  if (!hasBucketMarker) return [];
-  return [
-    {
-      directory: path.join(syncedPath, bucket),
-      scope: "user" as const,
-      prefix: SYNCED_SKILL_PREFIX,
-      synced: true,
-    },
-  ];
-});
+) =>
+  resolveSyncedPluginBucket(config, configDirPath, environment).pipe(
+    Effect.flatMap((bucket) => syncedSkillRootForBucket(configDirPath, bucket)),
+  );
 
 const resolveClaudeConfigDirPath = Effect.fn("resolveClaudeConfigDirPath")(function* (
   config: Pick<ClaudeSettings, "homePath">,
@@ -968,20 +956,13 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
       if (contents === undefined) continue;
 
       const frontmatter = parseSkillFrontmatter(contents);
-      if (frontmatter.kind === "malformed") {
-        continue;
-      }
-
+      if (frontmatter.kind === "malformed") continue;
       const directoryName = entry.trim();
       if (!directoryName) continue;
       let name = directoryName;
       if (!root.prefix) {
-        // Claude Code refuses local skills that claim the synced namespace by folder or name.
         const names = [directoryName, frontmatter.kind === "parsed" ? frontmatter.name : undefined];
-        const reserved = (n?: string) =>
-          n?.toLowerCase() === SYNCED_SKILL_PREFIX ||
-          n?.toLowerCase().startsWith(`${SYNCED_SKILL_PREFIX}:`);
-        if (names.some(reserved)) continue;
+        if (names.some(isReservedSyncedSkillName)) continue;
       } else {
         // Native folder skills use their folder; only a single SKILL.md uses its name field.
         const declaredName = singleSkill && frontmatter.kind === "parsed" ? frontmatter.name : "";
@@ -994,16 +975,8 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
         if (mention?.[2] !== name) continue;
       }
 
-      if (skillsByName.has(name)) {
-        continue;
-      }
-
-      // Plugin skills ignore skillOverrides; synced skills honor their prefixed or bare name.
-      const override = !root.prefix
-        ? skillOverrides.get(name)
-        : root.synced
-          ? (skillOverrides.get(name) ?? skillOverrides.get(directoryName))
-          : undefined;
+      if (skillsByName.has(name)) continue;
+      const override = resolveClaudeSkillOverride(root, skillOverrides, name, directoryName);
       const userInvocationOnly =
         (frontmatter.kind === "parsed" && frontmatter.userInvocationOnly === true) ||
         override?.userInvocationOnly === true;
