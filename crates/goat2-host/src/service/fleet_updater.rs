@@ -1158,6 +1158,19 @@ async fn probe_single_target(
     if include_runtimes {
         let (server_res, runtime_res) =
             tokio::join!(backend.probe_server(target), backend.probe_runtimes(target));
+        if !target.is_local
+            && let Err(err) = &server_res
+        {
+            return TargetProbeOutcome::Completed {
+                target: target.clone(),
+                servers,
+                runtimes,
+                errors: vec![FleetHostError {
+                    host: target.host.clone(),
+                    error: err.clone(),
+                }],
+            };
+        }
         match server_res {
             Ok(snaps) => {
                 for snap in snaps {
@@ -1848,6 +1861,17 @@ fn normalize_uname_platform(uname_s: &str, uname_m: &str) -> String {
     format!("{os}-{arch}")
 }
 
+fn parse_answering_host_status(raw: &str) -> Result<Option<String>, ()> {
+    let status: serde_json::Value = serde_json::from_str(raw).map_err(|_| ())?;
+    if status.get("running").and_then(serde_json::Value::as_bool) != Some(true) {
+        return Err(());
+    }
+    Ok(status
+        .get("version")
+        .and_then(serde_json::Value::as_str)
+        .and_then(extract_version_token))
+}
+
 fn extract_version_token(raw: &str) -> Option<String> {
     let first_line = raw.lines().find(|l| !l.trim().is_empty())?.trim();
     if let Ok(json) = serde_json::from_str::<serde_json::Value>(first_line)
@@ -2386,29 +2410,41 @@ impl FleetBackend for LiveFleetBackend {
         }
 
         let probe_cmd = "printf '%s\\n%s\\n' \"$(uname -s 2>/dev/null || true)\" \"$(uname -m 2>/dev/null || true)\"; \
-                         goat2-host version 2>/dev/null || ~/.local/bin/goat2-host version 2>/dev/null || true";
+                         if command -v goat2-host >/dev/null 2>&1; then goat2-host status 2>/dev/null; else ~/.local/bin/goat2-host status 2>/dev/null; fi";
         let (ok, stdout, stderr) = self
             .run_ssh_command(&target.host, probe_cmd, self.command_timeout)
             .await?;
-        if !ok {
-            let detail = stderr.trim();
-            return Err(if detail.is_empty() {
-                format!("remote server probe failed on `{}`", target.host)
-            } else {
-                format!("remote server probe failed on `{}`: {detail}", target.host)
-            });
-        }
-
         let mut lines = stdout.lines();
         let uname_s = lines.next().unwrap_or("");
         let uname_m = lines.next().unwrap_or("");
-        let version_raw: String = lines.collect::<Vec<_>>().join("\n");
+        let status_raw: String = lines.collect::<Vec<_>>().join("\n");
         let platform = normalize_uname_platform(uname_s, uname_m);
-        let current_version = extract_version_token(&version_raw);
+        let current_version = if ok {
+            parse_answering_host_status(&status_raw)
+        } else {
+            Err(())
+        };
+        let Ok(current_version) = current_version else {
+            let detail = stderr.trim();
+            return Err(format!(
+                "GOAT server unavailable or status invalid on `{}` (SSH login data directory){}",
+                target.host,
+                if detail.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {detail}")
+                }
+            ));
+        };
         let available_version = self.fetch_latest_server_version().await;
         let update_avail =
             is_update_available(current_version.as_deref(), available_version.as_deref());
-        let (selectable, reason) = if self.release_base_url.is_none() {
+        let (selectable, reason) = if current_version.is_none() {
+            (
+                false,
+                Some("unable to determine running server version".to_string()),
+            )
+        } else if self.release_base_url.is_none() {
             (false, Some("release base URL not configured".to_string()))
         } else if available_version.is_none() {
             (
@@ -2967,6 +3003,51 @@ mod tests {
             available_version: Some(available.to_string()),
             selectable: true,
             reason: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn unavailable_remote_server_suppresses_runtimes() {
+        let target = mk_target("remote", "remote", "remote", false, &[]);
+        let backend = MockFleetBackend::new(vec![MockTargetBehavior {
+            target: target.clone(),
+            servers: Err("GOAT server unavailable".into()),
+            runtimes: Ok(vec![mk_cli("codex", "1.0.0", "2.0.0")]),
+            probe_delay: None,
+            hang_probe: false,
+        }]);
+        let TargetProbeOutcome::Completed {
+            servers,
+            runtimes,
+            errors,
+            ..
+        } = probe_single_target(&backend, &target, true).await
+        else {
+            panic!("probe incomplete")
+        };
+        assert!(servers.is_empty());
+        assert!(runtimes.is_empty());
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.error.contains("GOAT server unavailable"))
+        );
+    }
+
+    #[test]
+    fn answering_host_status_requires_true_running_field() {
+        assert_eq!(
+            parse_answering_host_status(r#"{"running":true,"version":"1.2.3"}"#),
+            Ok(Some("1.2.3".into()))
+        );
+        assert_eq!(parse_answering_host_status(r#"{"running":true}"#), Ok(None));
+        for raw in [
+            r#"{"running":false}"#,
+            r#"{}"#,
+            r#"{"running":"true"}"#,
+            "not json",
+        ] {
+            assert!(parse_answering_host_status(raw).is_err(), "{raw}");
         }
     }
 

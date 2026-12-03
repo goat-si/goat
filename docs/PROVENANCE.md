@@ -1,5 +1,9 @@
 # Provenance
 
+## DF2 fleet update target count (2026-12-03)
+
+GOAT 1 `apps/web/src/components/sidebar/SidebarUpdatePill.tsx:264-298` and `useUpdateEverything.ts:133-166,209-216,447-451` @ `916b5ccc1b2` group connected environments and show update details by tab. GOAT 2 adapts the sidebar badge to count distinct discovered targets with selectable updates after the first probe round settles; tab counts remain rows. SSH targets without an answering `goat2-host status` in the login's configured/default data directory are reported unavailable and supply no update rows. Routes and target merging remain unchanged.
+
 Clone progress contracts in `crates/goat2-contracts/src/project_clone.rs` adapt v1 `packages/contracts/src/projectClone.ts` at `916b5ccc1b2`; the progress parser and failure classifier in `crates/goat2-host/src/projects/clone.rs` port v1 `apps/server/src/project/gitCloneProgress.ts` and `apps/server/src/vcs/gitFailureClassification.ts` at that commit.
 
 `crates/goat2-host/src/projects/clone_tracker.rs` ports progress, stall detection, cancellation and done retention from v1 `apps/server/src/project/ProjectCloneTracker.ts` at `916b5ccc1b2`. GOAT 2 registers projects only after a successful clone and adds destination admission and request idempotency.

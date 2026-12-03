@@ -11,7 +11,7 @@ import { CircleArrowUpIcon } from "../../components/solar";
 import { Button } from "../../components/ui/button";
 import { cn } from "../../lib/utils";
 import { UpdateEverythingDialog } from "../goat2/updates/UpdateEverythingDialog.tsx";
-import { countFleetUpdateTabs, type FleetUpdateTab } from "../goat2/updates/updateEverything.logic.ts";
+import { countFleetUpdateMachines, type FleetUpdateTab } from "../goat2/updates/updateEverything.logic.ts";
 
 export interface ProviderUpdatesActionProps {
   /** Visual variant: compact button (default), sidebar pill, Machines settings button, or About settings row. */
@@ -28,6 +28,7 @@ export interface ProviderUpdatesActionProps {
 
 const NOOP_SUBSCRIBE = () => () => {};
 const DISCONNECTED: ConnectionState = "closed";
+const CHECKING_MORE_POLL_MS = 2_500;
 
 export function ProviderUpdatesAction({
   variant = "button",
@@ -48,31 +49,37 @@ export function ProviderUpdatesAction({
 
   const [open, setOpen] = useState<boolean>(defaultOpen);
   const [snapshot, setSnapshot] = useState<FleetUpdateCheckResult | null>(null);
-  const [totalCount, setTotalCount] = useState<number>(0);
+  const [totalCount, setTotalCount] = useState<number | null>(null);
   const [capability, setCapability] = useState<"unknown" | "supported" | "unsupported">("unknown");
 
   // ratchet-allow react-effect-hooks -- Probe fleet_update_check when host connection opens to gate UI fail-closed and track live badge count
   useEffect(() => {
-    if (!autoCheck || !client || connection !== "open") return;
+    if (!autoCheck || !client || connection !== "open" || open) return;
     let cancelled = false;
-    void client.fleetUpdateCheck().then((answer) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const probe = async () => {
+      const answer = await client.fleetUpdateCheck();
       if (cancelled) return;
       if (!answer.ok) {
         if (answer.unsupported) {
           setCapability("unsupported");
           setSnapshot(null);
-          setTotalCount(0);
+          setTotalCount(null);
         }
         return;
       }
       setCapability("supported");
       setSnapshot(answer.value);
-      setTotalCount(countFleetUpdateTabs(answer.value, {}).total);
-    });
+      const count = countFleetUpdateMachines(answer.value, {});
+      if (count !== null) setTotalCount(count);
+      if (answer.value.checkingMore) timer = setTimeout(() => { void probe(); }, CHECKING_MORE_POLL_MS);
+    };
+    void probe();
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
-  }, [autoCheck, client, connection]);
+  }, [autoCheck, client, connection, open]);
 
   if (!client) {
     return null;
@@ -95,12 +102,12 @@ export function ProviderUpdatesAction({
 
   const label =
     variant === "sidebar"
-      ? t("fleetUpdates.trigger.updateCount", { count: totalCount })
+      ? totalCount === null ? t("fleetUpdates.trigger.openModal") : t("fleetUpdates.trigger.updateCount", { count: totalCount })
       : variant === "machines"
-        ? totalCount > 0
+        ? totalCount !== null && totalCount > 0
           ? t("fleetUpdates.trigger.machinesButtonCount", { count: totalCount })
           : t("fleetUpdates.trigger.machinesButton")
-        : totalCount > 0
+        : totalCount !== null && totalCount > 0
           ? t("fleetUpdates.trigger.updateCount", { count: totalCount })
           : t("fleetUpdates.trigger.openModal");
 
@@ -160,9 +167,9 @@ export function ProviderUpdatesAction({
               <CircleArrowUpIcon className="size-3.5 text-update-foreground" aria-hidden />
               <span>{label}</span>
             </span>
-            <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-update-surface px-1.5 py-0.25 text-[11px] font-medium tabular-nums text-update-foreground">
+            {totalCount !== null && <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-update-surface px-1.5 py-0.25 text-[11px] font-medium tabular-nums text-update-foreground">
               {totalCount}
-            </span>
+            </span>}
           </Button>
         </div>
       ) : (
