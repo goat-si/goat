@@ -144,7 +144,7 @@ pub struct Projects {
     /// for a change a crash could still lose.
     undurable: std::sync::atomic::AtomicBool,
     #[cfg(test)]
-    pub(crate) fail_dir_sync: std::sync::atomic::AtomicBool,
+    pub fail_dir_sync: std::sync::atomic::AtomicBool,
 }
 
 fn sort_rows(rows: &mut [Project]) {
@@ -968,7 +968,7 @@ impl Projects {
     /// Register a project whose `workspace_root` was already canonically verified by handle
     /// (e.g., immediately after atomic clone publication), committing without re-canonicalizing
     /// the pathname via `self.normalize`.
-    pub(crate) fn create_verified(&self, input: ProjectCreate) -> Result<Project, ProjectsError> {
+    pub fn create_verified(&self, input: ProjectCreate) -> Result<Project, ProjectsError> {
         let _op = self.op_lock();
         if let Some(key) = &input.key
             && let Some(replayed) =
@@ -996,7 +996,7 @@ impl Projects {
         )
     }
 
-    pub(crate) fn create_with_replay(
+    pub fn create_with_replay(
         &self,
         input: ProjectCreate,
     ) -> Result<(Project, bool), ProjectsError> {
@@ -1014,7 +1014,7 @@ impl Projects {
     /// If replay, live-path verification, validation, or plan checks reject, `stage_op(Some(_))`
     /// is never called so the destination is never touched and the caller can safely discard only
     /// its private staging directory.
-    pub(crate) fn create_with_publish<F, E>(
+    pub fn create_with_publish<F, E>(
         &self,
         input: ProjectCreate,
         mut stage_op: F,
@@ -1123,7 +1123,7 @@ impl Projects {
     ///
     /// Must ONLY be called from person-authenticated UI paths (`core/commands.rs`), never from
     /// agent/bot MCP paths (`core/mcp_ops.rs`), so agents cannot self-approve their own scripts.
-    pub(crate) fn sync_setup_script_approval(&self, project: &Project) {
+    pub fn sync_setup_script_approval(&self, project: &Project) {
         let Some(data_dir) = self.options.path.parent() else {
             return;
         };
@@ -1145,7 +1145,7 @@ impl Projects {
     ///
     /// Must ONLY be called from person-authenticated UI paths (`core/commands.rs` /
     /// `Projects::open_folder`), never from agent/bot MCP paths (`core/mcp_ops.rs`).
-    pub(crate) fn seed_setup_script_approval_if_unapproved(&self, project: &Project) {
+    pub fn seed_setup_script_approval_if_unapproved(&self, project: &Project) {
         let Some(data_dir) = self.options.path.parent() else {
             return;
         };
@@ -1325,7 +1325,7 @@ impl Projects {
         self.update_with_replay(patch).map(|(project, _)| project)
     }
 
-    pub(crate) fn update_with_replay(
+    pub fn update_with_replay(
         &self,
         mut patch: ProjectPatch,
     ) -> Result<(Project, bool), ProjectsError> {

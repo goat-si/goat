@@ -28,11 +28,11 @@ use goat2_contracts::ProjectCloneFailureReason;
 use super::clone::{CloneEffect, CloneError, FolderId, PinnedFolder, check_destination};
 use super::named::NAMED_PROJECTS_DIR_NAME;
 
-pub(crate) const CASE_INSENSITIVE_PATHS: bool = cfg!(any(target_os = "macos", windows));
+pub const CASE_INSENSITIVE_PATHS: bool = cfg!(any(target_os = "macos", windows));
 
 /// Protected credential/secret stores relative to `$HOME` that NO explicit allowed root or
 /// projects root may override.
-pub(crate) const DENIED_HOME_CREDENTIAL_STORES: &[(&str, &str)] = &[
+pub const DENIED_HOME_CREDENTIAL_STORES: &[(&str, &str)] = &[
     (".ssh", "SSH keys directory (~/.ssh)"),
     (".gnupg", "GnuPG keyring directory (~/.gnupg)"),
     (".aws", "AWS credentials directory (~/.aws)"),
@@ -70,7 +70,7 @@ pub(crate) const DENIED_HOME_CREDENTIAL_STORES: &[(&str, &str)] = &[
 ];
 
 /// Well-known GOAT host data directories relative to `$HOME`.
-pub(crate) const DENIED_HOME_GOAT_DATA_DIRS: &[(&str, &str)] = &[
+pub const DENIED_HOME_GOAT_DATA_DIRS: &[(&str, &str)] = &[
     (".goat", "GOAT host data directory (~/.goat)"),
     (".goat2", "GOAT host data directory (~/.goat2)"),
     (".goat2-dev", "GOAT host data directory (~/.goat2-dev)"),
@@ -106,7 +106,7 @@ impl ClonePathPolicy {
     }
 
     #[cfg(test)]
-    pub(crate) fn with_case_policy(mut self, insensitive: bool) -> Self {
+    pub fn with_case_policy(mut self, insensitive: bool) -> Self {
         self.insensitive = insensitive;
         self
     }
@@ -193,7 +193,7 @@ fn component_equal(a: &std::ffi::OsStr, b: &std::ffi::OsStr, insensitive: bool) 
     }
 }
 
-pub(crate) fn path_components_equal(a: &Path, b: &Path, insensitive: bool) -> bool {
+pub fn path_components_equal(a: &Path, b: &Path, insensitive: bool) -> bool {
     let a: Vec<_> = a.components().collect();
     let b: Vec<_> = b.components().collect();
     a.len() == b.len()
@@ -202,7 +202,7 @@ pub(crate) fn path_components_equal(a: &Path, b: &Path, insensitive: bool) -> bo
             .all(|(a, b)| component_equal(a.as_os_str(), b.as_os_str(), insensitive))
 }
 
-pub(crate) fn path_is_same_or_within(dest: &Path, root: &Path, insensitive: bool) -> bool {
+pub fn path_is_same_or_within(dest: &Path, root: &Path, insensitive: bool) -> bool {
     let mut d = dest.components();
     root.components().all(|r| {
         d.next()
@@ -210,7 +210,7 @@ pub(crate) fn path_is_same_or_within(dest: &Path, root: &Path, insensitive: bool
     })
 }
 
-pub(crate) fn path_is_strictly_within(dest: &Path, root: &Path, insensitive: bool) -> bool {
+pub fn path_is_strictly_within(dest: &Path, root: &Path, insensitive: bool) -> bool {
     path_is_same_or_within(dest, root, insensitive)
         && !path_components_equal(dest, root, insensitive)
 }
@@ -278,7 +278,7 @@ fn resolve_case_conflicting_existing_path(
     Ok(result)
 }
 
-pub(crate) fn canonicalize_for_policy(path: &Path, insensitive: bool) -> Result<PathBuf, String> {
+pub fn canonicalize_for_policy(path: &Path, insensitive: bool) -> Result<PathBuf, String> {
     let resolved =
         resolve_case_conflicting_existing_path(path, insensitive).map_err(|e| e.to_string())?;
     canonicalize_with_nonexistent_tail(&resolved)
@@ -450,7 +450,7 @@ pub fn validate_ws_clone_destination(
 }
 
 #[cfg(test)]
-pub(crate) fn validate_ws_clone_destination_with_policy(
+pub fn validate_ws_clone_destination_with_policy(
     raw: &str,
     home: Option<&Path>,
     allowed_roots: &[PathBuf],
@@ -478,7 +478,7 @@ pub fn validate_ws_clone_destination_with_policy_struct(
     Ok(dest)
 }
 
-pub(crate) fn validate_clone_path_with_policy_struct(
+pub fn validate_clone_path_with_policy_struct(
     raw: &str,
     policy: &ClonePathPolicy,
 ) -> Result<PathBuf, CloneError> {
@@ -508,7 +508,7 @@ pub(crate) fn validate_clone_path_with_policy_struct(
 }
 
 /// Result of preparing a pinned private staging directory for a clone beneath its allowed root.
-pub(crate) struct PinnedDestination {
+pub struct PinnedDestination {
     pub folder: PinnedFolder,
     pub id: Option<FolderId>,
     pub real_path: PathBuf,
@@ -523,7 +523,7 @@ pub(crate) struct PinnedDestination {
 ///
 /// `git clone` runs strictly inside the private staging directory and is atomically published into
 /// the destination only after `git` succeeds.
-pub(crate) fn open_pinned_destination(
+pub fn open_pinned_destination(
     destination: &Path,
     policy: &ClonePathPolicy,
 ) -> Result<PinnedDestination, CloneError> {

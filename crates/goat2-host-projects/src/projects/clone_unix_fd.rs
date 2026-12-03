@@ -126,7 +126,7 @@ pub(super) fn rename_noreplace_at(
 /// Remove a freshly created empty directory strictly relative to `parent_fd` using
 /// `unlinkat(AT_REMOVEDIR)`. Never follows symlinks, never removes non-empty directories, and
 /// verifies `(dev, ino)` first when `expected_id` is supplied.
-pub(crate) fn rollback_empty_created_leaf_unix(
+pub fn rollback_empty_created_leaf_unix(
     parent_fd: &OwnedFd,
     leaf_name: &OsStr,
     expected_id: Option<FolderId>,
