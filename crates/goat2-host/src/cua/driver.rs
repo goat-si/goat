@@ -900,6 +900,10 @@ impl Drop for ProcessGroup {
 }
 
 impl CuaDriver {
+    /// The macOS helper owns the native cursor when this driver was launched through it.
+    pub fn helper_owns_overlay(&self) -> bool {
+        self.helper.is_some()
+    }
     /// Write `manifest_text` to the private state dir, start the driver and check its version.
     pub async fn start(launch: &DriverLaunch, manifest_text: &str) -> Result<Self, CuaError> {
         Self::start_with_callbacks(launch, manifest_text, None).await
@@ -1058,7 +1062,7 @@ impl CuaDriver {
                             cb(super::leases::EMERGENCY_STOP_ESC_REASON.to_owned());
                         }
                         if let Some(seq) = msg.get("ack").and_then(Value::as_u64) {
-                            let ok = msg.get("ok").and_then(Value::as_bool).unwrap_or(true);
+                            let ok = msg.get("ok").and_then(Value::as_bool).unwrap_or(false);
                             let reason =
                                 msg.get("reason").and_then(Value::as_str).map(str::to_owned);
                             if let Some(waiter) = acks_reader
@@ -1200,7 +1204,11 @@ impl CuaDriver {
         timeout: Duration,
     ) -> OverlayHideOutcome {
         let Some(tx) = self.overlay_tx.as_ref() else {
-            return OverlayHideOutcome::NoChannel;
+            return if self.helper.is_some() {
+                OverlayHideOutcome::ChannelClosed
+            } else {
+                OverlayHideOutcome::NoChannel
+            };
         };
         let seq = self
             .overlay_seq
@@ -2399,6 +2407,10 @@ def fd3_loop():
             os.write(3, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
         elif mode == "fail":
             os.write(3, (json.dumps({{"ack": seq, "ok": False, "reason": "panel_failed"}}) + "\n").encode())
+        elif mode == "missing":
+            os.write(3, (json.dumps({{"ack": seq}}) + "\n").encode())
+        elif mode == "malformed":
+            os.write(3, (json.dumps({{"ack": seq, "ok": "true"}}) + "\n").encode())
         elif mode == "emit_human":
             # Send GOATCUA1-tagged event (must be filtered) then real keyboard event.
             os.write(3, (json.dumps({{"humanInput": {{"source": "pointer", "ageMs": 5, "userData": {tag}}}}}) + "\n").encode())
@@ -2446,7 +2458,7 @@ for raw in sys.stdin:
         let manifest_text = manifest::capability_manifest(&[], Some(&["check_permissions"]));
         let seen_human = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen_clone = seen_human.clone();
-        let driver = CuaDriver::start_with_driver_callbacks(
+        let mut driver = CuaDriver::start_with_driver_callbacks(
             &launch,
             &manifest_text,
             DriverCallbacks {
@@ -2480,6 +2492,17 @@ for raw in sys.stdin:
                 .await,
             OverlayHideOutcome::Unconfirmed(Some("panel_failed".into()))
         );
+        for mode in ["missing", "malformed"] {
+            assert_eq!(
+                driver
+                    .send_overlay_and_wait(
+                        json!({"op": "hide", "mode": mode}),
+                        Duration::from_secs(2)
+                    )
+                    .await,
+                OverlayHideOutcome::Unconfirmed(None)
+            );
+        }
         assert_eq!(
             driver
                 .send_overlay_and_wait(
@@ -2522,6 +2545,20 @@ for raw in sys.stdin:
                 )
                 .await,
             OverlayHideOutcome::ChannelClosed
+        );
+        driver.overlay_tx = None;
+        assert_eq!(
+            driver
+                .send_overlay_and_wait(json!({"op": "hide"}), Duration::from_secs(1))
+                .await,
+            OverlayHideOutcome::ChannelClosed
+        );
+        driver.helper = None;
+        assert_eq!(
+            driver
+                .send_overlay_and_wait(json!({"op": "hide"}), Duration::from_secs(1))
+                .await,
+            OverlayHideOutcome::NoChannel
         );
         driver.shutdown().await;
     }

@@ -85,7 +85,17 @@ enum HelperSafety {
   /// The window server lists kCGWindowIsOnscreen only for windows on screen now; a minimized
   /// window or one on another Space has no such key. The overlay draws only over those.
   static func isOnScreen(_ info: [String: Any]) -> Bool {
-    info[kCGWindowIsOnscreen as String] as? Bool == true
+    windowVisibility(info) == true
+  }
+
+  /// A missing record or malformed value cannot confirm that a panel is hidden.
+  static func windowVisibility(_ info: [String: Any]?) -> Bool? {
+    guard let info else { return nil }
+    guard let value = info[kCGWindowIsOnscreen as String] else { return false }
+    guard let number = value as? NSNumber,
+      CFGetTypeID(number) == CFBooleanGetTypeID()
+    else { return nil }
+    return number.boolValue
   }
 
   static let sessionSecureInputPidKey = "kCGSSessionSecureInputPID"

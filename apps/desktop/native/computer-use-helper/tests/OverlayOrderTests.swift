@@ -18,6 +18,16 @@ struct OverlayOrderTests {
     {
       OverlayListedWindow(windowId: id, pid: pid, layer: layer, width: size, height: size)
     }
+    check("cursor point accepts window fractions", OverlayCursorProtocol.point(["x": 0.25, "y": 1.0]) == CGPoint(x: 0.25, y: 1))
+    check("cursor point rejects missing coordinates", OverlayCursorProtocol.point(["x": 0.5]) == nil)
+    check("cursor point rejects out of bounds", OverlayCursorProtocol.point(["x": -0.1, "y": 0.5]) == nil)
+    check("cursor point rejects nonfinite values", OverlayCursorProtocol.point(["x": Double.nan, "y": 0.5]) == nil)
+    check("cursor point rejects boolean coordinates", OverlayCursorProtocol.point(["x": true, "y": 0.5]) == nil)
+    check("cursor null clears", OverlayCursorProtocol.point(NSNull()) == nil)
+    let cursorRect = CGRect(x: 12, y: 12, width: 200, height: 100)
+    check("cursor top left maps to Cocoa top left", OverlayCursorProtocol.location(CGPoint(x: 0, y: 0), in: cursorRect) == CGPoint(x: 12, y: 112))
+    check("cursor bottom right maps to Cocoa bottom right", OverlayCursorProtocol.location(CGPoint(x: 1, y: 1), in: cursorRect) == CGPoint(x: 212, y: 12))
+    check("cursor follows target dimensions", OverlayCursorProtocol.location(CGPoint(x: 0.25, y: 0.75), in: cursorRect) == CGPoint(x: 62, y: 37))
     let own = 99
     func raises(_ target: CGWindowID, frontmost: Int?, _ windows: [OverlayListedWindow]) -> Bool {
       OverlayOrder.raisesToFront(target: target, frontmostPid: frontmost, ownPid: own, windows: windows)
@@ -139,6 +149,12 @@ struct OverlayOrderTests {
         maxPolls: 4,
         sleep: { _ in sleeps += 1 })
       check("hide sync stops after bounded polls if panel stays visible", !timedOut && sleeps == 4)
+    }
+    do {
+      let unknown: Bool? = nil
+      let confirmed = OverlayHideSync.waitUntilHidden(
+        isStillVisible: { unknown ?? true }, maxPolls: 4, sleep: { _ in })
+      check("persistent unknown visibility never confirms hiding", !confirmed)
     }
     do {
       var sleeps = 0

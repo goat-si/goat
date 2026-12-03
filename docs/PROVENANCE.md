@@ -3808,3 +3808,11 @@ Thread-scoped workspace files adapt v1 `components/files/FileBrowserPanel.tsx`, 
 | GOAT 2 | GOAT 1 source | Treatment |
 |---|---|---|
 | `crates/goat2-host/src/cua/audit_log.rs` | `apps/server/src/maintenance/MaintenanceAudit.ts:51-82`, `apps/server/src/cua/ComputerUseHistory.ts:44-57` @ `916b5ccc1b2` | New size-based rotation and single-writer lock around the adapted synced JSONL writer. v1 history prunes by 30 days; this separate safety audit uses four 8 MiB retained generations plus an 8 MiB active file, so heavy activity can shorten the retention window. The conversation history is stored separately and does not read this file. |
+
+## Computer-use helper cursor protocol and capture guard
+
+The optional normalized `point: {fx, fy}` in the helper's `show` command follows v1
+`apps/desktop/native/computer-use-helper/Overlay.swift:173-186,250-258` @ `916b5ccc1b2`.
+GOAT 2 validates the coordinates but does not yet render or forward them. The explicit
+hide confirmation and refusal before capture are GOAT 2 safety additions; v1's helper
+acknowledged after an AppKit transaction (`Overlay.swift:397-401` at the same commit).

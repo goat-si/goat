@@ -5,12 +5,29 @@
 // The overlay is a normal-level window ordered directly above the agent's target window, so any
 // window covering the target also covers its border. Pattern from Cua Driver's cursor overlay
 // (trycua/cua, MIT: platform-macos/src/cursor/overlay.rs, dispatch_pin_above). Cursor rendering
-// is owned exclusively by cua-driver's native overlay (theme goat.default); this helper draws
-// only the window border.
+// and cursor are drawn by the helper within the target's bounds.
 
 import CoreGraphics
 import Darwin
 import Foundation
+
+/// Optional cursor position in target-window fractions, with the origin at its top left.
+/// Reject malformed and out-of-window positions rather than drawing at an invented location.
+enum OverlayCursorProtocol {
+  static func point(_ value: Any?) -> CGPoint? {
+    guard let point = value as? [String: Any],
+      let x = point["x"] as? NSNumber, let y = point["y"] as? NSNumber,
+      CFGetTypeID(x) != CFBooleanGetTypeID(), CFGetTypeID(y) != CFBooleanGetTypeID(),
+      x.doubleValue.isFinite, y.doubleValue.isFinite,
+      (0...1).contains(x.doubleValue), (0...1).contains(y.doubleValue)
+    else { return nil }
+    return CGPoint(x: x.doubleValue, y: y.doubleValue)
+  }
+
+  static func location(_ point: CGPoint, in rect: CGRect) -> CGPoint {
+    CGPoint(x: rect.minX + point.x * rect.width, y: rect.minY + (1 - point.y) * rect.height)
+  }
+}
 
 /// One on-screen window as CGWindowListCopyWindowInfo reports it, front to back.
 struct OverlayListedWindow: Equatable {
