@@ -24,6 +24,8 @@ import {
   getComposerDraftSnapshot,
 } from "../../state/use-composer-drafts";
 import { findSideChat, parseSideChatCommand } from "./sideChatCommand";
+import { isRemoteMachineThread } from "../fleet/threadMachine";
+import { useSafeGT } from "../../i18n/safeGT";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 
 const pendingSideChats = new Map<
@@ -124,6 +126,7 @@ function rememberPendingSideChat(
 }
 
 export function useSideChatCommand() {
+  const gt = useSafeGT();
   const fork = useAtomCommand(threadEnvironment.forkAsSideChat, { reportFailure: false });
   const create = useAtomCommand(threadEnvironment.create, { reportFailure: false });
   const start = useAtomCommand(threadEnvironment.startTurn, { reportFailure: false });
@@ -142,6 +145,15 @@ export function useSideChatCommand() {
     const command = parseSideChatCommand(input.text);
     if (command === null) return false;
     const { thread } = input;
+    if (isRemoteMachineThread(thread)) {
+      Dialog.alert(
+        "Side chat unavailable",
+        gt("Manage this thread on {machine}.", {
+          machine: thread.source?.remoteMachine?.name ?? gt("the remote Mac"),
+        }),
+      );
+      return true;
+    }
     if (busy.current) return true;
     if (
       !input.connected ||

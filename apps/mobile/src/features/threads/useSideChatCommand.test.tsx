@@ -60,6 +60,53 @@ vi.mock("./useOpenLinkedThread", () => ({ useOpenLinkedThread: () => test.open }
 
 import { useSideChatCommand } from "./useSideChatCommand";
 
+it("refuses a side chat on a remote thread before creating anything locally", async () => {
+  test.allowed = true;
+  test.fork
+    .mockReset()
+    .mockResolvedValue(AsyncResult.failure(Cause.fail(new Error("unsupported"))));
+  test.create
+    .mockReset()
+    .mockResolvedValue({ _tag: "Success", value: { sequence: 10, threadId: "host-side" } });
+  test.start.mockReset().mockResolvedValue({ _tag: "Success" });
+  test.alert.mockReset();
+  let send: ReturnType<typeof useSideChatCommand> | undefined;
+  function Harness() {
+    const command = useSideChatCommand();
+    useLayoutEffect(() => {
+      send = command;
+    }, [command]);
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  await act(async () => root.render(<Harness />));
+  await act(async () => {
+    await send?.({
+      thread: {
+        id: "goat2-remote:studio:thread",
+        environmentId: "env",
+        title: "Parent",
+        source: { remoteMachine: { nodeId: "studio", name: "Studio Mac" } },
+        latestRun: {},
+        lineage: { relationshipToParent: "fork" },
+        sideChatOf: null,
+      } as never,
+      threadKey: "env:remote",
+      text: "/side question",
+      connected: true,
+      hasAttachmentsOrContext: false,
+    });
+  });
+  expect(test.fork).not.toHaveBeenCalled();
+  expect(test.create).not.toHaveBeenCalled();
+  expect(test.start).not.toHaveBeenCalled();
+  expect(test.alert).toHaveBeenCalledWith(
+    "Side chat unavailable",
+    "Manage this thread on Studio Mac.",
+  );
+  await act(async () => root.unmount());
+});
+
 it.each([false, true])("sends and opens the host-created side chat (fork attempted: %s)", async (hasRun) => {
   test.shells = [];
   test.allowed = true;

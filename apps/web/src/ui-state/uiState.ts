@@ -18,6 +18,8 @@ export interface UiState {
   panelOpen: boolean;
   /** Worker thread open in the right panel (bot mode). */
   panelThreadId: string | null;
+  /** Thread shown alongside a bot conversation. */
+  splitThreadId?: string | null;
   /** Thread open in thread mode. */
   threadId: string | null;
   /** Native agent open in the main column, scoped to its parent thread. */

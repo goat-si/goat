@@ -20,13 +20,17 @@ export function ThreadHeader(
     readonly onToggleInspector: () => void;
     readonly onOpenGitInspector: () => void;
     readonly onOpenFilesInspector: () => void;
+    readonly remoteManagementReason?: string | null;
   },
 ) {
   const goBack = useWorkspaceBackNavigation();
   const { layout, panes, toggleAuxiliaryPane, composerKeyboardActive } =
     useAdaptiveWorkspaceLayout();
   const { onOpenTerminal, onMergeBack } = props.gitControls;
-  const native = useThreadHeaderOptions(props);
+  const native = useThreadHeaderOptions({
+    ...props,
+    subtitle: props.subtitle,
+  });
   const history = useThreadHistoryMenu(
     EnvironmentId.make(props.gitControls.environmentId),
     ThreadId.make(props.gitControls.threadId),
@@ -35,15 +39,19 @@ export function ThreadHeader(
     environmentId: EnvironmentId.make(props.gitControls.environmentId),
     threadId: ThreadId.make(props.gitControls.threadId),
   });
-  const historyActions = props.draft
-    ? []
-    : [
-        ...history.actions.map((action) => ({
-          ...action,
-          onPress: () => history.select(action.id),
-        })),
-        ...follow.actions.map((action) => ({ ...action, onPress: () => follow.select(action.id) })),
-      ];
+  const historyActions =
+    props.draft || props.remoteManagementReason
+      ? []
+      : [
+          ...history.actions.map((action) => ({
+            ...action,
+            onPress: () => history.select(action.id),
+          })),
+          ...follow.actions.map((action) => ({
+            ...action,
+            onPress: () => follow.select(action.id),
+          })),
+        ];
   const historyMenu = {
     title: "Thread actions",
     icon: "ellipsis" as const,
@@ -51,6 +59,7 @@ export function ThreadHeader(
   };
   const options = {
     ...native.options,
+    unstable_headerSubtitle: native.options.unstable_headerSubtitle,
     unstable_headerRightItems: () => [
       ...native.rightHeaderItems,
       ...(historyActions.length
@@ -138,6 +147,7 @@ export function ThreadHeader(
         options={options}
         optionsVersion={[
           native.optionsVersion,
+          props.remoteManagementReason,
           historyActions.length,
           history.select,
           follow.select,

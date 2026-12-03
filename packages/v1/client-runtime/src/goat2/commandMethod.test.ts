@@ -159,6 +159,18 @@ describe("GOAT 2 command methods", () => {
     expect(result.sent).toEqual([expect.objectContaining({ type: "send_input", mode: "steer" })]);
   });
 
+  it("refuses fork, merge back and side chat that name a remote thread before sending", async () => {
+    const remoteId = tid("goat2-remote:peer-1:thread-1");
+    const result = await run(scoped((host, wire) => Effect.gen(function* () {
+      const fork = yield* Effect.flip(dispatchGoat2Command(wire, { ...created, type: "thread.fork", commandId: cid("remote-fork"), sourceThreadId: remoteId, targetThreadId: tid("new"), sourcePoint: { type: "latest_stable" } } as Parameters<typeof dispatchGoat2Command>[1]));
+      const merge = yield* Effect.flip(dispatchGoat2Command(wire, { type: "thread.merge_back", commandId: cid("remote-merge"), sourceThreadId: remoteId, targetThreadId: tid("local"), sourcePoint: { type: "latest_stable" } } as Parameters<typeof dispatchGoat2Command>[1]));
+      return { fork, merge, sent: host.sent };
+    })));
+    expect(String((result.fork as Error).message)).toContain("unavailable on a remote thread");
+    expect(String((result.merge as Error).message)).toContain("unavailable on a remote thread");
+    expect(result.sent).toEqual([]);
+  });
+
   it("refuses an answer with attached files instead of resolving it with the text alone", async () => {
     const result = await run(scoped((host, wire) => Effect.gen(function* () {
       const error = yield* Effect.flip(dispatchGoat2Command(wire, {

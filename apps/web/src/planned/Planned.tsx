@@ -3,6 +3,11 @@
 import type { El } from "../paper/parts.tsx";
 import { PLANNED, plannedTooltip, type PlannedId } from "./registry.ts";
 
+/** Props for a control that is unavailable and should not be exposed. */
+export function hiddenProps(id: string): El {
+  return { "data-goat2-hidden-control": id, "aria-hidden": true, tabIndex: -1 };
+}
+
 /** Props for a board control that is a shell: disabled, described, does nothing. */
 export function plannedProps(id: PlannedId): El {
   return {

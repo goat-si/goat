@@ -26,6 +26,8 @@ import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import { useServerConfigs } from "../../state/entities";
 import { useEnvironmentScope } from "../../state/session";
 import { ThreadSwipeable } from "../home/thread-swipe-actions";
+import { isRemoteMachineThread } from "../fleet/threadMachine";
+import { useSafeGT } from "../../i18n/safeGT";
 import type { ArchivedThreadGroup, ArchivedThreadSortOrder } from "./archivedThreadList";
 import { SettingsScreenContent } from "../settings/components/SettingsScreen";
 
@@ -185,6 +187,8 @@ function ArchivedThreadRow(props: {
   readonly thread: EnvironmentThreadShell;
 }) {
   const { width: windowWidth } = useWindowDimensions();
+  const gt = useSafeGT();
+  const remoteThread = isRemoteMachineThread(props.thread);
   const cardColor = useUniwindTheme()["--color-grouped-card"];
   const canOperateThread = useEnvironmentScope(
     props.thread.environmentId,
@@ -234,6 +238,13 @@ function ArchivedThreadRow(props: {
             </Text>
           </View>
         ) : null}
+        {remoteThread ? (
+          <Text className="text-xs text-foreground-muted">
+            {gt("Manage this thread on {machine}.", {
+              machine: props.thread.source.remoteMachine?.name ?? gt("the remote Mac"),
+            })}
+          </Text>
+        ) : null}
       </View>
     </View>
   );
@@ -244,7 +255,7 @@ function ArchivedThreadRow(props: {
     borderBottomRightRadius: props.isLast ? 20 : 0,
     overflow: "hidden" as const,
   };
-  if (!canOperateThread) return <View style={containerStyle}>{rowContent}</View>;
+  if (!canOperateThread || remoteThread) return <View style={containerStyle}>{rowContent}</View>;
 
   return (
     <ThreadSwipeable

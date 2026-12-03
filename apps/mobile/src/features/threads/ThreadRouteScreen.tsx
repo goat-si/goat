@@ -64,6 +64,7 @@ import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { useSelectedThreadDetailState } from "../../state/use-thread-detail";
 import { useThreadSelection } from "../../state/use-thread-selection";
 import { isRemoteMachineThread } from "../fleet/threadMachine";
+import { useSafeGT } from "../../i18n/safeGT";
 import { GitActionProgressOverlay } from "./GitActionProgressOverlay";
 import {
   buildTerminalMenuSessions,
@@ -308,6 +309,7 @@ function ThreadRouteContent(
     readonly selectedThreadDetailState: ReturnType<typeof useSelectedThreadDetailState>;
   },
 ) {
+  const gt = useSafeGT();
   const { themeVariables } = useAppearancePreferences();
   const headerColor = themeVariables["--color-header"];
   const { fileInspector, layout, panes, showAuxiliaryPane, toggleAuxiliaryPane } =
@@ -342,6 +344,11 @@ function ThreadRouteContent(
   const { selectedThreadCwd } = useSelectedThreadWorktree();
   // Terminal, files and project scripts address the paired host, never the remote machine that owns the thread.
   const remoteThread = selectedThread !== null && isRemoteMachineThread(selectedThread);
+  const remoteManagementReason = remoteThread
+    ? gt("Manage this thread on {machine}.", {
+        machine: selectedThread?.source.remoteMachine?.name ?? gt("the remote Mac"),
+      })
+    : null;
   const composer = useThreadComposerState();
   const gitState = useSelectedThreadGitState({ enabled: auxiliaryQueriesEnabled });
   const gitActions = useSelectedThreadGitActions({ enabled: auxiliaryQueriesEnabled });
@@ -493,7 +500,9 @@ function ThreadRouteContent(
   const usesNativeHeaderGlass = NATIVE_LIQUID_GLASS_SUPPORTED;
   const headerSubtitle = [
     selectedThreadProject?.title ?? null,
-    selectedThread?.source?.remoteMachine?.name ?? selectedEnvironmentConnection?.environmentLabel ?? null,
+    selectedThread?.source?.remoteMachine?.name ??
+      selectedEnvironmentConnection?.environmentLabel ??
+      null,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -828,7 +837,7 @@ function ThreadRouteContent(
       fileInspector.supported && selectedThreadCwd !== null ? handleOpenFilesInspector : undefined,
     onOpenGitInspector: fileInspector.supported ? handleOpenGitInspector : undefined,
     onMergeBack:
-      mergeBackTargetThreadId !== null && mergeBackRun !== null
+      !remoteThread && mergeBackTargetThreadId !== null && mergeBackRun !== null
         ? () => void handleMergeBack()
         : undefined,
     currentBranch: selectedThread?.branch ?? null,
@@ -840,12 +849,13 @@ function ThreadRouteContent(
       (canReadTerminal || canOperateTerminal),
     canOperateTerminal,
     canOpenFiles: !remoteThread && Boolean(selectedThreadProject?.workspaceRoot),
-    projectScripts: selectedThreadProject && !remoteThread
-      ? resolveProjectScripts(
-          routeEnvironmentRuntime?.serverConfig?.settings ?? DEFAULT_SERVER_SETTINGS,
-          selectedThreadProject,
-        )
-      : [],
+    projectScripts:
+      selectedThreadProject && !remoteThread
+        ? resolveProjectScripts(
+            routeEnvironmentRuntime?.serverConfig?.settings ?? DEFAULT_SERVER_SETTINGS,
+            selectedThreadProject,
+          )
+        : [],
     terminalSessions: terminalMenuSessions,
     showDirectFileControl: layout.usesSplitView,
     onOpenTerminal: handleOpenTerminal,
@@ -1076,14 +1086,15 @@ function ThreadRouteContent(
           props.inspectorPresentation ? null : (
             <ThreadHeader
               title={selectedThread.title}
-              subtitle={threadSyncLabel ?? headerSubtitle}
+              subtitle={threadSyncLabel ?? remoteManagementReason ?? headerSubtitle}
               headerColor={headerColor}
               usesNativeHeaderGlass={usesNativeHeaderGlass}
-              localWorkspaceAvailable={composer.cloudState.showLocalWorkspace}
+              localWorkspaceAvailable={!remoteThread && composer.cloudState.showLocalWorkspace}
+              remoteManagementReason={remoteManagementReason}
               gitControls={threadGitControlProps}
-              hasThreadCwd={selectedThreadCwd !== null}
+              hasThreadCwd={!remoteThread && selectedThreadCwd !== null}
               hasWorkspaceRoot={Boolean(selectedThreadProject?.workspaceRoot)}
-              fileInspectorSupported={fileInspector.supported}
+              fileInspectorSupported={!remoteThread && fileInspector.supported}
               inspectorMode={inspectorMode}
               onToggleInspector={handleToggleInspector}
               onOpenGitInspector={handleOpenGitInspector}
@@ -1178,7 +1189,7 @@ function ThreadRouteContent(
         onRemoveDraftImage={composer.onRemoveDraftImage}
         serverConfig={serverConfig}
         onStopThread={awaitingBootstrapTurn ? handleCancelWorktreeSetup : handleStopThread}
-        onResumeQueue={composer.canResume ? handleResumeQueue : null}
+        onResumeQueue={!remoteThread && composer.canResume ? handleResumeQueue : null}
         onSendMessage={composer.onSendMessage}
         onReconnectEnvironment={handleReconnectEnvironment}
         onRetryLoad={handleRetryLoad}

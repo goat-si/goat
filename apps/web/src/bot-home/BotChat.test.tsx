@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
-import { createElement, act, type ReactNode } from "react";
+import { createElement, act, Suspense, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BotChat } from "../App.tsx";
 import { WorkerPanel } from "./WorkerPanel.tsx";
+import { ThreadColumn } from "../threads/ThreadMode.tsx";
+import { SplitThreadPane } from "./SplitThreadPane.tsx";
+import { requestToggleModelPicker } from "../ui-state/v1ShortcutsDispatch.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { ProvidersProvider } from "../providers/context.tsx";
 import { HostClient } from "../host/client.ts";
@@ -135,6 +138,61 @@ function mount(client: HostClient, node: ReactNode) {
 }
 
 describe("BotChat V1ThreadTimeline upgrade & WorkerPanel markdown", () => {
+  it("reopens a suspended split pane with a working composer", async () => {
+    const client = new HostClient(new TestTransport(), { outbox: memoryStorage(), cache: null, demo: null });
+    const card = makeCard("t-suspense", { kind: "user", status: "idle" });
+    let release!: () => void;
+    let pending = true;
+    const gate = new Promise<void>((resolve) => { release = () => { pending = false; resolve(); }; });
+    function Gate({ active }: { active: boolean }) {
+      if (active && pending) throw gate;
+      return null;
+    }
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      const [suspended, setSuspended] = useState(false);
+      return <><button onClick={() => setOpen(true)}>Open split</button><button onClick={() => setSuspended(true)}>Suspend</button>{open && <Suspense fallback={<p>Loading</p>}>
+        <SplitThreadPane threadId={card.id} cards={{ [card.id]: card }} onClose={vi.fn()} onOpen={vi.fn()} onOpenComputerUseSettings={vi.fn()} />
+        <Gate active={suspended} />
+      </Suspense>}</>;
+    }
+    const host = mount(client, <Harness />);
+    await act(async () => { host.querySelector("button")!.click(); });
+    expect(host.querySelector('[data-split-thread-pane] [data-testid="composer-editor"]')).not.toBeNull();
+    await act(async () => { host.querySelectorAll("button")[1]!.click(); });
+    expect(host.textContent).toContain("Loading");
+    await act(async () => { release(); await gate; });
+    expect(host.querySelector('[data-split-thread-pane] [data-testid="composer-editor"]')).not.toBeNull();
+    expect(host.textContent).not.toContain("editor view is not available");
+  });
+  it("routes the model shortcut to the focused bot or split composer", async () => {
+    const transport = new TestTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const card = makeCard("t-bot-1");
+    const split = makeCard("t-split", { kind: "user", title: "Split" });
+    const bot: BotRowData = { botId: "main", name: "GOAT", purpose: "", role: "main", face: { shape: "squircle", color: "goat", goat: true }, threadId: card.id, card, state: "working", line: "", updatedAt: card.updatedAt };
+    const host = mount(client, <><div data-bot-test=""><BotChat bot={bot} onOpenTask={vi.fn()} /></div><div data-split-thread-pane=""><ThreadColumn card={split} onStarted={vi.fn()} splitPane /></div></>);
+    const botArea = host.querySelector<HTMLElement>("[data-bot-test]")!;
+    const splitArea = host.querySelector<HTMLElement>("[data-split-thread-pane]")!;
+    const botInput = botArea.querySelector<HTMLElement>('[data-testid="composer-editor"]')!;
+    const splitInput = splitArea.querySelector<HTMLElement>('[data-testid="composer-editor"]')!;
+    await act(async () => { splitInput.focus(); requestToggleModelPicker(); });
+    expect(splitArea.querySelector('[data-model-chip] button[aria-expanded="true"]')).not.toBeNull();
+    expect(botArea.querySelector('[data-model-chip] button[aria-expanded="true"]')).toBeNull();
+    await act(async () => { requestToggleModelPicker(); });
+    await act(async () => { botInput.focus(); requestToggleModelPicker(); });
+    expect(botArea.querySelector('[data-model-chip] button[aria-expanded="true"]')).not.toBeNull();
+    expect(splitArea.querySelector('[data-model-chip] button[aria-expanded="true"]')).toBeNull();
+  });
+  it("keeps a side chat's parent-aware composer controls inside Split", async () => {
+    const transport = new TestTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const parent = makeCard("t-parent", { kind: "user", status: "idle" });
+    const side = makeCard("t-side", { kind: "user", sideChatOf: parent.id, status: "idle" });
+    const host = mount(client, <SplitThreadPane threadId={side.id} cards={{ [parent.id]: parent, [side.id]: side }} onClose={vi.fn()} onOpen={vi.fn()} onOpenComputerUseSettings={vi.fn()} />);
+    await act(async () => {});
+    expect(host.querySelector("[data-send-to-main]")).not.toBeNull();
+  });
   it("mounts V1ThreadTimeline inside a scoped [data-v1] boundary, shows Stop, queued banner, work items, and context ring", async () => {
     const transport = new TestTransport();
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });

@@ -1,4 +1,5 @@
 import { mobileComposerDraftIsLocal } from "./composerLocalCommand";
+import { isRemoteMachineThread } from "../fleet/threadMachine";
 import { COMPOSER_ATTACHMENT_ENTERING } from "./composerVisualConstants";
 export { COMPOSER_COLLAPSED_CHROME } from "./composerVisualConstants";
 import { composerAttachmentUploadKey } from "../../lib/composerAttachmentUploadQueue";
@@ -339,7 +340,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     selectedProviderStatus,
     serverConfig: props.serverConfig,
     hasThread: !props.isDraft,
-    offersSideChat: props.canOperateThread && queuedEdit === null,
+    offersSideChat:
+      !isRemoteMachineThread(props.selectedThread) && props.canOperateThread && queuedEdit === null,
     offersFork: composerFork.offersFork,
     reservesFork: composerFork.interceptsFork,
     onFork: composerFork.startFork,

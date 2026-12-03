@@ -574,6 +574,38 @@ describe("Browser profileId wiring across previewStateStore, V1ThreadRightPanel,
     expect(readGoat2ThreadBrowser(ref).tabs["agent-clean"]).toBeUndefined();
     for (const id of protectedIds) expect(readGoat2ThreadBrowser(ref).tabs[id]).toBeDefined();
   });
+  it("closes unprotected background agent tabs when an idle thread is archived via host subscription", async () => {
+    let snapshot = { state: { cards: { [THREAD]: { status: "idle", activeRunId: undefined as never, archivedAt: null as string | null } } } };
+    const subscribers = new Set<() => void>();
+    const client = { getSnapshot: () => snapshot, subscribe: (fn: () => void) => { subscribers.add(fn); return () => subscribers.delete(fn); },
+      subscribeAgentCursor: () => () => undefined, setDocumentHidden: () => undefined, watchSettings: () => () => undefined };
+    const row = document.createElement("div"); document.body.append(row); const root = createRoot(row);
+    cleanups.push(() => { act(() => root.unmount()); row.remove(); });
+    await act(async () => root.render(<HostProvider value={{ client: client as never, now: () => new Date(), desktop: true, build: null }}><V1Boundary><Goat2BrowserHost /></V1Boundary></HostProvider>));
+    await act(async () => {
+      for (const listener of agentListeners) {
+        listener({ action: "open", threadKey: `${ref.environmentId}:${ref.threadId}`, tabId: "agent-archived", url: "https://example.test/" } as never);
+      }
+    });
+    const runtime = goat2RuntimeTabId(ref, "agent-archived");
+    await act(async () => {
+      for (const listener of stateListeners) {
+        listener(runtime, { tabId: runtime, webContentsId: 42, navStatus: { kind: "Idle" }, canGoBack: false, canGoForward: false, zoomFactor: 1, pictureInPicture: false, colorScheme: "system", audioMuted: false, audible: false, controller: "none", capturing: false, unresponsive: false, updatedAt: new Date().toISOString() } as never);
+      }
+    });
+    // Non-transition host notification keeps the tab open.
+    await act(async () => {
+      snapshot = { state: { cards: { [THREAD]: { status: "idle", activeRunId: undefined as never, archivedAt: null } } } };
+      for (const fn of subscribers) fn();
+    });
+    expect(readGoat2ThreadBrowser(ref).tabs["agent-archived"]).toBeDefined();
+    // Archiving transitions archivedAt null -> timestamp and closes the background agent tab.
+    await act(async () => {
+      snapshot = { state: { cards: { [THREAD]: { status: "idle", activeRunId: undefined as never, archivedAt: new Date().toISOString() } } } };
+      for (const fn of subscribers) fn();
+    });
+    expect(readGoat2ThreadBrowser(ref).tabs["agent-archived"]).toBeUndefined();
+  });
   it("retains the mounted webview until the reserved cleanup finishes", async () => {
     vi.useFakeTimers();
     const now = Date.now();

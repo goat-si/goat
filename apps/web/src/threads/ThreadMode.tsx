@@ -862,10 +862,11 @@ export async function executeReturnToBotAction(args: {
  * area until the first message. A main thread's column takes "/side" (onSideCommand: false keeps the draft, as while
  * another side chat is still starting) and shows a refused side chat start or close (notice).
  */
-export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings, sideChatOf, empty, onSideCommand, notice, hidden, composerAreaRef }: {
+export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings, sideChatOf, empty, onSideCommand, notice, hidden, composerAreaRef, splitPane }: {
   card: ThreadCard | null; cards?: Readonly<Record<string, ThreadCard>>; onStarted: (id: string) => void; onOpenComputerUseSettings?: () => void; sideChatOf?: ThreadCard; empty?: ReactNode;
   onSideCommand?: (prompt: string) => boolean; notice?: { readonly text: string; readonly dismiss: () => void } | null;
   hidden?: boolean;
+  splitPane?: boolean;
   /** The banners and composer below the timeline: one box the terminal drawer measures (v1's composer overlay). */
   composerAreaRef?: (element: HTMLDivElement | null) => void;
 }) {
@@ -1238,11 +1239,16 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
   useEffect(() => {
     if (hidden) return;
     return subscribeModelPickerToggle(({ inSideChat }) => {
+      if (splitPane) {
+        if (!document.activeElement?.closest("[data-split-thread-pane]")) return false;
+        setModelPickerNonce((n) => n + 1);
+        return true;
+      }
       if (Boolean(sideChatOf) !== inSideChat) return false;
       setModelPickerNonce((n) => n + 1);
       return true;
     });
-  }, [sideChatOf, hidden]);
+  }, [sideChatOf, hidden, splitPane]);
   const activeProviderDriver =
     providerEntries?.find((p) => p.instanceId === displayedSelection.instanceId)?.driver ?? null;
   const engineSelection = card?.engine.modelSelection ?? displayedSelection;

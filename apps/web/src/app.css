@@ -426,3 +426,6 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
   outline: 2px solid var(--goat2-focus-ring);
   outline-offset: 2px;
 }
+[data-goat2-hidden-control] {
+  display: none !important;
+}

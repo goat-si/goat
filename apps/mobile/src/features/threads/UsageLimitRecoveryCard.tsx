@@ -1,4 +1,5 @@
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
+import { isRemoteMachineThread } from "../fleet/threadMachine";
 import { Button } from "../../components/ui/Button";
 import { limitRecoveryOwnsSnooze } from "@goat/client-runtime/state/thread-execution";
 import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
@@ -35,6 +36,7 @@ export function UsageLimitRecoveryCard({
   const [error, setError] = useState<string | null>(null);
   const resetAt = thread.runtime?.usageLimitResetAt ?? null;
   const canSchedule =
+    !isRemoteMachineThread(thread) &&
     thread.settledOverride !== "settled" &&
     !thread.hasPendingApprovals &&
     !thread.hasPendingUserInput &&

@@ -608,5 +608,7 @@
   "f08f4745e624fe6b": "Could not queue the restore. Please try again.",
   "6f73c105173ddaeb": "Could not restore the file. Open Memory settings to try again.",
   "ce5d4a400a68b860": "Could not restore this file. Please try again.",
-  "d12f191a8addc390": "GOAT closed before the restore of {name} was confirmed. Check {machine} and remove it again if needed."
+  "d12f191a8addc390": "GOAT closed before the restore of {name} was confirmed. Check {machine} and remove it again if needed.",
+  "158a612888ad43e7": "Manage this thread on {machine}.",
+  "e842d28eda80d6ec": "the remote Mac"
 }
