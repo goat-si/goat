@@ -147,7 +147,7 @@ class ScriptedHost implements Transport {
   private cbs = new Set<(frame: HostFrame) => void>();
   failRoot = false;
   refuseWatch = false;
-  threadScope = false;
+  threadScope = true;
   writeFrames: Array<Extract<ClientFrame, { type: "workspace_write_file" }>> = [];
   entries: Array<{ path: string; kind: "file" | "directory" }> = [{ path: "a.txt", kind: "file" }];
   files = new Map<string, string>();
@@ -196,6 +196,7 @@ class ScriptedHost implements Transport {
               value: {
                 workspaceFile: {
                   relativePath: frame.relativePath,
+                  ...(this.threadScope && frame.threadId ? { workspaceBindingToken: "test-binding" } : {}),
                   contents: file,
                   byteLength: file.length,
                   truncated: false,
@@ -495,9 +496,15 @@ it.each([false, true])("saves a thread file with capability %s", async (supporte
   await expect.poll(() => findEditor(viewer()) !== null, { timeout: 10_000 }).toBe(true);
   await userEvent.click(findEditor(viewer())!);
   await userEvent.keyboard("{End}x");
-  await expect.poll(() => host.writeFrames.length, { timeout: 10_000 }).toBeGreaterThan(0);
-  expect(host.writeFrames[0]?.threadId).toBe(supported ? threadRef.threadId : undefined);
-  expect(host.writeFrames[0]).not.toHaveProperty("machine");
+  if (supported) {
+    await expect.poll(() => host.writeFrames.length, { timeout: 10_000 }).toBeGreaterThan(0);
+    expect(host.writeFrames[0]?.threadId).toBe(threadRef.threadId);
+    expect(host.writeFrames[0]?.workspaceBindingToken).toBe("test-binding");
+    expect(host.writeFrames[0]).not.toHaveProperty("machine");
+  } else {
+    await expect.poll(() => box.textContent?.includes("Save failed. Your unsaved edits are kept."), { timeout: 10_000 }).toBe(true);
+    expect(host.writeFrames).toHaveLength(0);
+  }
 });
 
 it("keeps typing in the viewer: an edit stays focused through autosave and every key is saved (S14 f1)", async () => {

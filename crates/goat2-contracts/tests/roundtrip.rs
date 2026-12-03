@@ -868,6 +868,22 @@ fn workspace_file_thread_scope_roundtrips_and_rejects_null_and_unknown_fields() 
 }
 
 #[test]
+fn workspace_write_binding_token_is_optional_bounded_and_nonnull() {
+    let frame = serde_json::json!({"type":"workspace_write_file", "threadId":"thread-1",
+        "reqId":"r", "clientRequestId":"c", "cwd":"/w", "relativePath":"a", "contents":"x"});
+    assert!(serde_json::from_value::<ClientFrame>(frame.clone()).is_ok());
+    let mut with_token = frame.clone();
+    with_token["workspaceBindingToken"] = "token".into();
+    let decoded: ClientFrame = serde_json::from_value(with_token.clone()).unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), with_token);
+    for value in [serde_json::Value::Null, "".into(), "x".repeat(257).into()] {
+        let mut invalid = frame.clone();
+        invalid["workspaceBindingToken"] = value;
+        assert!(serde_json::from_value::<ClientFrame>(invalid).is_err());
+    }
+}
+
+#[test]
 fn workspace_write_thread_and_machine_are_closed_optional_fields() {
     let frame = serde_json::json!({"type":"workspace_write_file", "threadId":"thread-1", "reqId":"r", "clientRequestId":"c",
         "cwd":"/project", "machine":{"nodeId":"node-1", "name":"Node"},

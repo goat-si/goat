@@ -647,33 +647,6 @@ fn set_aside_sentence(set_aside_path: &Path) -> String {
     )
 }
 
-fn move_leftovers_aside(worktree_path: &Path) -> Result<PathBuf, String> {
-    let parent = worktree_path
-        .parent()
-        .ok_or_else(|| "worktree path has no parent directory".to_string())?;
-    let base = worktree_path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "worktree".into());
-    let stamp = chrono::Utc::now().format("%Y-%m-%dT%H-%M-%SZ");
-    let suffix = &uuid::Uuid::new_v4().simple().to_string()[..6];
-    let target = parent.join(format!("{base}-set-aside-{stamp}-{suffix}"));
-    std::fs::rename(worktree_path, &target).map_err(|e| {
-        format!(
-            "GOAT couldn't move the leftover folder at {} aside: {e}",
-            worktree_path.display()
-        )
-    })?;
-    Ok(target)
-}
-
-fn put_back_set_aside(worktree_path: &Path, set_aside_path: &Path) -> bool {
-    if worktree_path.exists() && std::fs::remove_dir(worktree_path).is_err() {
-        return false;
-    }
-    std::fs::rename(set_aside_path, worktree_path).is_ok()
-}
-
 // ---------------------------------------------------------------------------
 // Git helpers & Snapshot application/verification (v1 restoreSnapshot.ts)
 // ---------------------------------------------------------------------------
@@ -2122,6 +2095,36 @@ async fn restore_in_place(
         ));
     }
 
+    if inspect_folder_contents(&loaded.worktree_path) == FolderContents::Leftovers {
+        return Err(RestoreError::passing(
+            RestoreErrorKind::VerifyFailed,
+            "The worktree contains leftovers without a verified checkout. Move them aside before restoring.",
+        ));
+    }
+    // Commit a fresh workspace generation under the slot lock before restoring in place.
+    let expected = crate::store::card_cursor(&current);
+    let workspace = current.workspace.clone().ok_or_else(|| {
+        RestoreError::passing(
+            RestoreErrorKind::Busy,
+            "The thread's worktree changed. Try again when it is idle.",
+        )
+    })?;
+    match host.append_if(thread_id, &expected, vec![workspace_changed(workspace)]) {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            return Err(RestoreError::passing(
+                RestoreErrorKind::Busy,
+                "The thread's worktree changed. Try again when it is idle.",
+            ));
+        }
+        Err(_) => {
+            return Err(RestoreError::passing(
+                RestoreErrorKind::Unavailable,
+                "The workspace binding could not be updated.",
+            ));
+        }
+    }
+
     let git = Git::default();
     let data_dir = host.inner.opts.data_dir.clone();
 
@@ -2143,14 +2146,13 @@ async fn restore_in_place(
     // next turn spawns fresh in the restored directory rather than a deleted inode.
     stop_idle_session(host, thread_id).await?;
 
-    // Set aside leftover directories (node_modules / .next) if present without .git.
-    let mut aside_path: Option<PathBuf> = None;
+    // Recheck after stopping the idle session; never promote leftovers into a checkout.
     let mut archived_path: Option<PathBuf> = None;
     if inspect_folder_contents(&loaded.worktree_path) == FolderContents::Leftovers {
-        aside_path = Some(
-            move_leftovers_aside(&loaded.worktree_path)
-                .map_err(|e| RestoreError::failed(RestoreErrorKind::GitFailed, e))?,
-        );
+        return Err(RestoreError::passing(
+            RestoreErrorKind::VerifyFailed,
+            "The worktree contains leftovers without a verified checkout. Move them aside before restoring.",
+        ));
     }
 
     let outcome = restore_folder(
@@ -2166,12 +2168,7 @@ async fn restore_in_place(
     let (restored_from, head_sha, async_setup, setup_status) = match outcome {
         Ok(ok) => ok,
         Err(mut err) => {
-            if let Some(aside) = aside_path.as_deref()
-                && put_back_set_aside(&loaded.worktree_path, aside)
-            {
-                aside_path = None;
-            }
-            let notes: Vec<String> = [aside_path.as_deref(), archived_path.as_deref()]
+            let notes: Vec<String> = [archived_path.as_deref()]
                 .into_iter()
                 .flatten()
                 .map(set_aside_sentence)

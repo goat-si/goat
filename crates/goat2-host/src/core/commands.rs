@@ -4087,8 +4087,14 @@ async fn execute_0(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             contents,
             expected_version,
             text_format,
+            workspace_binding_token,
             ..
         } => {
+            if workspace_binding_token.is_none() {
+                return Err(crate::files::file_io::FileFailure::WorkspaceBindingInvalid
+                    .to_command_error()
+                    .into());
+            }
             if let Some(machine) = machine.as_ref() {
                 let local = crate::mcp::remote_dispatch::local_device_id(host).await;
                 if local.as_deref() != Some(machine.node_id.as_str()) {
@@ -4132,73 +4138,72 @@ async fn execute_0(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     "The thread workspace changed; reopen the file before saving.",
                 ));
             }
-            #[cfg(unix)]
-            let held_worktree = if card
-                .workspace
-                .as_ref()
-                .is_some_and(|w| w.worktree_path.is_some())
-            {
-                let path = std::path::Path::new(&cwd);
-                let parent = path
-                    .parent()
-                    .and_then(|p| std::fs::canonicalize(p).ok())
-                    .ok_or_else(|| {
-                        Refused::passing(
-                            Reason::NotAvailable,
-                            "The thread workspace is unavailable.",
-                        )
-                    })?;
-                let name = path.file_name().ok_or_else(|| {
-                    Refused::passing(Reason::NotAvailable, "The thread workspace is unavailable.")
-                })?;
-                let named = parent.join(name);
-                Some((
-                    crate::files::anchored::open_root(&named).map_err(|_| {
-                        Refused::passing(
-                            Reason::NotAvailable,
-                            "The thread workspace is unavailable.",
-                        )
-                    })?,
-                    named,
-                ))
-            } else {
-                None
-            };
-            #[cfg(not(unix))]
-            if card
-                .workspace
-                .as_ref()
-                .is_some_and(|w| w.worktree_path.is_some())
-                && std::fs::symlink_metadata(&cwd).is_ok_and(|m| m.file_type().is_symlink())
-            {
+            if cfg!(not(unix)) {
                 return Err(Refused::passing(
                     Reason::NotAvailable,
                     "The thread workspace is unavailable.",
                 ));
             }
+            #[cfg(unix)]
+            let authorized_root = crate::files::binding::authorize(&card, &cwd)
+                .await
+                .map_err(|_| {
+                    Refused::passing(Reason::NotAvailable, "The thread workspace is unavailable.")
+                })?;
+            #[cfg(unix)]
+            let secret = host.inner.terminal_token_secret;
             let written = tokio::task::spawn_blocking(move || {
+                let root_path = crate::files::paths::lexical_root(&cwd)
+                    .ok_or(crate::files::file_io::FileFailure::WorkspacePathOutsideRoot)?;
+                let (target_path, _) =
+                    crate::files::paths::resolve_within_root(&root_path, &relative_path)
+                        .ok_or(crate::files::file_io::FileFailure::WorkspacePathOutsideRoot)?;
+                let _target_lease = crate::worktree::lease::try_share(&target_path)
+                    .map_err(|_| crate::files::file_io::FileFailure::OperationFailed)?;
                 if !crate::files::file_io::known_workspace(&cwd, &[std::path::PathBuf::from(&cwd)])
                 {
                     return Err(crate::files::file_io::FileFailure::WorkspacePathOutsideRoot);
                 }
                 #[cfg(unix)]
-                let written = if let Some((root, root_path)) = held_worktree.as_ref() {
-                    crate::files::file_io::write_in_held_root(
+                let written = {
+                    let root = &authorized_root.root;
+                    let _lease = &authorized_root.lease;
+                    let identity = crate::files::anchored::identity_of(root)
+                        .map_err(|_| crate::files::file_io::FileFailure::OperationFailed)?;
+                    let fence = |publish: &mut dyn FnMut() -> Result<
+                        (),
+                        crate::files::file_io::FileFailure,
+                    >| {
+                        let mut result = None;
+                        let mut under_lock = |_: &ThreadCard, generation: &str| {
+                            let actual = crate::files::binding::token(
+                                &secret, &thread_id, generation, identity,
+                            );
+                            result = Some(
+                                if workspace_binding_token.as_deref().is_some_and(|expected| {
+                                    crate::files::binding::matches(expected, &actual)
+                                }) {
+                                    publish()
+                                } else {
+                                    Err(crate::files::file_io::FileFailure::WorkspaceBindingInvalid)
+                                },
+                            );
+                        };
+                        store
+                            .with_workspace_locked(&thread_id, &mut under_lock)
+                            .map_err(|_| crate::files::file_io::FileFailure::OperationFailed)?;
+                        result.unwrap_or(Err(
+                            crate::files::file_io::FileFailure::WorkspaceBindingInvalid,
+                        ))
+                    };
+                    crate::files::file_io::write_authorized(
                         cwd.as_str(),
                         &relative_path,
                         &contents,
                         expected_version.as_deref(),
                         text_format.as_ref(),
-                        root,
-                        root_path,
-                    )
-                } else {
-                    crate::files::file_io::write(
-                        cwd.as_str(),
-                        &relative_path,
-                        &contents,
-                        expected_version.as_deref(),
-                        text_format.as_ref(),
+                        (root, &authorized_root.root_path),
+                        &fence,
                     )
                 };
                 #[cfg(not(unix))]
@@ -7738,6 +7743,19 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
 
 #[async_trait]
 impl WsHost for Host {
+    fn workspace_binding_token(
+        &self,
+        thread: &ThreadId,
+        generation: &str,
+        identity: (u64, u64),
+    ) -> Option<String> {
+        Some(crate::files::binding::token(
+            &self.inner.terminal_token_secret,
+            thread,
+            generation,
+            identity,
+        ))
+    }
     fn reconcile_remote_card_holds(&self, links: &Arc<crate::pen_links::PenLinks>) {
         self.inner.remote_dispatch.reconcile_card_holds(links);
     }
@@ -9197,11 +9215,28 @@ mod dedupe_tests {
             node_id: "local-node".into(),
             name: "Local".into(),
         });
+        #[cfg(unix)]
+        let binding = {
+            let root =
+                crate::files::anchored::open_root(&std::fs::canonicalize(&repo).unwrap()).unwrap();
+            let identity = crate::files::anchored::identity_of(&root).unwrap();
+            let mut token = None;
+            host.store()
+                .with_workspace_locked(&local, &mut |_, generation| {
+                    token = host.workspace_binding_token(&local, generation, identity);
+                })
+                .unwrap();
+            token.unwrap()
+        };
         let save = |key: &str, thread: Option<&str>, machine: Option<&str>| {
             let mut frame = serde_json::json!({"type":"workspace_write_file", "reqId":"r",
                 "clientRequestId":key, "cwd":repo.to_str().unwrap(), "relativePath":"file.txt", "contents":key});
             if let Some(thread) = thread {
                 frame["threadId"] = thread.into();
+            }
+            #[cfg(unix)]
+            {
+                frame["workspaceBindingToken"] = binding.clone().into();
             }
             if let Some(machine) = machine {
                 frame["machine"] = serde_json::json!({"nodeId":machine, "name":"Other"});
@@ -9220,10 +9255,13 @@ mod dedupe_tests {
             .await
             .unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), b"local-write");
-        host.command(save("project-write", None, None))
-            .await
-            .unwrap();
-        assert_eq!(std::fs::read(&file).unwrap(), b"project-write");
+        assert!(
+            serde_json::from_value::<Command>(serde_json::json!({
+                "type":"workspace_write_file", "reqId":"r", "clientRequestId":"project-write",
+                "cwd":repo.to_str().unwrap(), "relativePath":"file.txt", "contents":"project-write"
+            }))
+            .is_err()
+        );
         std::fs::write(&file, b"changed\n").unwrap();
         let frame = |key: &str, thread: Option<&str>| {
             let mut value = serde_json::json!({

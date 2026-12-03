@@ -387,7 +387,11 @@ threadId: ThreadId,
 /**
  * The thread's machine; omitted for the current host.
  */
-machine?: MachineRef, relativePath: string, contents: string, expectedVersion?: string, textFormat?: WorkspaceTextFormat, } | { "type": "native_app_icon_url", reqId: string, clientRequestId: string, app: NativeAppIconRef, } | { "type": "workspace_asset_url", reqId: string, clientRequestId: string, cwd: string, relativePath: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_git_status", reqId: string, clientRequestId: string, cwd: string, } | { "type": "workspace_search_entries", reqId: string, clientRequestId: string, input: ProjectSearchEntriesInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_search_contents", reqId: string, clientRequestId: string, input: ProjectSearchContentsInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "subscribe_workspace", subId: string, cwd: string, directories: Array<string>, } | { "type": "pong", at: string, } | { "type": "send_input", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, text: string, mode: InputModeKnown,
+machine?: MachineRef, relativePath: string, contents: string,
+/**
+ * Binding returned by the scoped read that opened this editor.
+ */
+workspaceBindingToken?: string, expectedVersion?: string, textFormat?: WorkspaceTextFormat, } | { "type": "native_app_icon_url", reqId: string, clientRequestId: string, app: NativeAppIconRef, } | { "type": "workspace_asset_url", reqId: string, clientRequestId: string, cwd: string, relativePath: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_git_status", reqId: string, clientRequestId: string, cwd: string, } | { "type": "workspace_search_entries", reqId: string, clientRequestId: string, input: ProjectSearchEntriesInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_search_contents", reqId: string, clientRequestId: string, input: ProjectSearchContentsInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "subscribe_workspace", subId: string, cwd: string, directories: Array<string>, } | { "type": "pong", at: string, } | { "type": "send_input", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, text: string, mode: InputModeKnown,
 /**
  * Attachments to send with the text. One uploaded through `create_attachment_upload_url`
  * (C5-36) is named by `{type, id: attachmentId, name, mimeType, sizeBytes}`; `blob` may be

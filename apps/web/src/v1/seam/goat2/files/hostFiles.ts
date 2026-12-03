@@ -64,6 +64,7 @@ const FAILURES = new Set<string>([
   "changed_on_disk",
   "deleted_on_disk",
   "unsupported_text_format",
+  "workspace_binding_invalid",
   "operation_failed",
 ]);
 
@@ -120,6 +121,7 @@ export async function writeWorkspaceFile(input: {
   readonly cwd: string;
   readonly relativePath: string;
   readonly contents: string;
+  readonly workspaceBindingToken?: string;
   readonly expectedVersion?: string;
   readonly textFormat?: ProjectTextFormat;
 } & WorkspaceFileScope): Promise<ProjectWriteFileResult> {
@@ -130,6 +132,11 @@ export async function writeWorkspaceFile(input: {
       cwd: input.cwd,
       relativePath: input.relativePath,
       failure: "workspace_path_outside_root",
+    });
+  }
+  if (!input.workspaceBindingToken) {
+    throw new ProjectWriteFileError({
+      cwd: input.cwd, relativePath: input.relativePath, failure: "workspace_binding_invalid",
     });
   }
   const answer = await connected().workspaceWriteFile(input);

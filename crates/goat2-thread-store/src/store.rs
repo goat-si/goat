@@ -292,6 +292,7 @@ enum Health {
 }
 
 struct Slot {
+    workspace_generation: String,
     id: ThreadId,
     dir: PathBuf,
     card: ThreadCard,
@@ -1201,6 +1202,7 @@ impl Store {
     fn new_slot(&self, id: ThreadId, mut card: ThreadCard, fold: Fold, health: Health) -> Slot {
         strip_wire_only(&mut card);
         Slot {
+            workspace_generation: uuid::Uuid::new_v4().to_string(),
             dir: self.thread_dir(&id),
             id,
             card,
@@ -1775,6 +1777,7 @@ impl Store {
         {
             let slot = &mut *slot;
             let card_seq = slot.card.card_seq;
+            slot.workspace_generation = uuid::Uuid::new_v4().to_string();
             slot.card = file.card;
             strip_wire_only(&mut slot.card);
             slot.card.card_seq = card_seq;
@@ -1877,6 +1880,7 @@ impl Store {
             match self.replay_folder(&slot.id)? {
                 Some((card, fold, health)) => {
                     let card_seq = slot.card.card_seq;
+                    slot.workspace_generation = uuid::Uuid::new_v4().to_string();
                     slot.card = card;
                     slot.card.card_seq = card_seq;
                     slot.fold = fold;
@@ -1944,6 +1948,7 @@ impl Store {
             };
             if let LogEvent::Checkpoint(cp) = &line.event {
                 let card_seq = slot.card.card_seq;
+                slot.workspace_generation = uuid::Uuid::new_v4().to_string();
                 slot.card = cp.card.clone();
                 strip_wire_only(&mut slot.card);
                 slot.card.card_seq = card_seq;
@@ -3232,6 +3237,9 @@ impl Store {
             a.updated_at = slot.card.updated_at.clone();
             a != slot.card
         };
+        if lines.iter().any(|line| matches!(&line.event, LogEvent::ThreadChanged(change) if change.workspace.is_some())) {
+            slot.workspace_generation = uuid::Uuid::new_v4().to_string();
+        }
         slot.card = card;
         slot.fold = fold_state;
         {
@@ -3356,6 +3364,42 @@ impl Store {
         }
         self.ensure_ready(&mut slot)?;
         Ok(Some(self.with_counts(slot.card.clone())))
+    }
+
+    /// Run a short synchronous publication step while workspace changes for this thread wait.
+    pub fn with_card_locked(
+        &self,
+        id: &ThreadId,
+        action: &mut dyn FnMut(&ThreadCard),
+    ) -> Result<bool> {
+        let Some(entry) = self.slot(id) else {
+            return Ok(false);
+        };
+        let mut slot = lock(&entry);
+        if slot.is_deleted() {
+            return Ok(false);
+        }
+        self.ensure_ready(&mut slot)?;
+        action(&slot.card);
+        Ok(true)
+    }
+
+    /// A process-local workspace generation, protected by the same lock as event folding.
+    pub fn with_workspace_locked(
+        &self,
+        id: &ThreadId,
+        action: &mut dyn FnMut(&ThreadCard, &str),
+    ) -> Result<bool> {
+        let Some(entry) = self.slot(id) else {
+            return Ok(false);
+        };
+        let mut slot = lock(&entry);
+        if slot.is_deleted() {
+            return Ok(false);
+        }
+        self.ensure_ready(&mut slot)?;
+        action(&slot.card, &slot.workspace_generation);
+        Ok(true)
     }
 
     /// Backfill `launched_by` onto a legacy top-level thread card whose `parent` and `launched_by`

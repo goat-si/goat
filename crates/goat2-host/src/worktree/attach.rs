@@ -14,6 +14,71 @@ use serde::Serialize;
 use super::directory::{is_managed_worktree_path, same_real_path};
 use super::git::{Git, GitCommandError, GitFailureReason};
 
+/// Verify the held checkout's `.git` pointer and the corresponding Git admin backlinks.
+#[cfg(unix)]
+pub(crate) fn linked_checkout_backlinks(
+    held: &std::os::fd::OwnedFd,
+    named: &Path,
+    common: &Path,
+) -> bool {
+    use std::io::Read;
+    let read = |mut file: std::fs::File| -> Option<String> {
+        let mut value = String::new();
+        file.by_ref().take(8193).read_to_string(&mut value).ok()?;
+        (value.len() <= 8192).then_some(value)
+    };
+    let Some(pointer) =
+        super::super::files::anchored::open_file_at(held, std::ffi::OsStr::new(".git"))
+            .ok()
+            .and_then(read)
+    else {
+        return false;
+    };
+    let Some(gitdir) = pointer.trim().strip_prefix("gitdir: ") else {
+        return false;
+    };
+    let admin = named.join(gitdir);
+    let Ok(admin) = std::fs::canonicalize(admin) else {
+        return false;
+    };
+    let Ok(common) = std::fs::canonicalize(common) else {
+        return false;
+    };
+    if admin.parent() != Some(common.join("worktrees").as_path()) {
+        return false;
+    }
+    let Ok(admin_fd) = super::super::files::anchored::open_root(&admin) else {
+        return false;
+    };
+    let read_admin = |name: &str| -> Option<String> {
+        read(
+            super::super::files::anchored::open_file_at(&admin_fd, std::ffi::OsStr::new(name))
+                .ok()?,
+        )
+    };
+    let Some(backlink) = read_admin("gitdir") else {
+        return false;
+    };
+    let Some(commondir) = read_admin("commondir") else {
+        return false;
+    };
+    let backlink = Path::new(backlink.trim());
+    let backlink = if backlink.is_absolute() {
+        backlink.to_path_buf()
+    } else {
+        admin.join(backlink)
+    };
+    let backlink_parent = backlink
+        .parent()
+        .and_then(|p| std::fs::canonicalize(p).ok());
+    backlink.file_name() == Some(std::ffi::OsStr::new(".git"))
+        && backlink_parent.as_deref() == Some(named)
+        && std::fs::canonicalize(admin.join(commondir.trim()))
+            .ok()
+            .as_deref()
+            == Some(common.as_path())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorktreePathCheck {

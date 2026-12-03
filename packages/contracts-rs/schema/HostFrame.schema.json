@@ -19206,6 +19206,12 @@
         "version": {
           "description": "Opaque, at most [crate::limits::WORKSPACE_FILE_VERSION_MAX_BYTES]: send it back as\n`expectedVersion` to save only if the file is unchanged. Present only when the whole file was\nread.",
           "type": "string"
+        },
+        "workspaceBindingToken": {
+          "description": "Opaque binding of a scoped read to its thread workspace; return it on save.",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
         }
       },
       "required": [

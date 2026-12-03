@@ -4885,6 +4885,223 @@ mod tool_output_seal_tests {
         .unwrap()
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn workspace_save_refuses_a_rebind_immediately_before_publication() {
+        use crate::api::WsHost;
+        use crate::files::file_io::publish_hook::{self, Stage};
+        use goat2_contracts::{FollowUpMode, ThreadCard, ThreadChanged, ThreadCreated, ThreadKind};
+
+        let data = tempfile::tempdir().unwrap();
+        let old = tempfile::tempdir().unwrap();
+        let new = tempfile::tempdir().unwrap();
+        let old = std::fs::canonicalize(old.path()).unwrap();
+        let new = std::fs::canonicalize(new.path()).unwrap();
+        let host = test_host(data.path());
+        let thread = ThreadId::new("publish-rebind");
+        let mut card: ThreadCard = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        ))
+        .unwrap();
+        card.engine.cwd = old.to_string_lossy().into_owned();
+        host.inner
+            .store
+            .create(
+                &thread,
+                ThreadCreated {
+                    kind: ThreadKind::User,
+                    title: "publication fence".into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine: card.engine,
+                    follow_up_mode: FollowUpMode::Steer,
+                },
+            )
+            .unwrap();
+        let workspace: goat2_contracts::ThreadWorkspace =
+            serde_json::from_value(serde_json::json!({
+                "mode":"local", "root":new, "worktreePath":null, "branch":null,
+                "baseRef":null, "managed":false, "preparation":null
+            }))
+            .unwrap();
+        let store = host.inner.store.clone();
+        use std::os::unix::fs::MetadataExt;
+        let metadata = std::fs::metadata(&old).unwrap();
+        let mut token = None;
+        store
+            .with_workspace_locked(&thread, &mut |_, generation| {
+                token = host.workspace_binding_token(
+                    &thread,
+                    generation,
+                    (metadata.dev(), metadata.ino()),
+                );
+            })
+            .unwrap();
+        let token = token.unwrap();
+        let changed_thread = thread.clone();
+        publish_hook::set(old.join("race.txt"), Stage::Before, move || {
+            store
+                .append(
+                    &changed_thread,
+                    vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                        workspace: Some(Some(workspace)),
+                        ..Default::default()
+                    }))],
+                )
+                .unwrap();
+        });
+        let result = host
+            .command(
+                serde_json::from_value(serde_json::json!({
+                    "type":"workspace_write_file", "reqId":"r-race", "clientRequestId":"k-race",
+                    "cwd":old, "threadId":thread, "relativePath":"race.txt", "contents":"new", "workspaceBindingToken": token
+                }))
+                .unwrap(),
+            )
+            .await;
+        assert!(result.is_err(), "a rebind before publication must refuse");
+        assert!(!old.join("race.txt").exists());
+        assert!(!new.join("race.txt").exists());
+        host.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn in_place_restore_invalidates_binding_and_leftovers_are_refused() {
+        use crate::api::WsHost;
+        use goat2_contracts::storage_cleanup::WorkspaceRestoreMode;
+        use goat2_contracts::{FollowUpMode, ThreadCard, ThreadCreated, ThreadKind};
+        use std::os::unix::fs::MetadataExt;
+
+        let data = tempfile::tempdir().unwrap();
+        let repo = data.path().join("repo");
+        let wt = data.path().join("worktrees/project/wt");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
+        let git = |args: &[&str]| {
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(&repo)
+                    .args(args)
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .unwrap()
+                    .success()
+            )
+        };
+        git(&["init"]);
+        git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "fixture",
+        ]);
+        git(&[
+            "worktree",
+            "add",
+            "-b",
+            "binding-test",
+            wt.to_str().unwrap(),
+        ]);
+        let wt = std::fs::canonicalize(wt).unwrap();
+        let host = test_host(data.path());
+        let make_thread = |id: &str, path: &std::path::Path| {
+            let mut card: ThreadCard = serde_json::from_str(include_str!(
+                "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+            ))
+            .unwrap();
+            card.engine.cwd = repo.to_string_lossy().into_owned();
+            let workspace = serde_json::from_value(serde_json::json!({"mode":"worktree", "root":repo,
+                "worktreePath":path, "branch":"binding-test", "baseRef":"main", "managed":true, "preparation":"ready"})).unwrap();
+            let id = ThreadId::new(id);
+            host.inner
+                .store
+                .create(
+                    &id,
+                    ThreadCreated {
+                        kind: ThreadKind::User,
+                        title: "restore".into(),
+                        project_id: None,
+                        bot_id: None,
+                        parent: None,
+                        launched_by: None,
+                        side_chat_of: None,
+                        forked_from: None,
+                        engine_ref: None,
+                        workspace: Some(workspace),
+                        client_request_id: None,
+                        request_hash: None,
+                        engine: card.engine,
+                        follow_up_mode: FollowUpMode::Steer,
+                    },
+                )
+                .unwrap();
+            id
+        };
+        let id = make_thread("restore-binding", &wt);
+        let metadata = std::fs::metadata(&wt).unwrap();
+        let mut token = None;
+        host.inner
+            .store
+            .with_workspace_locked(&id, &mut |_, generation| {
+                token =
+                    host.workspace_binding_token(&id, generation, (metadata.dev(), metadata.ino()));
+            })
+            .unwrap();
+        crate::worktree::restore::restore_thread_workspace(
+            &host,
+            &id,
+            WorkspaceRestoreMode::Restore,
+        )
+        .await
+        .unwrap();
+        let save = serde_json::from_value(
+            serde_json::json!({"type":"workspace_write_file", "reqId":"r",
+            "clientRequestId":"old-binding", "threadId":id, "cwd":wt, "relativePath":"after.txt",
+            "contents":"wrong", "workspaceBindingToken":token.unwrap()}),
+        )
+        .unwrap();
+        assert_eq!(
+            host.command(save).await.unwrap_err().reason,
+            "workspace_binding_invalid"
+        );
+        assert!(!wt.join("after.txt").exists());
+
+        let leftovers = data.path().join("worktrees/project/leftovers");
+        std::fs::create_dir_all(leftovers.join("node_modules")).unwrap();
+        std::fs::write(leftovers.join("node_modules/keep"), "keep").unwrap();
+        let leftover_id = make_thread("restore-leftovers", &leftovers);
+        let error = crate::worktree::restore::restore_thread_workspace(
+            &host,
+            &leftover_id,
+            WorkspaceRestoreMode::Restore,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error.kind,
+            crate::worktree::restore::RestoreErrorKind::VerifyFailed
+        );
+        assert_eq!(
+            std::fs::read_to_string(leftovers.join("node_modules/keep")).unwrap(),
+            "keep"
+        );
+        host.shutdown().await;
+    }
+
     fn completed(thread: &ThreadId, id: &str, body: TurnItemBody) -> LogEvent {
         let mut item = crate::engine::fake::assistant_item(thread, &ItemId::new(id), "turn", "x");
         item.body = body;
@@ -5524,6 +5741,7 @@ mod tool_output_seal_tests {
                         "clientRequestId": key,
                         "cwd": target,
                         "threadId": tid,
+                        "workspaceBindingToken": "invalid",
                         "relativePath": "a.txt",
                         "contents": "overwritten\n"
                     }))

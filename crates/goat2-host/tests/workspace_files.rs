@@ -47,9 +47,35 @@ fn thread_save(key: &str, cwd: &str, thread: &str, path: &str, contents: &str) -
     serde_json::from_value(
         serde_json::json!({"type":"workspace_write_file", "reqId":key,
         "clientRequestId":key, "cwd":cwd, "threadId":thread, "relativePath":path,
-        "contents":contents}),
+        "contents":contents, "workspaceBindingToken":"invalid"}),
     )
     .unwrap()
+}
+
+#[cfg(unix)]
+fn binding_for(host: &Host, thread: &str, root: &std::path::Path) -> String {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = std::fs::metadata(root).unwrap();
+    let identity = (metadata.dev(), metadata.ino());
+    let thread = goat2_contracts::ThreadId::new(thread);
+    let mut token = None;
+    host.store()
+        .with_workspace_locked(&thread, &mut |_, generation| {
+            token = host.workspace_binding_token(&thread, generation, identity);
+        })
+        .unwrap();
+    token.unwrap()
+}
+
+fn with_binding(frame: ClientFrame, token: &str) -> ClientFrame {
+    let mut value = serde_json::to_value(frame).unwrap();
+    value["workspaceBindingToken"] = token.into();
+    serde_json::from_value(value).unwrap()
+}
+
+#[cfg(not(unix))]
+fn binding_for(_: &Host, _: &str, _: &std::path::Path) -> String {
+    panic!("scoped workspace bindings are not implemented on this platform")
 }
 
 #[tokio::test]
@@ -97,9 +123,16 @@ async fn a_save_lands_only_in_a_workspace_a_thread_uses_and_honours_its_version(
         .unwrap();
     let thread = started.thread_id.unwrap().to_string();
 
+    #[cfg(unix)]
+    let binding = binding_for(&host, &thread, &cwd);
+
     let save_thread = |key: &str, contents: &str, version: Option<&str>| {
         let mut frame = serde_json::to_value(save(key, &cwd_str, contents, version)).unwrap();
         frame["threadId"] = thread.clone().into();
+        #[cfg(unix)]
+        {
+            frame["workspaceBindingToken"] = binding.clone().into();
+        }
         serde_json::from_value(frame).unwrap()
     };
 
@@ -524,6 +557,34 @@ async fn worktree_thread_authorizes_saves_only_in_its_worktree_not_main_checkout
     let data = tempfile::tempdir().unwrap();
     let main_repo = tempfile::tempdir().unwrap();
     let worktree = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .current_dir(main_repo.path())
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "git fixture setup failed");
+    };
+    git(&["init"]);
+    git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "fixture",
+    ]);
+    git(&[
+        "worktree",
+        "add",
+        "-b",
+        "goat2/bot-wt",
+        worktree.path().to_str().unwrap(),
+    ]);
     let main_path = std::fs::canonicalize(main_repo.path()).unwrap();
     let wt_path = std::fs::canonicalize(worktree.path()).unwrap();
     let main_str = main_path.to_str().unwrap().to_owned();
@@ -626,13 +687,14 @@ async fn worktree_thread_authorizes_saves_only_in_its_worktree_not_main_checkout
     .unwrap();
     host.start(&[]).await.unwrap();
 
-    // The worktree thread saves in its own checkout.
-    host.command(thread_save(
-        "k-main",
-        &wt_str,
-        "thr-bot-wt",
-        "notes/a.md",
-        "worktree",
+    let worktree_binding = binding_for(&host, "thr-bot-wt", &wt_path);
+    let root_binding = binding_for(&host, "thr-root", &main_path);
+    let rebound_binding = binding_for(&host, "thr-rebound", &wt_path);
+
+    // The worktree thread's write lands in its own checkout.
+    host.command(with_binding(
+        thread_save("k-main", &wt_str, "thr-bot-wt", "notes/a.md", "worktree"),
+        &worktree_binding,
     ))
     .await
     .unwrap();
@@ -641,12 +703,9 @@ async fn worktree_thread_authorizes_saves_only_in_its_worktree_not_main_checkout
         std::fs::read_to_string(wt_path.join("notes/a.md")).unwrap(),
         "worktree"
     );
-    host.command(thread_save(
-        "k-root",
-        &main_str,
-        "thr-root",
-        "root-only",
-        "root",
+    host.command(with_binding(
+        thread_save("k-root", &main_str, "thr-root", "root-only", "root"),
+        &root_binding,
     ))
     .await
     .unwrap();
@@ -658,12 +717,9 @@ async fn worktree_thread_authorizes_saves_only_in_its_worktree_not_main_checkout
 
     // The thread's worktree IS authorized.
     let ok = host
-        .command(thread_save(
-            "k-wt",
-            &wt_str,
-            "thr-bot-wt",
-            "notes/a.md",
-            "in worktree",
+        .command(with_binding(
+            thread_save("k-wt", &wt_str, "thr-bot-wt", "notes/a.md", "in worktree"),
+            &worktree_binding,
         ))
         .await
         .unwrap();
@@ -672,12 +728,9 @@ async fn worktree_thread_authorizes_saves_only_in_its_worktree_not_main_checkout
         "notes/a.md"
     );
     let escaped = host
-        .command(thread_save(
-            "k-escape",
-            &wt_str,
-            "thr-bot-wt",
-            "../outside",
-            "x",
+        .command(with_binding(
+            thread_save("k-escape", &wt_str, "thr-bot-wt", "../outside", "x"),
+            &worktree_binding,
         ))
         .await
         .unwrap_err();
@@ -717,52 +770,299 @@ async fn worktree_thread_authorizes_saves_only_in_its_worktree_not_main_checkout
         std::fs::read_to_string(wt_path.join("notes/a.md")).unwrap(),
         "in worktree"
     );
+    // Replacing the authorized checkout with a symlink must never redirect the save.
     #[cfg(unix)]
     {
+        use std::os::unix::fs::symlink;
         let moved = wt_path.with_extension("moved");
         std::fs::rename(&wt_path, &moved).unwrap();
-        std::os::unix::fs::symlink(&main_path, &wt_path).unwrap();
-        let result = host
-            .command(thread_save(
-                "replaced",
-                &wt_str,
-                "thr-bot-wt",
-                "redirect.txt",
-                "wrong",
+        symlink(&main_path, &wt_path).unwrap();
+        let redirected = host
+            .command(with_binding(
+                thread_save("redirect", &wt_str, "thr-bot-wt", "redirect.txt", "wrong"),
+                &worktree_binding,
             ))
             .await;
         std::fs::remove_file(&wt_path).unwrap();
         std::fs::rename(&moved, &wt_path).unwrap();
-        assert!(result.is_err(), "a substituted worktree must refuse");
+        assert!(redirected.is_err(), "replaced checkout must refuse");
         assert!(!main_path.join("redirect.txt").exists());
+
+        // A plain replacement directory still occupies Git's registered name but has no
+        // authenticated link to its worktree administration directory.
+        std::fs::rename(&wt_path, &moved).unwrap();
+        std::fs::create_dir(&wt_path).unwrap();
+        let replacement = host
+            .command(with_binding(
+                thread_save(
+                    "replacement",
+                    &wt_str,
+                    "thr-bot-wt",
+                    "replacement.txt",
+                    "wrong",
+                ),
+                &worktree_binding,
+            ))
+            .await;
+        let created = wt_path.join("replacement.txt").exists();
+        if created {
+            std::fs::remove_file(wt_path.join("replacement.txt")).unwrap();
+        }
+        std::fs::remove_dir(&wt_path).unwrap();
+        std::fs::rename(&moved, &wt_path).unwrap();
+        assert!(replacement.is_err(), "unlinked replacement must refuse");
+        assert!(!created);
+
+        // Even a copied .git pointer with valid admin backlinks has a different root identity.
+        let pointer = std::fs::read(wt_path.join(".git")).unwrap();
+        std::fs::rename(&wt_path, &moved).unwrap();
+        std::fs::create_dir(&wt_path).unwrap();
+        std::fs::write(wt_path.join(".git"), pointer).unwrap();
+        let counterfeit = host
+            .command(with_binding(
+                thread_save(
+                    "counterfeit-linked",
+                    &wt_str,
+                    "thr-bot-wt",
+                    "counterfeit.txt",
+                    "wrong",
+                ),
+                &worktree_binding,
+            ))
+            .await;
+        let counterfeit_written = wt_path.join("counterfeit.txt").exists();
+        if counterfeit_written {
+            std::fs::remove_file(wt_path.join("counterfeit.txt")).unwrap();
+        }
+        std::fs::remove_file(wt_path.join(".git")).unwrap();
+        std::fs::remove_dir(&wt_path).unwrap();
+        std::fs::rename(&moved, &wt_path).unwrap();
+        assert_eq!(counterfeit.unwrap_err().reason, "workspace_binding_invalid");
+        assert!(!counterfeit_written);
     }
-    let workspace = serde_json::from_value(serde_json::json!({"mode":"local", "root":main_str,
-        "worktreePath":null, "branch":null, "baseRef":null, "managed":false, "preparation":null}))
+    // A late request is tied to the workspace it was opened against, not a new binding.
+    let changed: goat2_contracts::ThreadWorkspace = serde_json::from_value(serde_json::json!({
+        "mode":"local", "root":main_str, "worktreePath":null, "branch":null,
+        "baseRef":null, "managed":false, "preparation":null
+    }))
     .unwrap();
     store
         .append(
             &goat2_contracts::ThreadId::new("thr-rebound"),
             vec![goat2_contracts::LogEvent::ThreadChanged(Box::new(
                 goat2_contracts::ThreadChanged {
-                    workspace: Some(Some(workspace)),
+                    workspace: Some(Some(changed)),
                     ..Default::default()
                 },
             ))],
         )
         .unwrap();
     let stale = host
-        .command(thread_save(
-            "stale",
-            &wt_str,
-            "thr-rebound",
-            "stale.txt",
-            "wrong",
+        .command(with_binding(
+            thread_save("stale", &wt_str, "thr-rebound", "stale.txt", "wrong"),
+            &rebound_binding,
         ))
         .await;
-    assert!(
-        stale.is_err(),
-        "a save for the previous workspace must refuse"
-    );
+    assert!(stale.is_err(), "stale binding must refuse");
     assert!(!main_path.join("stale.txt").exists());
+
     host.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn scoped_missing_read_token_refuses_missing_aba_and_other_host() {
+    use futures_util::{SinkExt, StreamExt};
+    use goat2_contracts::{
+        FollowUpMode, LogEvent, ThreadCard, ThreadChanged, ThreadCreated, ThreadId,
+    };
+    let data = tempfile::tempdir().unwrap();
+    let data2 = tempfile::tempdir().unwrap();
+    let root_a = tempfile::tempdir().unwrap();
+    let root_b = tempfile::tempdir().unwrap();
+    let a = std::fs::canonicalize(root_a.path()).unwrap();
+    let b = std::fs::canonicalize(root_b.path()).unwrap();
+    let id = ThreadId::new("binding-aba");
+    let start = |host: &Host| {
+        let mut card: ThreadCard = serde_json::from_str(include_str!(
+            "../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        ))
+        .unwrap();
+        card.engine.cwd = a.to_string_lossy().into_owned();
+        host.store()
+            .create(
+                &id,
+                ThreadCreated {
+                    kind: ThreadKind::User,
+                    title: "binding".into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine: card.engine,
+                    follow_up_mode: FollowUpMode::Steer,
+                },
+            )
+            .unwrap();
+    };
+    let host = Arc::new(host(data.path()).await);
+    start(&host);
+    let router = goat2_host::ws::router(host.clone() as Arc<dyn WsHost>);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token=ui-token"))
+        .await
+        .unwrap();
+    ws.send(tokio_tungstenite::tungstenite::Message::Text(
+        serde_json::json!({
+            "type":"workspace_read_file", "reqId":"read-binding", "clientRequestId":"read-binding",
+            "cwd":a, "threadId":id, "relativePath":"plan.md", "allowMissing":true
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let reply = loop {
+        let message = tokio::time::timeout(Duration::from_secs(10), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if let tokio_tungstenite::tungstenite::Message::Text(text) = message {
+            let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+            if value["reqId"] == "read-binding" {
+                break value;
+            }
+        }
+    };
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["value"]["workspaceFile"]["exists"], false);
+    let token = reply["value"]["workspaceFile"]["workspaceBindingToken"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let frame = |key: &str, binding: Option<&str>| {
+        let mut value = serde_json::json!({"type":"workspace_write_file", "reqId":key, "clientRequestId":key,
+            "cwd":a, "threadId":id, "relativePath":"plan.md", "contents":"saved"});
+        if let Some(binding) = binding {
+            value["workspaceBindingToken"] = binding.into();
+        }
+        serde_json::from_value(value).unwrap()
+    };
+    assert_eq!(
+        host.command(frame("missing-binding", None))
+            .await
+            .unwrap_err()
+            .reason,
+        "workspace_binding_invalid"
+    );
+    host.store()
+        .append(
+            &id,
+            vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                title: Some("unrelated change".into()),
+                ..Default::default()
+            }))],
+        )
+        .unwrap();
+    host.command(frame("good-binding", Some(&token)))
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(a.join("plan.md")).unwrap(), "saved");
+    // The same name with a different directory identity is not the workspace that was read.
+    let moved = a.with_extension("binding-original");
+    std::fs::rename(&a, &moved).unwrap();
+    std::fs::create_dir(&a).unwrap();
+    std::fs::write(a.join("plan.md"), "replacement").unwrap();
+    let counterfeit = host
+        .command(frame("counterfeit-binding", Some(&token)))
+        .await;
+    let replacement_bytes = std::fs::read_to_string(a.join("plan.md")).unwrap();
+    std::fs::remove_file(a.join("plan.md")).unwrap();
+    std::fs::remove_dir(&a).unwrap();
+    std::fs::rename(&moved, &a).unwrap();
+    assert_eq!(counterfeit.unwrap_err().reason, "workspace_binding_invalid");
+    assert_eq!(replacement_bytes, "replacement");
+    for root in [&b, &a] {
+        let workspace = serde_json::from_value(serde_json::json!({"mode":"local", "root":root,
+            "worktreePath":null, "branch":null, "baseRef":null, "managed":false, "preparation":null})).unwrap();
+        host.store()
+            .append(
+                &id,
+                vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                    workspace: Some(Some(workspace)),
+                    ..Default::default()
+                }))],
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        host.command(frame("aba-binding", Some(&token)))
+            .await
+            .unwrap_err()
+            .reason,
+        "workspace_binding_invalid"
+    );
+    ws.send(tokio_tungstenite::tungstenite::Message::Text(
+        serde_json::json!({
+            "type":"workspace_read_file", "reqId":"read-fresh", "clientRequestId":"read-fresh",
+            "cwd":a, "threadId":id, "relativePath":"plan.md"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let fresh_reply = loop {
+        let message = tokio::time::timeout(Duration::from_secs(10), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if let tokio_tungstenite::tungstenite::Message::Text(text) = message {
+            let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+            if value["reqId"] == "read-fresh" {
+                break value;
+            }
+        }
+    };
+    assert_eq!(fresh_reply["ok"], true, "{fresh_reply}");
+    let fresh = fresh_reply["value"]["workspaceFile"]["workspaceBindingToken"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let other = self::host(data2.path()).await;
+    start(&other);
+    assert_eq!(
+        other
+            .command(frame("other-host-binding", Some(&fresh)))
+            .await
+            .unwrap_err()
+            .reason,
+        "workspace_binding_invalid"
+    );
+    other.shutdown().await;
+    ws.close(None).await.unwrap();
+    server.abort();
+    host.shutdown().await;
+    drop(ws);
+    drop(host);
+    let restarted = self::host(data.path()).await;
+    assert_eq!(
+        restarted
+            .command(frame("restarted-binding", Some(&fresh)))
+            .await
+            .unwrap_err()
+            .reason,
+        "workspace_binding_invalid"
+    );
+    restarted.shutdown().await;
 }

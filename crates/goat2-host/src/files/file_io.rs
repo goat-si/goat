@@ -28,6 +28,7 @@ pub const READ_MAX_BYTES: u64 = limits::WORKSPACE_FILE_CONTENTS_MAX_BYTES as u64
 /// v1 `ProjectFileFailure` (packages/contracts/src/project.ts:482-491).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileFailure {
+    WorkspaceBindingInvalid,
     WorkspacePathOutsideRoot,
     ResolvedPathOutsideRoot,
     PathNotFile,
@@ -41,6 +42,7 @@ pub enum FileFailure {
 impl FileFailure {
     pub fn tag(self) -> &'static str {
         match self {
+            Self::WorkspaceBindingInvalid => "workspace_binding_invalid",
             Self::WorkspacePathOutsideRoot => "workspace_path_outside_root",
             Self::ResolvedPathOutsideRoot => "resolved_path_outside_root",
             Self::PathNotFile => "path_not_file",
@@ -55,6 +57,9 @@ impl FileFailure {
     /// A fixed sentence per failure: no path, no contents.
     fn message(self) -> &'static str {
         match self {
+            Self::WorkspaceBindingInvalid => {
+                "The workspace changed; reopen the file before saving."
+            }
             Self::WorkspacePathOutsideRoot => "The file is outside the workspace.",
             Self::ResolvedPathOutsideRoot => "The file resolves outside the workspace.",
             Self::PathNotFile => "The path is not a file.",
@@ -68,6 +73,7 @@ impl FileFailure {
 
     fn code(self) -> AgentSurfaceErrorCode {
         match self {
+            Self::WorkspaceBindingInvalid => AgentSurfaceErrorCode::FailedPrecondition,
             Self::WorkspacePathOutsideRoot | Self::ResolvedPathOutsideRoot => {
                 AgentSurfaceErrorCode::PermissionDenied
             }
@@ -93,10 +99,14 @@ impl FileFailure {
 
 type Outcome<T> = Result<T, FileFailure>;
 
-#[cfg(unix)]
-struct HeldWriteRoot<'a> {
-    fd: &'a std::os::fd::OwnedFd,
-    path: &'a Path,
+type PublicationFence<'a> = dyn Fn(&mut dyn FnMut() -> Outcome<()>) -> Outcome<()> + 'a;
+
+struct SaveAuthorization<'a> {
+    #[cfg(unix)]
+    root: &'a std::os::fd::OwnedFd,
+    #[cfg(unix)]
+    root_path: &'a Path,
+    fence: &'a PublicationFence<'a>,
 }
 
 fn failed<T>(_: impl std::fmt::Debug) -> Outcome<T> {
@@ -247,6 +257,7 @@ fn open_read(path: &Path) -> io::Result<File> {
 fn absent(relative: String) -> WorkspaceFile {
     WorkspaceFile {
         relative_path: relative,
+        workspace_binding_token: None,
         contents: String::new(),
         byte_length: 0,
         truncated: false,
@@ -255,6 +266,57 @@ fn absent(relative: String) -> WorkspaceFile {
         exists: Some(false),
         offset: None,
         next_offset: None,
+    }
+}
+
+/// Read from the already-authorized root; never reopen it by name.
+#[cfg(unix)]
+pub(crate) fn read_authorized(
+    cwd: &str,
+    root: (&std::os::fd::OwnedFd, &Path),
+    requested: &str,
+    allow_missing: bool,
+    range: Option<WorkspaceFileRange>,
+    internal: Option<&Path>,
+    budget: usize,
+) -> Outcome<WorkspaceFile> {
+    let (root, root_path) = root;
+    let named = paths::lexical_root(cwd).ok_or(FileFailure::WorkspacePathOutsideRoot)?;
+    let (absolute, relative) = paths::resolve_within_root(&named, requested)
+        .ok_or(FileFailure::WorkspacePathOutsideRoot)?;
+    let rel = absolute
+        .strip_prefix(&named)
+        .map_err(|_| FileFailure::WorkspacePathOutsideRoot)?;
+    if rel.as_os_str().is_empty() || in_git_folder(&absolute) {
+        return Err(FileFailure::ResolvedPathOutsideRoot);
+    }
+    let canonical_root = fs::canonicalize(&named).or_else(failed)?;
+    if canonical_root != root_path {
+        return Err(FileFailure::ResolvedPathOutsideRoot);
+    }
+    let now = super::anchored::open_root(&canonical_root).or_else(failed)?;
+    if !super::anchored::same_folder(root, &now).or_else(failed)? {
+        return Err(FileFailure::ResolvedPathOutsideRoot);
+    }
+    if internal_dir(internal)?
+        .as_ref()
+        .is_some_and(|data| internal_hit(data, &canonical_root.join(rel)))
+    {
+        return Err(FileFailure::WorkspacePathOutsideRoot);
+    }
+    let mut file = match super::anchored::open_file_in(root, rel) {
+        Ok(file) => file,
+        Err(e) if allow_missing && not_found(&e) => return Ok(absent(relative)),
+        Err(e) if not_found(&e) => return Err(FileFailure::DeletedOnDisk),
+        Err(_) => return Err(FileFailure::ResolvedPathOutsideRoot),
+    };
+    let metadata = file.metadata().or_else(failed)?;
+    if !metadata.is_file() {
+        return Err(FileFailure::PathNotFile);
+    }
+    match range {
+        None => read_whole(&mut file, metadata.len(), relative, budget),
+        Some(range) => read_page(&mut file, &metadata, range, relative, budget),
     }
 }
 
@@ -550,6 +612,7 @@ fn read_whole(
     let format = text_format(&contents, encoding, bom);
     Ok(WorkspaceFile {
         relative_path: relative,
+        workspace_binding_token: None,
         version: (!truncated).then(|| version_of(&bytes)),
         contents,
         byte_length: size,
@@ -761,6 +824,7 @@ fn read_page(
     };
     Ok(WorkspaceFile {
         relative_path: relative,
+        workspace_binding_token: None,
         version: (offset == 0 && eof && size <= READ_MAX_BYTES)
             .then(|| version_of(&bytes[..consumed])),
         text_format: Some(text_format(&contents, encoding, bom)),
@@ -1031,17 +1095,18 @@ pub fn write(
     )
 }
 
-/// Save using a worktree root held before the request's path was resolved.
+/// Save using the directory descriptor authorized before the caller checked Git registration.
 #[cfg(unix)]
-pub(crate) fn write_in_held_root(
+pub(crate) fn write_authorized(
     cwd: &str,
     requested: &str,
     contents: &str,
     expected_version: Option<&str>,
     format: Option<&WorkspaceTextFormat>,
-    root: &std::os::fd::OwnedFd,
-    root_path: &Path,
+    root: (&std::os::fd::OwnedFd, &Path),
+    fence: &PublicationFence<'_>,
 ) -> Outcome<WorkspaceFileWritten> {
+    let (root, root_path) = root;
     save(
         cwd,
         requested,
@@ -1049,9 +1114,10 @@ pub(crate) fn write_in_held_root(
         expected_version,
         format,
         false,
-        Some(HeldWriteRoot {
-            fd: root,
-            path: root_path,
+        Some(SaveAuthorization {
+            root,
+            root_path,
+            fence,
         }),
     )
 }
@@ -1076,14 +1142,13 @@ fn save(
     expected_version: Option<&str>,
     format: Option<&WorkspaceTextFormat>,
     create_only: bool,
-    #[cfg(unix)] authorized_root: Option<HeldWriteRoot<'_>>,
-    #[cfg(not(unix))] authorized_root: Option<&()>,
+    authorization: Option<SaveAuthorization<'_>>,
 ) -> Outcome<WorkspaceFileWritten> {
     let target = resolve_write_target(cwd, requested)?;
     #[cfg(unix)]
-    if authorized_root
+    if authorization
         .as_ref()
-        .is_some_and(|root| root.path != target.real_root)
+        .is_some_and(|auth| auth.root_path != target.real_root)
     {
         return Err(FileFailure::ResolvedPathOutsideRoot);
     }
@@ -1102,7 +1167,7 @@ fn save(
         &bytes,
         expected_version,
         create_only,
-        authorized_root,
+        authorization,
     )?;
     Ok(WorkspaceFileWritten {
         relative_path: target.relative,
@@ -1167,8 +1232,7 @@ fn atomic_write(
     bytes: &[u8],
     expected_version: Option<&str>,
     create_only: bool,
-    #[cfg(unix)] authorized_root: Option<HeldWriteRoot<'_>>,
-    #[cfg(not(unix))] _authorized_root: Option<&()>,
+    authorization: Option<SaveAuthorization<'_>>,
 ) -> Outcome<()> {
     let real_root = &target.real_root;
     let canonical = |p: &Path| -> Outcome<PathBuf> {
@@ -1181,16 +1245,17 @@ fn atomic_write(
     };
     // The root held once for the whole save, walked from `/` without links (review on 0b8e879b3).
     #[cfg(unix)]
-    let held_root = match authorized_root.as_ref() {
-        Some(root) => {
-            if root.path != real_root {
+    let held_root = match authorization.as_ref() {
+        Some(authorization) => {
+            let root = authorization.root;
+            if authorization.root_path != real_root {
                 return Err(FileFailure::ResolvedPathOutsideRoot);
             }
             let named = super::anchored::open_root(real_root).or_else(failed)?;
-            if !super::anchored::same_folder(root.fd, &named).or_else(failed)? {
+            if !super::anchored::same_folder(root, &named).or_else(failed)? {
                 return Err(FileFailure::ResolvedPathOutsideRoot);
             }
-            root.fd.try_clone().or_else(failed)?
+            root.try_clone().or_else(failed)?
         }
         None => super::anchored::open_root(real_root).or_else(failed)?,
     };
@@ -1396,18 +1461,24 @@ fn atomic_write(
         #[cfg(test)]
         publish_hook::run(&destination, publish_hook::Stage::Before);
         #[cfg(unix)]
-        return publish_held(PublishHeld {
-            parent_dir: &parent_dir,
-            temporary_name: &temporary_name,
-            destination_name: &destination_name,
-            create_only,
-            replaces: existing.is_some(),
-            require_rollback: authorized_root.is_some(),
-            still_inside: &still_inside,
-            ours: &ours,
-            #[cfg(test)]
-            destination: &destination,
-        });
+        let mut publish = || {
+            publish_held(PublishHeld {
+                parent_dir: &parent_dir,
+                temporary_name: &temporary_name,
+                destination_name: &destination_name,
+                create_only,
+                replaces: existing.is_some(),
+                require_rollback: authorization.is_some(),
+                still_inside: &still_inside,
+                ours: &ours,
+                #[cfg(test)]
+                destination: &destination,
+            })
+        };
+        return match authorization.as_ref() {
+            Some(authorization) => (authorization.fence)(&mut publish),
+            None => publish(),
+        };
         #[cfg(not(unix))]
         if create_only {
             // v1 :298-303: a link, never a rename, so a file created meanwhile is not replaced.

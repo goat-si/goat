@@ -6635,6 +6635,12 @@
         "type": {
           "const": "workspace_write_file",
           "type": "string"
+        },
+        "workspaceBindingToken": {
+          "description": "Binding returned by the scoped read that opened this editor.",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
         }
       },
       "required": [

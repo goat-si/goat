@@ -129,6 +129,7 @@ pub(crate) fn handle(
             relative_path,
             allow_missing,
             range,
+            thread_id,
             ..
         } => {
             let (internal, tx, host) = (host.files_internal_dir(), tx.clone(), host.clone());
@@ -152,7 +153,87 @@ pub(crate) fn handle(
                     );
                     return;
                 };
+                #[cfg(unix)]
+                let scoped = if let Some(thread) = thread_id {
+                    let store = host.store();
+                    let mut snapshot = None;
+                    let mut capture = |card: &goat2_contracts::ThreadCard, generation: &str| {
+                        snapshot = Some((card.clone(), generation.to_owned()));
+                    };
+                    if store.with_workspace_locked(&thread, &mut capture).is_err()
+                        || snapshot.is_none()
+                    {
+                        send(
+                            &tx,
+                            HostFrame::command_err(
+                                req_id,
+                                command_error(
+                                    Reason::NotAvailable,
+                                    "The thread workspace is unavailable.",
+                                ),
+                            ),
+                        );
+                        return;
+                    }
+                    let (card, generation) = snapshot.expect("checked");
+                    let Ok(auth) = super::binding::authorize(&card, cwd.as_str()).await else {
+                        send(
+                            &tx,
+                            HostFrame::command_err(
+                                req_id,
+                                command_error(
+                                    Reason::NotAvailable,
+                                    "The thread workspace is unavailable.",
+                                ),
+                            ),
+                        );
+                        return;
+                    };
+                    Some((thread, store, generation, auth))
+                } else {
+                    None
+                };
+                #[cfg(not(unix))]
+                if thread_id.is_some() {
+                    send(
+                        &tx,
+                        HostFrame::command_err(
+                            req_id,
+                            command_error(
+                                Reason::NotAvailable,
+                                "Scoped file reads are unavailable.",
+                            ),
+                        ),
+                    );
+                    return;
+                }
                 let read = tokio::task::spawn_blocking(move || {
+                    #[cfg(unix)]
+                    if let Some((thread, store, generation, auth)) = scoped {
+                        let mut file = super::file_io::read_authorized(
+                            &auth.cwd,
+                            (&auth.root, &auth.root_path),
+                            &relative_path,
+                            allow_missing.unwrap_or(false),
+                            range,
+                            internal.as_deref(),
+                            budget,
+                        )?;
+                        let identity = super::anchored::identity_of(&auth.root)
+                            .map_err(|_| super::file_io::FileFailure::OperationFailed)?;
+                        let mut signed = None;
+                        let mut check = |_: &goat2_contracts::ThreadCard, current: &str| {
+                            if current == generation {
+                                signed = host.workspace_binding_token(&thread, current, identity);
+                            }
+                        };
+                        store
+                            .with_workspace_locked(&thread, &mut check)
+                            .map_err(|_| super::file_io::FileFailure::OperationFailed)?;
+                        file.workspace_binding_token =
+                            Some(signed.ok_or(super::file_io::FileFailure::ChangedOnDisk)?);
+                        return Ok(file);
+                    }
                     super::file_io::read(
                         cwd.as_str(),
                         &relative_path,

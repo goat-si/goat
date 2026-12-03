@@ -9,6 +9,10 @@ import type { WorkspaceTextFormat } from "./WorkspaceTextFormat.ts";
  */
 export type WorkspaceFile = { relativePath: string,
 /**
+ * Opaque binding of a scoped read to its thread workspace; return it on save.
+ */
+workspaceBindingToken?: string,
+/**
  * UTF-8 text of the bytes read (the requested range, or the file from its start): at most
  * [crate::limits::WORKSPACE_FILE_CONTENTS_MAX_BYTES] bytes, so the answer fits a frame however
  * JSON escapes it.

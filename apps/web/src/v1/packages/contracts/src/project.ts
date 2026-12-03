@@ -453,6 +453,8 @@ export class ProjectListEntriesError extends Schema.TaggedError<ProjectListEntri
 
 export const ProjectReadFileInput = Schema.Struct({
   cwd: TrimmedNonEmptyString,
+  threadId: Schema.optionalKey(Schema.String),
+  machine: Schema.optionalKey(Schema.Struct({ nodeId: Schema.String, name: Schema.String })),
   // Workspace-relative or absolute host path; only workspace-relative paths are writable.
   relativePath: Schema.NonEmptyString.check(Schema.isMaxLength(PROJECT_READ_FILE_PATH_MAX_LENGTH)),
   // Optional files can be absent without failing the read.
@@ -469,6 +471,7 @@ export type ProjectTextFormat = typeof ProjectTextFormat.Type;
 
 export const ProjectReadFileResult = Schema.Struct({
   relativePath: Schema.NonEmptyString,
+  workspaceBindingToken: Schema.optionalKey(TrimmedNonEmptyString),
   contents: Schema.String,
   byteLength: NonNegativeInt,
   truncated: Schema.Boolean,
@@ -487,6 +490,7 @@ export const ProjectFileFailure = Schema.Literals([
   "changed_on_disk",
   "deleted_on_disk",
   "unsupported_text_format",
+  "workspace_binding_invalid",
   "operation_failed",
 ]);
 export type ProjectFileFailure = typeof ProjectFileFailure.Type;
@@ -545,6 +549,7 @@ export const ProjectWriteFileInput = Schema.Struct({
   cwd: TrimmedNonEmptyString,
   relativePath: Schema.NonEmptyString.check(Schema.isMaxLength(PROJECT_WRITE_FILE_PATH_MAX_LENGTH)),
   contents: Schema.String,
+  workspaceBindingToken: Schema.optionalKey(TrimmedNonEmptyString),
   expectedVersion: Schema.optionalKey(TrimmedNonEmptyString),
   textFormat: Schema.optionalKey(ProjectTextFormat),
 });

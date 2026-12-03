@@ -5,6 +5,7 @@
 
 #[cfg(unix)]
 pub(crate) mod anchored;
+pub(crate) mod binding;
 pub mod browse;
 pub mod file_io;
 pub mod git_status;

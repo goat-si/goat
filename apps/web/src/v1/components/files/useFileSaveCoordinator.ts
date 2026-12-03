@@ -38,7 +38,11 @@ export function useFileSaveCoordinator({
   const status = useSyncExternalStore(fileSession.subscribe, fileSession.getStatus);
   const canWriteFiles = useEnvironmentScope(environmentId, AuthFilesystemWriteScope);
   const writeFile = useProjectFileWriter();
-  const inputs = { environmentId, threadId, threadRef, cwd, relativePath, onPendingChange, writeFile, fileSession };
+  // Pin the binding seen when this editor mounted, including when recovering a dirty draft.
+  const [workspaceBindingToken] = useState(() =>
+    getProjectFileData(environmentId, cwd, relativePath, threadId)?.workspaceBindingToken,
+  );
+  const inputs = { environmentId, threadId, threadRef, cwd, relativePath, onPendingChange, writeFile, fileSession, workspaceBindingToken };
   const [current, setCurrent] = useState(() => ({
     inputs,
     session: createFileSaveSession(inputs),
@@ -89,10 +93,12 @@ function createFileSaveSession({
   onPendingChange,
   writeFile,
   fileSession,
+  workspaceBindingToken,
 }: FileSaveOptions & {
   threadId: string | null | undefined;
   fileSession: ReturnType<typeof getProjectFileSaveSession>;
   writeFile: ReturnType<typeof useProjectFileWriter>;
+  workspaceBindingToken: string | undefined;
 }) {
   const coordinatorRef = createRef<FileSaveCoordinator>();
   const persistence = { confirmed: true };
@@ -144,6 +150,7 @@ function createFileSaveSession({
                   cwd,
                   relativePath,
                   contents: nextContents,
+                  ...(workspaceBindingToken ? { workspaceBindingToken } : {}),
                   ...(expectedVersion !== undefined ? { expectedVersion } : {}),
                   ...(baseline?.textFormat ? { textFormat: baseline.textFormat } : {}),
                 },

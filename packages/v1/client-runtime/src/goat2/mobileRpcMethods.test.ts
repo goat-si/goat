@@ -479,12 +479,14 @@ describe("GOAT 2 mobile RPC methods", () => {
             cwd: "/repo",
             relativePath: "README.md",
             contents: "# Hello\n",
+            workspaceBindingToken: "binding-local",
           });
           yield* writeGoat2WorkspaceFile(wire, {
             threadId: ThreadId.make(encodeRemoteMachineThreadId("remote-1", "t-2")),
             cwd: "/repo",
             relativePath: "remote.md",
             contents: "remote",
+            workspaceBindingToken: "binding-remote",
           });
 
           const ready = yield* Deferred.make<void>();
@@ -509,8 +511,8 @@ describe("GOAT 2 mobile RPC methods", () => {
     expect(result.fromThread.projectId).toBe("proj-1");
     expect(result.written).toEqual({ relativePath: "README.md", version: "v2" });
     expect(result.sent).toEqual(expect.arrayContaining([
-      expect.objectContaining({ type: "workspace_write_file", threadId: "t-1", relativePath: "README.md" }),
-      expect.objectContaining({ type: "workspace_write_file", threadId: "t-2", machine: { nodeId: "remote-1", name: "remote-1" }, relativePath: "remote.md" }),
+      expect.objectContaining({ type: "workspace_write_file", threadId: "t-1", relativePath: "README.md", workspaceBindingToken: "binding-local" }),
+      expect.objectContaining({ type: "workspace_write_file", threadId: "t-2", machine: { nodeId: "remote-1", name: "remote-1" }, relativePath: "remote.md", workspaceBindingToken: "binding-remote" }),
     ]));
     expect(result.metaEvents.map((e) => e.type)).toEqual(["snapshot", "upsert", "remove"]);
   });

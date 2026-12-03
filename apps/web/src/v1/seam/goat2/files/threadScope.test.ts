@@ -35,11 +35,11 @@ describe("thread workspace saves", () => {
       onFrame?.({ type: "host_status", subId: subscription.subId, ...(supported ? { workspaceFilesThreadScope: true } : {}) } as HostFrame);
       const result = await projectEnvironment.writeFile.run(appAtomRegistry, {
         environmentId: GOAT2_ENVIRONMENT_ID,
-        input: { cwd: "/repo", relativePath: "plan.md", contents: "saved", threadId: "thread-1", machine: { nodeId: "node-1", name: "host" } },
+        input: { cwd: "/repo", relativePath: "plan.md", contents: "saved", threadId: "thread-1", workspaceBindingToken: "test-binding", machine: { nodeId: "node-1", name: "host" } },
       });
       expect(result._tag).toBe("Success");
       const write = sent.find((frame) => frame.type === "workspace_write_file");
-      expect(write).toMatchObject({ type: "workspace_write_file", cwd: "/repo", relativePath: "plan.md", contents: "saved" });
+      expect(write).toMatchObject({ type: "workspace_write_file", cwd: "/repo", relativePath: "plan.md", contents: "saved", workspaceBindingToken: "test-binding" });
       expect(write && "threadId" in write ? write.threadId : undefined).toBe("thread-1");
       expect(write && "machine" in write ? write.machine : undefined).toEqual({ nodeId: "node-1", name: "host" });
       if (supported) {
@@ -47,7 +47,7 @@ describe("thread workspace saves", () => {
         onState?.("open");
         const afterReconnect = await projectEnvironment.writeFile.run(appAtomRegistry, {
           environmentId: GOAT2_ENVIRONMENT_ID,
-          input: { cwd: "/repo", relativePath: "plan.md", contents: "again", threadId: "thread-1" },
+          input: { cwd: "/repo", relativePath: "plan.md", contents: "again", threadId: "thread-1", workspaceBindingToken: "test-binding" },
         });
         expect(afterReconnect._tag).toBe("Success");
         const writes = sent.filter((frame) => frame.type === "workspace_write_file");

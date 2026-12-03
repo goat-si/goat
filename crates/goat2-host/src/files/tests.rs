@@ -2339,7 +2339,62 @@ mod file_io_tests {
 
     #[cfg(unix)]
     #[test]
-    fn held_root_save_refuses_root_substitution_around_publication() {
+    fn authorized_save_rolls_back_when_parent_moves_around_publication() {
+        use file_io::publish_hook::Stage;
+        for stage in [Stage::Before, Stage::After] {
+            let (_d, _o, cwd, moved) = moved_out_at(stage, Some(b"old"), |_| {});
+            let root = crate::files::anchored::open_root(Path::new(&cwd)).unwrap();
+            let fence = |publish: &mut dyn FnMut() -> Result<(), FileFailure>| publish();
+            let result = file_io::write_authorized(
+                &cwd,
+                "sub/x.txt",
+                "new",
+                Some(&file_io::version_of(b"old")),
+                None,
+                (&root, Path::new(&cwd)),
+                &fence,
+            );
+            assert!(result.is_err(), "{stage:?}");
+            assert_eq!(
+                std::fs::read_to_string(moved.join("x.txt")).unwrap(),
+                "old",
+                "{stage:?}"
+            );
+            assert_eq!(names_in(&moved), vec!["keep.txt", "x.txt"], "{stage:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn authorized_save_does_not_replace_a_new_concurrent_file() {
+        let (_d, cwd) = ws();
+        let root = crate::files::anchored::open_root(Path::new(&cwd)).unwrap();
+        let destination = Path::new(&cwd).join("new.txt");
+        let other = destination.clone();
+        file_io::publish_hook::set(
+            destination.clone(),
+            file_io::publish_hook::Stage::Before,
+            move || {
+                std::fs::write(other, "concurrent").unwrap();
+            },
+        );
+        let fence = |publish: &mut dyn FnMut() -> Result<(), FileFailure>| publish();
+        let result = file_io::write_authorized(
+            &cwd,
+            "new.txt",
+            "mine",
+            None,
+            None,
+            (&root, Path::new(&cwd)),
+            &fence,
+        );
+        assert_eq!(result.unwrap_err(), FileFailure::ChangedOnDisk);
+        assert_eq!(std::fs::read_to_string(destination).unwrap(), "concurrent");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn authorized_save_rolls_back_when_root_is_replaced_around_publication() {
         use file_io::publish_hook::Stage;
         for stage in [Stage::Before, Stage::After] {
             let base = tempfile::tempdir().unwrap();
@@ -2354,14 +2409,15 @@ mod file_io_tests {
                 std::fs::rename(&from, &to).unwrap();
                 std::os::unix::fs::symlink(&to, &from).unwrap();
             });
-            let result = file_io::write_in_held_root(
+            let fence = |publish: &mut dyn FnMut() -> Result<(), FileFailure>| publish();
+            let result = file_io::write_authorized(
                 root_path.to_str().unwrap(),
                 "x.txt",
                 "new",
                 Some(&file_io::version_of(b"old")),
                 None,
-                &root,
-                &root_path,
+                (&root, &root_path),
+                &fence,
             );
             std::fs::remove_file(&root_path).unwrap();
             std::fs::rename(&moved, &root_path).unwrap();
@@ -2376,32 +2432,30 @@ mod file_io_tests {
 
     #[cfg(unix)]
     #[test]
-    fn held_root_save_refuses_a_root_moved_before_target_resolution() {
+    fn authorized_save_refuses_root_moved_before_target_resolution() {
         let base = tempfile::tempdir().unwrap();
-        let root_path = base.path().join("root");
+        let path = base.path().join("root");
         let moved = base.path().join("moved");
-        std::fs::create_dir(&root_path).unwrap();
-        std::fs::write(root_path.join("x.txt"), "old").unwrap();
-        let root_path = std::fs::canonicalize(root_path).unwrap();
-        let root = crate::files::anchored::open_root(&root_path).unwrap();
-        std::fs::rename(&root_path, &moved).unwrap();
-        std::os::unix::fs::symlink(&moved, &root_path).unwrap();
-        let result = file_io::write_in_held_root(
-            root_path.to_str().unwrap(),
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("x.txt"), "old").unwrap();
+        let path = std::fs::canonicalize(path).unwrap();
+        let root = crate::files::anchored::open_root(&path).unwrap();
+        std::fs::rename(&path, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &path).unwrap();
+        let fence = |publish: &mut dyn FnMut() -> Result<(), FileFailure>| publish();
+        let result = file_io::write_authorized(
+            path.to_str().unwrap(),
             "x.txt",
             "new",
             None,
             None,
-            &root,
-            &root_path,
+            (&root, &path),
+            &fence,
         );
-        std::fs::remove_file(&root_path).unwrap();
-        std::fs::rename(&moved, &root_path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::rename(&moved, &path).unwrap();
         assert!(result.is_err());
-        assert_eq!(
-            std::fs::read_to_string(root_path.join("x.txt")).unwrap(),
-            "old"
-        );
+        assert_eq!(std::fs::read_to_string(path.join("x.txt")).unwrap(), "old");
     }
 
     /// P5-M workspace.read: the anchored read decodes like [file_io::read] and refuses a link on the
