@@ -10624,6 +10624,7 @@ mod switch_blocker_tests {
         // 1. Create a Worker under the isolated bot.
         let worker_tid = host
             .command(ClientFrame::StartThread {
+                context_records: None,
                 attachments: None,
                 machine: None,
                 req_id: "r".into(),
@@ -10654,6 +10655,7 @@ mod switch_blocker_tests {
         //    (multi-hop: launched User thread -> Worker -> isolated Bot).
         let launched_tid = host
             .command(ClientFrame::StartThread {
+                context_records: None,
                 attachments: None,
                 machine: None,
                 req_id: "r2".into(),
@@ -10797,6 +10799,7 @@ mod switch_blocker_tests {
         // Worker whose card names a deleted bot_id MUST fail closed!
         let user_parent_tid = host
             .command(ClientFrame::StartThread {
+                context_records: None,
                 attachments: None,
                 machine: None,
                 req_id: "r-up".into(),
@@ -10825,6 +10828,7 @@ mod switch_blocker_tests {
 
         let user_worker_tid = host
             .command(ClientFrame::StartThread {
+                context_records: None,
                 attachments: None,
                 machine: None,
                 req_id: "r-uw".into(),
@@ -10886,6 +10890,7 @@ mod switch_blocker_tests {
 
         let orphaned_bot_worker_tid = host
             .command(ClientFrame::StartThread {
+                context_records: None,
                 attachments: None,
                 machine: None,
                 req_id: "r-obw".into(),
