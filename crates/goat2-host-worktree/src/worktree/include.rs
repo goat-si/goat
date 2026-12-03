@@ -82,7 +82,7 @@ impl From<std::io::Error> for Skip {
 
 /// Tests: skip the APFS clone, so the plain copy runs on macOS too.
 #[cfg(test)]
-pub(crate) static FORCE_PLAIN_COPY: std::sync::atomic::AtomicBool =
+pub static FORCE_PLAIN_COPY: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 /// The project checkout and the new worktree, each opened once (its real path, not following a

@@ -1524,6 +1524,23 @@ dependencies = [
 [[package]]
 name = "goat2-host-worktree"
 version = "0.0.0"
+dependencies = [
+ "chrono",
+ "goat2-contracts",
+ "goat2-engine-api",
+ "goat2-secret-redaction",
+ "libc",
+ "rand 0.9.5",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+]
 
 [[package]]
 name = "goat2-memory"

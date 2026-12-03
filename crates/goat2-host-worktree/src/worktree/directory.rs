@@ -60,7 +60,7 @@ fn expand_home(setting: &str, home: Option<&Path>) -> PathBuf {
 }
 
 /// Node's `path.resolve` for an absolute path: `.` and `..` applied lexically.
-pub(crate) fn normalize(path: &Path) -> PathBuf {
+pub fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in path.components() {
         match c {

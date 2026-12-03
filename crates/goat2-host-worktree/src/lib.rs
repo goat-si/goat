@@ -1,2 +1,22 @@
-//! GOAT 2 host: worktree (minus its glue files) and projects/goat_file. Planned home of that code from `crates/goat2-host/src` (PART_HOT Wave 1b,
-//! `docs/structure/41_host_crates.md`); empty until its lane moves it.
+//! GOAT 2 host: GOAT-managed git worktrees (the `worktree` module minus its five glue files) and the
+//! `goat.json` reader (`projects/goat_file`), moved out of goat2-host (PART_HOT Wave 1b,
+//! `docs/structure/41_host_crates.md`). goat2-host re-exports them at `goat2_host::worktree` and
+//! `goat2_host::projects::goat_file`, and keeps the glue that needs the thread host there
+//! (`cleanup_run`, `inventory`, `remove_host`, `restore`, `wiring`).
+//!
+//! The module keeps its folder (`src/worktree/`) so every moved file is a git rename.
+
+mod worktree;
+
+pub use worktree::*;
+
+/// The two pieces of goat2-host's `projects` module that worktree reads; goat2-host re-exports both at
+/// their old paths (`projects::goat_file`, `projects::service::PROJECTS_FILE_NAME`).
+pub mod projects {
+    pub mod goat_file;
+
+    pub use goat_file::load_goat_project_file;
+
+    /// `<dataDir>/projects.json`.
+    pub const PROJECTS_FILE_NAME: &str = "projects.json";
+}

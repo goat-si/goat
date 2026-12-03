@@ -1,7 +1,7 @@
 [package]
 name = "goat2-host-worktree"
 version = "0.0.0"
-description = "GOAT 2 host: worktree (minus its glue files) and projects/goat_file. Planned (PART_HOT Wave 1b); empty until its lane moves the code."
+description = "GOAT 2 host: GOAT-managed git worktrees (worktree minus its glue files) and projects/goat_file, moved out of goat2-host (PART_HOT Wave 1b)."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -13,3 +13,30 @@ workspace = true
 # Layer check (docs/structure/41_host_crates.md, scripts/check-layers.py).
 [package.metadata.goat2]
 layer = 2
+
+[features]
+# Test hooks (create, prepare, carry pauses and fault injection) that goat2-host's worktree tests and glue
+# files arm; turned on only from goat2-host's dev-dependencies.
+test-support = []
+
+[dependencies]
+goat2-contracts.workspace = true
+goat2-engine-api.workspace = true
+goat2-secret-redaction.workspace = true
+chrono.workspace = true
+rand.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

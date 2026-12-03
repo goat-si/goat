@@ -809,7 +809,7 @@ fn detection_form(text: &str) -> String {
 }
 
 /// Whether text (a whole line or the start of one) names a credential key.
-pub(crate) fn names_credential(text: &str) -> bool {
+pub fn names_credential(text: &str) -> bool {
     let visible = INVISIBLE
         .replace_all(&ESCAPE_SEQUENCE.replace_all(text, ""), "")
         .into_owned();

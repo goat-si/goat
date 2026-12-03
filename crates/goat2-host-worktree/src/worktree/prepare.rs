@@ -620,7 +620,7 @@ async fn prepare_with_approval_inner(
                         f.created = Some(Box::new(checkout.clone()));
                         f
                     })?;
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 {
                     let pause = test_hooks::AFTER_DELETE.lock().unwrap().remove(reference);
                     if let Some(pause) = pause {
@@ -672,7 +672,7 @@ async fn cleanup_carried_snapshot(
     oid: &str,
     allow_missing: bool,
 ) -> Result<(), super::git::GitCommandError> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if test_hooks::FAIL_CLEANUP.lock().unwrap().remove(reference) {
         return Err(super::git::GitCommandError::new(
             "fork snapshot cleanup",
@@ -948,16 +948,16 @@ async fn run_setup(
     }
 }
 
-#[cfg(test)]
-pub(crate) mod test_hooks {
-    pub(crate) static FAIL_CLEANUP: std::sync::LazyLock<
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_hooks {
+    pub static FAIL_CLEANUP: std::sync::LazyLock<
         std::sync::Mutex<std::collections::HashSet<String>>,
     > = std::sync::LazyLock::new(Default::default);
-    pub(crate) struct Pause {
+    pub struct Pause {
         pub ready: tokio::sync::Notify,
         pub release: tokio::sync::Notify,
     }
-    pub(crate) static AFTER_DELETE: std::sync::LazyLock<
+    pub static AFTER_DELETE: std::sync::LazyLock<
         std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<Pause>>>,
     > = std::sync::LazyLock::new(Default::default);
 }

@@ -71,7 +71,7 @@ impl Drop for TempIndex {
 }
 
 /// Owns the ref until explicit cleanup or best-effort cleanup on drop.
-pub(crate) struct Snapshot {
+pub struct Snapshot {
     pub base_commit: String,
     pub commit_oid: String,
     pub ref_name: String,
@@ -82,17 +82,17 @@ pub(crate) struct Snapshot {
 
 impl Snapshot {
     /// Keep the published ref owned by its durable launch across cancellation.
-    pub(crate) fn retain(&mut self) {
+    pub fn retain(&mut self) {
         self.armed = false;
     }
     /// Transfer cleanup responsibility to the launch preparation that receives this ref.
-    pub(crate) fn into_published(mut self) -> String {
+    pub fn into_published(mut self) -> String {
         self.armed = false;
         self.ref_name.clone()
     }
 
     /// Reclaim a published snapshot without reading the source worktree again.
-    pub(crate) async fn load_published(
+    pub async fn load_published(
         git: &Git,
         root: &Path,
         ref_name: &str,
@@ -204,7 +204,7 @@ impl Snapshot {
         }
     }
 
-    pub(crate) async fn cleanup(&mut self) -> Result<(), GitCommandError> {
+    pub async fn cleanup(&mut self) -> Result<(), GitCommandError> {
         if self.armed {
             run(
                 &self.git,
@@ -240,10 +240,7 @@ impl Drop for Snapshot {
     }
 }
 
-pub(crate) async fn capture_snapshot(
-    git: &Git,
-    source: &Path,
-) -> Result<Snapshot, GitCommandError> {
+pub async fn capture_snapshot(git: &Git, source: &Path) -> Result<Snapshot, GitCommandError> {
     // Shared hold for the capture (lane E, removal claim ordering): a cleanup never moves the
     // source while it is read, and a capture never starts in a source being removed.
     let _hold = crate::worktree::lease::try_share(source).map_err(|reason| {

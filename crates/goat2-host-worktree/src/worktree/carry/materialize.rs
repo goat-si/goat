@@ -96,7 +96,7 @@ async fn read_git(git: &Git, cwd: &Path, args: &[&str]) -> Result<Vec<u8>, GitCo
     Ok(out.stdout_bytes)
 }
 
-pub(crate) async fn materialize_snapshot(
+pub async fn materialize_snapshot(
     git: &Git,
     destination: &Path,
     snapshot: &Snapshot,

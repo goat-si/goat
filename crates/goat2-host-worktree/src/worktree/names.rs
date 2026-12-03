@@ -16,7 +16,7 @@ pub fn worktree_folder_name(branch: &str) -> String {
     folder_name_for(branch, cfg!(windows))
 }
 
-pub(crate) fn folder_name_for(branch: &str, windows: bool) -> String {
+pub fn folder_name_for(branch: &str, windows: bool) -> String {
     let name = branch.replace('/', "-");
     if !windows {
         return name;

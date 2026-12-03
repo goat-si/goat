@@ -32,8 +32,8 @@ use goat2_contracts::{
 use super::commands::{self, ProjectCommand, ProjectCreate, ProjectKey, ProjectPatch, Rejection};
 use super::paths::{self, WorkspaceRootError};
 
-/// `<dataDir>/projects.json`.
-pub const PROJECTS_FILE_NAME: &str = "projects.json";
+/// `<dataDir>/projects.json` (defined in goat2-host-worktree, which reads it too).
+pub use goat2_host_worktree::projects::PROJECTS_FILE_NAME;
 /// A deleted project's row is dropped this long after `deletedAt` (PRD part5/projects.md section 2).
 pub const DELETED_PROJECT_RETENTION_DAYS: i64 = 30;
 /// A forced delete lists the project's threads again after deleting them, at most this many times,

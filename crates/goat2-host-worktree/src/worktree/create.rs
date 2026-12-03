@@ -276,7 +276,7 @@ fn longest_first(remotes: &[String]) -> Vec<String> {
 
 /// v1 `findPrimaryRemoteName` (`GitVcsDriverCore.ts:1056-1063`): `origin` when it exists, else
 /// the first remote git lists.
-pub(crate) fn primary_remote(remotes: &[String]) -> Option<String> {
+pub fn primary_remote(remotes: &[String]) -> Option<String> {
     if remotes.iter().any(|r| r == "origin") {
         Some("origin".into())
     } else {
@@ -474,7 +474,7 @@ pub async fn fetch_worktree_base_commit(
     fetch_with_stall(git, cwd, remote, on_line, WORKTREE_BASE_FETCH_STALL).await
 }
 
-pub(crate) async fn fetch_with_stall(
+pub async fn fetch_with_stall(
     git: &Git,
     cwd: &Path,
     remote: &RemoteBranch,
@@ -1410,7 +1410,7 @@ async fn update_submodules(
     }
 }
 
-pub(crate) fn submodule_update_options(log: LineSink<'_>) -> GitOptions<'_> {
+pub fn submodule_update_options(log: LineSink<'_>) -> GitOptions<'_> {
     GitOptions {
         env: vec![("LANGUAGE".into(), "C".into())],
         unbounded: true,
@@ -1579,27 +1579,24 @@ async fn verify_post_checkout_hook_before_add(
 }
 
 #[cfg(test)]
-pub(crate) mod test_hooks {
+pub mod test_hooks {
     //! Lets a test stop a creation right after `git worktree add`, to cancel it there.
     use std::collections::HashSet;
     use std::sync::{LazyLock, Mutex};
 
-    pub(crate) static PAUSE_AFTER_ADD: LazyLock<Mutex<HashSet<String>>> =
-        LazyLock::new(Default::default);
+    pub static PAUSE_AFTER_ADD: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
     /// Branches whose create reached the pause above (`git worktree add` done), so a test can
     /// wait for that before cancelling instead of racing a fixed timeout.
-    pub(crate) static PAUSED_AFTER_ADD: LazyLock<Mutex<HashSet<String>>> =
-        LazyLock::new(Default::default);
+    pub static PAUSED_AFTER_ADD: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
     /// Free space a test stands in for the creation of a branch.
-    pub(crate) static DISK_SPACE: LazyLock<
-        Mutex<std::collections::HashMap<String, super::DiskSpace>>,
-    > = LazyLock::new(Default::default);
+    pub static DISK_SPACE: LazyLock<Mutex<std::collections::HashMap<String, super::DiskSpace>>> =
+        LazyLock::new(Default::default);
 
     /// Paths whose next unlock stops once (taken on use), so a test can cancel it there.
-    pub(crate) static PAUSE_BEFORE_UNLOCK: LazyLock<Mutex<HashSet<std::path::PathBuf>>> =
+    pub static PAUSE_BEFORE_UNLOCK: LazyLock<Mutex<HashSet<std::path::PathBuf>>> =
         LazyLock::new(Default::default);
 
-    pub(crate) async fn pause_before_unlock(path: &std::path::Path) {
+    pub async fn pause_before_unlock(path: &std::path::Path) {
         let paused = PAUSE_BEFORE_UNLOCK.lock().unwrap().remove(path);
         if paused {
             std::future::pending::<()>().await;
@@ -1608,18 +1605,18 @@ pub(crate) mod test_hooks {
 
     /// Runs once before a reused branch is moved to its base, so a test can race it.
     #[allow(clippy::type_complexity)]
-    pub(crate) static BEFORE_BRANCH_MOVE: LazyLock<
+    pub static BEFORE_BRANCH_MOVE: LazyLock<
         Mutex<std::collections::HashMap<String, Box<dyn FnOnce() + Send>>>,
     > = LazyLock::new(Default::default);
 
-    pub(crate) fn before_branch_move(branch: &str) {
+    pub fn before_branch_move(branch: &str) {
         let hook = BEFORE_BRANCH_MOVE.lock().unwrap().remove(branch);
         if let Some(hook) = hook {
             hook();
         }
     }
 
-    pub(crate) async fn pause_after_add(branch: Option<&str>) {
+    pub async fn pause_after_add(branch: Option<&str>) {
         let paused = branch.is_some_and(|b| PAUSE_AFTER_ADD.lock().unwrap().contains(b));
         if paused {
             if let Some(b) = branch {

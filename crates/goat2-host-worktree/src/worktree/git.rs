@@ -195,7 +195,7 @@ impl Default for Git {
 
 /// Kills a process group when dropped while armed, so a cancelled run leaves no git or hook
 /// behind.
-pub(crate) use goat2_engine_api::GroupGuard;
+pub use goat2_engine_api::GroupGuard;
 
 /// Owns the git child; dropped before git exited (a cancelled run), it kills git and keeps
 /// [`GitOptions::hold_until_exit`] until git is gone.
@@ -538,7 +538,7 @@ pub fn complete(
 
 /// v1 `gitConfigEnv` (`VcsProcess.ts:100-134`): append GOAT's settings after any inherited
 /// `GIT_CONFIG_COUNT` entries; an inherited count git would reject leaves the env alone.
-pub(crate) fn server_git_config_env(inherited: Option<String>) -> Vec<(String, String)> {
+pub fn server_git_config_env(inherited: Option<String>) -> Vec<(String, String)> {
     let start = match inherited.as_deref().map(str::trim) {
         None | Some("") => 0,
         Some(raw) => match raw.trim_start_matches('+').parse::<usize>() {
@@ -566,7 +566,7 @@ pub(crate) fn server_git_config_env(inherited: Option<String>) -> Vec<(String, S
 /// the output counts as unfinished. Once the run stops listening, the pipe is still read (and
 /// the bytes dropped) until every writer closes it: a hook may have started something that keeps
 /// writing, and a closed pipe would kill it with SIGPIPE.
-pub(crate) async fn pump(
+pub async fn pump(
     reader: &mut (impl AsyncReadExt + Unpin),
     is_err: bool,
     tx: mpsc::Sender<(bool, Vec<u8>)>,
@@ -593,7 +593,7 @@ pub(crate) async fn pump(
 }
 
 /// One output stream: the kept bytes (head for stdout, tail for stderr) and the line splitter.
-pub(crate) struct LineSplitter {
+pub struct LineSplitter {
     partial: Vec<u8>,
     overflow: bool,
     cap: usize,
@@ -607,10 +607,10 @@ pub(crate) struct LineSplitter {
 const KEY_OPENING: &[u8] = b"-----BEGIN";
 /// Appended to a cut line whose dropped part opened a PEM block. No END marker carries this
 /// label, so the log hides everything after it (fail closed).
-pub(crate) const DROPPED_KEY_MARKER: &str = " -----BEGIN DROPPED PRIVATE KEY-----";
+pub const DROPPED_KEY_MARKER: &str = " -----BEGIN DROPPED PRIVATE KEY-----";
 
 impl LineSplitter {
-    pub(crate) fn new(cap: usize) -> Self {
+    pub fn new(cap: usize) -> Self {
         Self {
             partial: Vec::new(),
             overflow: false,
@@ -624,7 +624,7 @@ impl LineSplitter {
     /// its rest was dropped unseen, so the caller hides what follows ([`LineState::hide_rest`]).
     ///
     /// [`LineState::hide_rest`]: super::redact::LineState::hide_rest
-    pub(crate) fn push(&mut self, chunk: &[u8], sink: &mut dyn FnMut(&str, bool)) {
+    pub fn push(&mut self, chunk: &[u8], sink: &mut dyn FnMut(&str, bool)) {
         for &b in chunk {
             if b == b'\n' && self.after_cr {
                 // CRLF is one line break.
@@ -657,7 +657,7 @@ impl LineSplitter {
         }
     }
     /// Flushes an unterminated last line at the end of output (nothing when there is none).
-    pub(crate) fn emit(&mut self, sink: &mut dyn FnMut(&str, bool)) {
+    pub fn emit(&mut self, sink: &mut dyn FnMut(&str, bool)) {
         if self.partial.is_empty() {
             self.overflow = false;
             return;
@@ -665,7 +665,7 @@ impl LineSplitter {
         self.end_line(sink);
     }
     /// The unfinished line so far names a credential (a prompt waiting for its value).
-    pub(crate) fn partial_names_credential(&self) -> bool {
+    pub fn partial_names_credential(&self) -> bool {
         !self.partial.is_empty()
             && super::redact::names_credential(&String::from_utf8_lossy(&self.partial))
     }
@@ -808,7 +808,7 @@ fn keep(buf: &mut Vec<u8>, cap: usize, truncated: &mut bool, redacted: &str) {
 }
 
 /// The last meaningful stderr lines, for a failure message.
-pub(crate) fn stderr_summary(stderr: &str) -> Option<String> {
+pub fn stderr_summary(stderr: &str) -> Option<String> {
     // Error details reach threads and reports, so they are redacted like the preparation log:
     // line by line, carrying open PEM blocks, before the last lines are kept.
     let mut open_keys = super::redact::LineState::default();
