@@ -48,6 +48,13 @@ describe("rowsFilter on v1 MessagesTimeline (recorded adaptation)", () => {
     expect(rowsFor(lines).filter((row) => row.kind === "turn-fold")).toHaveLength(0);
     expect(rowsFor([...lines.slice(0, 3), line(5, t, { type: "run.finished", runId: "r", outcome: "completed" })]).filter((row) => row.kind === "message" && row.assistantTurnDiffSummary)).toHaveLength(0);
     expect(rowsFor([lines[0]!, done(2, "partial", { type: "assistant_message", messageId: "partial", text: "Working", streaming: false, phase: "partial_answer" }), lines[2]!, line(5, t, { type: "run.finished", runId: "r", outcome: "completed" })]).filter((row) => row.kind === "message" && row.assistantTurnDiffSummary)).toHaveLength(0);
+    const interrupted = line(6, t, { type: "run.finished", runId: "r", outcome: "interrupted" });
+    for (const events of [lines.slice(0, 3), lines.slice(0, 2)]) {
+      const attached = rowsFor([...events, interrupted]).filter((row) => row.kind === "message" && row.assistantTurnDiffSummary);
+      expect(attached.map((row) => row.kind === "message" ? row.message.id : null)).toEqual(["comment"]);
+    }
+    const afterFinal = done(5, "later", { type: "assistant_message", messageId: "later", text: "Continuing", streaming: false, phase: "commentary" });
+    expect(rowsFor([...lines, afterFinal, interrupted]).filter((row) => row.kind === "message" && row.assistantTurnDiffSummary).map((row) => row.kind === "message" ? row.message.id : null)).toEqual(["later"]);
     const rows = rowsFor([...lines, line(5, t, { type: "run.finished", runId: "r", outcome: "completed" })]);
     expect(rows.filter((row) => row.kind === "message" && row.assistantTurnDiffSummary).map((row) => row.kind === "message" ? row.message.id : null)).toEqual(["final"]);
   });

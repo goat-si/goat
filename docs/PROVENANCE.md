@@ -3728,3 +3728,10 @@ new for the GOAT 2 ledger's missing day-by-model intersection; v1 has no equival
 |---|---|---|
 | `apps/web/src/v1/seam/goat2/composer/composerUnifiedMentions.ts`, `useComposerTriggerSources.ts` | `packages/client-runtime/src/composerThreadItems.ts:109-145`, `packages/client-runtime/src/state/threadSearch.ts:331-350`, `apps/web/src/components/chat/ComposerCommandMenu.tsx:171` | Adapted: exclude active, archived and subagent threads; label remote machines and retain related search rows with stable host-scoped identities. GOAT 2 additionally excludes bots and side chats. |
 | `crates/goat2-host/src/search/{mod,query,federated,ws}.rs` | `apps/server/src/orchestration-v2/ThreadSearch.ts:225-236` | Adapted for GOAT 2's indexed and federated search: carry kind and side-chat metadata to the composer, alongside peer identity and machine name. |
+
+
+### Changed-files leftovers (lane CS)
+
+GOAT 1 `916b5ccc1b2` `packages/client-runtime/src/state/threadCheckpoints.ts:52-63` associates a checkpoint with the last assistant message. GOAT 2 uses that rule for interrupted runs while retaining its completed-run final-answer selection. GOAT 1 `apps/server/src/checkpointing/Diffs.ts:28-29` converted binary `-` numstat counts to zero and `apps/web/src/components/chat/ChangedFilesTree.tsx:258` had no binary badge; `apps/web/src/components/chat/V2ItemInspector.logic.ts:13-17` surfaced the file type. GOAT 2 adds optional `DiffFileStat.binary` from git numstat and a muted Binary label in the existing stat slot. Its per-run web and host caches are new, preserving the underlying checkpoint semantics.
+
+The real-host Playwright fixture replays the repository’s recorded `crates/goat2-engine-codex/tests/fixtures/codex-0.167.0/basic.json` app-server frames and writes a binary file at turn start; it exercises the real GOAT 2 checkpoint and card path.
