@@ -103,21 +103,114 @@ const goat2InlineToolImageAtom = Atom.family((key: string) => {
 });
 
 const MAX_PEN_AUTO_RESIGN_RETRIES = 1;
+const DEFAULT_PEN_AUTO_RESIGN_MAX_ENTRIES = 256;
+const DEFAULT_PEN_AUTO_RESIGN_TTL_MS = 15 * 60_000;
 
 interface PenAutoResignState {
   readonly count: number;
   readonly explicitRetryUrl: string | null;
+  readonly expiresAt: number;
 }
 
 const penAutoResignStateUnder = new WeakMap<object, Map<string, PenAutoResignState>>();
+let penAutoResignMaxEntries = DEFAULT_PEN_AUTO_RESIGN_MAX_ENTRIES;
+let penAutoResignTtlMs = DEFAULT_PEN_AUTO_RESIGN_TTL_MS;
 
-function penAutoResignMapFor(registry: object): Map<string, PenAutoResignState> {
+function isPenAutoResignRetryableError(cause: unknown): boolean {
+  return (
+    cause instanceof PenAssetHttpError &&
+    (cause.status === 401 || cause.status === 403 || cause.status === 404)
+  );
+}
+
+function prunePenAutoResignMap(
+  registry: object,
+  map: Map<string, PenAutoResignState>,
+  now: number,
+  options?: { readonly deleteIfEmpty?: boolean },
+): void {
+  for (const [key, entry] of map) {
+    if (entry.expiresAt <= now) {
+      map.delete(key);
+    }
+  }
+  while (map.size > penAutoResignMaxEntries) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) break;
+    map.delete(oldestKey);
+  }
+  if (options?.deleteIfEmpty && map.size === 0) {
+    penAutoResignStateUnder.delete(registry);
+  }
+}
+
+function getPenAutoResignState(
+  registry: object,
+  resourceKey: string,
+  now = Date.now(),
+): PenAutoResignState | undefined {
+  const map = penAutoResignStateUnder.get(registry);
+  if (map === undefined) return undefined;
+  prunePenAutoResignMap(registry, map, now, { deleteIfEmpty: true });
+  const entry = map.get(resourceKey);
+  if (entry === undefined) return undefined;
+  // Refresh LRU recency without extending expiration so active assets resist eviction.
+  map.delete(resourceKey);
+  map.set(resourceKey, entry);
+  return entry;
+}
+
+function setPenAutoResignState(
+  registry: object,
+  resourceKey: string,
+  state: { readonly count: number; readonly explicitRetryUrl: string | null },
+  now = Date.now(),
+): void {
   let map = penAutoResignStateUnder.get(registry);
   if (map === undefined) {
     map = new Map();
     penAutoResignStateUnder.set(registry, map);
   }
-  return map;
+  prunePenAutoResignMap(registry, map, now);
+  map.delete(resourceKey);
+  map.set(resourceKey, {
+    ...state,
+    expiresAt: now + penAutoResignTtlMs,
+  });
+  while (map.size > penAutoResignMaxEntries) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) break;
+    map.delete(oldestKey);
+  }
+}
+
+function deletePenAutoResignState(
+  registry: object,
+  resourceKey: string,
+  now = Date.now(),
+): void {
+  const map = penAutoResignStateUnder.get(registry);
+  if (map === undefined) return;
+  map.delete(resourceKey);
+  prunePenAutoResignMap(registry, map, now, { deleteIfEmpty: true });
+}
+
+export function getPenAutoResignTrackedCountForTests(registry: object): number {
+  return penAutoResignStateUnder.get(registry)?.size ?? 0;
+}
+
+export function setPenAutoResignLimitsForTests(limits?: {
+  readonly maxEntries?: number;
+  readonly ttlMs?: number;
+}): void {
+  penAutoResignMaxEntries =
+    limits?.maxEntries !== undefined && Number.isFinite(limits.maxEntries)
+      ? Math.max(1, Math.floor(limits.maxEntries))
+      : DEFAULT_PEN_AUTO_RESIGN_MAX_ENTRIES;
+  penAutoResignTtlMs =
+    limits?.ttlMs !== undefined && Number.isFinite(limits.ttlMs)
+      ? Math.max(1, Math.floor(limits.ttlMs))
+      : DEFAULT_PEN_AUTO_RESIGN_TTL_MS;
 }
 
 function penAssetResourceKey(environmentId: EnvironmentId, resource: AssetResource): string {
@@ -223,7 +316,7 @@ const penAssetFileAtom = Atom.family((key: PenAssetFileKey) =>
       Effect.tap(() =>
         Effect.sync(() => {
           if (key.resourceKey !== null) {
-            penAutoResignMapFor(get.registry).delete(key.resourceKey);
+            deletePenAutoResignState(get.registry, key.resourceKey);
           }
         }),
       ),
@@ -232,13 +325,11 @@ const penAssetFileAtom = Atom.family((key: PenAssetFileKey) =>
           if (
             key.sourceAtom !== null &&
             key.resourceKey !== null &&
-            cause instanceof PenAssetHttpError &&
-            (cause.status === 401 || cause.status === 403 || cause.status === 404)
+            isPenAutoResignRetryableError(cause)
           ) {
-            const retries = penAutoResignMapFor(get.registry);
-            const current = retries.get(key.resourceKey);
+            const current = getPenAutoResignState(get.registry, key.resourceKey);
             if (current?.explicitRetryUrl === key.relativeUrl) {
-              retries.set(key.resourceKey, {
+              setPenAutoResignState(get.registry, key.resourceKey, {
                 count: MAX_PEN_AUTO_RESIGN_RETRIES,
                 explicitRetryUrl: null,
               });
@@ -246,7 +337,10 @@ const penAssetFileAtom = Atom.family((key: PenAssetFileKey) =>
             }
             const count = current?.count ?? 0;
             if (count < MAX_PEN_AUTO_RESIGN_RETRIES) {
-              retries.set(key.resourceKey, { count: count + 1, explicitRetryUrl: null });
+              setPenAutoResignState(get.registry, key.resourceKey, {
+                count: count + 1,
+                explicitRetryUrl: null,
+              });
               get.refresh(key.sourceAtom);
             }
           }
@@ -309,7 +403,7 @@ async function resolveRefreshedAssetUrl(
     const relativeUrl = safePenRequestPath(state.url);
     if (relativeUrl === null) return null;
     if (options?.registry !== undefined && options.resourceKey !== undefined) {
-      penAutoResignMapFor(options.registry).set(options.resourceKey, {
+      setPenAutoResignState(options.registry, options.resourceKey, {
         count: 0,
         explicitRetryUrl: relativeUrl,
       });
@@ -328,10 +422,20 @@ async function resolveRefreshedAssetUrl(
               priority: "high",
             });
       if (options?.registry !== undefined && options.resourceKey !== undefined) {
-        penAutoResignMapFor(options.registry).delete(options.resourceKey);
+        deletePenAutoResignState(options.registry, options.resourceKey);
       }
       return localUri;
     } catch (error) {
+      if (
+        options?.registry !== undefined &&
+        options.resourceKey !== undefined &&
+        !isPenAutoResignRetryableError(error)
+      ) {
+        const current = getPenAutoResignState(options.registry, options.resourceKey);
+        if (current?.explicitRetryUrl === relativeUrl) {
+          deletePenAutoResignState(options.registry, options.resourceKey);
+        }
+      }
       if (options?.reportError) throw error;
       return null;
     }
@@ -491,7 +595,7 @@ export function useRefreshAssetUrl(
     }
     const resourceKey = penAssetResourceKey(environmentId, resource);
     const result = await createUrl({ environmentId, input: { resource } });
-    penAutoResignMapFor(registry).delete(resourceKey);
+    deletePenAutoResignState(registry, resourceKey);
     if (result._tag === "Failure" && resource._tag === "tool-output-image") {
       const nextConnection = registry.get(connectionAtom);
       if (nextConnection._tag === "Some" && isPenConnection(nextConnection.value)) {
