@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
+import { act, createElement, lazy, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts";
@@ -186,6 +186,23 @@ function createFakeHostClient(initialSettings: HostSettings) {
 }
 
 describe("Settings › Appearance", () => {
+  it("mounts the lazy preview inside Suspense and applies editor accessibility attributes", async () => {
+    const LazyAppearance = lazy(() => import("./AppearanceSettingsScreen.tsx").then((module) => ({ default: module.AppearanceSettingsScreen })));
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    cleanup = () => { act(() => root.unmount()); container.remove(); };
+    await act(async () => {
+      root.render(createElement(V1I18n, null, createElement(Suspense, { fallback: null }, createElement(LazyAppearance))));
+    });
+    await act(async () => { await Promise.resolve(); });
+    const preview = container.querySelector<HTMLElement>('[aria-label="Prompt font preview"]');
+    expect(preview).not.toBeNull();
+    expect(preview?.getAttribute("aria-placeholder")).not.toBe("");
+    expect(preview?.getAttribute("aria-disabled")).toBeNull();
+    expect(container.querySelector("[data-root-error-boundary]")).toBeNull();
+  });
+
   it("marks /settings/appearance as live in SettingsNav", () => {
     const entry = settingsSection(SETTINGS_APPEARANCE_PATH);
     expect(entry).not.toBeNull();

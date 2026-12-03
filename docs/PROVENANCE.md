@@ -3562,6 +3562,12 @@ Pure TS/Web slice wiring v1 thread context chip drag-and-drop into `V1ThreadComp
 | GOAT 2 path | v1 source (`@916b5ccc1b2`) | How |
 |---|---|---|
 | `apps/web/src/v1/seam/goat2/composer/ComposerPromptEditor.tsx` | `apps/web/src/components/chat/ChatComposer.tsx` (inline chip insertion) | adapted: adds `ComposerEditorHandle.insertChips` to insert deduplicated readable `composer-thread` atom chips (`[Thread: <title>](thread:<id>)`, never `goat-context://`). |
+
+## Lane DF2 — Settings editor readiness (2026-12-03)
+
+| GOAT 2 | GOAT 1 (`916b5ccc1b2`) | Treatment |
+|---|---|---|
+| `apps/web/src/v1/seam/goat2/composer/{ComposerPromptEditor.tsx,composerChipNodes.tsx}` | Tiptap `Editor.isDestroyed` and `mount` in the installed core; `apps/web/src/components/RenderErrorBoundary.tsx` | Adapted: every current `editor.view` access tolerates an unmounted or destroyed view, and the attribute effect replays on Tiptap `mount` so aria-label, placeholder and disabled state still reach the DOM. Regression covers a real editor with no view and deferred attributes, and the lazy Appearance preview. |
 | `apps/web/src/v1/seam/goat2/composer/V1ThreadComposer.tsx`, `surfaces.ts`, `surfaces.types.ts`, `apps/web/src/threads/ThreadMode.tsx`, `apps/web/src/App.tsx` | `ChatComposer.tsx`, `threadContextDrag.ts:7-31,102-104`, `workspaceFileDrop.ts:57-86` | adapted: attaches `threadContextDropTargetProps()` + `useThreadContextDrop` + HTML5 `application/x-goat-thread-context` drop parity alongside `Files` drag-and-drop (clearing stale `isDragOver` on disable), and wires `ThreadColumn` + `BotChat`. |
 | `apps/web/src/v1/seam/components/sidebar/useThreadContextDrag.ts`, `apps/web/src/v1/seam/components/chat/ThreadContextDragGhost.tsx`, `apps/web/vite-plugin-v1.ts` | `apps/web/src/components/sidebar/useThreadContextDrag.ts`, `apps/web/src/components/chat/ThreadContextDragGhost.tsx:1-25`, `Sidebar.pointer.ts`, `CommandPalette.drag.ts:10-35` | adapted: replaces no-op drag stub with live `SidebarPointerSensor` drag handle calling lifted `moveThreadContextDrag` / `dropThreadContext` / `endThreadContextDrag`, and redirects `CommandPalette`'s `ThreadContextDragGhost` import to a seam portaling into `v1PortalRoot()` (`[data-v1][data-v1-portal]`) so v1 Tailwind classes apply and `body { overflow: hidden }` never clips the ghost while keeping verbatim lifted files untouched. |
 ## Lane P5-P (`projects`) remaining host closures (2026-12-01)
