@@ -9175,6 +9175,7 @@ mod switch_blocker_tests {
             auto_finish: false,
             ..FakeScript::default()
         });
+        codex.set_supports_plan_mode(true);
         codex.set_probe(Ok(probe("gpt-6.1-terra")));
         let cursor = FakeEngine::new(FakeScript::default());
         cursor.set_supports_plan_mode(true);
@@ -9242,6 +9243,19 @@ mod switch_blocker_tests {
         .await
         .expect("codex turn active");
 
+        // Enter Plan on the supported provider before deferring a switch.
+        host.command(ClientFrame::ChangeThread {
+            req_id: "r".into(),
+            client_request_id: "codex-plan-change".into(),
+            thread_id: tid.clone(),
+            model_selection: None,
+            runtime_mode: None,
+            interaction_mode: Some(goat2_contracts::ProviderInteractionMode::Plan),
+            follow_up_mode: None,
+        })
+        .await
+        .unwrap();
+
         // Defer a switch to cursor while codex is running.
         host.command(ClientFrame::UpdateBot {
             req_id: "r".into(),
@@ -9261,21 +9275,23 @@ mod switch_blocker_tests {
         .await
         .unwrap();
 
-        host.command(ClientFrame::ChangeThread {
-            req_id: "r".into(),
-            client_request_id: "deferred-plan-change".into(),
-            thread_id: tid.clone(),
-            model_selection: Some(ModelSelection {
-                instance_id: ProviderInstanceId::new("cursor"),
-                model: "cursor-model".into(),
-                options: None,
-            }),
-            runtime_mode: None,
-            interaction_mode: Some(goat2_contracts::ProviderInteractionMode::Plan),
-            follow_up_mode: None,
-        })
-        .await
-        .unwrap();
+        let refusal = host
+            .command(ClientFrame::ChangeThread {
+                req_id: "r".into(),
+                client_request_id: "deferred-plan-change".into(),
+                thread_id: tid.clone(),
+                model_selection: Some(ModelSelection {
+                    instance_id: ProviderInstanceId::new("cursor"),
+                    model: "cursor-model".into(),
+                    options: None,
+                }),
+                runtime_mode: None,
+                interaction_mode: Some(goat2_contracts::ProviderInteractionMode::Plan),
+                follow_up_mode: None,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(refusal.reason, "not_allowed");
         assert_eq!(
             host.store().card(&tid).unwrap().engine.interaction_mode,
             Some(goat2_contracts::ProviderInteractionMode::Plan)

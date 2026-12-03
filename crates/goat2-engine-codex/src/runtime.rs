@@ -48,23 +48,12 @@ pub fn runtime_defaults(mode: RuntimeMode) -> RuntimeDefaults {
     }
 }
 
-/// Plan turns cannot request approval to escape the read-only sandbox.
+/// The runtime policy is independent of the selected collaboration mode, as in v1.
 pub fn turn_defaults(
     mode: RuntimeMode,
-    interaction: &goat2_contracts::ProviderInteractionMode,
+    _interaction: &goat2_contracts::ProviderInteractionMode,
 ) -> RuntimeDefaults {
-    if matches!(
-        interaction,
-        goat2_contracts::ProviderInteractionMode::Default
-    ) {
-        runtime_defaults(mode)
-    } else {
-        RuntimeDefaults {
-            approval_policy: json!("never"),
-            approvals_reviewer: "user",
-            sandbox_policy: json!({ "type": "readOnly" }),
-        }
-    }
+    runtime_defaults(mode)
 }
 
 /// The interactive `codex`'s `-c` overrides for a runtime mode: the approval policy, reviewer and
@@ -205,26 +194,26 @@ mod forward_mode_tests {
     }
 
     #[test]
-    fn plan_turns_never_allow_sandbox_escalation() {
+    fn plan_and_default_use_the_same_runtime_policy() {
         for mode in [
             RuntimeMode::ApprovalRequired,
             RuntimeMode::AutoAcceptEdits,
             RuntimeMode::Auto,
             RuntimeMode::FullAccess,
+            RuntimeMode::Unknown("future".into()),
         ] {
             let plan = turn_defaults(
                 mode.clone(),
                 &goat2_contracts::ProviderInteractionMode::Plan,
             );
-            assert_eq!(plan.sandbox_policy, json!({"type": "readOnly"}));
-            assert_eq!(plan.approval_policy, json!("never"));
             assert_eq!(
+                plan,
                 turn_defaults(
                     mode.clone(),
                     &goat2_contracts::ProviderInteractionMode::Default
-                ),
-                runtime_defaults(mode)
+                )
             );
+            assert_eq!(plan, runtime_defaults(mode));
         }
     }
 }
