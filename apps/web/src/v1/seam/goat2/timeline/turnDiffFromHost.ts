@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import type { HostClient } from "../../../../host/client.ts";
+import { useCheckpointRollbackStore } from "../../state/checkpointRollback.ts";
 import type { DiffList } from "../../../../host/wire.ts";
 import type { TurnDiffSummary } from "../../../types.ts";
 import { useTimelineIsGitRepo } from "./threadContext.ts";
@@ -11,51 +13,110 @@ export function turnDiffFromHost(summary: TurnDiffSummary, list: DiffList): Turn
   const previous = new Map(summary.files.map((file) => [file.path, file]));
   const files = list.files.map((file) => {
     const old = previous.get(file.path);
-    // The host's numstat wire currently represents binary '-' as zero. A 0/0 without
-    // known source counts is ambiguous, except for a pure rename.
-    const unknown = file.additions === 0 && file.deletions === 0 && file.changeType !== "rename-pure" &&
-      (old?.additions === undefined || old.deletions === undefined);
-    return { path: file.path, kind: file.changeType ?? "modified", additions: unknown ? undefined : file.additions, deletions: unknown ? undefined : file.deletions };
+    const binary = file.binary === true || (file.binary === undefined && old?.binary === true);
+    return binary
+      ? { path: file.path, kind: file.changeType ?? "modified", binary: true, additions: undefined, deletions: undefined }
+      : { path: file.path, kind: file.changeType ?? "modified", additions: file.additions, deletions: file.deletions };
   });
-  const complete = files.every((file) => file.additions !== undefined && file.deletions !== undefined);
+  const complete = files.every((file) => !file.binary && file.additions !== undefined && file.deletions !== undefined);
   return { ...summary, files, filesTotal: { count: list.totals.count, additions: complete ? list.totals.additions : undefined, deletions: complete ? list.totals.deletions : undefined } };
+}
+
+type CacheEntry = { list: DiffList } | { promise: Promise<DiffList> };
+const cache = new WeakMap<HostClient, Map<string, CacheEntry>>();
+const CACHE_LIMIT = 256;
+const trackedClients = new WeakSet<HostClient>();
+
+function clientCache(client: HostClient): Map<string, CacheEntry> {
+  let entries = cache.get(client);
+  if (!entries) { entries = new Map(); cache.set(client, entries); }
+  return entries;
+}
+
+// The client outlives virtualized cards, so reconnects must invalidate non-ready entries even
+// when no card is mounted. The listener is owned by the client for its lifetime.
+function trackReconnect(client: HostClient): void {
+  if (trackedClients.has(client)) return;
+  trackedClients.add(client);
+  let connection = client.getSnapshot().connection;
+  client.subscribe(() => {
+    const next = client.getSnapshot().connection;
+    if (next === "open" && connection !== "open") {
+      for (const [key, entry] of clientCache(client)) {
+        if (!("list" in entry && entry.list.state === "ready")) clientCache(client).delete(key);
+      }
+    }
+    connection = next;
+  });
+}
+
+function readDiff(client: HostClient, key: string, threadId: string, runId: string): Promise<DiffList> {
+  const entries = clientCache(client);
+  const existing = entries.get(key);
+  if (existing) return "list" in existing ? Promise.resolve(existing.list) : existing.promise;
+  // Queued like every timeline checkpoint read; the shared cache entry is never cancelled by one card.
+  const promise = backgroundDiff(client, { threadId, scope: "turn", runId, ignoreWhitespace: false }, new AbortController().signal);
+  const entry: CacheEntry = { promise };
+  entries.set(key, entry);
+  while (entries.size > CACHE_LIMIT) entries.delete(entries.keys().next().value!);
+  void promise.then((list) => {
+    if (entries.get(key) !== entry) return;
+    if ((list.state === "ready" && list.scope === "turn" && list.runId === runId) ||
+        list.state === "not_repository" || list.state === "no_checkpoint" || list.state === "unavailable") {
+      entries.set(key, { list });
+    } else entries.delete(key);
+  }, () => { if (entries.get(key) === entry) entries.delete(key); });
+  return promise;
 }
 
 export function useTurnDiffFromHost(turnSummary: TurnDiffSummary, threadId: string | undefined): TurnDiffSummary {
   const client = useOptionalHostClient();
   const isGitRepo = useTimelineIsGitRepo();
-  const [hostDiff, setHostDiff] = useState<DiffList | null>(null);
+  const epoch = useCheckpointRollbackStore((s) => threadId ? (s.diffEpochByThread[threadId] ?? 0) : 0);
+  const key = `${threadId}\0${turnSummary.runId}\0${epoch}`;
+  const [result, setResult] = useState<{ client: HostClient; key: string; list: DiffList } | null>(null);
+  const cached = client && threadId ? clientCache(client).get(key) : undefined;
+  const hostDiff = cached && "list" in cached ? cached.list :
+    result?.client === client && result.key === key ? result.list : null;
   // ratchet-allow react-effect-hooks -- read this completed turn's authoritative file list and retry a pending checkpoint
   useEffect(() => {
-    setHostDiff(null);
     if (!client || !threadId || isGitRepo === false) return;
-    const controller = new AbortController();
+    trackReconnect(client);
     let live = true;
     let pending = false;
+    let retryAfterReconnect = false;
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const read = () => {
       if (!live || pending || settled || client.getSnapshot().connection !== "open") return;
       if (timer) { clearTimeout(timer); timer = undefined; }
       pending = true;
-      void backgroundDiff(client, { threadId, scope: "turn", runId: turnSummary.runId, ignoreWhitespace: false }, controller.signal).then((list) => {
+      void readDiff(client, key, threadId, turnSummary.runId).then((list) => {
         pending = false;
         if (!live) return;
+        if (retryAfterReconnect) { retryAfterReconnect = false; read(); return; }
         if (list.state === "waiting_for_checkpoint") timer = setTimeout(read, 2000);
-        else { settled = true; setHostDiff(list); }
+        else { settled = true; setResult({ client, key, list }); }
       }, (error: unknown) => {
         pending = false;
-        if (live) { settled = true; if (!(error instanceof Error && /too many diff reads in flight|\bbusy\b/i.test(error.message))) console.error("Could not load turn diff:", error); }
+        if (live && retryAfterReconnect) { retryAfterReconnect = false; read(); }
+        else if (live) { settled = true; if (!(error instanceof Error && /too many diff reads in flight|\bbusy\b/i.test(error.message))) console.error("Could not load turn diff:", error); }
       });
     };
     read();
     let connection = client.getSnapshot().connection;
     const unsubscribe = client.subscribe(() => {
       const next = client.getSnapshot().connection;
-      if (next === "open" && connection !== "open") { settled = false; read(); }
+      if (next === "open" && connection !== "open") {
+        const entry = clientCache(client).get(key);
+        if (entry && "list" in entry && entry.list.state !== "ready") clientCache(client).delete(key);
+        settled = false;
+        if (pending) retryAfterReconnect = true;
+        else read();
+      }
       connection = next;
     });
-    return () => { live = false; controller.abort(); unsubscribe(); if (timer) clearTimeout(timer); };
-  }, [client, threadId, turnSummary.runId, isGitRepo]);
+    return () => { live = false; unsubscribe(); if (timer) clearTimeout(timer); };
+  }, [client, threadId, turnSummary.runId, key, isGitRepo]);
   return hostDiff ? turnDiffFromHost(turnSummary, hostDiff) : turnSummary;
 }

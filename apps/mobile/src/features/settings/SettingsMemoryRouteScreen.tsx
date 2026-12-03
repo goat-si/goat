@@ -63,7 +63,7 @@ import {
 } from "@goat/client-runtime/memory-browsing";
 import { AsyncResult } from "effect/reactivity";
 import * as Option from "effect/Option";
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AppState, FlatList, Pressable, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Menu } from "../../components/ui/Menu";
@@ -96,6 +96,7 @@ import {
 } from "./memoryScreenParts";
 import { MemoryEditor, MemoryEditRecovery } from "./MemoryEditor";
 import { MemoryV2Screen } from "./MemoryV2Screen";
+import { claimMemoryUndo, clearQueuedMemoryUndo, memoryUndoSnapshot, releaseMemoryUndo, subscribeMemoryUndo } from "./memoryUndoQueue";
 import { memorySaveMessage } from "@goat/client-runtime/state/memory";
 import { memoryBodyGapNotice, useMemoryEditSession } from "./useMemoryEditSession";
 import {
@@ -238,10 +239,7 @@ function MemoryEnvironment({
   if (Option.isNone(session)) {
     if (wasGoat2Host) return <Goat2MemoryEnvironment environmentId={environmentId} connected={false} />;
     return (
-      <MemoryConnectionHelp
-        environmentId={environmentId}
-        message={gt("Reconnect this environment to manage its memory.")}
-      />
+      <OfflineMemoryConnectionHelp environmentId={environmentId} />
     );
   }
   if (isGoat2Host) return <Goat2MemoryEnvironment environmentId={environmentId} connected />;
@@ -261,6 +259,34 @@ function MemoryEnvironment({
       readAllowed={readAllowed}
     />
   );
+}
+
+function OfflineMemoryConnectionHelp({ environmentId }: { readonly environmentId: EnvironmentId }) {
+  const gt = useGT();
+  const { queued } = useSyncExternalStore(subscribeMemoryUndo, memoryUndoSnapshot, memoryUndoSnapshot);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+  const cancel = async () => {
+    if (!claimMemoryUndo()) return;
+    setBusy(true);
+    setError(false);
+    try { await clearQueuedMemoryUndo(); }
+    catch { setError(true); }
+    setBusy(false);
+    releaseMemoryUndo();
+  };
+  return <>
+    {queued?.environmentId === environmentId ? <View className="gap-1 rounded-2xl border border-border bg-grouped-card px-4 py-3" accessibilityLiveRegion="polite">
+      <View className="flex-row items-center justify-between gap-2">
+        <Text textRole="footnote" className="flex-1 text-foreground">{gt("Will restore {name} when reconnected", { name: queued.path.split("/").at(-1) ?? queued.path })}</Text>
+        <Pressable accessibilityRole="button" disabled={busy} onPress={() => { void cancel(); }} className="min-h-11 justify-center">
+          <Text textRole="footnote" className="font-goat-medium text-foreground">{gt("Cancel")}</Text>
+        </Pressable>
+      </View>
+      {error ? <Text textRole="footnote" className="text-foreground">{gt("Could not cancel the restore. Please try again.")}</Text> : null}
+    </View> : null}
+    <MemoryConnectionHelp environmentId={environmentId} message={gt("Reconnect this environment to manage its memory.")} />
+  </>;
 }
 
 function memoryErrorMessage(error: unknown): string {

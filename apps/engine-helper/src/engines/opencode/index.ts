@@ -13,6 +13,7 @@ import { generateOpenCode2Text } from "../opencode2/textGeneration.ts";
 import { generateOpenCode1Text } from "./textGeneration.ts";
 import { readOpenCodeGoUsageLimits, type OpenCodeUsageOutcome, type ReadOpenCodeGoUsageOptions } from "./usageLimits.ts";
 import { openCode1Catalog } from "./catalog.ts";
+import { probeCatalogFields } from "../../catalog.ts";
 import type { LaunchSpec, ProbeParams, ProbeResult } from "../../protocol.ts";
 import type { EngineHost } from "../../engine.ts";
 
@@ -119,7 +120,7 @@ export async function probeOpenCode1(
         auth: { status: ready ? "authenticated" : "unknown", type: "opencode" },
         models,
         checkedAt,
-        ...lists,
+        ...probeCatalogFields(lists),
         ...(usageOutcome === undefined
           ? {}
           : usageOutcome.kind === "snapshot"

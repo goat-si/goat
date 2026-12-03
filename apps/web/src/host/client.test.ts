@@ -221,7 +221,8 @@ describe("client + fake host", () => {
   it("lost reply then explicit Resend settles via the deduplicated result", async () => {
     const { client, fake } = setup();
     await tick(5);
-    client.sendMessage({ threadId: "t-main" }, "x", "followup");
+    const entry = client.sendMessage({ threadId: "t-main" }, "x", "followup");
+    expect(client.getSnapshot().outbox[0]?.clientRequestId).toBe(entry.clientRequestId);
     fake.drop();
     await tick(5);
     expect(client.getSnapshot().outbox[0]!.status).toBe("unconfirmed");

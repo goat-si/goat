@@ -702,6 +702,51 @@
       ],
       "type": "string"
     },
+    "InheritedHistoryCursor": {
+      "additionalProperties": false,
+      "description": "Inclusive position bound to the child generation and complete lineage.",
+      "properties": {
+        "epoch": {
+          "$ref": "#/$defs/Epoch"
+        },
+        "lineageHash": {
+          "maxLength": 64,
+          "minLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "segment": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "through": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "v": {
+          "format": "uint8",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "v",
+        "threadId",
+        "epoch",
+        "lineageHash",
+        "segment",
+        "through"
+      ],
+      "type": "object"
+    },
     "InputId": {
       "description": "An input accepted into a thread's mailbox.",
       "type": "string"
@@ -5063,6 +5108,9 @@
           "description": "`true`: request a compact mobile tail (default [crate::limits::COMPACT_REPLAY_MAX_TURNS]\nturns and [crate::limits::COMPACT_REPLAY_MAX_BYTES] raw bytes, including the latest\nturn; always admits at least one line so cursors never deadlock). Absent-only (null is\ninvalid).",
           "type": "boolean"
         },
+        "includeInherited": {
+          "type": "boolean"
+        },
         "machine": {
           "$ref": "#/$defs/ClosedMachineRef",
           "description": "Destination machine; omitted for this host."
@@ -5127,6 +5175,12 @@
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
+        },
+        "includeInherited": {
+          "type": "boolean"
+        },
+        "inheritedCursor": {
+          "$ref": "#/$defs/InheritedHistoryCursor"
         },
         "limit": {
           "format": "uint32",
@@ -9363,6 +9417,12 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "force": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "hosts": {
           "items": {

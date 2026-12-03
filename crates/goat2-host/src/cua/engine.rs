@@ -73,6 +73,12 @@ use crate::screen::app_port::{
 /// Where a person answers an app approval: the host's needs-you requests.
 #[async_trait]
 pub trait ApprovalDesk: Send + Sync {
+    /// Append a privacy-limited attempt or terminal record. Desks without an audit keep the
+    /// default no-op; the attached host desk fails closed when its audit cannot be opened.
+    fn audit(&self, _record: &super::audit_log::Record) -> std::io::Result<()> {
+        Ok(())
+    }
+
     /// Whether `thread` is currently running in read-only Plan mode (CUA is hard-refused).
     async fn plan_mode(&self, _thread: &ThreadId) -> bool {
         false
@@ -4626,107 +4632,8 @@ fn category_name(category: DispatchCategory) -> &'static str {
     }
 }
 
-#[async_trait]
-impl AppEngine for CuaAppEngine {
-    async fn is_plan_mode(&self, thread: &ThreadId) -> bool {
-        self.desk.plan_mode(thread).await
-    }
-
-    async fn readiness(&self, _thread: &ThreadId) -> AppReadiness {
-        if !self.is_enabled() {
-            return AppReadiness::NotReady {
-                code: "computer_use_disabled",
-                next_step: "Computer use is turned off in Settings > Permissions. Turn it on to let agents use desktop apps.",
-            };
-        }
-        if self.is_emergency_stopped() {
-            return AppReadiness::NotReady {
-                code: "computer_use_emergency_stopped",
-                next_step: "Stopped computer use (Esc). Resume computer use explicitly before making a new request.",
-            };
-        }
-        if self.is_session_locked() {
-            return AppReadiness::NotReady {
-                code: "screen_locked",
-                next_step: "The screen is locked. Ask the person to unlock the screen, then observe and call again.",
-            };
-        }
-        if !super::status::serves() {
-            return AppReadiness::NotReady {
-                code: "computer_use_unavailable",
-                next_step: "Computer use runs on macOS for now.",
-            };
-        }
-        if let Some((at, ready)) = self.ready.lock().expect("ready cache").clone()
-            && at.elapsed() < READY_FOR
-        {
-            return ready;
-        }
-        let (probe, diagnostic) = self.resolve_probe().await;
-        if probe.is_none() && self.launch.is_none() {
-            return AppReadiness::NotReady {
-                code: "computer_use_driver_missing",
-                next_step: "Install a GOAT 2 build that includes computer use.",
-            };
-        }
-        let has_helper = probe.as_ref().and_then(|l| l.helper.as_ref()).is_some();
-        let probed = super::status::read_with_meta_and_input_monitoring(
-            probe,
-            self.is_enabled(),
-            diagnostic,
-        )
-        .await;
-        let escape_avail = if has_helper {
-            probed.input_monitoring.unwrap_or(false)
-        } else {
-            probed
-                .input_monitoring
-                .unwrap_or_else(super::permissions::input_monitoring_granted)
-        };
-        self.update_escape_tap_available(escape_avail);
-        let answer = probed.permissions;
-        use goat2_contracts::ComputerUseReadiness as R;
-        if answer.state == R::Ready {
-            self.grants_missing
-                .store(false, std::sync::atomic::Ordering::SeqCst);
-            if self.is_stop_fenced() {
-                self.confirm_driver_recovery().await;
-            }
-        }
-        let ready = match answer.state {
-            R::Ready => AppReadiness::Ready,
-            // Through the helper a call asks the person and waits for the grants (returning needs_human).
-            R::PermissionMissing if has_helper => {
-                self.grants_missing
-                    .store(true, std::sync::atomic::Ordering::SeqCst);
-                AppReadiness::Ready
-            }
-            R::PermissionMissing => AppReadiness::NotReady {
-                code: "computer_use_permission_missing",
-                next_step: "Open System Settings > Privacy & Security, turn on Accessibility and Screen Recording for GOAT 2, quit and reopen it, then make a new request.",
-            },
-            R::HelperUnreachable => {
-                self.grants_missing
-                    .store(false, std::sync::atomic::Ordering::SeqCst);
-                AppReadiness::NotReady {
-                    code: "computer_use_helper_unreachable",
-                    next_step: "Helper did not answer. Quit and reopen GOAT 2, then check again.",
-                }
-            }
-            R::IdentityUnverified => AppReadiness::NotReady {
-                code: "computer_use_identity_unverified",
-                next_step: "Use computer use from the GOAT 2 app itself (not from a terminal), then make a new request.",
-            },
-            _ => AppReadiness::NotReady {
-                code: "computer_use_unavailable",
-                next_step: "Quit and reopen GOAT 2, then make a new request.",
-            },
-        };
-        *self.ready.lock().expect("ready cache") = Some((std::time::Instant::now(), ready.clone()));
-        ready
-    }
-
-    async fn call(
+impl CuaAppEngine {
+    async fn call_inner(
         &self,
         ctx: AppCallCtx,
         method: AppMethod,
@@ -4924,6 +4831,167 @@ impl AppEngine for CuaAppEngine {
                 )),
             },
         }
+    }
+}
+
+#[async_trait]
+impl AppEngine for CuaAppEngine {
+    async fn is_plan_mode(&self, thread: &ThreadId) -> bool {
+        self.desk.plan_mode(thread).await
+    }
+
+    async fn readiness(&self, _thread: &ThreadId) -> AppReadiness {
+        if !self.is_enabled() {
+            return AppReadiness::NotReady {
+                code: "computer_use_disabled",
+                next_step: "Computer use is turned off in Settings > Permissions. Turn it on to let agents use desktop apps.",
+            };
+        }
+        if self.is_emergency_stopped() {
+            return AppReadiness::NotReady {
+                code: "computer_use_emergency_stopped",
+                next_step: "Stopped computer use (Esc). Resume computer use explicitly before making a new request.",
+            };
+        }
+        if self.is_session_locked() {
+            return AppReadiness::NotReady {
+                code: "screen_locked",
+                next_step: "The screen is locked. Ask the person to unlock the screen, then observe and call again.",
+            };
+        }
+        if !super::status::serves() {
+            return AppReadiness::NotReady {
+                code: "computer_use_unavailable",
+                next_step: "Computer use runs on macOS for now.",
+            };
+        }
+        if let Some((at, ready)) = self.ready.lock().expect("ready cache").clone()
+            && at.elapsed() < READY_FOR
+        {
+            return ready;
+        }
+        let (probe, diagnostic) = self.resolve_probe().await;
+        if probe.is_none() && self.launch.is_none() {
+            return AppReadiness::NotReady {
+                code: "computer_use_driver_missing",
+                next_step: "Install a GOAT 2 build that includes computer use.",
+            };
+        }
+        let has_helper = probe.as_ref().and_then(|l| l.helper.as_ref()).is_some();
+        let probed = super::status::read_with_meta_and_input_monitoring(
+            probe,
+            self.is_enabled(),
+            diagnostic,
+        )
+        .await;
+        let escape_avail = if has_helper {
+            probed.input_monitoring.unwrap_or(false)
+        } else {
+            probed
+                .input_monitoring
+                .unwrap_or_else(super::permissions::input_monitoring_granted)
+        };
+        self.update_escape_tap_available(escape_avail);
+        let answer = probed.permissions;
+        use goat2_contracts::ComputerUseReadiness as R;
+        if answer.state == R::Ready {
+            self.grants_missing
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            if self.is_stop_fenced() {
+                self.confirm_driver_recovery().await;
+            }
+        }
+        let ready = match answer.state {
+            R::Ready => AppReadiness::Ready,
+            // Through the helper a call asks the person and waits for the grants (returning needs_human).
+            R::PermissionMissing if has_helper => {
+                self.grants_missing
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                AppReadiness::Ready
+            }
+            R::PermissionMissing => AppReadiness::NotReady {
+                code: "computer_use_permission_missing",
+                next_step: "Open System Settings > Privacy & Security, turn on Accessibility and Screen Recording for GOAT 2, quit and reopen it, then make a new request.",
+            },
+            R::HelperUnreachable => {
+                self.grants_missing
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+                AppReadiness::NotReady {
+                    code: "computer_use_helper_unreachable",
+                    next_step: "Helper did not answer. Quit and reopen GOAT 2, then check again.",
+                }
+            }
+            R::IdentityUnverified => AppReadiness::NotReady {
+                code: "computer_use_identity_unverified",
+                next_step: "Use computer use from the GOAT 2 app itself (not from a terminal), then make a new request.",
+            },
+            _ => AppReadiness::NotReady {
+                code: "computer_use_unavailable",
+                next_step: "Quit and reopen GOAT 2, then make a new request.",
+            },
+        };
+        *self.ready.lock().expect("ready cache") = Some((std::time::Instant::now(), ready.clone()));
+        ready
+    }
+
+    async fn call(
+        &self,
+        ctx: AppCallCtx,
+        method: AppMethod,
+        args: Value,
+    ) -> Result<AppReply, AppError> {
+        let started = std::time::Instant::now();
+        let attempt = super::audit_log::Record::new(&ctx, method, None, false, None);
+        if self.desk.audit(&attempt).is_err() {
+            tracing::error!(target: "goat2_host::cua", "computer audit attempt write failed");
+            if method.is_effecting() && method != AppMethod::EndForeground {
+                return Err(not_sent(
+                    "computer_audit_unavailable",
+                    "Computer use audit is unavailable.",
+                    "Check the host data directory and try again.",
+                ));
+            }
+        }
+        let result = self.call_inner(ctx.clone(), method, args).await;
+        let effect = match &result {
+            Ok(reply) => reply.effect,
+            Err(error) => error.effect(),
+        };
+        let mut terminal = super::audit_log::Record::new(
+            &ctx,
+            method,
+            Some(effect),
+            result.is_ok(),
+            Some(started.elapsed().as_millis().min(u64::MAX as u128) as u64),
+        );
+        // Only successful calls may name a target, and only from the engine's resolved binding.
+        // Attempts and every refused/unknown outcome keep window and bundle empty.
+        if result.is_ok()
+            && let Some(key) = Self::bound_key(&ctx)
+            && let Ok(inner) = self.inner.try_lock()
+        {
+            terminal.set_bundle(
+                inner
+                    .bound
+                    .get(&key)
+                    .and_then(|bound| bound.bundle_id.as_deref()),
+            );
+        }
+        terminal.classify(result.as_ref().err());
+        if self.desk.audit(&terminal).is_err() {
+            tracing::error!(target: "goat2_host::cua", "computer audit outcome write failed");
+            if method.is_effecting()
+                && (effect.may_have_landed()
+                    || (method == AppMethod::EndForeground && result.is_ok()))
+            {
+                return Err(AppError::new(
+                    "computer_audit_outcome_unknown",
+                    "The action may have completed but its audit record failed.",
+                    Effect::Unknown,
+                ));
+            }
+        }
+        result
     }
 
     async fn emergency_stop_all(&self, reason: &str) -> Vec<ThreadId> {
@@ -5142,10 +5210,28 @@ mod tests {
         full_access: std::sync::atomic::AtomicBool,
         /// Revokes waiting for the engine.
         revoked: std::sync::Mutex<Vec<(ThreadId, String)>>,
+        audit_records: std::sync::Mutex<Vec<serde_json::Value>>,
+        audit_calls: std::sync::atomic::AtomicUsize,
+        audit_fail_on: std::sync::atomic::AtomicUsize,
     }
 
     #[async_trait]
     impl ApprovalDesk for Desk {
+        fn audit(&self, record: &crate::cua::audit_log::Record) -> std::io::Result<()> {
+            let call = self
+                .audit_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                + 1;
+            if self.audit_fail_on.load(std::sync::atomic::Ordering::SeqCst) == call {
+                return Err(std::io::Error::other("injected audit failure"));
+            }
+            self.audit_records
+                .lock()
+                .unwrap()
+                .push(serde_json::to_value(record).unwrap());
+            Ok(())
+        }
+
         async fn full_access(&self, _: &ThreadId) -> bool {
             self.full_access.load(std::sync::atomic::Ordering::SeqCst)
         }
@@ -5251,6 +5337,147 @@ read line
             .unwrap_err();
         assert_eq!(err.code(), "computer_use_disabled");
         assert_eq!(err.effect(), Effect::NotSent);
+    }
+
+    #[cfg(unix)]
+    async fn audit_engine_with_fake_driver(desk: Arc<Desk>) -> (CuaAppEngine, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("audit-test-driver.jsonl");
+        let extra = r#"
+        if name == "get_window_state":
+            content = [{"type": "text", "text": "window"}]
+            if args.get("include_screenshot"):
+                content.append({"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII="})
+            send({"jsonrpc": "2.0", "id": req_id, "result": {
+                "content": content,
+                "structuredContent": {
+                    "pid": 42,
+                    "window_id": 7,
+                    "window_title": "Doc",
+                    "window_bounds": {"x": 0, "y": 0, "w": 400, "h": 300},
+                    "screenshot_width": 1,
+                    "screenshot_height": 1,
+                    "tree_markdown": "- [0] AXWindow \"Doc\"",
+                    "elements_complete": True,
+                    "snapshot_id": "snap-1",
+                    "elements": [
+                        {"element_index": 0, "element_token": "t0", "role": "AXWindow", "label": "Doc", "frame": {"x": 0, "y": 0, "w": 400, "h": 300}}
+                    ]
+                },
+                "isError": False
+            }})
+            handled = True
+"#;
+        let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra);
+        let exe = write_fake_mcp_executable(dir.path(), "audit-test-driver", &script);
+        let launch = DriverLaunch {
+            executable: exe,
+            state_dir: dir.path().join("cua"),
+            helper: None,
+        };
+        let engine = CuaAppEngine::new(Some(launch), None, desk.clone());
+        let _ = wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx(),
+                AppMethod::BindApp,
+                json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+            ),
+        )
+        .await
+        .expect("bind_app starts the fake driver");
+        desk.audit_records.lock().unwrap().clear();
+        desk.audit_calls
+            .store(0, std::sync::atomic::Ordering::SeqCst);
+        (engine, dir)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn audit_success_and_refusal_preserve_privacy_and_current_gates() {
+        let desk = Arc::new(Desk::default());
+        *desk.answer.lock().unwrap() = Some(AppAnswer::AllowOnce);
+        let (engine, _dir) = audit_engine_with_fake_driver(desk.clone()).await;
+        engine
+            .call(bound_ctx(), AppMethod::GetWindowState, json!({}))
+            .await
+            .expect("observation succeeds through the unchanged inner path");
+        let _ = engine.emergency_stop_esc().await;
+        let error = engine
+            .call(
+                bound_ctx(),
+                AppMethod::TypeText,
+                json!({"text":"SECRET-CANARY-TYPED"}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "computer_use_emergency_stopped");
+        let records = desk.audit_records.lock().unwrap();
+        assert_eq!(records.len(), 4);
+        let text = serde_json::to_string(&*records).unwrap();
+        assert!(!text.contains("SECRET-CANARY-TYPED"));
+        assert!(records[0]["window"].is_null());
+        assert!(records[0]["bundle"].is_null());
+        assert_eq!(records[1]["outcome"], "completed");
+        assert_eq!(records[1]["window"], 7);
+        assert_eq!(records[1]["bundle"], "com.apple.TextEdit");
+        assert!(records[2]["window"].is_null());
+        assert!(records[2]["bundle"].is_null());
+        assert_eq!(records[3]["refusal"], "computer_use_emergency_stopped");
+        assert!(records[3]["window"].is_null());
+        assert!(records[3]["bundle"].is_null());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn audit_failures_fail_closed_without_hiding_the_original_read_refusal() {
+        let desk = Arc::new(Desk::default());
+        desk.audit_fail_on
+            .store(1, std::sync::atomic::Ordering::SeqCst);
+        let engine = CuaAppEngine::new(None, None, desk.clone());
+        let error = engine
+            .call(bound_ctx(), AppMethod::Click, json!({"x":1,"y":2}))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "computer_audit_unavailable");
+        assert!(error.nothing_sent());
+        let read = engine
+            .call(bound_ctx(), AppMethod::ListApps, json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(read.code(), "computer_use_driver_missing");
+
+        // EndForeground returns control to the person and must not be held by an audit outage.
+        let next = desk.audit_calls.load(std::sync::atomic::Ordering::SeqCst) + 1;
+        desk.audit_fail_on
+            .store(next, std::sync::atomic::Ordering::SeqCst);
+        let ended = engine
+            .call(bound_ctx(), AppMethod::EndForeground, json!({}))
+            .await
+            .expect("EndForeground still releases control when the attempt write failed");
+        assert_eq!(ended.value["ended"], true);
+
+        let desk = Arc::new(Desk::default());
+        *desk.answer.lock().unwrap() = Some(AppAnswer::AllowOnce);
+        let (engine, _dir) = audit_engine_with_fake_driver(desk.clone()).await;
+        let shot = engine
+            .call(bound_ctx(), AppMethod::Screenshot, json!({}))
+            .await
+            .expect("fake screenshot precedes the input on every OS");
+        let element_ref = shot.value["elements"][0]["ref"].clone();
+        let fail_at = desk.audit_calls.load(std::sync::atomic::Ordering::SeqCst) + 2;
+        desk.audit_fail_on
+            .store(fail_at, std::sync::atomic::Ordering::SeqCst);
+        let error = engine
+            .call(
+                bound_ctx(),
+                AppMethod::Click,
+                json!({"elementRef": element_ref}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "computer_audit_outcome_unknown");
+        assert_eq!(desk.audit_records.lock().unwrap().len(), 3);
     }
 
     #[cfg(unix)]

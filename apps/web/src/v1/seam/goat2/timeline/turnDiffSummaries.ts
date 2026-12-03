@@ -18,6 +18,7 @@ import type { Goat2RunSummary } from "./projectThread.ts";
 interface AggregatedFile {
   path: string;
   kind: string;
+  binary?: boolean | undefined;
   additions?: number | undefined;
   deletions?: number | undefined;
 }
@@ -90,20 +91,23 @@ export function deriveTurnDiffSummaries(
   const filesByRun = new Map<string, Map<string, AggregatedFile>>();
   const unknownCountsByRun = new Set<string>();
   const assistantIdByRun = new Map<string, MessageId>();
+  const fallbackAssistantIdByRun = new Map<string, MessageId>();
 
   for (const projected of visibleTurnItems) {
     const item = projected.item;
     const runId = item.runId;
     if (!runId) continue;
 
-    if (item.type === "assistant_message" && !item.streaming && (item.phase == null || item.phase === "final_answer")) {
-      assistantIdByRun.set(runId, MessageId.make(item.messageId || item.id));
+    if (item.type === "assistant_message" && !item.streaming) {
+      const id = MessageId.make(item.messageId || item.id);
+      fallbackAssistantIdByRun.set(runId, id);
+      if (item.phase == null || item.phase === "final_answer") assistantIdByRun.set(runId, id);
       continue;
     }
 
     if (item.type !== "file_change" || item.status === "cancelled" || item.status === "failed" || item.status === "interrupted") continue;
     if (item.additions === undefined || item.deletions === undefined || item.changes?.some((change) => change.fileType === "binary")) {
-      // Host numstat currently represents binary '-' as zero, so those totals are incomplete.
+      // Binary and unknown counts make the totals incomplete.
       unknownCountsByRun.add(runId);
     }
 
@@ -119,12 +123,14 @@ export function deriveTurnDiffSummaries(
       readonly additions: number | undefined;
       readonly deletions: number | undefined;
       readonly oldPath?: string | undefined;
+      readonly binary?: boolean | undefined;
     }> =
       Array.isArray(item.changes) && item.changes.length > 0
         ? item.changes.map((entry) => ({
             path: entry.path,
             kind: entry.operation || "modified",
             oldPath: entry.oldPath,
+            binary: entry.fileType === "binary",
             // Item counts cover the entire change, never each entry of a multi-file item.
             additions: item.changes?.length === 1 && entry.fileType !== "binary" ? item.additions : undefined,
             deletions: item.changes?.length === 1 && entry.fileType !== "binary" ? item.deletions : undefined,
@@ -154,10 +160,12 @@ export function deriveTurnDiffSummaries(
         existing.additions = undefined;
         existing.deletions = undefined;
         if (target.kind) existing.kind = target.kind;
+        if (target.binary) existing.binary = true;
       } else {
         map.set(normalized, {
           path: normalized,
           kind: target.kind || "modified",
+          ...(target.binary ? { binary: true } : {}),
           additions: renamedPrevious ? undefined : target.additions,
           deletions: renamedPrevious ? undefined : target.deletions,
         });
@@ -168,7 +176,7 @@ export function deriveTurnDiffSummaries(
   const summaries: Goat2TurnDiffSummary[] = [];
 
   for (const run of runs) {
-    const assistantMessageId = assistantIdByRun.get(run.runId) ?? null;
+    const assistantMessageId = (run.outcome === "interrupted" ? fallbackAssistantIdByRun.get(run.runId) : assistantIdByRun.get(run.runId)) ?? null;
     const fileMap = filesByRun.get(run.runId);
     const hasFiles = fileMap !== undefined && fileMap.size > 0;
     // A completed assistant item can be commentary while the run is still active.

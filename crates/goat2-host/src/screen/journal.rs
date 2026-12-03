@@ -19,6 +19,41 @@ const DEFAULT_JOURNAL_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const APPROVAL_GRACE_TTL: Duration = Duration::from_secs(60 * 60);
 pub const MAX_RECENT_KEYS: usize = 3;
 pub const MAX_ARGS_SUMMARY_BYTES: usize = 512;
+pub const KV_MAX_KEY_BYTES: usize = 128;
+pub const KV_MAX_VALUE_BYTES: usize = 16 * 1024;
+pub const KV_MAX_ENTRIES_PER_THREAD: usize = 64;
+pub const KV_MAX_TOTAL_BYTES_PER_THREAD: usize = 128 * 1024;
+const KV_MAX_THREADS: i64 = 256;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KvError {
+    pub code: &'static str,
+    pub reason: &'static str,
+    pub message: String,
+    pub effect_started: bool,
+}
+
+impl KvError {
+    fn new(code: &'static str, reason: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            reason,
+            message: message.into(),
+            effect_started: false,
+        }
+    }
+    fn storage(error: impl std::fmt::Display) -> Self {
+        Self::new(
+            "internal",
+            "kv_storage_error",
+            format!("KV transaction failed: {error}"),
+        )
+    }
+}
+
+pub fn is_valid_kv_key(key: &str) -> bool {
+    !key.is_empty() && key.len() <= KV_MAX_KEY_BYTES && !key.bytes().any(|b| b <= 0x1f || b == 0x7f)
+}
 
 fn now_epoch_ms() -> i64 {
     SystemTime::now()
@@ -174,6 +209,31 @@ CREATE TABLE IF NOT EXISTS code_cell_pins (
 );
 CREATE INDEX IF NOT EXISTS idx_code_cell_pins_lineage
     ON code_cell_pins(thread_id, lineage_id);
+CREATE TABLE IF NOT EXISTS code_cell_kv (
+    thread_id TEXT NOT NULL, key TEXT NOT NULL, value_json TEXT NOT NULL,
+    value_bytes INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL, expires_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (thread_id, key)
+);
+CREATE INDEX IF NOT EXISTS idx_code_cell_kv_expires ON code_cell_kv(expires_at_ms);
+CREATE TABLE IF NOT EXISTS code_cell_deleted_threads (thread_id TEXT PRIMARY KEY);
+CREATE TRIGGER IF NOT EXISTS cell_journals_fenced_insert BEFORE INSERT ON code_cell_journals
+WHEN EXISTS(SELECT 1 FROM code_cell_deleted_threads WHERE thread_id=NEW.thread_id)
+BEGIN SELECT RAISE(ABORT, 'thread cell state fenced'); END;
+CREATE TRIGGER IF NOT EXISTS cell_journals_fenced_update BEFORE UPDATE ON code_cell_journals
+WHEN EXISTS(SELECT 1 FROM code_cell_deleted_threads WHERE thread_id=NEW.thread_id)
+BEGIN SELECT RAISE(ABORT, 'thread cell state fenced'); END;
+CREATE TRIGGER IF NOT EXISTS cell_steps_fenced_insert BEFORE INSERT ON code_cell_steps
+WHEN EXISTS(SELECT 1 FROM code_cell_deleted_threads WHERE thread_id=NEW.thread_id)
+BEGIN SELECT RAISE(ABORT, 'thread cell state fenced'); END;
+CREATE TRIGGER IF NOT EXISTS cell_steps_fenced_update BEFORE UPDATE ON code_cell_steps
+WHEN EXISTS(SELECT 1 FROM code_cell_deleted_threads WHERE thread_id=NEW.thread_id)
+BEGIN SELECT RAISE(ABORT, 'thread cell state fenced'); END;
+CREATE TRIGGER IF NOT EXISTS cell_pins_fenced_insert BEFORE INSERT ON code_cell_pins
+WHEN EXISTS(SELECT 1 FROM code_cell_deleted_threads WHERE thread_id=NEW.thread_id)
+BEGIN SELECT RAISE(ABORT, 'thread cell state fenced'); END;
+CREATE TRIGGER IF NOT EXISTS cell_pins_fenced_update BEFORE UPDATE ON code_cell_pins
+WHEN EXISTS(SELECT 1 FROM code_cell_deleted_threads WHERE thread_id=NEW.thread_id)
+BEGIN SELECT RAISE(ABORT, 'thread cell state fenced'); END;
 ";
 
 /// Durable SQLite host journal keyed by `(thread_id, lineage_id)` with bounded retention and
@@ -240,6 +300,277 @@ impl CellJournalStore {
         }
         conn.execute_batch(SCHEMA_SQL)?;
         Ok(())
+    }
+
+    /// Fence a thread before publishing its deletion. Serialized with KV transactions.
+    pub fn fence_thread(&self, thread_id: &str) -> Result<(), String> {
+        self.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT OR IGNORE INTO code_cell_deleted_threads(thread_id) VALUES (?1)",
+                params![thread_id],
+            )
+            .map_err(|e| format!("could not fence thread: {e}"))?;
+        Ok(())
+    }
+
+    /// A delete must own a new fence; it must not clear a concurrent restore's fence on failure.
+    pub fn begin_thread_delete(&self, thread_id: &str) -> Result<(), String> {
+        self.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO code_cell_deleted_threads(thread_id) VALUES (?1)",
+                params![thread_id],
+            )
+            .map_err(|e| format!("could not acquire thread deletion fence: {e}"))?;
+        Ok(())
+    }
+
+    /// Clear a fence only after a failed deletion or a successful restore.
+    pub fn unfence_thread(&self, thread_id: &str) -> Result<(), String> {
+        self.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "DELETE FROM code_cell_deleted_threads WHERE thread_id = ?1",
+                params![thread_id],
+            )
+            .map_err(|e| format!("could not clear thread fence: {e}"))?;
+        Ok(())
+    }
+
+    /// Purge all retained cell state while leaving the fence in place.
+    pub fn purge_fenced_thread(&self, thread_id: &str) -> Result<(), String> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let fenced: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM code_cell_deleted_threads WHERE thread_id = ?1)",
+                params![thread_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if !fenced {
+            return Err("thread is not fenced".into());
+        }
+        tx.execute(
+            "DELETE FROM code_cell_kv WHERE thread_id = ?1",
+            params![thread_id],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute(
+            "DELETE FROM code_cell_pins WHERE thread_id = ?1",
+            params![thread_id],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute(
+            "DELETE FROM code_cell_steps WHERE thread_id = ?1",
+            params![thread_id],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute(
+            "DELETE FROM code_cell_journals WHERE thread_id = ?1",
+            params![thread_id],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    pub fn fenced_threads(&self) -> Result<Vec<String>, String> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT thread_id FROM code_cell_deleted_threads")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())
+    }
+
+    /// Reconcile durable fences against the authoritative card index during host startup.
+    pub fn reconcile_fences(&self, card_exists: impl Fn(&str) -> bool) -> Result<(), String> {
+        for thread in self.fenced_threads()? {
+            if card_exists(&thread) {
+                self.unfence_thread(&thread)?;
+            } else {
+                self.purge_fenced_thread(&thread)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Atomically replay or execute a KV operation and record its exact reply.
+    /// `args` is the guest's object, and `path` is goat.store/load/delete.
+    pub fn kv_execute_step(
+        &self,
+        thread_id: &str,
+        lineage_id: &str,
+        step_index: u32,
+        path: &str,
+        args: &Value,
+    ) -> Result<ReplayDecision, KvError> {
+        use serde_json::json;
+        let key = args
+            .get("key")
+            .and_then(Value::as_str)
+            .filter(|k| is_valid_kv_key(k))
+            .ok_or_else(|| KvError::new("invalid_argument", "invalid_kv_key", "Invalid KV key."))?;
+        if !matches!(path, "goat.store" | "goat.load" | "goat.delete") {
+            return Err(KvError::new(
+                "invalid_argument",
+                "invalid_kv_args",
+                "Invalid KV operation.",
+            ));
+        }
+        let stored_json = if path == "goat.store" {
+            let value = args.get("value").ok_or_else(|| {
+                KvError::new(
+                    "invalid_argument",
+                    "invalid_kv_args",
+                    "KV value is required.",
+                )
+            })?;
+            let serialized = canonical_json(value);
+            if serialized.len() > KV_MAX_VALUE_BYTES {
+                return Err(KvError::new(
+                    "kv_limit",
+                    "kv_value_too_large",
+                    "KV value exceeds the size limit.",
+                ));
+            }
+            Some(serialized)
+        } else {
+            None
+        };
+        let now = now_epoch_ms();
+        let fingerprint = step_fingerprint(path, args);
+        let step_key = step_key(lineage_id, step_index);
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction().map_err(KvError::storage)?;
+        let fenced: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM code_cell_deleted_threads WHERE thread_id = ?1)",
+                params![thread_id],
+                |r| r.get(0),
+            )
+            .map_err(KvError::storage)?;
+        if fenced {
+            return Err(KvError::new(
+                "unavailable",
+                "thread_deleted",
+                "Thread cell state is fenced for deletion.",
+            ));
+        }
+        self.ensure_lineage_locked(&tx, thread_id, lineage_id, now);
+        let previous: Option<(String, String, String, String, Option<String>)> = tx.query_row(
+            "SELECT status, path, fingerprint, step_key, result_json FROM code_cell_steps WHERE thread_id=?1 AND lineage_id=?2 AND step_index=?3",
+            params![thread_id, lineage_id, i64::from(step_index)], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)),
+        ).optional().map_err(KvError::storage)?;
+        if let Some((status, old_path, old_fp, old_key, result)) = previous {
+            if status == "unknown_outcome" {
+                return Ok(ReplayDecision::UnknownOutcome {
+                    step_index,
+                    path: old_path,
+                });
+            }
+            if old_path != path || old_fp != fingerprint {
+                return Ok(ReplayDecision::IdempotencyConflict {
+                    step_index,
+                    expected_path: old_path,
+                    actual_path: path.into(),
+                });
+            }
+            let raw = result.ok_or_else(|| KvError::storage("missing recorded KV result"))?;
+            return Ok(ReplayDecision::ReplayHit {
+                result: serde_json::from_str(&raw).map_err(KvError::storage)?,
+                key: old_key,
+            });
+        }
+        tx.execute(
+            "DELETE FROM code_cell_kv WHERE expires_at_ms <= ?1",
+            params![now],
+        )
+        .map_err(KvError::storage)?;
+        let result = match path {
+            "goat.store" => {
+                let value = stored_json.as_ref().expect("validated store value");
+                let old: Option<i64> = tx
+                    .query_row(
+                        "SELECT value_bytes FROM code_cell_kv WHERE thread_id=?1 AND key=?2",
+                        params![thread_id, key],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(KvError::storage)?;
+                let (count, bytes): (i64,i64) = tx.query_row("SELECT COUNT(*), COALESCE(SUM(length(CAST(key AS BLOB))+value_bytes),0) FROM code_cell_kv WHERE thread_id=?1", params![thread_id], |r| Ok((r.get(0)?,r.get(1)?))).map_err(KvError::storage)?;
+                if old.is_none() && count >= KV_MAX_ENTRIES_PER_THREAD as i64 {
+                    return Err(KvError::new(
+                        "kv_limit",
+                        "kv_entry_limit",
+                        "KV entry limit reached.",
+                    ));
+                }
+                let next_bytes = bytes - old.unwrap_or(0)
+                    + value.len() as i64
+                    + if old.is_none() { key.len() as i64 } else { 0 };
+                if next_bytes > KV_MAX_TOTAL_BYTES_PER_THREAD as i64 {
+                    return Err(KvError::new(
+                        "kv_limit",
+                        "kv_bytes_limit",
+                        "KV byte limit reached.",
+                    ));
+                }
+                if count == 0 {
+                    let n: i64 = tx
+                        .query_row(
+                            "SELECT COUNT(DISTINCT thread_id) FROM code_cell_kv",
+                            [],
+                            |r| r.get(0),
+                        )
+                        .map_err(KvError::storage)?;
+                    if n >= KV_MAX_THREADS {
+                        tx.execute("DELETE FROM code_cell_kv WHERE thread_id=(SELECT thread_id FROM code_cell_kv GROUP BY thread_id ORDER BY MAX(updated_at_ms), thread_id LIMIT 1)", []).map_err(KvError::storage)?;
+                    }
+                }
+                tx.execute("INSERT INTO code_cell_kv(thread_id,key,value_json,value_bytes,updated_at_ms,expires_at_ms) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(thread_id,key) DO UPDATE SET value_json=excluded.value_json,value_bytes=excluded.value_bytes,updated_at_ms=excluded.updated_at_ms,expires_at_ms=excluded.expires_at_ms", params![thread_id,key,value,value.len() as i64,now,now.saturating_add(self.ttl_ms)]).map_err(KvError::storage)?;
+                json!({"stored":true})
+            }
+            "goat.load" => {
+                let raw: Option<String> = tx
+                    .query_row(
+                        "SELECT value_json FROM code_cell_kv WHERE thread_id=?1 AND key=?2",
+                        params![thread_id, key],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(KvError::storage)?;
+                match raw {
+                    Some(v) => {
+                        json!({"found":true,"value":serde_json::from_str::<Value>(&v).map_err(KvError::storage)?})
+                    }
+                    None => json!({"found":false}),
+                }
+            }
+            "goat.delete" => {
+                json!({"deleted":tx.execute("DELETE FROM code_cell_kv WHERE thread_id=?1 AND key=?2",params![thread_id,key]).map_err(KvError::storage)? != 0})
+            }
+            _ => unreachable!(),
+        };
+        let result_json = serde_json::to_string(&result).map_err(KvError::storage)?;
+        tx.execute("INSERT INTO code_cell_steps(thread_id,lineage_id,step_index,status,path,fingerprint,step_key,result_json) VALUES(?1,?2,?3,'completed',?4,?5,?6,?7)",params![thread_id,lineage_id,i64::from(step_index),path,fingerprint,step_key,result_json]).map_err(KvError::storage)?;
+        tx.commit().map_err(|error| KvError {
+            code: "unavailable",
+            reason: "unknown_outcome",
+            message: format!("KV commit outcome is unknown: {error}"),
+            effect_started: true,
+        })?;
+        Ok(ReplayDecision::ReplayHit {
+            result,
+            key: step_key,
+        })
     }
 
     fn is_expired_row(
@@ -752,6 +1083,7 @@ impl CellJournalStore {
                 args_summary,
             },
             possibly_landed_call_ids,
+            truncated: Vec::new(),
         }
     }
 
@@ -956,6 +1288,395 @@ impl EphemeralScriptStore {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn kv_result(
+        store: &CellJournalStore,
+        thread: &str,
+        lineage: &str,
+        step: u32,
+        path: &str,
+        args: Value,
+    ) -> Value {
+        match store
+            .kv_execute_step(thread, lineage, step, path, &args)
+            .unwrap()
+        {
+            ReplayDecision::ReplayHit { result, .. } => result,
+            other => panic!("unexpected KV decision: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn kv_replay_null_missing_and_thread_isolation() {
+        let store = CellJournalStore::new();
+        let key = json!({"key":"k"});
+        assert_eq!(
+            kv_result(&store, "a", "one", 0, "goat.load", key.clone()),
+            json!({"found":false})
+        );
+        kv_result(
+            &store,
+            "a",
+            "one",
+            1,
+            "goat.store",
+            json!({"key":"k","value":null}),
+        );
+        assert_eq!(
+            kv_result(&store, "a", "one", 2, "goat.load", key.clone()),
+            json!({"found":true,"value":null})
+        );
+        assert_eq!(
+            kv_result(&store, "b", "one", 0, "goat.load", key.clone()),
+            json!({"found":false})
+        );
+        assert_eq!(
+            kv_result(&store, "a", "one", 3, "goat.delete", key.clone()),
+            json!({"deleted":true})
+        );
+        assert_eq!(
+            kv_result(&store, "a", "one", 2, "goat.load", key.clone()),
+            json!({"found":true,"value":null})
+        );
+        assert_eq!(
+            kv_result(&store, "a", "one", 3, "goat.delete", key.clone()),
+            json!({"deleted":true})
+        );
+        assert_eq!(
+            kv_result(&store, "a", "two", 0, "goat.load", key),
+            json!({"found":false})
+        );
+        assert!(matches!(
+            store
+                .kv_execute_step("a", "one", 1, "goat.store", &json!({"key":"k","value":1}))
+                .unwrap(),
+            ReplayDecision::IdempotencyConflict { .. }
+        ));
+    }
+
+    #[test]
+    fn kv_atomic_failure_rolls_back_mutation_and_step() {
+        let store = CellJournalStore::new();
+        store.conn.lock().unwrap().execute_batch("CREATE TRIGGER fail_step BEFORE INSERT ON code_cell_steps BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
+        assert!(
+            store
+                .kv_execute_step("t", "l", 0, "goat.store", &json!({"key":"k","value":1}))
+                .is_err()
+        );
+        let conn = store.conn.lock().unwrap();
+        let kv: i64 = conn
+            .query_row("SELECT COUNT(*) FROM code_cell_kv", [], |r| r.get(0))
+            .unwrap();
+        let steps: i64 = conn
+            .query_row("SELECT COUNT(*) FROM code_cell_steps", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!((kv, steps), (0, 0));
+    }
+
+    #[test]
+    fn kv_fence_preserves_on_rollback_and_purges_pinned_replay() {
+        let store = CellJournalStore::new();
+        kv_result(
+            &store,
+            "t",
+            "l",
+            0,
+            "goat.store",
+            json!({"key":"k","value":1}),
+        );
+        store.pin_for_request("t", "l", "request", None);
+        store.fence_thread("t").unwrap();
+        assert_eq!(
+            store
+                .kv_execute_step("t", "l", 1, "goat.delete", &json!({"key":"k"}))
+                .unwrap_err()
+                .reason,
+            "thread_deleted"
+        );
+        store.unfence_thread("t").unwrap();
+        assert_eq!(
+            kv_result(&store, "t", "other", 0, "goat.load", json!({"key":"k"})),
+            json!({"found":true,"value":1})
+        );
+        store.fence_thread("t").unwrap();
+        store.purge_fenced_thread("t").unwrap();
+        let conn = store.conn.lock().unwrap();
+        for table in [
+            "code_cell_kv",
+            "code_cell_steps",
+            "code_cell_pins",
+            "code_cell_journals",
+        ] {
+            let count: i64 = conn
+                .query_row(
+                    &format!("SELECT COUNT(*) FROM {table} WHERE thread_id='t'"),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 0, "{table}");
+        }
+    }
+
+    #[test]
+    fn kv_limits_and_expiry() {
+        let store = CellJournalStore::new();
+        assert_eq!(
+            store
+                .kv_execute_step("t", "l", 0, "goat.store", &json!({"key":"", "value":0}))
+                .unwrap_err()
+                .reason,
+            "invalid_kv_key"
+        );
+        assert_eq!(
+            store
+                .kv_execute_step(
+                    "t",
+                    "l",
+                    0,
+                    "goat.store",
+                    &json!({"key":"k", "value":"x".repeat(KV_MAX_VALUE_BYTES)})
+                )
+                .unwrap_err()
+                .reason,
+            "kv_value_too_large"
+        );
+        for i in 0..KV_MAX_ENTRIES_PER_THREAD {
+            kv_result(
+                &store,
+                "t",
+                "l",
+                i as u32,
+                "goat.store",
+                json!({"key":format!("k{i}"),"value":i}),
+            );
+        }
+        assert_eq!(
+            store
+                .kv_execute_step(
+                    "t",
+                    "l",
+                    64,
+                    "goat.store",
+                    &json!({"key":"overflow","value":0})
+                )
+                .unwrap_err()
+                .reason,
+            "kv_entry_limit"
+        );
+        store
+            .conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE code_cell_kv SET expires_at_ms=0 WHERE thread_id='t'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            kv_result(&store, "t", "l", 64, "goat.load", json!({"key":"k0"})),
+            json!({"found":false})
+        );
+        let payload = "x".repeat(KV_MAX_VALUE_BYTES - 2);
+        for i in 0..7 {
+            kv_result(
+                &store,
+                "bytes",
+                "l",
+                i,
+                "goat.store",
+                json!({"key":format!("k{i}"),"value":payload}),
+            );
+        }
+        assert_eq!(
+            store
+                .kv_execute_step(
+                    "bytes",
+                    "l",
+                    7,
+                    "goat.store",
+                    &json!({"key":"overflow","value":payload})
+                )
+                .unwrap_err()
+                .reason,
+            "kv_bytes_limit"
+        );
+    }
+
+    #[test]
+    fn kv_restart_replays_committed_result_and_retry_purge() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.sqlite");
+        {
+            let store = CellJournalStore::open(&path).unwrap();
+            kv_result(
+                &store,
+                "t",
+                "l",
+                0,
+                "goat.store",
+                json!({"key":"k","value":7}),
+            );
+            store.fence_thread("t").unwrap();
+            store.conn.lock().unwrap().execute_batch("CREATE TRIGGER fail_purge BEFORE DELETE ON code_cell_kv BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
+            assert!(store.purge_fenced_thread("t").is_err());
+            store
+                .conn
+                .lock()
+                .unwrap()
+                .execute_batch("DROP TRIGGER fail_purge")
+                .unwrap();
+        }
+        let store = CellJournalStore::open(&path).unwrap();
+        assert_eq!(store.fenced_threads().unwrap(), vec!["t"]);
+        store.unfence_thread("t").unwrap();
+        assert_eq!(
+            kv_result(
+                &store,
+                "t",
+                "l",
+                0,
+                "goat.store",
+                json!({"key":"k","value":7})
+            ),
+            json!({"stored":true})
+        );
+        store.fence_thread("t").unwrap();
+        store.purge_fenced_thread("t").unwrap();
+        store.unfence_thread("t").unwrap();
+        assert_eq!(
+            kv_result(&store, "t", "fresh", 0, "goat.load", json!({"key":"k"})),
+            json!({"found":false})
+        );
+    }
+
+    #[test]
+    fn kv_store_racing_delete_cannot_survive_purge() {
+        use std::sync::{Arc, Barrier};
+        let store = Arc::new(CellJournalStore::new());
+        let barrier = Arc::new(Barrier::new(2));
+        let writer_store = store.clone();
+        let writer_barrier = barrier.clone();
+        let writer = std::thread::spawn(move || {
+            writer_barrier.wait();
+            writer_store.kv_execute_step("t", "l", 0, "goat.store", &json!({"key":"k","value":42}))
+        });
+        barrier.wait();
+        store.begin_thread_delete("t").unwrap();
+        store.purge_fenced_thread("t").unwrap();
+        let outcome = writer.join().unwrap();
+        if let Err(error) = outcome {
+            assert_eq!(error.reason, "thread_deleted");
+        }
+        store.unfence_thread("t").unwrap();
+        assert_eq!(
+            kv_result(&store, "t", "new", 0, "goat.load", json!({"key":"k"})),
+            json!({"found":false})
+        );
+    }
+
+    #[test]
+    fn startup_reconcile_preserves_live_and_purges_deleted() {
+        let store = CellJournalStore::new();
+        for thread in ["live", "deleted"] {
+            kv_result(
+                &store,
+                thread,
+                "l",
+                0,
+                "goat.store",
+                json!({"key":"k","value":1}),
+            );
+            store.begin_thread_delete(thread).unwrap();
+        }
+        store.reconcile_fences(|thread| thread == "live").unwrap();
+        assert_eq!(
+            kv_result(&store, "live", "new", 0, "goat.load", json!({"key":"k"})),
+            json!({"found":true,"value":1})
+        );
+        assert_eq!(store.fenced_threads().unwrap(), vec!["deleted"]);
+        store.unfence_thread("deleted").unwrap();
+        assert_eq!(
+            kv_result(&store, "deleted", "new", 0, "goat.load", json!({"key":"k"})),
+            json!({"found":false})
+        );
+    }
+
+    #[test]
+    fn failed_purge_keeps_fence_until_retry_before_restore() {
+        let store = CellJournalStore::new();
+        kv_result(
+            &store,
+            "t",
+            "l",
+            0,
+            "goat.store",
+            json!({"key":"k","value":1}),
+        );
+        store.begin_thread_delete("t").unwrap();
+        store.conn.lock().unwrap().execute_batch("CREATE TRIGGER fail_delete BEFORE DELETE ON code_cell_kv BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
+        assert!(store.purge_fenced_thread("t").is_err());
+        assert_eq!(
+            store
+                .kv_execute_step("t", "l", 1, "goat.load", &json!({"key":"k"}))
+                .unwrap_err()
+                .reason,
+            "thread_deleted"
+        );
+        store
+            .conn
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TRIGGER fail_delete")
+            .unwrap();
+        store.purge_fenced_thread("t").unwrap();
+        store.unfence_thread("t").unwrap();
+        assert_eq!(
+            kv_result(&store, "t", "restored", 0, "goat.load", json!({"key":"k"})),
+            json!({"found":false})
+        );
+    }
+
+    #[test]
+    fn kv_oldest_thread_is_evicted_at_global_limit() {
+        let store = CellJournalStore::new();
+        for i in 0..256 {
+            let thread = format!("t{i:03}");
+            kv_result(
+                &store,
+                &thread,
+                "l",
+                0,
+                "goat.store",
+                json!({"key":"k","value":i}),
+            );
+            store
+                .conn
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE code_cell_kv SET updated_at_ms=?2 WHERE thread_id=?1",
+                    params![thread, i],
+                )
+                .unwrap();
+        }
+        kv_result(
+            &store,
+            "new",
+            "l",
+            0,
+            "goat.store",
+            json!({"key":"k","value":0}),
+        );
+        assert_eq!(
+            kv_result(&store, "t000", "fresh", 0, "goat.load", json!({"key":"k"})),
+            json!({"found":false})
+        );
+        assert_eq!(
+            kv_result(&store, "t001", "fresh", 0, "goat.load", json!({"key":"k"})),
+            json!({"found":true,"value":1})
+        );
+    }
 
     #[test]
     fn canonical_json_sorts_keys_recursively_and_matches_fingerprint() {

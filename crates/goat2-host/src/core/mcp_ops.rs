@@ -3810,6 +3810,15 @@ impl McpHost for Host {
     }
 
     async fn thread_start(&self, caller: &Caller, args: ThreadStartMcpInput) -> SurfaceResult {
+        if args.mode == Some(StartMode::Wait)
+            && crate::mcp::code_run::current_active_code_cell().is_some()
+        {
+            return err(
+                ErrorCode::InvalidRequest,
+                "wait_forbidden",
+                "mode 'wait' is forbidden for thread.start inside an active goat_run code cell; use mode 'async' and let GOAT wake you.",
+            );
+        }
         if caller.kind == ThreadKind::Worker {
             return err(
                 ErrorCode::PermissionDenied,

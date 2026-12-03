@@ -351,7 +351,7 @@ export function ThreadHeader({ icon, project, title }: { icon: ReactNode; projec
 /** 1NEM-1 0.0.4.1 */
 export function ThreadSidebarCol({ top, search, list }: { top: ReactNode; search: ReactNode; list: ReactNode }) {
   return (
-    <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', height: '100%', position: 'relative' }}>
+    <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', height: '100%', minWidth: 0, position: 'relative' }}>
       {top}
       {search}
       {list}

@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 // Lane F seam tests (devlog 070 wp6): GOAT 2 log lines -> v1 projected items -> v1's own timeline logic.
 import { blankCard, line, item } from "../../../../host/fakeHost.ts";
 import type { LogLine } from "../../../../host/wire.ts";
-import { HANDOFF_NO_PROVIDER_THREAD, projectGoat2Thread } from "./projectThread.ts";
+import { HANDOFF_NO_PROVIDER_THREAD, composeGoat2History, projectGoat2Thread } from "./projectThread.ts";
+import { createForkHistoryProjection } from "./forkHistoryProjection.ts";
 import { deriveTimelineEntriesFromVisibleTurnItems } from "../../../session-logic.ts";
 import { deriveMessagesTimelineRows } from "../../../components/chat/MessagesTimeline.logic.ts";
+import { deriveRevertTurnCountByUserMessageId } from "../../../sessionRevert.ts";
 
 const T = "2026-11-28T01:00:00.000Z";
 const at = (s: number) => new Date(Date.parse(T) + s * 1000).toISOString();
@@ -21,7 +23,83 @@ const command = (seq: number, runId: string, id: string, input: string): LogLine
 const project = (lines: LogLine[], streaming: Record<string, string> = {}) => projectGoat2Thread({ threadId: "t", lines, streaming });
 const kinds = (p: ReturnType<typeof project>) => p.visibleTurnItems.map((r) => r.item.type + ":" + r.sourceItemId);
 
+describe("fork history projection cache", () => {
+  it("reuses inherited rows across child streaming updates and invalidates changed ancestry", () => {
+    const cache = createForkHistoryProjection();
+    const lines = [accepted(1, "i", "parent"), started(2, "r", ["i"]), answer(3, "r", "a", "answer")];
+    const segments = [{ threadId: "parent", epoch: "e", through: 3, lines, contextLines: [] }];
+    const inherited = cache.inheritedProjection(segments, true);
+    const childLines = [started(1, "child-run", [])];
+    const firstStream = { live: "one" };
+    const first = cache.childProjection(true, "child", childLines, project(childLines, firstStream), firstStream, undefined);
+    const secondStream = { live: "two" };
+    const second = cache.childProjection(true, "child", childLines, project(childLines, secondStream), secondStream, undefined);
+    expect(second).not.toBe(first);
+    expect(cache.inheritedProjection(segments, true)).toBe(inherited);
+    expect(cache.inheritedProjection([...segments], true)).not.toBe(inherited);
+    expect(cache.inheritedProjection(segments, false)).toBeNull();
+  });
+});
+
 describe("projectGoat2Thread", () => {
+  it("keeps colliding source identities separate and preserves their host addresses", () => {
+    const history = [accepted(1, "same", "parent question"), started(2, "run", ["same"]), answer(3, "run", "answer", "parent answer"), finished(4, "run")];
+    const child = [accepted(1, "same", "child question"), started(2, "run", ["same"]), answer(3, "run", "answer", "child answer"), finished(4, "run")];
+    const result = composeGoat2History([{ threadId: "parent", lines: history }, { threadId: "child", lines: child }]);
+    const answers = result.visibleTurnItems.filter((row) => row.item.type === "assistant_message");
+    expect(answers).toHaveLength(2);
+    expect(answers[0]!.item.id).not.toBe(answers[1]!.item.id);
+    expect(answers[0]!.item.runId).not.toBe(answers[1]!.item.runId);
+    expect(result.addresses.get(answers[0]!.sourceItemId)).toEqual({ sourceThreadId: "parent", originalItemId: "answer", originalRunId: "run" });
+    expect(result.addresses.get(answers[1]!.sourceItemId)).toEqual({ sourceThreadId: "child", originalItemId: "answer", originalRunId: "run" });
+  });
+
+  it("uses a segment's earlier context to project a turn split across pages", () => {
+    const result = composeGoat2History([{ threadId: "parent", contextLines: [accepted(1, "input", "question"), started(2, "run", ["input"])], lines: [answer(3, "run", "answer", "answer"), finished(4, "run")] }]);
+    expect(result.visibleTurnItems.map((row) => row.item.type)).toEqual(["user_message", "assistant_message"]);
+    expect(result.visibleTurnItems.map((row) => "text" in row.item ? row.item.text : null)).toEqual(["question", "answer"]);
+  });
+
+  it("keeps literal run separators in original host item ids", () => {
+    const result = composeGoat2History([{ threadId: "source", lines: [started(1, "run", []), answer(2, "run", "literal@run:part", "answer")] }]);
+    const row = result.visibleTurnItems[0]!;
+    expect(result.addresses.get(row.sourceItemId)).toEqual({ sourceThreadId: "source", originalItemId: "literal@run:part", originalRunId: "run" });
+  });
+
+  it("keeps reused item and message identities stable when older pages arrive", () => {
+    const newer = [started(3, "r2", []), answer(4, "r2", "same", "new")];
+    const both = [started(1, "r1", []), answer(2, "r1", "same", "old"), ...newer];
+    const before = composeGoat2History([{ threadId: "source", lines: newer }]);
+    const after = composeGoat2History([{ threadId: "source", lines: both }]);
+    const first = before.visibleTurnItems.find((row) => row.item.type === "assistant_message" && row.item.text === "new")!;
+    const second = after.visibleTurnItems.find((row) => row.item.type === "assistant_message" && row.item.text === "new")!;
+    expect(second.sourceItemId).toBe(first.sourceItemId);
+    expect(second.item.type === "assistant_message" && first.item.type === "assistant_message" && second.item.messageId).toBe(first.item.type === "assistant_message" && first.item.messageId);
+    expect(after.addresses.get(second.sourceItemId)).toEqual({ sourceThreadId: "source", originalItemId: "same", originalRunId: "r2" });
+  });
+
+  it("excludes inherited user messages from the child's rollback scope", () => {
+    const result = composeGoat2History([
+      { threadId: "parent", inherited: true, lines: [accepted(1, "i", "parent question"), started(2, "r", ["i"])] },
+      { threadId: "child", lines: [accepted(1, "i", "child question"), started(2, "r", ["i"])] },
+    ]);
+    const entries = deriveTimelineEntriesFromVisibleTurnItems({ visibleTurnItems: result.visibleTurnItems, optimisticMessages: [] });
+    const targets = deriveRevertTurnCountByUserMessageId({ timelineEntries: entries, checkpoints: [], threadStartCheckpointAvailable: true });
+    const messages = result.visibleTurnItems.filter((row) => row.item.type === "user_message");
+    expect(messages[0]!.visibility).toBe("inherited");
+    if (messages[0]!.item.type !== "user_message" || messages[1]!.item.type !== "user_message") throw new Error("expected user messages");
+    expect(targets.has(messages[0]!.item.messageId)).toBe(false);
+    expect(targets.get(messages[1]!.item.messageId)).toBe(0);
+  });
+
+  it("projects a queued input delivered across a checkpoint and page boundary", () => {
+    const card = blankCard("parent", "user", "parent", at(1), { botId: null, parent: null, model: "m", cwd: "/repo" });
+    const fold = { activeRunId: null, activeRunInputIds: [], activeRunReachedEngine: false, heldInputs: [], runningChildIds: [], lastRunOutcome: null, counters: { inputs: 1, runs: 0, items: 0 }, queuedInputs: [{ inputId: "queued", text: "queued question", mode: "followup" as const, source: { kind: "user" as const } }], openRequests: [] };
+    const checkpoint = line(1, at(1), { type: "checkpoint", card, fold });
+    const delivery = line(3, at(3), { type: "input.delivered", inputId: "queued", runId: "run", as: "steer", outcome: "accepted" });
+    const result = composeGoat2History([{ threadId: "parent", contextLines: [checkpoint, started(2, "run", []), delivery], lines: [answer(4, "run", "a", "answer"), finished(5, "run")] }]);
+    expect(result.visibleTurnItems.map((row) => "text" in row.item ? row.item.text : null)).toEqual(["queued question", "answer"]);
+  });
   // G16: a provider switch's handoff item becomes v1's handoff item: provider thread ids GOAT 2 does not keep stay
   // empty or the fixed marker, handoffStatus maps to v1's status, and the covered runs become the row's detail.
   it("projects a provider switch's handoff item for v1's lifecycle row", () => {

@@ -5,4 +5,8 @@
  * `packages/contracts/src/review.ts:38-44`). `changeType` is one of v1's `change`,
  * `rename-pure`, `rename-changed`, `new`, `deleted` (`reviewFileChangeType`, `:47-62`).
  */
-export type DiffFileStat = { path: string, previousPath: string | null, changeType?: string, additions: number, deletions: number, };
+export type DiffFileStat = { path: string, previousPath: string | null, changeType?: string, additions: number, deletions: number,
+/**
+ * True when git `--numstat` reported `-` instead of line counts.
+ */
+binary?: boolean, };

@@ -1489,7 +1489,35 @@ impl CheckpointService {
         };
         list.files = match (&entry.files, &entry.files_ws, ignore_whitespace) {
             (Some(files), _, false) | (_, Some(files), true) => files.clone(),
-            _ => turn_files(cwd, &from, &to, ignore_whitespace).await?,
+            _ => {
+                let files = turn_files(cwd, &from, &to, ignore_whitespace).await?;
+                if files.len() <= INDEX_FILES_MAX {
+                    self.update_index(thread, |index| {
+                        // `index()` reconstructs missing entries from refs without writing them.
+                        // Preserve concurrent reservations instead of overwriting a different turn.
+                        if !index.turns.iter().any(|current| {
+                            current.run_id == entry.run_id || current.turn == entry.turn
+                        }) {
+                            index.turns.push(entry.clone());
+                        }
+                        if let Some(current) = index.turns.iter_mut().find(|current| {
+                            current.run_id == entry.run_id
+                                && current.commit.as_deref() == Some(&to)
+                                && current.start == entry.start
+                        }) {
+                            if ignore_whitespace {
+                                current.files_ws = Some(files.clone());
+                            } else {
+                                if current.totals.is_none() {
+                                    current.totals = Some(totals(&files));
+                                }
+                                current.files = Some(files.clone());
+                            }
+                        }
+                    });
+                }
+                files
+            }
         };
         list.from = Some(from);
         list.to = Some(to);
@@ -1542,6 +1570,7 @@ impl CheckpointService {
                 previous_path: file.previous_path,
                 additions: 0,
                 deletions: 0,
+                binary: false,
             })
             .collect();
         let batches: Vec<Option<Vec<String>>> = if filtered {
@@ -1695,6 +1724,7 @@ impl CheckpointService {
                 previous_path: None,
                 additions: 0,
                 deletions: 0,
+                binary: false,
             })
             .collect();
         let batches: Vec<Option<Vec<String>>> =
@@ -2120,6 +2150,7 @@ async fn turn_files_with_filter(
                 previous_path: f.previous_path.clone(),
                 additions: 0,
                 deletions: 0,
+                binary: false,
             };
             !is_git_import(&file, authored.as_ref())
         })

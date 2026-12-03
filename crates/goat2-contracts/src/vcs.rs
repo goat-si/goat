@@ -61,6 +61,10 @@ pub struct DiffFileStat {
     pub change_type: Option<String>,
     pub additions: u32,
     pub deletions: u32,
+    /// True when git `--numstat` reported `-` instead of line counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub binary: Option<bool>,
 }
 
 crate::open_enum! {

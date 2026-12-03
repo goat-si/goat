@@ -22,7 +22,7 @@ use goat2_contracts::fleet_update::{
     FleetUpdateCheckResult, OpenCodexHostSyncFailure, OpenCodexRole, OpenCodexSyncResult,
 };
 use tokio::process::Command;
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinSet;
 
 use crate::remote_update::normalize_alias;
@@ -44,8 +44,8 @@ pub struct FleetUpdaterConfig {
     /// Per-host timeout for probing server & runtimes.
     pub per_host_timeout: Duration,
     /// Soft wall-clock budget for `check()`: if exceeded while some hosts are still running,
-    /// completed hosts are returned immediately with `checking_more = true` and unfinished hosts
-    /// listed in `timed_out_hosts`.
+    /// completed hosts are returned immediately with `checking_more = true`; unfinished probes
+    /// continue in the background.
     pub check_soft_budget: Duration,
     /// Per-item timeout for `apply_server_update` and `apply_runtime_update`.
     pub apply_timeout: Duration,
@@ -57,7 +57,7 @@ impl Default for FleetUpdaterConfig {
     fn default() -> Self {
         Self {
             max_concurrency: 4,
-            per_host_timeout: Duration::from_secs(10),
+            per_host_timeout: Duration::from_secs(30),
             check_soft_budget: Duration::from_secs(15),
             apply_timeout: Duration::from_secs(300),
             sync_timeout: Duration::from_secs(30),
@@ -74,7 +74,7 @@ impl FleetUpdaterConfig {
 }
 
 /// Discovered local or remote machine eligible for fleet update operations.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FleetTarget {
     /// Canonical identifier (e.g. `"local"`, peer device/node id, or normalized SSH alias).
     pub id: String,
@@ -166,6 +166,7 @@ struct CachedFleetSnapshot {
     runtime_targets: HashMap<String, FleetTarget>,
 }
 
+#[derive(Clone)]
 enum TargetProbeOutcome {
     Completed {
         target: FleetTarget,
@@ -182,12 +183,23 @@ enum TargetProbeOutcome {
     },
 }
 
+struct CachedProbe {
+    outcome: Option<TargetProbeOutcome>,
+    last_access: tokio::time::Instant,
+}
+
+type ProbeCache = Arc<Mutex<HashMap<(FleetTarget, bool), CachedProbe>>>;
+const PROBE_CACHE_TTL: Duration = Duration::from_secs(60);
+
 /// Coordinator for fleet-wide update checks, ordered applies, and OpenCodex model sync.
 pub struct FleetUpdater {
     backend: Arc<dyn FleetBackend>,
     config: FleetUpdaterConfig,
     /// Short-held snapshot cache; NEVER locked across `.await`.
     cache: Mutex<Option<CachedFleetSnapshot>>,
+    probes: ProbeCache,
+    probe_changed: Arc<Notify>,
+    probe_semaphore: Arc<Semaphore>,
 }
 
 impl FleetUpdater {
@@ -200,10 +212,14 @@ impl FleetUpdater {
     /// Creates a new [`FleetUpdater`] with explicit configuration.
     #[must_use]
     pub fn with_config(backend: Arc<dyn FleetBackend>, config: FleetUpdaterConfig) -> Self {
+        let probe_semaphore = Arc::new(Semaphore::new(config.effective_max_concurrency()));
         Self {
             backend,
             config,
             cache: Mutex::new(None),
+            probes: Arc::new(Mutex::new(HashMap::new())),
+            probe_changed: Arc::new(Notify::new()),
+            probe_semaphore,
         }
     }
 
@@ -236,99 +252,164 @@ impl FleetUpdater {
         include_runtimes: bool,
         hosts: Option<Vec<String>>,
     ) -> FleetUpdateCheckResult {
+        self.check_with_force(include_runtimes, hosts, false).await
+    }
+
+    /// Like `check`, but a forced check refreshes completed probes while joining those in flight.
+    pub async fn check_with_force(
+        &self,
+        include_runtimes: bool,
+        hosts: Option<Vec<String>>,
+        force: bool,
+    ) -> FleetUpdateCheckResult {
         let filter_slice = hosts.as_deref().filter(|h| !h.is_empty());
         let discovered = self.backend.discover_targets(filter_slice).await;
         let targets = filter_targets(deduplicate_targets(discovered), filter_slice);
 
         let checked_at = crate::util::now_rfc3339();
-        let sem = Arc::new(Semaphore::new(self.config.effective_max_concurrency()));
         let soft_deadline = tokio::time::Instant::now() + self.config.check_soft_budget;
 
-        let mut join_set: JoinSet<TargetProbeOutcome> = JoinSet::new();
-        for target in targets.clone() {
-            let backend = Arc::clone(&self.backend);
-            let sem = Arc::clone(&sem);
-            let per_host_timeout = self.config.per_host_timeout;
-            join_set.spawn(async move {
-                let Ok(_permit) = sem.acquire_owned().await else {
-                    return TargetProbeOutcome::Error {
-                        target,
-                        error: "fleet probe concurrency limiter closed".to_string(),
-                    };
-                };
-                match tokio::time::timeout(
-                    per_host_timeout,
-                    probe_single_target(backend.as_ref(), &target, include_runtimes),
-                )
-                .await
-                {
-                    Ok(outcome) => outcome,
-                    Err(_) => TargetProbeOutcome::TimedOut { target },
-                }
+        // A check owns the probes, not the request waiting for them. Subsequent polls reuse
+        // both in-flight probes and recent results; a targeted retry replaces a timed-out probe.
+        {
+            let mut probes = self.probes.lock().unwrap_or_else(|e| e.into_inner());
+            let checking = probes.iter().any(|((_, runtimes), probe)| {
+                *runtimes == include_runtimes && probe.outcome.is_none()
             });
+            probes.retain(|(_, runtimes), probe| {
+                (checking && *runtimes == include_runtimes)
+                    || probe.outcome.is_none()
+                    || probe.last_access.elapsed() < PROBE_CACHE_TTL
+            });
+            for target in &targets {
+                let key = (target.clone(), include_runtimes);
+                if let Some(probe) = probes.get_mut(&key) {
+                    probe.last_access = tokio::time::Instant::now();
+                }
+                let refresh = force
+                    && probes
+                        .get(&key)
+                        .is_some_and(|probe| probe.outcome.is_some());
+                if probes.contains_key(&key) && !refresh {
+                    continue;
+                }
+                probes.insert(
+                    key.clone(),
+                    CachedProbe {
+                        outcome: None,
+                        last_access: tokio::time::Instant::now(),
+                    },
+                );
+                let backend = Arc::clone(&self.backend);
+                let sem = Arc::clone(&self.probe_semaphore);
+                let probe_cache = Arc::clone(&self.probes);
+                let changed = Arc::clone(&self.probe_changed);
+                let target = target.clone();
+                let per_host_timeout = self.config.per_host_timeout;
+                tokio::spawn(async move {
+                    let failed_target = target.clone();
+                    let outcome = tokio::spawn(async move {
+                        match sem.acquire_owned().await {
+                            Ok(_permit) => match tokio::time::timeout(
+                                per_host_timeout,
+                                probe_single_target(backend.as_ref(), &target, include_runtimes),
+                            )
+                            .await
+                            {
+                                Ok(outcome) => outcome,
+                                Err(_) => TargetProbeOutcome::TimedOut { target },
+                            },
+                            Err(_) => TargetProbeOutcome::Error {
+                                target,
+                                error: "fleet probe concurrency limiter closed".to_string(),
+                            },
+                        }
+                    })
+                    .await
+                    .unwrap_or_else(|error| TargetProbeOutcome::Error {
+                        target: failed_target,
+                        error: format!("fleet probe task failed: {error}"),
+                    });
+                    if let Some(probe) = probe_cache
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get_mut(&key)
+                    {
+                        probe.outcome = Some(outcome);
+                        probe.last_access = tokio::time::Instant::now();
+                    }
+                    changed.notify_waiters();
+                });
+            }
         }
 
-        let mut completed_ids: HashSet<String> = HashSet::new();
-        let mut checking_more = false;
         let mut timed_out_hosts: Vec<String> = Vec::new();
         let mut errors: Vec<FleetHostError> = Vec::new();
         let mut app_and_servers: Vec<FleetServerUpdateEntry> = Vec::new();
         let mut runtimes: Vec<FleetRuntimeUpdateEntry> = Vec::new();
         let mut server_targets: HashMap<String, FleetTarget> = HashMap::new();
         let mut runtime_targets: HashMap<String, FleetTarget> = HashMap::new();
-
-        while !join_set.is_empty() {
-            match tokio::time::timeout_at(soft_deadline, join_set.join_next()).await {
-                Ok(Some(Ok(outcome))) => match outcome {
-                    TargetProbeOutcome::Completed {
-                        target,
-                        servers,
-                        runtimes: target_runtimes,
-                        errors: target_errors,
-                    } => {
-                        completed_ids.insert(target.id.clone());
-                        for entry in &servers {
-                            server_targets.insert(entry.id.clone(), target.clone());
-                        }
-                        for entry in &target_runtimes {
-                            runtime_targets.insert(entry.id.clone(), target.clone());
-                        }
-                        app_and_servers.extend(servers);
-                        runtimes.extend(target_runtimes);
-                        errors.extend(target_errors);
+        let outcomes = loop {
+            let notified = self.probe_changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let outcomes: Vec<_> = {
+                let probes = self.probes.lock().unwrap_or_else(|e| e.into_inner());
+                targets
+                    .iter()
+                    .map(|target| {
+                        probes
+                            .get(&(target.clone(), include_runtimes))
+                            .and_then(|probe| probe.outcome.clone())
+                    })
+                    .collect()
+            };
+            if outcomes.iter().all(Option::is_some) || tokio::time::Instant::now() >= soft_deadline
+            {
+                break outcomes;
+            }
+            if tokio::time::timeout_at(soft_deadline, notified)
+                .await
+                .is_err()
+            {
+                // Read one final time so completions at the deadline are not lost.
+                continue;
+            }
+        };
+        let checking_more = outcomes.iter().any(Option::is_none);
+        for outcome in outcomes.into_iter().flatten() {
+            match outcome {
+                TargetProbeOutcome::Completed {
+                    target,
+                    servers,
+                    runtimes: target_runtimes,
+                    errors: target_errors,
+                } => {
+                    for entry in &servers {
+                        server_targets.insert(entry.id.clone(), target.clone());
                     }
-                    TargetProbeOutcome::TimedOut { target } => {
-                        completed_ids.insert(target.id.clone());
-                        checking_more = true;
-                        timed_out_hosts.push(target.host);
+                    for entry in &target_runtimes {
+                        runtime_targets.insert(entry.id.clone(), target.clone());
                     }
-                    TargetProbeOutcome::Error { target, error } => {
-                        completed_ids.insert(target.id.clone());
-                        errors.push(FleetHostError {
-                            host: target.host,
-                            error,
-                        });
-                    }
-                },
-                Ok(Some(Err(join_err))) => {
+                    app_and_servers.extend(servers);
+                    runtimes.extend(target_runtimes);
+                    errors.extend(target_errors);
+                }
+                TargetProbeOutcome::TimedOut { target } => {
+                    timed_out_hosts.push(target.host.clone());
                     errors.push(FleetHostError {
-                        host: "fleet".to_string(),
-                        error: format!("probe task aborted: {join_err}"),
+                        host: target.host,
+                        error: format!(
+                            "{} did not answer in {} s",
+                            target.machine_label,
+                            self.config.per_host_timeout.as_secs_f64()
+                        ),
                     });
                 }
-                Ok(None) => break,
-                Err(_) => {
-                    checking_more = true;
-                    join_set.abort_all();
-                    break;
-                }
-            }
-        }
-
-        for target in &targets {
-            if !completed_ids.contains(&target.id) {
-                checking_more = true;
-                timed_out_hosts.push(target.host.clone());
+                TargetProbeOutcome::Error { target, error } => errors.push(FleetHostError {
+                    host: target.host,
+                    error,
+                }),
             }
         }
 
@@ -384,11 +465,46 @@ impl FleetUpdater {
             errors,
         };
 
-        self.write_cache(CachedFleetSnapshot {
+        let mut snapshot = CachedFleetSnapshot {
             check_result: result.clone(),
             server_targets,
             runtime_targets,
-        });
+        };
+        if filter_slice.is_some() {
+            let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(previous) = guard.as_ref() {
+                let filtered_ids: HashSet<_> = targets.iter().map(|target| &target.id).collect();
+                for (id, target) in &previous.server_targets {
+                    if !filtered_ids.contains(&target.id) {
+                        snapshot.server_targets.insert(id.clone(), target.clone());
+                        if let Some(entry) = previous
+                            .check_result
+                            .app_and_servers
+                            .iter()
+                            .find(|entry| &entry.id == id)
+                        {
+                            snapshot.check_result.app_and_servers.push(entry.clone());
+                        }
+                    }
+                }
+                for (id, target) in &previous.runtime_targets {
+                    if !filtered_ids.contains(&target.id) {
+                        snapshot.runtime_targets.insert(id.clone(), target.clone());
+                        if let Some(entry) = previous
+                            .check_result
+                            .runtimes
+                            .iter()
+                            .find(|entry| &entry.id == id)
+                        {
+                            snapshot.check_result.runtimes.push(entry.clone());
+                        }
+                    }
+                }
+            }
+            *guard = Some(snapshot);
+        } else {
+            self.write_cache(snapshot);
+        }
 
         result
     }
@@ -589,6 +705,13 @@ impl FleetUpdater {
                 }
             }
         }
+
+        // Finished probes describe the fleet before this apply: drop them so the next check (the dialog,
+        // the badge) probes again instead of showing an update that was just installed. Running probes stay.
+        self.probes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|_, probe| probe.outcome.is_none());
 
         FleetUpdateApplyResult {
             // Policy invariant: the coordinator always enforces Home-before-Children ordering.
@@ -1921,7 +2044,9 @@ impl LiveFleetBackend {
             npm_registry_base_url: DEFAULT_NPM_REGISTRY_BASE_URL.to_string(),
             remote_peers,
             ssh_config_path,
-            command_timeout: Duration::from_secs(10),
+            // The coordinator's 30-second host deadline must fire first so an unanswered
+            // probe is reported as a timeout and remains retryable in the update dialog.
+            command_timeout: Duration::from_secs(45),
             version_cache: Mutex::new(HashMap::new()),
         }
     }
@@ -2084,7 +2209,7 @@ impl LiveFleetBackend {
             "-o",
             "KbdInteractiveAuthentication=no",
             "-o",
-            "ConnectTimeout=10",
+            "ConnectTimeout=45",
             "--",
             host,
             remote_cmd,
@@ -3002,6 +3127,156 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn slow_fleet_probe_survives_repeated_checks() {
+        tokio::time::pause();
+        let backend = Arc::new(MockFleetBackend::new(vec![MockTargetBehavior {
+            target: mk_target("slow-box", "slow-box", "Slow Box", false, &[]),
+            servers: Ok(vec![mk_server(
+                FleetServerKind::HostServer,
+                "1.0.0",
+                "1.1.0",
+            )]),
+            runtimes: Ok(vec![]),
+            probe_delay: Some(Duration::from_secs(20)),
+            hang_probe: false,
+        }]));
+        let updater = FleetUpdater::with_config(
+            backend.clone(),
+            FleetUpdaterConfig {
+                per_host_timeout: Duration::from_secs(30),
+                check_soft_budget: Duration::from_secs(5),
+                ..FleetUpdaterConfig::default()
+            },
+        );
+        assert!(updater.check(false, None).await.checking_more);
+        assert!(updater.check(false, None).await.checking_more);
+        tokio::time::advance(Duration::from_secs(10)).await;
+        let result = updater.check(false, None).await;
+        assert!(!result.checking_more);
+        assert!(
+            result
+                .app_and_servers
+                .iter()
+                .any(|row| row.host == "slow-box")
+        );
+        assert_eq!(backend.probe_count("slow-box"), 1);
+    }
+
+    #[tokio::test]
+    async fn long_queued_scan_keeps_earlier_results_across_polls() {
+        tokio::time::pause();
+        let behaviors = ["a", "b", "c"]
+            .into_iter()
+            .map(|host| MockTargetBehavior {
+                target: mk_target(host, host, host, false, &[]),
+                servers: Ok(vec![mk_server(
+                    FleetServerKind::HostServer,
+                    "1.0.0",
+                    "1.1.0",
+                )]),
+                runtimes: Ok(vec![]),
+                probe_delay: Some(Duration::from_secs(40)),
+                hang_probe: false,
+            })
+            .collect();
+        let backend = Arc::new(MockFleetBackend::new(behaviors));
+        let updater = FleetUpdater::with_config(
+            backend.clone(),
+            FleetUpdaterConfig {
+                max_concurrency: 1,
+                per_host_timeout: Duration::from_secs(60),
+                check_soft_budget: Duration::from_secs(5),
+                ..FleetUpdaterConfig::default()
+            },
+        );
+        let mut final_result = None;
+        for _ in 0..30 {
+            let result = updater.check(false, None).await;
+            if !result.checking_more {
+                final_result = Some(result);
+                break;
+            }
+        }
+        assert_eq!(
+            final_result
+                .expect("all queued probes must complete")
+                .app_and_servers
+                .len(),
+            3
+        );
+        for host in ["a", "b", "c"] {
+            assert_eq!(backend.probe_count(host), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn timed_out_probe_is_terminal_until_targeted_retry() {
+        tokio::time::pause();
+        let backend = Arc::new(MockFleetBackend::new(vec![MockTargetBehavior {
+            target: mk_target("slow-box", "slow-box", "Slow Box", false, &[]),
+            servers: Ok(vec![]),
+            runtimes: Ok(vec![]),
+            probe_delay: None,
+            hang_probe: true,
+        }]));
+        let updater = FleetUpdater::with_config(
+            backend.clone(),
+            FleetUpdaterConfig {
+                per_host_timeout: Duration::from_secs(30),
+                check_soft_budget: Duration::from_secs(5),
+                ..FleetUpdaterConfig::default()
+            },
+        );
+        assert!(updater.check(false, None).await.checking_more);
+        tokio::time::advance(Duration::from_secs(25)).await;
+        let result = updater.check(false, None).await;
+        assert!(!result.checking_more);
+        assert_eq!(result.timed_out_hosts, vec!["slow-box"]);
+        assert_eq!(result.errors[0].error, "Slow Box did not answer in 30 s");
+        assert!(!updater.check(false, None).await.checking_more);
+        assert_eq!(backend.probe_count("slow-box"), 1);
+        assert!(
+            updater
+                .check_with_force(false, Some(vec!["slow-box".into()]), true)
+                .await
+                .checking_more
+        );
+        assert_eq!(backend.probe_count("slow-box"), 2);
+    }
+
+    #[tokio::test]
+    async fn targeted_refresh_preserves_other_targets_for_apply() {
+        let behaviors = ["local", "remote"]
+            .into_iter()
+            .map(|host| MockTargetBehavior {
+                target: mk_target(host, host, host, host == "local", &[]),
+                servers: Ok(vec![mk_server(
+                    FleetServerKind::HostServer,
+                    "1.0.0",
+                    "1.1.0",
+                )]),
+                runtimes: Ok(vec![]),
+                probe_delay: None,
+                hang_probe: false,
+            })
+            .collect();
+        let backend = Arc::new(MockFleetBackend::new(behaviors));
+        let updater = FleetUpdater::new(backend.clone());
+        assert_eq!(updater.check(false, None).await.app_and_servers.len(), 2);
+        assert_eq!(
+            updater
+                .check_with_force(false, Some(vec!["remote".into()]), true)
+                .await
+                .app_and_servers
+                .len(),
+            1
+        );
+        assert_eq!(updater.last_check().unwrap().app_and_servers.len(), 2);
+        assert_eq!(backend.probe_count("local"), 1);
+        assert_eq!(backend.probe_count("remote"), 2);
+    }
+
+    #[tokio::test]
     async fn fleet_check_partial_progress_on_slow_host_sets_checking_more() {
         let behaviors = vec![
             MockTargetBehavior {
@@ -3041,8 +3316,9 @@ mod tests {
         );
 
         let result = updater.check(true, None).await;
-        assert!(result.checking_more);
+        assert!(!result.checking_more);
         assert_eq!(result.timed_out_hosts, vec!["slow-box"]);
+        assert_eq!(result.errors[0].error, "Slow Box did not answer in 0.06 s");
         assert!(
             result
                 .app_and_servers
@@ -3064,7 +3340,7 @@ mod tests {
         );
         let budget_result = updater_budget.check(true, None).await;
         assert!(budget_result.checking_more);
-        assert_eq!(budget_result.timed_out_hosts, vec!["slow-box"]);
+        assert!(budget_result.timed_out_hosts.is_empty());
         assert!(
             budget_result
                 .app_and_servers

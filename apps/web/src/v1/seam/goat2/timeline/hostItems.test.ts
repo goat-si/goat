@@ -1,12 +1,32 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 // P3-R: the inspector's host read (seam hostItems.ts): a refusal shows a sentence for the person, never the host's note.
 import type { HostClient } from "../../../../host/client.ts";
-import { fetchTurnItemDetail } from "./hostItems.ts";
+import { fetchTurnItemDetail, installHistoryAddresses } from "./hostItems.ts";
 
 const refusing = (reason: string, message: string) =>
   ({ getSnapshot: () => ({ state: { threads: {} } }), command: async () => ({ ok: false, error: { code: "x", reason, message, retryable: false } }) }) as unknown as HostClient;
 
 describe("fetchTurnItemDetail", () => {
+  it("reads an inherited item's original host address", async () => {
+    const command = vi.fn().mockResolvedValue({ ok: true, value: {} });
+    const client = { getSnapshot: () => ({ state: { threads: {} } }), command } as unknown as HostClient;
+    const dispose = installHistoryAddresses(client, "child", new Map([["qualified", { sourceThreadId: "parent", originalItemId: "same", originalRunId: "run" }]]));
+    await fetchTurnItemDetail(client, "parent", "qualified");
+    expect(command).toHaveBeenCalledWith({ type: "get_turn_item", threadId: "parent", itemId: "same", runId: "run" });
+    dispose();
+  });
+
+  it("keeps addresses installed by another view of the same fork", async () => {
+    const command = vi.fn().mockResolvedValue({ ok: true, value: {} });
+    const client = { getSnapshot: () => ({ state: { threads: {} } }), command } as unknown as HostClient;
+    const addresses = new Map([["qualified", { sourceThreadId: "parent", originalItemId: "same", originalRunId: "run" }]]);
+    const disposeFirst = installHistoryAddresses(client, "child", addresses);
+    const disposeSecond = installHistoryAddresses(client, "child", addresses);
+    disposeSecond();
+    await fetchTurnItemDetail(client, "parent", "qualified");
+    expect(command).toHaveBeenCalledWith({ type: "get_turn_item", threadId: "parent", itemId: "same", runId: "run" });
+    disposeFirst();
+  });
   it("maps refusals to the person's sentence and never shows the host's message", async () => {
     const cases: Array<[string, string]> = [
       ["not_available", "This run's output wasn't kept."],

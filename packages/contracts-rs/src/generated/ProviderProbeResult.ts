@@ -2,6 +2,7 @@
 import type { ServerProviderAuth } from "./ServerProviderAuth.ts";
 import type { ServerProviderCli } from "./ServerProviderCli.ts";
 import type { ServerProviderModel } from "./ServerProviderModel.ts";
+import type { ServerProviderSlashCommand } from "./ServerProviderSlashCommand.ts";
 import type { ServerProviderState } from "./ServerProviderState.ts";
 
 /**
@@ -16,7 +17,7 @@ installedVersion?: string | null, cli?: ServerProviderCli,
 /**
  * Resolved executable path (GOAT 2; v1 kept it in provider settings).
  */
-binaryPath?: string, status: ServerProviderState, auth: ServerProviderAuth, models: Array<ServerProviderModel>,
+binaryPath?: string, status: ServerProviderState, auth: ServerProviderAuth, models: Array<ServerProviderModel>, slashCommands?: Array<ServerProviderSlashCommand>,
 /**
  * RFC 3339 UTC timestamp of this probe.
  */

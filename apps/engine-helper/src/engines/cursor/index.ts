@@ -16,6 +16,7 @@ import { createCursorKeychain, type CursorKeychain } from "./keychain.ts";
 import { CursorAuthController, defaultPendingStore } from "./auth.ts";
 import { CURSOR_USAGE_TIMEOUT_MS, readCursorUsageLimits } from "./usageLimits.ts";
 import { cursorProbeCatalog } from "./skills.ts";
+import { probeCatalogFields } from "../../catalog.ts";
 import type { ServerProviderAuth, ServerProviderModel } from "@goat2/contracts-rs";
 import { errorItem } from "../../items.ts";
 import { createDeadlineSignal, parseJsonReply, withTempDir } from "../../textGeneration.ts";
@@ -463,7 +464,7 @@ export const cursorEngine: EngineModule = {
   async probe(params, host) {
     const status = await probeCursorStatus(params, host);
     // v1 driver.ts:451-470 scans with the instance environment: the host environment plus its launch env.
-    return { ...status, ...(await cursorProbeCatalog(params.cwd, { ...hostEnvironment, ...params.launch?.env })) };
+    return { ...status, ...probeCatalogFields(await cursorProbeCatalog(params.cwd, { ...hostEnvironment, ...params.launch?.env })) };
   },
   async authMethods(_params, _host) {
     return authController.methods();

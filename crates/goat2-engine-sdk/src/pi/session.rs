@@ -141,6 +141,7 @@ impl PiFactory {
     ) -> Result<(ProviderProbeResult, crate::catalog::ProbeCatalogUpdate), EngineError> {
         let (binary, env) = self.probe_launch(target);
         let (probe, machine) = super::probe::probe(&binary, self.profile, &env).await?;
+        let probe = self.with_probe_commands(probe, &machine);
         let Some(cwd) = cwd else {
             return Ok((probe, machine));
         };
@@ -154,6 +155,18 @@ impl PiFactory {
                 )),
             };
         Ok((probe, folder))
+    }
+    fn with_probe_commands(
+        &self,
+        mut probe: ProviderProbeResult,
+        catalog: &crate::catalog::ProbeCatalogUpdate,
+    ) -> ProviderProbeResult {
+        if self.profile == PiProfile::Pi
+            && let crate::catalog::ProbeCatalogUpdate::Listed(catalog) = catalog
+        {
+            probe.slash_commands = catalog.slash_commands.clone();
+        }
+        probe
     }
     /// The instance's own binary and environment (the host probes every instance this way).
     fn probe_launch(
@@ -1530,7 +1543,7 @@ impl EngineFactory for PiFactory {
     async fn probe(&self) -> Result<ProviderProbeResult, EngineError> {
         super::probe::probe(&self.binary, self.profile, &Default::default())
             .await
-            .map(|(probe, _)| probe)
+            .map(|(probe, catalog)| self.with_probe_commands(probe, &catalog))
     }
 
     /// Probe one provider instance with its own binary and environment (the host probes every
@@ -1542,7 +1555,7 @@ impl EngineFactory for PiFactory {
         let (binary, env) = self.probe_launch(target);
         super::probe::probe(&binary, self.profile, &env)
             .await
-            .map(|(probe, _)| probe)
+            .map(|(probe, catalog)| self.with_probe_commands(probe, &catalog))
     }
 
     async fn generate_text(

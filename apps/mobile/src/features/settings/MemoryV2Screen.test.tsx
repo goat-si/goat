@@ -14,6 +14,8 @@ const { Children } = vi.hoisted(() => ({
 }));
 const accessibility = vi.hoisted(() => ({ listener: null as ((enabled: boolean) => void) | null }));
 
+vi.mock("../../persistence/namespaced-secure-store", () => ({ secureStore: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} } }));
+
 vi.mock("react-native", () => ({
   AccessibilityInfo: { isScreenReaderEnabled: () => Promise.resolve(false), addEventListener: (_: string, listener: (enabled: boolean) => void) => { accessibility.listener = listener; return { remove: () => { accessibility.listener = null; } }; } },
   View: ({ children, onTouchStart, onTouchEnd }: { children?: ReactNode; onTouchStart?: () => void; onTouchEnd?: () => void }) => <div onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>{children}</div>,
@@ -509,7 +511,7 @@ describe("MemoryV2Screen 3-tab rendering and copy guardrails", () => {
       await act(async () => { vi.advanceTimersByTime(20000); });
       expect(el.textContent).toContain("Removed USER.md");
       expect(el.textContent).not.toContain("Reconnect this environment to manage its memory.");
-      expect(findButtonExact(el, "Undo")?.disabled).toBe(true);
+      expect(findButtonExact(el, "Undo")?.disabled).toBe(false);
       await act(async () => { root?.render(<MemoryV2Screen {...props} online />); });
       const toast = findButtonExact(el, "Undo")!.parentElement!.parentElement!;
       await act(async () => { toast.dispatchEvent(new Event("touchstart", { bubbles: true })); });

@@ -24,6 +24,17 @@ describe("commandOutputSource", () => {
     const omitted = state((s) => { s.threads.t!.lines = [line(1, "2026-11-28T01:00:01Z", { type: "item.completed", runId: "r1", engineLocator: null, item: cmd("c", { outputOmitted: true }) })]; });
     expect(commandOutputSource(omitted, "t", "c")).toEqual({ kind: "fetch" });
   });
+  it("uses the child's live output and never borrows it for a colliding inherited item", () => {
+    const s = state((current) => {
+      current.threads.t!.running = { c: cmd("c", {}) };
+      current.toolOutput = { t: { c: { kind: "command_output", text: "child live" } } };
+      current.threads.t!.inherited = { status: "resolved", segments: [{ threadId: "parent", epoch: "e", through: 1, contextLines: [], lines: [line(1, "2026-11-28T01:00:01Z", { type: "item.completed", runId: "r1", engineLocator: null, item: cmd("c", { output: "parent output" }) })] }] };
+    });
+    const child = { ownerThreadId: "t", address: { sourceThreadId: "t", originalItemId: "c", originalRunId: "r1" } };
+    const parent = { ownerThreadId: "t", address: { sourceThreadId: "parent", originalItemId: "c", originalRunId: "r1" } };
+    expect(commandOutputSource(s, "t", "qualified-child", child)).toEqual({ kind: "text", text: "child live", running: true });
+    expect(commandOutputSource(s, "parent", "qualified-parent", parent)).toEqual({ kind: "text", text: "parent output", running: false });
+  });
 });
 
 describe("advanceOutput", () => {

@@ -47,6 +47,7 @@ export interface Goat2ProviderProbe {
     readonly isDefault?: boolean;
     readonly capabilities: unknown;
   }>;
+  readonly slashCommands?: ReadonlyArray<{ readonly name: string; readonly description?: string; readonly input?: { readonly hint: string } }>;
   readonly checkedAt: string;
   readonly message?: string;
 }
@@ -121,7 +122,7 @@ export function toServerProvider(entry: Goat2ProviderEntry): ServerProviderType 
     ...(probe.message ? { message: probe.message } : {}),
     ...(probe.cli ? { cli: probe.cli, cliCheckedAt: probe.checkedAt } : {}),
     models: probe.models,
-    slashCommands: [],
+    slashCommands: probe.slashCommands ?? [],
     skills: [],
   });
 }

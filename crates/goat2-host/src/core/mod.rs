@@ -37,6 +37,9 @@ use std::time::{Duration, Instant};
 /// `packages/contracts/src/permissionProfiles.ts:67 @ 916b5ccc1b2`).
 pub const DEFAULT_MAX_CHILDREN_PER_PARENT: usize = 32;
 
+#[cfg(test)]
+static FAIL_PUBLISHED_DELETE: OnceLock<Mutex<HashSet<ThreadId>>> = OnceLock::new();
+
 /// Returns `true` when `id` names an option that controls Plan interaction mode.
 pub(crate) fn is_plan_mode_option_id(id: &str) -> bool {
     let id = id.trim();
@@ -1184,15 +1187,15 @@ impl Host {
                 .clone()
                 .unwrap_or_else(crate::assets::uploads::system_clock),
         ));
-        let cell_journals = match crate::screen::journal::CellJournalStore::open(
-            &opts.data_dir.join("code_cell_journals.sqlite"),
-        ) {
-            Ok(store) => Arc::new(store),
-            Err(err) => {
-                tracing::warn!(error = %err, "code_cell_journals.sqlite failed to open; falling back to in-memory journal");
-                Arc::new(crate::screen::journal::CellJournalStore::new())
-            }
-        };
+        let cell_journals = Arc::new(
+            crate::screen::journal::CellJournalStore::open(
+                &opts.data_dir.join("code_cell_journals.sqlite"),
+            )
+            .map_err(|e| crate::store::StoreError::Io(std::io::Error::other(e.to_string())))?,
+        );
+        cell_journals
+            .reconcile_fences(|thread| store.card(&ThreadId::new(thread)).is_some())
+            .map_err(|e| crate::store::StoreError::Io(std::io::Error::other(e)))?;
         let sandbox_probe = Arc::new(crate::screen::win_sandbox::SandboxProbeState::new());
         let held_queues = load_held_queues(&opts.data_dir);
         let pen_links: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>> =
@@ -2386,11 +2389,42 @@ impl Host {
     pub(crate) fn delete_published(&self, id: &ThreadId) -> (Option<u64>, StoreResult<()>) {
         let order = self.publish_order(id);
         let _ordered = order.lock().expect("publish order");
+        #[cfg(test)]
+        if FAIL_PUBLISHED_DELETE
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap()
+            .remove(id)
+        {
+            assert!(
+                self.inner
+                    .cell_journals
+                    .fenced_threads()
+                    .unwrap()
+                    .iter()
+                    .any(|thread| thread == id.as_str())
+            );
+            return (
+                None,
+                Err(crate::store::StoreError::Io(std::io::Error::other(
+                    "injected published delete failure",
+                ))),
+            );
+        }
         let (seq, result) = self.inner.store.delete_seq(id);
         if seq.is_some() {
             self.set_queue_held(id, false);
         }
         (seq, result)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_next_published_delete(id: &ThreadId) {
+        FAIL_PUBLISHED_DELETE
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap()
+            .insert(id.clone());
     }
 
     pub(crate) fn is_queue_held(&self, id: &ThreadId) -> bool {

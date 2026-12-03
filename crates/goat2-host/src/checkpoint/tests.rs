@@ -720,6 +720,41 @@ async fn the_index_is_rebuilt_from_refs() {
 }
 
 #[tokio::test]
+async fn rebuilt_turn_index_caches_binary_and_empty_file_stats() {
+    let fx = Fixture::new();
+    fx.run_turn("run-1", |repo| {
+        std::fs::write(repo.join("image.png"), b"\0binary\0").unwrap();
+        std::fs::write(repo.join("empty.txt"), b"").unwrap();
+    })
+    .await;
+    let index_path = fx.data.join("threads/thread-1/checkpoints/index.json");
+    std::fs::remove_file(&index_path).unwrap();
+    let restarted = Fixture {
+        svc: CheckpointService::new(&fx.data),
+        ..fx
+    };
+    let first = restarted.list(DiffScope::Turn).await;
+    assert_eq!(first.state, DiffListState::Ready);
+    let image = first.files.iter().find(|f| f.path == "image.png").unwrap();
+    assert_eq!(image.binary, Some(true));
+    let empty = first.files.iter().find(|f| f.path == "empty.txt").unwrap();
+    assert_eq!(
+        (empty.binary, empty.additions, empty.deletions),
+        (None, 0, 0)
+    );
+    let index: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&index_path).unwrap()).unwrap();
+    let entry = index["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["runId"] == "run-1")
+        .unwrap();
+    assert_eq!(entry["files"].as_array().unwrap().len(), 2);
+    assert_eq!(restarted.list(DiffScope::Turn).await.files, first.files);
+}
+
+#[tokio::test]
 async fn folders_outside_git_and_threads_without_turns() {
     let fx = Fixture::new();
     let plain = tempfile::tempdir().unwrap();

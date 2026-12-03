@@ -41,6 +41,130 @@ pub(crate) fn current_active_code_cell() -> Option<ActiveCodeCellCall> {
     ACTIVE_CODE_CELL_CALL.try_with(Clone::clone).ok()
 }
 
+/// MCP progress sink bound around a `code.run` request when the client passes `_meta.progressToken`.
+#[derive(Clone)]
+pub(crate) struct ActiveMcpProgress {
+    pub(crate) peer: rmcp::Peer<rmcp::RoleServer>,
+    pub(crate) token: rmcp::model::ProgressToken,
+}
+
+tokio::task_local! {
+    /// Per-request MCP progress sink bound around `code.run` (`goat_run`).
+    pub(crate) static ACTIVE_MCP_PROGRESS: ActiveMcpProgress;
+}
+
+/// Clone the task-local `ActiveMcpProgress` for the current async task, if present.
+pub(crate) fn current_mcp_progress() -> Option<ActiveMcpProgress> {
+    ACTIVE_MCP_PROGRESS.try_with(Clone::clone).ok()
+}
+
+const MAX_ECHOED_NOTIFICATIONS: usize = 8;
+const MAX_ECHOED_NOTIFICATION_BYTES: usize = 2048;
+const PROGRESS_FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Single ordered FIFO progress queue per cell. Preserves strictly increasing MCP `progress`
+/// sequence numbers and flushes (with a bounded timeout) before the `code.run` response returns.
+struct OrderedProgressQueue {
+    tx: std::sync::Mutex<Option<tokio::sync::mpsc::Sender<(u32, String)>>>,
+    handle: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    dropped: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl OrderedProgressQueue {
+    fn start<F, Fut>(mut send_fn: F) -> Self
+    where
+        F: FnMut(u32, String) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<(u32, String)>(32);
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let handle = tokio::spawn(async move {
+            while let Some((seq, msg)) = rx.recv().await {
+                send_fn(seq, msg).await;
+            }
+        });
+        Self {
+            tx: std::sync::Mutex::new(Some(tx)),
+            handle: tokio::sync::Mutex::new(Some(handle)),
+            dropped,
+        }
+    }
+
+    fn start_mcp(sink: ActiveMcpProgress) -> Self {
+        let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mark = failed.clone();
+        let mut queue = Self::start(move |seq, msg| {
+            let peer = sink.peer.clone();
+            let token = sink.token.clone();
+            let mark = mark.clone();
+            async move {
+                if !matches!(
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(2),
+                        peer.notify_progress(
+                            rmcp::model::ProgressNotificationParam::new(token, f64::from(seq))
+                                .with_message(msg),
+                        ),
+                    )
+                    .await,
+                    Ok(Ok(()))
+                ) {
+                    mark.store(true, Ordering::Release);
+                }
+            }
+        });
+        queue.dropped = failed;
+        queue
+    }
+
+    fn enqueue(&self, seq: u32, message: String) {
+        if self
+            .tx
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_none_or(|tx| tx.try_send((seq, message)).is_err())
+        {
+            self.dropped.store(true, Ordering::Release);
+        }
+    }
+
+    async fn flush(&self, max_wait: std::time::Duration) {
+        // Closing the sender signals the single drainer task to exit once queued items drain.
+        let _ = self.tx.lock().unwrap().take();
+        let Some(mut handle) = self.handle.lock().await.take() else {
+            return;
+        };
+        if !matches!(
+            tokio::time::timeout(max_wait, &mut handle).await,
+            Ok(Ok(()))
+        ) {
+            self.dropped.store(true, Ordering::Release);
+            handle.abort();
+        }
+    }
+}
+
+/// Keep a bounded newest tail of notifications for clients without an MCP `progressToken`,
+/// so notifications never crowd out `value` under 8 KiB / 32 KiB outbound caps.
+fn echo_notification_tail(notifications: &[String]) -> (Vec<String>, bool) {
+    let mut kept_rev = Vec::new();
+    let mut total_bytes = 0usize;
+    for msg in notifications.iter().rev() {
+        if kept_rev.len() >= MAX_ECHOED_NOTIFICATIONS {
+            break;
+        }
+        if total_bytes.saturating_add(msg.len()) > MAX_ECHOED_NOTIFICATION_BYTES {
+            break;
+        }
+        total_bytes = total_bytes.saturating_add(msg.len());
+        kept_rev.push(msg.clone());
+    }
+    let trimmed = kept_rev.len() < notifications.len();
+    kept_rev.reverse();
+    (kept_rev, trimmed)
+}
+
 struct ReadInflightGuard<'a>(&'a AtomicU32);
 impl Drop for ReadInflightGuard<'_> {
     fn drop(&mut self) {
@@ -65,6 +189,9 @@ struct ServiceGoatCallPort {
     inflight_reads: AtomicU32,
     parallel_max_inflight: AtomicU32,
     task_calls: AtomicU32,
+    progress_queue: Option<OrderedProgressQueue>,
+    notifications: std::sync::Mutex<Vec<String>>,
+    notifications_dropped: std::sync::atomic::AtomicBool,
 }
 
 impl ServiceGoatCallPort {
@@ -147,6 +274,11 @@ impl ServiceGoatCallPort {
         self.sanitize_single_line(&hint, 160)
     }
 
+    async fn flush_progress(&self) {
+        if let Some(queue) = self.progress_queue.as_ref() {
+            queue.flush(PROGRESS_FLUSH_TIMEOUT).await;
+        }
+    }
     fn surface_to_outcome(res: SurfaceResult, is_read_only: bool) -> GoatCallOutcome {
         match res {
             SurfaceResult::Ok { value, .. } => GoatCallOutcome::Ok { value },
@@ -206,6 +338,29 @@ impl GoatCallPort for ServiceGoatCallPort {
 
     async fn is_plan_mode(&self) -> bool {
         self.service.host.is_plan_mode(&self.caller).await
+    }
+
+    async fn notify(&self, seq: u32, message: String) {
+        {
+            let mut list = self.notifications.lock().unwrap();
+            if list.len() < 32 {
+                list.push(message.clone());
+            }
+        }
+        if let Some(queue) = self.progress_queue.as_ref() {
+            queue.enqueue(seq, message.clone());
+        }
+        if tokio::time::timeout(
+            std::time::Duration::from_millis(10),
+            self.service
+                .host
+                .emit_code_cell_notify(&self.caller, &self.cell_id, seq, &message),
+        )
+        .await
+        .is_err()
+        {
+            self.notifications_dropped.store(true, Ordering::Release);
+        }
     }
 
     async fn call(
@@ -488,6 +643,8 @@ pub(super) async fn execute_code_run(
     }));
     let provider_version = service.host.provider_version(&grant);
 
+    let progress_queue = current_mcp_progress().map(OrderedProgressQueue::start_mcp);
+    let has_progress_sink = progress_queue.is_some();
     let port = Arc::new(ServiceGoatCallPort {
         service: service.clone(),
         breaker: breaker.clone(),
@@ -503,6 +660,9 @@ pub(super) async fn execute_code_run(
         inflight_reads: AtomicU32::new(0),
         parallel_max_inflight: AtomicU32::new(0),
         task_calls: AtomicU32::new(0),
+        progress_queue,
+        notifications: std::sync::Mutex::new(Vec::new()),
+        notifications_dropped: std::sync::atomic::AtomicBool::new(false),
     });
 
     let wall_ms = request
@@ -548,6 +708,9 @@ pub(super) async fn execute_code_run(
             },
         )
         .await;
+
+    // Drain ordered MCP progress notifications (with bounded wait) BEFORE returning any result.
+    port.flush_progress().await;
 
     let duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
     let inner_calls = port.inner_calls.load(Ordering::Acquire);
@@ -605,6 +768,14 @@ pub(super) async fn execute_code_run(
             }
         };
 
+    let notifications_lost = frame["notificationsTruncated"] == true
+        || port.notifications_dropped.load(Ordering::Acquire)
+        || port
+            .progress_queue
+            .as_ref()
+            .is_some_and(|q| q.dropped.load(Ordering::Acquire))
+        || (!has_progress_sink && echo_notification_tail(&port.notifications.lock().unwrap()).1);
+
     let possibly_landed: Vec<u64> = landed_calls.lock().unwrap().iter().copied().collect();
     let (recorded_calls_snapshot, recorded_total) = {
         let mut calls = port.recorded_calls.lock().expect("recorded_calls");
@@ -642,7 +813,7 @@ pub(super) async fn execute_code_run(
             )
             .await;
 
-        let result = SurfaceResult::err(
+        let mut result = SurfaceResult::err(
             ErrorCode::UnknownOutcome,
             "unknown_outcome",
             format!(
@@ -650,6 +821,9 @@ pub(super) async fn execute_code_run(
             ),
             false,
         );
+        if notifications_lost && let SurfaceResult::Error { error } = &mut result {
+            error.details = Some(json!({"truncated":["notifications"]}));
+        }
         let outbound_bytes = serde_json::to_vec(&result).map_or(0, |v| v.len());
         let max_bytes = crate::mcp::mcp_result_max_bytes(grant.driver_kind.as_deref());
         emit_code_mode_telemetry(&CodeModeTelemetry {
@@ -673,6 +847,15 @@ pub(super) async fn execute_code_run(
     }
 
     if let Some(mut abort) = needs_human {
+        if notifications_lost
+            && !abort
+                .cell_abort
+                .truncated
+                .iter()
+                .any(|v| v == "notifications")
+        {
+            abort.cell_abort.truncated.push("notifications".into());
+        }
         // Persist strictly source-free ScreenCell row (no source, args, or output).
         service
             .host
@@ -783,6 +966,9 @@ pub(super) async fn execute_code_run(
     if frame["consoleTruncated"] == true {
         truncated_flags.push("console");
     }
+    if notifications_lost {
+        truncated_flags.push("notifications");
+    }
     if context_reset {
         truncated_flags.push("context_reset");
     }
@@ -805,6 +991,16 @@ pub(super) async fn execute_code_run(
     }
     if let Some(res_val) = frame.get("value") {
         value["value"] = res_val.clone();
+    }
+    if !has_progress_sink {
+        let notifications = port.notifications.lock().unwrap().clone();
+        if !notifications.is_empty() {
+            let (tail, trimmed) = echo_notification_tail(&notifications);
+            if trimmed && !truncated_flags.contains(&"notifications") {
+                truncated_flags.push("notifications");
+            }
+            value["notifications"] = json!(tail);
+        }
     }
     if poisoned {
         value["poisoned"] = json!(true);
@@ -867,4 +1063,85 @@ pub(super) async fn execute_code_run(
     });
 
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn code_run_ordered_progress_queue_preserves_seq_order_and_flushes_before_return() {
+        let delivered = Arc::new(std::sync::Mutex::new(Vec::<(u32, String)>::new()));
+        let sink = delivered.clone();
+        let queue = OrderedProgressQueue::start(move |seq, msg| {
+            let sink = sink.clone();
+            async move {
+                // Reverse delay: earlier items take longer than later ones. With per-call spawn
+                // these would arrive out of order; the ordered queue must strictly preserve FIFO.
+                let delay_ms = match seq {
+                    1 => 40,
+                    2 => 20,
+                    _ => 0,
+                };
+                if delay_ms > 0 {
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                }
+                sink.lock().unwrap().push((seq, msg));
+            }
+        });
+
+        queue.enqueue(1, "first".to_owned());
+        queue.enqueue(2, "second".to_owned());
+        queue.enqueue(3, "third".to_owned());
+        queue.flush(Duration::from_secs(2)).await;
+
+        assert_eq!(
+            *delivered.lock().unwrap(),
+            vec![
+                (1, "first".to_owned()),
+                (2, "second".to_owned()),
+                (3, "third".to_owned()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn code_run_ordered_progress_queue_flush_bounds_wedged_sink() {
+        let queue = OrderedProgressQueue::start(|_seq, _msg| async move {
+            std::future::pending::<()>().await;
+        });
+        queue.enqueue(1, "stuck".to_owned());
+        let start = Instant::now();
+        queue.flush(Duration::from_millis(50)).await;
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(queue.dropped.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn code_run_progress_queue_reports_overflow() {
+        let queue =
+            OrderedProgressQueue::start(|_, _| async { std::future::pending::<()>().await });
+        for seq in 1..=100 {
+            queue.enqueue(seq, "message".into());
+        }
+        assert!(queue.dropped.load(Ordering::Acquire));
+        queue.flush(Duration::from_millis(10)).await;
+    }
+
+    #[test]
+    fn code_run_echo_notification_tail_caps_entries_and_bytes() {
+        let many: Vec<String> = (1..=20).map(|i| format!("msg-{i}")).collect();
+        let (tail, trimmed) = echo_notification_tail(&many);
+        assert!(trimmed);
+        assert_eq!(tail.len(), MAX_ECHOED_NOTIFICATIONS);
+        assert_eq!(tail.first().map(String::as_str), Some("msg-13"));
+        assert_eq!(tail.last().map(String::as_str), Some("msg-20"));
+
+        let large: Vec<String> = (0..5).map(|i| format!("{i}:{}", "x".repeat(800))).collect();
+        let (tail, trimmed) = echo_notification_tail(&large);
+        assert!(trimmed);
+        assert_eq!(tail.len(), 2);
+        assert!(tail.iter().map(String::len).sum::<usize>() <= MAX_ECHOED_NOTIFICATION_BYTES);
+    }
 }

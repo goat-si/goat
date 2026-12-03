@@ -18,6 +18,7 @@ import { Button } from "../../../components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { MiddleTruncate } from "../../../components/ui/middle-truncate";
 import { observeResize } from "~/lib/observeResize";
+import { useWebT } from "../../../../i18n/index.ts";
 
 const EMPTY_DIRECTORY_OVERRIDES: Record<string, boolean> = {};
 const VIRTUALIZE_AFTER_ROWS = 250;
@@ -51,9 +52,15 @@ export const ChangedFilesCard = memo(function ChangedFilesCard(props: {
     onOpenTurnDiff,
     onFileContextMenu,
   } = props;
+  const webT = useWebT();
   const previewFiles = files.slice(0, 200);
   const hiddenFileCount = Math.max(0, totals.count - previewFiles.length);
   const hasDirectories = files.some((file) => /[/\\]/.test(file.path));
+  const toggleFoldersLabel = allDirectoriesExpanded
+    ? webT("changedFiles.collapseAllFolders")
+    : webT("changedFiles.expandAllFolders");
+  const openDiffLabel = webT("changedFiles.openDiff");
+  const openFullDiffLabel = webT("changedFiles.openFullDiff");
 
   return (
     <div
@@ -63,11 +70,13 @@ export const ChangedFilesCard = memo(function ChangedFilesCard(props: {
     >
       <div
         data-changed-files-header=""
-        className="sticky top-2 z-10 flex items-center justify-between gap-2 rounded-t-lg bg-secondary px-3 py-2 dark:bg-background dark:bg-linear-to-b dark:from-input/20 dark:to-input/20"
+        className="sticky top-2 z-10 flex min-h-7 items-center justify-between gap-2 rounded-t-lg bg-secondary px-3 py-2 dark:bg-background dark:bg-linear-to-b dark:from-input/20 dark:to-input/20"
       >
         <div className="flex min-w-0 items-center gap-x-3 text-left text-xs font-medium text-foreground">
           <span>
-            {totals.count.toLocaleString()} changed file{totals.count === 1 ? "" : "s"}
+            {totals.count === 1
+              ? webT("changedFiles.headerOne", { count: totals.count.toLocaleString() })
+              : webT("changedFiles.headerOther", { count: totals.count.toLocaleString() })}
           </span>
           {totals.additions !== undefined && totals.deletions !== undefined && hasNonZeroStat({ additions: totals.additions, deletions: totals.deletions }) && (
             <DiffStatLabel
@@ -87,9 +96,7 @@ export const ChangedFilesCard = memo(function ChangedFilesCard(props: {
                     type="button"
                     size="icon-xs"
                     variant="ghost-muted"
-                    aria-label={
-                      allDirectoriesExpanded ? "Collapse all folders" : "Expand all folders"
-                    }
+                    aria-label={toggleFoldersLabel}
                     data-scroll-anchor-ignore
                     onClick={onToggleAllDirectories}
                   />
@@ -102,7 +109,7 @@ export const ChangedFilesCard = memo(function ChangedFilesCard(props: {
                 )}
               </TooltipTrigger>
               <TooltipPopup side="top">
-                {allDirectoriesExpanded ? "Collapse all folders" : "Expand all folders"}
+                {toggleFoldersLabel}
               </TooltipPopup>
             </Tooltip>
           )}
@@ -113,16 +120,16 @@ export const ChangedFilesCard = memo(function ChangedFilesCard(props: {
                   type="button"
                   size="xs"
                   variant="ghost-muted"
-                  aria-label="Open diff"
+                  aria-label={openDiffLabel}
                   data-open-turn-diff={runId}
                   onClick={() => onOpenTurnDiff(runId, files[0]?.path)}
                 />
               }
             >
               <FileDiffIcon className="size-3" />
-              <span className="hidden @[24rem]/changed-files:inline">Open diff</span>
+              <span className="hidden @[24rem]/changed-files:inline">{openDiffLabel}</span>
             </TooltipTrigger>
-            <TooltipPopup side="top">Open the full diff</TooltipPopup>
+            <TooltipPopup side="top">{openFullDiffLabel}</TooltipPopup>
           </Tooltip>
         </div>
       </div>
@@ -143,8 +150,9 @@ export const ChangedFilesCard = memo(function ChangedFilesCard(props: {
             variant="ghost-muted"
             onClick={() => onOpenTurnDiff(runId, files[0]?.path)}
           >
-            {hiddenFileCount.toLocaleString()} more file{hiddenFileCount === 1 ? "" : "s"} in the
-            full diff
+            {hiddenFileCount === 1
+              ? webT("changedFiles.moreFilesOne", { count: hiddenFileCount.toLocaleString() })
+              : webT("changedFiles.moreFilesOther", { count: hiddenFileCount.toLocaleString() })}
           </Button>
         </div>
       )}
@@ -162,6 +170,7 @@ const ChangedFilesTree = memo(function ChangedFilesTree(props: {
 }) {
   const { files, allDirectoriesExpanded, onOpenTurnDiff, resolvedTheme, runId, onFileContextMenu } =
     props;
+  const webT = useWebT();
   // Place state before tree derivation to preserve its compiler cache.
   const [directoryExpansionState, setDirectoryExpansionState] = useState<{
     key: string | null;
@@ -218,11 +227,11 @@ const ChangedFilesTree = memo(function ChangedFilesTree(props: {
           ) : (
             <FolderClosedIcon className="size-3.5 shrink-0 text-muted-foreground/75" />
           )}
-          <span className="truncate font-mono text-2xs text-muted-foreground/90 group-hover:text-foreground/90">
+          <span className="truncate font-mono text-xs text-muted-foreground/90 group-hover:text-foreground/90">
             {node.name}
           </span>
           {node.stat && hasNonZeroStat(node.stat) && (
-            <span className="ml-auto shrink-0 font-mono text-3xs tabular-nums">
+            <span className="ml-auto shrink-0 font-mono text-xs tabular-nums">
               <DiffStatLabel additions={node.stat.additions} deletions={node.stat.deletions} />
             </span>
           )}
@@ -259,11 +268,15 @@ const ChangedFilesTree = memo(function ChangedFilesTree(props: {
         <span className="flex min-w-0 font-mono text-xs text-foreground/85 group-hover:text-foreground">
           <MiddleTruncate value={node.name} />
         </span>
-        {node.stat && (
-          <span className="ml-auto shrink-0 font-mono text-3xs tabular-nums">
+        {node.stat ? (
+          <span className="ml-auto shrink-0 font-mono text-xs tabular-nums">
             <DiffStatLabel additions={node.stat.additions} deletions={node.stat.deletions} />
           </span>
-        )}
+        ) : node.binary ? (
+          <span data-changed-file-binary="" className="ml-auto shrink-0 font-mono text-xs text-muted-foreground">
+            {webT("changedFiles.binary")}
+          </span>
+        ) : null}
       </button>
     );
   };

@@ -1512,6 +1512,21 @@ impl Service {
             );
         };
         let path = e["path"].as_str().unwrap_or("");
+        if code_run::current_active_code_cell().is_some()
+            && (path.ends_with(".wait")
+                || (matches!(path, "task.create" | "thread.start")
+                    && args
+                        .get("mode")
+                        .and_then(Value::as_str)
+                        .is_some_and(|m| m.trim().eq_ignore_ascii_case("wait"))))
+        {
+            return SurfaceResult::err(
+                ErrorCode::InvalidRequest,
+                "wait_forbidden",
+                "Blocking waits are forbidden inside a code cell.",
+                false,
+            );
+        }
         if path == "screen.run" && !grant.screen_capable {
             if let Err(error) = self.host.caller(&grant).await {
                 return error.into();
@@ -3240,6 +3255,13 @@ impl ServerHandler for CircuitGuardedService {
             .cloned()
             .ok_or_else(|| ErrorData::internal_error("Missing authenticated grant", None))?;
         let args = Value::Object(req.arguments.unwrap_or_default());
+        let progress = ctx
+            .meta
+            .get_progress_token()
+            .map(|token| code_run::ActiveMcpProgress {
+                peer: ctx.peer.clone(),
+                token,
+            });
         let path = entry(req.name.as_ref()).and_then(|e| e["path"].as_str());
         let is_turn_diff = path == Some("thread.turn_diff")
             || (path == Some("surface.call")
@@ -3259,12 +3281,14 @@ impl ServerHandler for CircuitGuardedService {
             // and replay journal; `uses_write_receipt_cap` keeps it on the caller's outbound
             // `max_bytes` cap (e.g. 8 KiB for Antigravity, 32 KiB default) both directly and via
             // `goat_call`.
-            Some("code.run") => (
-                self.inner
-                    .call(&self.breaker, grant, "code.run", args)
-                    .await,
-                uses_write_receipt_cap(entry("code.run")),
-            ),
+            Some("code.run") => {
+                let fut = self.inner.call(&self.breaker, grant, "code.run", args);
+                let result = match progress {
+                    Some(active) => code_run::ACTIVE_MCP_PROGRESS.scope(active, fut).await,
+                    None => fut.await,
+                };
+                (result, uses_write_receipt_cap(entry("code.run")))
+            }
             Some("surface.describe") => (
                 match self.inner.host.caller(&grant).await {
                     Ok(caller) => {
@@ -3292,12 +3316,18 @@ impl ServerHandler for CircuitGuardedService {
                         )
                     } else {
                         let target_is_write = uses_write_receipt_cap(entry(&target_path));
-                        (
-                            self.inner
-                                .call(&self.breaker, grant, &target_path, target_args)
-                                .await,
-                            target_is_write,
-                        )
+                        let is_code_run = entry(&target_path).and_then(|e| e["path"].as_str())
+                            == Some("code.run");
+                        let fut = self
+                            .inner
+                            .call(&self.breaker, grant, &target_path, target_args);
+                        let result = match (is_code_run, progress) {
+                            (true, Some(active)) => {
+                                code_run::ACTIVE_MCP_PROGRESS.scope(active, fut).await
+                            }
+                            _ => fut.await,
+                        };
+                        (result, target_is_write)
                     }
                 }
                 Err(message) => (

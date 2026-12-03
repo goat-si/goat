@@ -2007,5 +2007,14 @@
   "fleetUpdates.dialog.updating": "업데이트 중...",
   "fleetUpdates.dialog.applyError": "플릿 업데이트를 완료하지 못했어요.",
   "fleetUpdates.dialog.applyUnknownOutcome": "응답을 기다리다 시간이 초과되었으며 업데이트가 아직 진행 중일 수 있어요. 다시 시도하기 전에 상태를 확인해 주세요.",
-  "fleetUpdates.dialog.orderEnforcedNote": "OpenCodex 홈을 하위 기기보다 먼저 업데이트했어요."
+  "fleetUpdates.dialog.orderEnforcedNote": "OpenCodex 홈을 하위 기기보다 먼저 업데이트했어요.",
+  "changedFiles.headerOne": "변경된 파일 {count}개",
+  "changedFiles.headerOther": "변경된 파일 {count}개",
+  "changedFiles.collapseAllFolders": "모든 폴더 접기",
+  "changedFiles.expandAllFolders": "모든 폴더 펼치기",
+  "changedFiles.openDiff": "변경 내용 열기",
+  "changedFiles.openFullDiff": "전체 변경 내용 열기",
+  "changedFiles.moreFilesOne": "전체 변경 내용에 파일 {count}개 더 있음",
+  "changedFiles.moreFilesOther": "전체 변경 내용에 파일 {count}개 더 있음",
+  "changedFiles.binary": "바이너리"
 }

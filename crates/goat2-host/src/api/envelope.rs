@@ -120,6 +120,8 @@ pub struct CellAbortSummary {
     pub blocked_call: CellAbortBlockedCall,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub possibly_landed_call_ids: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub truncated: Vec<String>,
 }
 
 /// v1 `AgentSurfaceResult`.
@@ -232,6 +234,37 @@ impl From<SurfaceError> for SurfaceResult {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn cell_abort_notification_truncation_is_optional_and_round_trips() {
+        let mut summary = CellAbortSummary {
+            journal_id: "journal".into(),
+            lineage_id: "lineage".into(),
+            completed_count: 0,
+            recent_keys: Vec::new(),
+            blocked_call: CellAbortBlockedCall {
+                step_index: 0,
+                path: "thread.start".into(),
+                line: None,
+                args_summary: None,
+            },
+            possibly_landed_call_ids: Vec::new(),
+            truncated: Vec::new(),
+        };
+        let old_wire = serde_json::to_value(&summary).unwrap();
+        assert!(old_wire.get("truncated").is_none());
+        assert_eq!(
+            serde_json::from_value::<CellAbortSummary>(old_wire).unwrap(),
+            summary
+        );
+        summary.truncated.push("notifications".into());
+        let wire = serde_json::to_value(&summary).unwrap();
+        assert_eq!(wire["truncated"], json!(["notifications"]));
+        assert_eq!(
+            serde_json::from_value::<CellAbortSummary>(wire).unwrap(),
+            summary
+        );
+    }
 
     #[test]
     fn surface_error_with_details_attaches_details() {
