@@ -111,6 +111,7 @@ async fn read_in_thread(
         .session
         .start_turn(
             vec![EngineInput {
+                authored_text: None,
                 input_id: "i".into(),
                 text: "go".into(),
                 attachments,

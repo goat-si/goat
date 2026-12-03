@@ -387,6 +387,10 @@ pub struct TerminalLaunch {
 pub struct EngineInput {
     pub input_id: InputId,
     pub text: String,
+    /// Original trusted user/agent-authored text, captured before host-generated context,
+    /// handoff and skill injection. `None` means no text is authorized for skill dispatch;
+    /// it must not be inferred from `text`. This is in-process metadata, never a wire field.
+    pub authored_text: Option<String>,
     pub attachments: Vec<ChatAttachment>,
 }
 

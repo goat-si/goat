@@ -83,6 +83,7 @@ fn setup(thread: &str) -> (HelperFactory, SessionSpec, TurnSettings) {
 
 fn input(text: &str) -> Vec<EngineInput> {
     vec![EngineInput {
+        authored_text: None,
         input_id: InputId::from("input"),
         text: text.into(),
         attachments: Vec::new(),

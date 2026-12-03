@@ -2674,6 +2674,7 @@ mod dialog_lifecycle_tests {
 
     fn compact_input(id: &str) -> Vec<EngineInput> {
         vec![EngineInput {
+            authored_text: None,
             input_id: InputId::from(id),
             text: "/compact".into(),
             attachments: vec![],
@@ -3399,6 +3400,7 @@ mod dialog_lifecycle_tests {
 
     fn input_text(text: &str) -> Vec<EngineInput> {
         vec![EngineInput {
+            authored_text: None,
             input_id: InputId::from("late"),
             text: text.into(),
             attachments: vec![],

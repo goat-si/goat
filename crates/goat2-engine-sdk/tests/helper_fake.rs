@@ -78,6 +78,7 @@ fn settings() -> TurnSettings {
 
 fn input(text: &str) -> Vec<EngineInput> {
     vec![EngineInput {
+        authored_text: None,
         input_id: InputId::from(format!("in-{text}")),
         text: text.into(),
         attachments: Vec::new(),
@@ -716,6 +717,7 @@ async fn attachments_reach_the_helper_with_resolved_paths() {
         blob: None,
     };
     let inputs = vec![EngineInput {
+        authored_text: None,
         input_id: InputId::from("in-files"),
         text: "see".into(),
         attachments: vec![attachment("a1"), attachment("a2")],

@@ -121,6 +121,7 @@ pub(super) async fn engine_inputs(
         .iter()
         .enumerate()
         .map(|(index, input)| EngineInput {
+            authored_text: None,
             input_id: input.input_id.clone(),
             text: match &prefix {
                 Some((first, prefix)) if index == *first => format!("{prefix}\n\n{}", input.text),

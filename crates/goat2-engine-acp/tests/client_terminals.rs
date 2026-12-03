@@ -114,6 +114,7 @@ async fn turn(
         .session
         .start_turn(
             vec![EngineInput {
+                authored_text: None,
                 input_id: goat2_contracts::InputId::new("in-1"),
                 text: "go".into(),
                 attachments: vec![],
@@ -403,6 +404,7 @@ async fn an_agent_that_exits_takes_its_terminals_along() {
         .session
         .start_turn(
             vec![EngineInput {
+                authored_text: None,
                 input_id: goat2_contracts::InputId::new("in-1"),
                 text: "go".into(),
                 attachments: vec![],

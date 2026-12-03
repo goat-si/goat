@@ -74,6 +74,7 @@ fn settings_for(mode: RuntimeMode, run: &str) -> TurnSettings {
 
 fn input(id: &str, text: &str) -> Vec<EngineInput> {
     vec![EngineInput {
+        authored_text: None,
         input_id: InputId::new(id),
         text: text.into(),
         attachments: Vec::new(),

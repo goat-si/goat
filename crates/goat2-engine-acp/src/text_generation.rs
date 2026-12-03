@@ -242,6 +242,7 @@ async fn run(
         .session()
         .start_turn(
             vec![EngineInput {
+                authored_text: None,
                 input_id: InputId::new("text-gen-1"),
                 text: prompt_text,
                 attachments: Vec::new(),

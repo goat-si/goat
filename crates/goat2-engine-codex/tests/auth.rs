@@ -891,6 +891,7 @@ async fn start_turn_on(f: &CodexEngineFactory) -> goat2_engine_api::EngineHandle
         .session
         .start_turn(
             vec![EngineInput {
+                authored_text: None,
                 input_id: InputId::new("goat-input-1"),
                 text: "Reply with exactly: GOAT2-OK".into(),
                 attachments: Vec::new(),

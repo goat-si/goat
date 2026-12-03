@@ -230,6 +230,8 @@ struct Shared {
     install: Option<goat2_contracts::ProviderInstallState>,
     install_updates: Option<mpsc::UnboundedSender<goat2_contracts::ProviderInstallState>>,
     turn_texts: HashMap<ThreadId, Vec<String>>,
+    turn_inputs: HashMap<ThreadId, Vec<Vec<EngineInput>>>,
+    steer_inputs: HashMap<ThreadId, Vec<Vec<EngineInput>>>,
     capabilities: Option<goat2_contracts::ProviderCapabilities>,
     /// Override for `EngineFactory::screen_approval_identity()`. `None` defaults to `true`.
     screen_approval_identity: Option<bool>,
@@ -741,6 +743,27 @@ impl FakeEngine {
             .lock()
             .expect("fake")
             .turn_texts
+            .get(thread_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Inputs handed to the fake, including in-process provenance, for host integration tests.
+    pub fn turn_inputs(&self, thread_id: &ThreadId) -> Vec<Vec<EngineInput>> {
+        self.shared
+            .lock()
+            .expect("fake")
+            .turn_inputs
+            .get(thread_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn steer_inputs(&self, thread_id: &ThreadId) -> Vec<Vec<EngineInput>> {
+        self.shared
+            .lock()
+            .expect("fake")
+            .steer_inputs
             .get(thread_id)
             .cloned()
             .unwrap_or_default()
@@ -1281,6 +1304,11 @@ impl EngineSession for FakeSession {
                 });
             let mut started = None;
             if let TurnStartResult::Accepted { turn_id } = &result {
+                shared
+                    .turn_inputs
+                    .entry(self.thread_id.clone())
+                    .or_default()
+                    .push(inputs.clone());
                 shared.calls.push(FakeCall::Turn {
                     thread_id: self.thread_id.clone(),
                     turn_id: turn_id.clone(),
@@ -1424,6 +1452,11 @@ impl EngineSession for FakeSession {
 
     async fn steer(&self, turn_id: &str, inputs: Vec<EngineInput>) -> SteerResult {
         let mut shared = self.engine.shared.lock().expect("fake");
+        shared
+            .steer_inputs
+            .entry(self.thread_id.clone())
+            .or_default()
+            .push(inputs.clone());
         for input in &inputs {
             shared
                 .input_attachments

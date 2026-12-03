@@ -55,6 +55,7 @@ async fn muse_fake_turn_crosses_helper_and_validates_items() {
         .session
         .start_turn(
             vec![EngineInput {
+                authored_text: None,
                 input_id: InputId::from("input"),
                 text: "background".into(),
                 attachments: Vec::new(),
@@ -286,6 +287,7 @@ async fn muse_updated_approval_reaches_the_host_under_a_new_key() {
         .session
         .start_turn(
             vec![EngineInput {
+                authored_text: None,
                 input_id: InputId::from("input"),
                 text: "child-update".into(),
                 attachments: Vec::new(),
