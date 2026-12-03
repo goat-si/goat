@@ -1,0 +1,305 @@
+import type { AgentTabRef, LogKind, ObservedDialog } from "../src/observation.ts";
+import type {
+  BrowserContextLike,
+  BrowserLauncher,
+  BrowserLike,
+  PageDialogHandle,
+  PageLike,
+  PageRequestFailedInfo,
+} from "../src/pageAdapter.ts";
+import { TabManager } from "../src/tabManager.ts";
+
+export class FakePage implements PageLike {
+  currentUrl = "about:blank";
+  currentTitle = "Fake Page";
+  closed = false;
+  readonly actions: string[] = [];
+  mouseClickHook: ((x: number, y: number) => Promise<void> | void) | null = null;
+  getElementCenterHook: ((id: number) => Promise<void> | void) | null = null;
+  goBackHook: (() => Promise<boolean> | boolean) | null = null;
+  evaluateHook:
+    | ((
+        expression: string,
+        timeoutMs: number,
+      ) => Promise<{ readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly reason: "expired" | "unavailable" }>)
+    | null = null;
+  private consoleHandlers: Array<(kind: LogKind, text: string) => void> = [];
+  private errorHandlers: Array<(msg: string) => void> = [];
+  private failHandlers: Array<(info: PageRequestFailedInfo) => void> = [];
+  private dialogHandlers: Array<(dialog: PageDialogHandle) => void> = [];
+  private navHandlers: Array<(url: string) => void> = [];
+  private closeHandlers: Array<() => void> = [];
+  private navStack: string[] = ["about:blank"];
+  private navIdx = 0;
+
+  url(): string {
+    return this.currentUrl;
+  }
+
+  async title(): Promise<string> {
+    return this.currentTitle;
+  }
+
+  async goto(url: string): Promise<void> {
+    this.actions.push(`goto:${url}`);
+    this.currentUrl = url;
+    this.currentTitle = `Title ${url}`;
+    this.navStack = this.navStack.slice(0, this.navIdx + 1);
+    this.navStack.push(url);
+    this.navIdx = this.navStack.length - 1;
+  }
+
+  async goBack(): Promise<boolean> {
+    if (this.goBackHook) return this.goBackHook();
+    if (this.navIdx <= 0) return false;
+    this.navIdx -= 1;
+    this.currentUrl = this.navStack[this.navIdx] ?? "about:blank";
+    this.currentTitle = `Title ${this.currentUrl}`;
+    this.actions.push(`back:${this.currentUrl}`);
+    return true;
+  }
+
+  async goForward(): Promise<boolean> {
+    if (this.navIdx >= this.navStack.length - 1) return false;
+    this.navIdx += 1;
+    this.currentUrl = this.navStack[this.navIdx] ?? "about:blank";
+    this.currentTitle = `Title ${this.currentUrl}`;
+    this.actions.push(`forward:${this.currentUrl}`);
+    return true;
+  }
+
+  async reload(): Promise<void> {
+    this.actions.push("reload");
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    for (const h of this.closeHandlers) h();
+  }
+
+  isClosed(): boolean {
+    return this.closed;
+  }
+
+  viewportSize(): { readonly width: number; readonly height: number } {
+    return { width: 1440, height: 900 };
+  }
+
+  onConsole(handler: (kind: LogKind, text: string) => void): void {
+    this.consoleHandlers.push(handler);
+  }
+  onPageError(handler: (message: string) => void): void {
+    this.errorHandlers.push(handler);
+  }
+  onRequestFailed(handler: (info: PageRequestFailedInfo) => void): void {
+    this.failHandlers.push(handler);
+  }
+  onDialog(handler: (dialog: PageDialogHandle) => void): void {
+    this.dialogHandlers.push(handler);
+  }
+  onMainFrameNavigated(handler: (url: string) => void): void {
+    this.navHandlers.push(handler);
+  }
+  onClose(handler: () => void): void {
+    this.closeHandlers.push(handler);
+  }
+
+  emitConsole(kind: LogKind, text: string): void {
+    for (const h of this.consoleHandlers) h(kind, text);
+  }
+  emitDialog(dialog: PageDialogHandle): void {
+    for (const h of this.dialogHandlers) h(dialog);
+  }
+  emitNav(url: string): void {
+    this.currentUrl = url;
+    for (const h of this.navHandlers) h(url);
+  }
+
+  async collectObservationDraft(input: {
+    readonly ref: AgentTabRef;
+    readonly surfaceGeneration: number;
+    readonly maxElements: number;
+    readonly dialog?: ObservedDialog;
+  }) {
+    return {
+      ref: input.ref,
+      surfaceGeneration: input.surfaceGeneration,
+      url: this.currentUrl,
+      title: this.currentTitle,
+      ...(input.dialog ? { dialog: input.dialog } : {}),
+      frames: [{ frameId: "main", parentFrameId: null, url: this.currentUrl }],
+      elements: [
+        {
+          frameId: "main",
+          backendNodeId: 1,
+          parentBackendNodeId: null,
+          role: "button",
+          name: "Submit",
+          bounds: { x: 10, y: 10, width: 80, height: 30 },
+        },
+        {
+          frameId: "main",
+          backendNodeId: 2,
+          parentBackendNodeId: null,
+          role: "textbox",
+          name: "Password",
+          field: { kind: "password" as const, filled: true, required: true },
+          sensitive: true,
+          bounds: { x: 10, y: 50, width: 120, height: 30 },
+        },
+        {
+          frameId: "main",
+          backendNodeId: 3,
+          parentBackendNodeId: null,
+          role: "paragraph",
+          text: "Token Bearer supersecret1234567890 and key sk-proj-abcdefghijklmnopqrstuv",
+          bounds: { x: 10, y: 90, width: 300, height: 20 },
+        },
+      ],
+    };
+  }
+
+  async querySelectorBackendId(selector: string): Promise<number | null> {
+    if (selector === "#submit") return 1;
+    if (selector === "#missing") return null;
+    return 1;
+  }
+
+  async getElementCenterByBackendId(id: number): Promise<{ readonly x: number; readonly y: number } | null> {
+    if (this.getElementCenterHook) await this.getElementCenterHook(id);
+    return id === 1 ? { x: 50, y: 25 } : null;
+  }
+
+  async getElementCenterBySelector(selector: string): Promise<{ readonly x: number; readonly y: number } | null> {
+    return selector === "#submit" ? { x: 50, y: 25 } : null;
+  }
+
+  async mouseMove(x: number, y: number): Promise<void> {
+    this.actions.push(`move:${x},${y}`);
+  }
+  async mouseClick(x: number, y: number): Promise<void> {
+    this.actions.push(`click:${x},${y}`);
+    if (this.mouseClickHook) await this.mouseClickHook(x, y);
+  }
+  async mouseWheel(x: number, y: number, dx: number, dy: number): Promise<void> {
+    this.actions.push(`wheel:${x},${y},${dx},${dy}`);
+  }
+  async mouseDrag(from: { readonly x: number; readonly y: number }, to: { readonly x: number; readonly y: number }): Promise<void> {
+    this.actions.push(`drag:${from.x},${from.y}->${to.x},${to.y}`);
+  }
+  async insertText(text: string): Promise<void> {
+    this.actions.push(`insert:${text}`);
+  }
+  async pressKey(key: string): Promise<void> {
+    this.actions.push(`key:${key}`);
+  }
+  async setValueByBackendId(id: number, text: string): Promise<"ok" | "not_found" | "not_editable"> {
+    this.actions.push(`setValue:${id}:${text}`);
+    return "ok";
+  }
+  async selectOptionByBackendId(id: number, opts: { readonly value?: string; readonly label?: string }): Promise<"ok" | "field_mismatch" | "not_found"> {
+    this.actions.push(`select:${id}:${opts.value ?? opts.label ?? ""}`);
+    return "ok";
+  }
+  async selectTextByBackendId(id: number): Promise<"ok" | "not_found"> {
+    this.actions.push(`selectText:${id}`);
+    return "ok";
+  }
+  async uploadFilesByBackendId(id: number, files: ReadonlyArray<string>): Promise<"ok" | "field_mismatch" | "params_not_allowed"> {
+    this.actions.push(`upload:${id}:${files.join(",")}`);
+    return "ok";
+  }
+  async screenshotPng(): Promise<{ readonly png: Buffer; readonly width: number; readonly height: number }> {
+    return { png: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), width: 1440, height: 900 };
+  }
+  async evaluateExpression(
+    expression: string,
+    timeoutMs: number,
+  ): Promise<
+    | { readonly ok: true; readonly value: unknown }
+    | { readonly ok: false; readonly reason: "expired" | "unavailable" }
+  > {
+    this.actions.push(`eval:${expression}`);
+    if (this.evaluateHook) return this.evaluateHook(expression, timeoutMs);
+    return { ok: true, value: expression === "undef" ? undefined : { ok: true } };
+  }
+}
+
+export function createFakeBrowserHarness() {
+  let launches = 0;
+  let browserCloses = 0;
+  const pages: FakePage[] = [];
+  let activeDisconnect: (() => void) | null = null;
+  let connected = false;
+
+  const launcher: BrowserLauncher = async () => {
+    launches += 1;
+    connected = true;
+    const browser: BrowserLike = {
+      async newContext(): Promise<BrowserContextLike> {
+        return {
+          async newPage(): Promise<PageLike> {
+            const p = new FakePage();
+            pages.push(p);
+            return p;
+          },
+          async close(): Promise<void> {
+            return undefined;
+          },
+        };
+      },
+      async close(): Promise<void> {
+        connected = false;
+        browserCloses += 1;
+      },
+      isConnected: () => connected,
+      onDisconnected(handler: () => void): void {
+        activeDisconnect = handler;
+      },
+    };
+    return browser;
+  };
+
+  return {
+    launcher,
+    pages,
+    get launches() {
+      return launches;
+    },
+    get browserCloses() {
+      return browserCloses;
+    },
+    simulateCrash() {
+      connected = false;
+      activeDisconnect?.();
+    },
+  };
+}
+
+export function createManager(opts?: {
+  maxTabsPerThread?: number;
+  maxTabsTotal?: number;
+  idleTimeoutMs?: number;
+  wallNow?: () => number;
+  monotonicNow?: () => number;
+  available?: boolean;
+}) {
+  const harness = createFakeBrowserHarness();
+  const available = opts?.available ?? true;
+  const manager = new TabManager({
+    maxTabsPerThread: opts?.maxTabsPerThread ?? 8,
+    maxTabsTotal: opts?.maxTabsTotal ?? 32,
+    idleTimeoutMs: opts?.idleTimeoutMs ?? 30 * 60 * 1000,
+    sweepIntervalMs: 0,
+    discoveryOptions: {
+      executablePath: available ? "/fake/chromium" : "/missing/chromium",
+      existsSync: (p) => available && p === "/fake/chromium",
+      playwrightExecutablePath: () => undefined,
+    },
+    browserLauncher: harness.launcher,
+    ...(opts?.wallNow ? { wallNow: opts.wallNow } : {}),
+    ...(opts?.monotonicNow ? { monotonicNow: opts.monotonicNow } : {}),
+  });
+  return { manager, harness };
+}

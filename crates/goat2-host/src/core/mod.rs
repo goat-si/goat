@@ -310,6 +310,9 @@ pub struct HostOptions {
     /// Optional clock override for the host's [crate::scheduled_tasks::ScheduledTaskService];
     /// `None` uses the system clock. Tests inject one to advance time deterministically.
     pub schedule_clock: Option<crate::scheduled_tasks::ScheduleClock>,
+    /// Optional headless server browser helper (`apps/browser-helper`) used as fallback when no
+    /// Electron desktop screen relay is attached.
+    pub browser_helper: Option<Arc<crate::screen::browser_helper::BrowserHelperClient>>,
     /// Whether `MemoryService::start_background` automatically downloads missing Bekko semantic
     /// model artifacts on startup. Defaults to `false` in `HostOptions::new` so unit/integration
     /// tests and fake-engine runs never hit the network; enabled by `server::start` for real
@@ -426,6 +429,7 @@ impl HostOptions {
             grant_wait: crate::grants::DEFAULT_GRANT_WAIT,
             usage_ledger_config: None,
             schedule_clock: None,
+            browser_helper: None,
             memory_auto_download: false,
         }
     }
@@ -744,6 +748,8 @@ pub(crate) struct Inner {
     pub turn_code_task_counts: Mutex<HashMap<ThreadId, Arc<std::sync::atomic::AtomicU32>>>,
     /// The desktop tab relay (P3-S slice 2a): its credential goes only to host.json.
     pub screen_relay: Arc<crate::screen::relay::TabRelay>,
+    /// Unified tab port: desktop relay when attached, headless `@goat2/browser-helper` fallback otherwise.
+    pub tab_port: Arc<crate::screen::browser_helper::FallbackTabPort>,
     pub approval_values: Arc<crate::secrets::approval_values::ApprovalValues>,
     pub waiters: Mutex<HashMap<ThreadId, Vec<Waiter>>>,
     /// Children started with `mode: wait` by a run, kept until the run ends: Stop or interrupt
@@ -1121,6 +1127,10 @@ impl Host {
         }
         let screen_relay = Arc::new(crate::screen::relay::TabRelay::new());
         screen_relay.set_environment(crate::screen::relay::LOCAL_SCREEN_ENVIRONMENT_ID.into());
+        let tab_port = Arc::new(crate::screen::browser_helper::FallbackTabPort::new(
+            screen_relay.clone(),
+            opts.browser_helper.clone(),
+        ));
         let mcp_servers = crate::mcp_servers::McpServerStore::open(&opts.data_dir)
             .map(Arc::new)
             .map_err(|e| {
@@ -1336,7 +1346,7 @@ impl Host {
                         app_engine,
                     )
                     .with_tab_port(Some(
-                        screen_relay.clone() as Arc<dyn crate::screen::relay::TabPort>
+                        tab_port.clone() as Arc<dyn crate::screen::relay::TabPort>
                     ))
                     .with_cursor_phases(Some(cursor_phases.clone())),
                 ),
@@ -1346,6 +1356,7 @@ impl Host {
                 sandbox_probe,
                 turn_code_task_counts: Mutex::new(HashMap::new()),
                 screen_relay,
+                tab_port,
                 approval_values: Arc::new(
                     crate::secrets::approval_values::ApprovalValues::default(),
                 ),
@@ -2033,6 +2044,7 @@ impl Host {
         self.inner.memory.shutdown();
         self.inner.usage_ledger.shutdown();
         self.inner.forge.shutdown().await;
+        self.inner.tab_port.shutdown().await;
         self.inner.remote_dispatch.shutdown();
         if let Some(links) = self.inner.remote_links.get() {
             links.stop_all();

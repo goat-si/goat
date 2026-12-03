@@ -1,0 +1,770 @@
+import * as NodeFs from "node:fs";
+import * as NodePath from "node:path";
+import {
+  buildReadPage,
+  evaluateCondition,
+  finalizeLogs,
+  finalizeObservation,
+  findByRoleSelector,
+  lowerObservationLimits,
+  parseCondition,
+  parseRoleSelector,
+  parseTarget,
+  redactText,
+  redactUnknownValue,
+  redactUrl,
+  type AgentTabRef,
+  type AgentTabSummary,
+  type LogEntry,
+  type Observation,
+  type ObservedDialog,
+  type ScreenTabCondition,
+  type ScreenTabOutcome,
+  type ScreenTabTarget,
+  type TabNavPhase,
+} from "./observation.ts";
+import type { ModifierKey, PageDialogHandle, PageLike } from "./pageAdapter.ts";
+
+export const MAX_REPLY_VALUE_BYTES = 8 * 1024 * 1024 - 64 * 1024;
+const MAX_URL_CHARS = 8192;
+const MAX_KEY_CHARS = 64;
+const MAX_TEXT_CHARS = 65_536;
+
+export const EFFECTING_OPS: ReadonlySet<string> = new Set([
+  "open",
+  "close",
+  "navigate",
+  "history",
+  "reload",
+  "claim",
+  "keep",
+  "click",
+  "hover",
+  "type_text",
+  "press_key",
+  "scroll",
+  "set_value",
+  "drag",
+  "select_text",
+  "select",
+  "dialog",
+  "upload",
+  "evaluate",
+]);
+
+export const READ_OPS: ReadonlySet<string> = new Set([
+  "observe",
+  "logs",
+  "receipt",
+  "screenshot",
+  "verify_state",
+  "list_tabs",
+  "select_tab",
+  "status",
+  "read_page",
+  "wait_for",
+]);
+
+export const KNOWN_OPS: ReadonlySet<string> = new Set([...EFFECTING_OPS, ...READ_OPS]);
+
+const MODIFIER_KEYS: ReadonlySet<string> = new Set(["alt", "ctrl", "meta", "shift"]);
+
+export interface LiveTabHandle {
+  readonly ref: AgentTabRef;
+  readonly page: PageLike;
+  readonly surfaceGeneration: number;
+  readonly navPhase: TabNavPhase;
+  readonly canGoBack: boolean;
+  readonly canGoForward: boolean;
+  readonly kept: boolean;
+  readonly keptReason: string | undefined;
+  readonly pendingDialog: PageDialogHandle | null;
+  readonly logs: ReadonlyArray<LogEntry>;
+  readonly droppedLogs: number;
+  touch(): void;
+  setNavState(phase: TabNavPhase, url?: string, title?: string): void;
+  recordNavigation(url: string): void;
+  stepHistory(direction: "back" | "forward", url: string): void;
+  setKept(reason?: string): void;
+  clearPendingDialog(): void;
+  getSummary(): Promise<AgentTabSummary>;
+}
+
+export function refused(reason: string): ScreenTabOutcome {
+  return { kind: "refused", reason };
+}
+
+export function dispatchedOk(requestId: string, value?: unknown): ScreenTabOutcome {
+  return {
+    kind: "ok",
+    ...(value !== undefined && value !== null ? { value } : {}),
+    receipt: { kind: "dispatched", requestId },
+  };
+}
+
+export function fitsValueBudget(value: unknown): boolean {
+  return Buffer.byteLength(JSON.stringify(value), "utf8") <= MAX_REPLY_VALUE_BYTES;
+}
+
+/** Allows http:, https:, data:, and about:blank; refuses file:, javascript:, chrome:, etc. */
+export function isAllowedNavigationUrl(raw: string): boolean {
+  if (raw.length === 0 || raw.length > MAX_URL_CHARS) return false;
+  if (/[\x00-\x1f\x7f]/.test(raw)) return false;
+  if (raw.toLowerCase() === "about:blank") return true;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "data:";
+  } catch {
+    return false;
+  }
+}
+
+function parseModifiers(raw: unknown): ReadonlyArray<ModifierKey> | null {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) return null;
+  const out: ModifierKey[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string" || !MODIFIER_KEYS.has(item)) return null;
+    out.push(item as ModifierKey);
+  }
+  return out;
+}
+
+function remainingMs(deadline: number, monotonicNow: () => number): number {
+  return Math.max(0, deadline - monotonicNow());
+}
+
+function pendingDialogView(dialog: PageDialogHandle | null): ObservedDialog | undefined {
+  if (!dialog) return undefined;
+  return { type: dialog.type, message: dialog.message };
+}
+
+async function observeTab(
+  tab: LiveTabHandle,
+  rawLimits?: { readonly elements?: number; readonly totalChars?: number },
+): Promise<Observation> {
+  const limits = lowerObservationLimits(rawLimits);
+  const dialog = pendingDialogView(tab.pendingDialog);
+  const draft = await tab.page.collectObservationDraft({
+    ref: tab.ref,
+    surfaceGeneration: tab.surfaceGeneration,
+    maxElements: limits.maxElements,
+    ...(dialog ? { dialog } : {}),
+  });
+  return finalizeObservation(draft, limits);
+}
+
+async function resolveTargetBackendId(
+  tab: LiveTabHandle,
+  target: ScreenTabTarget,
+): Promise<{ readonly backendNodeId: number } | ScreenTabOutcome> {
+  if (target.kind === "ref") {
+    return { backendNodeId: target.elementRef.backendNodeId };
+  }
+  if (target.kind === "selector") {
+    const roleQuery = parseRoleSelector(target.selector);
+    if (roleQuery) {
+      const obs = await observeTab(tab);
+      const match = findByRoleSelector(obs, roleQuery);
+      return match ? { backendNodeId: match.backendNodeId } : refused("field_mismatch");
+    }
+    const id = await tab.page.querySelectorBackendId(target.selector);
+    return id !== null ? { backendNodeId: id } : refused("field_mismatch");
+  }
+  return refused("params_not_allowed");
+}
+
+interface EffectState {
+  effectStarted: boolean;
+}
+
+function failEffect(state: EffectState, reason: string): ScreenTabOutcome {
+  return state.effectStarted ? { kind: "unknown", reason: "lost_channel" } : refused(reason);
+}
+
+async function resolveTargetPoint(
+  tab: LiveTabHandle,
+  target: ScreenTabTarget,
+  state: EffectState,
+  expired: () => boolean,
+): Promise<{ readonly x: number; readonly y: number } | ScreenTabOutcome> {
+  if (target.kind === "point") {
+    return target.point;
+  }
+  if (target.kind === "ref") {
+    if (expired()) return failEffect(state, "expired");
+    const pt = await tab.page.getElementCenterByBackendId(target.elementRef.backendNodeId);
+    if (!pt) return failEffect(state, "field_mismatch");
+    state.effectStarted = true;
+    return pt;
+  }
+  const roleQuery = parseRoleSelector(target.selector);
+  if (roleQuery) {
+    const obs = await observeTab(tab);
+    const match = findByRoleSelector(obs, roleQuery);
+    if (!match) return failEffect(state, "field_mismatch");
+    if (expired()) return failEffect(state, "expired");
+    const pt = await tab.page.getElementCenterByBackendId(match.backendNodeId);
+    if (!pt) return failEffect(state, "field_mismatch");
+    state.effectStarted = true;
+    return pt;
+  }
+  const id = await tab.page.querySelectorBackendId(target.selector);
+  if (id === null) return failEffect(state, "field_mismatch");
+  if (expired()) return failEffect(state, "expired");
+  const pt = await tab.page.getElementCenterByBackendId(id);
+  if (!pt) return failEffect(state, "field_mismatch");
+  state.effectStarted = true;
+  return pt;
+}
+
+async function checkTabCondition(
+  tab: LiveTabHandle,
+  condition: ScreenTabCondition,
+): Promise<{ readonly met: boolean; readonly url: string; readonly title: string; readonly navPhase: TabNavPhase }> {
+  const summary = await tab.getSummary();
+  const needsObserve = condition.text !== undefined || condition.target !== undefined;
+  let observation: Observation | undefined;
+  let resolvedSelectorNodeId: number | null = null;
+  if (needsObserve) {
+    observation = await observeTab(tab);
+    if (condition.target?.kind === "selector" && !parseRoleSelector(condition.target.selector)) {
+      resolvedSelectorNodeId = await tab.page.querySelectorBackendId(condition.target.selector);
+    }
+  }
+  return evaluateCondition({
+    status: { url: summary.url, title: summary.title, navPhase: summary.navPhase },
+    condition,
+    ...(observation ? { observation } : {}),
+    resolvedSelectorNodeId,
+  });
+}
+
+/** Executes one per-tab operation against a live, ownership-verified tab handle. */
+export async function executeTabOp(input: {
+  readonly tab: LiveTabHandle;
+  readonly op: string;
+  readonly requestId: string;
+  readonly request: Readonly<Record<string, unknown>>;
+  readonly deadline: number;
+  readonly monotonicNow: () => number;
+}): Promise<ScreenTabOutcome> {
+  const { tab, op, requestId, request, deadline, monotonicNow } = input;
+  const expired = (): boolean => monotonicNow() >= deadline;
+
+  if (expired()) return refused("expired");
+  tab.touch();
+
+  switch (op) {
+    case "navigate": {
+      const url = request["url"];
+      if (typeof url !== "string" || !isAllowedNavigationUrl(url)) return refused("params_not_allowed");
+      if (expired()) return refused("expired");
+      tab.setNavState("loading");
+      try {
+        await tab.page.goto(url, remainingMs(deadline, monotonicNow));
+        const finalUrl = tab.page.url() || url;
+        const title = await tab.page.title().catch(() => "");
+        tab.recordNavigation(finalUrl);
+        tab.setNavState("loaded", finalUrl, title);
+        return dispatchedOk(requestId);
+      } catch {
+        tab.setNavState("failed");
+        return { kind: "unknown", reason: "lost_channel" };
+      }
+    }
+
+    case "history": {
+      const direction = request["direction"];
+      if (direction !== "back" && direction !== "forward") return refused("params_not_allowed");
+      if (direction === "back" && !tab.canGoBack) return refused("no_history_entry");
+      if (direction === "forward" && !tab.canGoForward) return refused("no_history_entry");
+      if (expired()) return refused("expired");
+      const beforeUrl = tab.page.url();
+      tab.setNavState("loading");
+      try {
+        const moved =
+          direction === "back"
+            ? await tab.page.goBack(remainingMs(deadline, monotonicNow))
+            : await tab.page.goForward(remainingMs(deadline, monotonicNow));
+        const finalUrl = tab.page.url();
+        const title = await tab.page.title().catch(() => "");
+        if (moved || finalUrl !== beforeUrl) {
+          tab.stepHistory(direction, finalUrl);
+          tab.setNavState("loaded", finalUrl, title);
+          return dispatchedOk(requestId);
+        }
+        tab.setNavState("loaded", finalUrl, title);
+        return { kind: "unknown", reason: "lost_channel" };
+      } catch {
+        tab.setNavState("failed");
+        return { kind: "unknown", reason: "lost_channel" };
+      }
+    }
+
+    case "reload": {
+      const ignoreCache = request["ignoreCache"];
+      if (ignoreCache !== undefined && typeof ignoreCache !== "boolean") return refused("params_not_allowed");
+      if (expired()) return refused("expired");
+      tab.setNavState("loading");
+      try {
+        await tab.page.reload(remainingMs(deadline, monotonicNow));
+        const finalUrl = tab.page.url();
+        const title = await tab.page.title().catch(() => "");
+        tab.setNavState("loaded", finalUrl, title);
+        return dispatchedOk(requestId);
+      } catch {
+        tab.setNavState("failed");
+        return { kind: "unknown", reason: "lost_channel" };
+      }
+    }
+
+    case "claim": {
+      return dispatchedOk(requestId, { claimed: true, controller: "agent" });
+    }
+
+    case "keep": {
+      const reason = request["reason"];
+      if (reason !== undefined && typeof reason !== "string") return refused("params_not_allowed");
+      tab.setKept(reason);
+      return dispatchedOk(requestId, {
+        kept: true,
+        ...(reason !== undefined ? { reason } : {}),
+      });
+    }
+
+    case "status": {
+      const summary = await tab.getSummary();
+      return { kind: "ok", value: summary };
+    }
+
+    case "observe": {
+      const rawLimits = request["limits"];
+      let limitsArg: { readonly elements?: number; readonly totalChars?: number } | undefined;
+      if (rawLimits !== undefined) {
+        if (rawLimits === null || typeof rawLimits !== "object" || Array.isArray(rawLimits)) {
+          return refused("params_not_allowed");
+        }
+        const lim = rawLimits as Record<string, unknown>;
+        const elements = lim["elements"];
+        const totalChars = lim["totalChars"];
+        if (elements !== undefined && (typeof elements !== "number" || !Number.isSafeInteger(elements) || elements < 0)) {
+          return refused("params_not_allowed");
+        }
+        if (totalChars !== undefined && (typeof totalChars !== "number" || !Number.isSafeInteger(totalChars) || totalChars < 0)) {
+          return refused("params_not_allowed");
+        }
+        limitsArg = {
+          ...(elements !== undefined ? { elements } : {}),
+          ...(totalChars !== undefined ? { totalChars } : {}),
+        };
+      }
+      const obs = await observeTab(tab, limitsArg);
+      if (!fitsValueBudget(obs)) return refused("unavailable");
+      return { kind: "ok", value: obs, ...(obs.truncated ? { truncated: true } : {}) };
+    }
+
+    case "read_page": {
+      const maxChars = request["maxChars"];
+      if (maxChars !== undefined && (typeof maxChars !== "number" || !Number.isSafeInteger(maxChars) || maxChars < 1)) {
+        return refused("params_not_allowed");
+      }
+      const obs = await observeTab(tab, maxChars !== undefined ? { totalChars: maxChars + 16_384 } : undefined);
+      const page = buildReadPage(obs, maxChars);
+      if (!fitsValueBudget(page)) return refused("unavailable");
+      return { kind: "ok", value: page, ...(page.truncated ? { truncated: true } : {}) };
+    }
+
+    case "logs": {
+      const since = request["since"];
+      if (since !== undefined && (typeof since !== "number" || !Number.isSafeInteger(since) || since < 0)) {
+        return refused("params_not_allowed");
+      }
+      const finalized = finalizeLogs({
+        ref: tab.ref,
+        entries: tab.logs,
+        dropped: tab.droppedLogs,
+        since: since ?? 0,
+      });
+      if (!fitsValueBudget(finalized)) return refused("unavailable");
+      return { kind: "ok", value: finalized, ...(finalized.truncated ? { truncated: true } : {}) };
+    }
+
+    case "screenshot": {
+      const captured = await tab.page.screenshotPng(remainingMs(deadline, monotonicNow));
+      const value = {
+        mimeType: "image/png",
+        base64: captured.png.toString("base64"),
+        width: captured.width,
+        height: captured.height,
+      };
+      if (!fitsValueBudget(value)) return refused("unavailable");
+      return { kind: "ok", value };
+    }
+
+    case "click": {
+      const target = parseTarget(request["target"]);
+      const button = request["button"] ?? "left";
+      const count = request["count"] ?? 1;
+      const modifiers = parseModifiers(request["modifiers"]);
+      if (
+        !target ||
+        (button !== "left" && button !== "right") ||
+        typeof count !== "number" ||
+        !Number.isSafeInteger(count) ||
+        count < 1 ||
+        count > 3 ||
+        modifiers === null
+      ) {
+        return refused("params_not_allowed");
+      }
+      const state: EffectState = { effectStarted: false };
+      const pt = await resolveTargetPoint(tab, target, state, expired);
+      if ("kind" in pt) return pt;
+      if (expired()) return failEffect(state, "expired");
+      state.effectStarted = true;
+      try {
+        await tab.page.mouseClick(pt.x, pt.y, { button, clickCount: count, modifiers });
+        return dispatchedOk(requestId);
+      } catch {
+        return { kind: "unknown", reason: "lost_channel" };
+      }
+    }
+
+    case "hover": {
+      const target = parseTarget(request["target"]);
+      if (!target) return refused("params_not_allowed");
+      const state: EffectState = { effectStarted: false };
+      const pt = await resolveTargetPoint(tab, target, state, expired);
+      if ("kind" in pt) return pt;
+      if (expired()) return failEffect(state, "expired");
+      state.effectStarted = true;
+      try {
+        await tab.page.mouseMove(pt.x, pt.y);
+        return dispatchedOk(requestId);
+      } catch {
+        return { kind: "unknown", reason: "lost_channel" };
+      }
+    }
+
+    case "type_text": {
+      const text = request["text"];
+      if (typeof text !== "string" || text.length > MAX_TEXT_CHARS) return refused("params_not_allowed");
+      const rawTarget = request["target"];
+      const target = rawTarget === undefined ? undefined : parseTarget(rawTarget);
+      if (rawTarget !== undefined && !target) return refused("params_not_allowed");
+      const state: EffectState = { effectStarted: false };
+      if (target) {
+        const pt = await resolveTargetPoint(tab, target, state, expired);
+        if ("kind" in pt) return pt;
+        if (expired()) return failEffect(state, "expired");
+        state.effectStarted = true;
+        try {
+          await tab.page.mouseClick(pt.x, pt.y, { button: "left", clickCount: 1, modifiers: [] });
+        } catch {
+          return { kind: "unknown", reason: "lost_channel" };
+        }
+      }
+      if (expired()) return failEffect(state, "expired");
+      state.effectStarted = true;
+      try {
+        await tab.page.insertText(text);
+        return dispatchedOk(requestId);
+      } catch {
+        return { kind: "unknown", reason: "lost_channel" };
+      }
+    }
+
+    case "press_key": {
+      const key = request["key"];
+      const modifiers = parseModifiers(request["modifiers"]);
+      if (typeof key !== "string" || key.length === 0 || key.length > MAX_KEY_CHARS || modifiers === null) {
+        return refused("params_not_allowed");
+      }
+      if (expired()) return refused("expired");
+      try {
+        await tab.page.pressKey(key, modifiers);
+        return dispatchedOk(requestId);
+      } catch {
+        return { kind: "unknown", reason: "lost_channel" };
+      }
+    }
+
+    case "scroll": {
+      const deltaX = request["deltaX"] ?? 0;
+      const deltaY = request["deltaY"] ?? 0;
+      const rawTarget = request["target"];
+      const target = rawTarget === undefined ? undefined : parseTarget(rawTarget);
+      if (
+        (rawTarget !== undefined && !target) ||
+        typeof deltaX !== "number" ||
+        !Number.isFinite(deltaX) ||
+        typeof deltaY !== "number" ||
+        !Number.isFinite(deltaY)
+      ) {
+        return refused("params_not_allowed");
+      }
+      const state: EffectState = { effectStarted: false };
+      let pt: { readonly x: number; readonly y: number };
+      if (target) {
+        const resolved = await resolveTargetPoint(tab, target, state, expired);
+        if ("kind" in resolved) return resolved;
+        pt = resolved;
+      } else {
+        const vp = tab.page.viewportSize();
+        pt = { x: Math.round(vp.width / 2), y: Math.round(vp.height / 2) };
+      }
+      if (expired()) return failEffect(state, "expired");
+      state.effectStarted = true;
+      try {
+        await tab.page.mouseWheel(pt.x, pt.y, deltaX, deltaY);
+        return dispatchedOk(requestId);
+      } catch {
+        return { kind: "unknown", reason: "lost_channel" };
+      }
+    }
+
+    case "set_value": {
+      const target = parseTarget(request["target"]);
+      const text = request["text"];
+      if (!target || typeof text !== "string" || text.length > MAX_TEXT_CHARS) return refused("params_not_allowed");
+      const state: EffectState = { effectStarted: false };
+      if (target.kind === "point") {
+        if (expired()) return failEffect(state, "expired");
+        state.effectStarted = true;
+        try {
+          await tab.page.mouseClick(target.point.x, target.point.y, { button: "left", clickCount: 1, modifiers: [] });
+          if (expired()) return failEffect(state, "expired");
+          await tab.page.pressKey("a", [process.platform === "darwin" ? "meta" : "ctrl"]);
+          await tab.page.pressKey("Backspace", []);
+          if (text.length > 0) await tab.page.insertText(text);
+          return dispatchedOk(requestId);
+        } catch {
+          return { kind: "unknown", reason: "lost_channel" };
+        }
+      }
+      const node = await resolveTargetBackendId(tab, target);
+      if ("kind" in node) return node;
+      if (expired()) return failEffect(state, "expired");
+      try {
+        const status = await tab.page.setValueByBackendId(node.backendNodeId, text);
+        if (status === "ok") return dispatchedOk(requestId);
+        return failEffect(state, "field_mismatch");
+      } catch {
+        return { kind: "unknown", reason: "lost_channel" };
+      }
+    }
+
+    case "drag": {
+      const from = parseTarget(request["from"]);
+      const to = parseTarget(request["to"]);
+      if (!from || !to) return refused("params_not_allowed");
+      const state: EffectState = { effectStarted: false };
+      const start = await resolveTargetPoint(tab, from, state, expired);
+      if ("kind" in start) return start;
+      const end = await resolveTargetPoint(tab, to, state, expired);
+      if ("kind" in end) return end;
+      if (expired()) return failEffect(state, "expired");
+      state.effectStarted = true;
+      try {
+        await tab.page.mouseDrag(start, end);
+        return dispatchedOk(requestId);
+      } catch {
+        return { kind: "unknown", reason: "lost_channel" };
+      }
+    }
+
+    case "select_text": {
+      const target = parseTarget(request["target"]);
+      const text = request["text"];
+      const occurrence = request["occurrence"];
+      const prefix = request["prefix"];
+      const suffix = request["suffix"];
+      const selection = request["selection"];
+      if (
+        !target ||
+        typeof text !== "string" ||
+        text.length === 0 ||
+        (occurrence !== undefined && (typeof occurrence !== "number" || !Number.isSafeInteger(occurrence) || occurrence < 0)) ||
+        (prefix !== undefined && typeof prefix !== "string") ||
+        (suffix !== undefined && typeof suffix !== "string") ||
+        (selection !== undefined && selection !== "text" && selection !== "cursor_before" && selection !== "cursor_after")
+      ) {
+        return refused("params_not_allowed");
+      }
+      const state: EffectState = { effectStarted: false };
+      const node = await resolveTargetBackendId(tab, target);
+      if ("kind" in node) return node;
+      if (expired()) return failEffect(state, "expired");
+      try {
+        const result = await tab.page.selectTextByBackendId(node.backendNodeId, {
+          text,
+          occurrence: occurrence ?? 0,
+          prefix: prefix ?? "",
+          suffix: suffix ?? "",
+          selection: selection ?? "text",
+        });
+        return result === "ok" ? dispatchedOk(requestId) : failEffect(state, "params_not_allowed");
+      } catch {
+        return { kind: "unknown", reason: "lost_channel" };
+      }
+    }
+
+    case "select": {
+      const target = parseTarget(request["target"]);
+      const value = request["value"];
+      const label = request["label"];
+      if (
+        !target ||
+        (value !== undefined && typeof value !== "string") ||
+        (label !== undefined && typeof label !== "string") ||
+        (value === undefined && label === undefined)
+      ) {
+        return refused("params_not_allowed");
+      }
+      const state: EffectState = { effectStarted: false };
+      const node = await resolveTargetBackendId(tab, target);
+      if ("kind" in node) return node;
+      if (expired()) return failEffect(state, "expired");
+      try {
+        const result = await tab.page.selectOptionByBackendId(node.backendNodeId, {
+          ...(value !== undefined ? { value } : {}),
+          ...(label !== undefined ? { label } : {}),
+        });
+        if (result === "ok") return dispatchedOk(requestId);
+        return failEffect(state, result === "field_mismatch" ? "field_mismatch" : "params_not_allowed");
+      } catch {
+        return { kind: "unknown", reason: "lost_channel" };
+      }
+    }
+
+    case "verify_state": {
+      const condition = parseCondition(request["condition"]);
+      if (!condition) return refused("params_not_allowed");
+      const checked = await checkTabCondition(tab, condition);
+      return { kind: "ok", value: checked };
+    }
+
+    case "wait_for": {
+      const condition = parseCondition(request["condition"]);
+      const timeoutMs = request["timeoutMs"];
+      if (
+        !condition ||
+        (timeoutMs !== undefined && (typeof timeoutMs !== "number" || !Number.isSafeInteger(timeoutMs) || timeoutMs < 0))
+      ) {
+        return refused("params_not_allowed");
+      }
+      const waitBudget = Math.min(timeoutMs ?? 5000, remainingMs(deadline, monotonicNow));
+      const until = monotonicNow() + waitBudget;
+      const maxPolls = Math.ceil(waitBudget / 100) + 2;
+      let polls = 0;
+      let last: { readonly met: boolean; readonly url: string; readonly title: string; readonly navPhase: TabNavPhase } = {
+        met: false,
+        url: redactUrl(tab.page.url()),
+        title: redactText(await tab.page.title().catch(() => "")),
+        navPhase: tab.navPhase,
+      };
+      while (true) {
+        if (expired()) return refused("expired");
+        const checked = await checkTabCondition(tab, condition);
+        last = checked;
+        if (checked.met) {
+          return {
+            kind: "ok",
+            value: { status: "met", met: true, url: checked.url, title: checked.title, navPhase: checked.navPhase },
+          };
+        }
+        polls += 1;
+        const left = Math.min(until, deadline) - monotonicNow();
+        if (left <= 0 || polls >= maxPolls) {
+          return {
+            kind: "ok",
+            value: { status: "timeout", met: false, url: last.url, title: last.title, navPhase: last.navPhase },
+          };
+        }
+        await new Promise<void>((resolve) => setTimeout(resolve, Math.min(100, left)));
+      }
+    }
+
+    case "evaluate": {
+      const expression = request["expression"];
+      if (typeof expression !== "string" || expression.length === 0 || expression.length > MAX_TEXT_CHARS) {
+        return refused("params_not_allowed");
+      }
+      if (expired()) return refused("expired");
+      const evalRes = await tab.page.evaluateExpression(expression, remainingMs(deadline, monotonicNow));
+      if (!evalRes.ok) {
+        return { kind: "unknown", reason: "lost_channel" };
+      }
+      const value = { result: redactUnknownValue(evalRes.value ?? null) };
+      if (!fitsValueBudget(value)) {
+        return { kind: "unknown", reason: "lost_channel" };
+      }
+      return dispatchedOk(requestId, value);
+    }
+
+    case "dialog": {
+      const accept = request["accept"];
+      const promptText = request["promptText"];
+      if (typeof accept !== "boolean" || (promptText !== undefined && typeof promptText !== "string")) {
+        return refused("params_not_allowed");
+      }
+      const dialog = tab.pendingDialog;
+      if (!dialog) return refused("unavailable");
+      if (expired()) return refused("expired");
+      tab.clearPendingDialog();
+      try {
+        if (accept) {
+          await dialog.accept(promptText);
+        } else {
+          await dialog.dismiss();
+        }
+        return dispatchedOk(requestId);
+      } catch {
+        return { kind: "unknown", reason: "lost_channel" };
+      }
+    }
+
+    case "upload": {
+      const target = parseTarget(request["target"]);
+      const files = request["files"];
+      if (
+        !target ||
+        !Array.isArray(files) ||
+        files.length === 0 ||
+        files.length > 16 ||
+        !files.every((f): f is string => typeof f === "string" && f.length > 0 && f.length <= 4096)
+      ) {
+        return refused("params_not_allowed");
+      }
+      for (const filePath of files) {
+        if (!NodePath.isAbsolute(filePath)) {
+          return refused("params_not_allowed");
+        }
+        try {
+          const stat = NodeFs.statSync(filePath);
+          if (!stat.isFile()) {
+            return refused("params_not_allowed");
+          }
+          NodeFs.accessSync(filePath, NodeFs.constants.R_OK);
+        } catch {
+          return refused("params_not_allowed");
+        }
+      }
+      const state: EffectState = { effectStarted: false };
+      const node = await resolveTargetBackendId(tab, target);
+      if ("kind" in node) return node;
+      if (expired()) return failEffect(state, "expired");
+      try {
+        const status = await tab.page.uploadFilesByBackendId(node.backendNodeId, files);
+        if (status === "ok") return dispatchedOk(requestId);
+        return failEffect(state, status);
+      } catch {
+        return { kind: "unknown", reason: "lost_channel" };
+      }
+    }
+
+    default:
+      return refused("unsupported_op");
+  }
+}

@@ -4233,10 +4233,8 @@ impl Actor {
                     );
                     spec.instance = Some(target);
                     let settings = host.inner.settings.get();
-                    let browser_available = has_goat_tools
-                        && screen_capable
-                        && host.inner.screen_relay.serves()
-                        && host.inner.screen_relay.is_attached();
+                    let browser_available =
+                        has_goat_tools && screen_capable && host.inner.tab_port.tabs_ready();
                     let computer_use_available = has_goat_tools
                         && screen_capable
                         && host.inner.opts.app_engine.is_some()

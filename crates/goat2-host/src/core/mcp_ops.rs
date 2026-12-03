@@ -1758,14 +1758,9 @@ impl Host {
         if reset {
             truncated.push("context_reset");
         }
-        // Tabs are available only while a desktop adapter is attached to the relay (P3-S); else the
-        // desktop helper is missing and tab calls answer browser_unavailable with a next step.
-        let relay = &self.inner.screen_relay;
-        let tabs_ready = relay.serves() && relay.is_attached();
-        let mut tab_availability = json!({"kind":"tab", "available": tabs_ready});
-        if !tabs_ready {
-            tab_availability["reason"] = json!("helper_unavailable");
-        }
+        // Tabs are ready when a desktop adapter is attached to the relay OR the headless
+        // `@goat2/browser-helper` fallback is ready (S2-16).
+        let tab_availability = self.inner.tab_port.availability_json();
         let mut availability = vec![tab_availability];
         if self.inner.opts.app_engine.is_some() {
             let app_diag = self.screen_app_diagnostic(&caller.thread_id).await;

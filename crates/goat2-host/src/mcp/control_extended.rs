@@ -2301,22 +2301,26 @@ fn build_channels(host: &Host) -> Vec<Value> {
     // 4. browser_relay (never exposes relay credential)
     let relay_serves = host.inner.screen_relay.serves();
     let relay_attached = host.inner.screen_relay.is_attached();
+    let headless_ready = host.inner.tab_port.helper_ready();
     let browser_relay = json!({
         "channelId": "browser_relay",
         "kind": "browser_relay",
         "name": "Browser Tab Relay",
-        "configured": relay_serves,
-        "connected": relay_serves && relay_attached,
-        "status": if !relay_serves {
-            "disabled"
-        } else if relay_attached {
+        "configured": relay_serves || headless_ready,
+        "connected": (relay_serves && relay_attached) || headless_ready,
+        "status": if relay_serves && relay_attached {
             "connected"
+        } else if headless_ready {
+            "headless_fallback"
+        } else if !relay_serves {
+            "disabled"
         } else {
             "idle"
         },
         "details": {
             "serves": relay_serves,
             "attached": relay_attached,
+            "headlessFallbackReady": headless_ready,
         },
     });
 

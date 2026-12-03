@@ -1004,6 +1004,19 @@ async fn start_inner(
         opts.app_engine = Some(engine);
         opts.cua_desk = Some(cua_desk.clone());
     }
+    // S2-16: headless server browser fallback (`apps/browser-helper`) when no Electron desktop
+    // screen relay is attached. Real hosts auto-discover bundled or checkout helpers; fake-engine
+    // test hosts only opt in when `GOAT2_BROWSER_HELPER_ENTRY` is explicitly set.
+    let browser_helper_cfg = if real_engine {
+        crate::screen::browser_helper::BrowserHelperConfig::discover()
+    } else {
+        crate::screen::browser_helper::BrowserHelperConfig::from_env()
+    };
+    if let Some(browser_cfg) = browser_helper_cfg {
+        opts.browser_helper = Some(std::sync::Arc::new(
+            crate::screen::browser_helper::BrowserHelperClient::new(browser_cfg),
+        ));
+    }
     let host = Host::open_with_factories(opts, store, factories, stall)
         .map_err(|e| format!("host: {e}"))?;
     if real_engine {

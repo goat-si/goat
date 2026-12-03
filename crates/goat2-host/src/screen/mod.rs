@@ -1,6 +1,7 @@
 //! Host-side screen and code cell process management.
 pub mod app_port;
 pub mod binding_hints;
+pub mod browser_helper;
 pub mod child;
 pub mod goat_port;
 pub mod journal;

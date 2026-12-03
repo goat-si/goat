@@ -1,0 +1,661 @@
+import { chromium, type Browser, type BrowserContext, type CDPSession, type ConsoleMessage, type Dialog, type Page } from "playwright-core";
+import {
+  DOM_CENTER_BY_ID_SCRIPT,
+  DOM_CENTER_BY_SELECTOR_SCRIPT,
+  DOM_CHECK_FILE_INPUT_BY_ID_SCRIPT,
+  DOM_FOCUS_EDITABLE_BY_ID_SCRIPT,
+  DOM_GET_ELEMENT_BY_ID_SCRIPT,
+  DOM_OBSERVE_SCRIPT,
+  DOM_QUERY_SELECTOR_SCRIPT,
+  DOM_SELECT_OPTION_BY_ID_SCRIPT,
+  DOM_SELECT_TEXT_BY_ID_SCRIPT,
+} from "./domScripts.ts";
+import type {
+  AgentTabRef,
+  LogKind,
+  ObservationDraft,
+  ObservationDraftElement,
+  ObservedDialog,
+  ObservedFrame,
+} from "./observation.ts";
+
+export type ModifierKey = "alt" | "ctrl" | "meta" | "shift";
+
+export interface PageDialogHandle {
+  readonly type: "alert" | "confirm" | "prompt" | "beforeunload";
+  readonly message: string;
+  accept(promptText?: string): Promise<void>;
+  dismiss(): Promise<void>;
+}
+
+export interface PageRequestFailedInfo {
+  readonly method: string;
+  readonly url: string;
+  readonly failureText: string;
+  readonly status?: number;
+}
+
+export interface PageLike {
+  url(): string;
+  title(): Promise<string>;
+  goto(url: string, timeoutMs: number): Promise<void>;
+  goBack(timeoutMs: number): Promise<boolean>;
+  goForward(timeoutMs: number): Promise<boolean>;
+  reload(timeoutMs: number): Promise<void>;
+  close(): Promise<void>;
+  isClosed(): boolean;
+  viewportSize(): { readonly width: number; readonly height: number };
+
+  onConsole(handler: (kind: LogKind, text: string) => void): void;
+  onPageError(handler: (message: string) => void): void;
+  onRequestFailed(handler: (info: PageRequestFailedInfo) => void): void;
+  onDialog(handler: (dialog: PageDialogHandle) => void): void;
+  onMainFrameNavigated(handler: (url: string) => void): void;
+  onClose(handler: () => void): void;
+
+  collectObservationDraft(input: {
+    readonly ref: AgentTabRef;
+    readonly surfaceGeneration: number;
+    readonly maxElements: number;
+    readonly dialog?: ObservedDialog;
+  }): Promise<ObservationDraft>;
+  querySelectorBackendId(selector: string): Promise<number | null>;
+  getElementCenterByBackendId(backendNodeId: number): Promise<{ readonly x: number; readonly y: number } | null>;
+  getElementCenterBySelector(selector: string): Promise<{ readonly x: number; readonly y: number } | null>;
+
+  mouseMove(x: number, y: number): Promise<void>;
+  mouseClick(
+    x: number,
+    y: number,
+    options: {
+      readonly button: "left" | "right";
+      readonly clickCount: number;
+      readonly modifiers: ReadonlyArray<ModifierKey>;
+    },
+  ): Promise<void>;
+  mouseWheel(x: number, y: number, deltaX: number, deltaY: number): Promise<void>;
+  mouseDrag(
+    from: { readonly x: number; readonly y: number },
+    to: { readonly x: number; readonly y: number },
+  ): Promise<void>;
+  insertText(text: string): Promise<void>;
+  pressKey(key: string, modifiers: ReadonlyArray<ModifierKey>): Promise<void>;
+  setValueByBackendId(backendNodeId: number, text: string): Promise<"ok" | "not_found" | "not_editable">;
+  selectOptionByBackendId(
+    backendNodeId: number,
+    options: { readonly value?: string; readonly label?: string },
+  ): Promise<"ok" | "field_mismatch" | "not_found">;
+  selectTextByBackendId(
+    backendNodeId: number,
+    options: {
+      readonly text: string;
+      readonly occurrence: number;
+      readonly prefix: string;
+      readonly suffix: string;
+      readonly selection: "text" | "cursor_before" | "cursor_after";
+    },
+  ): Promise<"ok" | "not_found">;
+  uploadFilesByBackendId(
+    backendNodeId: number,
+    files: ReadonlyArray<string>,
+  ): Promise<"ok" | "field_mismatch" | "params_not_allowed">;
+  screenshotPng(timeoutMs: number): Promise<{ readonly png: Buffer; readonly width: number; readonly height: number }>;
+  evaluateExpression(
+    expression: string,
+    timeoutMs: number,
+  ): Promise<
+    | { readonly ok: true; readonly value: unknown }
+    | { readonly ok: false; readonly reason: "expired" | "unavailable" }
+  >;
+}
+
+export interface BrowserContextLike {
+  newPage(): Promise<PageLike>;
+  close(): Promise<void>;
+}
+
+export interface BrowserLike {
+  newContext(options: { readonly viewport: { readonly width: number; readonly height: number } }): Promise<BrowserContextLike>;
+  close(): Promise<void>;
+  isConnected(): boolean;
+  onDisconnected(handler: () => void): void;
+}
+
+export type BrowserLauncher = (options: {
+  readonly executablePath: string;
+  readonly args: ReadonlyArray<string>;
+  readonly timeoutMs?: number;
+}) => Promise<BrowserLike>;
+
+const PLAYWRIGHT_MODIFIER_MAP: Readonly<Record<ModifierKey, string>> = {
+  alt: "Alt",
+  ctrl: "Control",
+  meta: "Meta",
+  shift: "Shift",
+};
+
+function mapConsoleKind(msg: ConsoleMessage): LogKind {
+  const type = msg.type();
+  if (type === "warning") return "console.warn";
+  if (type === "error") return "console.error";
+  if (type === "info") return "console.info";
+  if (type === "debug") return "console.debug";
+  return "console.log";
+}
+
+function mapDialogType(type: string): PageDialogHandle["type"] {
+  if (type === "confirm" || type === "prompt" || type === "beforeunload") return type;
+  return "alert";
+}
+
+function normalizePlaywrightKey(key: string): string {
+  if (key === "Esc") return "Escape";
+  if (key === " ") return "Space";
+  return key;
+}
+
+/** Reads pixel dimensions from a PNG buffer's IHDR chunk, falling back to viewport size. */
+export function parsePngDimensions(
+  png: Buffer,
+  fallback: { readonly width: number; readonly height: number },
+): { readonly width: number; readonly height: number } {
+  if (
+    png.length >= 24 &&
+    png[0] === 0x89 &&
+    png[1] === 0x50 &&
+    png[2] === 0x4e &&
+    png[3] === 0x47 &&
+    png[4] === 0x0d &&
+    png[5] === 0x0a &&
+    png[6] === 0x1a &&
+    png[7] === 0x0a
+  ) {
+    const width = png.readUInt32BE(16);
+    const height = png.readUInt32BE(20);
+    if (width > 0 && height > 0) return { width, height };
+  }
+  return fallback;
+}
+
+function isCenterPoint(value: unknown): value is { readonly x: number; readonly y: number } {
+  if (value === null || typeof value !== "object") return false;
+  const obj = value as Record<string, unknown>;
+  return (
+    typeof obj["x"] === "number" &&
+    Number.isFinite(obj["x"]) &&
+    typeof obj["y"] === "number" &&
+    Number.isFinite(obj["y"])
+  );
+}
+
+function isHiddenAfterScroll(value: unknown): boolean {
+  if (value === null || typeof value !== "object") return false;
+  return (value as Record<string, unknown>)["hiddenAfterScroll"] === true;
+}
+
+function isStaleContextError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    msg.includes("Cannot find context with specified id") ||
+    msg.includes("Execution context was destroyed") ||
+    msg.includes("Execution context with given id not found")
+  );
+}
+
+interface RawObserveResult {
+  readonly url: string;
+  readonly title: string;
+  readonly frames: ReadonlyArray<ObservedFrame>;
+  readonly elements: ReadonlyArray<ObservationDraftElement>;
+  readonly omittedCap: number;
+}
+
+function wrapPlaywrightPage(
+  page: Page,
+  context: BrowserContext,
+  defaultViewport: { readonly width: number; readonly height: number },
+): PageLike {
+  let cdpSession: CDPSession | null = null;
+  let cdpSessionPromise: Promise<CDPSession> | null = null;
+  let isolatedContextId: number | null = null;
+  let isolatedWorldPromise: Promise<number> | null = null;
+  // Monotonic per-tab world generation counter: each freshly created isolated world seeds its
+  // element registry at `worldEpoch * WORLD_ID_STRIDE + 1` so stale element refs from an earlier
+  // document/world NEVER collide with elements on a newly loaded page (and stay far below
+  // MAX_SAFE_WIRE_INTEGER = 9_007_199_254_740_991).
+  const WORLD_ID_STRIDE = 1_000_000;
+  let nextWorldEpoch = 1;
+
+  page.on("close", () => {
+    cdpSession = null;
+    isolatedContextId = null;
+  });
+
+  async function ensureCdpSession(): Promise<CDPSession> {
+    if (cdpSession !== null) return cdpSession;
+    if (cdpSessionPromise === null) {
+      cdpSessionPromise = context
+        .newCDPSession(page)
+        .then(async (session) => {
+          session.on("Runtime.executionContextsCleared", () => {
+            isolatedContextId = null;
+          });
+          session.on("Runtime.executionContextDestroyed", (payload) => {
+            if (payload.executionContextId === isolatedContextId) {
+              isolatedContextId = null;
+            }
+          });
+          await session.send("Runtime.enable");
+          cdpSession = session;
+          return session;
+        })
+        .finally(() => {
+          cdpSessionPromise = null;
+        });
+    }
+    return cdpSessionPromise;
+  }
+
+  async function ensureIsolatedContextId(session: CDPSession): Promise<number> {
+    if (isolatedContextId !== null) return isolatedContextId;
+    if (isolatedWorldPromise === null) {
+      isolatedWorldPromise = (async () => {
+        const { frameTree } = await session.send("Page.getFrameTree");
+        const { executionContextId } = await session.send("Page.createIsolatedWorld", {
+          frameId: frameTree.frame.id,
+          worldName: "goat2-browser-helper",
+        });
+        const worldEpoch = nextWorldEpoch;
+        nextWorldEpoch += 1;
+        const seedId = worldEpoch * WORLD_ID_STRIDE + 1;
+        const seeded = await session.send("Runtime.evaluate", {
+          expression: `globalThis["__goat2_isolated_reg__"] = { elToId: new WeakMap(), idToEl: new Map(), nextId: ${seedId} };`,
+          contextId: executionContextId,
+          returnByValue: true,
+        });
+        if (seeded.exceptionDetails) {
+          const text = seeded.exceptionDetails.exception?.description ?? seeded.exceptionDetails.text;
+          throw new Error(`Isolated world seed failed: ${text}`);
+        }
+        isolatedContextId = executionContextId;
+        return executionContextId;
+      })().finally(() => {
+        isolatedWorldPromise = null;
+      });
+    }
+    return isolatedWorldPromise;
+  }
+
+  async function runInIsolatedWorld(
+    expression: string,
+    returnByValue: boolean,
+  ): Promise<{ readonly session: CDPSession; readonly value?: unknown; readonly objectId?: string }> {
+    const session = await ensureCdpSession();
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const contextId = await ensureIsolatedContextId(session);
+      try {
+        const evaluated = await session.send("Runtime.evaluate", {
+          expression,
+          contextId,
+          returnByValue,
+        });
+        if (evaluated.exceptionDetails) {
+          const text = evaluated.exceptionDetails.exception?.description ?? evaluated.exceptionDetails.text;
+          throw new Error(`Isolated world evaluation failed: ${text}`);
+        }
+        return {
+          session,
+          ...(evaluated.result.value !== undefined ? { value: evaluated.result.value } : {}),
+          ...(evaluated.result.objectId !== undefined ? { objectId: evaluated.result.objectId } : {}),
+        };
+      } catch (err) {
+        if (attempt === 0 && isStaleContextError(err)) {
+          isolatedContextId = null;
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw new Error("Isolated world evaluation failed after retry");
+  }
+
+  return {
+    url: () => page.url(),
+    title: () => page.title(),
+    async goto(url, timeoutMs) {
+      await page.goto(url, { waitUntil: "domcontentloaded", timeout: Math.max(100, timeoutMs) });
+    },
+    async goBack(timeoutMs) {
+      const response = await page.goBack({ waitUntil: "domcontentloaded", timeout: Math.max(100, timeoutMs) });
+      return response !== null;
+    },
+    async goForward(timeoutMs) {
+      const response = await page.goForward({ waitUntil: "domcontentloaded", timeout: Math.max(100, timeoutMs) });
+      return response !== null;
+    },
+    async reload(timeoutMs) {
+      await page.reload({ waitUntil: "domcontentloaded", timeout: Math.max(100, timeoutMs) });
+    },
+    async close() {
+      if (!page.isClosed()) await page.close();
+    },
+    isClosed: () => page.isClosed(),
+    viewportSize() {
+      const vp = page.viewportSize();
+      return vp ? { width: vp.width, height: vp.height } : defaultViewport;
+    },
+
+    onConsole(handler) {
+      page.on("console", (msg) => {
+        handler(mapConsoleKind(msg), msg.text());
+      });
+    },
+    onPageError(handler) {
+      page.on("pageerror", (error) => {
+        handler(error.message || String(error));
+      });
+    },
+    onRequestFailed(handler) {
+      page.on("requestfailed", (req) => {
+        handler({
+          method: req.method(),
+          url: req.url(),
+          failureText: req.failure()?.errorText ?? "request_failed",
+        });
+      });
+      page.on("response", (res) => {
+        if (res.status() >= 400) {
+          handler({
+            method: res.request().method(),
+            url: res.url(),
+            failureText: `HTTP ${res.status()}`,
+            status: res.status(),
+          });
+        }
+      });
+    },
+    onDialog(handler) {
+      page.on("dialog", (dialog: Dialog) => {
+        handler({
+          type: mapDialogType(dialog.type()),
+          message: dialog.message(),
+          accept: (promptText?: string) => dialog.accept(promptText),
+          dismiss: () => dialog.dismiss(),
+        });
+      });
+    },
+    onMainFrameNavigated(handler) {
+      page.on("framenavigated", (frame) => {
+        if (frame === page.mainFrame()) {
+          handler(frame.url());
+        }
+      });
+    },
+    onClose(handler) {
+      page.on("close", handler);
+    },
+
+    async collectObservationDraft(input) {
+      const expr = `${DOM_OBSERVE_SCRIPT}(${JSON.stringify({ maxElements: input.maxElements })})`;
+      const { value } = await runInIsolatedWorld(expr, true);
+      const raw = (value ?? {}) as RawObserveResult;
+      return {
+        ref: input.ref,
+        surfaceGeneration: input.surfaceGeneration,
+        url: typeof raw.url === "string" ? raw.url : page.url(),
+        title: typeof raw.title === "string" ? raw.title : "",
+        ...(input.dialog ? { dialog: input.dialog } : {}),
+        frames: Array.isArray(raw.frames) ? raw.frames : [{ frameId: "main", parentFrameId: null, url: page.url() }],
+        elements: Array.isArray(raw.elements) ? raw.elements : [],
+        ...(typeof raw.omittedCap === "number" && raw.omittedCap > 0 ? { omittedCap: raw.omittedCap } : {}),
+      };
+    },
+
+    async querySelectorBackendId(selector) {
+      const expr = `${DOM_QUERY_SELECTOR_SCRIPT}(${JSON.stringify(selector)})`;
+      const { value: result } = await runInIsolatedWorld(expr, true);
+      return typeof result === "number" && Number.isSafeInteger(result) && result > 0 ? result : null;
+    },
+
+    async getElementCenterByBackendId(backendNodeId) {
+      const expr = `${DOM_CENTER_BY_ID_SCRIPT}(${JSON.stringify(backendNodeId)})`;
+      const { value: result } = await runInIsolatedWorld(expr, true);
+      if (isHiddenAfterScroll(result)) {
+        throw new Error("element_hidden_after_scroll");
+      }
+      return isCenterPoint(result) ? result : null;
+    },
+
+    async getElementCenterBySelector(selector) {
+      const expr = `${DOM_CENTER_BY_SELECTOR_SCRIPT}(${JSON.stringify(selector)})`;
+      const { value: result } = await runInIsolatedWorld(expr, true);
+      if (isHiddenAfterScroll(result)) {
+        throw new Error("element_hidden_after_scroll");
+      }
+      return isCenterPoint(result) ? result : null;
+    },
+
+    async mouseMove(x, y) {
+      await page.mouse.move(x, y);
+    },
+
+    async mouseClick(x, y, options) {
+      const held: string[] = [];
+      try {
+        for (const mod of options.modifiers) {
+          const pwMod = PLAYWRIGHT_MODIFIER_MAP[mod];
+          await page.keyboard.down(pwMod);
+          held.push(pwMod);
+        }
+        await raceWithDialog(
+          page,
+          page.mouse.click(x, y, {
+            button: options.button,
+            clickCount: options.clickCount,
+          }),
+        );
+      } finally {
+        for (let i = held.length - 1; i >= 0; i -= 1) {
+          const mod = held[i];
+          if (mod) await page.keyboard.up(mod).catch(() => undefined);
+        }
+      }
+    },
+
+    async mouseWheel(x, y, deltaX, deltaY) {
+      await page.mouse.move(x, y);
+      await page.mouse.wheel(deltaX, deltaY);
+    },
+
+    async mouseDrag(from, to) {
+      await page.mouse.move(from.x, from.y);
+      await page.mouse.down({ button: "left" });
+      await page.mouse.move(to.x, to.y, { steps: 4 });
+      await page.mouse.up({ button: "left" });
+    },
+
+    async insertText(text) {
+      await page.keyboard.insertText(text);
+    },
+
+    async pressKey(key, modifiers) {
+      const normalized = normalizePlaywrightKey(key);
+      const combo =
+        modifiers.length > 0
+          ? `${modifiers.map((m) => PLAYWRIGHT_MODIFIER_MAP[m]).join("+")}+${normalized}`
+          : normalized;
+      await raceWithDialog(page, page.keyboard.press(combo));
+    },
+
+    async setValueByBackendId(backendNodeId, text) {
+      const expr = `${DOM_FOCUS_EDITABLE_BY_ID_SCRIPT}(${JSON.stringify(backendNodeId)})`;
+      const { value: status } = await runInIsolatedWorld(expr, true);
+      if (status !== "ok") {
+        return status === "not_editable" ? "not_editable" : "not_found";
+      }
+      const selectAllKey = process.platform === "darwin" ? "Meta+a" : "Control+a";
+      await page.keyboard.press(selectAllKey);
+      await page.keyboard.press("Backspace");
+      if (text.length > 0) {
+        await page.keyboard.insertText(text);
+      }
+      return "ok";
+    },
+
+    async selectOptionByBackendId(backendNodeId, options) {
+      const expr = `${DOM_SELECT_OPTION_BY_ID_SCRIPT}(${JSON.stringify({
+        backendNodeId,
+        value: options.value ?? null,
+        label: options.label ?? null,
+      })})`;
+      const { value: status } = await runInIsolatedWorld(expr, true);
+      if (status === "ok") return "ok";
+      if (status === "field_mismatch") return "field_mismatch";
+      return "not_found";
+    },
+
+    async selectTextByBackendId(backendNodeId, options) {
+      const expr = `${DOM_SELECT_TEXT_BY_ID_SCRIPT}(${JSON.stringify({
+        backendNodeId,
+        text: options.text,
+        occurrence: options.occurrence,
+        prefix: options.prefix,
+        suffix: options.suffix,
+        selection: options.selection,
+      })})`;
+      const { value: status } = await runInIsolatedWorld(expr, true);
+      return status === "ok" ? "ok" : "not_found";
+    },
+
+    async uploadFilesByBackendId(backendNodeId, files) {
+      const checkExpr = `${DOM_CHECK_FILE_INPUT_BY_ID_SCRIPT}(${JSON.stringify({
+        backendNodeId,
+        fileCount: files.length,
+      })})`;
+      const { value: checkStatus } = await runInIsolatedWorld(checkExpr, true);
+      if (checkStatus === "params_not_allowed") return "params_not_allowed";
+      if (checkStatus !== "ok") return "field_mismatch";
+
+      const getExpr = `${DOM_GET_ELEMENT_BY_ID_SCRIPT}(${JSON.stringify(backendNodeId)})`;
+      const { session, objectId } = await runInIsolatedWorld(getExpr, false);
+      if (!objectId) return "field_mismatch";
+      try {
+        const { node } = await session.send("DOM.describeNode", { objectId });
+        await session.send("DOM.setFileInputFiles", {
+          backendNodeId: node.backendNodeId,
+          files: [...files],
+        });
+        return "ok";
+      } finally {
+        await session.send("Runtime.releaseObject", { objectId }).catch(() => undefined);
+      }
+    },
+
+    async screenshotPng(timeoutMs) {
+      const png = await page.screenshot({ type: "png", timeout: Math.max(100, timeoutMs) });
+      const dims = parsePngDimensions(png, this.viewportSize());
+      return { png, width: dims.width, height: dims.height };
+    },
+
+    async evaluateExpression(expression, timeoutMs) {
+      const boundedMs = Math.max(50, timeoutMs);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const evalPromise = page.evaluate(expression).then(
+          (value): { readonly ok: true; readonly value: unknown } => ({ ok: true, value }),
+          (): { readonly ok: false; readonly reason: "unavailable" } => ({ ok: false, reason: "unavailable" }),
+        );
+        const timeoutPromise = new Promise<{ readonly ok: false; readonly reason: "expired" }>((resolve) => {
+          timer = setTimeout(() => resolve({ ok: false, reason: "expired" }), boundedMs);
+        });
+        return await Promise.race([evalPromise, timeoutPromise]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    },
+  };
+}
+
+function wrapPlaywrightContext(
+  context: BrowserContext,
+  viewport: { readonly width: number; readonly height: number },
+): BrowserContextLike {
+  return {
+    async newPage() {
+      const page = await context.newPage();
+      return wrapPlaywrightPage(page, context, viewport);
+    },
+    async close() {
+      await context.close();
+    },
+  };
+}
+
+function wrapPlaywrightBrowser(browser: Browser): BrowserLike {
+  return {
+    async newContext(options) {
+      const ctx = await browser.newContext({ viewport: { ...options.viewport } });
+      return wrapPlaywrightContext(ctx, options.viewport);
+    },
+    async close() {
+      await browser.close();
+    },
+    isConnected: () => browser.isConnected(),
+    onDisconnected(handler) {
+      browser.on("disconnected", handler);
+    },
+  };
+}
+
+/**
+ * In Playwright, clicking or pressing a key that opens a synchronous JS dialog (`alert`/`confirm`/`prompt`)
+ * blocks until the dialog is dismissed. Race the action against the `dialog` event so callers can
+ * inspect and resolve the dialog via the `dialog` op instead of deadlocking.
+ */
+async function raceWithDialog(page: Page, action: Promise<void>): Promise<void> {
+  let onDialog: (() => void) | undefined;
+  const dialogPromise = new Promise<void>((resolve) => {
+    onDialog = () => resolve();
+    page.once("dialog", onDialog);
+  });
+  try {
+    await Promise.race([action, dialogPromise]);
+  } finally {
+    if (onDialog) {
+      page.off("dialog", onDialog);
+    }
+    void action.catch(() => undefined);
+  }
+}
+
+/**
+ * On POSIX systems, Chromium creates `$TMPDIR/com.google.Chrome.XXXXXX/SingletonSocket`.
+ * Unix domain sockets fail with "Socket path too long" when `TMPDIR` exceeds ~55 chars
+ * (the 104/108-byte `sun_path` limit). Fall back to `/tmp` for the Chromium child when needed.
+ */
+function chromiumLaunchEnv(): Record<string, string> | undefined {
+  if (process.platform === "win32") return undefined;
+  const tmpdir = process.env["TMPDIR"];
+  if (!tmpdir || tmpdir.length <= 55) return undefined;
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined) {
+      env[key] = value;
+    }
+  }
+  env["TMPDIR"] = "/tmp";
+  return env;
+}
+
+/** Default Playwright Chromium launcher for headless server browsing. */
+export const playwrightBrowserLauncher: BrowserLauncher = async ({ executablePath, args, timeoutMs }) => {
+  const launchEnv = chromiumLaunchEnv();
+  const browser = await chromium.launch({
+    headless: true,
+    executablePath,
+    args: [...args],
+    ...(timeoutMs !== undefined ? { timeout: Math.max(100, timeoutMs) } : {}),
+    ...(launchEnv ? { env: launchEnv } : {}),
+  });
+  return wrapPlaywrightBrowser(browser);
+};
