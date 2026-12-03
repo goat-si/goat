@@ -6,6 +6,7 @@ import {
   type ProviderInstallState,
   type ServerProvider,
 } from "@goat/contracts";
+import { GTProvider } from "gt-react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -45,6 +46,7 @@ vi.mock(import("../../state/query"), async (original) => ({
   })) as never,
 }));
 
+import zh from "../../i18n/translations/zh.json";
 import { ProviderWizardAuthenticationStep } from "./ProviderWizardAuthenticationStep";
 
 const environmentId = EnvironmentId.make("remote-device");
@@ -72,16 +74,18 @@ function provider(patch: Partial<ServerProvider> = {}): ServerProvider {
 let root: Root;
 const onFinish = vi.fn();
 
-const render = (snapshot: ServerProvider | undefined) =>
+const render = (snapshot: ServerProvider | undefined, locale = "en") =>
   act(async () =>
     root.render(
-      <ProviderWizardAuthenticationStep
-        environmentId={environmentId}
-        environmentLabel="Remote device"
-        instanceId={instanceId}
-        provider={snapshot}
-        onFinish={onFinish}
-      />,
+      <GTProvider locale={locale} translations={{ en: {}, zh }}>
+        <ProviderWizardAuthenticationStep
+          environmentId={environmentId}
+          environmentLabel="Remote device"
+          instanceId={instanceId}
+          provider={snapshot}
+          onFinish={onFinish}
+        />
+      </GTProvider>,
     ),
   );
 const button = (label: string) => {
@@ -140,6 +144,22 @@ describe("ProviderWizardAuthenticationStep", () => {
       environmentId,
       input: { instanceId, fresh: true },
     });
+  });
+
+  it("translates an existing check error when switching language and preserves the sign-in command", async () => {
+    const snapshot = provider({ setup: { canAuthenticate: false, canInstall: false } });
+    setup.refreshProviders.mockRejectedValue(new Error("unavailable"));
+    await render(snapshot);
+    await act(async () => button("Check again").click());
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe(
+      "Could not check the provider. Try again.",
+    );
+
+    await render(snapshot, "zh");
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe("无法检查提供方，请重试。");
+    expect(document.querySelector("code")?.textContent).toBe("claude auth login");
+    expect(document.body.textContent).toContain("Remote device");
+    expect(button("重新检查")).toBeDefined();
   });
 
   it("installs a missing CLI in the app when the environment can", async () => {

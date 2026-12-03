@@ -1,4 +1,4 @@
-import { useGT } from "gt-react";
+import { msg, useGT, useMessages } from "gt-react";
 import { deriveInstanceId } from "@goat/client-runtime/provider-instance-ids";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { ACP_LOCAL_PRESETS } from "@goat/provider-acp-registry/localPresets";
@@ -36,7 +36,7 @@ import { Badge } from "../ui/badge";
 import { Input } from "../ui/input";
 import { RadioGroup } from "../ui/radio-group";
 import { toastManager } from "../ui/toast";
-import { providerClients } from "./providerDriverMeta";
+import { providerBadgeLabel, providerClients } from "./providerDriverMeta";
 import { ProviderAccentColorPicker } from "./ProviderAccentColorPicker";
 import { SettingsGroup } from "./SettingsGroup";
 import { SettingsRow } from "./settingsLayout";
@@ -69,13 +69,17 @@ const DEFAULT_DRIVER_KIND = ProviderDriverKind.make("codex");
 const ACP_REGISTRY_DRIVER_KIND = ProviderDriverKind.make("acpRegistry");
 const DEFAULT_DRIVER_OPTION = providerClients.definitions[0]!;
 const EMPTY_CONFIG_DRAFT: Record<string, unknown> = {};
-function validateInstanceId(id: string, existing: ReadonlySet<string>): string | null {
-  if (id.length === 0) return "Instance ID is required.";
-  if (id.length > 64) return "Instance ID must be 64 characters or fewer.";
+function validateInstanceId(
+  id: string,
+  existing: ReadonlySet<string>,
+  gt: ReturnType<typeof useGT>,
+): string | null {
+  if (id.length === 0) return gt("Instance ID is required.");
+  if (id.length > 64) return gt("Instance ID must be 64 characters or fewer.");
   if (!INSTANCE_ID_PATTERN.test(id)) {
-    return "Instance ID must start with a letter and use only letters, digits, '-', or '_'.";
+    return gt("Instance ID must start with a letter and use only letters, digits, '-', or '_'.");
   }
-  if (existing.has(id)) return `An instance named '${id}' already exists.`;
+  if (existing.has(id)) return gt("An instance named {id} already exists.", { id });
   return null;
 }
 
@@ -83,9 +87,9 @@ const DRIVER_SETUP_BADGES: Record<
   DriverSetupBadge,
   { readonly label: string; readonly variant: "success" | "outline" | "warning" }
 > = {
-  signedIn: { label: "Signed in", variant: "success" },
-  installed: { label: "Installed", variant: "outline" },
-  missing: { label: "Not installed", variant: "warning" },
+  signedIn: { label: msg("Signed in"), variant: "success" },
+  installed: { label: msg("Installed"), variant: "outline" },
+  missing: { label: msg("Not installed"), variant: "warning" },
 };
 
 export interface AddProviderInstanceResult {
@@ -120,6 +124,7 @@ export function AddProviderInstanceDialog({
   initialInstanceId,
 }: AddProviderInstanceDialogProps) {
   const gt = useGT();
+  const m = useMessages();
   const settings = useEnvironmentSettings(environmentId);
   const persistProviderInstance = usePersistEnvironmentProviderInstanceMutation(environmentId);
   const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
@@ -258,10 +263,10 @@ export function AddProviderInstanceDialog({
       existingIds,
     );
   const driverSettingsFields = deriveProviderSettingsFields(driverOption);
-  const instanceIdError = validateInstanceId(instanceId, existingIds);
+  const instanceIdError = validateInstanceId(instanceId, existingIds, gt);
   const showInstanceIdError = hasAttemptedSubmit && instanceIdError !== null;
   const identityStep = 1;
-  const previewLabel = label.trim() || `${driverOption.label} Workspace`;
+  const previewLabel = label.trim() || gt("{provider} workspace", { provider: driverOption.label });
 
   const configDraft = configByDriver[driver] ?? EMPTY_CONFIG_DRAFT;
   const isLocalAcp = isAcpRegistry && isManualAcpConfiguration && configDraft.source === "local";
@@ -273,13 +278,13 @@ export function AddProviderInstanceDialog({
   const acpSelectionError = isLocalAcp
     ? localCommandPath.length > 0
       ? null
-      : "Executable is required."
+      : gt("Executable is required.")
     : selectedAcp !== null || (isManualAcpConfiguration && manualAgentId.length > 0)
       ? null
-      : "Select an ACP or configure one manually.";
+      : gt("Select an ACP or configure one manually.");
   const wizardStepSummaries = isAcpRegistry
     ? ([
-        isLocalAcp ? "Local ACP command" : (selectedAcp?.name ?? (manualAgentId || null)),
+        isLocalAcp ? gt("Local ACP command") : (selectedAcp?.name ?? (manualAgentId || null)),
         previewLabel,
         null,
       ] as const)
@@ -467,7 +472,9 @@ export function AddProviderInstanceDialog({
       <WizardPopup size="wide">
         <WizardHeader
           title={gt("Add provider")}
-          description={<>Add an account or configure a provider on {environmentLabel}.</>}
+          description={gt("Add an account or configure a provider on {environment}.", {
+            environment: environmentLabel,
+          })}
         >
           <AddProviderInstanceWizardSteps
             currentStep={wizardStep}
@@ -531,7 +538,7 @@ export function AddProviderInstanceDialog({
                           </span>
                           {setupBadge ? (
                             <Badge variant={DRIVER_SETUP_BADGES[setupBadge].variant} size="sm">
-                              {DRIVER_SETUP_BADGES[setupBadge].label}
+                              {m(DRIVER_SETUP_BADGES[setupBadge].label)}
                             </Badge>
                           ) : null}
                           <RadioPrimitive.Indicator
@@ -542,7 +549,7 @@ export function AddProviderInstanceDialog({
                           </RadioPrimitive.Indicator>
                           {option.badgeLabel ? (
                             <Badge variant="warning" size="sm">
-                              {option.badgeLabel}
+                              {providerBadgeLabel(option.badgeLabel, gt)}
                             </Badge>
                           ) : null}
                         </RadioPrimitive.Root>
@@ -568,7 +575,9 @@ export function AddProviderInstanceDialog({
                           </h3>
                           <p className="mt-0.5 text-xs text-muted-foreground">
                             {isLocalAcp
-                              ? `Run an installed ACP executable on ${environmentLabel}.`
+                              ? gt("Run an installed ACP executable on {environment}.", {
+                                  environment: environmentLabel,
+                                })
                               : gt(
                                   "Enter an official registry ID and any local executable or auth override.",
                                 )}
@@ -613,7 +622,10 @@ export function AddProviderInstanceDialog({
                             <div>
                               <p className="text-sm font-medium">{preset.label}</p>
                               <p className="text-xs text-muted-foreground">
-                                Install on {environmentLabel}: {preset.installHint}
+                                {gt("Install on {environment}: {command}", {
+                                  environment: environmentLabel,
+                                  command: preset.installHint,
+                                })}
                               </p>
                               <a
                                 href={preset.docsUrl}
@@ -630,7 +642,7 @@ export function AddProviderInstanceDialog({
                             variant="outline"
                             onClick={() => handleLocalPreset(preset)}
                           >
-                            Use {preset.label}
+                            {gt("Use {provider}", { provider: preset.label })}
                           </Button>
                         </div>
                       ))}
@@ -664,7 +676,10 @@ export function AddProviderInstanceDialog({
                   <div className="flex shrink-0 gap-2 text-2xs">
                     {selectedAcp.website ? (
                       <a
-                        aria-label={`Open documentation for ${selectedAcp.name} (${selectedAcp.id})`}
+                        aria-label={gt("Open documentation for {name} ({id})", {
+                          name: selectedAcp.name,
+                          id: selectedAcp.id,
+                        })}
                         className="text-muted-foreground hover:text-foreground"
                         href={selectedAcp.website}
                         rel="noreferrer"
@@ -675,7 +690,10 @@ export function AddProviderInstanceDialog({
                     ) : null}
                     {selectedAcp.repository ? (
                       <a
-                        aria-label={`Open source for ${selectedAcp.name} (${selectedAcp.id})`}
+                        aria-label={gt("Open source for {name} ({id})", {
+                          name: selectedAcp.name,
+                          id: selectedAcp.id,
+                        })}
                         className="text-muted-foreground hover:text-foreground"
                         href={selectedAcp.repository}
                         rel="noreferrer"
