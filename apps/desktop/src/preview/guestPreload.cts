@@ -5,6 +5,8 @@ const { ipcRenderer } = require("electron") as typeof import("electron");
 
 const HUMAN_INPUT_CHANNEL = "preview:human-input";
 const POINTER_DOWN_HOST_CHANNEL = "preview:pointer-down";
+const FIRST_PAINT_CHANNEL = "preview:first-paint";
+const REQUEST_PAINT_CHANNEL = "preview:request-paint";
 const PAGE_UNHANDLED_SHORTCUT_CHANNEL = "preview:page-unhandled-shortcut";
 const THUMB_PRESS_CHANNEL = "preview:thumb-press";
 const RECORDING_CURSOR_CHANNEL = "preview:recording-cursor";
@@ -17,6 +19,25 @@ const ANNOTATION_THEME_CHANNEL = "preview:annotation-theme";
 const ANNOTATION_SEND_ENABLED_CHANNEL = "preview:annotation-send-enabled";
 
 const COMPOSITION_KEEPALIVE_MS = 250;
+
+// Paint Timing is buffered per document, including when preload attaches after a paint.
+// Isolated preload IPC lets the main process identify the sending frame.
+let paintRequest: number | undefined;
+const reportPaint = (entry: PerformanceEntry): void => {
+  if (entry.name !== "first-paint" && entry.name !== "first-contentful-paint") return;
+  if (paintRequest !== undefined) ipcRenderer.send(FIRST_PAINT_CHANNEL, { name: entry.name, request: paintRequest });
+};
+ipcRenderer.on(REQUEST_PAINT_CHANNEL, (_event, request: unknown) => {
+  if (typeof request !== "number" || !Number.isSafeInteger(request)) return;
+  paintRequest = request;
+  for (const entry of performance.getEntriesByType("paint")) reportPaint(entry);
+});
+if (typeof PerformanceObserver !== "undefined" && PerformanceObserver.supportedEntryTypes?.includes("paint")) {
+  const paintObserver = new PerformanceObserver((entries) => {
+    for (const entry of entries.getEntries()) reportPaint(entry);
+  });
+  paintObserver.observe({ type: "paint", buffered: true });
+}
 
 let isComposing = false;
 let justEndedComposition = false;

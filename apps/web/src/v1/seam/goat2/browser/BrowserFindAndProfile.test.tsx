@@ -652,13 +652,14 @@ describe("Browser profileId wiring across previewStateStore, V1ThreadRightPanel,
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(vi.getTimerCount()).toBe(0);
   });
-  it("shows active guest stall recovery and replaces the guest on reload", async () => {
+  it("waits and retries a stalled guest, then replaces it if reload does not recover", async () => {
+    vi.useFakeTimers();
     openGoat2BrowserTab(ref, "stalled-tab", "https://example.test/");
     useRightPanelStore.getState().openBrowser(ref, "stalled-tab");
     const runtime = goat2RuntimeTabId(ref, "stalled-tab");
     const row = document.createElement("div"); document.body.append(row);
     const root = createRoot(row);
-    cleanups.push(() => { act(() => root.unmount()); row.remove(); });
+    cleanups.push(() => { act(() => root.unmount()); row.remove(); vi.useRealTimers(); });
     await act(async () => root.render(<V1Boundary><Goat2BrowserHost /></V1Boundary>));
     const lease = acquireBrowserSurface(runtime);
     await act(async () => { lease.present({ x: 0, y: 0, width: 600, height: 400 }, true, 0, 30); await Promise.resolve(); });
@@ -666,7 +667,7 @@ describe("Browser profileId wiring across previewStateStore, V1ThreadRightPanel,
     const guest = row.querySelector("webview")!;
     Object.assign(guest, { getWebContentsId: () => 42 });
     await act(async () => { guest.dispatchEvent(new Event("dom-ready")); });
-    await act(async () => { await vi.waitFor(() => expect(bridgeCalls).toContainEqual(["registerWebview", runtime, 42, false])); });
+    expect(bridgeCalls).toContainEqual(["registerWebview", runtime, 42, false]);
     const state = { tabId: runtime, webContentsId: 42, navStatus: { kind: "Loading", url: "https://example.test/", title: "" }, canGoBack: false, canGoForward: false,
       zoomFactor: 1, pictureInPicture: false, colorScheme: "system", audioMuted: false, audible: false,
       controller: "none", capturing: false, unresponsive: false, slowLoading: true, updatedAt: new Date().toISOString() };
@@ -682,9 +683,27 @@ describe("Browser profileId wiring across previewStateStore, V1ThreadRightPanel,
     await act(async () => { for (const listener of stateListeners) listener(runtime, { ...state, unresponsive: true } as never); });
     expect(row.querySelector("[data-preview-slow-loading]")).toBeNull();
     expect(row.querySelector("[data-preview-stall]")?.textContent).toContain("Page not responding");
+    expect(row.querySelector("[data-preview-stall]")?.getAttribute("role")).toBe("alert");
+    const wait = [...row.querySelectorAll("button")].find((button) => button.textContent === "Wait");
+    await act(async () => wait!.click());
+    expect(row.querySelector("[data-preview-stall]")).toBeNull();
+    expect(row.querySelector("webview")).toBe(guest);
+    await act(async () => { await vi.advanceTimersByTimeAsync(29_999); });
+    expect(row.querySelector("[data-preview-stall]")).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(row.querySelector("[data-preview-stall]")).not.toBeNull();
+    await act(async () => [...row.querySelectorAll("button")].find((button) => button.textContent === "Wait")!.click());
+    Object.assign(guest, { getWebContentsId: () => 43 });
+    await act(async () => { guest.dispatchEvent(new Event("dom-ready")); await Promise.resolve(); });
+    expect(bridgeCalls).toContainEqual(["registerWebview", runtime, 43, false]);
+    await act(async () => { for (const listener of stateListeners) listener(runtime, { ...state, webContentsId: 43, unresponsive: true } as never); });
+    expect(row.querySelector("[data-preview-stall]")).not.toBeNull();
     const reload = [...row.querySelectorAll("button")].find((button) => button.textContent === "Reload page");
     expect(reload).toBeDefined();
     await act(async () => reload!.click());
+    expect(bridgeCalls).toContainEqual(["refresh", runtime]);
+    expect(row.querySelector("webview")).toBe(guest);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
     expect(row.querySelector("webview")).not.toBe(guest);
   });
   it("observes desktop capture state for a shown tab even after its hosted webview is removed", async () => {

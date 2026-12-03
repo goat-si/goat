@@ -842,6 +842,7 @@
   "browser.preview.stopLoading": "Stop loading",
   "browser.preview.stallWarning": "Unsaved changes may be lost.",
   "browser.preview.stallReload": "Reload page",
+  "browser.preview.stallWait": "Wait",
   "browser.preview.ageMinutes": "{count}m ago",
   "browser.preview.ageHours": "{count}h ago",
   "browser.preview.privatePage": "Private preview hidden",
