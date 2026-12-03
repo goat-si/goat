@@ -5515,15 +5515,11 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                             .card(&thread_id)
                             .map(|card| card.engine.provider_instance_id)
                     });
-                let support = if let Some(id) = provider.as_ref() {
-                    Some(
-                        host.inner
-                            .providers
-                            .instance_plan_mode_now(id, host.inner.opts.plan_mode_enabled),
-                    )
-                } else {
-                    None
-                };
+                let support = provider.as_ref().map(|id| {
+                    host.inner
+                        .providers
+                        .instance_plan_mode_now(id, host.inner.opts.plan_mode_enabled)
+                });
                 if support.as_ref().is_none_or(|support| !support.supported) {
                     return Err(command_error(
                         Reason::NotAllowed,
