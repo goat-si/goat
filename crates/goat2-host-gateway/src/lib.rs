@@ -1,2 +1,20 @@
-//! GOAT 2 host: gateway and mcp_servers. Planned home of that code from `crates/goat2-host/src` (PART_HOT Wave 1b,
-//! `docs/structure/41_host_crates.md`); empty until its lane moves it.
+//! GOAT 2 host: gateway and mcp_servers, moved out of goat2-host (PART_HOT Wave 1b,
+//! `docs/structure/41_host_crates.md`). goat2-host re-exports both modules at their old paths
+//! (`crate::gateway::...`, `crate::mcp_servers::...`); the gateway HTTP routes, which take a whole
+//! `Host`, stay in the facade's `gateway/mod.rs`.
+
+/// External gateway primitives: read-only guest share links and authenticated inbound webhooks.
+pub mod gateway {
+    mod outbox;
+    pub mod share_links;
+    pub mod store;
+    pub mod webhooks;
+
+    #[cfg(test)]
+    mod tests;
+}
+pub mod mcp_servers;
+
+// The old in-crate paths `crate::secrets::...` and `crate::settings::...` keep resolving.
+pub(crate) use goat2_host_kit::settings;
+pub(crate) use goat2_host_secrets as secrets;
