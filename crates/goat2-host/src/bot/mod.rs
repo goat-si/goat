@@ -205,16 +205,7 @@ pub(crate) fn apply_brief(
             let (prefix, mut record, message_range) =
                 brief::build_with_handoff_and_range(host, &bot, &first.text, query, &ids, handoff);
             record.engine_ref = Some(engine_ref.clone());
-            first.authored_range = first
-                .authored_range
-                .take()
-                .and_then(|range| brief::map_message_range(&first.text, message_range, range));
-            if let Some(range) = &first.authored_range {
-                first.authored_text = prefix.get(range.clone()).map(str::to_owned);
-            } else {
-                first.authored_text = None;
-            }
-            first.text = prefix;
+            apply_bot_message_mapping(first, prefix, message_range);
             Some(PendingBrief {
                 bot,
                 record: Some(record),
@@ -238,6 +229,47 @@ pub(crate) fn apply_brief(
             })
         }
         ThreadKind::User | ThreadKind::Unknown(_) => None,
+    }
+}
+
+fn apply_bot_message_mapping(
+    input: &mut EngineInput,
+    formatted: String,
+    message_range: std::ops::Range<usize>,
+) {
+    input.authored_range = input
+        .authored_range
+        .take()
+        .and_then(|range| brief::map_message_range(&input.text, message_range, range));
+    input.authored_text = input
+        .authored_range
+        .as_ref()
+        .and_then(|range| formatted.get(range.clone()))
+        .map(str::to_owned);
+    if input.authored_text.is_none() {
+        input.authored_range = None;
+    }
+    input.text = formatted;
+}
+
+#[cfg(test)]
+mod authored_mapping_tests {
+    use super::*;
+
+    #[test]
+    fn invalid_mapping_preserves_prompt_and_disables_authored_dispatch() {
+        let mut input = EngineInput {
+            input_id: "test".into(),
+            text: "ordinary message".into(),
+            authored_text: Some("ordinary message".into()),
+            authored_range: Some(0..100),
+            source_range: None,
+            native_skills: None,
+            attachments: vec![],
+        };
+        apply_bot_message_mapping(&mut input, "brief\nordinary message".into(), 6..22);
+        assert_eq!(input.text, "brief\nordinary message");
+        assert_eq!(input.verified_authored_range(), Ok(None));
     }
 }
 
