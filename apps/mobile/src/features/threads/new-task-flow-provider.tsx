@@ -90,7 +90,6 @@ import {
   resolvePendingTaskInteractionMode,
   resolveProviderInteractionMode,
 } from "../../state/legacy-plan-mode";
-import { useLegacyPlanModeState } from "./use-legacy-plan-mode-enabled";
 import {
   resolveNewTaskBranchWorktreePath,
   resolveNewTaskDraftWorkspace,
@@ -125,8 +124,6 @@ export function NewTaskFlowProvider(
   const threads = useQuietThreadShells(isActive);
   const { savedConnectionsById } = useSavedRemoteConnections();
   const groupingSettings = useMobileProjectGroupingSettings();
-  const { enabled: legacyPlanModeEnabled, loaded: planModePreferenceLoaded } =
-    useLegacyPlanModeState();
 
   const projectScopes = isActive
     ? sortHomeProjectScopes({
@@ -398,7 +395,7 @@ export function NewTaskFlowProvider(
       (provider) => provider.instanceId === selectedModel?.instanceId,
     ) ?? null;
   const planModeEnabled =
-    legacyPlanModeEnabled && selectedProviderStatus?.showInteractionModeToggle !== false;
+    selectedProviderStatus?.showInteractionModeToggle === true;
   const interactionMode = planModeEnabled
     ? (selectedProjectDraft.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE)
     : DEFAULT_PROVIDER_INTERACTION_MODE;
@@ -716,8 +713,8 @@ export function NewTaskFlowProvider(
       modelSelection: draftModelSelection,
       runtimeMode: draft.runtimeMode ?? defaultRuntimeMode,
       interactionMode: resolvePendingTaskInteractionMode({
-        preferenceLoaded: planModePreferenceLoaded,
-        planModeEnabled: legacyPlanModeEnabled,
+        preferenceLoaded: true,
+        planModeEnabled,
         draftInteractionMode: draft.interactionMode,
         queuedInteractionMode: editingPendingTask?.interactionMode,
         provider: selectedEnvironmentServerConfig?.providers.find(

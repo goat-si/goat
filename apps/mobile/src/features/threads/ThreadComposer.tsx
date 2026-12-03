@@ -349,9 +349,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     onChangeDraftMessage: props.onChangeDraftMessage,
     onOpenModelPicker: openSettings,
     onUpdateInteractionMode:
-      selectedProviderStatus?.showInteractionModeToggle === false
-        ? undefined
-        : props.onUpdateInteractionMode,
+      selectedProviderStatus?.showInteractionModeToggle === true
+        ? props.onUpdateInteractionMode
+        : undefined,
     offersUsageLimits: usageLimitsOffered,
     ...modelMentions,
     onUsageLimits:
@@ -570,6 +570,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     },
     runtimeMode: currentRuntimeMode,
     onUpdateRuntimeMode: props.onUpdateRuntimeMode,
+    interactionMode: props.selectedThread.interactionMode,
+    onUpdateInteractionMode: props.onUpdateInteractionMode,
   } satisfies ExistingThreadSettingsRouteSession;
   function openSettings() {
     settingsRoutePresentation.present(settingsRouteSession);

@@ -118,7 +118,7 @@ export function buildComposerSlashCommandItems(input: {
 }): ComposerCommandItem[] {
   const query = input.query.toLowerCase();
   const allowInteractionMode =
-    input.allowInteractionMode && input.selectedProviderStatus?.showInteractionModeToggle !== false;
+    input.allowInteractionMode && input.selectedProviderStatus?.showInteractionModeToggle === true;
   const builtIn = [
     {
       id: "cmd:model",
@@ -132,14 +132,14 @@ export function buildComposerSlashCommandItems(input: {
       type: "slash-command",
       command: "plan",
       label: "/plan",
-      description: "Switch to plan mode",
+      description: "Switch to Plan mode",
     },
     {
       id: "cmd:default",
       type: "slash-command",
       command: "default",
       label: "/default",
-      description: "Switch to default mode",
+      description: "Switch to Build mode",
     },
   ] satisfies ComposerCommandItem[];
   const items: ComposerCommandItem[] = builtIn.filter(
@@ -730,7 +730,7 @@ export function useComposerCommandMenu({
       item,
       allowInteractionMode:
         onUpdateInteractionMode !== undefined &&
-        selectedProviderStatus?.showInteractionModeToggle !== false,
+        selectedProviderStatus?.showInteractionModeToggle === true,
     });
     setSelection({ start: result.cursor, end: result.cursor });
     onChangeDraftMessage(result.text);
