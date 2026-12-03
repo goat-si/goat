@@ -110,17 +110,20 @@ export function useReadBaselines(ui: UiState, setUi: UiStore["set"]): void {
   // and their read state must not be pruned.
   const snap = useHostSelector((s) => ({ cards: s.state.cards, cardsCaughtUp: cardsSettled(s.state), fromCache: s.fromCache }));
   useEffect(() => {
-    const cards = Object.values(snap.cards);
+    // Keyed by the store key (threadKey): the prune below checks snap.cards[key], so a bare remote id here would be
+    // added and pruned on every pass (an update loop that white-screened the app once a remote card was linked).
+    const entries = Object.entries(snap.cards);
+    const cards = entries.map(([, c]) => c);
     if (!ui.hostReadState && cards.some((c) => c.unread === true)) { setUi({ hostReadState: true }); return; }
     if (ui.hostReadState) return;
     const firstSync = !ui.readBaselineDone;
     if (firstSync && !(snap.cardsCaughtUp && !snap.fromCache)) return;
     const seen = ui.firstSeenAnswers ?? {};
-    const fresh = cards.filter((c) => c.kind !== "bot" && seen[c.id] === undefined && ui.readPositions?.[c.id] === undefined);
+    const fresh = entries.filter(([key, c]) => c.kind !== "bot" && seen[key] === undefined && ui.readPositions?.[key] === undefined);
     if (fresh.length === 0 && !firstSync) return;
     setUi((st) => ({
       readBaselineDone: true,
-      firstSeenAnswers: { ...st.firstSeenAnswers, ...Object.fromEntries(fresh.map((c) => [c.id, firstSync ? excerptKey(c.latestAnswerExcerpt) : ""])) },
+      firstSeenAnswers: { ...st.firstSeenAnswers, ...Object.fromEntries(fresh.map(([key, c]) => [key, firstSync ? excerptKey(c.latestAnswerExcerpt) : ""])) },
     }));
   }, [snap.cards, snap.cardsCaughtUp, snap.fromCache, ui.hostReadState, ui.firstSeenAnswers, ui.readPositions, ui.readBaselineDone, setUi]);
   // After a full card sync, read state of threads the host no longer sends is dropped (and the old readMarks map, which

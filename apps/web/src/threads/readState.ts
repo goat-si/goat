@@ -12,6 +12,14 @@
 // The open thread is read. Answers are remembered as excerptKey (a short hash), so ui-state stays small; ids the host no
 // longer sends are pruned after each full card sync, and a thread's first-seen answer goes once a read of it is confirmed
 // (threads/useReadBaselines.ts, ThreadMode).
+import { threadKey } from "../host/threadIdentity.ts";
+
+/** The one key of a thread's read state (positions, first-seen answers, manual unread): the store's card key, so a
+ * remote thread never shares or loses read state through a bare id (a local card's key is its id). */
+export function readKeyOf(card: { readonly id: string; readonly machine?: { readonly nodeId: string } | null | undefined }): string {
+  return threadKey(card.id, card.machine);
+}
+
 export interface ReadPosition {
   readonly seq: number;
   /** excerptKey of the card's latestAnswerExcerpt (older builds stored the excerpt itself). */
@@ -57,14 +65,15 @@ export interface ReadMarks {
 }
 
 export function isThreadUnread(
-  card: { readonly id: string; readonly appliedSeq: number; readonly latestAnswerExcerpt: string; readonly unread?: boolean | undefined },
+  card: { readonly id: string; readonly machine?: { readonly nodeId: string } | null | undefined; readonly appliedSeq: number; readonly latestAnswerExcerpt: string; readonly unread?: boolean | undefined },
   activeThreadId: string | null,
   marks: ReadMarks,
 ): boolean {
-  if (card.id === activeThreadId) return false;
-  const read = marks.positions[card.id];
+  const key = readKeyOf(card);
+  if (key === activeThreadId) return false;
+  const read = marks.positions[key];
   if (marks.hostReadState) return card.unread === true && (read === undefined || card.appliedSeq > read.seq);
-  const baseline = read?.excerpt ?? marks.firstSeen[card.id];
+  const baseline = read?.excerpt ?? marks.firstSeen[key];
   return baseline !== undefined && !sameAnswer(baseline, card.latestAnswerExcerpt);
 }
 

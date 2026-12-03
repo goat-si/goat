@@ -154,10 +154,11 @@ function withUnread(card: ThreadCard, unread: boolean): ThreadCard {
 // (10,000 threads made the full pass a large share of each sidebar update, mesh-30).
 const unreadDecided = new WeakMap<ThreadCard, { readonly position: unknown; readonly firstSeen: unknown; readonly host: boolean; readonly open: boolean; readonly manual: boolean; readonly unread: boolean }>();
 function unreadOf(card: ThreadCard, activeThreadId: string | null, marks: Parameters<typeof isThreadUnread>[2], manualUnread: ReadonlySet<string>): boolean {
-  const position = marks.positions[card.id];
-  const firstSeen = marks.firstSeen[card.id];
-  const open = card.id === activeThreadId;
-  const manual = manualUnread.has(card.id);
+  const key = threadKey(card.id, card.machine);
+  const position = marks.positions[key];
+  const firstSeen = marks.firstSeen[key];
+  const open = key === activeThreadId;
+  const manual = manualUnread.has(key);
   const hit = unreadDecided.get(card);
   if (hit && hit.position === position && hit.firstSeen === firstSeen && hit.host === marks.hostReadState && hit.open === open && hit.manual === manual) return hit.unread;
   const unread = manual ? true : isThreadUnread(card, activeThreadId, marks);
@@ -279,6 +280,14 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     const card = snap.cards[id];
     if (!card) return true;
     const position: ReadPosition = { seq: card.appliedSeq, excerpt: excerptKey(card.latestAnswerExcerpt) };
+    if (card.machine) {
+      // A remote thread's read position stays on this client: this host does not own it, so mark_read here would be
+      // refused and the position would snap back (the thread would never read as read).
+      setPosition(id, position);
+      if (uiRef.current.firstSeenAnswers?.[id] !== undefined)
+        setUi((s) => { const firstSeenAnswers = { ...s.firstSeenAnswers }; delete firstSeenAnswers[id]; return { firstSeenAnswers }; });
+      return true;
+    }
     const gen = visits.begin(id, uiRef.current.readPositions?.[id]);
     setPosition(id, position);
     const r = await client.command({ type: "mark_read", threadId: id, seq: card.appliedSeq });

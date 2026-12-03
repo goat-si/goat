@@ -13,6 +13,7 @@ import type { HostClient } from "../../../../host/client.ts";
 import { remoteActionDetail } from "../../../../host/remoteAction.ts";
 import type { Goat2SidebarCard as ThreadCard } from "./cardShell.ts";
 import { cardSnoozed } from "../../../../host/cardSnooze.ts";
+import { threadKey } from "../../../../host/threadIdentity.ts";
 import { canSnooze, pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "@goat/client-runtime/state/thread-settled";
 import { canStopSidebarDelegatedChild, isSidebarDelegatedChildThread } from "../../../components/Sidebar.logic.ts";
 import {
@@ -453,8 +454,10 @@ export function openSidebarThreadMenu(input: {
       rename: input.onRenameStart,
       regenerateTitle: () => input.onRegenerateTitle(id),
       markUnread: () => {
-        if (input.onMarkUnread) input.onMarkUnread(id);
-        else window.dispatchEvent(new CustomEvent("goat2-mark-thread-unread", { detail: id }));
+        // Read state is keyed like the cards map (a remote card's machine-scoped key), never the bare id.
+        const readKey = threadKey(card.id, card.machine);
+        if (input.onMarkUnread) input.onMarkUnread(readKey);
+        else window.dispatchEvent(new CustomEvent("goat2-mark-thread-unread", { detail: readKey }));
       },
       delete: () => input.onDelete(id),
       archive: () => input.onArchive(id),
