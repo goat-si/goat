@@ -21,7 +21,10 @@ vi.mock("react-native", () => ({
   View: (props: { children?: ReactNode; testID?: string }) => (
     <div data-testid={props.testID}>{props.children}</div>
   ),
-  ScrollView: (props: { children?: ReactNode }) => <div>{props.children}</div>,
+  ScrollView: (props: {
+    children?: ReactNode;
+    contentContainerStyle?: { readonly alignItems?: string };
+  }) => <div data-row-align={props.contentContainerStyle?.alignItems}>{props.children}</div>,
   Pressable: (props: {
     children?: ReactNode;
     testID?: string;
@@ -238,6 +241,39 @@ describe("ThreadListFilters project picker scaling", () => {
     expect(onProjectChange).toHaveBeenCalledWith("proj-12");
     expect(host.querySelector('[data-testid="project-picker-sheet"]')).toBeNull();
 
+    act(() => root.unmount());
+  });
+});
+
+describe("ThreadListFilters row alignment", () => {
+  beforeEach(() => resetFleetUiState());
+
+  it("centres the machine chip, the project chip and the clear button on one line", () => {
+    // MachinePill and the clear button are 44pt targets; a ListFilterMenu chip is shorter, so a
+    // top-aligned row put the selected machine chip about 7pt below the project chip (owner report).
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    act(() => {
+      root.render(
+        <ThreadListFilters
+          gutter={16}
+          environments={[{ environmentId: EnvironmentId.make("env-1"), label: "mac-studio" }]}
+          projects={[{ key: "proj-1", label: "goat2" }]}
+          selectedEnvironmentId={EnvironmentId.make("env-1")}
+          selectedProjectKey={null}
+          onEnvironmentChange={vi.fn()}
+          onProjectChange={vi.fn()}
+        />,
+      );
+    });
+    const pill = host.querySelector('[data-testid="thread-filters-machine-pill"]');
+    const menu = host.querySelector('[data-testid="compact-list-filter-menu"]');
+    const clear = host.querySelector('[aria-label="Reset thread filters"]');
+    const row = pill?.closest("[data-row-align]");
+    expect(row).not.toBeNull();
+    expect(row?.contains(menu)).toBe(true);
+    expect(row?.contains(clear)).toBe(true);
+    expect(row?.getAttribute("data-row-align")).toBe("center");
     act(() => root.unmount());
   });
 });

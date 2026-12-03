@@ -23,6 +23,15 @@ import type { HomeListFilterMenuProject } from "./home-list-filter-menu";
 
 export const PROJECT_PICKER_SHEET_THRESHOLD = 8;
 
+/** The filter row's content: chips and the clear button share one centre line. */
+export const THREAD_FILTER_ROW_STYLE = {
+  paddingHorizontal: 20,
+  paddingTop: 2,
+  paddingBottom: 10,
+  gap: 8,
+  alignItems: "center",
+} as const;
+
 type ProjectPickerRow =
   | { readonly kind: "all"; readonly id: "all" }
   | { readonly kind: "project"; readonly id: string; readonly project: HomeListFilterMenuProject };
@@ -292,7 +301,9 @@ export function ThreadListFilters(
         horizontal
         showsHorizontalScrollIndicator={false}
         style={{ marginHorizontal: -props.gutter }}
-        contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 2, paddingBottom: 10, gap: 8 }}
+        // One centre line for the row: MachinePill and the clear button are 44pt touch targets around
+        // a shorter chip, while a ListFilterMenu chip has no wrapper, so top alignment offsets them.
+        contentContainerStyle={THREAD_FILTER_ROW_STYLE}
       >
         <MachinePill
           compact

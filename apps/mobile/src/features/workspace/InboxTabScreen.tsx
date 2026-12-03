@@ -815,7 +815,7 @@ function FocusedInboxContent(props: {
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
-              contentContainerStyle={{ gap: 8 }}
+              contentContainerStyle={{ gap: 8, alignItems: "center" }}
               style={{ flexGrow: 0 }}
             >
               <MachinePill
