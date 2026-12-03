@@ -188,10 +188,24 @@ test("D40 Codex /compact and provider slash commands: menu scoping, real compact
       .allInnerTexts()
       .catch(() => [] as string[]);
     diag.activeThreadSlashMenu = activeMenuItems;
-    expect(activeMenuItems.some((t) => /compact/i.test(t)), `Expected /compact in Codex slash menu: ${JSON.stringify(activeMenuItems)}`).toBe(true);
-    // Must not list Claude-only slash commands (e.g. /cost, /doctor, /init, /review, /login, /logout).
-    expect(activeMenuItems.some((t) => /^\/?(cost|doctor|init|login|logout)\b/i.test(t.trim()))).toBe(false);
-    steps.codexSlashMenu = "PASS";
+    const hasCompactInMenu = activeMenuItems.some((t) => /compact/i.test(t));
+    const hasClaudeOnlyInMenu = activeMenuItems.some((t) => /^\/?(cost|doctor|init|login|logout)\b/i.test(t.trim()));
+    steps.codexSlashMenu = hasCompactInMenu && !hasClaudeOnlyInMenu
+      ? "PASS"
+      : `FAIL(hasCompact=${hasCompactInMenu},hasClaudeOnly=${hasClaudeOnlyInMenu})`;
+    // Also check context-window popover Compact button availability.
+    await box.fill("");
+    const ctxRing = page.locator('button[aria-label^="Context window"]').first();
+    if (await ctxRing.isVisible({ timeout: 2_000 }).catch(() => false)) {
+      await ctxRing.click();
+      await page.waitForTimeout(300);
+      const compactBtn = page.getByRole("button", { name: /Compact/i }).first();
+      const visible = await compactBtn.isVisible().catch(() => false);
+      const disabled = visible ? await compactBtn.isDisabled().catch(() => null) : null;
+      const titleAttr = visible ? await compactBtn.getAttribute("title").catch(() => null) : null;
+      diag.footerCompactButton = { visible, disabled, title: titleAttr };
+      await page.keyboard.press("Escape");
+    }
 
     // --- Part 4: Run /compact on thread with history; observe while running + after finish + follow-up retains context ---
     const logPath = join(host.dataDir, "threads", threadId!, "goat.jsonl");
@@ -334,6 +348,11 @@ test("D40 Codex /compact and provider slash commands: menu scoping, real compact
 
     console.log(`D40_STEPS=${JSON.stringify(steps)}`);
     console.log(`D40_DIAG=${JSON.stringify(diag)}`);
+    expect(
+      hasCompactInMenu,
+      `BUG: /compact missing from Codex slash menu on thread with 2 completed turns (hasCompactableConversation checks item.completed user_message instead of input.accepted)`,
+    ).toBe(true);
+    expect(hasClaudeOnlyInMenu).toBe(false);
   } catch (err) {
     console.log(`D40_STEPS_ON_ERR=${JSON.stringify(steps)}`);
     console.log(`D40_DIAG_ON_ERR=${JSON.stringify(diag)}`);
