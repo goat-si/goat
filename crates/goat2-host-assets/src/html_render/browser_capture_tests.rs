@@ -191,6 +191,16 @@ mod spawn {
             child_output.as_raw_fd(),
             child_stderr.as_raw_fd(),
         ];
+        // The sources share their open file descriptions with the child's fds 3, 4 and 2, so this
+        // reads the very flags the child gets: Chrome needs blocking pipes.
+        for source in &sources {
+            // SAFETY: F_GETFL on fds owned above.
+            let flags = unsafe { libc::fcntl(*source, libc::F_GETFL) };
+            assert!(
+                flags >= 0 && flags & libc::O_NONBLOCK == 0,
+                "fd {source} is nonblocking"
+            );
+        }
         let mut argv: Vec<std::ffi::OsString> = vec!["-c".into(), script.into(), "sh".into()];
         argv.extend(
             (0..5)
@@ -227,8 +237,9 @@ mod spawn {
     }
 
     /// The contract Chrome's --remote-debugging-pipe needs: it reads CDP from fd 3 and writes to
-    /// fd 4, both blocking; stdin is /dev/null and stderr reaches the host. The child has fds 0-4
-    /// and none of the host-side sources (on macOS also no fd the host left inheritable).
+    /// fd 4, both blocking (checked in spawn_sh); stdin is /dev/null, stderr reaches the host and
+    /// fd 3 ends when the host drops its write end. The child has fds 0-4 and none of the
+    /// host-side sources (on macOS also no fd the host left inheritable).
     #[tokio::test]
     async fn spawn_places_blocking_cdp_pipes_on_fds_3_and_4() {
         #[cfg(target_vendor = "apple")]
@@ -240,34 +251,39 @@ mod spawn {
         let script = r#"printf 'ready\n' >&4
 IFS= read -r line <&3 || line=read-failed
 printf 'pong:%s\n' "$line" >&4
+if IFS= read -r more <&3; then echo fd3-more >&4; else echo fd3-eof >&4; fi
 if IFS= read -r stdin_line; then echo stdin-has-data >&4; else echo stdin-eof >&4; fi
 echo to-stderr >&2
 for fd in "$@"; do if [ -e "/dev/fd/$fd" ]; then echo "open:$fd" >&4; else echo "closed:$fd" >&4; fi; done
 echo done >&4"#;
-        let mut child = spawn_sh(script, &extra);
-        assert_eq!(line(&mut child.output).await, "ready");
-        // The child is now blocked reading fd 3; a nonblocking fd 3 would fail this read at once.
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        child.input.write_all(b"ping\n").await.unwrap();
-        assert_eq!(line(&mut child.output).await, "pong:ping");
-        assert_eq!(line(&mut child.output).await, "stdin-eof");
+        let child = spawn_sh(script, &extra);
+        let ShChild {
+            mut process,
+            input: mut cdp_input,
+            mut output,
+            mut stderr,
+            sources,
+        } = child;
+        assert_eq!(line(&mut output).await, "ready");
+        cdp_input.write_all(b"ping\n").await.unwrap();
+        assert_eq!(line(&mut output).await, "pong:ping");
+        drop(cdp_input);
+        assert_eq!(line(&mut output).await, "fd3-eof");
+        assert_eq!(line(&mut output).await, "stdin-eof");
         for fd in 0..5 {
-            assert_eq!(line(&mut child.output).await, format!("open:{fd}"));
+            assert_eq!(line(&mut output).await, format!("open:{fd}"));
         }
-        for fd in extra.iter().chain(&child.sources) {
-            assert_eq!(line(&mut child.output).await, format!("closed:{fd}"));
+        for fd in extra.iter().chain(&sources) {
+            assert_eq!(line(&mut output).await, format!("closed:{fd}"));
         }
-        assert_eq!(line(&mut child.output).await, "done");
+        assert_eq!(line(&mut output).await, "done");
         let mut errors = String::new();
-        timeout(
-            Duration::from_secs(10),
-            child.stderr.read_to_string(&mut errors),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        timeout(Duration::from_secs(10), stderr.read_to_string(&mut errors))
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(errors, "to-stderr\n");
-        assert!(child.process.wait_for_exit(Duration::from_secs(10)).await);
+        assert!(process.wait_for_exit(Duration::from_secs(10)).await);
         for fd in extra {
             // SAFETY: the fd opened above.
             unsafe { libc::close(fd) };
@@ -291,12 +307,20 @@ echo done >&4"#;
         .expect("the child survived the drop")
         .unwrap();
         assert!(rest.is_empty());
-        // Reaped: waitpid no longer knows the pid (a zombie would still answer).
+        // Reaped by the handle's reaper: waitid no longer knows the pid (a zombie would still
+        // answer). WNOWAIT leaves a zombie in place, so this probe cannot do the reaping itself.
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         loop {
-            let mut status = 0;
-            // SAFETY: WNOHANG waitpid on a pid this test started; it never blocks.
-            let result = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+            // SAFETY: zeroed siginfo_t is valid; WNOHANG | WNOWAIT neither blocks nor reaps.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let result = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    pid as libc::id_t,
+                    &mut info,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                )
+            };
             if result < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD) {
                 break;
             }

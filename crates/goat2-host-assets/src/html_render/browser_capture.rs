@@ -219,11 +219,15 @@ struct ChildFds<'a> {
 }
 
 /// Starts `program` with `posix_spawnp` (a bare name is searched on PATH, as `Command` does):
-/// stdin and stdout on /dev/null, [ChildFds] on 2, 3 and 4, the host's environment, an empty
-/// signal mask and SIGPIPE back at its default (std's spawn does the same; the host ignores
-/// SIGPIPE). On macOS `POSIX_SPAWN_CLOEXEC_DEFAULT` also closes every other inherited fd; elsewhere
-/// the host's fds are CLOEXEC (Rust opens them so). No fork: glibc uses `clone(CLONE_VFORK)` and
-/// runs no atfork handlers, macOS has a posix_spawn system call.
+/// stdin and stdout on /dev/null, [ChildFds] on 2, 3 and 4, the host's environment, the calling
+/// thread's signal mask and SIGPIPE back at its default (as std's spawn in Rust 1.95; the host
+/// ignores SIGPIPE). On macOS `POSIX_SPAWN_CLOEXEC_DEFAULT` also closes every other inherited fd;
+/// elsewhere the host's fds are CLOEXEC (Rust opens them so). No fork: glibc uses
+/// `clone(CLONE_VFORK)` and runs no atfork handlers, macOS has a posix_spawn system call.
+///
+/// The executable must be a binary or a script with a `#!` line: `posix_spawnp` returns ENOEXEC
+/// for a shebang-less script, which `execvp` would have run with /bin/sh. Chrome, Chromium,
+/// chrome-headless-shell and their distribution wrappers (shebang scripts) all qualify.
 #[cfg(unix)]
 fn spawn_browser(
     program: &Path,
@@ -244,6 +248,8 @@ fn spawn_browser(
     if sources.iter().any(|(source, _)| *source < FIRST_FREE_FD) {
         return Err(Error::new(ErrorKind::InvalidInput, "spawn fd below 5"));
     }
+    // Reserved before the browser exists, so a dropped handle always has a thread to reap on.
+    let reaper = reaper()?;
     let c_string = |value: &OsStr| {
         CString::new(value.as_bytes())
             .map_err(|_| Error::new(ErrorKind::InvalidInput, "nul byte in spawn argument"))
@@ -329,12 +335,6 @@ fn spawn_browser(
             ))?;
         }
 
-        let mut mask = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
-        check(libc::sigemptyset(mask.as_mut_ptr()))?;
-        check(libc::posix_spawnattr_setsigmask(
-            &mut attributes.0,
-            mask.as_ptr(),
-        ))?;
         let mut defaults = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
         check(libc::sigemptyset(defaults.as_mut_ptr()))?;
         check(libc::sigaddset(defaults.as_mut_ptr(), libc::SIGPIPE))?;
@@ -343,7 +343,7 @@ fn spawn_browser(
             defaults.as_ptr(),
         ))?;
         #[allow(unused_mut)]
-        let mut flags = libc::POSIX_SPAWN_SETSIGMASK | libc::POSIX_SPAWN_SETSIGDEF;
+        let mut flags = libc::POSIX_SPAWN_SETSIGDEF;
         #[cfg(target_vendor = "apple")]
         {
             flags |= libc::POSIX_SPAWN_CLOEXEC_DEFAULT;
@@ -362,18 +362,55 @@ fn spawn_browser(
             argv.as_ptr(),
             envp.as_ptr(),
         ))?;
-        Ok(BrowserProcess { pid, reaped: false })
+        Ok(BrowserProcess {
+            pid,
+            reaped: false,
+            reaper,
+        })
     }
+}
+
+/// The one thread that reaps browsers whose handle was dropped before they exited, started on
+/// first use (and again if starting it failed before). Pids it receives were SIGKILLed.
+#[cfg(unix)]
+fn reaper() -> std::io::Result<std::sync::mpsc::Sender<libc::pid_t>> {
+    static REAPER: std::sync::Mutex<Option<std::sync::mpsc::Sender<libc::pid_t>>> =
+        std::sync::Mutex::new(None);
+    let mut reaper = REAPER.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(sender) = reaper.as_ref() {
+        return Ok(sender.clone());
+    }
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("browser-reaper".into())
+        .spawn(move || {
+            for pid in receiver {
+                wait_blocking(pid);
+            }
+        })?;
+    *reaper = Some(sender.clone());
+    Ok(sender)
+}
+
+/// Blocking waitpid on our own child, retried only on EINTR.
+#[cfg(unix)]
+fn wait_blocking(pid: libc::pid_t) {
+    let mut status = 0;
+    // SAFETY: plain waitpid on a child this process started and has not reaped.
+    while unsafe { libc::waitpid(pid, &mut status, 0) } < 0
+        && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR)
+    {}
 }
 
 /// A child started by [spawn_browser]. Only this handle reaps it, so the pid cannot be reused
 /// while `reaped` is false and signalling it is safe. Dropping it kills an unreaped child and reaps
-/// it (on a short-lived thread if it is not gone at once), like `kill_on_drop`.
+/// it (on the [reaper] thread if it is not gone at once), like `kill_on_drop`.
 #[cfg(unix)]
 #[derive(Debug)]
 struct BrowserProcess {
     pid: libc::pid_t,
     reaped: bool,
+    reaper: std::sync::mpsc::Sender<libc::pid_t>,
 }
 
 #[cfg(unix)]
@@ -430,18 +467,12 @@ impl Drop for BrowserProcess {
         if matches!(self.try_reap(), Ok(true)) {
             return;
         }
-        let pid = self.pid;
-        // A SIGKILLed child exits promptly; wait for it off the async runtime.
-        let _ = std::thread::Builder::new()
-            .name("browser-reaper".into())
-            .spawn(move || {
-                let mut status = 0;
-                // SAFETY: blocking waitpid on our own child; retried only on EINTR.
-                while unsafe { libc::waitpid(pid, &mut status, 0) } < 0
-                    && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR)
-                {
-                }
-            });
+        // A SIGKILLed child exits promptly; wait for it off the async runtime. The reaper thread
+        // never ends while REAPER holds a sender, so a failed send means it panicked: then wait
+        // here rather than leave a zombie.
+        if self.reaper.send(self.pid).is_err() {
+            wait_blocking(self.pid);
+        }
     }
 }
 
