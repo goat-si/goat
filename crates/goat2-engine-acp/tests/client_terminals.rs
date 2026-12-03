@@ -115,6 +115,9 @@ async fn turn(
         .start_turn(
             vec![EngineInput {
                 authored_text: None,
+                authored_range: None,
+                source_range: None,
+                native_skills: None,
                 input_id: goat2_contracts::InputId::new("in-1"),
                 text: "go".into(),
                 attachments: vec![],
@@ -405,6 +408,9 @@ async fn an_agent_that_exits_takes_its_terminals_along() {
         .start_turn(
             vec![EngineInput {
                 authored_text: None,
+                authored_range: None,
+                source_range: None,
+                native_skills: None,
                 input_id: goat2_contracts::InputId::new("in-1"),
                 text: "go".into(),
                 attachments: vec![],

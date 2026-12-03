@@ -202,9 +202,16 @@ pub(crate) fn apply_brief(
             let ids: Vec<InputId> = inputs.iter().map(|i| i.input_id.clone()).collect();
             let first = inputs.first_mut()?;
             let query = raw_query.unwrap_or(&first.text);
-            let (prefix, mut record) =
-                brief::build_with_handoff(host, &bot, &first.text, query, &ids, handoff);
+            let (prefix, mut record, message_range) =
+                brief::build_with_handoff_and_range(host, &bot, &first.text, query, &ids, handoff);
             record.engine_ref = Some(engine_ref.clone());
+            first.authored_range = first
+                .authored_range
+                .take()
+                .and_then(|range| brief::map_message_range(&first.text, message_range, range));
+            if let Some(range) = &first.authored_range {
+                first.authored_text = prefix.get(range.clone()).map(str::to_owned);
+            }
             first.text = prefix;
             Some(PendingBrief {
                 bot,
@@ -216,7 +223,12 @@ pub(crate) fn apply_brief(
             let parent = card.parent.as_ref()?;
             let bot = registry::bot_of_thread(host, &parent.thread_id)?;
             let first = inputs.first_mut()?;
-            first.text = brief::worker_prefix(host, &bot, &first.text, &card.id);
+            let (text, task_range) = brief::worker_prefix(host, &bot, &first.text, &card.id);
+            first.authored_range = first
+                .authored_range
+                .take()
+                .map(|range| range.start + task_range.start..range.end + task_range.start);
+            first.text = text;
             Some(PendingBrief {
                 bot,
                 record: None,
@@ -240,7 +252,7 @@ pub(crate) fn frame_steer(host: &Host, thread: &ThreadId, inputs: &mut [EngineIn
         return;
     }
     for input in inputs {
-        input.text = format!("{STEERED_MESSAGE}\n\n{}", input.text);
+        input.prepend_context(&format!("{STEERED_MESSAGE}\n\n"));
     }
 }
 

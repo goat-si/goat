@@ -1038,6 +1038,13 @@ Source goat v1 `916b5ccc1b2`: `packages/contracts/src/{providerSetup,acpRegistry
 
 ## goat2-engine-claude (lane P2-A, 2026-11-28)
 
+`crates/goat2-engine-claude/src/skill_dispatch.rs`, `src/engine.rs`, and host input
+composition adapt `apps/server/src/provider/Drivers/ClaudeSkillDispatch.ts:23-60`,
+`apps/server/src/orchestration-v2/Adapters/ClaudeUserMessage.ts:8-41`, and
+`ClaudeAdapterV2.ts:1148-1158,2364-2379` at `916b5ccc1b2`. GOAT 2 carries trusted
+authored ranges and a selected-instance skill snapshot in process to exclude injected
+context and prevent a same-named host skill from overriding the provider skill.
+
 | GOAT 2 path | v1 source | Treatment |
 |---|---|---|
 | `crates/goat2-engine-claude/src/skills.rs`, `tests/skill_discovery.rs` | `apps/server/src/provider/Drivers/ClaudeSkills.ts`, `ClaudePluginLaunchArgs.ts`, `apps/server/src/provider/claudeDiscoveryBudget.ts`, `apps/server/src/skills/SkillFrontmatter.ts` at `916b5ccc1b2` | Ported to Rust as an independent discovery module, with explicit instance home, environment and effective cwd inputs; not yet connected to the provider probe. |

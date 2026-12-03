@@ -78,6 +78,9 @@ fn launch_mut(spec: &mut SessionSpec) -> &mut LaunchSpec {
 fn input(text: &str) -> Vec<EngineInput> {
     vec![EngineInput {
         authored_text: None,
+        authored_range: None,
+        source_range: None,
+        native_skills: None,
         input_id: InputId::from("input"),
         text: text.into(),
         attachments: vec![],

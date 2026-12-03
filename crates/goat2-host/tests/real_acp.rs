@@ -73,6 +73,9 @@ async fn one_turn(factory: &dyn EngineFactory, driver: &str, model: String) {
         .start_turn(
             vec![EngineInput {
                 authored_text: None,
+                authored_range: None,
+                source_range: None,
+                native_skills: None,
                 input_id: "smoke-1".into(),
                 text: "Reply with exactly: GOAT2-ACP-OK".into(),
                 attachments: vec![],

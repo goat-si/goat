@@ -54,6 +54,9 @@ async fn opencode_turn_projects_valid_items() {
     let mut handle = factory.start(spec).await.expect("session starts");
     let input = vec![EngineInput {
         authored_text: None,
+        authored_range: None,
+        source_range: None,
+        native_skills: None,
         input_id: InputId::from("input"),
         text: "hello".into(),
         attachments: vec![],
@@ -108,6 +111,9 @@ async fn opencode_turn_projects_valid_items() {
             .start_turn(
                 vec![EngineInput {
                     authored_text: None,
+                    authored_range: None,
+                    source_range: None,
+                    native_skills: None,
                     input_id: InputId::from("reasoning"),
                     text: "reasoning-turn".into(),
                     attachments: vec![]
@@ -202,6 +208,9 @@ async fn compaction_item_crosses_helper_before_turn_completion() {
         .start_turn(
             vec![EngineInput {
                 authored_text: None,
+                authored_range: None,
+                source_range: None,
+                native_skills: None,
                 input_id: InputId::from("input"),
                 text: "compact-turn".into(),
                 attachments: vec![],

@@ -124,6 +124,9 @@ async fn start_with(
 fn input(text: &str) -> Vec<EngineInput> {
     vec![EngineInput {
         authored_text: None,
+        authored_range: None,
+        source_range: None,
+        native_skills: None,
         input_id: "i".into(),
         text: text.into(),
         attachments: vec![],
@@ -1093,6 +1096,9 @@ async fn attachments_follow_antigravitys_rules() {
     };
     let inputs = vec![EngineInput {
         authored_text: None,
+        authored_range: None,
+        source_range: None,
+        native_skills: None,
         input_id: "i".into(),
         text: "look".into(),
         attachments: vec![

@@ -116,6 +116,9 @@ async fn turn(handle: &mut EngineHandle, mode: RuntimeMode) -> (Vec<EngineEvent>
         .start_turn(
             vec![EngineInput {
                 authored_text: None,
+                authored_range: None,
+                source_range: None,
+                native_skills: None,
                 input_id: goat2_contracts::InputId::new("in-1"),
                 text: "go".into(),
                 attachments: vec![],
@@ -545,6 +548,9 @@ async fn agent_question_forms_round_trip() {
             .start_turn(
                 vec![EngineInput {
                     authored_text: None,
+                    authored_range: None,
+                    source_range: None,
+                    native_skills: None,
                     input_id: goat2_contracts::InputId::new("in-1"),
                     text: "ask".into(),
                     attachments: vec![],

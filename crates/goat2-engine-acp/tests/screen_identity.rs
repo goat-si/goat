@@ -162,6 +162,9 @@ async fn run(
         .start_turn(
             vec![EngineInput {
                 authored_text: None,
+                authored_range: None,
+                source_range: None,
+                native_skills: None,
                 input_id: "i".into(),
                 text: "go".into(),
                 attachments: vec![],
@@ -436,6 +439,9 @@ async fn run_permission_choice(
         .start_turn(
             vec![EngineInput {
                 authored_text: None,
+                authored_range: None,
+                source_range: None,
+                native_skills: None,
                 input_id: "i".into(),
                 text: "go".into(),
                 attachments: vec![],

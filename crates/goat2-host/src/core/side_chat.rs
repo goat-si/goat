@@ -120,16 +120,28 @@ pub(super) async fn engine_inputs(
     inputs
         .iter()
         .enumerate()
-        .map(|(index, input)| EngineInput {
-            authored_text: None,
-            input_id: input.input_id.clone(),
-            text: match &prefix {
-                Some((first, prefix)) if index == *first => format!("{prefix}\n\n{}", input.text),
-                _ => input.text.clone(),
-            },
-            attachments: input.attachments.clone(),
+        .map(|(index, input)| {
+            let prefix = match &prefix {
+                Some((first, prefix)) if index == *first => format!("{prefix}\n\n"),
+                _ => String::new(),
+            };
+            queued_engine_input(input, &prefix)
         })
         .collect()
+}
+
+pub(super) fn queued_engine_input(input: &QueuedInput, prefix: &str) -> EngineInput {
+    let range = prefix.len()..prefix.len() + input.text.len();
+    let trusted = super::actor::is_trusted_context_input(input);
+    EngineInput {
+        authored_text: trusted.then(|| input.text.clone()),
+        authored_range: trusted.then(|| range.clone()),
+        source_range: Some(range),
+        native_skills: None,
+        input_id: input.input_id.clone(),
+        text: format!("{prefix}{}", input.text),
+        attachments: input.attachments.clone(),
+    }
 }
 
 #[derive(Debug)]
