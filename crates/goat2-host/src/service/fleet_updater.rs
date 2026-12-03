@@ -1739,34 +1739,22 @@ pub fn deduplicate_targets(targets: Vec<FleetTarget>) -> Vec<FleetTarget> {
 }
 
 fn filter_targets(targets: Vec<FleetTarget>, hosts_filter: Option<&[String]>) -> Vec<FleetTarget> {
-    let Some(filter) = hosts_filter else {
+    let Some(filter) = hosts_filter.filter(|f| !f.is_empty()) else {
         return targets;
     };
-    if filter.is_empty() {
-        return targets;
-    }
-    let normalized_filter: HashSet<String> = filter
-        .iter()
-        .filter_map(|raw| normalize_alias(raw))
+    let named = named_host_keys(filter);
+    let keep = |t: &FleetTarget| target_alias_keys(t).iter().any(|k| named.contains(k));
+    targets.into_iter().filter(keep).collect()
+}
+
+/// Normalized keys for the hosts a caller named, with `pen-<name>` also matching `<name>`.
+fn named_host_keys(filter: &[String]) -> HashSet<String> {
+    let norms = filter.iter().filter_map(|raw| normalize_alias(raw));
+    norms
         .flat_map(|norm| {
-            let mut out = vec![norm.clone()];
-            if let Some(stripped) = norm.strip_prefix("pen-")
-                && !stripped.is_empty()
-            {
-                out.push(stripped.to_owned());
-            }
-            out
-        })
-        .collect();
-    if normalized_filter.is_empty() {
-        return Vec::new();
-    }
-    targets
-        .into_iter()
-        .filter(|target| {
-            target_alias_keys(target)
-                .iter()
-                .any(|key| normalized_filter.contains(key))
+            let stripped = norm.strip_prefix("pen-").filter(|s| !s.is_empty());
+            let stripped = stripped.map(str::to_owned);
+            stripped.into_iter().chain([norm])
         })
         .collect()
 }
@@ -2097,7 +2085,7 @@ async fn fetch_bounded_text(url: &url::Url, timeout: Duration) -> Option<(u16, V
     Some((status, body))
 }
 
-/// Real host-backed [`FleetBackend`] probing local binaries, Pen peers, and key-only SSH hosts.
+/// Real host-backed [`FleetBackend`]: this machine, Pen mesh members, and SSH hosts a caller names.
 pub struct LiveFleetBackend {
     local_host_label: String,
     local_version: String,
@@ -2396,10 +2384,17 @@ impl FleetBackend for LiveFleetBackend {
 
         targets.extend((self.remote_peers)());
 
-        if let Some(ref ssh_config_path) = self.ssh_config_path
+        // Pen members are the fleet; an `~/.ssh/config` host joins only when named in `hosts`.
+        let named = hosts_filter.map(named_host_keys).unwrap_or_default();
+        if !named.is_empty()
+            && let Some(ref ssh_config_path) = self.ssh_config_path
             && let Ok(contents) = tokio::fs::read_to_string(ssh_config_path).await
         {
-            for alias in parse_ssh_config_hosts(&contents) {
+            let is_named = |a: &String| normalize_alias(a).is_some_and(|k| named.contains(&k));
+            for alias in parse_ssh_config_hosts(&contents)
+                .into_iter()
+                .filter(is_named)
+            {
                 targets.push(FleetTarget {
                     id: alias.clone(),
                     host: alias.clone(),
