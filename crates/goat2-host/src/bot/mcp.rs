@@ -7,17 +7,15 @@
 //! the same clientRequestId saves nothing twice (v1 keys a note by its input id).
 
 use serde_json::json;
-use std::sync::Mutex;
 
 use super::notes::{self, Saved};
 use super::registry::bot_of_thread;
 use crate::api::{BotNotesChangeArgs, BotNotesReadArgs, Caller, ErrorCode, SurfaceResult};
 use crate::core::Host;
 
-/// One writer at a time per process for notes files. Writes run synchronously while it is held
-/// (no await in between), so a cancelled request can never leave a write going on after it
-/// released this lock or its run fence.
-pub(crate) static NOTES_LOCK: Mutex<()> = Mutex::new(());
+/// One process-wide notes writer lock, shared with `memory::bot_notes` (moved to goat2-host-memory,
+/// PART_HOT Wave 1c).
+pub(crate) use goat2_host_memory::bot::mcp::NOTES_LOCK;
 
 fn not_a_bot() -> SurfaceResult {
     SurfaceResult::err(

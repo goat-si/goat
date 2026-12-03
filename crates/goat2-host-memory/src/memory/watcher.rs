@@ -878,14 +878,14 @@ impl MemoryWatcherHandle {
         guard.record_internal_batch(written_paths, removed_paths);
     }
 
-    #[cfg(test)]
-    pub(crate) fn reconcile_now_for_test(&self) -> Vec<ExternalMemoryChange> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn reconcile_now_for_test(&self) -> Vec<ExternalMemoryChange> {
         let mut guard = self.reconciler.lock().unwrap_or_else(|p| p.into_inner());
         guard.reconcile_disk_if_idle(Instant::now())
     }
 
-    #[cfg(test)]
-    pub(crate) fn tracked_sha256_for_test(&self, rel_path: &str) -> Option<String> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn tracked_sha256_for_test(&self, rel_path: &str) -> Option<String> {
         let guard = self.reconciler.lock().unwrap_or_else(|p| p.into_inner());
         guard.tracked_sha256(rel_path).map(str::to_owned)
     }

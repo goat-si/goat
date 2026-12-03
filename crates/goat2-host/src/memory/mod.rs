@@ -1,5 +1,10 @@
 //! Host integration for GOAT 2's markdown-first memory store and Pen 2 multi-device sync.
 //!
+//! `access`, `bot_notes`, `extract`, `model_manager`, `receipts` and `watcher` moved to
+//! goat2-host-memory (PART_HOT Wave 1c); `crate::memory::...` keeps resolving through the re-export
+//! below. The glue listed here stays in the facade: it reaches `ws::peer`, `pen_links`,
+//! `control_plane`, `remote_links` or the memory service that holds them.
+//!
 //! - [`service`]: Owns the thread-safe [`goat2_memory::MemoryStore`] wrapper, `spawn_blocking`
 //!   dispatch, 500ms-debounced `HostFrame::MemoryStatus` watch broadcaster, periodic/post-ACK
 //!   journal GC, dreaming engine, turn receipt store, and unified bot-notes index.
@@ -17,23 +22,17 @@
 //! - [`receipts`]: Structured per-turn memory provenance receipt tracking.
 //! - [`bot_notes`]: Unified bot-notes storage with per-bot isolated BM25/FTS5 CJK search index.
 
-pub mod access;
-pub mod bot_notes;
+pub use goat2_host_memory::*;
+
 pub mod commands;
 pub mod context;
 pub mod dream;
-pub mod extract;
 pub mod links;
 pub mod mcp;
-pub mod model_manager;
 pub mod peer;
 pub mod recall;
-pub mod receipts;
 pub mod service;
-pub mod watcher;
 
-pub use access::{LaunchMemoryCeiling, MemoryAccessError, MemoryOperation, authorize_caller};
-pub use bot_notes::{BotNotesError, UnifiedBotNotesStore, tokenize_cjk_aware};
 pub use dream::{
     CandidateExtractor, CandidateFact, ClaimGateFailure, DeterministicTurnExtractor, DreamConfig,
     DreamCursor, DreamCursorStore, DreamLeaderOracle, DreamLeaderStatus, DreamRecoverySummary,
@@ -46,20 +45,4 @@ pub use dream::{
     spawn_transactional_dream_scheduler, validate_claim_level_diff_gate,
     verify_candidate_against_turns,
 };
-pub use extract::{
-    EPISODIC_ENTRY_MAX_CHARS, EXTRACTOR_QUEUE_CAPACITY, EpisodicExtractor, EpisodicProvenance,
-    ExtractedEpisodicEntry, ExtractionOutcome, TurnDigest, extract_digest_now,
-    scan_for_secrets_and_pii,
-};
-pub use model_manager::{
-    BEKKO_DEFAULT_REVISION, BEKKO_ESTIMATED_RAM_BYTES, BEKKO_LICENSE, BEKKO_MODEL_ID,
-    BekkoArtifactSpec, BekkoByteSource, BekkoByteStream, BekkoDownloadError, BekkoInstallOutcome,
-    BekkoModelManager, BekkoModelManifest, ReqwestBekkoByteSource,
-};
-pub use receipts::{TurnMemoryReceiptStore, to_turn_memory_envelope};
 pub use service::{MemoryService, TombstonePurgeProgress};
-pub use watcher::{
-    ExternalMemoryChange, MEMORY_HISTORY_AUTOSAVE_COALESCE_SECS, MEMORY_WATCHER_DEBOUNCE_MS,
-    MemoryFsReconciler, MemoryWatcherConfig, MemoryWatcherHandle, should_ignore_memory_rel_path,
-    spawn_memory_watcher,
-};

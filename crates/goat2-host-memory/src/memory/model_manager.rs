@@ -391,7 +391,7 @@ pub struct BekkoModelManager {
     cancel_tx: Mutex<watch::Sender<bool>>,
     status_tx: watch::Sender<MemorySemanticStatus>,
     status_state: Mutex<MemorySemanticStatus>,
-    pub(super) vector_build_lock: Mutex<()>,
+    pub vector_build_lock: Mutex<()>,
     /// Attached ONNX inference backend, if configured via [`Self::set_inference_backend`].
     backend: Mutex<Option<Arc<dyn BekkoInferenceBackend>>>,
     /// M1 ONNX embedder over `model_dir`; it only reaches `ReadyWarm` once an inference backend

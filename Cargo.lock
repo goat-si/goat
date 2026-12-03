@@ -1484,6 +1484,30 @@ dependencies = [
 [[package]]
 name = "goat2-host-memory"
 version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "goat2-contracts",
+ "goat2-host-api",
+ "goat2-host-kit",
+ "goat2-memory",
+ "notify",
+ "rand 0.9.5",
+ "regex",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "unicode-general-category",
+ "unicode-normalization",
+ "url",
+ "uuid",
+]
 
 [[package]]
 name = "goat2-host-peer"
