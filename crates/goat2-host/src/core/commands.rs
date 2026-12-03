@@ -44,7 +44,6 @@ pub(crate) fn require_local_thread_for_command(
     let thread_id = match frame {
         Command::WorkspaceListEntries { thread_id, .. }
         | Command::WorkspaceReadFile { thread_id, .. }
-        | Command::WorkspaceWriteFile { thread_id, .. }
         | Command::WorkspaceAssetUrl { thread_id, .. }
         | Command::WorkspaceSearchEntries { thread_id, .. }
         | Command::WorkspaceSearchContents { thread_id, .. } => thread_id.as_ref(),
@@ -56,7 +55,8 @@ pub(crate) fn require_local_thread_for_command(
         | Command::RemoveWorktree { thread_id, .. }
         | Command::SubscribePullRequest { thread_id, .. }
         | Command::RescanGlobalSkills { thread_id, .. } => thread_id.as_ref(),
-        Command::TerminalOpen { thread_id, .. }
+        Command::WorkspaceWriteFile { thread_id, .. }
+        | Command::TerminalOpen { thread_id, .. }
         | Command::TerminalOpenTui { thread_id, .. }
         | Command::TerminalList { thread_id, .. }
         | Command::VcsDiff { thread_id, .. }

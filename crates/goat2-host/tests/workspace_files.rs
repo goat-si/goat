@@ -708,7 +708,7 @@ async fn worktree_thread_authorizes_saves_only_in_its_worktree_not_main_checkout
         .command(serde_json::from_value(remote).unwrap())
         .await
         .unwrap_err();
-    assert_eq!(refused.reason, "not_available");
+    assert_eq!(refused.reason, "thread_not_found");
     assert!(!main_path.join("remote").exists());
     assert!(!main_path.join("no-write").exists());
     assert!(!wt_path.join("no-write").exists());

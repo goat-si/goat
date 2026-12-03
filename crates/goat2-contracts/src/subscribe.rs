@@ -2649,22 +2649,6 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "crate::workspace_files::WorkspaceTextFormat")]
         text_format: Option<crate::workspace_files::WorkspaceTextFormat>,
-        #[serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "crate::serde_util::present_nonnull"
-        )]
-        #[ts(optional)]
-        #[schemars(with = "ThreadId")]
-        thread_id: Option<ThreadId>,
-        #[serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "closed_optional_machine_ref"
-        )]
-        #[ts(optional)]
-        #[schemars(with = "ClosedMachineRef")]
-        machine: Option<crate::MachineRef>,
     },
     /// Mint a capability URL for a native desktop application icon PNG (GOAT 1 `native-app-icon`
     /// parity). Resolves `.app` bundle icons without triggering OS permission prompts, caches
@@ -8111,8 +8095,6 @@ type WorkspaceWriteFileFields = (
     String,
     Option<String>,
     Option<crate::workspace_files::WorkspaceTextFormat>,
-    Option<ThreadId>,
-    Option<crate::MachineRef>,
 );
 /// `workspace_write_file` is closed; path, contents and version are bounded.
 fn closed_workspace_write_file<'de, D: serde::Deserializer<'de>>(
@@ -8135,10 +8117,6 @@ fn closed_workspace_write_file<'de, D: serde::Deserializer<'de>>(
         expected_version: Option<String>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         text_format: Option<crate::workspace_files::WorkspaceTextFormat>,
-        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
-        thread_id: Option<ThreadId>,
-        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
-        machine: Option<crate::MachineRef>,
     }
     let invalid = || serde::de::Error::custom("invalid client frame");
     let r = Raw::deserialize(d).map_err(|_| invalid())?;
@@ -8161,8 +8139,6 @@ fn closed_workspace_write_file<'de, D: serde::Deserializer<'de>>(
         r.contents,
         r.expected_version,
         r.text_format,
-        r.thread_id,
-        r.machine,
     ))
 }
 
