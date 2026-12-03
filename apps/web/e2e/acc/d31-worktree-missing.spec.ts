@@ -137,7 +137,15 @@ test("D31 deleted managed worktree shows missing state and never reads or writes
       }
     }
     const timelineText = (await timeline.innerText().catch(() => "")) || "";
-    const changedCardText = (await timeline.locator("[data-changed-files-card]").allInnerTexts().catch(() => [])).join("\n");
+    const changedCards = timeline.locator("[data-changed-files-card]");
+    const changedCardCount = await changedCards.count();
+    for (let i = 0; i < changedCardCount; i++) {
+      const expandBtn = changedCards.nth(i).getByRole("button", { name: /changed file/i });
+      if (await expandBtn.isVisible({ timeout: 500 }).catch(() => false)) {
+        await expandBtn.click().catch(() => {});
+      }
+    }
+    const changedCardText = (await changedCards.allInnerTexts().catch(() => [])).join("\n");
     const changedCardCompact = changedCardText.replace(/\s+/g, "");
     const sentinelRowCount = await timeline.locator('[data-changed-file-row="main-only-sentinel.txt"]').count();
     const changedCardLeakedMainCheckout =
