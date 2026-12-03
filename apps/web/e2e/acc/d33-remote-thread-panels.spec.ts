@@ -210,13 +210,17 @@ test("D33 remote thread renders without crash and disables local panels, shortcu
     expect(await page.locator("body").innerText()).not.toContain("sentinel-local-only.txt");
     steps.filesPanel = "PASS";
 
-    const diffBtn = surfacePicker.getByRole("button", { name: /^Diff\b/ });
+    await page.getByRole("button", { name: "Close Files" }).click();
+    await page.getByRole("button", { name: "Toggle right panel" }).click();
+    const diffBtn = surfacePicker.getByRole("button", { name: /^Diff\b|^Changes\b/i });
     await expect(diffBtn).toBeVisible({ timeout: 5_000 });
     await diffBtn.click();
     await expect(page.getByText(`Version control ${SUFFIX}`).last()).toBeVisible({ timeout: 15_000 });
     expect(await page.locator("body").innerText()).not.toContain("local-uncommitted-sentinel.txt");
     steps.changesTab = "PASS";
 
+    await page.getByRole("button", { name: /^Close Diff|^Close Changes/i }).first().click();
+    await page.getByRole("button", { name: "Toggle right panel" }).click();
     const prBtn = surfacePicker.getByRole("button", { name: /^Pull requests\b|^PR\b/i });
     if (await prBtn.isVisible({ timeout: 3_000 }).catch(() => false)) {
       await prBtn.click();
@@ -235,16 +239,25 @@ test("D33 remote thread renders without crash and disables local panels, shortcu
     steps.terminalCmdJ = "PASS";
 
     // 5. Cmd+P (file picker) and Shift+Cmd+F (content search) show not-available notices.
+    const closePalette = async () => {
+      for (let i = 0; i < 4; i++) {
+        if ((await page.getByTestId("command-palette").count()) === 0) break;
+        await page.keyboard.press("Escape");
+        await page.waitForTimeout(150);
+      }
+      await expect(page.getByTestId("command-palette")).toHaveCount(0, { timeout: 5_000 });
+    };
+
     await page.keyboard.press("ControlOrMeta+p");
     await expect(page.getByText(`File search ${SUFFIX}`).first()).toBeVisible({ timeout: 10_000 });
     expect(await page.locator("body").innerText()).not.toContain("sentinel-local-only.txt");
-    await page.keyboard.press("Escape");
+    await closePalette();
     steps.cmdP = "PASS";
 
     await page.keyboard.press("ControlOrMeta+Shift+f");
     await expect(page.getByText(`Content search ${SUFFIX}`).first()).toBeVisible({ timeout: 10_000 });
     expect(await page.locator("body").innerText()).not.toContain("LOCAL_SENTINEL_SECRET_D33");
-    await page.keyboard.press("Escape");
+    await closePalette();
     steps.shiftCmdF = "PASS";
 
     // 6. @file picker in composer shows File search notice instead of local files.
@@ -258,47 +271,36 @@ test("D33 remote thread renders without crash and disables local panels, shortcu
     await page.keyboard.press("Escape").catch(() => {});
     steps.atFilePicker = "PASS";
 
-    // 7. Thread action menu (right-click context menu on remote row + Command Palette descriptions):
-    // pin, mark done/reopen, snooze, rename, archive, delete (and fork if shown) are disabled with the same wording.
+    // 7. Thread action menu (right-click context menu on remote row):
+    // fork, pin, mark done/reopen, snooze, rename, regenerate title, archive, delete are disabled with the exact wording.
     await remoteRow.click({ button: "right" });
     const ctxMenu = page.getByRole("menu").last();
     await expect(ctxMenu).toBeVisible({ timeout: 10_000 });
     const requiredActions = [
-      /^Pin thread$|^Unpin thread$/,
-      /^Mark done$|^Reopen$/,
-      /^Snooze$|^Wake thread$/,
-      /^Rename$/,
-      /^Archive$/,
-      /^Delete$/,
+      /^Fork thread\b/,
+      /^Pin thread\b|^Unpin thread\b/,
+      /^Mark done\b|^Reopen\b/,
+      /^Snooze\b|^Wake thread\b/,
+      /^Rename thread\b|^Rename\b/,
+      /^Regenerate title\b/,
+      /^Archive thread\b|^Archive\b/,
+      /^Delete\b/,
     ];
     for (const pattern of requiredActions) {
       const item = ctxMenu.getByRole("menuitem", { name: pattern }).first();
       await expect(item, `menu item ${pattern}`).toBeVisible({ timeout: 5_000 });
-      const disabledAttr = await item.getAttribute("aria-disabled");
-      const dataDisabled = await item.getAttribute("data-disabled");
-      expect(disabledAttr === "true" || dataDisabled !== null, `disabled ${pattern}`).toBe(true);
-    }
-    await page.keyboard.press("Escape");
-
-    // Verify exact wording in Command Palette for remote thread actions (Delete, Archive, Mark done, Rename, Pin, Snooze, Fork).
-    await page.keyboard.press("ControlOrMeta+k");
-    const palette = page.getByTestId("command-palette");
-    await expect(palette).toBeVisible({ timeout: 10_000 });
-    const paletteInput = palette.locator("input").first();
-    for (const actionQuery of ["Delete", "Archive", "Mark done", "Rename", "Pin", "Snooze"]) {
-      await paletteInput.fill(actionQuery);
-      await expect(palette).toContainText(SUFFIX, { timeout: 10_000 });
+      await expect(item, `disabled ${pattern}`).toBeDisabled();
+      await expect(item, `wording ${pattern}`).toContainText(SUFFIX);
     }
     await page.keyboard.press("Escape");
     steps.threadActionMenu = "PASS";
 
-    // 8. Verify localHost wire refuses terminal_open naming foreign remoteThreadId.
+    // 8. Verify localHost wire refuses terminal_list naming foreign remoteThreadId (thread_not_found).
     const checkWire = await openWire(localHost);
     try {
       const termRefusal = await checkWire.sendCommand({
-        type: "terminal_open",
+        type: "terminal_list",
         threadId: remoteThreadId,
-        cwd: sentinelRepo,
       });
       expect(termRefusal.ok).toBe(false);
     } finally {
