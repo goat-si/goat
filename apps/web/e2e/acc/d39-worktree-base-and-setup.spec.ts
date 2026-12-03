@@ -278,7 +278,9 @@ test("D39b unapproved runOnWorktreeCreate script: refusal card, Start without se
     git("add", ".");
     git("commit", "-m", "Initial commit without goat.json");
 
-    host = await startRealHost("D39b");
+    host = await startRealHost("D39b", {
+      extraEnv: { GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST: "1" },
+    });
     await openThreadsMode(page, host);
     await addProjectViaUi(page, project);
     await selectModelAndEffort(page, /GPT-6\.1 Terra|gpt-6\.1-terra/i, "low");
@@ -584,7 +586,9 @@ test("D39b-binding-and-redaction stale refusal binding after script change and s
     git5("add", ".");
     git5("commit", "-m", "Initial commit without goat.json");
 
-    host = await startRealHost("D39b-bind");
+    host = await startRealHost("D39b-bind", {
+      extraEnv: { GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST: "1" },
+    });
     await openThreadsMode(page, host);
     await addProjectViaUi(page, project5);
     await selectModelAndEffort(page, /GPT-6\.1 Terra|gpt-6\.1-terra/i, "low");

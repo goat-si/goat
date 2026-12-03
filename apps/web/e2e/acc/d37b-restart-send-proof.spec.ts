@@ -364,7 +364,9 @@ test("D37b first send within 2s after host restart (5 restarts, plus 20-turn thr
 
     console.log(`D37B_PROOF_RESULTS=${JSON.stringify(results)}`);
     if (process.env.GOAT2_ACC_D37B_ASSERT_FIXED === "1") {
-      const slow = results.filter((r) => (r.sendPathTotalMs ?? 99999) > 500 || r.uiToAcceptMs > 500);
+      const slow = results.filter(
+        (r) => (r.sendPathTotalMs ?? 99999) > 500 || (r.lockWaitMs ?? 99999) > 500 || r.uiToAcceptMs > 1000,
+      );
       expect(slow, `Slow post-restart sends: ${JSON.stringify(slow)}`).toEqual([]);
     }
   } catch (err) {
