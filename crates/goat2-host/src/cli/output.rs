@@ -23,11 +23,21 @@ pub fn format_outcome(
     }
 }
 
+fn redact_output_text(text: &str) -> String {
+    let redacted = crate::secrets::redact::redact_text(text);
+    crate::auth::client_tokens::redact_client_tokens(&redacted)
+}
+
+fn redact_output_value(value: &mut Value) {
+    crate::control::redact_value(value, &[]);
+    crate::auth::client_tokens::redact_client_tokens_value(value);
+}
+
 fn format_json(outcome: &CliOutcome) -> CliOutput {
     let mut payload = match outcome {
         CliOutcome::Applied(value) => {
             let mut redacted = value.clone();
-            crate::control::redact_value(&mut redacted, &[]);
+            redact_output_value(&mut redacted);
             match redacted {
                 Value::Object(entries) => {
                     let mut map = Map::with_capacity(entries.len() + 1);
@@ -58,22 +68,22 @@ fn format_json(outcome: &CliOutcome) -> CliOutput {
             if let Some(id) = handoff_id {
                 map.insert(
                     "handoffId".to_owned(),
-                    Value::String(crate::secrets::redact::redact_text(id)),
+                    Value::String(redact_output_text(id)),
                 );
             }
             map.insert(
                 "message".to_owned(),
-                Value::String(crate::secrets::redact::redact_text(message)),
+                Value::String(redact_output_text(message)),
             );
             if let Some(mut extra) = details.clone() {
-                crate::control::redact_value(&mut extra, &[]);
+                redact_output_value(&mut extra);
                 map.insert("details".to_owned(), extra);
             }
             Value::Object(map)
         }
         CliOutcome::Exited { payload, .. } => {
             let mut redacted = payload.clone();
-            crate::control::redact_value(&mut redacted, &[]);
+            redact_output_value(&mut redacted);
             let timed_out = redacted
                 .get("timedOut")
                 .and_then(Value::as_bool)
@@ -104,12 +114,12 @@ fn format_json(outcome: &CliOutcome) -> CliOutput {
         }
         CliOutcome::Error { code, message } => json!({
             "status": "error",
-            "code": crate::secrets::redact::redact_text(code),
-            "message": crate::secrets::redact::redact_text(message),
+            "code": redact_output_text(code),
+            "message": redact_output_text(message),
         }),
     };
 
-    crate::control::redact_value(&mut payload, &[]);
+    redact_output_value(&mut payload);
     let rendered = serde_json::to_string(&payload).unwrap_or_else(|_| {
         r#"{"status":"error","code":"format_error","message":"failed to serialize output"}"#
             .to_owned()
@@ -126,10 +136,10 @@ fn format_human(outcome: &CliOutcome, command: Option<&CliCommand>) -> CliOutput
     match outcome {
         CliOutcome::Applied(value) => {
             let mut redacted = value.clone();
-            crate::control::redact_value(&mut redacted, &[]);
+            redact_output_value(&mut redacted);
             let raw = render_applied_human(&redacted, command);
             CliOutput {
-                stdout: crate::secrets::redact::redact_text(&raw),
+                stdout: redact_output_text(&raw),
                 stderr: String::new(),
                 exit_code: EXIT_OK,
             }
@@ -144,18 +154,18 @@ fn format_human(outcome: &CliOutcome, command: Option<&CliCommand>) -> CliOutput
                 text.push_str(&format!("\nHandoff ID: {id}"));
             }
             CliOutput {
-                stdout: crate::secrets::redact::redact_text(&text),
+                stdout: redact_output_text(&text),
                 stderr: String::new(),
                 exit_code: EXIT_NEEDS_APPROVAL,
             }
         }
         CliOutcome::Exited { exit_code, payload } => {
             let mut redacted = payload.clone();
-            crate::control::redact_value(&mut redacted, &[]);
+            redact_output_value(&mut redacted);
             let (stdout, stderr) = render_slot_human(&redacted);
             CliOutput {
-                stdout: crate::secrets::redact::redact_text(&stdout),
-                stderr: crate::secrets::redact::redact_text(&stderr),
+                stdout: redact_output_text(&stdout),
+                stderr: redact_output_text(&stderr),
                 exit_code: *exit_code,
             }
         }
@@ -163,7 +173,7 @@ fn format_human(outcome: &CliOutcome, command: Option<&CliCommand>) -> CliOutput
             let text = format!("error[{code}]: {message}");
             CliOutput {
                 stdout: String::new(),
-                stderr: crate::secrets::redact::redact_text(&text),
+                stderr: redact_output_text(&text),
                 exit_code: EXIT_ERROR,
             }
         }
@@ -468,7 +478,7 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
                 return rendered;
             }
         }
-        Some(CliCommand::Help) | None => {}
+        Some(CliCommand::Help | CliCommand::Auth(_)) | None => {}
     }
 
     serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())

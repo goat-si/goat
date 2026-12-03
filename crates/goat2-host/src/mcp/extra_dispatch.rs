@@ -9772,6 +9772,7 @@ mod tests {
             driver_kind: Some("codex".to_owned()),
             provider_instance_id: Some("codex".to_owned()),
             code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
+            client: None,
         };
         let result = service.call(&breaker, grant, "html.preview", json!({"width":320,"html":"<!doctype html><style>html,body{height:400px;margin:0}h1{margin:0}</style><h1>HTML preview</h1><script>console.log('preview ok')</script>"})).await;
         match result {
@@ -10179,6 +10180,7 @@ mod tests {
             driver_kind: Some("codex".to_owned()),
             provider_instance_id: Some("codex".to_owned()),
             code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
+            client: None,
         };
 
         // 1) Common MCP dispatch (`Service::call`) refuses terminal, screen.run (screen.tab()),

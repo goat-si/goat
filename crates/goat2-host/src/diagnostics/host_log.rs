@@ -211,10 +211,15 @@ impl HostLogWriter {
         message: impl AsRef<str>,
         fields: Option<Value>,
     ) {
-        let redacted_category = goat2_secret_redaction::redact_text(category.as_ref());
-        let redacted_message = goat2_secret_redaction::redact_text(message.as_ref());
+        let redacted_category = crate::auth::client_tokens::redact_client_tokens(
+            &goat2_secret_redaction::redact_text(category.as_ref()),
+        );
+        let redacted_message = crate::auth::client_tokens::redact_client_tokens(
+            &goat2_secret_redaction::redact_text(message.as_ref()),
+        );
         let redacted_fields = fields.map(|mut value| {
             goat2_secret_redaction::redact_json_credentials(&mut value);
+            crate::auth::client_tokens::redact_client_tokens_value(&mut value);
             value
         });
 

@@ -69,6 +69,17 @@ impl Drop for CloseSecretOnDrop<'_> {
     }
 }
 
+/// Return the active external MCP client grant when both the `ACTIVE_OUTSIDE_CLIENT` task-local
+/// is set and `caller.thread_id` matches `client:<token_id>` (defense in depth).
+pub(crate) fn outside_client_for_caller(caller: &Caller) -> Option<crate::auth::ClientTokenGrant> {
+    let client = crate::auth::active_outside_client()?;
+    if caller.thread_id.as_str() == format!("client:{}", client.token_id) {
+        Some(client)
+    } else {
+        None
+    }
+}
+
 fn caller_bot_memory_scope(host: &Host, caller: &Caller) -> crate::memory::access::BotMemoryScope {
     let Some(card) = host.inner.store.card(&caller.thread_id) else {
         // Fail closed if a Bot/Worker caller's card cannot be loaded.
@@ -544,6 +555,16 @@ impl Host {
     ) -> Result<tokio::sync::OwnedMutexGuard<()>, Box<SurfaceResult>> {
         // Held through the commit: the actor ends the run under the same lock.
         let guard = self.fence_lock(&caller.thread_id).lock_owned().await;
+        if let Some(client) = outside_client_for_caller(caller) {
+            if !self.inner.client_tokens.is_active(&client.token_id) {
+                return Err(Box::new(err(
+                    ErrorCode::Unauthenticated,
+                    "token_revoked",
+                    "This GOAT MCP client token has been revoked or expired.",
+                )));
+            }
+            return Ok(guard);
+        }
         let active = self
             .runtime_of(&caller.thread_id)
             .and_then(|rt| rt.active_run);
@@ -779,6 +800,9 @@ impl Host {
                 format!("no thread {target}"),
             ))
         })?;
+        if outside_client_for_caller(caller).is_some() {
+            return Ok(card);
+        }
         if !self.is_owned_child_or_launch(&caller.thread_id, &card) {
             return Err(Box::new(err(
                 ErrorCode::PermissionDenied,
@@ -822,10 +846,201 @@ impl Host {
             | In::Unarchive { thread_id, .. }
             | In::MarkUnread { thread_id, .. } => thread_id.as_ref(),
         };
+        if let Some(client) = outside_client_for_caller(caller) {
+            let Some(id) = target else {
+                return Err(Box::new(err(
+                    ErrorCode::InvalidRequest,
+                    "target_required",
+                    "Pass threadId: this MCP client is not running inside a GOAT thread.",
+                )));
+            };
+            let card = self.inner.store.card(id).ok_or_else(|| {
+                Box::new(err(
+                    ErrorCode::NotFound,
+                    "thread_not_found",
+                    format!("no thread {id}"),
+                ))
+            })?;
+            if client.runtime_mode_ceiling().is_none_or(|ceiling| {
+                crate::bot::routing::exceeds(&ceiling, &card.engine.runtime_mode)
+            }) {
+                return Err(Box::new(SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "runtime_mode_escalation_denied",
+                    format!(
+                        "Thread {} runs in {} mode, above this client token's {} mode.",
+                        card.id,
+                        card.engine.runtime_mode.as_str(),
+                        client.mode.as_str()
+                    ),
+                    false,
+                )));
+            }
+            return Ok((card.id, false));
+        }
         match target {
             None => Ok((caller.thread_id.clone(), true)),
             Some(id) if *id == caller.thread_id => Ok((id.clone(), true)),
             Some(id) => self.own_child(caller, id).map(|card| (card.id, false)),
+        }
+    }
+
+    /// Atomically applies an outside client's `pin` / `unpin` / `archive` / `unarchive` action
+    /// under the target thread's card write lock (`append_decided`) so a concurrent runtime-mode
+    /// raise can never race past the client's ceiling.
+    fn apply_outside_client_organize(
+        &self,
+        id: &ThreadId,
+        action: goat2_contracts::ThreadOrganizeInput,
+        ceiling: &goat2_contracts::RuntimeMode,
+    ) -> SurfaceResult {
+        use goat2_contracts::ThreadOrganizeInput as In;
+        let is_unarchive = matches!(action, In::Unarchive { .. });
+        if is_unarchive
+            && crate::bot::registry::bot_of_thread(self, id)
+                .is_some_and(|b| b.archived_at.is_some())
+        {
+            return err(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "restore the bot before unarchiving its session thread",
+            );
+        }
+        let mut refused: Option<SurfaceResult> = None;
+        let mut noop = false;
+        let mut archive_side_chats: Option<(bool, Option<String>)> = None;
+        let written = self.append_decided(id, |card| {
+            if crate::bot::routing::exceeds(ceiling, &card.engine.runtime_mode) {
+                refused = Some(SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "runtime_mode_escalation_denied",
+                    format!(
+                        "Thread {} runs in {} mode, above caller ceiling {}.",
+                        card.id,
+                        card.engine.runtime_mode.as_str(),
+                        ceiling.as_str()
+                    ),
+                    false,
+                ));
+                return Vec::new();
+            }
+            match &action {
+                In::Pin { .. } => {
+                    if card.archived_at.is_some() {
+                        refused = Some(err(
+                            ErrorCode::InvalidRequest,
+                            "invalid_request",
+                            format!("Thread {} is archived.", card.id),
+                        ));
+                        return Vec::new();
+                    }
+                    match crate::thread_actions::pin_change(
+                        card,
+                        None,
+                        crate::thread_actions::now_ms(),
+                    ) {
+                        Some(change) => vec![LogEvent::ThreadChanged(Box::new(change))],
+                        None => {
+                            noop = true;
+                            Vec::new()
+                        }
+                    }
+                }
+                In::Unpin { .. } => {
+                    if card.pinned_at.is_none() && card.pin_order_key.is_none() {
+                        noop = true;
+                        return Vec::new();
+                    }
+                    vec![LogEvent::ThreadChanged(Box::new(
+                        goat2_contracts::ThreadChanged {
+                            pinned_at: Some(None),
+                            pin_order_key: Some(None),
+                            ..Default::default()
+                        },
+                    ))]
+                }
+                In::Archive { .. } | In::Unarchive { .. } => {
+                    let archived = matches!(action, In::Archive { .. });
+                    if card.archived_at.is_some() == archived {
+                        noop = true;
+                        return Vec::new();
+                    }
+                    let stamp = if archived {
+                        if card.side_chat_of.is_some() {
+                            Some(crate::util::now_rfc3339())
+                        } else {
+                            let at = chrono::Utc::now()
+                                .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+                            archive_side_chats = Some((true, Some(at.clone())));
+                            Some(at)
+                        }
+                    } else {
+                        if card.side_chat_of.is_none() {
+                            archive_side_chats = Some((false, card.archived_at.clone()));
+                        }
+                        None
+                    };
+                    vec![LogEvent::ThreadChanged(Box::new(
+                        goat2_contracts::ThreadChanged {
+                            archived_at: Some(stamp),
+                            ..Default::default()
+                        },
+                    ))]
+                }
+                _ => unreachable!(
+                    "only Pin/Unpin/Archive/Unarchive reach apply_outside_client_organize"
+                ),
+            }
+        });
+        if let Some(error) = refused {
+            return error;
+        }
+        if let Err(error) = written {
+            return internal(error);
+        }
+        if !noop && let Some((archived, stamp)) = archive_side_chats {
+            let sides: Vec<ThreadCard> = self
+                .inner
+                .store
+                .cards()
+                .into_iter()
+                .filter(|side| side.side_chat_of.as_ref() == Some(id))
+                .collect();
+            if archived {
+                if let Some(at) = stamp {
+                    for side in sides {
+                        if side.archived_at.is_none() {
+                            let _ = self.append(
+                                &side.id,
+                                vec![LogEvent::ThreadChanged(Box::new(
+                                    goat2_contracts::ThreadChanged {
+                                        archived_at: Some(Some(at.clone())),
+                                        ..Default::default()
+                                    },
+                                ))],
+                            );
+                        }
+                    }
+                }
+            } else if let Some(at) = stamp {
+                for side in sides {
+                    if side.archived_at.as_ref() == Some(&at) {
+                        let _ = self.append(
+                            &side.id,
+                            vec![LogEvent::ThreadChanged(Box::new(
+                                goat2_contracts::ThreadChanged {
+                                    archived_at: Some(None),
+                                    ..Default::default()
+                                },
+                            ))],
+                        );
+                    }
+                }
+            }
+        }
+        match self.inner.store.card(id) {
+            Some(card) => SurfaceResult::ok(json!({ "sequence": card.applied_seq })),
+            None => err(ErrorCode::NotFound, "thread_not_found", "thread not found"),
         }
     }
 
@@ -843,6 +1058,9 @@ impl Host {
         use std::path::{Path, PathBuf};
         let mut ctx = crate::worktree::inventory::host_context(self)
             .map_err(|error| Box::new(inventory_error(error)))?;
+        if outside_client_for_caller(caller).is_some() {
+            return Ok(ctx);
+        }
         let cards = self.inner.store.cards();
         let mut own: Vec<goat2_contracts::ProjectId> = Vec::new();
         for card in &cards {
@@ -927,6 +1145,60 @@ impl Host {
         thread: Option<&ThreadId>,
         project: Option<&goat2_contracts::ProjectId>,
     ) -> Result<(String, Vec<std::path::PathBuf>), Box<SurfaceResult>> {
+        if outside_client_for_caller(caller).is_some() {
+            let mut known: Vec<std::path::PathBuf> = self
+                .inner
+                .store
+                .cards()
+                .into_iter()
+                .filter(|card| card.kind == ThreadKind::User || card.workspace.is_some())
+                .filter_map(|card| {
+                    crate::worktree::wiring::resolve_existing_thread_cwd(&card)
+                        .ok()
+                        .filter(|p| !p.trim().is_empty())
+                })
+                .map(std::path::PathBuf::from)
+                .collect();
+            let root = if let Some(project) = project {
+                let projects = self.inner.projects.as_ref().map_err(|_| {
+                    Box::new(err(
+                        ErrorCode::Unavailable,
+                        "projects_unavailable",
+                        "Projects service unavailable",
+                    ))
+                })?;
+                let project = projects.get(project, false).ok_or_else(|| {
+                    Box::new(err(ErrorCode::NotFound, "not_found", "Project not found"))
+                })?;
+                let root = project.workspace_root.as_str().to_owned();
+                known.push(root.clone().into());
+                root
+            } else if let Some(tid) = thread {
+                let card = self.inner.store.card(tid).ok_or_else(|| {
+                    Box::new(err(
+                        ErrorCode::NotFound,
+                        "thread_not_found",
+                        format!("no thread {tid}"),
+                    ))
+                })?;
+                if card.workspace.is_some() || card.kind == ThreadKind::User {
+                    card.resolved_cwd().to_owned()
+                } else {
+                    return Err(Box::new(err(
+                        ErrorCode::FailedPrecondition,
+                        "workspace_unavailable",
+                        "Thread has no workspace",
+                    )));
+                }
+            } else {
+                return Err(Box::new(err(
+                    ErrorCode::InvalidRequest,
+                    "target_required",
+                    "Pass projectId or threadId: this MCP client is not running inside a GOAT thread.",
+                )));
+            };
+            return Ok((root, known));
+        }
         let caller_card = self.inner.store.card(&caller.thread_id).ok_or_else(|| {
             Box::new(err(
                 ErrorCode::NotFound,
@@ -2406,17 +2678,33 @@ impl McpHost for Host {
     ) -> SurfaceResult {
         // Only the caller's own thread or its own child (as workspace_root and thread.read):
         // another thread is refused before its card, project or worktree is read or git runs.
-        let card = match args.thread_id.as_ref() {
-            Some(id) if id != &caller.thread_id => match self.own_child(caller, id) {
-                Ok(card) => card,
-                Err(refusal) => return *refusal,
-            },
-            _ => match self.inner.store.card(&caller.thread_id) {
+        let card = if outside_client_for_caller(caller).is_some() {
+            let Some(id) = args.thread_id.as_ref() else {
+                return err(
+                    ErrorCode::InvalidRequest,
+                    "target_required",
+                    "Pass threadId: this MCP client is not running inside a GOAT thread.",
+                );
+            };
+            match self.inner.store.card(id) {
                 Some(card) => card,
                 None => {
                     return err(ErrorCode::NotFound, "thread_not_found", "Thread not found");
                 }
-            },
+            }
+        } else {
+            match args.thread_id.as_ref() {
+                Some(id) if id != &caller.thread_id => match self.own_child(caller, id) {
+                    Ok(card) => card,
+                    Err(refusal) => return *refusal,
+                },
+                _ => match self.inner.store.card(&caller.thread_id) {
+                    Some(card) => card,
+                    None => {
+                        return err(ErrorCode::NotFound, "thread_not_found", "Thread not found");
+                    }
+                },
+            }
         };
         let Some(project_id) = card.project_id.as_ref() else {
             return err(
@@ -3724,18 +4012,44 @@ impl McpHost for Host {
     }
 
     fn grant(&self, token: &str) -> Option<McpGrant> {
-        let tokens = self.inner.tokens.lock().expect("tokens");
-        // Scan all registered tokens without short-circuiting so map position does not leak via timing.
-        let mut matched: Option<McpGrant> = None;
-        for (expected, grant) in tokens.iter() {
-            if crate::util::token_eq(token, expected) {
-                matched = Some(grant.clone());
+        let matched = {
+            let tokens = self.inner.tokens.lock().expect("tokens");
+            // Scan all registered tokens without short-circuiting so map position does not leak via timing.
+            let mut matched: Option<McpGrant> = None;
+            for (expected, grant) in tokens.iter() {
+                if crate::util::token_eq(token, expected) {
+                    matched = Some(grant.clone());
+                }
             }
+            matched
+        };
+        if matched.is_some() {
+            return matched;
         }
-        matched
+        if let Some(client_grant) = self.inner.client_tokens.verify(token) {
+            self.inner.client_tokens.mark_used(&client_grant.token_id);
+            return Some(McpGrant::outside_client(client_grant));
+        }
+        None
     }
 
     async fn caller(&self, grant: &McpGrant) -> Result<Caller, SurfaceError> {
+        if let Some(client) = &grant.client {
+            if !self.inner.client_tokens.is_active(&client.token_id) {
+                return Err(SurfaceError::new(
+                    ErrorCode::Unauthenticated,
+                    "token_revoked",
+                    "This GOAT MCP client token has been revoked or expired.",
+                    false,
+                ));
+            }
+            return Ok(Caller {
+                thread_id: ThreadId::from(format!("client:{}", client.token_id)),
+                run_id: goat2_contracts::RunId::from("client:none"),
+                process_generation: 0,
+                kind: ThreadKind::User,
+            });
+        }
         if grant.host_generation != self.inner.opts.host_generation {
             return Err(SurfaceError::new(
                 ErrorCode::Unauthenticated,
@@ -3783,6 +4097,9 @@ impl McpHost for Host {
     }
 
     async fn is_plan_mode(&self, caller: &Caller) -> bool {
+        if outside_client_for_caller(caller).is_some() {
+            return false;
+        }
         self.inner
             .store
             .card(&caller.thread_id)
@@ -3790,6 +4107,9 @@ impl McpHost for Host {
     }
 
     async fn caller_in_plan_mode(&self, caller: &Caller) -> bool {
+        if outside_client_for_caller(caller).is_some() {
+            return false;
+        }
         self.is_thread_in_plan_mode(&caller.thread_id)
     }
 
@@ -4223,6 +4543,24 @@ impl McpHost for Host {
             Ok(c) => c,
             Err(e) => return *e,
         };
+        let outside_client = outside_client_for_caller(caller);
+        if let Some(ref client) = outside_client
+            && client.runtime_mode_ceiling().is_none_or(|ceiling| {
+                crate::bot::routing::exceeds(&ceiling, &child.engine.runtime_mode)
+            })
+        {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "runtime_mode_escalation_denied",
+                format!(
+                    "Thread {} runs in {} mode, above this client token's {} mode.",
+                    child.id,
+                    child.engine.runtime_mode.as_str(),
+                    client.mode.as_str()
+                ),
+                false,
+            );
+        }
         if crate::bot::registry::bot_of_thread(self, &child.id)
             .is_some_and(|b| b.archived_at.is_some())
         {
@@ -4243,6 +4581,27 @@ impl McpHost for Host {
             Ok(guard) => guard,
             Err(e) => return *e,
         };
+        if let Some(ref client) = outside_client {
+            let fresh_child = match self.own_child_or_launch(caller, &args.thread_id) {
+                Ok(c) => c,
+                Err(e) => return *e,
+            };
+            if client.runtime_mode_ceiling().is_none_or(|ceiling| {
+                crate::bot::routing::exceeds(&ceiling, &fresh_child.engine.runtime_mode)
+            }) {
+                return SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "runtime_mode_escalation_denied",
+                    format!(
+                        "Thread {} runs in {} mode, above this client token's {} mode.",
+                        fresh_child.id,
+                        fresh_child.engine.runtime_mode.as_str(),
+                        client.mode.as_str()
+                    ),
+                    false,
+                );
+            }
+        }
         // Keyed per (parent thread, key): a retry after a lost reply or a host restart finds the
         // input it already made.
         let key = args
@@ -4265,7 +4624,7 @@ impl McpHost for Host {
             }));
         }
         let child_busy = self.runtime_of(&child.id).is_some_and(|rt| rt.busy);
-        let _reservation = if child_busy {
+        let _reservation = if child_busy || outside_client.is_some() {
             None
         } else {
             match self.reserve_child(&caller.thread_id) {
@@ -4282,7 +4641,10 @@ impl McpHost for Host {
         };
         // Register a new round before admitting its input; a retry sees the parent's folded
         // registration if a crash interrupts admission.
-        if !child_busy && let Some(parent) = &child.parent {
+        if !child_busy
+            && let Some(parent) = &child.parent
+            && parent.thread_id == caller.thread_id
+        {
             let _registration = self
                 .inner
                 .child_registrations
@@ -4335,12 +4697,13 @@ impl McpHost for Host {
                 }
             }
         }
-        if self
-            .inner
-            .scheduled_tasks
-            .is_scheduled_task_origin(self, &caller.thread_id, &caller.run_id)
-            .await
-            .unwrap_or(false)
+        if outside_client.is_none()
+            && self
+                .inner
+                .scheduled_tasks
+                .is_scheduled_task_origin(self, &caller.thread_id, &caller.run_id)
+                .await
+                .unwrap_or(false)
         {
             self.inner
                 .scheduled_tasks
@@ -4351,7 +4714,11 @@ impl McpHost for Host {
             caller_run: None,
             from: InputSource::System,
             created_by: Some(goat2_contracts::Actor::Agent),
-            sender_thread_id: Some(caller.thread_id.clone()),
+            sender_thread_id: if outside_client.is_some() {
+                None
+            } else {
+                Some(caller.thread_id.clone())
+            },
             creation_source: Some(goat2_contracts::CreationSource::Mcp),
             kind: None,
             source: None,
@@ -4363,7 +4730,23 @@ impl McpHost for Host {
             client_request_id: key
                 .unwrap_or_else(|| format!("mcp:{}:send:{}", caller.thread_id, new_id("call"))),
         };
-        match ask(self, &child.id, |tx| Msg::Input(input, tx)).await {
+        let admit = if let Some(ref client) = outside_client {
+            let Some(ceiling) = client.runtime_mode_ceiling() else {
+                return SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "capability_denied",
+                    "This tool changes the environment, and this MCP client was approved for read-only access.",
+                    false,
+                );
+            };
+            ask(self, &child.id, |tx| {
+                Msg::InputWithCeiling(input, ceiling, tx)
+            })
+            .await
+        } else {
+            ask(self, &child.id, |tx| Msg::Input(input, tx)).await
+        };
+        match admit {
             Ok(InputAck { input_id, run_id }) => SurfaceResult::ok(json!({
                 "threadId": child.id,
                 "inputId": input_id,
@@ -4371,6 +4754,14 @@ impl McpHost for Host {
                 "steeredInto": run_id,
                 "runId": run_id,
             })),
+            Err(r) if r.code == crate::api::Reason::RuntimeModeEscalationDenied => {
+                SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "runtime_mode_escalation_denied",
+                    r.message,
+                    false,
+                )
+            }
             Err(r) => err(ErrorCode::Conflict, "thread_not_sendable", r.message),
         }
     }
@@ -5023,12 +5414,30 @@ impl McpHost for Host {
         caller: &Caller,
         args: &crate::api::ThreadInterruptArgs,
     ) -> Result<(), SurfaceError> {
-        self.own_child_or_launch(caller, &args.thread_id)
-            .map(|_| ())
-            .map_err(|result| match *result {
-                SurfaceResult::Error { error } => error,
-                _ => unreachable!("ownership checks only return errors"),
+        let card =
+            self.own_child_or_launch(caller, &args.thread_id)
+                .map_err(|result| match *result {
+                    SurfaceResult::Error { error } => error,
+                    _ => unreachable!("ownership checks only return errors"),
+                })?;
+        if let Some(client) = outside_client_for_caller(caller)
+            && client.runtime_mode_ceiling().is_none_or(|ceiling| {
+                crate::bot::routing::exceeds(&ceiling, &card.engine.runtime_mode)
             })
+        {
+            return Err(SurfaceError::new(
+                ErrorCode::PermissionDenied,
+                "runtime_mode_escalation_denied",
+                format!(
+                    "Thread {} runs in {} mode, above this client token's {} mode.",
+                    card.id,
+                    card.engine.runtime_mode.as_str(),
+                    client.mode.as_str()
+                ),
+                false,
+            ));
+        }
+        Ok(())
     }
 
     async fn thread_interrupt(
@@ -5052,8 +5461,8 @@ impl McpHost for Host {
             Ok(guard) => guard,
             Err(e) => return *e,
         };
-        if let Err(e) = self.own_child_or_launch(caller, &args.thread_id) {
-            return *e;
+        if let Err(error) = self.authorize_thread_interrupt(caller, &args).await {
+            return error.into();
         }
         let id = args.thread_id.clone();
         let input = crate::api::InterruptArgs {
@@ -5068,7 +5477,21 @@ impl McpHost for Host {
                 &args.client_request_id,
             )),
         };
-        match self.interrupt_thread(input, false).await {
+        let interrupt_result = if let Some(client) = outside_client_for_caller(caller) {
+            let Some(ceiling) = client.runtime_mode_ceiling() else {
+                return SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "capability_denied",
+                    "This tool changes the environment, and this MCP client was approved for read-only access.",
+                    false,
+                );
+            };
+            self.interrupt_thread_with_ceiling(input, false, ceiling)
+                .await
+        } else {
+            self.interrupt_thread(input, false).await
+        };
+        match interrupt_result {
             // v1's result shape (entries/thread.ts thread.interrupt): stopCascade and
             // childrenStopped are echoed so v1 callers reading them keep working.
             Ok(outcome) => SurfaceResult::ok(json!({
@@ -6129,7 +6552,12 @@ impl McpHost for Host {
             Ok(guard) => guard,
             Err(e) => return *e,
         };
-        if !own && let Err(error) = self.own_child(caller, &id) {
+        let outside_client = outside_client_for_caller(caller);
+        if outside_client.is_some() {
+            if let Err(error) = self.organize_target(caller, &args) {
+                return *error;
+            }
+        } else if !own && let Err(error) = self.own_child(caller, &id) {
             return *error;
         }
         // The caller's own actor takes this fence to end its run: waiting on that actor while
@@ -6185,6 +6613,17 @@ impl McpHost for Host {
                 );
             }
             other => {
+                if let Some(ref client) = outside_client {
+                    let Some(ceiling) = client.runtime_mode_ceiling() else {
+                        return SurfaceResult::err(
+                            ErrorCode::PermissionDenied,
+                            "capability_denied",
+                            "This tool changes the environment, and this MCP client was approved for read-only access.",
+                            false,
+                        );
+                    };
+                    return self.apply_outside_client_organize(&id, other, &ceiling);
+                }
                 let key = format!("mcp:{}:organize:{}", caller.thread_id, new_id("call"));
                 let frame = match other {
                     In::Pin { .. } => crate::api::Command::PinThread {
@@ -6217,7 +6656,20 @@ impl McpHost for Host {
                 };
             }
         };
-        match self.organize(&id, op).await {
+        let organized = if let Some(ref client) = outside_client {
+            let Some(ceiling) = client.runtime_mode_ceiling() else {
+                return SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "capability_denied",
+                    "This tool changes the environment, and this MCP client was approved for read-only access.",
+                    false,
+                );
+            };
+            self.organize_with_ceiling(&id, op, ceiling).await
+        } else {
+            self.organize(&id, op).await
+        };
+        match organized {
             Ok(card) => sequence(&card),
             Err(r) => refused(r),
         }
@@ -7729,6 +8181,9 @@ impl McpHost for Host {
     }
 
     async fn resolve_code_mode_exposed(&self, grant: &McpGrant) -> bool {
+        if grant.client.is_some() {
+            return false;
+        }
         let gate_reason = self.inner.sandbox_probe.gate_reason();
         self.inner
             .code_mode_probes
@@ -7771,6 +8226,9 @@ impl McpHost for Host {
         client_name: Option<&str>,
         has_native_code_mode: bool,
     ) {
+        if grant.client.is_some() {
+            return;
+        }
         self.inner.code_mode_probes.record_mcp_initialize(
             &grant.thread_id,
             grant.process_generation,
@@ -7808,7 +8266,8 @@ impl McpHost for Host {
 
     fn redact_text(&self, text: &str) -> String {
         let without_live = self.inner.approval_values.redact(text);
-        crate::secrets::redact::redact_text(&without_live)
+        let without_secrets = crate::secrets::redact::redact_text(&without_live);
+        crate::auth::redact_client_tokens(&without_secrets)
     }
 
     async fn record_code_cell_item(
@@ -13017,6 +13476,355 @@ mod mcp3b_contract_tests {
         let unique: BTreeSet<String> = visited.iter().cloned().collect();
         assert_eq!(visited.len(), unique.len(), "duplicate search hits");
         assert_eq!(unique, expected_ids, "missing search hits");
+
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn outside_client_send_organize_and_interrupt_serialize_with_target_mode_raise() {
+        use crate::core::actor::{Msg, NewInput};
+        use goat2_contracts::InputSource;
+
+        let (_dir, host, _parent_id, _parent_caller) = make_host();
+        let cwd = std::env::temp_dir().display().to_string();
+        let target = create_thread(
+            &host,
+            None,
+            NewThread {
+                project_id: None,
+                kind: ThreadKind::User,
+                side_chat_of: None,
+                title: "Target Thread".into(),
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                engine: EngineConfig {
+                    interaction_mode: None,
+                    provider_instance_id: "codex".into(),
+                    model_selection: goat2_contracts::ModelSelection {
+                        instance_id: "codex".into(),
+                        model: "gpt-test".into(),
+                        options: None,
+                    },
+                    runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
+                    cwd,
+                },
+            },
+        )
+        .expect("create target thread");
+
+        let ceiling = goat2_contracts::RuntimeMode::ApprovalRequired;
+        let selection = target.engine.model_selection.clone();
+
+        // Queue a SwitchProvider raising runtime_mode to FullAccess directly ahead of
+        // InputWithCeiling, OrganizeWithCeiling, and InterruptWithCeiling on the SAME target
+        // actor mailbox so the actor processes them back-to-back with zero sleep.
+        let (sw_tx, sw_rx) = tokio::sync::oneshot::channel();
+        let (in_tx, in_rx) = tokio::sync::oneshot::channel();
+        let (org_tx, org_rx) = tokio::sync::oneshot::channel();
+        let (int_tx, int_rx) = tokio::sync::oneshot::channel();
+
+        assert!(host.send(
+            &target.id,
+            Msg::SwitchProvider {
+                selection,
+                defer_if_busy: false,
+                runtime_mode: Some(goat2_contracts::RuntimeMode::FullAccess),
+                follow_up_mode: None,
+                reply: sw_tx,
+            },
+        ));
+        assert!(host.send(
+            &target.id,
+            Msg::InputWithCeiling(
+                NewInput {
+                    context_records: Vec::new(),
+                    caller_run: None,
+                    from: InputSource::System,
+                    created_by: Some(goat2_contracts::Actor::Agent),
+                    sender_thread_id: None,
+                    creation_source: Some(goat2_contracts::CreationSource::Mcp),
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    target_boundary: None,
+                    text: "should be refused after mode raise".into(),
+                    attachments: Vec::new(),
+                    mode: None,
+                    client_request_id: "race-send-1".into(),
+                },
+                ceiling.clone(),
+                in_tx,
+            ),
+        ));
+        assert!(host.send(
+            &target.id,
+            Msg::OrganizeWithCeiling(
+                crate::thread_actions::OrganizeOp::Settle {
+                    settled_at: None,
+                    expected_latest_run_id: None,
+                },
+                ceiling.clone(),
+                org_tx,
+            ),
+        ));
+        assert!(host.send(
+            &target.id,
+            Msg::InterruptWithCeiling {
+                run_id: None,
+                hold: false,
+                reason: Some("race interrupt".into()),
+                stopped_by: None,
+                ceiling: ceiling.clone(),
+                reply: int_tx,
+            },
+        ));
+
+        sw_rx.await.unwrap().expect("switch raised mode");
+        let send_err = in_rx.await.unwrap().expect_err("input must be refused");
+        assert_eq!(
+            send_err.code,
+            crate::api::Reason::RuntimeModeEscalationDenied
+        );
+        let org_err = org_rx.await.unwrap().expect_err("organize must be refused");
+        assert_eq!(
+            org_err.code,
+            crate::api::Reason::RuntimeModeEscalationDenied
+        );
+        let int_err = int_rx
+            .await
+            .unwrap()
+            .expect_err("interrupt must be refused");
+        assert_eq!(
+            int_err.code,
+            crate::api::Reason::RuntimeModeEscalationDenied
+        );
+
+        // Pin/Archive atomic write-lock path also refuses after mode raise.
+        let pin_res = host.apply_outside_client_organize(
+            &target.id,
+            goat2_contracts::ThreadOrganizeInput::Pin {
+                thread_id: Some(target.id.clone()),
+                client_request_id: None,
+            },
+            &ceiling,
+        );
+        match pin_res {
+            SurfaceResult::Error { error } => {
+                assert_eq!(error.code, ErrorCode::PermissionDenied);
+                assert_eq!(error.reason, "runtime_mode_escalation_denied");
+            }
+            other => panic!("expected runtime_mode_escalation_denied, got {other:?}"),
+        }
+
+        // Verify zero InputAccepted or pin/settle events landed in the target thread log.
+        let lines = host.inner.store.read_after(&target.id, 0).unwrap();
+        assert!(
+            !lines
+                .iter()
+                .any(|l| matches!(l.event, LogEvent::InputAccepted(_))),
+            "no input may be admitted after runtime mode raise"
+        );
+        let final_card = host.inner.store.card(&target.id).unwrap();
+        assert_eq!(
+            final_card.engine.runtime_mode,
+            goat2_contracts::RuntimeMode::FullAccess
+        );
+        assert!(final_card.pinned_at.is_none());
+        assert!(final_card.settled_at.is_none());
+
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn outside_client_interrupt_serializes_with_change_thread_and_fence_await() {
+        use crate::api::WsHost;
+        use crate::core::actor::{Msg, NewInput};
+        use crate::engine::fake::{FakeCall, FakeEngine, FakeScript};
+        use goat2_contracts::{InputSource, RuntimeMode};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store: Arc<dyn ThreadStore> =
+            Arc::new(LaneAStore::open(dir.path()).expect("open store").0);
+        let opts = HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "ui-token".into(),
+            dir.path().display().to_string(),
+        );
+        let fake = Arc::new(FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        }));
+        let stall = StallRecorder::open(dir.path()).unwrap();
+        let host = Host::open(opts, store, fake.clone(), stall).unwrap();
+
+        let make_running_thread = |title: &str| {
+            create_thread(
+                &host,
+                None,
+                NewThread {
+                    project_id: None,
+                    kind: ThreadKind::User,
+                    side_chat_of: None,
+                    title: title.into(),
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    engine: EngineConfig {
+                        interaction_mode: None,
+                        provider_instance_id: "codex".into(),
+                        model_selection: goat2_contracts::ModelSelection {
+                            instance_id: "codex".into(),
+                            model: "gpt-test".into(),
+                            options: None,
+                        },
+                        runtime_mode: RuntimeMode::ApprovalRequired,
+                        cwd: dir.path().display().to_string(),
+                    },
+                },
+            )
+            .expect("create target thread")
+        };
+
+        let start_run = |tid: ThreadId, req_id: &str| {
+            let h = host.clone();
+            let req = req_id.to_owned();
+            async move {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                assert!(h.send(
+                    &tid,
+                    Msg::Input(
+                        NewInput {
+                            context_records: Vec::new(),
+                            caller_run: None,
+                            from: InputSource::User,
+                            created_by: None,
+                            sender_thread_id: None,
+                            creation_source: None,
+                            kind: None,
+                            source: None,
+                            request_hash: None,
+                            target_boundary: None,
+                            text: "start active turn".into(),
+                            attachments: Vec::new(),
+                            mode: None,
+                            client_request_id: req,
+                        },
+                        tx,
+                    ),
+                ));
+                rx.await.unwrap().expect("input accepted");
+                tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    loop {
+                        if h.runtime_of(&tid).is_some_and(|rt| rt.active_run.is_some()) {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .expect("turn became active");
+            }
+        };
+
+        // 1. Direct `Command::ChangeThread` raising runtime_mode to FullAccess serializes through
+        //    the target thread actor (`Msg::ChangeThread`), so an outside-client interrupt with
+        //    ApprovalRequired ceiling is refused and leaves the active run untouched.
+        let t_cmd = make_running_thread("ChangeThread Interrupt Target");
+        start_run(t_cmd.id.clone(), "int-race-cmd-start").await;
+
+        let change_cmd: crate::api::Command = serde_json::from_value(serde_json::json!({
+            "type": "change_thread",
+            "reqId": "req-raise",
+            "clientRequestId": "raise-mode-cmd-1",
+            "threadId": t_cmd.id,
+            "runtimeMode": "full-access"
+        }))
+        .unwrap();
+        host.command(change_cmd)
+            .await
+            .expect("change_thread raised mode");
+
+        let err = host
+            .interrupt_thread_with_ceiling(
+                crate::api::InterruptArgs {
+                    thread_id: t_cmd.id.clone(),
+                    run_id: None,
+                    reason: Some("should be refused after ChangeThread".into()),
+                    stop_cascade: false,
+                    stopped_by: None,
+                    client_request_id: None,
+                },
+                false,
+                RuntimeMode::ApprovalRequired,
+            )
+            .await
+            .expect_err("interrupt must be refused after ChangeThread mode raise");
+        assert_eq!(err.code, crate::api::Reason::RuntimeModeEscalationDenied);
+        assert!(!host.runtime_of(&t_cmd.id).unwrap().stopping);
+        assert!(host.runtime_of(&t_cmd.id).unwrap().active_run.is_some());
+
+        // 2. Race across `fence.lock_owned().await` inside `interrupt_with_ceiling`: hold the
+        //    screen fence while `InterruptWithCeiling` enters while mode is ApprovalRequired,
+        //    raise runtime_mode via store append before releasing the fence, and verify the
+        //    post-await ceiling check refuses BEFORE setting `stopping` or interrupting the run.
+        let t_fence = make_running_thread("Fence Await Interrupt Target");
+        start_run(t_fence.id.clone(), "int-race-fence-start").await;
+
+        let fence = host.fence_lock(&t_fence.id);
+        let fence_guard = fence.lock_owned().await;
+
+        let (int_tx, int_rx) = tokio::sync::oneshot::channel();
+        assert!(host.send(
+            &t_fence.id,
+            Msg::InterruptWithCeiling {
+                run_id: None,
+                hold: false,
+                reason: Some("race across fence await".into()),
+                stopped_by: None,
+                ceiling: RuntimeMode::ApprovalRequired,
+                reply: int_tx,
+            },
+        ));
+        // Let the actor dequeue InterruptWithCeiling and park on `fence.lock_owned().await`.
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        // Raise mode while the interrupt is parked on the fence lock.
+        host.append(
+            &t_fence.id,
+            vec![LogEvent::ThreadChanged(Box::new(
+                goat2_contracts::ThreadChanged {
+                    runtime_mode: Some(RuntimeMode::FullAccess),
+                    ..Default::default()
+                },
+            ))],
+        )
+        .expect("raise mode during fence await");
+        drop(fence_guard);
+
+        let err = int_rx
+            .await
+            .unwrap()
+            .expect_err("post-await ceiling check must refuse interrupt");
+        assert_eq!(err.code, crate::api::Reason::RuntimeModeEscalationDenied);
+        assert!(
+            !host.runtime_of(&t_fence.id).unwrap().stopping,
+            "refused interrupt must not set runtime stopping flag"
+        );
+        assert!(
+            host.runtime_of(&t_fence.id).unwrap().active_run.is_some(),
+            "refused interrupt must not terminate the active run"
+        );
+        assert!(
+            !fake.calls().iter().any(|call| matches!(
+                call,
+                FakeCall::Interrupt { thread_id, .. }
+                    if *thread_id == t_cmd.id || *thread_id == t_fence.id
+            )),
+            "engine interrupt must never be sent after runtime mode raise"
+        );
 
         host.shutdown().await;
     }

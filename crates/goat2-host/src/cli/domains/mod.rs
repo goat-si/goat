@@ -1,5 +1,6 @@
 //! Modular domain CLI subcommand handlers for `goat2`.
 
+pub mod auth_cmd;
 pub mod bot_cmd;
 pub mod channel_cmd;
 pub mod config_cmd;

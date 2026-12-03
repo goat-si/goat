@@ -104,6 +104,10 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
         }
     };
 
+    if let args::CliCommand::Auth(auth_cmd) = &parsed.command {
+        return domains::auth_cmd::execute_output(&data_dir, auth_cmd, parsed.json);
+    }
+
     let outcome = match &parsed.command {
         args::CliCommand::SlotRun(slot_args) => slot::execute(&data_dir, slot_args).await,
         args::CliCommand::ServiceInstall { .. }

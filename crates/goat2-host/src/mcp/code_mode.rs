@@ -391,6 +391,7 @@ mod tests {
             driver_kind: driver.map(str::to_owned),
             provider_instance_id: driver.map(str::to_owned),
             code_mode_setting: setting,
+            client: None,
         }
     }
 

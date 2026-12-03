@@ -573,6 +573,9 @@ pub enum Msg {
         id: String,
     },
     Input(NewInput, Reply<InputAck>),
+    /// Like [`Msg::Input`], enforcing `runtime_mode_ceiling` atomically against the target card's
+    /// live `runtime_mode` under the card's write lock at admission time.
+    InputWithCeiling(NewInput, goat2_contracts::RuntimeMode, Reply<InputAck>),
     TracedInput(NewInput, Reply<InputAck>, crate::send_trace::SendTrace),
     /// A host-internal wake (a lost child result found at restart): queued like a child's
     /// report, also while the session's terminal UI holds the thread, so it is never lost.
@@ -607,6 +610,16 @@ pub enum Msg {
         stopped_by: Option<goat2_contracts::StoppedBy>,
         reply: Reply<crate::api::InterruptOutcome>,
     },
+    /// Like [`Msg::Interrupt`], enforcing `ceiling` against the target card's live `runtime_mode`
+    /// inside the target actor before interrupting.
+    InterruptWithCeiling {
+        run_id: Option<RunId>,
+        hold: bool,
+        reason: Option<String>,
+        stopped_by: Option<goat2_contracts::StoppedBy>,
+        ceiling: goat2_contracts::RuntimeMode,
+        reply: Reply<crate::api::InterruptOutcome>,
+    },
     /// `hold`: the Stop button (holds the queue). Without hold: `thread.stop` from a parent.
     Stop {
         hold: bool,
@@ -631,6 +644,17 @@ pub enum Msg {
         crate::thread_actions::OrganizeOp,
         Reply<goat2_contracts::ThreadCard>,
     ),
+    /// Like [`Msg::Organize`], enforcing `ceiling` atomically against the target card's live
+    /// `runtime_mode` under the card's write lock.
+    OrganizeWithCeiling(
+        crate::thread_actions::OrganizeOp,
+        goat2_contracts::RuntimeMode,
+        Reply<goat2_contracts::ThreadCard>,
+    ),
+    /// Serializes a `ThreadChanged` update that changes `runtime_mode` through the target thread
+    /// actor so it cannot race with an in-flight `InterruptWithCeiling` / `InputWithCeiling` /
+    /// `OrganizeWithCeiling`.
+    ChangeThread(Box<goat2_contracts::ThreadChanged>, Reply<()>),
     /// Promote a child thread by detaching it from its parent into a top-level thread.
     Promote(Reply<goat2_contracts::ThreadCard>),
     /// The thread's own agent settles it during its turn: arm a settle for when `run_id` ends
@@ -704,7 +728,7 @@ impl std::fmt::Debug for Msg {
         f.write_str(match self {
             Msg::AcquireForkHead { .. } => "acquire_fork_head",
             Msg::ReleaseForkHead { .. } => "release_fork_head",
-            Msg::Input(..) | Msg::TracedInput(..) => "input",
+            Msg::Input(..) | Msg::InputWithCeiling(..) | Msg::TracedInput(..) => "input",
             Msg::Wake(..) => "wake",
             Msg::CancelWatchWakes(..) => "cancel_watch_wakes",
             Msg::OpenTui(..) => "open_tui",
@@ -712,12 +736,13 @@ impl std::fmt::Debug for Msg {
             Msg::SwitchProvider { .. } => "switch_provider",
             Msg::Stop { .. } => "stop",
             Msg::CancelTask { .. } => "cancel_task",
-            Msg::Interrupt { .. } => "interrupt",
+            Msg::Interrupt { .. } | Msg::InterruptWithCeiling { .. } => "interrupt",
             Msg::ResumeQueue(_) => "resume_queue",
             Msg::StartQueued(..) => "start_queued",
             Msg::Resolve(..) => "resolve",
             Msg::Queue(..) => "queue",
-            Msg::Organize(..) => "organize",
+            Msg::Organize(..) | Msg::OrganizeWithCeiling(..) => "organize",
+            Msg::ChangeThread(..) => "change_thread",
             Msg::Promote(..) => "promote",
             Msg::ArmSettleAfter { .. } => "arm_settle_after",
             Msg::Delete(_) => "delete",
@@ -1333,7 +1358,12 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
 fn refuse_deleted(msg: Msg) {
     let gone = || Refusal::new(Reason::ThreadNotFound, "thread not found");
     match msg {
-        Msg::Input(_, reply) | Msg::TracedInput(_, reply, _) => drop(reply.send(Err(gone()))),
+        Msg::Input(_, reply)
+        | Msg::InputWithCeiling(_, _, reply)
+        | Msg::TracedInput(_, reply, _) => drop(reply.send(Err(gone()))),
+        Msg::Interrupt { reply, .. } | Msg::InterruptWithCeiling { reply, .. } => {
+            drop(reply.send(Err(gone())))
+        }
         Msg::SwitchProvider { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::Stop {
             reply: Some(reply), ..
@@ -1342,7 +1372,10 @@ fn refuse_deleted(msg: Msg) {
         Msg::ResumeQueue(reply) => drop(reply.send(Err(gone()))),
         Msg::Resolve(_, reply) => drop(reply.send(Err(gone()))),
         Msg::Queue(_, reply) => drop(reply.send(Err(gone()))),
-        Msg::Organize(_, reply) => drop(reply.send(Err(gone()))),
+        Msg::Organize(_, reply) | Msg::OrganizeWithCeiling(_, _, reply) => {
+            drop(reply.send(Err(gone())))
+        }
+        Msg::ChangeThread(_, reply) => drop(reply.send(Err(gone()))),
         Msg::Promote(reply) => drop(reply.send(Err(gone()))),
         Msg::ArmSettleAfter { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::Delete(reply) => drop(reply.send(Err(gone()))),
@@ -1931,6 +1964,16 @@ impl Actor {
                 };
                 let _ = reply.send(result);
             }
+            Msg::InputWithCeiling(input, ceiling, reply) => {
+                let result = match self.check_tui_free().await {
+                    Ok(()) => {
+                        self.accept_with_ceiling(input, Vec::new(), false, Some(ceiling))
+                            .await
+                    }
+                    Err(refusal) => Err(refusal),
+                };
+                let _ = reply.send(result);
+            }
             Msg::Wake(input, reply) => {
                 let automatic = input.client_request_id.starts_with("pr-watch:");
                 // Concurrent sweeps can both find the same persisted pending wake. The actor
@@ -2010,6 +2053,36 @@ impl Actor {
                 let outcome = self.interrupt(run_id, hold, reason, stopped_by).await;
                 let _ = reply.send(Ok(outcome));
             }
+            Msg::InterruptWithCeiling {
+                run_id,
+                hold,
+                reason,
+                stopped_by,
+                ceiling,
+                reply,
+            } => {
+                let result = self
+                    .interrupt_with_ceiling(run_id, hold, reason, stopped_by, ceiling)
+                    .await;
+                let _ = reply.send(result);
+            }
+            Msg::ChangeThread(changed, reply) => {
+                let result = if self.host.inner.store.card(&self.id).is_none() {
+                    Err(Refusal::new(Reason::ThreadNotFound, "thread not found"))
+                } else {
+                    self.host
+                        .append(&self.id, vec![LogEvent::ThreadChanged(changed)])
+                        .map(|_| ())
+                        .map_err(|e| match e {
+                            crate::store::StoreError::ThreadMissing(id) => Refusal::new(
+                                Reason::ThreadNotFound,
+                                format!("thread {id} not found"),
+                            ),
+                            other => Refusal::new(Reason::Internal, other.to_string()),
+                        })
+                };
+                let _ = reply.send(result);
+            }
             Msg::Stop { hold, reply } => {
                 let stopped = self.stop(hold).await;
                 if let Err(error) = super::pr_watch::end_thread(&self.host, &self.id).await {
@@ -2050,6 +2123,27 @@ impl Actor {
             }
             Msg::Organize(op, reply) => {
                 let result = self.organize(op).await;
+                if result
+                    .as_ref()
+                    .is_ok_and(|card| !super::pr_watch::eligible(Some(card)))
+                {
+                    match super::pr_watch::end_thread(&self.host, &self.id).await {
+                        Ok(ids) => {
+                            if let Err(error) = self.cancel_watch_wakes(Some(&ids)) {
+                                tracing::warn!(thread = %self.id, error = %error.message, "could not cancel pull request wakes");
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!(thread = %self.id, %error, "could not stop pull request watches")
+                        }
+                    }
+                }
+                let _ = reply.send(result);
+                self.apply_deferred_bot_switch().await;
+                self.maybe_start();
+            }
+            Msg::OrganizeWithCeiling(op, ceiling, reply) => {
+                let result = self.organize_with_ceiling(op, Some(ceiling)).await;
                 if result
                     .as_ref()
                     .is_ok_and(|card| !super::pr_watch::eligible(Some(card)))
@@ -2431,6 +2525,7 @@ impl Actor {
         accepted: &InputAccepted,
         automatic: bool,
         title_candidate: bool,
+        runtime_mode_ceiling: Option<&goat2_contracts::RuntimeMode>,
     ) -> Result<(), Refusal> {
         // No await while holding this lock. Contention leaves the persisted wake pending for a
         // later sweep; successful admission and unwatch are serialized around the log append.
@@ -2465,10 +2560,19 @@ impl Actor {
             .filter(|running| !running.contains(&self.id));
         let title_started: std::cell::RefCell<Option<String>> = Default::default();
         let refused_watch = std::cell::Cell::new(false);
+        let refused_ceiling: std::cell::RefCell<Option<goat2_contracts::RuntimeMode>> =
+            Default::default();
         let appended = self
             .write_on_card(|card| {
                 // This check and the input append share the card's write lock. A sweep's earlier
-                // snapshot cannot protect against an archive or settle racing with this wake.
+                // snapshot cannot protect against an archive, settle, or runtime-mode raise racing
+                // with this admission.
+                if let Some(ceiling) = runtime_mode_ceiling
+                    && crate::bot::routing::exceeds(ceiling, &card.engine.runtime_mode)
+                {
+                    *refused_ceiling.borrow_mut() = Some(card.engine.runtime_mode.clone());
+                    return Vec::new();
+                }
                 if automatic
                     && accepted.client_request_id.starts_with("pr-watch:")
                     && !super::pr_watch::eligible(Some(card))
@@ -2500,7 +2604,18 @@ impl Actor {
                 events
             })
             .map_err(|error| {
-                if refused_watch.get() {
+                if let Some(actual) = refused_ceiling.into_inner() {
+                    let ceiling_str = runtime_mode_ceiling.map_or("unknown", |c| c.as_str());
+                    Refusal::new(
+                        Reason::RuntimeModeEscalationDenied,
+                        format!(
+                            "Thread {} runs in {} mode, above caller ceiling {}.",
+                            self.id,
+                            actual.as_str(),
+                            ceiling_str
+                        ),
+                    )
+                } else if refused_watch.get() {
                     Refusal::new(
                         Reason::NotAllowed,
                         "pull request watch target is archived or done",
@@ -2536,6 +2651,16 @@ impl Actor {
         pre: Vec<LogEvent>,
         automatic: bool,
     ) -> Result<InputAck, Refusal> {
+        self.accept_with_ceiling(input, pre, automatic, None).await
+    }
+
+    async fn accept_with_ceiling(
+        &mut self,
+        input: NewInput,
+        pre: Vec<LogEvent>,
+        automatic: bool,
+        runtime_mode_ceiling: Option<goat2_contracts::RuntimeMode>,
+    ) -> Result<InputAck, Refusal> {
         // A fenced thread would never run it: refused, never accepted silently.
         if self.is_fenced() {
             if input
@@ -2559,6 +2684,19 @@ impl Actor {
             .store
             .card(&self.id)
             .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
+        if let Some(ref ceiling) = runtime_mode_ceiling
+            && crate::bot::routing::exceeds(ceiling, &card.engine.runtime_mode)
+        {
+            return Err(Refusal::new(
+                Reason::RuntimeModeEscalationDenied,
+                format!(
+                    "Thread {} runs in {} mode, above caller ceiling {}.",
+                    self.id,
+                    card.engine.runtime_mode.as_str(),
+                    ceiling.as_str()
+                ),
+            ));
+        }
         let mut mode = crate::bot::input_mode(&self.host, &card, &input.from, input.mode)
             .unwrap_or_else(|| input_mode_for(card.follow_up_mode.clone()));
         // Native Codex compaction runs as its own turn (v1 Orchestrator.ts:4192-4202).
@@ -2777,7 +2915,13 @@ impl Actor {
                     "the calling run is no longer active, so nothing was written",
                 ));
             }
-            self.write_accepted(&pre, &accepted, automatic, title_candidate)?;
+            self.write_accepted(
+                &pre,
+                &accepted,
+                automatic,
+                title_candidate,
+                runtime_mode_ceiling.as_ref(),
+            )?;
             crate::send_trace::mark("write_accepted_done");
         }
         if releases_hold {
@@ -7187,6 +7331,81 @@ impl Actor {
             };
         }
         self.stop_screen().await;
+        self.interrupt_after_screen(hold, reason, stopped_by).await
+    }
+
+    fn check_runtime_mode_ceiling(
+        &self,
+        ceiling: &goat2_contracts::RuntimeMode,
+    ) -> Result<(), Refusal> {
+        match self.host.inner.store.card(&self.id) {
+            None => Err(Refusal::new(Reason::ThreadNotFound, "thread not found")),
+            Some(card) if crate::bot::routing::exceeds(ceiling, &card.engine.runtime_mode) => {
+                Err(Refusal::new(
+                    Reason::RuntimeModeEscalationDenied,
+                    format!(
+                        "Thread {} runs in {} mode, above caller ceiling {}.",
+                        self.id,
+                        card.engine.runtime_mode.as_str(),
+                        ceiling.as_str()
+                    ),
+                ))
+            }
+            Some(_) => Ok(()),
+        }
+    }
+
+    /// Like [`Self::interrupt`], enforcing `ceiling` before and after awaiting the screen fence
+    /// so neither a concurrent `Command::ChangeThread` (serialized through `Msg::ChangeThread`)
+    /// nor a direct store append across the await can slip an interrupt past a runtime-mode raise.
+    async fn interrupt_with_ceiling(
+        &mut self,
+        run_id: Option<RunId>,
+        hold: bool,
+        reason: Option<String>,
+        stopped_by: Option<goat2_contracts::StoppedBy>,
+        ceiling: goat2_contracts::RuntimeMode,
+    ) -> Result<crate::api::InterruptOutcome, Refusal> {
+        use crate::api::{InterruptOutcome, InterruptStatus};
+        self.check_runtime_mode_ceiling(&ceiling)?;
+        let active = match &self.phase {
+            Phase::Running(run) => Some(run.run_id.clone()),
+            _ => None,
+        };
+        let matches = match (&run_id, &active) {
+            (Some(wanted), Some(active)) => wanted == active,
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        if !matches {
+            return Ok(InterruptOutcome {
+                status: if run_id.is_some() {
+                    InterruptStatus::AlreadyFinished
+                } else {
+                    InterruptStatus::NothingToInterrupt
+                },
+                run_id: active,
+                stop_cascade: false,
+                children_stopped: Vec::new(),
+            });
+        }
+        {
+            let fence = self.host.fence_lock(&self.id);
+            let _guard = fence.lock_owned().await;
+            self.check_runtime_mode_ceiling(&ceiling)?;
+            self.host.runtime_update(&self.id, |rt| rt.stopping = true);
+            self.host.inner.screen.cancel(self.id.as_str());
+        }
+        Ok(self.interrupt_after_screen(hold, reason, stopped_by).await)
+    }
+
+    async fn interrupt_after_screen(
+        &mut self,
+        hold: bool,
+        reason: Option<String>,
+        stopped_by: Option<goat2_contracts::StoppedBy>,
+    ) -> crate::api::InterruptOutcome {
+        use crate::api::{InterruptOutcome, InterruptStatus};
         if hold {
             self.set_held(true);
         }
@@ -7719,6 +7938,14 @@ impl Actor {
         &mut self,
         op: crate::thread_actions::OrganizeOp,
     ) -> Result<goat2_contracts::ThreadCard, Refusal> {
+        self.organize_with_ceiling(op, None).await
+    }
+
+    async fn organize_with_ceiling(
+        &mut self,
+        op: crate::thread_actions::OrganizeOp,
+        runtime_mode_ceiling: Option<goat2_contracts::RuntimeMode>,
+    ) -> Result<goat2_contracts::ThreadCard, Refusal> {
         if self.is_fenced() {
             return Err(fenced_refusal());
         }
@@ -7742,6 +7969,20 @@ impl Actor {
         };
         let mut outcome: Option<Result<crate::thread_actions::Plan, Refusal>> = None;
         let written = self.host.append_decided(&self.id, |card| {
+            if let Some(ref ceiling) = runtime_mode_ceiling
+                && crate::bot::routing::exceeds(ceiling, &card.engine.runtime_mode)
+            {
+                outcome = Some(Err(Refusal::new(
+                    Reason::RuntimeModeEscalationDenied,
+                    format!(
+                        "Thread {} runs in {} mode, above caller ceiling {}.",
+                        self.id,
+                        card.engine.runtime_mode.as_str(),
+                        ceiling.as_str()
+                    ),
+                )));
+                return Vec::new();
+            }
             let Some(fold) = store.fold(&id) else {
                 outcome = Some(Err(Refusal::new(
                     Reason::ThreadNotFound,

@@ -490,6 +490,7 @@ impl McpHost for Fake {
                     provider_instance_id: (token == "antigravity")
                         .then(|| "antigravity".to_owned()),
                     code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
+                    client: None,
                 })
             }
             _ => None,

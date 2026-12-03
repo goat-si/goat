@@ -39,7 +39,8 @@ pub(crate) fn scrub_text(text: &str, extra_secrets: &[String]) -> String {
             scrubbed = scrubbed.replace(secret.as_str(), "[REDACTED]");
         }
     }
-    crate::secrets::redact::redact_text(&scrubbed)
+    let redacted = crate::secrets::redact::redact_text(&scrubbed);
+    crate::auth::client_tokens::redact_client_tokens(&redacted)
 }
 
 /// Validates that `<data_dir>/host.json` is a regular file with safe permissions (0600 on Unix).
@@ -729,6 +730,10 @@ pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
         CliCommand::Schedule(cmd) => super::domains::schedule_cmd::execute(data_dir, cmd).await,
         CliCommand::Ssh(cmd) => super::domains::ssh_cmd::execute(data_dir, cmd).await,
         CliCommand::Channel(cmd) => super::domains::channel_cmd::execute(data_dir, cmd).await,
+        CliCommand::Auth(_) => CliOutcome::error(
+            "unsupported_dispatch",
+            "auth commands must be executed via cli::domains::auth_cmd::execute_output",
+        ),
     }
 }
 

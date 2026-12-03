@@ -27,12 +27,27 @@ const MAX_NEAREST_CHARS: usize = 200;
 
 const NONE_NEXT_HINT: &str = "No path shares a word with this query, which does not mean GOAT lacks the capability. Try other words, a path from nearest, or goat_describe without arguments for every resource.";
 
-fn is_available_to_caller(entry: &Value, caller: &api::Caller) -> bool {
-    !(entry["path"] == "thread.report_result" && caller.kind != goat2_contracts::ThreadKind::Worker)
-}
-
 fn availability(entry: &Value, caller: &api::Caller) -> Value {
-    if is_available_to_caller(entry, caller) {
+    if let Some(client) = crate::core::mcp_ops::outside_client_for_caller(caller) {
+        let path = entry["path"].as_str().unwrap_or("");
+        return match super::check_outside_client_policy(&client, path, entry, None) {
+            Ok(()) => json!({"now": true}),
+            Err(err) => {
+                let reason = if err.reason == "thread_credential_required" {
+                    super::OUTSIDE_CLIENT_THREAD_REQUIRED_REASON
+                } else {
+                    err.message.as_str()
+                };
+                json!({
+                    "now": false,
+                    "reason": reason
+                })
+            }
+        };
+    }
+    if !(entry["path"] == "thread.report_result"
+        && caller.kind != goat2_contracts::ThreadKind::Worker)
+    {
         json!({"now": true})
     } else {
         json!({
@@ -40,6 +55,10 @@ fn availability(entry: &Value, caller: &api::Caller) -> Value {
             "reason": "Only worker threads can report results."
         })
     }
+}
+
+fn is_available_to_caller(entry: &Value, caller: &api::Caller) -> bool {
+    availability(entry, caller)["now"] == true
 }
 
 fn visible_in_describe(e: &Value, screen_capable: bool, code_mode_exposed: bool) -> bool {

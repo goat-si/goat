@@ -742,7 +742,7 @@ pub trait WsHost: Send + Sync + 'static {
 
 // ---------------------------------------------------------------- MCP
 
-/// What a per-thread MCP token stands for.
+/// What an authenticated MCP bearer token stands for (per-thread token or external client token).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpGrant {
     pub thread_id: ThreadId,
@@ -758,6 +758,24 @@ pub struct McpGrant {
     pub provider_instance_id: Option<String>,
     /// Per-provider Code Mode setting (`auto` or `off`, default `auto`).
     pub code_mode_setting: goat2_contracts::ProviderCodeMode,
+    /// External MCP client token grant when authenticated outside a GOAT thread (`None` for thread tokens).
+    pub client: Option<crate::auth::ClientTokenGrant>,
+}
+
+impl McpGrant {
+    /// Build an MCP grant for an authenticated external client token outside any GOAT thread.
+    pub fn outside_client(client: crate::auth::ClientTokenGrant) -> Self {
+        Self {
+            thread_id: ThreadId::from(format!("client:{}", client.token_id)),
+            process_generation: 0,
+            host_generation: 0,
+            screen_capable: false,
+            driver_kind: None,
+            provider_instance_id: None,
+            code_mode_setting: goat2_contracts::ProviderCodeMode::Off,
+            client: Some(client),
+        }
+    }
 }
 
 /// Ephemeral per-call context of an in-flight call (read or write) inside a `goat_run` code cell

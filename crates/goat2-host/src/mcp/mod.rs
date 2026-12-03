@@ -400,6 +400,265 @@ fn outcome_unknown() -> SurfaceResult {
     )
 }
 
+pub(crate) const OUTSIDE_CLIENT_THREAD_REQUIRED_REASON: &str =
+    "Needs an agent running inside a GOAT thread.";
+
+fn outside_client_thread_required(path: &str) -> api::SurfaceError {
+    api::SurfaceError::new(
+        ErrorCode::Unauthenticated,
+        "thread_credential_required",
+        format!(
+            "{path} acts as the calling GOAT thread, so it needs an agent running inside GOAT. This MCP client signed in from outside a thread."
+        ),
+        false,
+    )
+}
+
+fn outside_client_capability_denied(message: impl Into<String>) -> api::SurfaceError {
+    api::SurfaceError::new(
+        ErrorCode::PermissionDenied,
+        "capability_denied",
+        message,
+        false,
+    )
+}
+
+/// Centralized access-control policy for external MCP client bearer tokens (matching GOAT v1
+/// `McpToolAccess.ts:97-642` and `toolAvailability.ts:69-117`), enforced by both `Service::call`
+/// and `describe.rs` availability reporting.
+#[allow(clippy::result_large_err)]
+pub(crate) fn check_outside_client_policy(
+    client: &crate::auth::ClientTokenGrant,
+    path: &str,
+    entry: &Value,
+    _args: Option<&Value>,
+) -> Result<(), api::SurfaceError> {
+    use crate::auth::{
+        ClientTokenMode, SCOPE_DIAGNOSTICS_READ, SCOPE_ENVIRONMENT_MAINTAIN, SCOPE_FILESYSTEM_READ,
+        SCOPE_FILESYSTEM_WRITE, SCOPE_MEMORY_READ, SCOPE_MEMORY_WRITE, SCOPE_ORCHESTRATION_OPERATE,
+        SCOPE_ORCHESTRATION_READ, SCOPE_PROVIDERS_MANAGE, SCOPE_SETTINGS_WRITE,
+        SCOPE_SOURCE_CONTROL_WRITE, SCOPE_TERMINAL_OPERATE,
+    };
+
+    // 1. Strictly thread-only tools ALWAYS return `thread_credential_required` (checked before
+    // read-only caps, matching v1 `toolAvailability.ts:94-108`).
+    if matches!(
+        path,
+        "origin.report"
+            | "thread.report_result"
+            | "task.create"
+            | "task.read"
+            | "task.cancel"
+            | "thread.start"
+            | "thread.wait"
+            | "thread.stop"
+            | "thread.unwatch"
+            | "thread.fork"
+            | "thread.merge_back"
+            | "thread.diff"
+            | "thread.send_attachments"
+            | "terminal.list"
+            | "terminal.read"
+            | "user.send"
+            | "request.ask"
+            | "handoff.create"
+            | "handoff.withdraw"
+            | "decision.request"
+            | "decision.list"
+            | "decision.read"
+            | "decision.answer"
+            | "decision.escalate"
+            | "computer_use.request"
+            | "computer_use.update"
+            | "screen.run"
+            | "code.run"
+            | "html.preview"
+            | "html.list"
+            | "html.render"
+            | "bot.notes_read"
+            | "bot.notes_change"
+            | "review_findings.record"
+            | "review_findings.export"
+            | "pull_request.watch"
+            | "pull_request.unwatch"
+            | "pull_request.link"
+            | "worktree.handoff"
+            | "worktree.status"
+            | "queue.promote_to_steer"
+            | "queue.edit"
+            | "queue.cancel"
+            | "queue.reorder"
+            | "queue.resume"
+            | "queued_run.start"
+            | "operation.read"
+            | "operation.wait"
+            | "operation.cancel"
+            | "attachment.prepare_upload"
+            | "attachment.pending_list"
+            | "attachment.discard"
+            | "remote_update.status"
+            | "remote_update.pre_stage"
+            | "remote_update.apply_staged_restart"
+            | "remote_update.rollback"
+            | "ssh.thread_launch"
+            | "ssh.host_prepare"
+    ) {
+        return Err(outside_client_thread_required(path));
+    }
+
+    // 2. Meta tools are always callable by any authenticated outside client.
+    if matches!(path, "surface.describe" | "surface.call") {
+        return Ok(());
+    }
+
+    // 3. SSH-reaching calls are always refused for read-only clients (v1 `McpToolAccess.ts:121-123`).
+    if path.starts_with("ssh.") && client.is_read_only() {
+        return Err(outside_client_capability_denied(
+            "This call reaches other machines with this machine's SSH keys, and this MCP client was approved for read-only access.",
+        ));
+    }
+
+    // 4. Approval-gated / control-plane / settings / project / workspace / terminal / worktree
+    // write paths: enforce read-only cap, then FullAccess + scope cap, then refuse cleanly as
+    // thread-bound since GOAT 2 approval cards require a live calling thread.
+    if let Some(required_scope) = match path {
+        "environment.settings_update"
+        | "project.create"
+        | "project.update"
+        | "project.delete"
+        | "project.clone"
+        | "appearance.theme_set"
+        | "bot.create"
+        | "bot.update"
+        | "skill.set_enabled" => Some(SCOPE_SETTINGS_WRITE),
+        "provider.set_enabled" | "provider.update" | "provider.set_default" | "provider.check" => {
+            Some(SCOPE_PROVIDERS_MANAGE)
+        }
+        "machine.connect"
+        | "machine.trust"
+        | "machine.forget"
+        | "machine.cordon"
+        | "machine.uncordon"
+        | "machine.drain"
+        | "machine.complete_drain"
+        | "machine.color_set"
+        | "schedule.create"
+        | "schedule.update"
+        | "schedule.delete"
+        | "schedule.run" => Some(SCOPE_ENVIRONMENT_MAINTAIN),
+        "workspace.write" => Some(SCOPE_FILESYSTEM_WRITE),
+        "terminal.open" | "terminal.write" | "terminal.clear" | "terminal.restart"
+        | "terminal.close" => Some(SCOPE_TERMINAL_OPERATE),
+        "worktree.remove" | "worktree.cleanup" => Some(SCOPE_SOURCE_CONTROL_WRITE),
+        _ => None,
+    } {
+        if client.is_read_only() {
+            return Err(outside_client_capability_denied(
+                "This tool changes the environment, and this MCP client was approved for read-only access.",
+            ));
+        }
+        if client.mode != ClientTokenMode::FullAccess || !client.has_scope(required_scope) {
+            return Err(outside_client_capability_denied(
+                "Changing projects or environment settings needs a live full-access/default calling thread or a full-access client.",
+            ));
+        }
+        return Err(outside_client_thread_required(path));
+    }
+
+    // 5. Explicitly allowed outside-client tools: enforce read-only cap and scope requirements.
+    let required_scope = match path {
+        "thread.send" | "thread.launch" | "thread.interrupt" | "thread.organize" => {
+            SCOPE_ORCHESTRATION_OPERATE
+        }
+        "thread.list"
+        | "thread.read"
+        | "thread.status"
+        | "thread.search"
+        | "thread.turn_diff"
+        | "project.list"
+        | "project.read"
+        | "provider.list"
+        | "provider.diagnose"
+        | "provider.addable_list"
+        | "host.status"
+        | "machine.status"
+        | "machine.placement"
+        | "environment.read"
+        | "environment.settings_read"
+        | "environment.settings_schema"
+        | "environment.usage"
+        | "docs.search"
+        | "docs.read"
+        | "appearance.theme_read"
+        | "bot.list"
+        | "bot.read"
+        | "mcp_server.list"
+        | "mcp_server.status"
+        | "skill.list"
+        | "secret.list"
+        | "channel.list"
+        | "channel.status"
+        | "scheduler.status"
+        | "schedule.list"
+        | "schedule.delivery_list"
+        | "ssh.host_list"
+        | "ssh.host_status"
+        | "worktree.list"
+        | "worktree.inventory"
+        | "pull_request.list"
+        | "pull_request.read"
+        | "pull_request.checks"
+        | "pull_request.activity"
+        | "queue.list"
+        | "queue.read" => SCOPE_ORCHESTRATION_READ,
+        "host.diagnostics" => SCOPE_DIAGNOSTICS_READ,
+        "memory.search" | "memory.read" | "memory.source" | "memory.status" => SCOPE_MEMORY_READ,
+        "memory.edit" | "memory.remember" | "memory.forget" => SCOPE_MEMORY_WRITE,
+        "workspace.list" | "workspace.read" | "workspace.search" => SCOPE_FILESYSTEM_READ,
+        // Fail closed for any unknown or future tool not explicitly opened to outside clients.
+        _ => return Err(outside_client_thread_required(path)),
+    };
+
+    if client.is_read_only() && entry["effect"].as_str() != Some("read") {
+        return Err(outside_client_capability_denied(
+            "This tool changes the environment, and this MCP client was approved for read-only access.",
+        ));
+    }
+
+    if !client.has_scope(required_scope) {
+        return Err(outside_client_capability_denied(format!(
+            "This MCP client token does not have the required '{required_scope}' scope for {path}."
+        )));
+    }
+
+    Ok(())
+}
+
+fn redact_surface_result_client_tokens(result: &mut SurfaceResult) {
+    match result {
+        SurfaceResult::Ok { value, meta, .. } => {
+            crate::auth::redact_client_tokens_value(value);
+            if let Some(meta) = meta {
+                crate::auth::redact_client_tokens_value(meta);
+            }
+        }
+        SurfaceResult::Error { error } => {
+            error.message = crate::auth::redact_client_tokens(&error.message);
+            if let Some(details) = &mut error.details {
+                crate::auth::redact_client_tokens_value(details);
+            }
+        }
+        SurfaceResult::NeedsHuman { handoff, next, .. } => {
+            handoff.title = crate::auth::redact_client_tokens(&handoff.title);
+            if let Some(next) = next
+                && let Some(args) = &mut next.args
+            {
+                crate::auth::redact_client_tokens_value(args);
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 struct AuthState {
     host: Arc<dyn McpHost>,
@@ -1455,19 +1714,24 @@ impl Service {
             let svc = self.clone();
             let path = path.to_owned();
             let principal = caller.thread_id.to_string();
+            let outside_client = crate::auth::active_outside_client();
             return self
                 .operations
                 .start(kind, &principal, self.host.clone(), settled, async move {
-                    let result = dispatch(
-                        &svc,
-                        &caller,
-                        screen_capable,
-                        code_mode_exposed,
-                        &path,
-                        args,
-                        e,
-                    )
-                    .await;
+                    let result = crate::auth::ACTIVE_OUTSIDE_CLIENT
+                        .scope(
+                            outside_client,
+                            dispatch(
+                                &svc,
+                                &caller,
+                                screen_capable,
+                                code_mode_exposed,
+                                &path,
+                                args,
+                                e,
+                            ),
+                        )
+                        .await;
                     if let Some(permit) = permit {
                         settle_circuit_permit(permit, &result);
                     }
@@ -1496,6 +1760,20 @@ impl Service {
         path: &str,
         args: Value,
     ) -> SurfaceResult {
+        let outside_client = grant.client.clone();
+        let mut result = crate::auth::ACTIVE_OUTSIDE_CLIENT
+            .scope(outside_client, self.call_inner(breaker, grant, path, args))
+            .await;
+        redact_surface_result_client_tokens(&mut result);
+        result
+    }
+    async fn call_inner(
+        &self,
+        breaker: &circuit_breaker::McpCircuitBreaker,
+        grant: McpGrant,
+        path: &str,
+        args: Value,
+    ) -> SurfaceResult {
         #[cfg(test)]
         let selected = self
             .producer_entry
@@ -1512,6 +1790,18 @@ impl Service {
             );
         };
         let path = e["path"].as_str().unwrap_or("");
+        let resolved_caller = if let Some(client) = grant.client.as_ref() {
+            let caller = match self.host.caller(&grant).await {
+                Ok(c) => c,
+                Err(err) => return err.into(),
+            };
+            if let Err(err) = check_outside_client_policy(client, path, e, Some(&args)) {
+                return err.into();
+            }
+            Some(caller)
+        } else {
+            None
+        };
         if code_run::current_active_code_cell().is_some()
             && (path.ends_with(".wait")
                 || (matches!(path, "task.create" | "thread.start")
@@ -2399,9 +2689,12 @@ impl Service {
                 }
             }
         }
-        let caller = match self.host.caller(&grant).await {
-            Ok(c) => c,
-            Err(err) => return err.into(),
+        let caller = match resolved_caller {
+            Some(c) => c,
+            None => match self.host.caller(&grant).await {
+                Ok(c) => c,
+                Err(err) => return err.into(),
+            },
         };
         // Two Plan detectors: the card-level one (`is_plan_mode`) also drives child Plan
         // inheritance, so the child-delegation paths (which refuse escalation with
@@ -2936,7 +3229,7 @@ impl Service {
                 }
                 let held_args = args.clone();
                 let settled = Arc::new(tokio::sync::Notify::new());
-                let (result, operation) = svc
+                let (mut result, operation) = svc
                     .execute(
                         &breaker,
                         caller,
@@ -2948,6 +3241,7 @@ impl Service {
                         Some(settled.clone()),
                     )
                     .await;
+                redact_surface_result_client_tokens(&mut result);
                 let settle = if let Some(mut operation) = operation {
                     // Publish the accepted handle immediately; keep the durable reservation and
                     // the in-process replay until the work supplies a final observation.
@@ -3051,6 +3345,8 @@ impl Service {
                     tx.send_replace(Some(result));
                 }
             };
+            let outside_client = crate::auth::active_outside_client();
+            let run_keyed = crate::auth::ACTIVE_OUTSIDE_CLIENT.scope(outside_client, run_keyed);
             if let Some(ctx) = active_code_cell {
                 tokio::spawn(code_run::ACTIVE_CODE_CELL_CALL.scope(ctx, run_keyed));
             } else {
@@ -3269,81 +3565,91 @@ impl ServerHandler for CircuitGuardedService {
                     entry(&path).is_some_and(|e| e["path"] == "thread.turn_diff")
                 }));
         let max_bytes = mcp_result_max_bytes(grant.driver_kind.as_deref());
-        let (mut result, is_write) = match entry(req.name.as_ref()).and_then(|e| e["path"].as_str())
-        {
-            Some("screen.run") => (
-                self.inner
-                    .call(&self.breaker, grant, "screen.run", args)
-                    .await,
-                uses_write_receipt_cap(entry("screen.run")),
-            ),
-            // `code.run` returns arbitrary JS results and enforces its own per-call write receipts
-            // and replay journal; `uses_write_receipt_cap` keeps it on the caller's outbound
-            // `max_bytes` cap (e.g. 8 KiB for Antigravity, 32 KiB default) both directly and via
-            // `goat_call`.
-            Some("code.run") => {
-                let fut = self.inner.call(&self.breaker, grant, "code.run", args);
-                let result = match progress {
-                    Some(active) => code_run::ACTIVE_MCP_PROGRESS.scope(active, fut).await,
-                    None => fut.await,
-                };
-                (result, uses_write_receipt_cap(entry("code.run")))
-            }
-            Some("surface.describe") => (
-                match self.inner.host.caller(&grant).await {
-                    Ok(caller) => {
-                        let code_mode_exposed =
-                            self.inner.host.resolve_code_mode_exposed(&grant).await;
-                        describe(&args, &caller, grant.screen_capable, code_mode_exposed)
+        let outside_client = grant.client.clone();
+        let (mut result, is_write) = crate::auth::ACTIVE_OUTSIDE_CLIENT
+            .scope(outside_client, async {
+                match entry(req.name.as_ref()).and_then(|e| e["path"].as_str()) {
+                    Some("screen.run") => Ok((
+                        self.inner
+                            .call(&self.breaker, grant, "screen.run", args)
+                            .await,
+                        uses_write_receipt_cap(entry("screen.run")),
+                    )),
+                    // `code.run` returns arbitrary JS results and enforces its own per-call write receipts
+                    // and replay journal; `uses_write_receipt_cap` keeps it on the caller's outbound
+                    // `max_bytes` cap (e.g. 8 KiB for Antigravity, 32 KiB default) both directly and via
+                    // `goat_call`.
+                    Some("code.run") => {
+                        let fut = self.inner.call(&self.breaker, grant, "code.run", args);
+                        let result = match progress {
+                            Some(active) => code_run::ACTIVE_MCP_PROGRESS.scope(active, fut).await,
+                            None => fut.await,
+                        };
+                        Ok((result, uses_write_receipt_cap(entry("code.run"))))
                     }
-                    Err(e) => e.into(),
-                },
-                false,
-            ),
-            Some("surface.call") => match resolve_call_args(&args) {
-                Ok((target_path, target_args)) => {
-                    if is_meta_path(&target_path) {
-                        // goat_call into goat_call or goat_describe is refused (no meta hops).
-                        // screen.run stays reachable by path: Service::call applies the grant's
-                        // screen binding (screen_engine_not_ready) and shares the direct call's
-                        // admission, so a second hop cannot bypass it.
-                        (
+                    Some("surface.describe") => Ok((
+                        match self.inner.host.caller(&grant).await {
+                            Ok(caller) => {
+                                let code_mode_exposed =
+                                    self.inner.host.resolve_code_mode_exposed(&grant).await;
+                                describe(&args, &caller, grant.screen_capable, code_mode_exposed)
+                            }
+                            Err(e) => e.into(),
+                        },
+                        false,
+                    )),
+                    Some("surface.call") => match resolve_call_args(&args) {
+                        Ok((target_path, target_args)) => {
+                            if is_meta_path(&target_path) {
+                                // goat_call into goat_call or goat_describe is refused (no meta hops).
+                                // screen.run stays reachable by path: Service::call applies the grant's
+                                // screen binding (screen_engine_not_ready) and shares the direct call's
+                                // admission, so a second hop cannot bypass it.
+                                Ok((
+                                    invalid(
+                                        entry("surface.call").expect("registry has surface.call"),
+                                        "This tool cannot run inside goat_call. Call it directly."
+                                            .into(),
+                                    ),
+                                    false,
+                                ))
+                            } else {
+                                let target_is_write = uses_write_receipt_cap(entry(&target_path));
+                                let is_code_run = entry(&target_path)
+                                    .and_then(|e| e["path"].as_str())
+                                    == Some("code.run");
+                                let fut = self.inner.call(
+                                    &self.breaker,
+                                    grant,
+                                    &target_path,
+                                    target_args,
+                                );
+                                let result = match (is_code_run, progress) {
+                                    (true, Some(active)) => {
+                                        code_run::ACTIVE_MCP_PROGRESS.scope(active, fut).await
+                                    }
+                                    _ => fut.await,
+                                };
+                                Ok((result, target_is_write))
+                            }
+                        }
+                        Err(message) => Ok((
                             invalid(
                                 entry("surface.call").expect("registry has surface.call"),
-                                "This tool cannot run inside goat_call. Call it directly.".into(),
+                                message,
                             ),
                             false,
-                        )
-                    } else {
-                        let target_is_write = uses_write_receipt_cap(entry(&target_path));
-                        let is_code_run = entry(&target_path).and_then(|e| e["path"].as_str())
-                            == Some("code.run");
-                        let fut = self
-                            .inner
-                            .call(&self.breaker, grant, &target_path, target_args);
-                        let result = match (is_code_run, progress) {
-                            (true, Some(active)) => {
-                                code_run::ACTIVE_MCP_PROGRESS.scope(active, fut).await
-                            }
-                            _ => fut.await,
-                        };
-                        (result, target_is_write)
-                    }
+                        )),
+                    },
+                    Some(path) => Ok((
+                        self.inner.call(&self.breaker, grant, path, args).await,
+                        uses_write_receipt_cap(entry(path)),
+                    )),
+                    None => Err(ErrorData::invalid_params("Unknown tool", None)),
                 }
-                Err(message) => (
-                    invalid(
-                        entry("surface.call").expect("registry has surface.call"),
-                        message,
-                    ),
-                    false,
-                ),
-            },
-            Some(path) => (
-                self.inner.call(&self.breaker, grant, path, args).await,
-                uses_write_receipt_cap(entry(path)),
-            ),
-            None => return Err(ErrorData::invalid_params("Unknown tool", None)),
-        };
+            })
+            .await?;
+        redact_surface_result_client_tokens(&mut result);
         if is_turn_diff {
             outbound::clip_turn_diff(&mut result, max_bytes);
         }

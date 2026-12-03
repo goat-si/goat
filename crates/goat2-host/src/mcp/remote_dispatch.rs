@@ -2039,6 +2039,70 @@ fn emit_thread_created_item(
     }
 }
 
+fn resolve_outside_client_model_selection(
+    host: &Host,
+    project_id: Option<&ProjectId>,
+) -> Option<ModelSelection> {
+    let catalog = host.inner.providers.current();
+    let provider_enabled = |instance_id: &str| -> bool {
+        if let Some(list) = catalog.as_ref() {
+            return list
+                .iter()
+                .find(|e| e.instance_id.as_str() == instance_id)
+                .is_some_and(|e| e.enabled);
+        }
+        host.inner
+            .providers
+            .instance(instance_id)
+            .is_some_and(|i| i.enabled)
+    };
+    if let Some(sel) = project_id
+        .and_then(|pid| {
+            host.inner
+                .projects
+                .as_ref()
+                .ok()
+                .and_then(|projects| projects.get(pid, false))
+        })
+        .and_then(|p| p.default_model_selection)
+        .filter(|sel| provider_enabled(sel.instance_id.as_str()))
+    {
+        return Some(sel);
+    }
+    if let Some(sel) = catalog
+        .as_deref()
+        .and_then(crate::bot::models::best_provider_selection)
+    {
+        return Some(sel);
+    }
+    if let Some(sel) = host
+        .bots_snapshot()
+        .into_iter()
+        .find(|b| b.role == goat2_contracts::BotRole::Main)
+        .map(|b| b.default_model_selection)
+        .filter(|sel| provider_enabled(sel.instance_id.as_str()))
+    {
+        return Some(sel);
+    }
+    for instance_id in host.inner.providers.instance_ids() {
+        if let Some(inst) = host.inner.providers.instance(&instance_id)
+            && inst.enabled
+        {
+            let model = if inst.driver == "codex" {
+                crate::core::commands::DEFAULT_CODEX_MODEL.to_owned()
+            } else {
+                "default".to_owned()
+            };
+            return Some(ModelSelection {
+                instance_id: goat2_contracts::ProviderInstanceId::new(inst.instance_id),
+                model,
+                options: None,
+            });
+        }
+    }
+    None
+}
+
 // ------------------------------------------------------------------ MCP Handlers (Caller / Local)
 
 /// `thread.launch` MCP handler (local + remote Pen 2 dispatch).
@@ -2047,43 +2111,72 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         return err;
     }
     let title = args.title.trim().to_owned();
-    let Some(caller_card) = host.inner.store.card(&caller.thread_id) else {
-        return SurfaceResult::err(
-            ErrorCode::NotFound,
-            "thread_not_found",
-            "calling thread not found",
-            false,
-        );
+    let outside_client = crate::core::mcp_ops::outside_client_for_caller(caller);
+    let (caller_card, caller_runtime_mode, caller_is_plan) = if let Some(ref client) =
+        outside_client
+    {
+        let Some(ceiling) = client.runtime_mode_ceiling() else {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "capability_denied",
+                "This tool changes the environment, and this MCP client was approved for read-only access.",
+                false,
+            );
+        };
+        if let Some(mode) = &args.runtime_mode
+            && crate::bot::routing::exceeds(&ceiling, mode)
+        {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "runtime_mode_escalation_denied",
+                format!(
+                    "Requested runtime mode {} is broader than client mode {}.",
+                    mode.as_str(),
+                    client.mode.as_str()
+                ),
+                false,
+            );
+        }
+        (None, ceiling, false)
+    } else {
+        let Some(card) = host.inner.store.card(&caller.thread_id) else {
+            return SurfaceResult::err(
+                ErrorCode::NotFound,
+                "thread_not_found",
+                "calling thread not found",
+                false,
+            );
+        };
+        if let Some(mode) = &args.runtime_mode
+            && crate::bot::routing::exceeds(&card.engine.runtime_mode, mode)
+        {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "runtime_mode_escalation_denied",
+                format!(
+                    "Requested runtime mode {} is broader than caller mode {}.",
+                    mode.as_str(),
+                    card.engine.runtime_mode.as_str()
+                ),
+                false,
+            );
+        }
+        let is_plan = crate::core::is_plan_mode_card(&card);
+        if is_plan
+            && matches!(
+                args.workspace_strategy,
+                Some(WorkspaceStrategy::Worktree { .. })
+            )
+        {
+            return crate::core::plan_mode_read_only_error("thread.launch (worktree)");
+        }
+        let mode = card.engine.runtime_mode.clone();
+        (Some(card), mode, is_plan)
     };
-    if let Some(mode) = &args.runtime_mode
-        && crate::bot::routing::exceeds(&caller_card.engine.runtime_mode, mode)
-    {
-        return SurfaceResult::err(
-            ErrorCode::PermissionDenied,
-            "runtime_mode_escalation_denied",
-            format!(
-                "Requested runtime mode {} is broader than caller mode {}.",
-                mode.as_str(),
-                caller_card.engine.runtime_mode.as_str()
-            ),
-            false,
-        );
-    }
-    let caller_is_plan = crate::core::is_plan_mode_card(&caller_card);
-    if caller_is_plan
-        && matches!(
-            args.workspace_strategy,
-            Some(WorkspaceStrategy::Worktree { .. })
-        )
-    {
-        return crate::core::plan_mode_read_only_error("thread.launch (worktree)");
-    }
-    let effective_runtime_mode = start_runtime_mode(
-        args.runtime_mode.clone(),
-        Some(&caller_card.engine.runtime_mode),
-    );
+    let effective_runtime_mode =
+        start_runtime_mode(args.runtime_mode.clone(), Some(&caller_runtime_mode));
     let mut forwarded_model_selection = args.model_selection;
-    if caller_is_plan {
+    if caller_is_plan && let Some(ref card) = caller_card {
         match &forwarded_model_selection {
             Some(sel) => {
                 if !crate::core::is_plan_mode_selection(&effective_runtime_mode, sel) {
@@ -2093,11 +2186,11 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             None => {
                 if !crate::core::is_plan_mode_selection(
                     &effective_runtime_mode,
-                    &caller_card.engine.model_selection,
+                    &card.engine.model_selection,
                 ) {
                     return crate::core::interaction_mode_escalation_denied_error("thread.launch");
                 }
-                forwarded_model_selection = Some(caller_card.engine.model_selection.clone());
+                forwarded_model_selection = Some(card.engine.model_selection.clone());
             }
         }
     }
@@ -2105,8 +2198,16 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         Ok(h) => h,
         Err(e) => return e,
     };
-    let notify_on_completion = args.notify_on_completion.unwrap_or(true);
-    let report_delivery = args.report_delivery.unwrap_or_default();
+    let notify_on_completion = if outside_client.is_some() {
+        false
+    } else {
+        args.notify_on_completion.unwrap_or(true)
+    };
+    let report_delivery = if outside_client.is_some() {
+        ReportDeliveryMode::default()
+    } else {
+        args.report_delivery.unwrap_or_default()
+    };
 
     if let Some(peer_host) = remote_host {
         let forwarded_runtime_mode = if caller_is_plan {
@@ -2117,7 +2218,8 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         return launch_on_remote_peer(
             host,
             caller,
-            &caller_card,
+            caller_card.as_ref(),
+            caller_runtime_mode,
             &peer_host,
             RemoteWorkKind::Launch,
             title,
@@ -2140,11 +2242,24 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         Ok(g) => g,
         Err(e) => return e,
     };
+    if outside_client.is_some()
+        && args.project_id.is_none()
+        && args.cwd.is_none()
+        && args.scratch != Some(true)
+    {
+        return SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "target_required",
+            "Pass projectId: this MCP client is not running inside a GOAT thread.",
+            false,
+        );
+    }
     let explicit_project = args.project_id.is_some();
     let project_id = if args.scratch == Some(true) {
         None
     } else {
-        args.project_id.or_else(|| caller_card.project_id.clone())
+        args.project_id
+            .or_else(|| caller_card.as_ref().and_then(|c| c.project_id.clone()))
     };
     let mut cwd = args.cwd.clone();
     if let Some(pid) = &project_id
@@ -2167,35 +2282,55 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     }
     let cwd = match cwd {
         Some(path) => path,
-        None => match crate::worktree::wiring::resolve_existing_thread_cwd(&caller_card) {
-            Ok(path) => path,
-            Err(err) => {
-                return SurfaceResult::err(
-                    ErrorCode::Unavailable,
-                    "worktree_missing",
-                    err.to_string(),
-                    false,
-                );
-            }
+        None => match caller_card.as_ref() {
+            Some(card) => match crate::worktree::wiring::resolve_existing_thread_cwd(card) {
+                Ok(path) => path,
+                Err(err) => {
+                    return SurfaceResult::err(
+                        ErrorCode::Unavailable,
+                        "worktree_missing",
+                        err.to_string(),
+                        false,
+                    );
+                }
+            },
+            None => host.inner.opts.default_cwd.clone(),
         },
     };
-    let selection =
-        forwarded_model_selection.unwrap_or_else(|| caller_card.engine.model_selection.clone());
+    let selection = match forwarded_model_selection {
+        Some(sel) => sel,
+        None => match caller_card.as_ref() {
+            Some(card) => card.engine.model_selection.clone(),
+            None => match resolve_outside_client_model_selection(host, project_id.as_ref()) {
+                Some(sel) => sel,
+                None => {
+                    return SurfaceResult::err(
+                        ErrorCode::InvalidRequest,
+                        "model_required",
+                        "No default provider/model is configured; pass modelSelection explicitly.",
+                        false,
+                    );
+                }
+            },
+        },
+    };
     let runtime_mode = effective_runtime_mode;
 
     let correlation_id = new_id("corr");
-    let launched_by = ProjectText::parse(caller.thread_id.as_str())
-        .ok()
-        .map(|thread_id| LaunchLineage {
-            kind: LaunchLineageKind::Launch,
-            thread_id,
-            environment_id: None,
-            environment_label: None,
-            thread_title: normalized_launcher_title(&caller_card.title),
-            via: Some(LaunchLineageVia::ThreadLaunch),
-            work_kind: None,
-            run_id: ProjectText::parse(caller.run_id.as_str()).ok(),
-        });
+    let launched_by = caller_card.as_ref().and_then(|card| {
+        ProjectText::parse(caller.thread_id.as_str())
+            .ok()
+            .map(|thread_id| LaunchLineage {
+                kind: LaunchLineageKind::Launch,
+                thread_id,
+                environment_id: None,
+                environment_label: None,
+                thread_title: normalized_launcher_title(&card.title),
+                via: Some(LaunchLineageVia::ThreadLaunch),
+                work_kind: None,
+                run_id: ProjectText::parse(caller.run_id.as_str()).ok(),
+            })
+    });
     let workspace_root = std::path::PathBuf::from(&cwd);
     let card = match create_thread_with_workspace(
         host,
@@ -2231,47 +2366,49 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     };
 
     // Bind local launcher relationship BEFORE starting the initial message so completion/reports
-    // can never race ahead of the binding.
-    {
-        let mut guard = host
+    // can never race ahead of the binding. Outside clients have no calling thread to notify.
+    if outside_client.is_none() {
+        {
+            let mut guard = host
+                .inner
+                .remote_dispatch
+                .state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            guard.persisted.local_launches.insert(
+                card.id.as_str().to_owned(),
+                LocalLaunchBinding {
+                    thread_id: card.id.clone(),
+                    launcher_thread_id: caller.thread_id.clone(),
+                    correlation_id: correlation_id.clone(),
+                    notify_on_completion,
+                    report_delivery,
+                    next_report_seq: 0,
+                    report_receipts: HashMap::new(),
+                    created_at: now_rfc3339(),
+                },
+            );
+            host.inner.remote_dispatch.persist_locked(&guard.persisted);
+        }
+        if host
             .inner
-            .remote_dispatch
-            .state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        guard.persisted.local_launches.insert(
-            card.id.as_str().to_owned(),
-            LocalLaunchBinding {
-                thread_id: card.id.clone(),
-                launcher_thread_id: caller.thread_id.clone(),
-                correlation_id: correlation_id.clone(),
-                notify_on_completion,
-                report_delivery,
-                next_report_seq: 0,
-                report_receipts: HashMap::new(),
-                created_at: now_rfc3339(),
-            },
-        );
-        host.inner.remote_dispatch.persist_locked(&guard.persisted);
-    }
-    if host
-        .inner
-        .scheduled_tasks
-        .is_scheduled_task_origin(host, &caller.thread_id, &caller.run_id)
-        .await
-        .unwrap_or(false)
-    {
-        host.inner
             .scheduled_tasks
-            .mark_scheduled_descendant(card.id.clone());
-    }
-    if notify_on_completion && report_delivery == ReportDeliveryMode::Wake {
-        spawn_local_completion_watcher(
-            host.clone(),
-            card.id.clone(),
-            caller.thread_id.clone(),
-            correlation_id.clone(),
-        );
+            .is_scheduled_task_origin(host, &caller.thread_id, &caller.run_id)
+            .await
+            .unwrap_or(false)
+        {
+            host.inner
+                .scheduled_tasks
+                .mark_scheduled_descendant(card.id.clone());
+        }
+        if notify_on_completion && report_delivery == ReportDeliveryMode::Wake {
+            spawn_local_completion_watcher(
+                host.clone(),
+                card.id.clone(),
+                caller.thread_id.clone(),
+                correlation_id.clone(),
+            );
+        }
     }
 
     let mut run_id: Option<RunId> = None;
@@ -2282,7 +2419,11 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             caller_run: None,
             from: InputSource::User,
             created_by: Some(goat2_contracts::Actor::Agent),
-            sender_thread_id: Some(caller.thread_id.clone()),
+            sender_thread_id: if outside_client.is_some() {
+                None
+            } else {
+                Some(caller.thread_id.clone())
+            },
             creation_source: Some(goat2_contracts::CreationSource::Mcp),
             kind: None,
             source: None,
@@ -2312,15 +2453,17 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         }
     }
 
-    emit_thread_created_item(
-        host,
-        caller,
-        &card.id,
-        &card.title,
-        run_id.clone(),
-        &selection,
-        &correlation_id,
-    );
+    if outside_client.is_none() {
+        emit_thread_created_item(
+            host,
+            caller,
+            &card.id,
+            &card.title,
+            run_id.clone(),
+            &selection,
+            &correlation_id,
+        );
+    }
 
     let local_host = crate::api::WsHost::this_machine(host).map(|m| m.name);
     let mut out = json!({
@@ -2506,7 +2649,8 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
         return launch_on_remote_peer(
             host,
             caller,
-            &caller_card,
+            Some(&caller_card),
+            caller_card.engine.runtime_mode.clone(),
             &peer_host,
             RemoteWorkKind::Task,
             title,
@@ -2715,7 +2859,8 @@ fn check_target_placement_admission(
 async fn launch_on_remote_peer(
     host: &Host,
     caller: &Caller,
-    caller_card: &ThreadCard,
+    caller_card: Option<&ThreadCard>,
+    caller_runtime_mode: RuntimeMode,
     peer_host: &str,
     work_kind: RemoteWorkKind,
     title: String,
@@ -2815,8 +2960,10 @@ async fn launch_on_remote_peer(
     // Only send `callerThreadTitle` and `launchedBy` when the peer explicitly advertises
     // `remote_dispatch.lineage/1`: older `remote_dispatch/1` peers decode `PeerRpcBody` with
     // `deny_unknown_fields` and would otherwise reject the frame.
-    let (caller_thread_title, outbound_launched_by) = if client.supports_lineage {
-        let title = normalized_launcher_title(&caller_card.title);
+    let (caller_thread_title, outbound_launched_by) = if client.supports_lineage
+        && let Some(card) = caller_card
+    {
+        let title = normalized_launcher_title(&card.title);
         let this_machine = crate::api::WsHost::this_machine(host);
         let launched = ProjectText::parse(caller.thread_id.as_str())
             .ok()
@@ -2844,9 +2991,12 @@ async fn launch_on_remote_peer(
         (None, None)
     };
     let target_title = title.clone();
+    let fallback_model_selection = caller_card
+        .map(|card| card.engine.model_selection.clone())
+        .or_else(|| resolve_outside_client_model_selection(host, None));
     let body = PeerRpcBody::LaunchThread {
         caller_thread_id: caller.thread_id.clone(),
-        caller_runtime_mode: caller_card.engine.runtime_mode.clone(),
+        caller_runtime_mode,
         correlation_id: correlation_id.clone(),
         work_kind,
         title,
@@ -2854,7 +3004,7 @@ async fn launch_on_remote_peer(
         cwd,
         scratch,
         model_selection,
-        fallback_model_selection: Some(caller_card.engine.model_selection.clone()),
+        fallback_model_selection,
         runtime_mode,
         workspace_strategy,
         message,
@@ -2940,13 +3090,14 @@ async fn launch_on_remote_peer(
     }
     if work_kind == RemoteWorkKind::Launch
         && !deduplicated
+        && let Some(card) = caller_card
         && let Some(target_tid) = remote_thread_id.as_ref()
     {
         let target_run_id = value.get("runId").and_then(Value::as_str).map(RunId::new);
         let target_selection = value
             .get("modelSelection")
             .and_then(|v| serde_json::from_value::<ModelSelection>(v.clone()).ok())
-            .unwrap_or_else(|| caller_card.engine.model_selection.clone());
+            .unwrap_or_else(|| card.engine.model_selection.clone());
         emit_thread_created_item(
             host,
             caller,
@@ -2978,13 +3129,28 @@ pub async fn thread_send_remote(
     if let Err(e) = verify_caller_active(host, caller).await {
         return e;
     }
-    let Some(caller_card) = host.inner.store.card(&caller.thread_id) else {
-        return SurfaceResult::err(
-            ErrorCode::NotFound,
-            "thread_not_found",
-            "caller thread not found",
-            false,
-        );
+    let caller_runtime_mode = if let Some(client) =
+        crate::core::mcp_ops::outside_client_for_caller(caller)
+    {
+        let Some(ceiling) = client.runtime_mode_ceiling() else {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "capability_denied",
+                "This tool changes the environment, and this MCP client was approved for read-only access.",
+                false,
+            );
+        };
+        ceiling
+    } else {
+        let Some(caller_card) = host.inner.store.card(&caller.thread_id) else {
+            return SurfaceResult::err(
+                ErrorCode::NotFound,
+                "thread_not_found",
+                "caller thread not found",
+                false,
+            );
+        };
+        caller_card.engine.runtime_mode
     };
     let client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, peer_host).await {
         Ok(client) => client,
@@ -3016,9 +3182,7 @@ pub async fn thread_send_remote(
     }
     let body = PeerRpcBody::SendThread {
         caller_thread_id: caller.thread_id.clone(),
-        caller_runtime_mode: client
-            .supports_send_mode
-            .then_some(caller_card.engine.runtime_mode),
+        caller_runtime_mode: client.supports_send_mode.then_some(caller_runtime_mode),
         thread_id: args.thread_id,
         text: args.text,
         mode: args.mode,
@@ -3748,6 +3912,7 @@ pub async fn thread_status(host: &Host, caller: &Caller, args: ThreadStatusArgs)
             );
         }
     };
+    let is_outside_client = crate::core::mcp_ops::outside_client_for_caller(caller).is_some();
     let is_self = card.id == caller.thread_id;
     let is_child = card.parent.as_ref().map(|p| &p.thread_id) == Some(&caller.thread_id);
     let is_launched = host
@@ -3757,7 +3922,7 @@ pub async fn thread_status(host: &Host, caller: &Caller, args: ThreadStatusArgs)
         || card.launched_by.as_ref().is_some_and(|l| {
             l.environment_id.is_none() && l.thread_id.as_str() == caller.thread_id.as_str()
         });
-    if !is_self && !is_child && !is_launched {
+    if !is_outside_client && !is_self && !is_child && !is_launched {
         return SurfaceResult::err(
             ErrorCode::PermissionDenied,
             "not_authorized",
@@ -5177,13 +5342,13 @@ async fn execute_remote_launch(
 /// Strictly verify that `(peer.node_id, caller_thread_id)` is authorized to access `thread_id` on
 /// this host. Never leaks whether an unauthorized thread exists.
 #[allow(clippy::result_large_err)]
-fn authorize_peer_thread(
+fn authorize_peer_thread_with_ceiling(
     host: &Host,
     peer: &Peer,
     caller_thread_id: &ThreadId,
     thread_id: &ThreadId,
-) -> Result<ThreadCard, SurfaceResult> {
-    let authorized = {
+) -> Result<(ThreadCard, RuntimeMode), Box<SurfaceResult>> {
+    let binding_ceiling = {
         let guard = host
             .inner
             .remote_dispatch
@@ -5194,26 +5359,53 @@ fn authorize_peer_thread(
             .persisted
             .origin_bindings
             .get(thread_id.as_str())
-            .is_some_and(|b| {
+            .filter(|b| {
                 b.origin_peer_node_id == peer.node_id && &b.origin_thread_id == caller_thread_id
             })
+            .map(|b| b.runtime_mode_ceiling.clone())
     };
-    if !authorized {
-        return Err(SurfaceResult::err(
+    let Some(binding_ceiling) = binding_ceiling else {
+        return Err(Box::new(SurfaceResult::err(
             ErrorCode::PermissionDenied,
             "not_authorized",
             "Peer caller is not authorized to access this thread",
             false,
-        ));
-    }
-    host.inner.store.card(thread_id).ok_or_else(|| {
-        SurfaceResult::err(
+        )));
+    };
+    let card = host.inner.store.card(thread_id).ok_or_else(|| {
+        Box::new(SurfaceResult::err(
             ErrorCode::NotFound,
             "thread_not_found",
             "remote thread not found",
             false,
-        )
-    })
+        ))
+    })?;
+    Ok((card, binding_ceiling))
+}
+
+fn authorize_peer_thread(
+    host: &Host,
+    peer: &Peer,
+    caller_thread_id: &ThreadId,
+    thread_id: &ThreadId,
+) -> Result<ThreadCard, Box<SurfaceResult>> {
+    authorize_peer_thread_with_ceiling(host, peer, caller_thread_id, thread_id)
+        .map(|(card, _)| card)
+}
+
+/// Returns the stricter (less permissive) of `binding` and `caller`. Unknown runtime modes fail
+/// closed to `ApprovalRequired`.
+fn strictest_runtime_mode(binding: RuntimeMode, caller: Option<RuntimeMode>) -> RuntimeMode {
+    let Some(caller) = caller else {
+        return binding;
+    };
+    let binding_exceeds_caller = crate::bot::routing::exceeds(&caller, &binding);
+    let caller_exceeds_binding = crate::bot::routing::exceeds(&binding, &caller);
+    match (binding_exceeds_caller, caller_exceeds_binding) {
+        (true, true) => RuntimeMode::ApprovalRequired,
+        (true, false) => caller,
+        (false, _) => binding,
+    }
 }
 
 #[allow(clippy::result_large_err)]
@@ -5251,12 +5443,41 @@ async fn handle_remote_send(
     if let Err(e) = authorize_bound_peer(host, peer, &caller_thread_id) {
         return e;
     }
-    let own = authorize_peer_thread(host, peer, &caller_thread_id, &thread_id);
-    let card = match own {
-        Ok(card) => card,
+    let own = authorize_peer_thread_with_ceiling(host, peer, &caller_thread_id, &thread_id);
+    let (card, effective_ceiling) = match own {
+        Ok((card, binding_ceiling)) => {
+            if crate::bot::routing::exceeds(&binding_ceiling, &card.engine.runtime_mode) {
+                return SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "runtime_mode_escalation_denied",
+                    format!(
+                        "target thread runtime mode {} exceeds launch binding ceiling {}",
+                        card.engine.runtime_mode.as_str(),
+                        binding_ceiling.as_str()
+                    ),
+                    false,
+                );
+            }
+            if let Some(ref caller_mode) = caller_runtime_mode
+                && crate::bot::routing::exceeds(caller_mode, &card.engine.runtime_mode)
+            {
+                return SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "runtime_mode_escalation_denied",
+                    format!(
+                        "target thread runtime mode {} exceeds caller runtime mode {}",
+                        card.engine.runtime_mode.as_str(),
+                        caller_mode.as_str()
+                    ),
+                    false,
+                );
+            }
+            let ceiling = strictest_runtime_mode(binding_ceiling, caller_runtime_mode);
+            (card, ceiling)
+        }
         Err(e) => {
             if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::RemoteThreads)) {
-                return e;
+                return *e;
             }
             let Some(card) = host.inner.store.card(&thread_id) else {
                 return SurfaceResult::err(
@@ -5266,10 +5487,8 @@ async fn handle_remote_send(
                     false,
                 );
             };
-            if crate::bot::routing::exceeds(
-                &caller_runtime_mode.unwrap_or(RuntimeMode::ApprovalRequired),
-                &card.engine.runtime_mode,
-            ) {
+            let ceiling = caller_runtime_mode.unwrap_or(RuntimeMode::ApprovalRequired);
+            if crate::bot::routing::exceeds(&ceiling, &card.engine.runtime_mode) {
                 return SurfaceResult::err(
                     ErrorCode::PermissionDenied,
                     "runtime_mode_escalation_denied",
@@ -5277,7 +5496,7 @@ async fn handle_remote_send(
                     false,
                 );
             }
-            card
+            (card, ceiling)
         }
     };
     if crate::bot::registry::bot_of_thread(host, &card.id).is_some_and(|b| b.archived_at.is_some())
@@ -5390,12 +5609,22 @@ async fn handle_remote_send(
             )
         }),
     };
-    match ask(host, &card.id, |tx| Msg::Input(input, tx)).await {
+    match ask(host, &card.id, |tx| {
+        Msg::InputWithCeiling(input, effective_ceiling, tx)
+    })
+    .await
+    {
         Ok(InputAck { input_id, run_id }) => SurfaceResult::ok(json!({
             "threadId": card.id,
             "inputId": input_id,
             "steeredInto": run_id,
         })),
+        Err(r) if r.code == crate::api::Reason::RuntimeModeEscalationDenied => SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "runtime_mode_escalation_denied",
+            r.message,
+            false,
+        ),
         Err(r) => SurfaceResult::err(ErrorCode::Conflict, "thread_not_sendable", r.message, false),
     }
 }
@@ -5451,7 +5680,7 @@ async fn handle_remote_read_options(
         Ok(card) => card,
         Err(e) => {
             if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::RemoteThreads)) {
-                return e;
+                return *e;
             }
             let Some(card) = host.inner.store.card(&args.thread_id) else {
                 return SurfaceResult::err(
@@ -5482,7 +5711,7 @@ fn handle_remote_status(
 ) -> SurfaceResult {
     let card = match authorize_peer_thread(host, peer, &caller_thread_id, &thread_id) {
         Ok(c) => c,
-        Err(e) => return e,
+        Err(e) => return *e,
     };
     SurfaceResult::ok(status_json(host, card))
 }
@@ -6043,19 +6272,7 @@ async fn fence_caller(
     host: &Host,
     caller: &Caller,
 ) -> Result<tokio::sync::OwnedMutexGuard<()>, SurfaceResult> {
-    let guard = host.fence_lock(&caller.thread_id).lock_owned().await;
-    let active = host
-        .runtime_of(&caller.thread_id)
-        .and_then(|rt| rt.active_run);
-    if active.as_ref() != Some(&caller.run_id) {
-        return Err(SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
-            "no_active_run",
-            "the calling run has ended, so nothing was written",
-            false,
-        ));
-    }
-    Ok(guard)
+    host.fence(caller).await.map_err(|e| *e)
 }
 
 /// Check caller run liveness under `fence_lock` and immediately release the lock before any remote
@@ -6181,5 +6398,205 @@ mod unit_tests {
         assert!(framed.contains("\\u003c/remote_reports\\u003e"));
         assert!(framed.contains("\\u2028"));
         assert!(framed.contains("\\u2029"));
+    }
+
+    struct BoundTestDialer {
+        peer_node_id: String,
+    }
+
+    #[async_trait::async_trait]
+    impl PeerDialer for BoundTestDialer {
+        async fn open_rpc_stream(&self, _host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+            Err(RemoteDialError::Unreachable(
+                "not used in local peer-handler test".into(),
+            ))
+        }
+
+        fn is_bound_peer(&self, node_id: &str) -> bool {
+            node_id == self.peer_node_id
+        }
+
+        fn bound_peer_identity(&self, node_id: &str) -> Option<(String, String)> {
+            (node_id == self.peer_node_id).then(|| (self.peer_node_id.clone(), "Peer A".to_owned()))
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_send_refuses_owned_thread_after_runtime_mode_is_raised_above_ceiling() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            crate::core::HostOptions::new(
+                dir.path().to_path_buf(),
+                1,
+                "ui-token".into(),
+                dir.path().display().to_string(),
+            ),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(
+                crate::engine::fake::FakeScript::default(),
+            )),
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+
+        let peer = Peer {
+            node_id: "peer-node-a".into(),
+            name: "Peer A".into(),
+        };
+        host.inner
+            .remote_dispatch
+            .set_dialer(Arc::new(BoundTestDialer {
+                peer_node_id: peer.node_id.clone(),
+            }));
+
+        let caller_thread_id = ThreadId::from("client:tok-remote-1");
+        let target = crate::core::commands::create_thread(
+            &host,
+            None,
+            NewThread {
+                project_id: None,
+                kind: ThreadKind::User,
+                side_chat_of: None,
+                title: "Remote Launched Thread".into(),
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                engine: EngineConfig {
+                    interaction_mode: None,
+                    provider_instance_id: "codex".into(),
+                    model_selection: ModelSelection {
+                        instance_id: "codex".into(),
+                        model: "gpt-test".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::ApprovalRequired,
+                    cwd: dir.path().display().to_string(),
+                },
+            },
+        )
+        .unwrap();
+
+        {
+            let mut guard = host
+                .inner
+                .remote_dispatch
+                .state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            guard.persisted.origin_bindings.insert(
+                target.id.as_str().to_owned(),
+                RemoteOriginBinding {
+                    thread_id: target.id.clone(),
+                    origin_peer_node_id: peer.node_id.clone(),
+                    origin_peer_name: peer.name.clone(),
+                    origin_thread_id: caller_thread_id.clone(),
+                    origin_thread_title: None,
+                    correlation_id: "corr-remote-ceiling".into(),
+                    notify_on_completion: false,
+                    report_delivery: Default::default(),
+                    work_kind: RemoteWorkKind::Launch,
+                    runtime_mode_ceiling: RuntimeMode::ApprovalRequired,
+                    next_report_seq: 0,
+                    report_receipts: HashMap::new(),
+                    created_at: now_rfc3339(),
+                    completion_seq: None,
+                },
+            );
+        }
+
+        // Before raising mode: send within approval-required ceiling succeeds.
+        let ok_send = handle_remote_send(
+            &host,
+            &peer,
+            caller_thread_id.clone(),
+            Some(RuntimeMode::ApprovalRequired),
+            target.id.clone(),
+            "hello within ceiling".into(),
+            None,
+            Some("rem-send-ok".into()),
+            None,
+        )
+        .await;
+        assert!(
+            matches!(ok_send, SurfaceResult::Ok { .. }),
+            "expected send within ceiling to succeed: {ok_send:?}"
+        );
+        let inputs_before = host
+            .inner
+            .store
+            .read_after(&target.id, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|l| matches!(l.event, LogEvent::InputAccepted(_)))
+            .count();
+        assert_eq!(inputs_before, 1);
+
+        // Raise target thread runtime_mode to FullAccess.
+        host.append(
+            &target.id,
+            vec![LogEvent::ThreadChanged(Box::new(
+                goat2_contracts::ThreadChanged {
+                    runtime_mode: Some(RuntimeMode::FullAccess),
+                    ..Default::default()
+                },
+            ))],
+        )
+        .unwrap();
+
+        // Send with ApprovalRequired caller_runtime_mode is refused.
+        let refused_caller = handle_remote_send(
+            &host,
+            &peer,
+            caller_thread_id.clone(),
+            Some(RuntimeMode::ApprovalRequired),
+            target.id.clone(),
+            "must fail caller ceiling".into(),
+            None,
+            Some("rem-send-refuse-1".into()),
+            None,
+        )
+        .await;
+        match refused_caller {
+            SurfaceResult::Error { error } => {
+                assert_eq!(error.code, ErrorCode::PermissionDenied);
+                assert_eq!(error.reason, "runtime_mode_escalation_denied");
+            }
+            other => panic!("expected runtime_mode_escalation_denied, got {other:?}"),
+        }
+
+        // Even if the caller claims FullAccess, the launch binding's ApprovalRequired ceiling
+        // still refuses the send on the owned thread.
+        let refused_binding = handle_remote_send(
+            &host,
+            &peer,
+            caller_thread_id,
+            Some(RuntimeMode::FullAccess),
+            target.id.clone(),
+            "must fail binding ceiling".into(),
+            None,
+            Some("rem-send-refuse-2".into()),
+            None,
+        )
+        .await;
+        match refused_binding {
+            SurfaceResult::Error { error } => {
+                assert_eq!(error.code, ErrorCode::PermissionDenied);
+                assert_eq!(error.reason, "runtime_mode_escalation_denied");
+            }
+            other => panic!("expected runtime_mode_escalation_denied, got {other:?}"),
+        }
+
+        let inputs_after = host
+            .inner
+            .store
+            .read_after(&target.id, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|l| matches!(l.event, LogEvent::InputAccepted(_)))
+            .count();
+        assert_eq!(inputs_after, 1, "refused sends must not admit any input");
+
+        host.shutdown().await;
     }
 }

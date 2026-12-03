@@ -745,6 +745,7 @@ pub(crate) struct Inner {
     /// or setup process outlives the host. An aborted preparation is settled at the next start.
     pub preparations: Mutex<HashMap<ThreadId, tokio::task::JoinHandle<()>>>,
     pub tokens: Mutex<HashMap<String, McpGrant>>,
+    pub client_tokens: crate::auth::ClientTokenStore,
     pub screen: Arc<crate::screen::supervisor::Supervisor>,
     /// Host-authoritative cell replay journals for Universal Code Mode (`goat_run`).
     pub cell_journals: Arc<crate::screen::journal::CellJournalStore>,
@@ -1285,6 +1286,7 @@ impl Host {
                 fleet_peers,
             )),
         ));
+        let client_tokens = crate::auth::ClientTokenStore::new(&opts.data_dir);
         let host = Self {
             inner: Arc::new(Inner {
                 storage_cleanup: Default::default(),
@@ -1342,6 +1344,7 @@ impl Host {
                 runtime: Mutex::new(HashMap::new()),
                 read_refreshes: Mutex::new(HashMap::new()),
                 tokens: Mutex::new(HashMap::new()),
+                client_tokens,
                 screen: Arc::new(
                     crate::screen::supervisor::Supervisor::with_app_engine(
                         {
@@ -2320,6 +2323,52 @@ impl Host {
             reason,
             stopped_by,
             reply,
+        })
+        .await
+    }
+
+    /// Like [`Self::interrupt_thread`], enforcing `ceiling` inside the target thread actor before
+    /// interrupting.
+    pub(crate) async fn interrupt_thread_with_ceiling(
+        &self,
+        args: crate::api::InterruptArgs,
+        hold_queue: bool,
+        ceiling: goat2_contracts::RuntimeMode,
+    ) -> Result<crate::api::InterruptOutcome, actor::Refusal> {
+        if args.stop_cascade {
+            return Err(actor::Refusal::new(
+                crate::api::Reason::NotAvailable,
+                "stopCascade is not available for an interrupt",
+            ));
+        }
+        let crate::api::InterruptArgs {
+            thread_id,
+            run_id,
+            reason,
+            stopped_by,
+            ..
+        } = args;
+        commands::ask(self, &thread_id, |reply| actor::Msg::InterruptWithCeiling {
+            run_id,
+            hold: hold_queue,
+            reason,
+            stopped_by,
+            ceiling,
+            reply,
+        })
+        .await
+    }
+
+    /// Like [`Self::organize`], enforcing `ceiling` atomically against the target card's live
+    /// `runtime_mode` under the card write lock.
+    pub(crate) async fn organize_with_ceiling(
+        &self,
+        id: &ThreadId,
+        op: crate::thread_actions::OrganizeOp,
+        ceiling: goat2_contracts::RuntimeMode,
+    ) -> Result<goat2_contracts::ThreadCard, actor::Refusal> {
+        commands::ask(self, id, |tx| {
+            actor::Msg::OrganizeWithCeiling(op, ceiling, tx)
         })
         .await
     }
@@ -3528,6 +3577,7 @@ impl Host {
                 driver_kind,
                 provider_instance_id,
                 code_mode_setting,
+                client: None,
             },
         );
         token
@@ -3541,6 +3591,11 @@ impl Host {
             .retain(|_, g| &g.thread_id != id);
         self.inner.code_mode_probes.clear_thread(id);
         self.inner.ephemeral_scripts.purge_thread(id.as_str());
+    }
+
+    /// Persistent external MCP client token store (`<data_dir>/client-tokens.json`).
+    pub fn client_tokens(&self) -> &crate::auth::ClientTokenStore {
+        &self.inner.client_tokens
     }
 
     /// Machine-level fail-closed OS sandbox probe state (`goat2-screen-cell`).

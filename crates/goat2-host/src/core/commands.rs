@@ -5660,7 +5660,7 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     None => None,
                 };
                 if runtime_mode.is_some() || follow_up_mode.is_some() {
-                    change(
+                    change_maybe_serialized(
                         host,
                         &thread_id,
                         ThreadChanged {
@@ -5668,7 +5668,8 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                             follow_up_mode,
                             ..Default::default()
                         },
-                    )?;
+                    )
+                    .await?;
                 }
                 if let Some(selection) = applied {
                     crate::bot::registry::update_bot(host, &bot.bot_id, |b| {
@@ -5722,7 +5723,7 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 .is_some()
                 .then(|| sanitized_selection.clone())
                 .flatten();
-            let reply = change(
+            let reply = change_maybe_serialized(
                 host,
                 &thread_id,
                 ThreadChanged {
@@ -5733,7 +5734,8 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     follow_up_mode,
                     ..Default::default()
                 },
-            );
+            )
+            .await;
             let reply = match (reply, moving) {
                 // The store refuses a move once the thread has an input or a run: one landed
                 // between the check above and this append. Answer as for a started thread.
@@ -7423,6 +7425,28 @@ fn change(host: &Host, thread_id: &ThreadId, changed: ThreadChanged) -> CommandR
     }
     host.append(thread_id, vec![LogEvent::ThreadChanged(Box::new(changed))])
         .map_err(store_error)?;
+    Ok(thread_value(thread_id))
+}
+
+/// Applies a `ThreadChanged` update; when `runtime_mode` is being changed, routes the append
+/// through the target thread actor (`Msg::ChangeThread`) so it serializes against any concurrent
+/// `InterruptWithCeiling` / `InputWithCeiling` / `OrganizeWithCeiling`.
+async fn change_maybe_serialized(
+    host: &Host,
+    thread_id: &ThreadId,
+    changed: ThreadChanged,
+) -> CommandReply {
+    if changed.runtime_mode.is_none() {
+        return change(host, thread_id, changed);
+    }
+    if host.inner.store.card(thread_id).is_none() {
+        return Err(command_error(Reason::ThreadNotFound, "thread not found"));
+    }
+    ask(host, thread_id, |reply| {
+        Msg::ChangeThread(Box::new(changed), reply)
+    })
+    .await
+    .map_err(|r| command_error(r.code, r.message))?;
     Ok(thread_value(thread_id))
 }
 
