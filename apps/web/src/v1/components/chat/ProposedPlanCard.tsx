@@ -96,7 +96,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
   };
 
   const openSaveDialog = () => {
-    if (!canWriteFiles) return;
+    if (!canWriteFiles || !threadRef) return;
     if (!workspaceRoot) {
       toastManager.add(
         stackedThreadToast({
@@ -112,7 +112,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
 
   const handleSaveToWorkspace = (savePath: string) => {
     const relativePath = savePath.trim();
-    if (!workspaceRoot || !readEnvironmentScope(environmentId, AuthFilesystemWriteScope)) {
+    if (!threadRef || !workspaceRoot || !readEnvironmentScope(environmentId, AuthFilesystemWriteScope)) {
       return;
     }
     if (!relativePath) {
@@ -129,6 +129,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
       const result = await writeProjectFile({
         environmentId,
         input: {
+          threadId: threadRef.threadId,
           cwd: workspaceRoot,
           ...(threadRef ? { threadId: threadRef.threadId } : {}),
           relativePath,
@@ -181,7 +182,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
             <MenuItem onClick={handleDownload}>Download as markdown</MenuItem>
             <MenuItem
               onClick={openSaveDialog}
-              disabled={!canWriteFiles || !workspaceRoot || isSavingToWorkspace}
+              disabled={!canWriteFiles || !threadRef || !workspaceRoot || isSavingToWorkspace}
             >
               Save to workspace
             </MenuItem>

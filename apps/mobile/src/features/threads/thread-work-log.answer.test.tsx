@@ -1,4 +1,4 @@
-import { RuntimeRequestId, type OrchestrationV2TurnItem } from "@goat/contracts";
+import { RuntimeRequestId, ThreadId, type OrchestrationV2TurnItem } from "@goat/contracts";
 import type { ReactNode } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import {
@@ -105,6 +105,7 @@ it("shows a structured answer without repeating raw question JSON", async () => 
       activities={[row]}
       anchorKey="a"
       environmentId={nativeEnv}
+      threadId={ThreadId.make("thread-1")}
       copiedRowId={null}
       expandedRows={{ [row.id]: true }}
       rowSizing={deriveThreadWorkLogSizing({ baseFontSize: 14, fontScale: 1 })}

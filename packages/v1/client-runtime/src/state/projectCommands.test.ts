@@ -238,7 +238,7 @@ describe("writeFile metadata", () => {
       const write = yield* Effect.promise(() =>
         h.commands.writeFile.run(h.registry, {
           environmentId: ENVIRONMENT_ID,
-          input: { cwd: "/repo", relativePath: "foo", contents: "new" },
+          input: { threadId: ThreadId.make("write-metadata-thread"), cwd: "/repo", relativePath: "foo", contents: "new" },
         }),
       );
       expect(write._tag).toBe("Success");
@@ -273,7 +273,7 @@ describe("writeFile metadata", () => {
       const result = yield* Effect.promise(() =>
         h.commands.writeFile.run(h.registry, {
           environmentId: ENVIRONMENT_ID,
-          input: { cwd: "/repo", relativePath: "./foo", contents: "new" },
+          input: { threadId, cwd: "/repo", relativePath: "./foo", contents: "new" },
         }),
       );
       expect(result).toMatchObject({ _tag: "Success", value: { relativePath: "foo" } });

@@ -1583,7 +1583,7 @@ export class HostClient {
   }
 
   /** Saves a workspace file (lane P3-F; v1 projects.writeFile): with `expectedVersion` only over that version. */
-  workspaceWriteFile(input: Omit<CommandBody<"workspace_write_file">, "type" | "threadId" | "machine"> & WorkspaceFileScope) {
+  workspaceWriteFile(input: Omit<CommandBody<"workspace_write_file">, "type"> & { threadId: string; machine?: { nodeId: string; name: string } }) {
     const cards = Object.values(this.snapshot.state.cards);
     const target = input.cwd.trim();
     const matchedLegacy = cards.some(
@@ -1609,8 +1609,11 @@ export class HostClient {
         },
       });
     }
-    const { threadId, machine, ...rest } = input;
-    return this.command({ type: "workspace_write_file", ...rest, ...this.workspaceScope({ ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }) });
+    const parts = threadKeyParts(input.threadId);
+    const machine = input.machine ?? (parts ? this.snapshot.state.cards[input.threadId]?.machine : undefined);
+    if (parts && !machine) throw new Error("Remote machine is unavailable.");
+    const body = { type: "workspace_write_file" as const, ...input, threadId: parts?.threadId ?? input.threadId, ...(machine ? { machine } : {}) };
+    return this.command(body);
   }
 
   /** A short-lived URL for a workspace file (images, PDF, media; lane P3-F, v1 assetEnvironment.createUrl). */

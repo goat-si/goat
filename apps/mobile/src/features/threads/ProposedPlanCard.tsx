@@ -3,7 +3,7 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@goat/client-runtime/state/runtime";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId, ThreadId } from "@goat/contracts";
 import { proposedPlanTitle, stripDisplayedPlanMarkdown } from "@goat/shared/proposedPlanText";
 import { useRef, useState, type ReactNode } from "react";
 import { View } from "react-native";
@@ -17,6 +17,7 @@ import { CopyTextButton } from "./CopyTextButton";
 
 export function ProposedPlanCard(props: {
   readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
   readonly workspaceRoot: string | null | undefined;
   readonly markdown: string;
   readonly renderMarkdown: (text: string) => ReactNode;
@@ -40,7 +41,7 @@ export function ProposedPlanCard(props: {
     setLastPath(relativePath);
     const result = await writeFile({
       environmentId: props.environmentId,
-      input: { cwd: props.workspaceRoot, relativePath, contents },
+      input: { threadId: props.threadId, cwd: props.workspaceRoot, relativePath, contents },
     }).finally(() => {
       inFlight.current = false;
       setSaving(false);

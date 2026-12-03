@@ -320,7 +320,7 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
 
     // 2. writeWorkspaceFile success refreshes local git_status
     insertions = 42;
-    const writePromise = writeWorkspaceFile({ cwd, relativePath: "README.md", contents: "updated" });
+    const writePromise = writeWorkspaceFile({ threadId: "t1", cwd, relativePath: "README.md", contents: "updated" });
     const writeFrame = sent.find((f) => f.type === "workspace_write_file");
     expect(writeFrame).toBeDefined();
     if (writeFrame?.type === "workspace_write_file") {
