@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
 import { fakeSdkPath, loadSdk } from "../../sdkLoader.ts";
-import { HelperError, type LaunchSpec } from "../../protocol.ts";
+import { HelperError, type InitializeSkills, type LaunchSpec } from "../../protocol.ts";
 import { resolveOpenCodeConfigContent } from "./openCodeConfigContent.ts";
 
 export type Sdk = typeof import("@opencode-ai/sdk/v2") & {
@@ -24,6 +24,7 @@ export interface Server {
 export interface OpenCodeServerTarget {
   readonly serverUrl?: string | null;
   readonly serverPassword?: string | null;
+  readonly skills?: InitializeSkills | null;
 }
 
 export function externalServerUrl(target?: OpenCodeServerTarget): string | undefined {
@@ -90,7 +91,7 @@ export async function startServer(
   const child: ChildProcess = spawn(launch?.binary || "opencode", [
     ...(launch?.args ?? []), "serve", "--hostname=127.0.0.1", `--port=${port}`,
   ], {
-    cwd, env: { ...environment, OPENCODE_SERVER_PASSWORD: password, OPENCODE_CONFIG_CONTENT: resolveOpenCodeConfigContent(launch?.env, process.env) },
+    cwd, env: { ...environment, OPENCODE_SERVER_PASSWORD: password, OPENCODE_CONFIG_CONTENT: resolveOpenCodeConfigContent(launch?.env, process.env, target?.skills?.skillDirs) },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let closing = false;

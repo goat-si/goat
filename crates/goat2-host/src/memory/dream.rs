@@ -23,7 +23,7 @@ use goat2_contracts::limits::{MEMORY_SHRINK_GATE_MAX_DROP_PERCENT, MEMORY_SHRINK
 use goat2_contracts::{
     MemoryDreamConflict, MemoryDreamConflictKind, MemoryDreamReport, MemoryDreamStatus,
     MemoryDreamWatermark, MemoryEpisodicRetention, MemoryFileKind, MemoryHistoryRunKind,
-    MemoryScope,
+    MemoryPendingL1Approval, MemoryScope,
 };
 use goat2_memory::forget::{ForgetTombstone, append_tombstone, read_tombstones};
 use goat2_memory::paths::{resolve_no_symlinks, sanitize_slug};
@@ -520,6 +520,89 @@ impl HostDreamLeaderOracle {
     }
 }
 
+fn resolve_host_dream_leader(
+    local_device_id: &str,
+    sync_enabled: bool,
+    bound_peer_device_ids: &[String],
+    health: &crate::control_plane::ControlPlaneHealth,
+) -> DreamLeaderStatus {
+    if !sync_enabled {
+        return DreamLeaderStatus {
+            is_leader: true,
+            leader_device: Some(local_device_id.to_owned()),
+            raft_term: None,
+            reason: "sync_disabled_local_home".to_owned(),
+        };
+    }
+
+    let peer_ids: Vec<&str> = bound_peer_device_ids
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && *id != local_device_id)
+        .collect();
+    if peer_ids.is_empty() {
+        return DreamLeaderStatus {
+            is_leader: true,
+            leader_device: Some(local_device_id.to_owned()),
+            raft_term: None,
+            reason: "zero_bound_peers_local_home".to_owned(),
+        };
+    }
+
+    match health.state {
+        crate::control_plane::ControlPlaneState::Active => {
+            let leader_device = health
+                .leader_machine
+                .clone()
+                .or_else(|| health.is_leader.then(|| local_device_id.to_owned()));
+            let reason = if health.is_leader {
+                "control_plane_raft_leader".to_owned()
+            } else {
+                format!(
+                    "queued_on_home:{}",
+                    leader_device.as_deref().unwrap_or("unknown")
+                )
+            };
+            DreamLeaderStatus {
+                is_leader: health.is_leader,
+                leader_device,
+                raft_term: health.term,
+                reason,
+            }
+        }
+        crate::control_plane::ControlPlaneState::Disabled => {
+            // When the control plane is explicitly disabled on a multi-peer mesh, elect one
+            // deterministic leader (lexicographically lowest device ID across local + bound
+            // peers) so dreaming never deadlocks with 0 leaders and never split-brains.
+            let elected = peer_ids
+                .into_iter()
+                .chain(std::iter::once(local_device_id))
+                .min()
+                .unwrap_or(local_device_id)
+                .to_owned();
+            let is_leader = elected == local_device_id;
+            let reason = if is_leader {
+                "control_plane_disabled_deterministic_leader".to_owned()
+            } else {
+                format!("queued_on_home:{elected}")
+            };
+            DreamLeaderStatus {
+                is_leader,
+                leader_device: Some(elected),
+                raft_term: None,
+                reason,
+            }
+        }
+        other => DreamLeaderStatus {
+            is_leader: false,
+            leader_device: None,
+            raft_term: None,
+            reason: format!("control_plane_inactive:{other:?}"),
+        },
+    }
+}
+
 #[async_trait]
 impl DreamLeaderOracle for HostDreamLeaderOracle {
     async fn leader_status(&self) -> DreamLeaderStatus {
@@ -536,15 +619,25 @@ impl DreamLeaderOracle for HostDreamLeaderOracle {
             };
         }
 
-        let bound_peer_count = {
+        let bound_peer_device_ids: Vec<String> = {
             let links = self
                 .pen_links
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .clone();
-            links.map_or(0, |l| l.bound_members().len())
+            links.map_or_else(Vec::new, |l| {
+                l.bound_members()
+                    .into_iter()
+                    .map(|(_, device_id, _)| device_id)
+                    .collect()
+            })
         };
-        if bound_peer_count == 0 {
+        if bound_peer_device_ids
+            .iter()
+            .map(String::as_str)
+            .map(str::trim)
+            .all(|id| id.is_empty() || id == self.device_id)
+        {
             return DreamLeaderStatus {
                 is_leader: true,
                 leader_device: Some(self.device_id.clone()),
@@ -554,33 +647,7 @@ impl DreamLeaderOracle for HostDreamLeaderOracle {
         }
 
         let health = self.control_plane.health_snapshot().await;
-        if health.state == crate::control_plane::ControlPlaneState::Active {
-            let leader_device = health
-                .leader_machine
-                .clone()
-                .or_else(|| health.is_leader.then(|| self.device_id.clone()));
-            let reason = if health.is_leader {
-                "control_plane_raft_leader".to_owned()
-            } else {
-                format!(
-                    "queued_on_home:{}",
-                    leader_device.as_deref().unwrap_or("unknown")
-                )
-            };
-            return DreamLeaderStatus {
-                is_leader: health.is_leader,
-                leader_device,
-                raft_term: health.term,
-                reason,
-            };
-        }
-
-        DreamLeaderStatus {
-            is_leader: false,
-            leader_device: None,
-            raft_term: None,
-            reason: format!("control_plane_inactive:{:?}", health.state),
-        }
+        resolve_host_dream_leader(&self.device_id, true, &bound_peer_device_ids, &health)
     }
 }
 
@@ -594,7 +661,7 @@ struct RunningGuard<'a> {
 impl Drop for RunningGuard<'_> {
     fn drop(&mut self) {
         self.cancel_flag.store(false, Ordering::SeqCst);
-        let _ = self.stage_tx.send(None);
+        self.stage_tx.send_replace(None);
         self.flag.store(false, Ordering::SeqCst);
     }
 }
@@ -3290,15 +3357,7 @@ impl DreamCursorStore {
 
 /// Staged `MEMORY.md` update waiting for 1-click user approval when
 /// `HostSettings::memory_dream_require_l1_approval == true`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PendingL1Approval {
-    pub run_id: String,
-    pub at: String,
-    pub base_sha256: String,
-    pub proposed_content: String,
-    pub unified_diff: String,
-}
+pub type PendingL1Approval = MemoryPendingL1Approval;
 
 /// Options controlling a transactional Memory v2 dream run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3753,38 +3812,81 @@ impl MemoryDreamEngine {
         self.read_pending_l1_approval()
     }
 
-    /// Approves and commits a staged `MEMORY.md` update after verifying optimistic SHA-256.
+    /// Approves a proposal using the existing UI's no-op behavior for a stale run id.
     pub async fn approve_pending_l1(
         &self,
         service: &MemoryService,
         expected_run_id: Option<String>,
     ) -> Result<bool, MemoryError> {
+        Ok(self
+            .approve_pending_l1_inner(service, expected_run_id.as_deref(), false)
+            .await?
+            .is_some())
+    }
+
+    /// Approves a proposal and returns its run id and resulting revision.
+    pub async fn approve_pending_l1_matching(
+        &self,
+        service: &MemoryService,
+        expected_run_id: Option<&str>,
+    ) -> Result<Option<(String, String)>, MemoryError> {
+        self.approve_pending_l1_inner(service, expected_run_id, true)
+            .await
+    }
+
+    async fn approve_pending_l1_inner(
+        &self,
+        service: &MemoryService,
+        expected_run_id: Option<&str>,
+        conflict_on_mismatch: bool,
+    ) -> Result<Option<(String, String)>, MemoryError> {
         let _guard = self.lock_pending_l1()?;
         let Some(pending) = self.read_pending_l1_approval()? else {
-            return Ok(false);
+            return Ok(None);
         };
-        if expected_run_id
-            .as_deref()
-            .is_some_and(|id| id != pending.run_id.as_str())
-        {
-            return Ok(false);
+        if expected_run_id.is_some_and(|id| id != pending.run_id) {
+            if conflict_on_mismatch {
+                return Err(MemoryError::Conflict {
+                    current_revision: pending.run_id,
+                    current_content: pending.proposed_content,
+                });
+            }
+            return Ok(None);
         }
         let current = match service.read_file("MEMORY.md".to_owned(), false).await {
             Ok(doc) => Some(doc),
             Err(MemoryError::NotFound { .. }) => None,
             Err(e) => return Err(e),
         };
-        let current_sha = current
+        let current_content = current
             .as_ref()
-            .map(|d| sha256_str_hex(&d.content))
-            .unwrap_or_else(|| sha256_str_hex(""));
+            .map(|d| d.content.as_str())
+            .unwrap_or_default();
+        let current_sha = sha256_str_hex(current_content);
         if current_sha != pending.base_sha256 {
             return Err(MemoryError::Conflict {
-                current_revision: current.map(|d| d.revision).unwrap_or_default(),
-                current_content: String::new(),
+                current_revision: current
+                    .as_ref()
+                    .map(|d| d.revision.clone())
+                    .unwrap_or_default(),
+                current_content: current_content.to_owned(),
             });
         }
-        service
+        let root_for_tombstones = self.memory_root.clone();
+        let tombstones = tokio::task::spawn_blocking(move || read_tombstones(&root_for_tombstones))
+            .await
+            .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))??;
+        if let Err(gate_err) = validate_claim_level_diff_gate(
+            "MEMORY.md",
+            current_content,
+            &pending.proposed_content,
+            &tombstones,
+        ) {
+            return Err(MemoryError::InvalidRequest(format!(
+                "pending MEMORY.md approval failed safety gate: {gate_err:?}"
+            )));
+        }
+        let (edit_res, _) = service
             .write_file_v2(
                 EditRequest {
                     path: "MEMORY.md".to_owned(),
@@ -3806,26 +3908,51 @@ impl MemoryDreamEngine {
         // Do not delete a newer proposal staged during the awaited write.
         let current = self.read_pending_l1_approval()?;
         if current.as_ref().map(|p| p.run_id.as_str()) != Some(pending.run_id.as_str()) {
-            return Ok(false);
+            return Ok(None);
         }
         let abs = resolve_no_symlinks(&self.memory_root, Path::new(DREAM_PENDING_L1_REL_PATH))?;
         let _ = fs::remove_file(abs);
-        Ok(true)
+        service.mark_status_dirty();
+        Ok(Some((pending.run_id, edit_res.revision)))
     }
 
-    /// Dismisses any pending `MEMORY.md` approval without modifying `MEMORY.md`.
+    /// Dismisses a proposal using the existing UI's no-op behavior for a stale run id.
     pub fn dismiss_pending_l1(&self, expected_run_id: Option<String>) -> Result<bool, MemoryError> {
+        Ok(self
+            .dismiss_pending_l1_inner(expected_run_id.as_deref(), false)?
+            .is_some())
+    }
+
+    /// Dismisses a proposal and returns its run id, reporting a mismatched id as a conflict.
+    pub fn dismiss_pending_l1_matching(
+        &self,
+        expected_run_id: Option<&str>,
+    ) -> Result<Option<String>, MemoryError> {
+        self.dismiss_pending_l1_inner(expected_run_id, true)
+    }
+
+    fn dismiss_pending_l1_inner(
+        &self,
+        expected_run_id: Option<&str>,
+        conflict_on_mismatch: bool,
+    ) -> Result<Option<String>, MemoryError> {
         let _guard = self.lock_pending_l1()?;
-        if let Some(expected_run_id) = expected_run_id {
-            let pending = self.read_pending_l1_approval()?;
-            if pending.as_ref().map(|p| p.run_id.as_str()) != Some(expected_run_id.as_str()) {
-                return Ok(false);
+        let Some(pending) = self.read_pending_l1_approval()? else {
+            return Ok(None);
+        };
+        if expected_run_id.is_some_and(|id| id != pending.run_id) {
+            if conflict_on_mismatch {
+                return Err(MemoryError::Conflict {
+                    current_revision: pending.run_id,
+                    current_content: pending.proposed_content,
+                });
             }
+            return Ok(None);
         }
         let abs = resolve_no_symlinks(&self.memory_root, Path::new(DREAM_PENDING_L1_REL_PATH))?;
         match fs::remove_file(&abs) {
-            Ok(()) => Ok(true),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Ok(()) => Ok(Some(pending.run_id)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(MemoryError::Io(e)),
         }
     }
@@ -3905,7 +4032,7 @@ impl MemoryDreamEngine {
         };
 
         // ---- Stage 1: COLLECT ----
-        let _ = self.stage_tx.send(Some(DreamStage::Collect));
+        self.stage_tx.send_replace(Some(DreamStage::Collect));
         if !opts.dry_run {
             let _ = self.recover_incomplete_dreams(service).await;
         }
@@ -3957,12 +4084,13 @@ impl MemoryDreamEngine {
         .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))??;
 
         // ---- Stage 2: CONSOLIDATE ----
-        let _ = self.stage_tx.send(Some(DreamStage::Consolidate));
+        self.stage_tx.send_replace(Some(DreamStage::Consolidate));
         if self.cancel_flag.load(Ordering::SeqCst) {
             return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
         }
 
         let mut topic_proposals: BTreeMap<String, Vec<CollectedEpisodicEntry>> = BTreeMap::new();
+        let mut entry_target_paths: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut user_l1_candidates: Vec<(String, String)> = Vec::new();
         let mut rules_l1_candidates: Vec<(String, String)> = Vec::new();
         let mut facts_extracted: u32 = 0;
@@ -3972,6 +4100,12 @@ impl MemoryDreamEngine {
                 return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
             }
             let target_topic = topic_path_for_episodic(entry);
+            let targets = entry_target_paths
+                .entry(entry.entry_id.clone())
+                .or_default();
+            if !targets.contains(&target_topic) {
+                targets.push(target_topic.clone());
+            }
             topic_proposals
                 .entry(target_topic)
                 .or_default()
@@ -3999,8 +4133,14 @@ impl MemoryDreamEngine {
                 }
                 if is_user_profile_fact(clean) {
                     user_l1_candidates.push((entry.observed_date.clone(), clean.to_owned()));
+                    if !targets.iter().any(|p| p == "USER.md") {
+                        targets.push("USER.md".to_owned());
+                    }
                 } else if is_operating_rule_fact(clean) {
                     rules_l1_candidates.push((entry.observed_date.clone(), clean.to_owned()));
+                    if !targets.iter().any(|p| p == "MEMORY.md") {
+                        targets.push("MEMORY.md".to_owned());
+                    }
                 }
             }
         }
@@ -4088,7 +4228,13 @@ impl MemoryDreamEngine {
         // Regenerate bounded MEMORY.md strictly from src:user claims (<= 2,500 chars), preserving
         // all hand-written headings, prose, numbered lists, and bullets verbatim.
         let mut pending_l1: Option<PendingL1Approval> = None;
-        if !rules_l1_candidates.is_empty() {
+        let existing_pending_l1 = if opts.require_l1_approval {
+            self.pending_l1_approval()?
+        } else {
+            None
+        };
+        let prior_pending_run_id = existing_pending_l1.as_ref().map(|p| p.run_id.clone());
+        if !rules_l1_candidates.is_empty() || existing_pending_l1.is_some() {
             let (base_content, base_revision) =
                 match service.read_file("MEMORY.md".to_owned(), false).await {
                     Ok(doc) => (doc.content, Some(doc.revision)),
@@ -4096,10 +4242,42 @@ impl MemoryDreamEngine {
                     Err(e) => return Err(e),
                 };
             let base_sha256 = sha256_str_hex(&base_content);
+            // If approval is required and a prior unapproved proposal is already staged:
+            // - On the same MEMORY.md base SHA, build on top of its proposed content.
+            // - If the user edited MEMORY.md concurrently (base SHA changed), extract the
+            //   previously proposed rule bullets from its unified diff and rebase them cleanly
+            //   onto the user's edited base_content so earlier dreamed rules are never lost.
+            let mut combined_candidates: Vec<(String, String)> = Vec::new();
+            let mut seed_content = base_content.clone();
+            if let Some(ref existing) = existing_pending_l1 {
+                if existing.base_sha256 == base_sha256 {
+                    seed_content = existing.proposed_content.clone();
+                } else {
+                    for diff_line in existing.unified_diff.lines() {
+                        if let Some(added_bullet) = diff_line.strip_prefix("+- ") {
+                            let trimmed = added_bullet.trim();
+                            if trimmed.is_empty() {
+                                continue;
+                            }
+                            if let Some(rest) = trimmed.strip_prefix('[')
+                                && let Some((date_part, body)) = rest.split_once("] ")
+                                && date_part.len() == 10
+                                && !body.trim().is_empty()
+                            {
+                                combined_candidates
+                                    .push((date_part.to_owned(), body.trim().to_owned()));
+                            } else {
+                                combined_candidates.push((today.clone(), trimmed.to_owned()));
+                            }
+                        }
+                    }
+                }
+            }
+            combined_candidates.extend(rules_l1_candidates.iter().cloned());
             let (new_content, added, budget_full) = regenerate_bounded_l1(
                 "# Global Operating Rules",
-                &base_content,
-                &rules_l1_candidates,
+                &seed_content,
+                &combined_candidates,
                 MEMORY_RULES_L1_MAX_CHARS,
                 &tombstones,
             );
@@ -4139,7 +4317,7 @@ impl MemoryDreamEngine {
         }
 
         // ---- Stage 3: GATE ----
-        let _ = self.stage_tx.send(Some(DreamStage::Gate));
+        self.stage_tx.send_replace(Some(DreamStage::Gate));
         if self.cancel_flag.load(Ordering::SeqCst) {
             return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
         }
@@ -4193,21 +4371,40 @@ impl MemoryDreamEngine {
             gated_plans.push(plan);
         }
 
-        // Also validate pending MEMORY.md approval through the same gate before storing.
+        // Also validate pending MEMORY.md approval through the same gate and optimistic SHA check.
         if let Some(ref pending) = pending_l1 {
             let base_mem = match service.read_file("MEMORY.md".to_owned(), false).await {
                 Ok(doc) => doc.content,
                 Err(MemoryError::NotFound { .. }) => String::new(),
                 Err(e) => return Err(e),
             };
-            if validate_claim_level_diff_gate(
+            if sha256_str_hex(&base_mem) != pending.base_sha256 {
+                skipped_paths.insert("MEMORY.md".to_owned());
+                conflicts.push(MemoryDreamConflict {
+                    path: "MEMORY.md".to_owned(),
+                    kind: MemoryDreamConflictKind::Contradiction,
+                    existing_fact: String::new(),
+                    candidate_fact: String::new(),
+                    source_turn_id: None,
+                    resolution: "skipped_concurrent_user_edit_or_proposal_change".to_owned(),
+                });
+                pending_l1 = None;
+            } else if let Err(gate_err) = validate_claim_level_diff_gate(
                 "MEMORY.md",
                 &base_mem,
                 &pending.proposed_content,
                 &tombstones,
-            )
-            .is_err()
-            {
+            ) {
+                facts_rejected = facts_rejected.saturating_add(1);
+                skipped_paths.insert("MEMORY.md".to_owned());
+                conflicts.push(MemoryDreamConflict {
+                    path: "MEMORY.md".to_owned(),
+                    kind: MemoryDreamConflictKind::UnverifiedClaim,
+                    existing_fact: String::new(),
+                    candidate_fact: format!("{gate_err:?}"),
+                    source_turn_id: None,
+                    resolution: "rejected_by_claim_gate".to_owned(),
+                });
                 pending_l1 = None;
             }
         }
@@ -4267,7 +4464,7 @@ impl MemoryDreamEngine {
         }
 
         // ---- Stage 4: COMMIT ----
-        let _ = self.stage_tx.send(Some(DreamStage::Commit));
+        self.stage_tx.send_replace(Some(DreamStage::Commit));
         if self.cancel_flag.load(Ordering::SeqCst) {
             return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
         }
@@ -4349,6 +4546,7 @@ impl MemoryDreamEngine {
                 .map(|d| sha256_str_hex(&d.content))
                 .unwrap_or_else(|| sha256_str_hex(""));
             if live_sha != plan.base_sha256 {
+                skipped_paths.insert(plan.path.clone());
                 conflicts.push(MemoryDreamConflict {
                     path: plan.path.clone(),
                     kind: MemoryDreamConflictKind::Contradiction,
@@ -4398,6 +4596,7 @@ impl MemoryDreamEngine {
                     });
                 }
                 Err(MemoryError::Conflict { .. }) => {
+                    skipped_paths.insert(plan.path.clone());
                     conflicts.push(MemoryDreamConflict {
                         path: plan.path.clone(),
                         kind: MemoryDreamConflictKind::Contradiction,
@@ -4410,6 +4609,7 @@ impl MemoryDreamEngine {
                 Err(err) if is_fatal_store_error(&err) => return Err(err),
                 Err(err) => {
                     facts_rejected = facts_rejected.saturating_add(1);
+                    skipped_paths.insert(plan.path.clone());
                     conflicts.push(MemoryDreamConflict {
                         path: plan.path.clone(),
                         kind: MemoryDreamConflictKind::UnverifiedClaim,
@@ -4422,12 +4622,34 @@ impl MemoryDreamEngine {
             }
         }
 
-        // Persist pending MEMORY.md approval queue if enabled and non-empty.
+        // Persist pending MEMORY.md approval queue if enabled and MEMORY.md was not concurrently edited.
         if let Some(ref pending) = pending_l1 {
-            ensure_dir_no_symlinks(&self.memory_root, Path::new(WATERMARK_DIR))?;
             let _pending_guard = self.lock_pending_l1()?;
-            let abs = resolve_no_symlinks(&self.memory_root, Path::new(DREAM_PENDING_L1_REL_PATH))?;
-            atomic_write_bytes_no_symlinks(&abs, &serde_json::to_vec_pretty(pending)?)?;
+            let live_mem = match service.read_file("MEMORY.md".to_owned(), false).await {
+                Ok(doc) => doc.content,
+                Err(MemoryError::NotFound { .. }) => String::new(),
+                Err(e) => return Err(e),
+            };
+            let current_pending_run_id = self.read_pending_l1_approval()?.map(|p| p.run_id);
+            if sha256_str_hex(&live_mem) != pending.base_sha256
+                || current_pending_run_id != prior_pending_run_id
+            {
+                skipped_paths.insert("MEMORY.md".to_owned());
+                conflicts.push(MemoryDreamConflict {
+                    path: "MEMORY.md".to_owned(),
+                    kind: MemoryDreamConflictKind::Contradiction,
+                    existing_fact: String::new(),
+                    candidate_fact: String::new(),
+                    source_turn_id: None,
+                    resolution: "skipped_concurrent_user_edit".to_owned(),
+                });
+                pending_l1 = None;
+            } else {
+                ensure_dir_no_symlinks(&self.memory_root, Path::new(WATERMARK_DIR))?;
+                let abs =
+                    resolve_no_symlinks(&self.memory_root, Path::new(DREAM_PENDING_L1_REL_PATH))?;
+                atomic_write_bytes_no_symlinks(&abs, &serde_json::to_vec_pretty(pending)?)?;
+            }
         }
 
         manifest.state = StagingState::Committed;
@@ -4435,15 +4657,18 @@ impl MemoryDreamEngine {
             atomic_write_bytes_no_symlinks(&manifest_path, &serde_json::to_vec_pretty(&manifest)?);
 
         // Advance `.dream/cursor.json` sidecar (never mutating episodic shards).
-        // Do NOT mark entries consumed whose target topic page was skipped (e.g., concurrent
-        // user edit or gate refusal) so they can be retried on the next dream cycle.
+        // Do NOT mark entries consumed if any target file they feed (topic page or L1 file) was
+        // skipped in Stage 3 or Stage 4 (concurrent edit, conflict, write error, or gate refusal)
+        // so their facts are preserved and retried on the next dream cycle.
         cursor.dream_epoch = run_epoch;
         cursor.last_dream_at = Some(ts_str.clone());
         cursor.completed_sessions_since_dream = 0;
         let mut consumed_count = 0usize;
         for entry in &entries {
-            let target_topic = topic_path_for_episodic(entry);
-            if !skipped_paths.contains(&target_topic) {
+            let any_skipped = entry_target_paths
+                .get(&entry.entry_id)
+                .is_some_and(|targets| targets.iter().any(|p| skipped_paths.contains(p)));
+            if !any_skipped {
                 cursor.consumed_entry_ids.insert(entry.entry_id.clone());
                 consumed_count += 1;
             }
@@ -4467,15 +4692,13 @@ impl MemoryDreamEngine {
         // Remove committed staging dir.
         let _ = fs::remove_dir_all(&staging_dir);
 
-        // Apply episodic retention pruning (`Never | 30d | 90d`), preserving provenance stub &
-        // emitting deletion tombstone into `forgotten.jsonl`.
-        let retention = opts.episodic_retention;
-        let root_for_prune = self.memory_root.clone();
-        let pruned_episodic_shards = tokio::task::spawn_blocking(move || {
-            prune_expired_episodic(&root_for_prune, retention, now)
-        })
-        .await
-        .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))??;
+        // Apply episodic retention pruning (`Never | 30d | 90d`), preserving provenance stub,
+        // emitting deletion tombstones into `forgotten.jsonl` + Pen 2 `sync_db`, and suppressing
+        // watcher self-echo on the pruned shards.
+        let pruned_episodic_shards = service
+            .prune_expired_episodic(opts.episodic_retention, now)
+            .await?
+            .pruned_shards;
 
         let report = MemoryDreamReport {
             run_id,
@@ -7409,6 +7632,375 @@ mod tests {
             after
                 .content
                 .contains("Always keep kache daemon running on lane machines.")
+        );
+    }
+
+    #[tokio::test]
+    async fn stage_4_concurrent_edit_preserves_episodic_cursor_for_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false).unwrap();
+
+        // Seed existing topic page for project alpha.
+        svc.write_file(EditRequest {
+            path: "projects/alpha.md".to_owned(),
+            content: "# Project Alpha\n\n## Current\n- Existing baseline fact.\n".to_owned(),
+            base_revision: None,
+            require_base_if_exists: false,
+            allow_shrink: false,
+            actor: "ui".to_owned(),
+            source: None,
+        })
+        .await
+        .unwrap();
+
+        // Seed two episodic entries: one for projects/alpha.md, one for projects/beta.md.
+        let shard_dir = svc.memory_root().join("episodic").join("2026-12-02");
+        fs::create_dir_all(&shard_dir).unwrap();
+        fs::write(
+            shard_dir.join("home-mac.md"),
+            "# Episodic Log — 2026-12-02 (device: home-mac)\n\n\
+## 10:00 UTC · thread:t1 · project:alpha\n\
+<!-- e:01JE9A00000000000000000001 src:user observed:2026-12-02 scope:shared -->\n\
+- Alpha deploys exclusively on Tuesdays.\n\n\
+## 10:05 UTC · thread:t2 · project:beta\n\
+<!-- e:01JE9A00000000000000000002 src:user observed:2026-12-02 scope:shared -->\n\
+- Beta uses Postgres 16 in staging.\n",
+        )
+        .unwrap();
+
+        // Inject a leader oracle that mutates `projects/alpha.md` right on the Stage-4 fencing
+        // recheck (call #2), AFTER Stage 3 already passed!
+        struct Stage4RaceOracle {
+            calls: std::sync::atomic::AtomicUsize,
+            service: Arc<MemoryService>,
+        }
+        #[async_trait]
+        impl DreamLeaderOracle for Stage4RaceOracle {
+            async fn leader_status(&self) -> DreamLeaderStatus {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst);
+                if n == 1 {
+                    let cur = self
+                        .service
+                        .read_file("projects/alpha.md".to_owned(), false)
+                        .await
+                        .unwrap();
+                    self.service
+                        .write_file(EditRequest {
+                            path: "projects/alpha.md".to_owned(),
+                            content: format!(
+                                "{}- User concurrent manual edit during Stage 4.\n",
+                                cur.content
+                            ),
+                            base_revision: Some(cur.revision),
+                            require_base_if_exists: true,
+                            allow_shrink: false,
+                            actor: "ui".to_owned(),
+                            source: None,
+                        })
+                        .await
+                        .unwrap();
+                }
+                DreamLeaderStatus {
+                    is_leader: true,
+                    leader_device: Some("home-mac".to_owned()),
+                    raft_term: None,
+                    reason: "stage4_race_test".to_owned(),
+                }
+            }
+        }
+
+        svc.dream_engine()
+            .set_leader_oracle(Arc::new(Stage4RaceOracle {
+                calls: std::sync::atomic::AtomicUsize::new(0),
+                service: Arc::clone(&svc),
+            }));
+
+        // Run 1: Stage-4 detects concurrent edit on projects/alpha.md, skips it, commits
+        // projects/beta.md, and MUST NOT mark alpha's episodic entry consumed in cursor.json!
+        let run1 = svc
+            .run_transactional_dream_now(TransactionalDreamOptions {
+                force: true,
+                require_l1_approval: true,
+                episodic_retention: MemoryEpisodicRetention::Never,
+                ..TransactionalDreamOptions::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(run1.report.status, MemoryDreamStatus::Completed);
+        assert_eq!(run1.entries_consumed, 1);
+        assert!(
+            run1.report.conflicts.iter().any(|c| {
+                c.path == "projects/alpha.md" && c.resolution == "skipped_concurrent_user_edit"
+            }),
+            "expected Stage-4 concurrent edit conflict on projects/alpha.md: {:?}",
+            run1.report.conflicts
+        );
+        let cursor_after_run1 = svc.dream_engine().cursor_store().load().unwrap();
+        assert!(
+            cursor_after_run1
+                .consumed_entry_ids
+                .contains("01JE9A00000000000000000002"),
+            "beta entry should be consumed"
+        );
+        assert!(
+            !cursor_after_run1
+                .consumed_entry_ids
+                .contains("01JE9A00000000000000000001"),
+            "alpha entry skipped in Stage 4 MUST NOT be marked consumed"
+        );
+
+        // Run 2 (no concurrent edit): retries the unconsumed alpha entry and merges its fact
+        // without clobbering the user's concurrent manual edit!
+        let run2 = svc
+            .run_transactional_dream_now(TransactionalDreamOptions {
+                force: true,
+                require_l1_approval: true,
+                episodic_retention: MemoryEpisodicRetention::Never,
+                ..TransactionalDreamOptions::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(run2.report.status, MemoryDreamStatus::Completed);
+        assert_eq!(run2.entries_consumed, 1);
+
+        let alpha_final = svc
+            .read_file("projects/alpha.md".to_owned(), false)
+            .await
+            .unwrap();
+        assert!(
+            alpha_final
+                .content
+                .contains("User concurrent manual edit during Stage 4.")
+        );
+        assert!(
+            alpha_final
+                .content
+                .contains("Alpha deploys exclusively on Tuesdays."),
+            "previously skipped Stage-4 fact must be committed on retry: {}",
+            alpha_final.content
+        );
+    }
+
+    #[test]
+    fn host_dream_leader_election_breaks_disabled_control_plane_deadlock_deterministically() {
+        use crate::control_plane::{ControlPlaneHealth, ControlPlaneState};
+
+        let peers_for_alpha = vec!["dev-beta".to_owned(), "dev-charlie".to_owned()];
+        let peers_for_beta = vec!["dev-alpha".to_owned(), "dev-charlie".to_owned()];
+        let peers_for_charlie = vec!["dev-beta".to_owned(), "dev-alpha".to_owned()];
+
+        // 1. Disabled control plane with 3 bound peers: deterministic election picks exactly 1
+        //    leader (lexicographically lowest device ID = "dev-alpha") — zero deadlock, zero split-brain.
+        let disabled = ControlPlaneHealth::disabled();
+        let alpha = resolve_host_dream_leader("dev-alpha", true, &peers_for_alpha, &disabled);
+        let beta = resolve_host_dream_leader("dev-beta", true, &peers_for_beta, &disabled);
+        let charlie = resolve_host_dream_leader("dev-charlie", true, &peers_for_charlie, &disabled);
+
+        assert!(alpha.is_leader);
+        assert_eq!(alpha.leader_device.as_deref(), Some("dev-alpha"));
+        assert_eq!(alpha.reason, "control_plane_disabled_deterministic_leader");
+
+        assert!(!beta.is_leader);
+        assert_eq!(beta.leader_device.as_deref(), Some("dev-alpha"));
+        assert_eq!(beta.reason, "queued_on_home:dev-alpha");
+
+        assert!(!charlie.is_leader);
+        assert_eq!(charlie.leader_device.as_deref(), Some("dev-alpha"));
+        assert_eq!(charlie.reason, "queued_on_home:dev-alpha");
+
+        // 2. Active control plane defers strictly to Raft leader & term.
+        let mut active_leader = ControlPlaneHealth::disabled();
+        active_leader.state = ControlPlaneState::Active;
+        active_leader.is_leader = true;
+        active_leader.leader_machine = Some("dev-charlie".to_owned());
+        active_leader.term = Some(7);
+        let raft_lead =
+            resolve_host_dream_leader("dev-charlie", true, &peers_for_charlie, &active_leader);
+        assert!(raft_lead.is_leader);
+        assert_eq!(raft_lead.leader_device.as_deref(), Some("dev-charlie"));
+        assert_eq!(raft_lead.raft_term, Some(7));
+        assert_eq!(raft_lead.reason, "control_plane_raft_leader");
+
+        let mut active_follower = active_leader.clone();
+        active_follower.is_leader = false;
+        let raft_foll =
+            resolve_host_dream_leader("dev-alpha", true, &peers_for_alpha, &active_follower);
+        assert!(!raft_foll.is_leader);
+        assert_eq!(raft_foll.leader_device.as_deref(), Some("dev-charlie"));
+        assert_eq!(raft_foll.raft_term, Some(7));
+        assert_eq!(raft_foll.reason, "queued_on_home:dev-charlie");
+
+        // 3. Failed / Stopped / Superseded control plane stays fail-closed to avoid split-brain.
+        for state in [
+            ControlPlaneState::Failed,
+            ControlPlaneState::Stopped,
+            ControlPlaneState::Superseded,
+        ] {
+            let mut h = ControlPlaneHealth::disabled();
+            h.state = state;
+            let st = resolve_host_dream_leader("dev-alpha", true, &peers_for_alpha, &h);
+            assert!(!st.is_leader, "state {state:?} must remain fail-closed");
+            assert!(st.leader_device.is_none());
+            assert!(st.reason.starts_with("control_plane_inactive:"));
+        }
+
+        // 4. Sync disabled or zero peers stays standalone local Home leader.
+        let no_sync =
+            resolve_host_dream_leader("dev-charlie", false, &peers_for_charlie, &disabled);
+        assert!(no_sync.is_leader);
+        assert_eq!(no_sync.leader_device.as_deref(), Some("dev-charlie"));
+
+        let no_peers = resolve_host_dream_leader("dev-charlie", true, &[], &disabled);
+        assert!(no_peers.is_leader);
+        assert_eq!(no_peers.leader_device.as_deref(), Some("dev-charlie"));
+    }
+
+    #[tokio::test]
+    async fn pending_l1_approval_accumulates_across_runs_and_refuses_stale_base() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false).unwrap();
+
+        let shard_dir = svc.memory_root().join("episodic").join("2026-12-02");
+        fs::create_dir_all(&shard_dir).unwrap();
+        fs::write(
+            shard_dir.join("home-mac.md"),
+            "# Episodic Log — 2026-12-02 (device: home-mac)\n\n\
+## 10:00 UTC · thread:t1 · project:goat2\n\
+<!-- e:01JE9B00000000000000000001 src:user observed:2026-12-02 scope:shared -->\n\
+- Always run disk preflight before workspace builds.\n",
+        )
+        .unwrap();
+
+        let _ = svc
+            .run_transactional_dream_now(TransactionalDreamOptions {
+                force: true,
+                require_l1_approval: true,
+                episodic_retention: MemoryEpisodicRetention::Never,
+                ..TransactionalDreamOptions::default()
+            })
+            .await
+            .unwrap();
+
+        // Append a second operating rule before the user approves the first proposal.
+        fs::write(
+            shard_dir.join("home-mac.md"),
+            "# Episodic Log — 2026-12-02 (device: home-mac)\n\n\
+## 10:00 UTC · thread:t1 · project:goat2\n\
+<!-- e:01JE9B00000000000000000001 src:user observed:2026-12-02 scope:shared -->\n\
+- Always run disk preflight before workspace builds.\n\n\
+## 10:30 UTC · thread:t2 · project:goat2\n\
+<!-- e:01JE9B00000000000000000002 src:user observed:2026-12-02 scope:shared -->\n\
+- Never enable incremental compilation with kache.\n",
+        )
+        .unwrap();
+
+        let _ = svc
+            .run_transactional_dream_now(TransactionalDreamOptions {
+                force: true,
+                require_l1_approval: true,
+                episodic_retention: MemoryEpisodicRetention::Never,
+                ..TransactionalDreamOptions::default()
+            })
+            .await
+            .unwrap();
+
+        let accumulated = svc
+            .dream_engine()
+            .pending_l1_approval()
+            .unwrap()
+            .expect("accumulated proposal");
+        assert!(
+            accumulated
+                .proposed_content
+                .contains("Always run disk preflight before workspace builds."),
+            "earlier unapproved rule must survive second dream run"
+        );
+        assert!(
+            accumulated
+                .proposed_content
+                .contains("Never enable incremental compilation with kache."),
+            "newly dreamed rule must be accumulated into pending proposal"
+        );
+
+        // Concurrent user edit to MEMORY.md makes the pending approval stale -> Conflict carries
+        // real current_content and refuses to clobber user's edit.
+        svc.write_file(EditRequest {
+            path: "MEMORY.md".to_owned(),
+            content: "# Global Operating Rules\n\n- Manual user rule.\n".to_owned(),
+            base_revision: None,
+            require_base_if_exists: false,
+            allow_shrink: false,
+            actor: "ui".to_owned(),
+            source: None,
+        })
+        .await
+        .unwrap();
+
+        let err = svc
+            .dream_engine()
+            .approve_pending_l1(&svc, None)
+            .await
+            .unwrap_err();
+        match err {
+            MemoryError::Conflict {
+                current_content, ..
+            } => {
+                assert!(current_content.contains("Manual user rule."));
+            }
+            other => panic!("expected Conflict on stale MEMORY.md approval, got {other:?}"),
+        }
+
+        // Next dream run rebases the unconsumed pending rules onto the user's edited MEMORY.md
+        // instead of dropping them!
+        let _ = svc
+            .run_transactional_dream_now(TransactionalDreamOptions {
+                force: true,
+                require_l1_approval: true,
+                episodic_retention: MemoryEpisodicRetention::Never,
+                ..TransactionalDreamOptions::default()
+            })
+            .await
+            .unwrap();
+        let rebased = svc
+            .dream_engine()
+            .pending_l1_approval()
+            .unwrap()
+            .expect("rebased pending proposal");
+        assert!(
+            rebased.proposed_content.contains("Manual user rule."),
+            "rebased proposal must preserve manual user edit: {}",
+            rebased.proposed_content
+        );
+        assert!(
+            rebased
+                .proposed_content
+                .contains("Always run disk preflight before workspace builds."),
+            "rebased proposal must preserve earlier unapproved rule: {}",
+            rebased.proposed_content
+        );
+        assert!(
+            rebased
+                .proposed_content
+                .contains("Never enable incremental compilation with kache."),
+            "rebased proposal must preserve second unapproved rule: {}",
+            rebased.proposed_content
+        );
+
+        // Explicitly rejecting the rebased proposal consumes those entries so they are not
+        // re-proposed on a subsequent dream run.
+        assert!(svc.dream_engine().dismiss_pending_l1(None).unwrap());
+        let _ = svc
+            .run_transactional_dream_now(TransactionalDreamOptions {
+                force: true,
+                require_l1_approval: true,
+                episodic_retention: MemoryEpisodicRetention::Never,
+                ..TransactionalDreamOptions::default()
+            })
+            .await
+            .unwrap();
+        assert!(
+            svc.dream_engine().pending_l1_approval().unwrap().is_none(),
+            "explicitly dismissed proposal entries must not reappear on subsequent runs"
         );
     }
 }

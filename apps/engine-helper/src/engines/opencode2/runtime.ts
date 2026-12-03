@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { OpenCode, type V2Event } from "@opencode/client";
 import type { LaunchSpec } from "../../protocol.ts";
 import { basicAuthHeader, externalServerUrl, passwordRedactionSecrets } from "../opencode/runtime.ts";
+import { resolveOpenCode2ConfigContent } from "./configContent.ts";
 import { classifyOpenCodeCliVersion } from "./select.ts";
 
 export type OpenCode2Client = ReturnType<typeof OpenCode.make>;
@@ -53,12 +54,26 @@ async function freePort(): Promise<number> {
   });
 }
 
-async function launchOwned(cwd: string, launch: LaunchSpec | null, password: string, signal: AbortSignal): Promise<OpenCode2FakeServer> {
+async function launchOwned(
+  cwd: string,
+  launch: LaunchSpec | null,
+  password: string,
+  signal: AbortSignal,
+  skillDirs?: ReadonlyArray<string>,
+): Promise<OpenCode2FakeServer> {
   const port = await freePort();
   if (signal.aborted) throw new Error("cancelled");
   const { OPENCODE_SERVER_PASSWORD: _old, ...environment } = { ...process.env, ...launch?.env };
+  const hasSkillDirs = Boolean(skillDirs?.some((dir) => dir.trim().length > 0));
+  const env: NodeJS.ProcessEnv = {
+    ...environment,
+    OPENCODE_PASSWORD: password,
+    ...(hasSkillDirs
+      ? { OPENCODE_CONFIG_CONTENT: resolveOpenCode2ConfigContent(launch?.env, process.env, skillDirs) }
+      : {}),
+  };
   const child: ChildProcess = spawn(launch?.binary || "opencode", [...(launch?.args ?? []), "serve", "--hostname=127.0.0.1", `--port=${port}`], {
-    cwd, env: { ...environment, OPENCODE_PASSWORD: password }, stdio: ["ignore", "pipe", "pipe"],
+    cwd, env, stdio: ["ignore", "pipe", "pipe"],
   });
   let exited = false;
   let closing = false;
@@ -100,6 +115,7 @@ async function launchOwned(cwd: string, launch: LaunchSpec | null, password: str
 export async function startOpenCode2Runtime(options: {
   cwd: string;
   launch: LaunchSpec | null;
+  skillDirs?: ReadonlyArray<string>;
   serverUrl?: string | null;
   serverPassword?: string | null;
   signal?: AbortSignal;
@@ -159,7 +175,7 @@ export async function startOpenCode2Runtime(options: {
         fake = await Promise.race([import(pathToFileURL(fakePath).href) as Promise<OpenCode2FakeModule>, aborted]);
         if (typeof fake.startFakeServer !== "function") throw new Error("Invalid OpenCode 2 fake module");
       }
-      const pending = fake ? fake.startFakeServer({ cwd: options.cwd, launch: options.launch, password, signal: controller.signal }) : launchOwned(options.cwd, options.launch, password, controller.signal);
+      const pending = fake ? fake.startFakeServer({ cwd: options.cwd, launch: options.launch, password, signal: controller.signal }) : launchOwned(options.cwd, options.launch, password, controller.signal, options.skillDirs);
       // A fake may finish acquiring a process after cancellation; it still owns cleanup.
       void pending.then((late) => { if (controller.signal.aborted && !server) void Promise.resolve(late.close()).catch(() => {}); }, () => {});
       server = await Promise.race([pending, aborted]);

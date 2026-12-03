@@ -1,8 +1,9 @@
 //! Bot-notes unification with a shared derived BM25/FTS5 search index and
 //! CJK-aware multilingual tokenization.
 //!
-//! Authoritative note files remain `<data_dir>/bots/<bot_id>/MEMORY.md` and stay
-//! 100% compatible with [`crate::bot::notes`]. The derived index lives at
+//! Canonical note files live at `<data_dir>/memory/bots/<bot_id>/MEMORY.md` (with automatic
+//! idempotent, lossless, symlink-safe migration from legacy `<data_dir>/bots/<bot_id>/MEMORY.md`)
+//! and stay 100% compatible with [`crate::bot::notes`]. The derived index lives at
 //! `<data_dir>/memory/.index/bot_notes.sqlite`, is delete-safe, and rebuilds
 //! per-bot automatically whenever missing or whenever the authoritative file
 //! revision drifts.
@@ -19,7 +20,7 @@ use goat2_contracts::{
     BotNoteSearchHit, BotNoteSearchResult, ChannelListBotNotesResult, MemoryMatchKind,
 };
 use goat2_memory::MemoryError;
-use goat2_memory::io::ensure_dir_no_symlinks;
+use goat2_memory::io::{atomic_write, ensure_dir_no_symlinks};
 use goat2_memory::paths::resolve_no_symlinks;
 use goat2_memory::search::strip_hangul_suffix;
 use goat2_memory::secrets::scan_for_secrets;
@@ -287,9 +288,237 @@ struct IndexedNoteRow {
     tokens: String,
 }
 
-/// Unified bot-notes store combining authoritative `<data_dir>/bots/<bot_id>/MEMORY.md` files
-/// with a derived, delete-safe BM25/FTS5 SQLite index at
-/// `<data_dir>/memory/.index/bot_notes.sqlite`.
+/// Outcome of migrating legacy `<data_dir>/bots/<bot_id>/MEMORY.md` into canonical
+/// `<data_dir>/memory/bots/<bot_id>/MEMORY.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BotNotesMigrationOutcome {
+    /// No legacy file existed (fresh bot or already migrated).
+    NoOp,
+    /// Legacy file existed without a canonical file; copied atomically to canonical and cleaned up.
+    MigratedLegacyToCanonical,
+    /// Both files existed with identical normalized content; legacy duplicate removed.
+    DeduplicatedIdentical,
+    /// Both files existed with divergent content; merged losslessly into canonical and cleaned up.
+    MergedDivergent { appended_lines: usize },
+}
+
+fn check_regular_or_missing_no_symlink(path: &Path) -> Result<bool, BotNotesError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(BotNotesError::SymlinkRefused {
+                    path: path.display().to_string(),
+                });
+            }
+            if !meta.is_file() {
+                return Err(BotNotesError::Io(std::io::Error::other(format!(
+                    "bot notes path is not a regular file: {}",
+                    path.display()
+                ))));
+            }
+            Ok(true)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(BotNotesError::Io(err)),
+    }
+}
+
+fn normalize_note_merge_key(raw: &str) -> String {
+    let trimmed = raw
+        .trim()
+        .trim_start_matches("- ")
+        .trim_start_matches("* ")
+        .trim();
+    notes::collapse(trimmed).to_lowercase()
+}
+
+fn is_legacy_header_boilerplate(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed.is_empty()
+        || trimmed == "# GOAT Bot notes"
+        || trimmed
+            == "Standing notes people asked GOAT Bot to keep, newest last. Edit or delete lines freely."
+}
+
+/// Losslessly merges `legacy` bot notes into `canonical`, preserving every existing line of
+/// `canonical` untouched and appending every non-duplicate substantive line from `legacy`.
+fn merge_bot_notes_lossless(canonical: &str, legacy: &str) -> (String, usize) {
+    let canonical_norm = canonical.replace("\r\n", "\n");
+    let legacy_norm = legacy.replace("\r\n", "\n");
+
+    let mut seen_keys: HashSet<String> = HashSet::new();
+    for line in canonical_norm.lines() {
+        let key = normalize_note_merge_key(line);
+        if !key.is_empty() {
+            seen_keys.insert(key);
+        }
+        for parsed in notes::parse_lines(line) {
+            let text_key = normalize_note_merge_key(&parsed.text);
+            if !text_key.is_empty() {
+                seen_keys.insert(text_key);
+            }
+        }
+    }
+
+    let mut to_append: Vec<String> = Vec::new();
+    for raw_line in legacy_norm.lines() {
+        let trimmed = raw_line.trim();
+        if is_legacy_header_boilerplate(trimmed) {
+            continue;
+        }
+        let raw_key = normalize_note_merge_key(trimmed);
+        let parsed_key = notes::parse_lines(trimmed)
+            .into_iter()
+            .next()
+            .map(|p| normalize_note_merge_key(&p.text))
+            .filter(|k| !k.is_empty());
+
+        let already_present = (!raw_key.is_empty() && seen_keys.contains(&raw_key))
+            || parsed_key.as_ref().is_some_and(|k| seen_keys.contains(k));
+        if already_present {
+            continue;
+        }
+
+        if !raw_key.is_empty() {
+            seen_keys.insert(raw_key);
+        }
+        if let Some(pk) = parsed_key {
+            seen_keys.insert(pk);
+        }
+        to_append.push(raw_line.trim_end().to_owned());
+    }
+
+    if to_append.is_empty() {
+        return (canonical_norm, 0);
+    }
+
+    let mut merged = canonical_norm;
+    if !merged.is_empty() && !merged.ends_with('\n') {
+        merged.push('\n');
+    }
+    for line in &to_append {
+        merged.push_str(line);
+        merged.push('\n');
+    }
+    (merged, to_append.len())
+}
+
+/// Idempotent, lossless, symlink-safe migration from legacy `<data_dir>/bots/<bot_id>/MEMORY.md`
+/// to canonical `<data_dir>/memory/bots/<bot_id>/MEMORY.md`.
+pub fn migrate_legacy_bot_notes(
+    data_dir: &Path,
+    bot_id: &str,
+) -> Result<BotNotesMigrationOutcome, BotNotesError> {
+    validate_bot_id(bot_id)?;
+    let _notes_guard = NOTES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+
+    let legacy_rel = Path::new("bots").join(bot_id).join("MEMORY.md");
+    let canonical_rel = Path::new("memory")
+        .join("bots")
+        .join(bot_id)
+        .join("MEMORY.md");
+
+    let legacy_path = resolve_no_symlinks(data_dir, &legacy_rel).map_err(map_memory_err)?;
+    let canonical_path = resolve_no_symlinks(data_dir, &canonical_rel).map_err(map_memory_err)?;
+
+    let legacy_exists = check_regular_or_missing_no_symlink(&legacy_path)?;
+    let canonical_exists = check_regular_or_missing_no_symlink(&canonical_path)?;
+
+    if !legacy_exists {
+        return Ok(BotNotesMigrationOutcome::NoOp);
+    }
+
+    let legacy_content = fs::read_to_string(&legacy_path)?;
+    let canonical_parent_rel = Path::new("memory").join("bots").join(bot_id);
+
+    let outcome = if !canonical_exists {
+        ensure_dir_no_symlinks(data_dir, &canonical_parent_rel).map_err(map_memory_err)?;
+        atomic_write(data_dir, &canonical_rel, legacy_content.as_bytes())
+            .map_err(map_memory_err)?;
+        BotNotesMigrationOutcome::MigratedLegacyToCanonical
+    } else {
+        let canonical_content = fs::read_to_string(&canonical_path)?;
+        if canonical_content.replace("\r\n", "\n").trim()
+            == legacy_content.replace("\r\n", "\n").trim()
+        {
+            BotNotesMigrationOutcome::DeduplicatedIdentical
+        } else {
+            let (merged, appended_lines) =
+                merge_bot_notes_lossless(&canonical_content, &legacy_content);
+            if appended_lines > 0 {
+                ensure_dir_no_symlinks(data_dir, &canonical_parent_rel).map_err(map_memory_err)?;
+                atomic_write(data_dir, &canonical_rel, merged.as_bytes())
+                    .map_err(map_memory_err)?;
+            }
+            BotNotesMigrationOutcome::MergedDivergent { appended_lines }
+        }
+    };
+
+    // Only remove legacy file after canonical write has succeeded atomically.
+    if let Err(err) = fs::remove_file(&legacy_path)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(BotNotesError::Io(err));
+    }
+    if let Some(legacy_dir) = legacy_path.parent() {
+        let _ = fs::remove_dir(legacy_dir);
+    }
+
+    Ok(outcome)
+}
+
+/// Scans `<data_dir>/bots/*` and migrates every valid legacy bot `MEMORY.md` file into canonical
+/// `<data_dir>/memory/bots/<bot_id>/MEMORY.md`.
+pub fn migrate_all_legacy_bot_notes(
+    data_dir: &Path,
+) -> Result<Vec<(String, BotNotesMigrationOutcome)>, BotNotesError> {
+    let bots_dir = resolve_no_symlinks(data_dir, Path::new("bots")).map_err(map_memory_err)?;
+    let meta = match fs::symlink_metadata(&bots_dir) {
+        Ok(m) => m,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(BotNotesError::Io(err)),
+    };
+    if meta.file_type().is_symlink() {
+        return Err(BotNotesError::SymlinkRefused {
+            path: bots_dir.display().to_string(),
+        });
+    }
+    if !meta.is_dir() {
+        return Ok(Vec::new());
+    }
+
+    let mut outcomes = Vec::new();
+    for entry in fs::read_dir(&bots_dir)? {
+        let entry = entry?;
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        // Skip regular files (e.g. `<data_dir>/bots/<botId>.json` profile files) and symlinks so
+        // only real per-bot subdirectories (`<data_dir>/bots/<botId>/MEMORY.md`) are migrated.
+        if ft.is_symlink() || !ft.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(bot_id) = name.to_str() else {
+            continue;
+        };
+        if validate_bot_id(bot_id).is_err() {
+            continue;
+        }
+        match migrate_legacy_bot_notes(data_dir, bot_id) {
+            Ok(BotNotesMigrationOutcome::NoOp) => {}
+            Ok(outcome) => outcomes.push((bot_id.to_owned(), outcome)),
+            Err(err) => {
+                tracing::warn!(bot = %bot_id, %err, "skipped legacy bot-notes migration for bot");
+            }
+        }
+    }
+    Ok(outcomes)
+}
+
+/// Unified bot-notes store combining canonical `<data_dir>/memory/bots/<bot_id>/MEMORY.md` files
+/// (with automatic lossless migration from legacy `<data_dir>/bots/<bot_id>/MEMORY.md`) with a
+/// derived, delete-safe BM25/FTS5 SQLite index at `<data_dir>/memory/.index/bot_notes.sqlite`.
 pub struct UnifiedBotNotesStore {
     data_dir: PathBuf,
     index_db_path: PathBuf,
@@ -300,6 +529,7 @@ pub struct UnifiedBotNotesStore {
 impl UnifiedBotNotesStore {
     /// Opens (and initializes if needed) the unified bot-notes store rooted at `data_dir`.
     ///
+    /// Automatically runs lossless legacy migration for any existing `<data_dir>/bots/*/MEMORY.md`.
     /// Derived SQLite initialization failures are non-fatal on open so a momentarily busy or
     /// missing derived index never blocks host memory startup; operations lazily open/rebuild
     /// the index on demand.
@@ -307,6 +537,9 @@ impl UnifiedBotNotesStore {
         ensure_dir_no_symlinks(&data_dir, Path::new(INDEX_REL_DIR)).map_err(map_memory_err)?;
         let index_db_path =
             resolve_no_symlinks(&data_dir, Path::new(INDEX_REL_PATH)).map_err(map_memory_err)?;
+        if let Err(err) = migrate_all_legacy_bot_notes(&data_dir) {
+            tracing::warn!(%err, "deferred legacy bot-notes migration error on open");
+        }
         let store = Self {
             data_dir,
             index_db_path,
@@ -357,9 +590,13 @@ impl UnifiedBotNotesStore {
 
     fn resolve_notes_path(&self, bot_id: &str) -> Result<PathBuf, BotNotesError> {
         validate_bot_id(bot_id)?;
-        let rel = Path::new("bots").join(bot_id).join("MEMORY.md");
+        migrate_legacy_bot_notes(&self.data_dir, bot_id)?;
+        let rel = Path::new("memory")
+            .join("bots")
+            .join(bot_id)
+            .join("MEMORY.md");
         let resolved = resolve_no_symlinks(&self.data_dir, &rel).map_err(map_memory_err)?;
-        debug_assert_eq!(resolved, notes::notes_path(&self.data_dir, bot_id));
+        debug_assert_eq!(resolved, notes::v2_notes_path(&self.data_dir, bot_id));
         Ok(resolved)
     }
 
@@ -383,6 +620,11 @@ impl UnifiedBotNotesStore {
     pub fn list_bot_notes(&self, bot_id: &str) -> Result<ChannelListBotNotesResult, BotNotesError> {
         validate_bot_id(bot_id)?;
         let path = self.resolve_notes_path(bot_id)?;
+        ensure_dir_no_symlinks(
+            &self.data_dir,
+            &Path::new("memory").join("bots").join(bot_id),
+        )
+        .map_err(map_memory_err)?;
         let listed = {
             let _notes_guard = NOTES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
             notes::list(&path)?
@@ -409,6 +651,11 @@ impl UnifiedBotNotesStore {
         }
 
         let path = self.resolve_notes_path(bot_id)?;
+        ensure_dir_no_symlinks(
+            &self.data_dir,
+            &Path::new("memory").join("bots").join(bot_id),
+        )
+        .map_err(map_memory_err)?;
         let listed = {
             let _notes_guard = NOTES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
             notes::write(&path, text, expected_revision).map_err(|err| match err {
@@ -441,6 +688,11 @@ impl UnifiedBotNotesStore {
         let scope = bot_scope_key(bot_id);
 
         let path = self.resolve_notes_path(bot_id)?;
+        ensure_dir_no_symlinks(
+            &self.data_dir,
+            &Path::new("memory").join("bots").join(bot_id),
+        )
+        .map_err(map_memory_err)?;
         let listed = {
             let _notes_guard = NOTES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
             notes::list(&path)?
@@ -1437,6 +1689,133 @@ mod tests {
         assert_eq!(
             reader_mode, 0,
             "failed legacy auto_vacuum migration under concurrent reader must not retry in process"
+        );
+    }
+
+    #[test]
+    fn migrates_legacy_bot_notes_fresh_idempotently_and_uses_canonical_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let legacy_path = notes::legacy_notes_path(dir.path(), "ops-bot");
+        let canonical_path = notes::v2_notes_path(dir.path(), "ops-bot");
+        fs::create_dir_all(legacy_path.parent().unwrap()).unwrap();
+        let legacy_body = format!("{NOTES_HEADER}- 2026-12-01: Run canary check before deploy.\n");
+        fs::write(&legacy_path, &legacy_body).unwrap();
+
+        let first = migrate_legacy_bot_notes(dir.path(), "ops-bot").expect("fresh migration");
+        assert_eq!(first, BotNotesMigrationOutcome::MigratedLegacyToCanonical);
+        assert!(!legacy_path.exists(), "legacy file should be cleaned up");
+        assert!(canonical_path.is_file(), "canonical file must exist");
+        assert_eq!(fs::read_to_string(&canonical_path).unwrap(), legacy_body);
+
+        // Second run is a clean idempotent no-op.
+        let second = migrate_legacy_bot_notes(dir.path(), "ops-bot").expect("idempotent second");
+        assert_eq!(second, BotNotesMigrationOutcome::NoOp);
+        assert_eq!(fs::read_to_string(&canonical_path).unwrap(), legacy_body);
+
+        // UnifiedBotNotesStore reads and writes canonical path seamlessly.
+        let store = UnifiedBotNotesStore::open(dir.path().to_path_buf()).expect("open store");
+        let hits = store
+            .search_bot_notes("ops-bot", "canary check", 5)
+            .expect("search migrated canonical note");
+        assert_eq!(hits.hits.len(), 1);
+        assert_eq!(hits.hits[0].text, "Run canary check before deploy.");
+    }
+
+    #[test]
+    fn migrates_identical_and_divergent_bot_notes_losslessly() {
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        // 1. Identical content -> DeduplicatedIdentical.
+        let leg_same = notes::legacy_notes_path(dir.path(), "same-bot");
+        let can_same = notes::v2_notes_path(dir.path(), "same-bot");
+        fs::create_dir_all(leg_same.parent().unwrap()).unwrap();
+        fs::create_dir_all(can_same.parent().unwrap()).unwrap();
+        fs::write(&leg_same, "- 2026-12-01: Identical rule.\r\n").unwrap();
+        fs::write(&can_same, "- 2026-12-01: Identical rule.\n").unwrap();
+        let out_same = migrate_legacy_bot_notes(dir.path(), "same-bot").expect("dedup identical");
+        assert_eq!(out_same, BotNotesMigrationOutcome::DeduplicatedIdentical);
+        assert!(!leg_same.exists());
+        assert_eq!(
+            fs::read_to_string(&can_same).unwrap(),
+            "- 2026-12-01: Identical rule.\n"
+        );
+
+        // 2. Divergent content -> lossless merge preserving all canonical + unique legacy lines.
+        let leg_div = notes::legacy_notes_path(dir.path(), "div-bot");
+        let can_div = notes::v2_notes_path(dir.path(), "div-bot");
+        fs::create_dir_all(leg_div.parent().unwrap()).unwrap();
+        fs::create_dir_all(can_div.parent().unwrap()).unwrap();
+        fs::write(
+            &can_div,
+            "## Current\n- 2026-12-01: Shared duplicated note.\n- 2026-12-02: Canonical only note.\n",
+        )
+        .unwrap();
+        fs::write(
+            &leg_div,
+            format!(
+                "{NOTES_HEADER}- 2026-12-01: Shared duplicated note.\n- 2026-11-28: Legacy unique note alpha.\n- 2026-11-29: Legacy unique note beta.\n"
+            ),
+        )
+        .unwrap();
+
+        let out_div = migrate_legacy_bot_notes(dir.path(), "div-bot").expect("merge divergent");
+        assert_eq!(
+            out_div,
+            BotNotesMigrationOutcome::MergedDivergent { appended_lines: 2 }
+        );
+        assert!(!leg_div.exists());
+        let merged = fs::read_to_string(&can_div).unwrap();
+        assert!(merged.contains("## Current"));
+        assert!(merged.contains("Canonical only note."));
+        assert!(merged.contains("Legacy unique note alpha."));
+        assert!(merged.contains("Legacy unique note beta."));
+        assert_eq!(
+            merged.matches("Shared duplicated note.").count(),
+            1,
+            "duplicate line must not be appended twice: {merged}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn migration_refuses_symlinks_on_legacy_and_canonical_paths() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outside = tempfile::tempdir().expect("outside dir");
+        let secret_target = outside.path().join("secret.md");
+        fs::write(&secret_target, "DO NOT TOUCH\n").unwrap();
+
+        // 1. Symlink at legacy file path -> SymlinkRefused.
+        let leg_dir = dir.path().join("bots").join("sym-legacy");
+        fs::create_dir_all(&leg_dir).unwrap();
+        symlink(&secret_target, leg_dir.join("MEMORY.md")).unwrap();
+        let err1 = migrate_legacy_bot_notes(dir.path(), "sym-legacy");
+        assert!(
+            matches!(err1, Err(BotNotesError::SymlinkRefused { .. })),
+            "expected SymlinkRefused for legacy symlink, got {err1:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(&secret_target).unwrap(),
+            "DO NOT TOUCH\n"
+        );
+
+        // 2. Symlink at canonical file path -> SymlinkRefused, legacy preserved, target untouched.
+        let leg2 = notes::legacy_notes_path(dir.path(), "sym-canon");
+        fs::create_dir_all(leg2.parent().unwrap()).unwrap();
+        fs::write(&leg2, "- 2026-12-01: Safe legacy note.\n").unwrap();
+        let can2_dir = dir.path().join("memory").join("bots").join("sym-canon");
+        fs::create_dir_all(&can2_dir).unwrap();
+        symlink(&secret_target, can2_dir.join("MEMORY.md")).unwrap();
+        let err2 = migrate_legacy_bot_notes(dir.path(), "sym-canon");
+        assert!(
+            matches!(err2, Err(BotNotesError::SymlinkRefused { .. })),
+            "expected SymlinkRefused for canonical symlink, got {err2:?}"
+        );
+        assert!(leg2.is_file(), "legacy file must not be deleted on failure");
+        assert_eq!(
+            fs::read_to_string(&secret_target).unwrap(),
+            "DO NOT TOUCH\n"
         );
     }
 }

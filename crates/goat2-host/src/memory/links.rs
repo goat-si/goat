@@ -169,6 +169,10 @@ where
         return PeerSyncOutcome::Unsupported;
     }
 
+    // Peer passed trust enforcement and advertises memory_sync/1: register it for tombstone purge
+    // progress (`N/M devices`) tracking even before the first ACK arrives.
+    service.register_trusted_peer(expected_device_id);
+
     let Ok((local_device_id, local_vector, local_floor, local_snapshot_needed)) =
         service.sync_hello_state().await
     else {
@@ -220,33 +224,41 @@ where
                     let _ = socket.close(None).await;
                     return PeerSyncOutcome::Failed("unreadable memory sync frame".to_owned());
                 };
-                if let MemorySyncFrame::Hello { ref device_id, .. } = frame
-                    && device_id != expected_device_id
-                {
-                    let _ = send_client_frame(
-                        &mut socket,
-                        &MemorySyncFrame::SyncError {
-                            code: "identity_mismatch".to_owned(),
-                            message: "memory sync Hello deviceId does not match bound peer"
-                                .to_owned(),
-                        },
-                    )
-                    .await;
-                    let _ = socket.close(None).await;
-                    return PeerSyncOutcome::Failed(
-                        "memory sync Hello deviceId mismatch".to_owned(),
-                    );
+                if let MemorySyncFrame::Hello { ref device_id, .. } = frame {
+                    if device_id != expected_device_id {
+                        let _ = send_client_frame(
+                            &mut socket,
+                            &MemorySyncFrame::SyncError {
+                                code: "identity_mismatch".to_owned(),
+                                message: "memory sync Hello deviceId does not match bound peer"
+                                    .to_owned(),
+                            },
+                        )
+                        .await;
+                        let _ = socket.close(None).await;
+                        return PeerSyncOutcome::Failed(
+                            "memory sync Hello deviceId mismatch".to_owned(),
+                        );
+                    }
+                    service.register_trusted_peer(device_id);
                 }
                 match &frame {
                     MemorySyncFrame::Ops {
                         has_more: false, ..
-                    }
-                    | MemorySyncFrame::Ack { .. }
-                    | MemorySyncFrame::SnapshotAck { .. } => {
+                    } => {
                         inbound_seen_or_idle = true;
                     }
-                    MemorySyncFrame::Hello { vector, .. } => {
-                        // If peer has nothing newer than our local vector, inbound is already idle.
+                    MemorySyncFrame::SnapshotChunk {
+                        seq, total_chunks, ..
+                    } if seq + 1 >= *total_chunks => {
+                        inbound_seen_or_idle = true;
+                    }
+                    MemorySyncFrame::Hello { vector, .. }
+                    | MemorySyncFrame::Ack { vector, .. }
+                    | MemorySyncFrame::SnapshotAck { vector, .. } => {
+                        // Inbound is idle only when our local vector already dominates the peer's
+                        // vector (an Ack for our outbound batch does not mean the peer has no
+                        // remaining ops to send us!).
                         if let Ok((_, local_v, _, _)) = service.sync_hello_state().await
                             && vector
                                 .entries
@@ -258,7 +270,27 @@ where
                     }
                     _ => {}
                 }
+                let hello_peer_vec = match &frame {
+                    MemorySyncFrame::Hello {
+                        device_id, vector, ..
+                    } => Some((device_id.clone(), vector.clone())),
+                    _ => None,
+                };
                 let actions = session.on_frame(frame);
+                if let Some((peer_dev, peer_vec)) = hello_peer_vec
+                    && !actions.iter().any(|a| {
+                        matches!(a, SyncAction::PeerAcked { .. } | SyncAction::Fail { .. })
+                    })
+                {
+                    let _ = service
+                        .record_peer_ack(
+                            peer_dev,
+                            Some(pen_node_id.to_owned()),
+                            Some(peer_name.to_owned()),
+                            peer_vec,
+                        )
+                        .await;
+                }
                 if let Err(err) = execute_client_actions(
                     &mut socket,
                     service,
@@ -370,6 +402,9 @@ where
                         )
                         .await;
                     for next in session.snapshot_applied(snapshot_id, new_vec) {
+                        queue.push_back(next);
+                    }
+                    for next in session.notify_local_write() {
                         queue.push_back(next);
                     }
                 }
@@ -631,5 +666,135 @@ mod tests {
             frames_sent_to_worker, 0,
             "worker-role peer must receive zero memory frames"
         );
+    }
+
+    #[tokio::test]
+    async fn bidirectional_client_sync_round_converges_both_directions_and_advances_tombstone_acks()
+    {
+        use axum::{Router, extract::WebSocketUpgrade, routing::get};
+        use std::sync::Arc;
+        use tokio::sync::watch;
+
+        let dir_srv = tempfile::tempdir().unwrap();
+        let dir_cli = tempfile::tempdir().unwrap();
+        let srv = MemoryService::open(dir_srv.path().to_path_buf(), "home-mac", true, true)
+            .expect("open server");
+        let cli = MemoryService::open(dir_cli.path().to_path_buf(), "laptop-peer", true, true)
+            .expect("open client");
+
+        // Both sides have distinct pending local mutations before the sync round starts!
+        srv.write_file(goat2_memory::EditRequest {
+            path: "projects/from-server.md".to_owned(),
+            content: "# Server Note\n- Delivered to client.\n".to_owned(),
+            base_revision: None,
+            require_base_if_exists: false,
+            allow_shrink: true,
+            actor: "ui".to_owned(),
+            source: None,
+        })
+        .await
+        .unwrap();
+
+        cli.write_file(goat2_memory::EditRequest {
+            path: "projects/from-client.md".to_owned(),
+            content: "# Client Note\n- Secret line silver-owl.\n".to_owned(),
+            base_revision: None,
+            require_base_if_exists: false,
+            allow_shrink: true,
+            actor: "ui".to_owned(),
+            source: None,
+        })
+        .await
+        .unwrap();
+        let cli_forget = cli
+            .forget(goat2_memory::ForgetRequest {
+                sentence: Some("silver-owl".to_owned()),
+                actor: "ui".to_owned(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        let srv_access = test_access_with_members(&["laptop-node"]);
+        srv_access.set_member_role("laptop-node", PeerRole::Peer);
+        let cli_access = test_access_with_members(&["home-node"]);
+        cli_access.set_member_role("home-node", PeerRole::Peer);
+
+        let (_members_tx, members_rx) = watch::channel(BTreeSet::from(["laptop-node".to_owned()]));
+        let peer_info = Arc::new(crate::ws::peer::Peer {
+            node_id: "laptop-node".to_owned(),
+            name: "Laptop".to_owned(),
+        });
+        let srv_machine = goat2_contracts::MachineRef {
+            node_id: "home-mac".to_owned(),
+            name: "Home Mac".to_owned(),
+        };
+
+        let srv_for_route = Arc::clone(&srv);
+        let access_for_route = Arc::clone(&srv_access);
+        let peer_for_route = Arc::clone(&peer_info);
+        let app = Router::new().route(
+            "/mesh/memory",
+            get(move |ws: WebSocketUpgrade| {
+                let srv = Arc::clone(&srv_for_route);
+                let access = Arc::clone(&access_for_route);
+                let members = members_rx.clone();
+                let peer = Arc::clone(&peer_for_route);
+                let machine = srv_machine.clone();
+                async move {
+                    ws.on_upgrade(move |socket| {
+                        super::super::peer::serve_peer_memory_connection(
+                            socket,
+                            srv,
+                            access,
+                            members,
+                            peer,
+                            machine,
+                            Some("laptop-peer".to_owned()),
+                        )
+                    })
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let (ws_stream, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/mesh/memory"))
+            .await
+            .unwrap();
+        let outcome = run_client_sync_round_trusted(
+            ws_stream,
+            &cli,
+            &cli_access,
+            "home-node",
+            "home-mac",
+            "Home Mac",
+        )
+        .await;
+        assert_eq!(outcome, PeerSyncOutcome::Synced);
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        server_task.abort();
+
+        // Client MUST have received server's file (not prematurely disconnected on Ack!).
+        let doc_on_cli = cli
+            .read_file("projects/from-server.md".to_owned(), false)
+            .await
+            .expect("client must receive server's pending ops");
+        assert!(doc_on_cli.content.contains("Delivered to client."));
+
+        // Client's tombstone progress MUST show 2/2 devices ACKed!
+        let cli_progress = cli.tombstone_purge_progress();
+        let entry = cli_progress
+            .iter()
+            .find(|p| p.tombstone_id == cli_forget.tombstone_id)
+            .expect("client tracks its forget tombstone");
+        assert_eq!(entry.total_devices, 2);
+        assert_eq!(entry.acked_devices.len(), 2);
+        assert!(entry.pending_devices.is_empty());
     }
 }

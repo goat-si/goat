@@ -1207,6 +1207,74 @@ pub(super) fn spawn(
         inbound,
     ))
 }
+/// Collect repeatable `--skill <dir>` launch arguments for Pi / OmO from host-resolved
+/// `SessionSkills`, deduplicating against both `skills.skill_dirs` and any `--skill` flags
+/// already present in `existing_args` (already normalized by [resolve_launch_args]) while
+/// preserving order.
+fn collect_pi_skill_args(
+    skills: &goat2_engine_api::SessionSkills,
+    existing_args: &[String],
+) -> Vec<std::ffi::OsString> {
+    if existing_args.iter().any(|arg| arg == "--no-skills") {
+        return Vec::new();
+    }
+    let mut canonical_seen: Vec<PathBuf> = Vec::new();
+    let mut i = 0;
+    while i < existing_args.len() {
+        if existing_args[i] == "--skill"
+            && let Some(val) = existing_args.get(i + 1)
+        {
+            if !val.is_empty() {
+                let path = PathBuf::from(val);
+                let canonical = std::fs::canonicalize(&path).unwrap_or(path);
+                if !canonical_seen.iter().any(|existing| existing == &canonical) {
+                    canonical_seen.push(canonical);
+                }
+            }
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+
+    let mut out: Vec<std::ffi::OsString> = Vec::new();
+    let mut push_dir = |dir: &std::path::Path, skip_if_covered: bool| {
+        if dir.as_os_str().is_empty() || !dir.is_dir() {
+            return;
+        }
+        let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let duplicate = if skip_if_covered {
+            canonical_seen
+                .iter()
+                .any(|existing| canonical == *existing || canonical.starts_with(existing))
+        } else {
+            canonical_seen.contains(&canonical)
+        };
+        if !duplicate {
+            out.push("--skill".into());
+            out.push(dir.as_os_str().to_os_string());
+            canonical_seen.push(canonical);
+        }
+    };
+
+    for dir in &skills.skill_dirs {
+        push_dir(dir, false);
+    }
+    for path in [
+        skills.screen_code_skill_path.as_deref(),
+        skills.browser_skill_path.as_deref(),
+        skills.computer_use_skill_path.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Some(parent) = path.parent() {
+            push_dir(parent, true);
+        }
+    }
+    out
+}
+
 fn mode_key_is_plan(text: &str) -> bool {
     let key: String = text
         .trim()
@@ -1323,6 +1391,7 @@ impl EngineFactory for PiFactory {
                 .args
                 .extend(["--session".into(), reference.id.clone().into()]);
         }
+        let skill_args = collect_pi_skill_args(&spec.skills, &args);
         launch.args.extend(args.into_iter().map(Into::into));
         let has_host_instructions = spec
             .instructions
@@ -1342,6 +1411,7 @@ impl EngineFactory for PiFactory {
         launch
             .args
             .extend(["--extension".into(), ext.as_os_str().into()]);
+        launch.args.extend(skill_args);
         let mode = match spec.engine.runtime_mode {
             RuntimeMode::ApprovalRequired | RuntimeMode::Auto | RuntimeMode::Unknown(_) => {
                 "approval-required"
@@ -3637,6 +3707,70 @@ mod dialog_lifecycle_tests {
         );
         drop(state);
         session.shutdown().await;
+    }
+
+    #[test]
+    fn collect_pi_skill_args_emits_deduped_ordered_skill_flags() {
+        let root = std::env::temp_dir().join(format!(
+            "pi-skill-args-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let builtin_dir = root.join("builtin-skills");
+        let sc_dir = builtin_dir.join("screen-code");
+        let user_dir = root.join("user-skills");
+        let already_passed_dir = root.join("already-passed");
+        let standalone_browser_dir = root.join("standalone-browser");
+        let missing_dir = root.join("missing-skills");
+        std::fs::create_dir_all(&sc_dir).unwrap();
+        std::fs::create_dir_all(&user_dir).unwrap();
+        std::fs::create_dir_all(&already_passed_dir).unwrap();
+        std::fs::create_dir_all(&standalone_browser_dir).unwrap();
+        let sc_path = sc_dir.join("SKILL.md");
+        let browser_path = standalone_browser_dir.join("SKILL.md");
+        std::fs::write(&sc_path, "# screen-code").unwrap();
+        std::fs::write(&browser_path, "# browser").unwrap();
+
+        let skills = goat2_engine_api::SessionSkills {
+            skill_dirs: vec![
+                PathBuf::new(),
+                builtin_dir.clone(),
+                missing_dir,
+                already_passed_dir.clone(),
+                builtin_dir.clone(),
+                user_dir.clone(),
+            ],
+            screen_code_skill_path: Some(sc_path),
+            browser_skill_path: Some(browser_path),
+            ..Default::default()
+        };
+        let existing_args =
+            resolve_launch_args(&[format!("--skill={}", already_passed_dir.display())], "Pi")
+                .unwrap();
+
+        let emitted: Vec<String> = collect_pi_skill_args(&skills, &existing_args)
+            .into_iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            emitted,
+            vec![
+                "--skill".to_string(),
+                builtin_dir.to_string_lossy().into_owned(),
+                "--skill".to_string(),
+                user_dir.to_string_lossy().into_owned(),
+                "--skill".to_string(),
+                standalone_browser_dir.to_string_lossy().into_owned(),
+            ]
+        );
+
+        // Respect explicit `--no-skills` in user launch args.
+        let no_skills_args = resolve_launch_args(&["--no-skills".to_owned()], "Pi").unwrap();
+        assert!(collect_pi_skill_args(&skills, &no_skills_args).is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -2864,6 +2864,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::MemoryDreamPending { .. }
         | Command::MemoryDreamResolve { .. }
         | Command::MemoryTurnReceipt { .. }
+        | Command::MemoryApprovePendingL1 { .. }
+        | Command::MemoryRejectPendingL1 { .. }
         | Command::MemoryListHistoryRuns { .. }
         | Command::MemoryRevertRun { .. }
         | Command::MemoryRemoveFile { .. }
@@ -3395,6 +3397,14 @@ async fn execute_11(host: &Host, frame: Command) -> Executed {
         Command::MemoryTurnReceipt {
             thread_id, turn_id, ..
         } => crate::memory::commands::turn_receipt(mem, thread_id, turn_id).await,
+        Command::MemoryApprovePendingL1 { run_id, .. } => {
+            // Keep the added approval futures off execute_11's debug stack: merge_test runs on
+            // the standard 2 MiB test stack and holds the command dispatcher at deep call sites.
+            Box::pin(crate::memory::commands::approve_pending_l1(mem, run_id)).await
+        }
+        Command::MemoryRejectPendingL1 { run_id, .. } => {
+            Box::pin(crate::memory::commands::reject_pending_l1(mem, run_id)).await
+        }
         Command::MemoryListHistoryRuns { limit, kind, .. } => {
             crate::memory::commands::list_history_runs(mem, limit, kind).await
         }

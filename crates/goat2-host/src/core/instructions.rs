@@ -625,8 +625,12 @@ pub struct SessionInstructionsContext {
     pub screen_code_skill_path: Option<PathBuf>,
     /// True when `browser` built-in skill is active for this session.
     pub browser: bool,
+    /// Path to materialized `browser/SKILL.md`, when present.
+    pub browser_skill_path: Option<PathBuf>,
     /// True when `computer-use` built-in skill is active for this session.
     pub computer_use: bool,
+    /// Path to materialized `computer-use/SKILL.md`, when present.
+    pub computer_use_skill_path: Option<PathBuf>,
     /// True when Universal Code Mode (`goat_run`) is active for this provider/driver session
     /// (false for native Code Mode drivers like Codex/OpenCode/Pi and `ProviderCodeMode::Off`).
     pub code_mode_listed: bool,
@@ -727,6 +731,14 @@ pub fn runtime_info_text(
     if screen_listed && ctx.computer_use {
         out.push_str("\n\n");
         out.push_str(COMPUTER_USE_SKILL_CORE);
+        if let Some(path) = &ctx.computer_use_skill_path {
+            let clean_path = to_single_line(&path.to_string_lossy());
+            if !clean_path.is_empty() {
+                out.push_str(&format!(
+                    " Read the computer-use skill at {clean_path} before the first desktop action."
+                ));
+            }
+        }
     }
     if screen_listed && ctx.screen_code {
         out.push_str("\n\n");
@@ -778,7 +790,16 @@ pub fn compose_session_instructions(
             sections.push(worktree_section);
         }
         if ctx.browser && listed("screen.run") {
-            sections.push(browser_skill_core(&listed));
+            let mut browser_section = browser_skill_core(&listed);
+            if let Some(path) = &ctx.browser_skill_path {
+                let clean_path = to_single_line(&path.to_string_lossy());
+                if !clean_path.is_empty() {
+                    browser_section.push_str(&format!(
+                        " Read the browser skill at {clean_path} before the first browser action."
+                    ));
+                }
+            }
+            sections.push(browser_section);
         }
     }
     sections.push(runtime_info_text(ctx, &listed));
@@ -1096,7 +1117,11 @@ mod tests {
                 "/tmp/goat2/builtin-skills/screen-code/SKILL.md",
             )),
             browser: true,
+            browser_skill_path: Some(PathBuf::from("/tmp/goat2/builtin-skills/browser/SKILL.md")),
             computer_use: true,
+            computer_use_skill_path: Some(PathBuf::from(
+                "/tmp/goat2/builtin-skills/computer-use/SKILL.md",
+            )),
             code_mode_listed: true,
             code_mode_skill_path: Some(PathBuf::from(
                 "/tmp/goat2/builtin-skills/code-mode/SKILL.md",
@@ -1377,7 +1402,9 @@ mod tests {
             screen_code: false,
             screen_code_skill_path: None,
             browser: false,
+            browser_skill_path: None,
             computer_use: false,
+            computer_use_skill_path: None,
             code_mode_listed: false,
             code_mode_skill_path: None,
             memory_block: None,
@@ -1434,13 +1461,20 @@ mod tests {
                 "/data/builtin-skills/screen-code/SKILL.md",
             )),
             browser: true,
+            browser_skill_path: Some(PathBuf::from("/data/builtin-skills/browser/SKILL.md")),
             computer_use: true,
+            computer_use_skill_path: Some(PathBuf::from(
+                "/data/builtin-skills/computer-use/SKILL.md",
+            )),
             ..base
         };
         let unlisted_screen = compose_session_instructions(&full_caps, |p| p != "screen.run");
         assert!(!unlisted_screen.contains("<browser>"));
         assert!(!unlisted_screen.contains("<computer_use>"));
         assert!(!unlisted_screen.contains("<screen_code>"));
+        assert!(!unlisted_screen.contains("Read the browser skill at "));
+        assert!(!unlisted_screen.contains("Read the computer-use skill at "));
+        assert!(!unlisted_screen.contains("Read the screen-code skill at "));
 
         // With real host surface (which lists screen.run), enabled capabilities appear accurately.
         let listed_screen = compose_session_instructions(&full_caps, crate::mcp::listed);
@@ -1448,10 +1482,50 @@ mod tests {
         assert!(listed_screen.contains("<computer_use>"));
         assert!(listed_screen.contains("<screen_code>"));
         assert!(listed_screen.contains(
+            "Read the browser skill at /data/builtin-skills/browser/SKILL.md before the first browser action."
+        ));
+        assert!(listed_screen.contains(
+            "Read the computer-use skill at /data/builtin-skills/computer-use/SKILL.md before the first desktop action."
+        ));
+        assert!(listed_screen.contains(
             "Read the screen-code skill at /data/builtin-skills/screen-code/SKILL.md before the first cell."
         ));
-        // GOAT 2 does not list preview.read, so browser section must not claim goat_preview_read.
-        assert!(!listed_screen.contains("goat_preview_read"));
+        // Stale GOAT 1 preview tool names must never be emitted even when all paths are listed.
+        let all_listed_screen = compose_session_instructions(&full_caps, |_| true);
+        for stale in [
+            "goat_preview_read",
+            "goat_preview_snapshot",
+            "goat_preview_fill_secret",
+        ] {
+            assert!(!listed_screen.contains(stale));
+            assert!(!all_listed_screen.contains(stale));
+        }
+
+        // Paths set on inactive capabilities are never surfaced.
+        let paths_inactive = SessionInstructionsContext {
+            browser: false,
+            computer_use: false,
+            screen_code: false,
+            ..full_caps.clone()
+        };
+        let text_inactive = compose_session_instructions(&paths_inactive, crate::mcp::listed);
+        assert!(!text_inactive.contains("Read the browser skill at "));
+        assert!(!text_inactive.contains("Read the computer-use skill at "));
+        assert!(!text_inactive.contains("Read the screen-code skill at "));
+
+        // Newlines in skill paths are collapsed to a single line via to_single_line.
+        let newline_paths = SessionInstructionsContext {
+            browser_skill_path: Some(PathBuf::from("/data/browser\nSKILL.md")),
+            computer_use_skill_path: Some(PathBuf::from("/data/cua\t\nSKILL.md")),
+            ..full_caps.clone()
+        };
+        let sanitized = compose_session_instructions(&newline_paths, crate::mcp::listed);
+        assert!(sanitized.contains(
+            "Read the browser skill at /data/browser SKILL.md before the first browser action."
+        ));
+        assert!(sanitized.contains(
+            "Read the computer-use skill at /data/cua SKILL.md before the first desktop action."
+        ));
 
         // Without GOAT MCP tools, orchestration & capability sections are omitted, runtime_info stays.
         let no_mcp = SessionInstructionsContext {
@@ -1882,7 +1956,9 @@ mod tests {
             screen_code: true,
             screen_code_skill_path: None,
             browser: true,
+            browser_skill_path: None,
             computer_use: true,
+            computer_use_skill_path: None,
             code_mode_listed: true,
             code_mode_skill_path: None,
             memory_block: None,

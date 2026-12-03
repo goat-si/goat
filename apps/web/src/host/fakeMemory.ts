@@ -42,7 +42,7 @@ import {
   type FakeMemoryFile,
 } from "./fakeMemoryFixtures.ts";
 import type { ClientFrame, CommandError, CommandResult, CommandValue, FrameOf, HostFrame } from "./wire.ts";
-import { applyFakeDreamApproval } from "./fakeMemoryReview.ts";
+import { resolveFakeDreamReview } from "./fakeMemoryReview.ts";
 
 export { classifyMemoryFileKind };
 
@@ -71,6 +71,8 @@ export type MemoryV2CommandFrame = FrameOf<
   | "memory_dream_pending"
   | "memory_dream_resolve"
   | "memory_turn_receipt"
+  | "memory_approve_pending_l1"
+  | "memory_reject_pending_l1"
   | "memory_list_history_runs"
   | "memory_revert_run"
   | "memory_semantic_action"
@@ -348,15 +350,12 @@ export class FakeMemory {
         this.broadcastStatus();
         return commandOk({});
       case "memory_dream_pending": return commandOk({ ...(this.dreamReview ? { memoryDreamPending: this.dreamReview } : {}) });
-      case "memory_dream_resolve": {
-        if (!this.dreamReview) return commandOk({ memoryDreamResolved: false });
-        if (frame.expectedRunId !== undefined && frame.expectedRunId !== this.dreamReview.runId) return commandOk({ memoryDreamResolved: false });
-        if (frame.approve) {
-          applyFakeDreamApproval(this.files, this.dreamReview, this.hooks.now());
-        }
-        this.dreamReview = null; this.broadcastStatus();
-        return commandOk({ memoryDreamResolved: true });
-      }
+      case "memory_dream_resolve":
+      case "memory_approve_pending_l1":
+      case "memory_reject_pending_l1":
+        return resolveFakeDreamReview(frame, this.dreamReview, this.files, this.hooks.now(), () => {
+          this.dreamReview = null; this.broadcastStatus();
+        });
       case "memory_turn_receipt": {
         const receipt = this.turnReceipts.get(`${frame.threadId}/${frame.turnId}`);
         return commandOk({ ...(receipt ? { memoryTurnReceipt: receipt } : {}) });

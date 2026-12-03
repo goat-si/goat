@@ -3902,6 +3902,30 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         turn_id: String,
     },
+    /// Approve and commit the staged `MEMORY.md` dreaming proposal.
+    MemoryApprovePendingL1 {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        run_id: Option<String>,
+    },
+    /// Reject and discard the staged `MEMORY.md` dreaming proposal without modifying `MEMORY.md`.
+    MemoryRejectPendingL1 {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        run_id: Option<String>,
+    },
     /// List recorded memory mutation history runs, optionally filtered by limit and kind.
     MemoryListHistoryRuns {
         #[serde(deserialize_with = "client_frame_id")]
@@ -4578,6 +4602,12 @@ impl ClientFrame {
             | Self::MemoryTurnReceipt {
                 client_request_id, ..
             }
+            | Self::MemoryApprovePendingL1 {
+                client_request_id, ..
+            }
+            | Self::MemoryRejectPendingL1 {
+                client_request_id, ..
+            }
             | Self::MemoryListHistoryRuns {
                 client_request_id, ..
             }
@@ -5048,7 +5078,7 @@ pub struct CommandValue {
     /// Result of `memory_sync_now`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub memory_status: Option<crate::MemoryStatusSnapshot>,
+    pub memory_status: Option<Box<crate::MemoryStatusSnapshot>>,
     /// Result of `memory_compact`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -5079,6 +5109,10 @@ pub struct CommandValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub memory_turn_receipt: Option<Box<crate::TurnMemoryReceipt>>,
+    /// Result of `memory_approve_pending_l1` or `memory_reject_pending_l1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub memory_pending_l1: Option<Box<crate::MemoryPendingL1ActionResult>>,
     /// Result of `memory_list_history_runs`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

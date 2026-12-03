@@ -2,10 +2,12 @@
 import type { MemoryBudgetSnapshot } from "./MemoryBudgetSnapshot.ts";
 import type { MemoryEpisodicRetention } from "./MemoryEpisodicRetention.ts";
 import type { MemoryIndexState } from "./MemoryIndexState.ts";
+import type { MemoryPendingL1Approval } from "./MemoryPendingL1Approval.ts";
 import type { MemorySemanticStatus } from "./MemorySemanticStatus.ts";
 import type { MemorySyncStatusSnapshot } from "./MemorySyncStatusSnapshot.ts";
+import type { MemoryTombstonePurgeProgress } from "./MemoryTombstonePurgeProgress.ts";
 
 /**
  * Live status snapshot for the memory subsystem and its multi-device sync engine.
  */
-export type MemoryStatusSnapshot = { enabled: boolean, syncEnabled: boolean, deviceId: string, fileCount: number, conflictCount: number, tombstoneCount: number, indexState: MemoryIndexState, indexError?: string, budget: MemoryBudgetSnapshot, sync: MemorySyncStatusSnapshot, updatedAt: string, memoryRootPath?: string, semantic?: MemorySemanticStatus, episodicRetention?: MemoryEpisodicRetention, dreamEnabled?: boolean, dreamRequireL1Approval?: boolean, dreamLeaderDevice?: string, dreamPendingSessions?: number, dreamLastRunAt?: string, dreamStage?: string, hasGitDir?: boolean, };
+export type MemoryStatusSnapshot = { enabled: boolean, syncEnabled: boolean, deviceId: string, fileCount: number, conflictCount: number, tombstoneCount: number, indexState: MemoryIndexState, indexError?: string, budget: MemoryBudgetSnapshot, sync: MemorySyncStatusSnapshot, updatedAt: string, memoryRootPath?: string, semantic?: MemorySemanticStatus, episodicRetention?: MemoryEpisodicRetention, dreamEnabled?: boolean, dreamRequireL1Approval?: boolean, dreamLeaderDevice?: string, dreamPendingSessions?: number, dreamLastRunAt?: string, dreamStage?: string, hasGitDir?: boolean, pendingL1Approval?: MemoryPendingL1Approval, tombstonePurgeProgress?: Array<MemoryTombstonePurgeProgress>, };

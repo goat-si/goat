@@ -605,6 +605,18 @@ pub enum ThreadPurgeScope<'a> {
     None,
 }
 
+/// Controls which private `bots/<botId>/*` files and bot history a forget operation may purge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BotPurgeScope<'a> {
+    /// Purge across all bot directories (UI / admin / remote sync).
+    All,
+    /// Purge only `bots/<bot_id>/*` (in addition to allowed non-bot files); strictly skip every
+    /// other bot's files, episodic shards, and history.
+    OnlyBot(&'a str),
+    /// Strictly skip all `bots/*` files and bot history (non-bot MCP thread caller).
+    None,
+}
+
 /// Purges every matching file (including `machines/`, `companies/`, `bots/`), episodic shard
 /// (both `.md` and `.jsonl`), conflict file, `.history/<pageId>.jsonl`, and `.history/runs.jsonl`
 /// entry across the memory store according to `thread_scope`.
@@ -612,6 +624,24 @@ pub fn purge_files_and_history(
     root: &Path,
     tombstone: &ForgetTombstone,
     thread_scope: ThreadPurgeScope<'_>,
+    preserve_canonical_path: Option<&str>,
+) -> Result<FilePurgeOutcome, MemoryError> {
+    purge_files_and_history_with_bot_scope(
+        root,
+        tombstone,
+        thread_scope,
+        BotPurgeScope::All,
+        preserve_canonical_path,
+    )
+}
+
+/// Purges matching files, episodic shards, conflicts, and `.history/` according to both
+/// `thread_scope` and `bot_scope`.
+pub fn purge_files_and_history_with_bot_scope(
+    root: &Path,
+    tombstone: &ForgetTombstone,
+    thread_scope: ThreadPurgeScope<'_>,
+    bot_scope: BotPurgeScope<'_>,
     preserve_canonical_path: Option<&str>,
 ) -> Result<FilePurgeOutcome, MemoryError> {
     let mut outcome = FilePurgeOutcome::default();
@@ -672,7 +702,7 @@ pub fn purge_files_and_history(
     // Bot files: `bots/<botId>/MEMORY.md` and `bots/<botId>/routines/<routineId>.md`
     let mut bot_episodic_shards: Vec<(String, String, String)> = Vec::new();
     let bots_dir = resolve_no_symlinks(root, Path::new("bots"))?;
-    if bots_dir.exists() {
+    if bots_dir.exists() && !matches!(bot_scope, BotPurgeScope::None) {
         for bot_entry in fs::read_dir(&bots_dir)? {
             let bot_entry = bot_entry?;
             if !bot_entry.file_type()?.is_dir() {
@@ -682,6 +712,11 @@ pub fn purge_files_and_history(
                 continue;
             };
             if bot_id.starts_with('.') {
+                continue;
+            }
+            if let BotPurgeScope::OnlyBot(allowed_bot) = bot_scope
+                && bot_id != allowed_bot
+            {
                 continue;
             }
             let bot_mem_rel = format!("bots/{bot_id}/MEMORY.md");
@@ -930,6 +965,21 @@ pub fn purge_files_and_history(
                     }
                 }
                 ThreadPurgeScope::All => {}
+            }
+        }
+        let bot_owner_from_path = rec
+            .path
+            .as_deref()
+            .and_then(|p| p.strip_prefix("bots/"))
+            .and_then(|rest| rest.split('/').next());
+        let bot_owner_from_key = key
+            .strip_prefix("bots__")
+            .and_then(|rest| rest.split("__").next());
+        if let Some(bot_owner) = bot_owner_from_path.or(bot_owner_from_key) {
+            match bot_scope {
+                BotPurgeScope::All => {}
+                BotPurgeScope::OnlyBot(allowed) if bot_owner == allowed => {}
+                BotPurgeScope::OnlyBot(_) | BotPurgeScope::None => return false,
             }
         }
         if tombstone.is_whole_path_tombstone() {

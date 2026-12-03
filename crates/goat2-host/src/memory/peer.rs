@@ -57,6 +57,10 @@ pub async fn serve_peer_memory_connection(
         return;
     }
 
+    if let Some(ref bound_dev) = expected_device_id {
+        service.register_trusted_peer(bound_dev);
+    }
+
     // 1. Send GOAT 2 peer mesh_hello first (same handshake convention as /mesh/cards & /mesh/rpc).
     let hello = HostFrame::MeshHello {
         hello: this_hello(),
@@ -133,8 +137,29 @@ pub async fn serve_peer_memory_connection(
                                 let _ = send_sync_frame(&mut socket, &err).await;
                                 break;
                             }
+                            service.register_trusted_peer(device_id);
                         }
+                        let hello_peer_vec = match &frame {
+                            MemorySyncFrame::Hello {
+                                device_id, vector, ..
+                            } => Some((device_id.clone(), vector.clone())),
+                            _ => None,
+                        };
                         let actions = session.on_frame(frame);
+                        if let Some((peer_dev, peer_vec)) = hello_peer_vec
+                            && !actions
+                                .iter()
+                                .any(|a| matches!(a, SyncAction::PeerAcked { .. } | SyncAction::Fail { .. }))
+                        {
+                            let _ = service
+                                .record_peer_ack(
+                                    peer_dev,
+                                    Some(peer.node_id.clone()),
+                                    Some(peer.name.clone()),
+                                    peer_vec,
+                                )
+                                .await;
+                        }
                         if !execute_actions(&mut socket, &service, &mut session, &peer, &mut batch_counter, actions).await {
                             break;
                         }
@@ -272,6 +297,9 @@ async fn execute_actions(
                                     .await;
                             }
                             for next in session.snapshot_applied(snapshot_id, new_vec) {
+                                queue.push_back(next);
+                            }
+                            for next in session.notify_local_write() {
                                 queue.push_back(next);
                             }
                         }
@@ -493,5 +521,161 @@ mod tests {
             "unknown-node",
             Some("dev-unknown")
         ));
+    }
+
+    #[tokio::test]
+    async fn peer_handshake_registers_trusted_peer_and_tracks_tombstone_purge_progress() {
+        use axum::{Router, extract::WebSocketUpgrade, routing::get};
+
+        let dir_srv = tempfile::tempdir().unwrap();
+        let dir_cli = tempfile::tempdir().unwrap();
+        let srv = MemoryService::open(dir_srv.path().to_path_buf(), "home-mac", true, true)
+            .expect("open server");
+        let cli = MemoryService::open(dir_cli.path().to_path_buf(), "laptop-peer", true, true)
+            .expect("open client");
+
+        // Write a fact on server and sync it to client first (round 1), then forget on server and
+        // sync the Forget op incrementally (round 2) so both sides track 2/2 tombstone purge ACKs.
+        srv.write_file(goat2_memory::EditRequest {
+            path: "projects/alpha.md".to_owned(),
+            content: "# Alpha\n- Secret codename obsidian-fox.\n".to_owned(),
+            base_revision: None,
+            require_base_if_exists: false,
+            allow_shrink: true,
+            actor: "ui".to_owned(),
+            source: None,
+        })
+        .await
+        .unwrap();
+
+        let srv_access = test_access_with_members(&["laptop-node"]);
+        srv_access.set_member_role("laptop-node", PeerRole::Peer);
+        let cli_access = test_access_with_members(&["home-node"]);
+        cli_access.set_member_role("home-node", PeerRole::Peer);
+
+        let (_members_tx, members_rx) = watch::channel(BTreeSet::from(["laptop-node".to_owned()]));
+        let peer_info = Arc::new(Peer {
+            node_id: "laptop-node".to_owned(),
+            name: "Laptop".to_owned(),
+        });
+        let srv_machine = goat2_contracts::MachineRef {
+            node_id: "home-mac".to_owned(),
+            name: "Home Mac".to_owned(),
+        };
+
+        let srv_for_route = Arc::clone(&srv);
+        let access_for_route = Arc::clone(&srv_access);
+        let peer_for_route = Arc::clone(&peer_info);
+        let app = Router::new().route(
+            "/mesh/memory",
+            get(move |ws: WebSocketUpgrade| {
+                let srv = Arc::clone(&srv_for_route);
+                let access = Arc::clone(&access_for_route);
+                let members = members_rx.clone();
+                let peer = Arc::clone(&peer_for_route);
+                let machine = srv_machine.clone();
+                async move {
+                    ws.on_upgrade(move |socket| {
+                        serve_peer_memory_connection(
+                            socket,
+                            srv,
+                            access,
+                            members,
+                            peer,
+                            machine,
+                            Some("laptop-peer".to_owned()),
+                        )
+                    })
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        // Round 1: initial handshake auto-registers the trusted peer on both sides and syncs alpha.md.
+        let (ws_stream_1, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/mesh/memory"))
+            .await
+            .unwrap();
+        let outcome_1 = super::super::links::run_client_sync_round_trusted(
+            ws_stream_1,
+            &cli,
+            &cli_access,
+            "home-node",
+            "home-mac",
+            "Home Mac",
+        )
+        .await;
+        assert_eq!(outcome_1, super::super::links::PeerSyncOutcome::Synced);
+        assert!(
+            cli.read_file("projects/alpha.md".to_owned(), false)
+                .await
+                .is_ok()
+        );
+
+        // Forget on server -> before round 2, server MUST show 1/2 devices (laptop-peer pending)!
+        let forget_res = srv
+            .forget(goat2_memory::ForgetRequest {
+                sentence: Some("obsidian-fox".to_owned()),
+                actor: "ui".to_owned(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let before = srv.tombstone_purge_progress();
+        let before_entry = before
+            .iter()
+            .find(|p| p.tombstone_id == forget_res.tombstone_id)
+            .expect("server tracks tombstone before round 2");
+        assert_eq!(before_entry.total_devices, 2);
+        assert_eq!(before_entry.acked_devices, vec!["home-mac".to_owned()]);
+        assert_eq!(before_entry.pending_devices, vec!["laptop-peer".to_owned()]);
+
+        // Round 2: sync delivers Forget op and PeerAck advances server & client to 2/2!
+        let (ws_stream_2, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/mesh/memory"))
+            .await
+            .unwrap();
+        let outcome_2 = super::super::links::run_client_sync_round_trusted(
+            ws_stream_2,
+            &cli,
+            &cli_access,
+            "home-node",
+            "home-mac",
+            "Home Mac",
+        )
+        .await;
+        assert_eq!(outcome_2, super::super::links::PeerSyncOutcome::Synced);
+
+        // Give the server task a brief tick to finish processing the final Ack frame.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        server_task.abort();
+
+        assert!(
+            cli.read_file("projects/alpha.md".to_owned(), false)
+                .await
+                .is_err(),
+            "client must have purged forgotten file"
+        );
+
+        let srv_progress = srv.tombstone_purge_progress();
+        let srv_entry = srv_progress
+            .iter()
+            .find(|p| p.tombstone_id == forget_res.tombstone_id)
+            .expect("server tracks tombstone");
+        assert_eq!(srv_entry.total_devices, 2);
+        assert_eq!(srv_entry.acked_devices.len(), 2);
+        assert!(srv_entry.pending_devices.is_empty());
+
+        let cli_progress = cli.tombstone_purge_progress();
+        let cli_entry = cli_progress
+            .iter()
+            .find(|p| p.tombstone_id == forget_res.tombstone_id)
+            .expect("client tracks remote tombstone");
+        assert_eq!(cli_entry.total_devices, 2);
+        assert_eq!(cli_entry.acked_devices.len(), 2);
+        assert!(cli_entry.pending_devices.is_empty());
     }
 }

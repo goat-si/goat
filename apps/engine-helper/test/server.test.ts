@@ -84,3 +84,44 @@ test("fail emits exited once and exits 1", async () => {
   assert.deepEqual(h.lines, [{ event: { type: "exited", reason: "boom" } }]);
   assert.deepEqual(h.exits, [1]);
 });
+
+test("initialize validates and forwards skills payload to the engine", async () => {
+  const skills = {
+    skillDirs: ["/tmp/builtin-skills", "/tmp/extra-skills"],
+    builtInSkills: ["screen-code", "browser"],
+    screenCodeSkillPath: "/tmp/builtin-skills/screen-code/SKILL.md",
+    browserSkillPath: "/tmp/builtin-skills/browser/SKILL.md",
+    computerUseSkillPath: null,
+  };
+  const h = harness();
+  h.server.handleLine(JSON.stringify({ id: 1, method: "initialize", params: { ...init, skills } }));
+  assert.deepEqual((await h.waitFor((l) => l.id === 1)).result, { engineRef: "fake-t1" });
+  h.server.handleLine(
+    JSON.stringify({
+      id: 2,
+      method: "turn.start",
+      params: { inputs: [{ inputId: "i1", text: "inspect-skills", attachments: [] }], settings: init },
+    }),
+  );
+  assert.deepEqual((await h.waitFor((l) => l.id === 2)).result, { status: "accepted", turnId: "turn-1" });
+  await h.waitFor((l) => (l.event as { type?: string } | undefined)?.type === "turn_finished");
+  const completed = h.lines.find((l) => (l.event as { type?: string } | undefined)?.type === "item_completed");
+  assert.equal((completed?.event as { item: { text: string } }).item.text, `skills: ${JSON.stringify(skills)}`);
+  h.server.handleLine(JSON.stringify({ id: 3, method: "shutdown" }));
+  await h.waitFor((l) => l.id === 3);
+});
+
+test("initialize rejects malformed skills payloads with bad_request", async () => {
+  for (const badSkills of [
+    "not-an-object",
+    ["/tmp/a"],
+    { skillDirs: [123] },
+    { builtInSkills: "screen-code" },
+    { screenCodeSkillPath: 42 },
+  ]) {
+    const h = harness();
+    h.server.handleLine(JSON.stringify({ id: 1, method: "initialize", params: { ...init, skills: badSkills } }));
+    const reply = await h.waitFor((l) => l.id === 1);
+    assert.equal((reply.error as { code: string }).code, "bad_request");
+  }
+});

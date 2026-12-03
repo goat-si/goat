@@ -776,6 +776,8 @@ pub fn skill_source_for_driver(driver: &str) -> Option<SkillSource> {
         "antigravity" | "gemini" => Some(SkillSource::Antigravity),
         "codex" => Some(SkillSource::Codex),
         "claude" | "claudeAgent" | "claude-code" | "claude_code" => Some(SkillSource::Claude),
+        "pi" | "omo" | "cursor" | "opencode" | "opencode2" | "muse" | "fx" | "grok"
+        | "acpRegistry" | "acp-registry" | "acp_registry" | "acp" => Some(SkillSource::Agents),
         _ => None,
     }
 }
@@ -2708,6 +2710,183 @@ enabled = true
                 .aliases
                 .as_deref()
                 .is_some_and(|a| a.contains(&"beta:plan".to_owned()))
+        );
+    }
+
+    #[test]
+    fn skill_source_for_driver_maps_all_known_drivers_and_ignores_unknown() {
+        for driver in ["antigravity", "gemini"] {
+            assert_eq!(
+                skill_source_for_driver(driver),
+                Some(SkillSource::Antigravity),
+                "driver={driver}"
+            );
+        }
+        assert_eq!(skill_source_for_driver("codex"), Some(SkillSource::Codex));
+        for driver in ["claude", "claudeAgent", "claude-code", "claude_code"] {
+            assert_eq!(
+                skill_source_for_driver(driver),
+                Some(SkillSource::Claude),
+                "driver={driver}"
+            );
+        }
+        for driver in [
+            "pi",
+            "omo",
+            "cursor",
+            "opencode",
+            "opencode2",
+            "muse",
+            "fx",
+            "grok",
+            "acpRegistry",
+            "acp-registry",
+            "acp_registry",
+            "acp",
+        ] {
+            assert_eq!(
+                skill_source_for_driver(driver),
+                Some(SkillSource::Agents),
+                "driver={driver}"
+            );
+        }
+        for unknown in ["", "unknown", "futureDriver", "PI", "Codex"] {
+            assert_eq!(skill_source_for_driver(unknown), None, "driver={unknown}");
+        }
+    }
+
+    #[test]
+    fn discover_skill_roots_for_driver_prioritizes_agents_for_agents_drivers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let fake_home = tmp.path().join("home");
+        let ws = tmp.path().join("workspace");
+        fs::create_dir_all(&ws).unwrap();
+
+        // Populate competing skills across Agents and all three native harnesses.
+        write_skill(
+            &fake_home.join(".agents/skills"),
+            "shared-skill",
+            "---\nname: shared-skill\n---\nAGENTS_BODY",
+        );
+        write_skill(
+            &fake_home.join(".gemini/config/skills"),
+            "shared-skill",
+            "---\nname: shared-skill\n---\nANTIGRAVITY_BODY",
+        );
+        write_skill(
+            &fake_home.join(".codex/skills"),
+            "shared-skill",
+            "---\nname: shared-skill\n---\nCODEX_BODY",
+        );
+        write_skill(
+            &fake_home.join(".claude/skills"),
+            "shared-skill",
+            "---\nname: shared-skill\n---\nCLAUDE_BODY",
+        );
+
+        let skills = GlobalSkills::for_data_dir(&data_dir);
+
+        // Drivers mapped to SkillSource::Agents rank Agents ahead of Antigravity/Codex/Claude.
+        for driver in [
+            "pi",
+            "omo",
+            "cursor",
+            "opencode",
+            "opencode2",
+            "muse",
+            "fx",
+            "grok",
+            "acpRegistry",
+            "acp-registry",
+            "acp_registry",
+            "acp",
+        ] {
+            let roots = discover_skill_roots_for_driver(
+                &data_dir,
+                Some(&ws),
+                Some(&fake_home),
+                skill_source_for_driver(driver),
+                false,
+            );
+            let sources: Vec<SkillSource> = roots
+                .iter()
+                .map(|r| r.source)
+                .filter(|s| {
+                    matches!(
+                        s,
+                        SkillSource::Agents
+                            | SkillSource::Antigravity
+                            | SkillSource::Codex
+                            | SkillSource::Claude
+                    )
+                })
+                .collect();
+            assert_eq!(
+                sources,
+                vec![
+                    SkillSource::Agents,
+                    SkillSource::Antigravity,
+                    SkillSource::Codex,
+                    SkillSource::Claude,
+                ],
+                "driver={driver}"
+            );
+
+            let existing_roots = discover_skill_roots_for_driver(
+                &data_dir,
+                Some(&ws),
+                Some(&fake_home),
+                skill_source_for_driver(driver),
+                true,
+            );
+            let ctx = TurnSkillContext {
+                disabled_global_skills: &[],
+                disabled_built_in_skills: &[],
+                search_roots: &[],
+                discovered_roots: &existing_roots,
+                workspace_boundary: Some(&ws),
+            };
+            let resolved = skills.prepare_turn_text("Use $shared-skill", &ctx, |_| false);
+            assert!(
+                resolved.contains("AGENTS_BODY"),
+                "driver={driver}: {resolved}"
+            );
+            assert!(
+                !resolved.contains("ANTIGRAVITY_BODY"),
+                "driver={driver}: {resolved}"
+            );
+        }
+
+        // Unknown driver falls back to default order (Agents after Antigravity/Codex/Claude).
+        let unknown_roots = discover_skill_roots_for_driver(
+            &data_dir,
+            Some(&ws),
+            Some(&fake_home),
+            skill_source_for_driver("unknown-driver"),
+            false,
+        );
+        let unknown_sources: Vec<SkillSource> = unknown_roots
+            .iter()
+            .map(|r| r.source)
+            .filter(|s| {
+                matches!(
+                    s,
+                    SkillSource::Agents
+                        | SkillSource::Antigravity
+                        | SkillSource::Codex
+                        | SkillSource::Claude
+                )
+            })
+            .collect();
+        assert_eq!(
+            unknown_sources,
+            vec![
+                SkillSource::Antigravity,
+                SkillSource::Codex,
+                SkillSource::Claude,
+                SkillSource::Agents,
+            ]
         );
     }
 }

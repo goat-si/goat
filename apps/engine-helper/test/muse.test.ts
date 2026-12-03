@@ -71,10 +71,52 @@ test("turn streams, projects tool, injects MCP and preamble once, and resumes", 
   assert.equal(start.params.input[0].text, "system text\n\nfirst text");
   await session.shutdown();
   const resumed = await museEngine.start({ ...init, resume: session.engineRef }, h.host);
-  await resumed.startTurn(input("hello"), settings);
+  const resumedFirst = await resumed.startTurn(input("hello"), settings);
+  assert.equal(resumedFirst.status, "accepted");
+  if (resumedFirst.status !== "accepted") throw new Error("not accepted");
+  await h.wait((e) => e.type === "turn_finished" && e.turnId === resumedFirst.turnId);
   assert.equal(fixture.calls.findLast((c) => c.method === "session/resume")?.params.sessionId, session.engineRef);
-  assert.equal(fixture.calls.findLast((c) => c.method === "turn/start")?.params.input[0].text, "hello");
+  // Resumed session preserves appendSystemPrompt on turn 1 while omitting firstMessagePreamble, then clears on turn 2.
+  assert.deepEqual(
+    fixture.calls.findLast((c) => c.method === "turn/start")?.params.input,
+    [{ type: "text", text: "system text" }, { type: "text", text: "hello" }],
+  );
+  const resumedSecond = await resumed.startTurn(input("second"), settings);
+  assert.equal(resumedSecond.status, "accepted");
+  if (resumedSecond.status !== "accepted") throw new Error("not accepted");
+  await h.wait((e) => e.type === "turn_finished" && e.turnId === resumedSecond.turnId);
+  assert.deepEqual(
+    fixture.calls.findLast((c) => c.method === "turn/start")?.params.input,
+    [{ type: "text", text: "second" }],
+  );
   await resumed.shutdown();
+});
+
+test("Muse pins turn/start workspaceRoots to [cwd] even when skills.skillDirs is provided", async () => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const skillDir = await mkdtemp(join(tmpdir(), "goat2-muse-skills-"));
+  try {
+    const h = setup();
+    const session = await museEngine.start(
+      {
+        ...init,
+        skills: {
+          skillDirs: [init.cwd, skillDir],
+          builtInSkills: ["screen-code"],
+        },
+      },
+      h.host,
+    );
+    const started = await session.startTurn(input("hello"), settings);
+    assert.equal(started.status, "accepted");
+    const turnCall = fixture.calls.findLast((c) => c.method === "turn/start")!;
+    assert.deepEqual(turnCall.params.workspaceRoots, [init.cwd]);
+    await session.shutdown();
+  } finally {
+    await rm(skillDir, { recursive: true, force: true });
+  }
 });
 
 test("steer and interrupt target the active turn", async () => {

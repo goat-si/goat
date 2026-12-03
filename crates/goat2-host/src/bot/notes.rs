@@ -33,9 +33,26 @@ const QUERY_EDGE_CHARS: usize = 2_000;
 const QUERY_HEAD_TERMS: usize = 48;
 const QUERY_TAIL_TERMS: usize = 16;
 
-/// The legacy notes file of a bot (`<dataDir>/bots/<botId>/MEMORY.md`).
-pub fn notes_path(data_dir: &Path, bot_id: &str) -> PathBuf {
+/// The legacy pre-v2 notes file of a bot (`<dataDir>/bots/<botId>/MEMORY.md`), kept only for
+/// automatic lossless migration into [`canonical_notes_path`].
+pub fn legacy_notes_path(data_dir: &Path, bot_id: &str) -> PathBuf {
     data_dir.join("bots").join(bot_id).join("MEMORY.md")
+}
+
+/// Canonical notes file of a bot (`<dataDir>/memory/bots/<botId>/MEMORY.md`).
+pub fn notes_path(data_dir: &Path, bot_id: &str) -> PathBuf {
+    canonical_notes_path(data_dir, bot_id)
+}
+
+/// Ensures any legacy `<dataDir>/bots/<botId>/MEMORY.md` has been losslessly migrated into the
+/// canonical `<dataDir>/memory/bots/<botId>/MEMORY.md` path, then returns the canonical path.
+///
+/// Must be called outside `NOTES_LOCK` because `migrate_legacy_bot_notes` acquires `NOTES_LOCK`.
+pub fn resolved_notes_path(data_dir: &Path, bot_id: &str) -> PathBuf {
+    if let Err(err) = crate::memory::bot_notes::migrate_legacy_bot_notes(data_dir, bot_id) {
+        tracing::warn!(bot = %bot_id, %err, "failed to migrate legacy bot notes before access");
+    }
+    canonical_notes_path(data_dir, bot_id)
 }
 
 /// Logical path of a bot's Memory v2 file inside `<dataDir>/memory/`.
@@ -46,6 +63,11 @@ pub fn v2_notes_rel_path(bot_id: &str) -> PathBuf {
 /// Full filesystem path of a bot's Memory v2 file (`<dataDir>/memory/bots/<botId>/MEMORY.md`).
 pub fn v2_notes_path(data_dir: &Path, bot_id: &str) -> PathBuf {
     data_dir.join("memory").join(v2_notes_rel_path(bot_id))
+}
+
+/// Canonical filesystem path for a bot's unified notes (`<dataDir>/memory/bots/<botId>/MEMORY.md`).
+pub fn canonical_notes_path(data_dir: &Path, bot_id: &str) -> PathBuf {
+    v2_notes_path(data_dir, bot_id)
 }
 
 /// Safely reads `<memory_root>/bots/<botId>/MEMORY.md` (refusing symlinks and invalid bot IDs).
