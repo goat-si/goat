@@ -4,7 +4,7 @@ root=$(CDPATH= cd "$(dirname "$0")/.." && pwd)
 scratch=${HOME}/.cache/goat2/scratch/rl2/install-test
 # This test owns this fixed scratch folder.
 rm -rf "$scratch"; mkdir -p "$scratch/fixture" "$scratch/home"
-trap '[ "$?" -eq 0 ] || { cat "$scratch/out" >&2 2>/dev/null || :; cat "$scratch/home/service.log" >&2 2>/dev/null || :; }; rm -rf "$scratch"' EXIT
+trap '[ "$?" -eq 0 ] || { cat "$scratch/out" >&2 2>/dev/null || :; cat "$scratch/home/service.log" >&2 2>/dev/null || :; }; kill "$(cat "$scratch/home/.local/share/goat2-host/keepalive.pid" 2>/dev/null)" 2>/dev/null || :; rm -rf "$scratch"' EXIT
 trap 'exit 1' HUP INT TERM
 export HOME=$scratch/home
 unset GOAT2_SERVICE_MUTATE || :
@@ -16,9 +16,12 @@ case $1 in
   printf '%s\n' "$*" >> "$HOME/host.log"
   if [ "${FAKE_BAD_STATUS:-0}" = 1 ]; then printf '%s\n' 'not JSON'; exit 1; fi
   if [ "${FAKE_RUNNING:-0}" = 1 ]; then printf '%s\n' '{"running":true,"owner":"app"}'; exit 0; fi
+  if [ -f "$HOME/served" ]; then printf '%s\n' '{"running":true,"owner":"service"}'; exit 0; fi
   printf '%s\n' '{"running":false}'; exit 1;;
+ serve) printf '%s\n' "$*" >> "$HOME/serve.log"; : > "$HOME/served";;
  service)
   printf '%s preview=%s\n' "$*" "${GOAT2_SERVICE_MUTATE:-unset}" >> "$HOME/service.log"
+  if [ "$2" = status ] && [ "${FAKE_NO_USER_MANAGER:-0}" = 1 ]; then printf '%s\n' '{"installed":false,"running":false,"problems":["user-manager-unavailable","linger-unavailable"]}'; exit 0; fi
   if [ "${FAKE_UNSUPPORTED:-0}" = 1 ]; then echo 'not supported on this OS yet' >&2; exit 2; fi
   if [ "${FAKE_GATE:-0}" = 1 ] && [ "${GOAT2_SERVICE_MUTATE:-}" != 1 ]; then echo 'not enabled in this build yet (status works)' >&2; exit 2; fi
   case $2 in
@@ -107,7 +110,7 @@ rm "$HOME/service.log" "$HOME/started"
 FAKE_RUNNING=1; export FAKE_RUNNING
 install --archive "$scratch/host.tar.gz" --version v1
 grep -q '^service install --no-start ' "$HOME/service.log"
-[ "$(wc -l < "$HOME/service.log" | tr -d ' ')" = 1 ]
+[ "$(grep -c '^service install' "$HOME/service.log")" = 1 ]
 grep -q 'not started because a host is already running' "$scratch/out"
 grep -q 'goat2-host stop --data-dir' "$scratch/out"
 unset FAKE_RUNNING
@@ -115,7 +118,7 @@ rm "$HOME/service.log"
 FAKE_BAD_STATUS=1; export FAKE_BAD_STATUS
 if install --archive "$scratch/host.tar.gz" --version v1; then echo 'invalid status accepted' >&2; exit 1; fi
 grep -q 'cannot determine host status' "$scratch/out"
-[ "$(wc -l < "$HOME/service.log" | tr -d ' ')" = 1 ]
+[ "$(grep -c '^service install' "$HOME/service.log")" = 1 ]
 unset FAKE_BAD_STATUS
 FAKE_GATE=1; export FAKE_GATE
 install --archive "$scratch/host.tar.gz" --version v1
@@ -129,6 +132,38 @@ FAKE_UNSUPPORTED=1; export FAKE_UNSUPPORTED
 install --archive "$scratch/host.tar.gz" --version v1
 grep -q 'not supported on this OS yet' "$scratch/out"
 unset FAKE_UNSUPPORTED
+# Linux without a systemd user manager (containers): no service is registered; a keepalive starts the host and never
+# the Pen 2 node (a restart racing goat2-pen leave would found a new mesh). setsid and flock are faked so macOS runs it.
+printf '%s\n' '#!/bin/sh' 'exec "$@"' > "$scratch/bin/setsid"
+printf '%s\n' '#!/bin/sh' '[ "${FAKE_FLOCK_HELD:-0}" != 1 ]' > "$scratch/bin/flock"
+cat > "$scratch/bin/goat2-pen" <<'PEN'
+#!/bin/sh
+printf '%s pen_home=%s\n' "$*" "${GOAT2_PEN_HOME:-unset}" >> "$HOME/pen.log"
+PEN
+chmod +x "$scratch/bin/setsid" "$scratch/bin/flock" "$scratch/bin/goat2-pen"
+rm -f "$HOME/service.log" "$HOME/started" "$HOME/pen.log"
+FAKE_NO_USER_MANAGER=1; export FAKE_NO_USER_MANAGER
+install --archive "$scratch/host.tar.gz" --version v1
+keep_pid=$(cat "$HOME/.local/share/goat2-host/keepalive.pid")
+kill "$keep_pid"
+grep -q 'No systemd user manager here' "$scratch/out"
+grep -q "^serve --data-dir $HOME/.goat2\$" "$HOME/serve.log"
+if grep -q '^service install' "$HOME/service.log"; then echo 'service registered without a user manager' >&2; exit 1; fi
+[ ! -e "$HOME/pen.log" ]
+rm "$HOME/served"
+mkdir -p "$HOME/.goat2/pen"; : > "$HOME/.goat2/pen/mesh.json"
+install --archive "$scratch/host.tar.gz" --version v1
+kill "$(cat "$HOME/.local/share/goat2-host/keepalive.pid")"
+[ "$(wc -l < "$HOME/serve.log" | tr -d ' ')" = 2 ]
+[ ! -e "$HOME/pen.log" ]
+# A keepalive already running for another data folder is refused; one for this folder is reused.
+FAKE_FLOCK_HELD=1; export FAKE_FLOCK_HELD
+if install --archive "$scratch/host.tar.gz" --version v1 --data-dir "$scratch/other-data"; then echo 'keepalive for another data folder accepted' >&2; exit 1; fi
+grep -q 'a keepalive for another data folder already runs' "$scratch/out"
+install --archive "$scratch/host.tar.gz" --version v1
+grep -q 'No systemd user manager here' "$scratch/out"
+unset FAKE_NO_USER_MANAGER FAKE_FLOCK_HELD
+rm -f "$HOME/served" "$HOME/.local/share/goat2-host/keepalive.pid"
 FAKE_OS=Darwin; export FAKE_OS
 rm -f "$HOME/service.log" "$HOME/started"
 install --archive "$scratch/host.tar.gz" --version v1

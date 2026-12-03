@@ -142,7 +142,52 @@ service_install() {
  fi
  fail "service install failed (exit $code); binary is installed"
 }
-if [ "$service" = 1 ]; then
+# Linux without a reachable systemd user manager (containers such as Cursor Cloud VMs, PID 1 tini): the service cannot
+# be registered, so a small keepalive loop takes its place: every 30 s it starts the host when goat2-host status says
+# none runs. It never starts the Pen 2 node: a 'goat2-pen up' racing a 'goat2-pen leave' would found a new mesh.
+user_manager_unavailable() {
+ out=$(service_call status --data-dir "$data" 2>/dev/null) || :
+ case $out in *'"user-manager-unavailable"'*) return 0;; esac
+ return 1
+}
+squote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+start_keepalive() {
+ for tool in setsid flock; do command -v "$tool" >/dev/null 2>&1 || fail "no systemd user manager and no $tool for the keepalive; start the host manually: $host serve --data-dir '$data'"; done
+ keep=$prefix/keepalive.sh
+ # One keepalive per prefix: a running one for another data folder is refused (it would keep its own folder).
+ if [ -f "$keep" ] && ! flock -n "$prefix/keepalive.lock" true 2>/dev/null && ! grep -Fqx "data=$(squote "$data")" "$keep"; then
+  fail "a keepalive for another data folder already runs from $keep; stop it first: kill \$(cat '$prefix/keepalive.pid')"
+ fi
+ tmp=$(mktemp "$prefix/.keepalive.XXXXXXXX") || fail 'cannot stage keepalive'
+ {
+  printf '%s\n' '#!/bin/sh' '# Written by install-goat2-server.sh: keeps goat2-host running where no systemd user manager exists.' 'set -u'
+  printf 'prefix=%s\ndata=%s\nhost=%s\n' "$(squote "$prefix")" "$(squote "$data")" "$(squote "$host")"
+  cat <<'KEEP'
+exec 9>"$prefix/keepalive.lock"
+flock -n 9 || exit 0
+echo $$ > "$prefix/keepalive.pid"
+while :; do
+ if ! "$host" status --data-dir "$data" >/dev/null 2>&1; then
+  echo "$(date -u +%FT%TZ) goat2-host not running; starting it" >> "$prefix/keepalive.log"
+  setsid "$host" serve --data-dir "$data" >> "$prefix/host.log" 2>&1 < /dev/null 9>&- &
+ fi
+ sleep 30
+done
+KEEP
+ } > "$tmp" || { rm -f "$tmp"; fail 'cannot write keepalive'; }
+ chmod 755 "$tmp" && mv -f "$tmp" "$keep" || { rm -f "$tmp"; fail 'cannot install keepalive'; }
+ setsid "$keep" < /dev/null > /dev/null 2>&1 &
+ # An already running keepalive looks again within its 30 s interval.
+ deadline=$(($(date +%s) + 45))
+ until "$host" status --data-dir "$data" >/dev/null 2>&1; do
+  [ "$(date +%s)" -lt "$deadline" ] || fail "keepalive started but no host answered within 45 seconds; see $prefix/host.log"
+  sleep 1
+ done
+ say "No systemd user manager here; $keep keeps the host running (stop it: kill \$(cat '$prefix/keepalive.pid'))."
+}
+if [ "$service" = 1 ] && [ "$os" = linux ] && user_manager_unavailable; then
+ start_keepalive
+elif [ "$service" = 1 ]; then
  # Registration alone cannot interrupt a running app or service.
  code=0; service_install --no-start --data-dir "$data" || code=$?
  if [ "$code" -eq 0 ] && { [ "$os" = linux ] || [ "$os" = darwin ]; }; then
