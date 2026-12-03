@@ -63,7 +63,7 @@ export function PreviewSessionCards({ cards, stopped, onStop, onTakeOver, onResu
   }, [cards]);
   const visible = [...cards.filter((card) => !hidden.includes(card.id)), ...[...pinned.values()].filter((card) => !cards.some((active) => active.id === card.id)).map((card) => ({ ...card, status: "stopped" as const }))];
   if (!visible.length) return null;
-  return <aside aria-label={t("previewSessions.title")} className="pointer-events-none flex max-h-[80vh] flex-col items-end gap-2 overflow-y-auto">
+  return <aside aria-label={t("previewSessions.title")} className="pointer-events-auto flex min-h-0 flex-col items-end gap-2 overflow-y-auto">
     {visible.map((card) => {
       const large = expanded === card.id;
       const isPinned = pinned.has(card.id);

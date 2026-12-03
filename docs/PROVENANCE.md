@@ -3817,3 +3817,5 @@ Thread-scoped workspace files adapt v1 `components/files/FileBrowserPanel.tsx`, 
 | GOAT 2 | GOAT 1 source | Treatment |
 |---|---|---|
 | `crates/goat2-host/src/cua/audit_log.rs` | `apps/server/src/maintenance/MaintenanceAudit.ts:51-82`, `apps/server/src/cua/ComputerUseHistory.ts:44-57` @ `916b5ccc1b2` | New size-based rotation and single-writer lock around the adapted synced JSONL writer. v1 history prunes by 30 days; this separate safety audit uses four 8 MiB retained generations plus an 8 MiB active file, so heavy activity can shorten the retention window. The conversation history is stored separately and does not read this file. |
+
+| `apps/web/src/v1/seam/goat2/preview-sessions/agentCardsPlacement.ts` | `apps/web/src/components/preview/sessions/useAgentScreenCards.ts:13-132` @ `916b5ccc1b2` | Lifted card gutter, obstacle, placement and large-view calculations for the GOAT 2 stack. |
