@@ -1302,7 +1302,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   }, [sideChatOf, hidden, splitPane]);
   const activeProvider = providerEntries?.find((p) => p.instanceId === displayedSelection.instanceId);
   const activeProviderDriver = activeProvider?.driver ?? null;
-  const providerCwd = effectiveThreadCwd(card) ?? newTarget.cwd ?? null;
+  const providerCwd = card ? effectiveThreadCwd(card) : (newTarget.cwd ?? null);
   const workspaceCommands = useV1ProviderCommands(activeProvider, providerCwd);
   const engineSelection = card?.engine.modelSelection ?? displayedSelection;
   const engineProvider = providerEntries?.find((p) => p.instanceId === engineSelection.instanceId) ?? null;

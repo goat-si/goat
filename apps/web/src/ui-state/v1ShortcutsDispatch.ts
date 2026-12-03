@@ -1,4 +1,4 @@
-import { effectiveThreadCwd } from "../host/threadCwd.ts";
+import { effectiveThreadCwd, isWorktreeCardNotReady } from "../host/threadCwd.ts";
 // Daily GOAT 1 keyboard shortcut dispatch for GOAT 2 (W8-4).
 // Keeps all shortcut execution logic and the ModelChip toggle bus out of App.tsx so App.tsx stays minimal.
 // References GOAT 1 @916b5ccc1b2: apps/web/src/components/ChatView.tsx, Sidebar.tsx,
@@ -158,9 +158,10 @@ export function resolveFavoriteEditorTarget(
 ): { readonly cwd: string; readonly projectRoot?: string } | null {
   // A remote thread's folder is on another machine: never open the same path on this Mac (verdict 44a).
   if (!card || card.machine) return null;
+  if (isWorktreeCardNotReady(card)) return null;
   const project = card.projectId ? projects.find((entry) => entry.id === card.projectId && !entry.deletedAt) : null;
   const projectRoot = project?.workspaceRoot || undefined;
-  const cwd = effectiveThreadCwd(card) || projectRoot || "";
+  const cwd = effectiveThreadCwd(card) || (card.workspace?.mode === "worktree" ? "" : projectRoot) || "";
   if (!cwd) return null;
   return projectRoot ? { cwd, projectRoot } : { cwd };
 }

@@ -1005,12 +1005,32 @@ pub(crate) fn create_thread(
     id: Option<ThreadId>,
     t: NewThread,
 ) -> Result<ThreadCard, StoreError> {
+    create_thread_with_workspace(host, id, t, None)
+}
+
+/// Create a thread with an optional workspace strategy recorded atomically on its initial card.
+pub(crate) fn create_thread_with_workspace(
+    host: &Host,
+    id: Option<ThreadId>,
+    t: NewThread,
+    workspace: Option<(&std::path::Path, goat2_contracts::WorkspaceStrategy)>,
+) -> Result<ThreadCard, StoreError> {
     let id = id.unwrap_or_else(|| ThreadId::new(new_id("thr")));
     let follow_up_mode = match &t.kind {
         ThreadKind::Bot | ThreadKind::Unknown(_) => FollowUpMode::Followup,
         ThreadKind::Worker | ThreadKind::User => FollowUpMode::Steer,
     };
-    let appended = host.create(
+    let mut staged_launch = false;
+    let workspace = match workspace {
+        Some((root, strategy)) => {
+            let initial =
+                crate::worktree::wiring::stage_initial_workspace(host, &id, root, strategy)?;
+            staged_launch = initial.preparation.is_some();
+            Some(initial)
+        }
+        None => None,
+    };
+    let appended = match host.create(
         &id,
         ThreadCreated {
             kind: t.kind,
@@ -1022,13 +1042,21 @@ pub(crate) fn create_thread(
             side_chat_of: t.side_chat_of,
             forked_from: None,
             engine_ref: None,
-            workspace: None,
+            workspace,
             client_request_id: None,
             request_hash: None,
             engine: t.engine,
             follow_up_mode,
         },
-    )?;
+    ) {
+        Ok(appended) => appended,
+        Err(err) => {
+            if staged_launch && !matches!(err, StoreError::ThreadExists(_)) {
+                crate::worktree::wiring::rollback_staged_workspace(host, &id);
+            }
+            return Err(err);
+        }
+    };
     Ok(appended.card)
 }
 
@@ -4438,6 +4466,7 @@ async fn execute_1(
                         |card| card.resolved_cwd().to_owned(),
                     )
                 });
+            let workspace_root = std::path::PathBuf::from(&cwd);
             let mut engine = match (model_selection, main.as_ref()) {
                 (Some(selection), _) => engine_config(&selection, DEFAULT_RUNTIME_MODE, cwd),
                 (None, Some(card)) => EngineConfig {
@@ -4556,20 +4585,30 @@ async fn execute_1(
                 project_id: project.as_ref().map(|(_, p)| p.id.clone()),
             };
             // In a project, created while the project is live, so it cannot interleave with that
-            // project's delete (projects/service.rs while_live).
+            // project's delete (projects/service.rs while_live). Stage the workspace strategy on
+            // the initial card so the first published card already carries `Preparing` (never
+            // advertising workspace.root as effective_cwd) and a failed launch save creates no
+            // orphan thread.
             let card = match &project {
-                None => create_thread(host, None, new_thread).map_err(store_error)?,
+                None => create_thread_with_workspace(
+                    host,
+                    None,
+                    new_thread,
+                    workspace_strategy.map(|s| (workspace_root.as_path(), s)),
+                )
+                .map_err(store_error)?,
                 Some((projects, p)) => projects
-                    .while_live(&p.id, |_| create_thread(host, None, new_thread))
+                    .while_live(&p.id, |_| {
+                        create_thread_with_workspace(
+                            host,
+                            None,
+                            new_thread,
+                            workspace_strategy.map(|s| (workspace_root.as_path(), s)),
+                        )
+                    })
                     .map_err(|e| Refused::from(crate::projects::frames::project_error(e)))?
                     .map_err(store_error)?,
             };
-            // P5-W: the workspace is recorded before the first input, so the actor prepares it
-            // before its first run.
-            if let Some(strategy) = workspace_strategy {
-                crate::worktree::wiring::record_workspace(host, &card, strategy)
-                    .map_err(store_error)?;
-            }
             if let Some(parent) = &parent_ref {
                 record_child_started(host, parent, &card.id, text.clone().unwrap_or_default())?;
             }

@@ -20,7 +20,7 @@ use goat2_contracts::{
 use serde_json::json;
 
 use super::actor::{InputAck, Msg, NewInput};
-use super::commands::{NewThread, ask, create_thread};
+use super::commands::{NewThread, ask, create_thread_with_workspace};
 use super::{ChildOutcome, Host};
 use crate::api::{
     AskKind, Caller, DecisionRequestArgs, ErrorCode, Handoff, HandoffObservation,
@@ -4079,7 +4079,11 @@ impl McpHost for Host {
                 }
             },
         };
-        let child = match create_thread(
+        let child_root = std::path::PathBuf::from(&child_cwd);
+        let child_strategy = (args.isolation
+            == Some(goat2_contracts::ThreadStartMcpIsolation::Worktree))
+        .then(|| (child_root.as_path(), child_worktree_strategy(Some(&parent))));
+        let child = match create_thread_with_workspace(
             self,
             child_id,
             NewThread {
@@ -4104,16 +4108,11 @@ impl McpHost for Host {
                     cwd: child_cwd,
                 },
             },
+            child_strategy,
         ) {
             Ok(card) => card,
             Err(e) => return internal(e),
         };
-        if args.isolation == Some(goat2_contracts::ThreadStartMcpIsolation::Worktree) {
-            let strategy = child_worktree_strategy(Some(&parent));
-            if let Err(e) = crate::worktree::wiring::record_workspace(self, &child, strategy) {
-                return internal(e);
-            }
-        }
         if let Err(e) = self.append(
             &caller.thread_id,
             vec![LogEvent::ChildStarted(ChildStarted {

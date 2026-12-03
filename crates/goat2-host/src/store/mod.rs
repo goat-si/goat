@@ -336,6 +336,12 @@ pub struct LaneAStore {
 const PAGE: u32 = 512;
 
 impl LaneAStore {
+    /// Underlying store handle for fault-injection integration tests (mirrors `goat2_thread_store::testing`).
+    #[doc(hidden)]
+    pub fn raw_store(&self) -> &Store {
+        &self.store
+    }
+
     /// The newest line `pick` maps to a value, read backwards a page at a time. Pages on by the
     /// oldest seq scanned (`Page.first_seq`), so a page of only skipped lines (event types this
     /// build does not know) still moves on to older pages.

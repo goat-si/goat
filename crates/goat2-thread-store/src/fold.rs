@@ -987,6 +987,90 @@ mod tests {
         apply(&mut card, &mut fold, &edited);
         assert!(fold.queued_inputs[0].context_records.is_empty());
     }
+
+    #[test]
+    fn preparing_worktree_card_omits_effective_cwd_until_ready_while_local_keeps_root() {
+        let epoch = Epoch::new("ep-wt");
+        // 1. Local (root) thread advertises workspace.root as effective_cwd.
+        let mut local_created = sample_created();
+        local_created.engine.cwd = "/repo/main".into();
+        local_created.workspace = Some(ThreadWorkspace {
+            mode: ThreadEnvMode::Local,
+            root: "/repo/main".into(),
+            worktree_path: None,
+            branch: Some("main".into()),
+            base_ref: None,
+            managed: false,
+            preparation: None,
+            note: None,
+            repository: None,
+            same_repository: None,
+        });
+        let (local_card, _) = initial(
+            &ThreadId::new("t-local"),
+            &local_created,
+            &epoch,
+            1,
+            "2026-12-03T05:00:00Z",
+        );
+        assert_eq!(local_card.effective_cwd.as_deref(), Some("/repo/main"));
+
+        // 2. Preparing worktree thread (no worktree_path yet) omits effective_cwd (never /repo/main).
+        let mut wt_created = sample_created();
+        wt_created.engine.cwd = "/repo/main".into();
+        wt_created.workspace = Some(ThreadWorkspace {
+            mode: ThreadEnvMode::Worktree,
+            root: "/repo/main".into(),
+            worktree_path: None,
+            branch: None,
+            base_ref: Some("HEAD".into()),
+            managed: true,
+            preparation: Some(WorktreePreparation::Preparing),
+            note: None,
+            repository: None,
+            same_repository: None,
+        });
+        let (mut wt_card, mut wt_fold) = initial(
+            &ThreadId::new("t-wt"),
+            &wt_created,
+            &epoch,
+            1,
+            "2026-12-03T05:00:00Z",
+        );
+        assert_eq!(wt_card.effective_cwd, None);
+
+        // 3. Preparation fails: still omits effective_cwd (never falls back to /repo/main).
+        let failed = LogLine::new(
+            2,
+            "2026-12-03T05:00:01Z",
+            LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                workspace: Some(Some(ThreadWorkspace {
+                    preparation: Some(WorktreePreparation::Failed),
+                    ..wt_created.workspace.clone().unwrap()
+                })),
+                ..Default::default()
+            })),
+        );
+        apply(&mut wt_card, &mut wt_fold, &failed);
+        assert_eq!(wt_card.effective_cwd, None);
+
+        // 4. Preparation completes (Ready + worktree_path): effective_cwd becomes the worktree path.
+        let ready = LogLine::new(
+            3,
+            "2026-12-03T05:00:02Z",
+            LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                workspace: Some(Some(ThreadWorkspace {
+                    worktree_path: Some("/worktrees/t-wt".into()),
+                    branch: Some("goat/12345678".into()),
+                    preparation: Some(WorktreePreparation::Ready),
+                    ..wt_created.workspace.unwrap()
+                })),
+                ..Default::default()
+            })),
+        );
+        apply(&mut wt_card, &mut wt_fold, &ready);
+        assert_eq!(wt_card.effective_cwd.as_deref(), Some("/worktrees/t-wt"));
+    }
 }
 
 #[cfg(test)]

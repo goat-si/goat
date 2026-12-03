@@ -15,7 +15,7 @@ use goat2_host::api::WsHost;
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::stall::StallRecorder;
-use goat2_host::store::LaneAStore;
+use goat2_host::store::{LaneAStore, StoreCardUpdate};
 
 struct T {
     host: Host,
@@ -1671,7 +1671,9 @@ async fn a_launch_that_cannot_be_saved_fails_the_start_and_an_unreadable_one_fai
     })
     .await;
     assert!(turns(&t, &id).is_empty());
-    // A start whose launch cannot be saved is refused instead of losing its options.
+    // A start whose launch cannot be saved is refused instead of losing its options, and never
+    // leaves an orphan root-backed thread behind.
+    let cards_before = t.host.store().cards().len();
     std::fs::remove_dir_all(&launch_dir).unwrap();
     std::fs::write(&launch_dir, "a file where the folder goes").unwrap();
     let refused = t
@@ -1702,6 +1704,249 @@ async fn a_launch_that_cannot_be_saved_fails_the_start_and_an_unreadable_one_fai
         })
         .await;
     assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(
+        t.host.store().cards().len(),
+        cards_before,
+        "failed launch save must not leave an orphan thread card"
+    );
+}
+
+#[tokio::test]
+async fn start_thread_worktree_publishes_initial_preparing_card_without_effective_cwd() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let root = project(dir.path());
+    let t = open(&data).await;
+    let (_, rx) = t.host.store().subscribe_cards(None);
+    let reply = t
+        .host
+        .command(ClientFrame::StartThread {
+            context_records: None,
+            interaction_mode: None,
+            attachments: None,
+            req_id: "r-init-wt".into(),
+            client_request_id: "init-wt".into(),
+            kind: ThreadKind::User,
+            title: Some("init-wt".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "test-model".into(),
+                options: None,
+            }),
+            runtime_mode: None,
+            cwd: Some(root.to_string_lossy().into_owned()),
+            text: None,
+            mode: None,
+            workspace_strategy: Some(strategy(serde_json::json!({
+                "type": "worktree",
+                "baseRef": "main",
+                "startFromOrigin": false
+            }))),
+            machine: None,
+            project_id: None,
+        })
+        .await
+        .unwrap();
+    let id = reply.thread_id.expect("thread id");
+    // The VERY FIRST published card update must already carry Preparing and omit effective_cwd.
+    let first_card = match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+        StoreCardUpdate::Changed(card) => *card,
+        other => panic!("expected initial card update, got {other:?}"),
+    };
+    assert_eq!(first_card.id, id);
+    let ws = first_card
+        .workspace
+        .as_ref()
+        .expect("initial published card must already carry workspace");
+    assert_eq!(ws.mode, goat2_contracts::ThreadEnvMode::Worktree);
+    assert_eq!(ws.preparation, Some(WorktreePreparation::Preparing));
+    assert_eq!(
+        first_card.effective_cwd, None,
+        "initial published preparing worktree card must never advertise project root"
+    );
+    // And seq 1 (ThreadCreated) itself carries the preparing workspace.
+    let evs = events(&t, &id);
+    assert!(matches!(
+        evs.first(),
+        Some(LogEvent::ThreadCreated(created))
+            if created
+                .workspace
+                .as_ref()
+                .is_some_and(|w| w.preparation == Some(WorktreePreparation::Preparing))
+    ));
+}
+
+#[tokio::test]
+async fn create_cache_write_failure_preserves_saved_launch_across_host_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let upstream = project(dir.path());
+    let remote = dir.path().join("remote.git");
+    git(
+        dir.path(),
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            upstream.to_str().unwrap(),
+            remote.to_str().unwrap(),
+        ],
+    );
+    let clone = dir.path().join("clone");
+    git(
+        dir.path(),
+        &[
+            "clone",
+            "-q",
+            remote.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    let local_main = git(&clone, &["rev-parse", "main"]);
+    // Advance origin/main ahead of local main so startFromOrigin: false vs true picks a different commit.
+    std::fs::write(upstream.join("README.md"), "origin-ahead\n").unwrap();
+    git(&upstream, &["commit", "-q", "-am", "origin-ahead"]);
+    git(&upstream, &["push", "-q", remote.to_str().unwrap(), "main"]);
+
+    let _ = goat2_host::worktree::handles::TEST_RUNNER.set(quiet_lsof);
+    let (store, _) = LaneAStore::open(&data).unwrap();
+    let store = Arc::new(store);
+    let fake = FakeEngine::new(FakeScript::default());
+    let stall = StallRecorder::open(&data).unwrap();
+    let opts = HostOptions {
+        idle_stop: Duration::from_secs(30),
+        ..HostOptions::new(data.clone(), 1, "ui-token".into(), "/tmp".into())
+    };
+    let host = Host::open(opts, store.clone(), Arc::new(fake), stall).unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+
+    // Inject a cache-write failure: ThreadCreated commits to goat.jsonl, then persist fails.
+    goat2_thread_store::testing::set_faults(
+        store.raw_store(),
+        goat2_thread_store::Faults {
+            fail_cache_writes: true,
+            ..Default::default()
+        },
+    );
+    let err = host
+        .command(ClientFrame::StartThread {
+            context_records: None,
+            interaction_mode: None,
+            attachments: None,
+            req_id: "r-cache-fail".into(),
+            client_request_id: "cache-fail".into(),
+            kind: ThreadKind::User,
+            title: Some("cache-fail".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "test-model".into(),
+                options: None,
+            }),
+            runtime_mode: None,
+            cwd: Some(clone.to_string_lossy().into_owned()),
+            text: Some("work".into()),
+            mode: None,
+            workspace_strategy: Some(strategy(serde_json::json!({
+                "type": "worktree",
+                "baseRef": "main",
+                "startFromOrigin": false
+            }))),
+            machine: None,
+            project_id: None,
+        })
+        .await;
+    assert!(err.is_err(), "expected cache-write error, got {err:?}");
+
+    // Clear fault and restart the host cleanly.
+    goat2_thread_store::testing::set_faults(
+        store.raw_store(),
+        goat2_thread_store::Faults::default(),
+    );
+    host.shutdown().await;
+    drop(host);
+    drop(store);
+
+    approve_goat_json_setup(&data, &clone);
+    let restarted = open(&data).await;
+    let user_cards: Vec<_> = restarted
+        .host
+        .store()
+        .cards()
+        .into_iter()
+        .filter(|c| c.kind == ThreadKind::User)
+        .collect();
+    assert_eq!(
+        user_cards.len(),
+        1,
+        "restart must recover the committed user thread"
+    );
+    let recovered = &user_cards[0];
+    let id = recovered.id.clone();
+    assert_eq!(recovered.title, "cache-fail");
+    assert_eq!(recovered.effective_cwd, None);
+
+    let saved = goat2_host::worktree::wiring::load_launch(&data, &id)
+        .unwrap()
+        .expect("saved launch must survive a post-commit cache-write error");
+    assert_eq!(
+        saved.strategy,
+        strategy(serde_json::json!({
+            "type": "worktree",
+            "baseRef": "main",
+            "startFromOrigin": false
+        }))
+    );
+
+    // Retry must use the preserved startFromOrigin: false option (local_main, not origin/main).
+    eventually("interrupted preparation settles to Failed", 30, || {
+        preparation(&restarted, &id) == Some(WorktreePreparation::Failed)
+    })
+    .await;
+    restarted
+        .host
+        .command(ClientFrame::RetryThread {
+            req_id: "r-retry-cache-fail".into(),
+            client_request_id: "retry-cache-fail".into(),
+            thread_id: id.clone(),
+            skip_setup: None,
+            expected_run_id: None,
+        })
+        .await
+        .unwrap();
+    // The failed StartThread returned before queuing its first input; sending one now triggers
+    // preparation from the preserved saved launch.
+    restarted
+        .host
+        .command(ClientFrame::SendInput {
+            req_id: "r-send-cache-fail".into(),
+            client_request_id: "send-cache-fail".into(),
+            thread_id: id.clone(),
+            text: "work".into(),
+            mode: goat2_contracts::InputMode::Followup,
+            attachments: None,
+            context_records: None,
+            workspace_strategy: None,
+            machine: None,
+        })
+        .await
+        .unwrap();
+    eventually("retried worktree becomes Ready", 60, || {
+        preparation(&restarted, &id) == Some(WorktreePreparation::Ready)
+    })
+    .await;
+    let wt = workspace(&restarted, &id).worktree_path.unwrap();
+    assert_eq!(
+        git(Path::new(&wt), &["rev-parse", "HEAD"]),
+        local_main,
+        "recovered launch must honor startFromOrigin: false instead of fetching origin/main"
+    );
 }
 
 #[test]

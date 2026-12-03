@@ -11,6 +11,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalSt
 import type { PreviewSessionSnapshot } from "@goat/contracts";
 import type { PullRequestSummary } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { worktreeNotReadyReason } from "../../../../host/threadCwd.ts";
 import { useWebT } from "../../../../i18n/index.ts";
 import { browserRecoveryRoute, LazyRouteBoundary, LazyRouteLoaded } from "../../../../components/LazyRouteBoundary.tsx";
 import { RouteSuspenseFallback } from "../../../../components/RouteSuspenseFallback.tsx";
@@ -373,6 +374,10 @@ function PresentRightPanel(
   const store = useRightPanelStore.getState;
   const hasWorkspace = props.cwd !== null && props.cwd !== "";
   const client = useOptionalHostClient();
+  const worktreeNotice =
+    !hasWorkspace && !remoteMachine && client && props.threadId
+      ? worktreeNotReadyReason(client.getSnapshot().state.cards[props.threadId])
+      : null;
   const { port: forgePort, enabled: forgeEnabled, version: forgeVersion } = useForgePort(client);
   const linkedPrScope = `${props.threadId ?? ""}\u0000${props.cwd ?? ""}`;
   const currentBranch = resolveThreadCurrentBranch(client, props.threadId);
@@ -661,6 +666,20 @@ function PresentRightPanel(
       : null
   ) : activeSurface.kind === "terminal" && remoteMachine ? (
     <RemoteSurfaceNotice surface="Terminal" machine={remoteMachine} />
+  ) : worktreeNotice !== null &&
+    (activeSurface.kind === "files" ||
+      activeSurface.kind === "file" ||
+      activeSurface.kind === "terminal" ||
+      activeSurface.kind === "diff" ||
+      activeSurface.kind === "pull-requests" ||
+      activeSurface.kind === "pull-request") ? (
+    <div
+      role="status"
+      data-worktree-not-ready={activeSurface.kind}
+      className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center"
+    >
+      <p className="max-w-xs text-muted-foreground text-sm">{worktreeNotice}</p>
+    </div>
   ) : activeSurface.kind === "terminal" && hasWorkspace && props.threadId !== null && client !== null ? (
     <AppAtomRegistryProvider><PersistentThreadTerminalPanel
       key={activeSurface.id}
@@ -897,8 +916,8 @@ function PresentRightPanel(
       terminalAvailable={remoteMachine !== null || (hasWorkspace && terminals !== null)}
       diffAvailable={hasWorkspace || remoteMachine !== null}
       filesAvailable={hasWorkspace || remoteMachine !== null}
-      pullRequestAvailable={forgeEnabled && linkedPr !== null}
-      pullRequestsAvailable={forgeEnabled}
+      pullRequestAvailable={forgeEnabled && hasWorkspace && linkedPr !== null}
+      pullRequestsAvailable={forgeEnabled && hasWorkspace}
       deviceAvailable={false}
       offeredSurfaces={offeredRightPanelSurfaces({
         forgeEnabled,

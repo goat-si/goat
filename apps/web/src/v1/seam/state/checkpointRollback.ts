@@ -4,7 +4,7 @@ import { useEffect } from "react";
 import { create } from "zustand";
 import type { HostClient } from "../../../host/client.ts";
 import { findThreadCard } from "../../../host/threadIdentity.ts";
-import { isLegacyWorktreeCard, LEGACY_WORKTREE_UPDATE_REASON } from "../../../host/threadCwd.ts";
+import { effectiveWritableThreadCwd } from "../../../host/threadCwd.ts";
 import type {
   CheckpointRestoreSafety,
   CheckpointRevertResult,
@@ -324,13 +324,14 @@ export async function executeCheckpointRollback(
 
   const cards = client.getSnapshot?.()?.state?.cards;
   const threadCard = cards ? findThreadCard(cards, threadId) : undefined;
-  if (restoreFiles && isLegacyWorktreeCard(threadCard)) {
+  const writeDisabledReason = restoreFiles ? effectiveWritableThreadCwd(threadCard).disabledReason : null;
+  if (writeDisabledReason !== null) {
     toastManager.add({
       type: "error",
       title: undo ? webT("rollback.error.undoTitle") : webT("rollback.error.revertTitle"),
-      description: LEGACY_WORKTREE_UPDATE_REASON,
+      description: writeDisabledReason,
     });
-    return { ok: false, errorMessage: LEGACY_WORKTREE_UPDATE_REASON };
+    return { ok: false, errorMessage: writeDisabledReason };
   }
 
   store.setReverting(threadId, true);

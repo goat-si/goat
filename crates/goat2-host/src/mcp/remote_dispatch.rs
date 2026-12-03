@@ -43,7 +43,7 @@ use crate::api::{
 };
 use crate::core::Host;
 use crate::core::actor::{InputAck, Msg, NewInput};
-use crate::core::commands::{NewThread, ask, create_thread, start_runtime_mode};
+use crate::core::commands::{NewThread, ask, create_thread_with_workspace, start_runtime_mode};
 use crate::pen_links::PenLinks;
 use crate::remote_links::{HelloCheck, read_hello, ws_config};
 use crate::util::{new_id, now_rfc3339};
@@ -2040,7 +2040,8 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             work_kind: None,
             run_id: ProjectText::parse(caller.run_id.as_str()).ok(),
         });
-    let card = match create_thread(
+    let workspace_root = std::path::PathBuf::from(&cwd);
+    let card = match create_thread_with_workspace(
         host,
         None,
         NewThread {
@@ -2059,6 +2060,8 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                 cwd,
             },
         },
+        args.workspace_strategy
+            .map(|s| (workspace_root.as_path(), s)),
     ) {
         Ok(card) => card,
         Err(e) => {
@@ -2070,16 +2073,6 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             );
         }
     };
-    if let Some(strategy) = args.workspace_strategy
-        && let Err(e) = crate::worktree::wiring::record_workspace(host, &card, strategy)
-    {
-        return SurfaceResult::err(
-            ErrorCode::Internal,
-            "internal",
-            format!("Failed to bind workspace strategy: {e}"),
-            false,
-        );
-    }
 
     // Bind local launcher relationship BEFORE starting the initial message so completion/reports
     // can never race ahead of the binding.
@@ -4807,7 +4800,8 @@ async fn execute_remote_launch(
             run_id: incoming_launched_by.as_ref().and_then(|l| l.run_id.clone()),
         });
 
-    let card = match create_thread(
+    let workspace_root = std::path::PathBuf::from(&resolved_cwd);
+    let card = match create_thread_with_workspace(
         host,
         None,
         NewThread {
@@ -4826,6 +4820,7 @@ async fn execute_remote_launch(
                 cwd: resolved_cwd,
             },
         },
+        workspace_strategy.map(|s| (workspace_root.as_path(), s)),
     ) {
         Ok(card) => card,
         Err(e) => {
@@ -4837,16 +4832,6 @@ async fn execute_remote_launch(
             );
         }
     };
-    if let Some(strategy) = workspace_strategy
-        && let Err(e) = crate::worktree::wiring::record_workspace(host, &card, strategy)
-    {
-        return SurfaceResult::err(
-            ErrorCode::Internal,
-            "internal",
-            format!("Failed to bind remote workspace strategy: {e}"),
-            false,
-        );
-    }
 
     let binding = RemoteOriginBinding {
         thread_id: card.id.clone(),

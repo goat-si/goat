@@ -8339,3 +8339,143 @@ mod symlink_directories_and_build_outputs {
         );
     }
 }
+
+mod cwd_resolver_tests {
+    use super::super::wiring::{WorktreeCwdError, resolve_existing_thread_cwd};
+    use goat2_contracts::{ThreadCard, ThreadEnvMode, ThreadWorkspace, WorktreePreparation};
+
+    fn card_with_workspace(workspace: ThreadWorkspace) -> ThreadCard {
+        let mut card: ThreadCard = serde_json::from_value(serde_json::json!({
+            "id": "t-cwd",
+            "kind": "user",
+            "title": "cwd test",
+            "status": "idle",
+            "engine": {
+                "providerInstanceId": "codex",
+                "modelSelection": {
+                    "instanceId": "codex",
+                    "model": "gpt-5"
+                },
+                "runtimeMode": "auto",
+                "cwd": workspace.root
+            },
+            "engineRef": null,
+            "epoch": "ep-1",
+            "followUpMode": "steer",
+            "appliedSeq": 1,
+            "cardSeq": 1,
+            "children": { "running": 0, "total": 0 },
+            "botId": null,
+            "needsYou": null,
+            "parent": null,
+            "projectId": null,
+            "latestAnswerExcerpt": "",
+            "archivedAt": null,
+            "updatedAt": "2026-12-03T05:00:00Z"
+        }))
+        .unwrap();
+        card.workspace = Some(workspace);
+        card.effective_cwd = card.resolved_cwd_option();
+        card
+    }
+
+    #[test]
+    fn resolve_existing_thread_cwd_fails_closed_for_preparing_and_failed_worktrees() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let wt = dir.path().join("wt");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&wt).unwrap();
+        let root_s = root.to_string_lossy().into_owned();
+        let wt_s = wt.to_string_lossy().into_owned();
+
+        // Preparing worktree without path -> WorktreePreparing (never root).
+        let prep_no_path = card_with_workspace(ThreadWorkspace {
+            mode: ThreadEnvMode::Worktree,
+            root: root_s.clone(),
+            worktree_path: None,
+            branch: None,
+            base_ref: Some("HEAD".into()),
+            managed: true,
+            preparation: Some(WorktreePreparation::Preparing),
+            note: None,
+            repository: None,
+            same_repository: None,
+        });
+        assert_eq!(prep_no_path.effective_cwd, None);
+        assert_eq!(
+            resolve_existing_thread_cwd(&prep_no_path),
+            Err(WorktreeCwdError::WorktreePreparing)
+        );
+
+        // Preparing existing-worktree adoption with a pre-filled directory -> still WorktreePreparing.
+        let prep_existing = card_with_workspace(ThreadWorkspace {
+            mode: ThreadEnvMode::Worktree,
+            root: root_s.clone(),
+            worktree_path: Some(wt_s.clone()),
+            branch: Some("feat".into()),
+            base_ref: None,
+            managed: false,
+            preparation: Some(WorktreePreparation::Preparing),
+            note: None,
+            repository: None,
+            same_repository: None,
+        });
+        assert_eq!(prep_existing.effective_cwd, None);
+        assert_eq!(
+            resolve_existing_thread_cwd(&prep_existing),
+            Err(WorktreeCwdError::WorktreePreparing)
+        );
+
+        // Failed worktree preparation even with a recorded path -> WorktreeMissing (fails closed).
+        let failed = card_with_workspace(ThreadWorkspace {
+            mode: ThreadEnvMode::Worktree,
+            root: root_s.clone(),
+            worktree_path: Some(wt_s.clone()),
+            branch: Some("feat".into()),
+            base_ref: None,
+            managed: true,
+            preparation: Some(WorktreePreparation::Failed),
+            note: None,
+            repository: None,
+            same_repository: None,
+        });
+        assert_eq!(failed.effective_cwd, None);
+        assert_eq!(
+            resolve_existing_thread_cwd(&failed),
+            Err(WorktreeCwdError::WorktreeMissing { path: wt_s.clone() })
+        );
+
+        // Ready worktree -> resolves to the worktree directory.
+        let ready = card_with_workspace(ThreadWorkspace {
+            mode: ThreadEnvMode::Worktree,
+            root: root_s.clone(),
+            worktree_path: Some(wt_s.clone()),
+            branch: Some("feat".into()),
+            base_ref: Some("HEAD".into()),
+            managed: true,
+            preparation: Some(WorktreePreparation::Ready),
+            note: None,
+            repository: None,
+            same_repository: None,
+        });
+        assert_eq!(ready.effective_cwd.as_deref(), Some(wt_s.as_str()));
+        assert_eq!(resolve_existing_thread_cwd(&ready), Ok(wt_s));
+
+        // Local thread -> resolves to root.
+        let local = card_with_workspace(ThreadWorkspace {
+            mode: ThreadEnvMode::Local,
+            root: root_s.clone(),
+            worktree_path: None,
+            branch: Some("main".into()),
+            base_ref: None,
+            managed: false,
+            preparation: None,
+            note: None,
+            repository: None,
+            same_repository: None,
+        });
+        assert_eq!(local.effective_cwd.as_deref(), Some(root_s.as_str()));
+        assert_eq!(resolve_existing_thread_cwd(&local), Ok(root_s));
+    }
+}

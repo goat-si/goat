@@ -39,6 +39,22 @@ pub enum WorktreeCwdError {
 /// returns a typed [`WorktreeCwdError`] and never falls back to `workspace.root` or `engine.cwd`.
 pub fn resolve_existing_thread_cwd(card: &ThreadCard) -> Result<String, WorktreeCwdError> {
     if let Some(workspace) = &card.workspace {
+        if workspace.mode == goat2_contracts::ThreadEnvMode::Worktree {
+            if workspace.preparation == Some(WorktreePreparation::Preparing) {
+                return Err(WorktreeCwdError::WorktreePreparing);
+            }
+            if workspace.preparation == Some(WorktreePreparation::Failed) {
+                return Err(WorktreeCwdError::WorktreeMissing {
+                    path: workspace
+                        .worktree_path
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(workspace.root.as_str())
+                        .to_owned(),
+                });
+            }
+        }
         if let Some(wt) = workspace
             .worktree_path
             .as_deref()
@@ -74,9 +90,6 @@ pub fn resolve_existing_thread_cwd(card: &ThreadCard) -> Result<String, Worktree
             };
         }
         if workspace.mode == goat2_contracts::ThreadEnvMode::Worktree {
-            if workspace.preparation == Some(WorktreePreparation::Preparing) {
-                return Err(WorktreeCwdError::WorktreePreparing);
-            }
             return Err(WorktreeCwdError::WorktreeMissing {
                 path: workspace.root.clone(),
             });
@@ -99,6 +112,49 @@ pub fn workspace_changed(workspace: ThreadWorkspace) -> LogEvent {
         workspace: Some(Some(workspace)),
         ..Default::default()
     }))
+}
+
+/// Stages a new thread's workspace before `host.create`, saving its launch record first so the
+/// first published card already carries `Preparing` (never `workspace: None` / project root) and
+/// a failed launch save never leaves an orphan root-backed thread behind.
+pub(crate) fn stage_initial_workspace(
+    host: &crate::core::Host,
+    id: &ThreadId,
+    root: &Path,
+    strategy: WorkspaceStrategy,
+) -> crate::store::StoreResult<ThreadWorkspace> {
+    if host.inner.store.card(id).is_some() {
+        return Err(crate::store::StoreError::ThreadExists(id.to_string()));
+    }
+    let workspace = super::prepare::initial_workspace(root, &strategy);
+    if workspace.preparation.is_some() {
+        save_launch(
+            &host.inner.opts.data_dir,
+            id,
+            &StoredLaunch {
+                strategy: strategy.clone(),
+                extras: PrepareExtras::default(),
+                planned_branch: None,
+                created: None,
+                fork_admission: None,
+            },
+        )?;
+        host.inner
+            .workspace_strategies
+            .lock()
+            .unwrap()
+            .insert(id.clone(), strategy);
+    }
+    Ok(workspace)
+}
+
+/// Clears the in-memory strategy staged by [`stage_initial_workspace`] when `host.create` fails.
+///
+/// The durable `worktree-launch/<id>.json` file is intentionally preserved on disk: the thread
+/// store commits `ThreadCreated` to the log before writing its cache, so a cache-write error
+/// leaves a committed `Preparing` thread that restart will recover using this saved launch.
+pub(crate) fn rollback_staged_workspace(host: &crate::core::Host, id: &ThreadId) {
+    host.inner.workspace_strategies.lock().unwrap().remove(id);
 }
 
 /// Records a new thread's workspace before its first input, so the actor prepares it before the

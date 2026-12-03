@@ -10,7 +10,10 @@ import type { PanelLayoutControlsProps } from "../../../components/chat/PanelLay
 import { selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../../terminalUiStateStore";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
-import { LEGACY_WORKTREE_UPDATE_REASON } from "../../../../host/threadCwd";
+import {
+  LEGACY_WORKTREE_UPDATE_REASON,
+  WORKTREE_PREPARING_REASON,
+} from "../../../../host/threadCwd";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
 
 vi.mock("../preview-sessions/PreviewSessionStack.tsx", () => ({ PreviewSessionStack: () => createElement("aside", { "data-preview-session-stack": "" }) }));
@@ -114,6 +117,70 @@ describe("V1ThreadDetailsPopover and NewThreadDetailsToggle live panel controls"
     expect(statuses).toContain(LEGACY_WORKTREE_UPDATE_REASON);
     expect(document.body.textContent).not.toContain("Commit");
     expect(document.body.textContent).not.toContain("Create PR");
+  });
+
+  it("disables Open in editor, terminal drawer, and Git actions while a worktree is preparing, then enables them on the worktree once ready", () => {
+    const prevDesktop = (window as unknown as { goat2Desktop?: unknown }).goat2Desktop;
+    const openInEditor = vi.fn().mockResolvedValue(undefined);
+    (window as unknown as { goat2Desktop?: unknown }).goat2Desktop = {
+      availableEditors: vi.fn().mockResolvedValue(["cursor"]),
+      openInEditor,
+    };
+    const fixture = thread_card__example as unknown as ThreadCard;
+    const preparingCard: ThreadCard = {
+      ...fixture,
+      id: "prep-wt-details",
+      projectId: "proj-prep",
+      effectiveCwd: undefined,
+      engine: { ...fixture.engine, cwd: "/tmp/main-repo" },
+      workspace: {
+        mode: "worktree",
+        root: "/tmp/main-repo",
+        worktreePath: null,
+        branch: null,
+        baseRef: "main",
+        managed: true,
+        preparation: "preparing",
+      },
+    };
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    cleanup = () => {
+      act(() => root.unmount());
+      container.remove();
+      (window as unknown as { goat2Desktop?: unknown }).goat2Desktop = prevDesktop;
+    };
+
+    act(() => root.render(startedDetails(preparingCard)));
+    expect(capturedControls.at(-1)?.terminalAvailable).toBe(false);
+    act(() => capturedControls.at(-1)!.onToggleThreadPanel());
+
+    const statuses = [...document.querySelectorAll('[role="status"]')].map((el) => el.textContent ?? "");
+    expect(statuses).toContain(WORKTREE_PREPARING_REASON);
+    // Open in editor button is disabled while preparing and cannot target /tmp/main-repo.
+    const openInButton = [...document.querySelectorAll("button")].find((b) =>
+      (b.getAttribute("aria-label") ?? b.textContent ?? "").startsWith("Open in"),
+    );
+    expect(openInButton).toBeDefined();
+    expect(openInButton?.disabled).toBe(true);
+    expect(openInEditor).not.toHaveBeenCalled();
+
+    // Once preparation finishes, Open in editor and terminal drawer target the worktree.
+    const readyCard: ThreadCard = {
+      ...preparingCard,
+      effectiveCwd: "/tmp/wt-ready",
+      workspace: {
+        ...preparingCard.workspace!,
+        worktreePath: "/tmp/wt-ready",
+        branch: "goat/ready",
+        preparation: "ready",
+      },
+    };
+    act(() => root.render(startedDetails(readyCard)));
+    expect(capturedControls.at(-1)?.terminalAvailable).toBe(true);
+    const statusesAfter = [...document.querySelectorAll('[role="status"]')].map((el) => el.textContent ?? "");
+    expect(statusesAfter).not.toContain(WORKTREE_PREPARING_REASON);
   });
 
   it("wires live terminal drawer, right panel, and thread panel toggles in V1ThreadDetailsPopover", () => {

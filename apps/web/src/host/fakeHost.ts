@@ -1,4 +1,8 @@
-import { effectiveThreadCwd } from "./threadCwd.ts";
+import {
+  effectiveThreadCwd,
+  isWorktreeCardNotReady,
+  worktreeNotReadyReason,
+} from "./threadCwd.ts";
 // Fake host for verification and the public prototype only (?fake=<scene> or no host configured in the
 // browser prototype, marked "Demo" in the UI). It speaks the same frames as goat2-host
 // (crates/goat2-contracts subscribe.rs) and implements the commands per docs/structure/30_wire.md. It never
@@ -1294,8 +1298,19 @@ export class FakeHost implements Transport {
       this.emit({ ...this.fail("thread_not_found", "No such thread."), reqId });
       return;
     }
-    const cwd = frame.cwd ?? effectiveThreadCwd(thread.card);
-    if (!cwd) { this.emit({ ...this.fail("invalid_request", "Thread has no working directory."), reqId }); return; }
+    const resolvedCwd = effectiveThreadCwd(thread.card);
+    if (!resolvedCwd) {
+      const reason = worktreeNotReadyReason(thread.card);
+      this.emit({
+        ...this.fail(
+          isWorktreeCardNotReady(thread.card) ? "not_available" : "invalid_request",
+          reason ?? "Thread has no working directory.",
+        ),
+        reqId,
+      });
+      return;
+    }
+    const cwd = frame.cwd ?? resolvedCwd;
     const args = JSON.stringify([threadId, cwd, shell ?? [], cols, rows]);
     const seen = this.terminalOpens.get(clientRequestId);
     if (seen) {
@@ -1815,7 +1830,9 @@ export class FakeHost implements Transport {
           // As P5-W's host (goat2 ef82434, core/commands.rs): only a thread's first message chooses its workspace.
           if (t.card.workspace || t.lines.some((l) => l.type === "input.accepted")) return this.fail("not_allowed", "The workspace is chosen with a thread's first message; this thread already has one.");
           t.card.workspace = demoWorkspace(t.card.engine.cwd, frame.workspaceStrategy, t.card.id);
-          t.card.effectiveCwd = t.card.workspace.worktreePath ?? t.card.workspace.root;
+          const resolved = effectiveThreadCwd({ ...t.card, effectiveCwd: undefined });
+          if (resolved) t.card.effectiveCwd = resolved;
+          else delete t.card.effectiveCwd;
         }
         const inputId = `in-${frame.clientRequestId}`;
         // As the host: with no active run and nothing older waiting the input is admitted to start the next run
@@ -2050,7 +2067,9 @@ export class FakeHost implements Transport {
         if (frame.workspaceStrategy !== undefined) {
           // Without a cwd the host prepares in the main thread's folder (side chat) or its default folder (commands.rs).
           card.workspace = demoWorkspace(card.engine.cwd, frame.workspaceStrategy, id);
-          card.effectiveCwd = card.workspace.worktreePath ?? card.workspace.root;
+          const resolved = effectiveThreadCwd({ ...card, effectiveCwd: undefined });
+          if (resolved) card.effectiveCwd = resolved;
+          else delete card.effectiveCwd;
         }
         const t: FakeThread = { card, lines: [] };
         this.world.threads[id] = t;

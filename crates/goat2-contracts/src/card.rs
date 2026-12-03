@@ -798,26 +798,47 @@ fn check_chars(field: &'static str, value: &str, max: usize) -> Result<(), Limit
 }
 
 impl ThreadCard {
-    /// Resolve the thread's worktree, workspace root, or engine directory, in that order.
+    /// Resolve the thread's effective working directory:
+    /// - For a worktree-mode thread, returns its `worktree_path` only once preparation is ready
+    ///   (or legacy `None`); a preparing, failed, or pathless worktree never falls back to
+    ///   `workspace.root` or `engine.cwd` (returns `""`).
+    /// - For non-worktree threads, returns `worktree_path` (if set), `workspace.root`, or
+    ///   `engine.cwd`, in that order.
     pub fn resolved_cwd(&self) -> &str {
         if let Some(workspace) = &self.workspace {
+            if workspace.mode == ThreadEnvMode::Worktree {
+                if matches!(
+                    workspace.preparation,
+                    Some(WorktreePreparation::Preparing | WorktreePreparation::Failed)
+                ) {
+                    return "";
+                }
+                return workspace
+                    .worktree_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("");
+            }
             if let Some(wt) = workspace
                 .worktree_path
                 .as_deref()
-                .filter(|s| !s.trim().is_empty())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
             {
                 return wt;
             }
-            if !workspace.root.trim().is_empty() {
-                return &workspace.root;
+            let root = workspace.root.trim();
+            if !root.is_empty() {
+                return root;
             }
         }
-        &self.engine.cwd
+        self.engine.cwd.trim()
     }
 
     pub fn resolved_cwd_option(&self) -> Option<String> {
         let cwd = self.resolved_cwd();
-        (!cwd.trim().is_empty()).then(|| cwd.to_owned())
+        (!cwd.is_empty()).then(|| cwd.to_owned())
     }
 
     /// Check every bounded text field. Writers clamp with [crate::text::clamp_chars] first.
