@@ -1772,6 +1772,7 @@ pub(crate) async fn ui_start_remote(
             ),
         ));
     }
+    let peer_name = client.peer_name.clone();
     let (response, _, _) = send_peer_rpc(client, PeerRpcBody::UiStartThread { request })
         .await
         .map_err(|_| {
@@ -1806,6 +1807,17 @@ pub(crate) async fn ui_start_remote(
         "not_available" | "placement_cordoned" | "too_many_requests" => {
             Err(Refused::passing(Reason::NotAvailable, error.message))
         }
+        // The receiver's project lookup names only an id; say which machine lost it and what to do.
+        "project_not_found" | "project_archived" => Err(crate::api::CommandError {
+            code: error.code,
+            reason: error.reason,
+            message: format!(
+                "{peer_name} no longer has that project (it was removed or archived there); choose another project"
+            ),
+            retryable: false,
+            details: None,
+        }
+        .into()),
         _ => Err(crate::api::CommandError {
             code: error.code,
             reason: error.reason,
