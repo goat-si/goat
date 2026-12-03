@@ -1352,14 +1352,14 @@ export class HostClient {
     if (this.snapshot.connection !== "open") {
       return Promise.resolve({ type: "command_result", reqId, ok: false, error: { code: "unavailable", reason: "not_connected", message: "Not connected to the host.", retryable: true } });
     }
-    const retain = options?.retainWhileConnected === true || body.type === "fork_thread";
+    const retain = options?.retainWhileConnected === true || body.type === "fork_thread" || body.type === "start_thread";
     const readOnly = options?.readOnly === true;
     const effectiveTimeoutMs =
       options?.timeoutMs !== undefined && this.commandTimeoutMs === HostClient.DEFAULT_COMMAND_TIMEOUT_MS
         ? options.timeoutMs
         : this.commandTimeoutMs;
     return new Promise((resolve) => {
-      // Retained commands (fork_thread, slow cold-start git_status) stay pending while connected;
+      // Retained commands (fork_thread, start_thread, slow cold-start git_status) stay pending while connected;
       // other commands time out after a bound (read-only: retryable timeout; writes: unknown_outcome).
       const timer = retain ? null : setTimeout(() => {
         if (!this.pending.delete(reqId)) return;
@@ -1815,6 +1815,41 @@ export class HostClient {
 
   listWorktrees(input: { repo?: string } = {}): Promise<CommandResult> {
     return this.command({ type: "list_worktrees", ...input });
+  }
+
+  private startAttempt: { fingerprint: string; id: string; pending: Promise<CommandResult> | null } | null = null;
+  private uncertainStarts = new Map<string, string>();
+  private startListeners = new Set<() => void>();
+  subscribeStart = (listener: () => void) => { this.startListeners.add(listener); return () => { this.startListeners.delete(listener); }; };
+  isStartPending = () => this.startAttempt?.pending != null;
+
+  startThread(body: CommandBody<"start_thread">): Promise<CommandResult> {
+    const fingerprint = JSON.stringify(body);
+    const attempt = this.startAttempt;
+    // The wire does not identify a host process, so even a reconnected host with the
+    // same card epoch cannot prove it still has this in-memory reservation.
+    const uncertainId = this.uncertainStarts.get(fingerprint);
+    if (uncertainId) {
+      return Promise.resolve({ type: "command_result", reqId: newId(), ok: false, error: { code: "unknown_outcome", reason: "unknown_outcome", message: `This thread may have started. Check the sidebar for it. This draft cannot be started again, but you can start a different draft. Request key: ${uncertainId}`, retryable: false } });
+    }
+    if (attempt && attempt.fingerprint !== fingerprint) {
+      return Promise.resolve({ type: "command_result", reqId: newId(), ok: false, error: { code: "unknown_outcome", reason: "unknown_outcome", message: "The previous thread start is still pending. Wait for its result before starting another.", retryable: false } });
+    }
+    if (attempt?.pending) return attempt.pending;
+    const current = { fingerprint, id: newId(), pending: null as Promise<CommandResult> | null };
+    this.startAttempt = current;
+    current.pending = this.command(body, current.id).then(result => {
+      current.pending = null;
+      if (!result.ok && (result.error?.code === "unknown_outcome" || result.error?.reason === "unknown_outcome")) {
+        this.uncertainStarts.set(fingerprint, current.id);
+        result = { ...result, error: { ...result.error!, code: "unknown_outcome", message: `This thread may have started. Check the sidebar for it. This draft cannot be started again, but you can start a different draft. Request key: ${current.id}`, retryable: false } };
+      }
+      this.startAttempt = null;
+      for (const listener of this.startListeners) listener();
+      return result;
+    });
+    for (const listener of this.startListeners) listener();
+    return current.pending;
   }
 
   removeWorktree(target: { path: string; threadId?: never } | { threadId: string; path?: never }, opts: Pick<CommandBody<"remove_worktree">, "force" | "deleteBranch" | "deleteUnsavedBranch"> = {}): Promise<CommandResult> {

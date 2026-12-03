@@ -160,6 +160,7 @@ fn same_sent_attachments(sent: &[ChatAttachment], logged: &[ChatAttachment]) -> 
 #[derive(Debug)]
 pub struct DedupeCache {
     entries: HashMap<String, (u64, DedupeEntry)>,
+    starts: HashMap<String, (Option<std::time::Instant>, DedupeEntry)>,
     order: VecDeque<(String, u64)>,
     reads: HashMap<String, DedupeEntry>,
     read_order: VecDeque<String>,
@@ -175,6 +176,7 @@ impl DedupeCache {
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             entries: HashMap::new(),
+            starts: HashMap::new(),
             order: VecDeque::new(),
             reads: HashMap::new(),
             read_order: VecDeque::new(),
@@ -184,6 +186,12 @@ impl DedupeCache {
     }
 
     pub fn get(&mut self, key: &str) -> Option<DedupeEntry> {
+        if let Some((until, entry)) = self.starts.get(key) {
+            if until.is_none_or(|until| until > std::time::Instant::now()) {
+                return Some(entry.clone());
+            }
+            self.starts.remove(key);
+        }
         if let Some(entry) = self.reads.get(key) {
             return Some(entry.clone());
         }
@@ -197,7 +205,7 @@ impl DedupeCache {
     }
 
     pub fn contains_key(&self, key: &str) -> bool {
-        self.entries.contains_key(key)
+        self.starts.contains_key(key) || self.entries.contains_key(key)
     }
 
     pub fn len(&self) -> usize {
@@ -215,12 +223,43 @@ impl DedupeCache {
         if self.reads.remove(&key).is_some() {
             self.read_order.retain(|k| k != &key);
         }
+        if let Some(start) = self.starts.get_mut(&key) {
+            *start = (Some(std::time::Instant::now() + START_OUTCOME_TTL), entry);
+            return;
+        }
         self.seq = self.seq.wrapping_add(1);
         let seq = self.seq;
         self.entries.insert(key.clone(), (seq, entry));
         self.order.push_back((key, seq));
         self.evict_overflow();
         self.compact_order();
+    }
+
+    // Reserve before launching. Active starts never expire; completed starts are retained for
+    // the full reconciliation window and are not displaced by unrelated cache traffic.
+    fn reserve_start(&mut self, key: String, args: Value) -> bool {
+        let now = std::time::Instant::now();
+        self.starts
+            .retain(|_, (until, _)| until.is_none_or(|until| until > now));
+        if self.starts.len() >= self.capacity {
+            return false;
+        }
+        self.starts.insert(
+            key,
+            (
+                None,
+                DedupeEntry {
+                    args: Some(args),
+                    rebuilt: None,
+                    reply: Err(command_error(
+                        Reason::UnknownOutcome,
+                        "start outcome is unknown",
+                    )),
+                    rerun: false,
+                },
+            ),
+        );
+        true
     }
 
     fn insert_read(&mut self, key: String, entry: DedupeEntry) {
@@ -284,6 +323,7 @@ pub(crate) struct InFlight {
 }
 
 const DEDUPE_KEEP: usize = 4096;
+const START_OUTCOME_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 /// A command's refusal on its way to the dedupe: the wire error and whether it is a refusal of a
 /// passing condition ([passing_refusal]). `passing` never reaches the wire.
@@ -1562,6 +1602,100 @@ async fn handle_merge_back_inner(
     {
         return *reply;
     }
+    if matches!(frame, Command::StartThread { .. }) {
+        let (mut receiver, deduped) = {
+            let _sessions = host.inner.sessions.lock().expect("sessions");
+            if host.is_shutting_down() {
+                return Err(command_error(Reason::NotAvailable, "host is shutting down"));
+            }
+            let _admit = REFRESH_ADMISSION.lock().unwrap_or_else(|e| e.into_inner());
+            let cached = host.inner.dedupe.lock().expect("dedupe").get(&key);
+            let mut in_flight = host.inner.in_flight.lock().expect("in flight");
+            if let Some(running) = in_flight.get(&key) {
+                if running.args != args {
+                    return Err(command_error(
+                        Reason::IdempotencyConflict,
+                        "clientRequestId was already used with different arguments",
+                    ));
+                }
+                (running.reply.clone(), true)
+            } else if let Some(entry) = cached {
+                if !entry.matches(&frame, &args) {
+                    return Err(command_error(
+                        Reason::IdempotencyConflict,
+                        "clientRequestId was already used with different arguments",
+                    ));
+                }
+                if !entry.rerun {
+                    return entry.reply.map(|mut value| {
+                        value.deduped = Some(true);
+                        value
+                    });
+                }
+                if let Some((until, _)) = host
+                    .inner
+                    .dedupe
+                    .lock()
+                    .expect("dedupe")
+                    .starts
+                    .get_mut(&key)
+                {
+                    *until = None;
+                }
+                let (answered, receiver) = tokio::sync::watch::channel(None);
+                in_flight.insert(
+                    key.clone(),
+                    InFlight {
+                        args: args.clone(),
+                        reply: receiver.clone(),
+                    },
+                );
+                spawn_detached_start(
+                    host, key, args, frame, arrived, conn_id, conn_alive, answered,
+                );
+                (receiver, false)
+            } else {
+                if !host
+                    .inner
+                    .dedupe
+                    .lock()
+                    .expect("dedupe")
+                    .reserve_start(key.clone(), args.clone())
+                {
+                    return Err(command_error(
+                        Reason::NotAvailable,
+                        "start reconciliation capacity is full",
+                    ));
+                }
+                let (answered, receiver) = tokio::sync::watch::channel(None);
+                in_flight.insert(
+                    key.clone(),
+                    InFlight {
+                        args: args.clone(),
+                        reply: receiver.clone(),
+                    },
+                );
+                spawn_detached_start(
+                    host, key, args, frame, arrived, conn_id, conn_alive, answered,
+                );
+                (receiver, false)
+            }
+        };
+        drop(guard);
+        let reply = match receiver.wait_for(Option::is_some).await {
+            Ok(reply) => reply.clone().expect("checked"),
+            Err(_) => Err(command_error(
+                Reason::UnknownOutcome,
+                "start command stopped",
+            )),
+        };
+        return reply.map(|mut value| {
+            if deduped {
+                value.deduped = Some(true);
+            }
+            value
+        });
+    }
     if matches!(frame, Command::ForkThread { .. }) {
         loop {
             let claim = host
@@ -2135,6 +2269,74 @@ fn with_saved_path(reply: CommandReply, frame: &Command) -> CommandReply {
 /// Serializes refresh and fork dedupe checks with in-flight registration. Fork takes the command
 /// lock first; refresh never takes it. Both take dedupe before in_flight under this mutex.
 static REFRESH_ADMISSION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn spawn_detached_start(
+    host: &Host,
+    key: String,
+    args: Value,
+    frame: Command,
+    arrived: tokio::time::Instant,
+    conn_id: u64,
+    conn_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
+    answered: tokio::sync::watch::Sender<Option<CommandReply>>,
+) {
+    let owned_host = host.clone();
+    let task = tokio::spawn(async move {
+        let mut finish = FinishInFlight {
+            host: &owned_host,
+            key: &key,
+            answered: Some(answered),
+            unknown_on_drop: true,
+        };
+        #[cfg(test)]
+        if !pause_test_start(&owned_host, &key).await {
+            return;
+        }
+        let remote = matches!(
+            frame,
+            Command::StartThread {
+                machine: Some(_),
+                ..
+            }
+        );
+        let guard = if remote {
+            None
+        } else {
+            Some(owned_host.inner.command_lock.lock().await)
+        };
+        let executed = execute(&owned_host, frame, arrived, conn_id, conn_alive.as_ref()).await;
+        let _guard = match guard {
+            Some(guard) => guard,
+            None => owned_host.inner.command_lock.lock().await,
+        };
+        let reply = remember(&owned_host, key.clone(), args, executed, false, false);
+        finish.answer(reply);
+    });
+    let mut tasks = host.inner.merge_tasks.lock().expect("merge tasks");
+    tasks.retain(|task| !task.is_finished());
+    tasks.push(task);
+}
+
+#[cfg(test)]
+static START_TEST_PAUSE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, MergeTestPause>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+#[cfg(test)]
+async fn pause_test_start(host: &Host, key: &str) -> bool {
+    let pause = START_TEST_PAUSE.lock().unwrap().remove(key);
+    if let Some(pause) = pause {
+        let shutdown = host.inner.merge_shutdown.notified();
+        tokio::pin!(shutdown);
+        shutdown.as_mut().enable();
+        let _ = pause.entered.send(());
+        if host.is_shutting_down() {
+            return false;
+        }
+        tokio::select! { _ = pause.release => {}, _ = shutdown => return false }
+    }
+    true
+}
 
 #[cfg(test)]
 static MERGE_TEST_PAUSE: std::sync::LazyLock<
@@ -7977,6 +8179,171 @@ impl Host {
 mod dedupe_tests {
 
     use super::*;
+
+    #[test]
+    fn start_reservations_survive_cache_pressure_and_expire_only_after_settlement() {
+        let mut cache = DedupeCache::with_capacity(2);
+        let args = serde_json::json!({"type":"start_thread"});
+        assert!(cache.reserve_start("one".into(), args.clone()));
+        assert!(cache.reserve_start("two".into(), args.clone()));
+        assert!(!cache.reserve_start("three".into(), args.clone()));
+        for i in 0..10 {
+            cache.insert(
+                format!("other-{i}"),
+                DedupeEntry {
+                    args: Some(args.clone()),
+                    rebuilt: None,
+                    reply: Ok(CommandValue::default()),
+                    rerun: false,
+                },
+            );
+        }
+        assert!(cache.get("one").is_some());
+        assert!(cache.get("two").is_some());
+        let entry = DedupeEntry {
+            args: Some(args.clone()),
+            rebuilt: None,
+            reply: Ok(CommandValue::default()),
+            rerun: false,
+        };
+        cache.insert("one".into(), entry);
+        assert!(!cache.reserve_start("three".into(), args.clone()));
+        cache.starts.get_mut("one").unwrap().0 =
+            Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+        assert!(cache.get("one").is_none());
+        assert!(cache.reserve_start("three".into(), args));
+        assert!(cache.get("two").is_some());
+    }
+
+    #[tokio::test]
+    async fn start_remote_lost_reply_remains_reconcilable() {
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        let args = serde_json::json!({"type":"start_thread", "machine":{"nodeId":"peer"}});
+        assert!(
+            host.inner
+                .dedupe
+                .lock()
+                .unwrap()
+                .reserve_start("key".into(), args.clone())
+        );
+        let lost = Err(Refused::passing(
+            Reason::UnknownOutcome,
+            "remote reply lost",
+        ));
+        assert_eq!(
+            remember(&host, "key".into(), args.clone(), lost, false, false)
+                .unwrap_err()
+                .reason,
+            "unknown_outcome"
+        );
+        let entry = host.inner.dedupe.lock().unwrap().get("key").unwrap();
+        assert!(entry.rerun);
+        assert_eq!(entry.args.as_ref(), Some(&args));
+        let success = Ok(CommandValue {
+            thread_id: Some(ThreadId::new("remote-thread")),
+            ..Default::default()
+        });
+        remember(&host, "key".into(), args, success, false, false).unwrap();
+        let entry = host.inner.dedupe.lock().unwrap().get("key").unwrap();
+        assert!(!entry.rerun);
+        assert_eq!(
+            entry.reply.unwrap().thread_id,
+            Some(ThreadId::new("remote-thread"))
+        );
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn detached_start_survives_disconnected_caller_and_joins_retry() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        for worktree in [false, true] {
+            let key = if worktree {
+                "detached-worktree"
+            } else {
+                "detached-plain"
+            };
+            let mut json = serde_json::json!({"type":"start_thread", "reqId":"first", "clientRequestId":key,
+                "kind":"user", "modelSelection":{"instanceId":"codex", "model":"test-model"}});
+            if worktree {
+                json["workspaceStrategy"] = serde_json::json!({"type":"worktree", "baseRef":"main", "startFromOrigin":false});
+            }
+            let frame: Command = serde_json::from_value(json.clone()).unwrap();
+            let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+            let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+            START_TEST_PAUSE.lock().unwrap().insert(
+                key.into(),
+                MergeTestPause {
+                    entered: entered_tx,
+                    release: release_rx,
+                },
+            );
+            let first_host = host.clone();
+            let first_frame = frame.clone();
+            let first = tokio::spawn(async move { first_host.command(first_frame).await });
+            tokio::time::timeout(std::time::Duration::from_secs(10), entered_rx)
+                .await
+                .unwrap()
+                .unwrap();
+            first.abort();
+            let _ = first.await;
+            json["title"] = serde_json::json!("different");
+            let conflict: Command = serde_json::from_value(json).unwrap();
+            assert_eq!(
+                host.command(conflict).await.unwrap_err().reason,
+                "idempotency_conflict"
+            );
+            let other: Command = serde_json::from_value(serde_json::json!({"type":"list_worktrees", "reqId":"other", "clientRequestId":key})).unwrap();
+            assert_eq!(
+                host.command(other).await.unwrap_err().reason,
+                "idempotency_conflict"
+            );
+            let retry_host = host.clone();
+            let retry_frame = frame.clone();
+            let retry = tokio::spawn(async move { retry_host.command(retry_frame).await });
+            release_tx.send(()).unwrap();
+            let reply = tokio::time::timeout(std::time::Duration::from_secs(10), retry)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(reply.deduped, Some(true));
+            let id = reply.thread_id.unwrap();
+            let replay = host.command(frame).await.unwrap();
+            assert_eq!(replay.thread_id.as_ref(), Some(&id));
+            assert_eq!(replay.deduped, Some(true));
+            assert_eq!(
+                host.store().cards().iter().filter(|c| c.id == id).count(),
+                1
+            );
+        }
+        assert_eq!(host.store().cards().len(), 2);
+        host.shutdown().await;
+    }
 
     #[tokio::test]
     async fn local_thread_guard_blocks_git_and_preserves_local_and_project_operations() {

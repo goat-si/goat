@@ -970,7 +970,6 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
   // P5-W Retry: one retry_thread per failed preparation run until the host answers (v1 retryingWorkspacePreparationRunIds,
   // useWorktreeSetup.ts:142-148); a second click while it is in flight sends nothing.
   const retryingPreparation = useRef(new Set<string>());
-  const startAttempt = useRef<{ fingerprint: string; clientRequestId: string } | null>(null);
   const retryPreparation = (runId: string) => {
     if (!card || retryingPreparation.current.has(runId)) return;
     retryingPreparation.current.add(runId);
@@ -1056,6 +1055,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
   };
   const busy = useRef(false);
   const [submitting, setSubmitting] = useState(false);
+  const startPending = useSyncExternalStore(client.subscribeStart, client.isStartPending, client.isStartPending);
   // P3-D + S2-15: a main thread's diff line comments and browser annotations wait above its input and go out with the next message.
   const reviewComments = lineComments.useThreadComments(card && !card.sideChatOf && sideChatOf === undefined && !editing ? card.id : null);
   const browserAnnotations = previewAnnotations.useThreadAnnotations(card && !card.sideChatOf && sideChatOf === undefined && !editing ? card.id : null);
@@ -1201,16 +1201,10 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     const outgoingText = appendSnapShotContextToMessage(text, uploads.items);
     const title = (text || sentAttachments[0]?.name || "Attachment").slice(0, 80);
     const body = { type: "start_thread" as const, kind: "user" as const, title, modelSelection: selectionToSend(startable.selection, providerEntries ?? []), runtimeMode: newRuntimeMode, ...(planModeEnabled ? { interactionMode: newInteractionMode } : {}), text: outgoingText, ...(sentAttachments.length > 0 ? { attachments: [...sentAttachments] } : {}), ...(snapshot.contextRecords.length > 0 ? { contextRecords: [...snapshot.contextRecords] } : {}), ...(newTarget.machine ? { machine: newTarget.machine } : {}), ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}), ...(newTarget.projectId ? { projectId: newTarget.projectId } : {}), ...(newTarget.workspaceStrategy ? { workspaceStrategy: newTarget.workspaceStrategy } : {}) };
-    const fingerprint = JSON.stringify(body);
-    // Only remote starts need a retained key for an uncertain network outcome. Local failures
-    // keep the prior behavior: a person's deliberate retry gets a fresh key and can recover.
-    if (newTarget.machine === null || startAttempt.current?.fingerprint !== fingerprint) {
-      startAttempt.current = newTarget.machine === null ? null : { fingerprint, clientRequestId: newId() };
-    }
-    const r = await run(body, startAttempt.current?.clientRequestId ?? newId());
+    setError(null);
+    const r = await client.startThread(body);
     // Clear persisted __new_thread__ draft on success even if the user switched away while start_thread was in flight.
     if (r.ok && r.value?.threadId) {
-      startAttempt.current = null;
       if (text) composer.recordSent(text);
       composer.clearAfterSend(snapshot.text, snapshot.largePastes);
       if (sentAttachments.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id));
@@ -1218,8 +1212,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
       if (newTarget.machine) shortcutActionToast("success", webT("thread.remoteStarted", { name: newTarget.machine.name || newTarget.machine.nodeId }, locale));
       else if (mounted.current) { replaceNextPlace(); onStarted(r.value.threadId); }
     } else if (!r.ok) {
-      // Keep the remote start's key only for an uncertain outcome; any other refusal gets a fresh key on retry.
-      if (r.error?.reason !== "unknown_outcome" && r.error?.code !== "unknown_outcome") startAttempt.current = null;
+      if (mounted.current) setError(r.error?.message ?? "The host did not take this.");
       composer.restoreAfterFailedSend(snapshot);
     }
   };
@@ -1240,7 +1233,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
         displayText={(text) => summarizeContext(collapseV1CapabilityContextForDraft(text))}
         edit={(q) => { const reviewParts = lineComments.split(q.text); const annParts = previewAnnotations.split(reviewParts.text); setEditing(q.inputId); setEditingBlocks([annParts.blocks, reviewParts.blocks].filter(Boolean).join("\n\n")); setEditingDraft(collapseV1CapabilityContextForDraft(annParts.text)); }} /> : null} />
   ) : null;
-  const canSend = (editing !== null ? editingDraft.trim() !== "" : (composer.hasContent || reviewComments.length > 0 || browserAnnotations.length > 0 || uploads.attachments.length > 0) && !uploads.pending && !uploads.hasFailed) && !submitting;
+  const canSend = (editing !== null ? editingDraft.trim() !== "" : (composer.hasContent || reviewComments.length > 0 || browserAnnotations.length > 0 || uploads.attachments.length > 0) && !uploads.pending && !uploads.hasFailed) && !submitting && (card !== null || !startPending);
   // v1 ChatComposer.tsx:3776-3785: a `/side …` draft in a main thread is a local command, so the composer shows its plain
   // Send (which opens the side chat) instead of the running turn's Stop (lifted composerSideChatPresentation.ts).
   const sideChatAvailable = card !== null && !card.sideChatOf && !editing && onSideCommand !== undefined;
@@ -1436,6 +1429,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     : toMain ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{send}</div> : send;
   return (
     <div data-thread-main="" style={{ boxSizing: "border-box", containerType: "inline-size", display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "clip", width: "100%" }}>
+      {!card && startPending && <div role="status" style={{ padding: "8px 16px" }}>Starting thread…</div>}
       {/* v1 ChatView's conversation area (ChatView.tsx:3458-3461) holds v1's MessagesTimeline, which scrolls, pins
           to the end and pages older history itself. */}
       {card && view?.subscriptionError ? <div role="alert" style={{ padding: 16 }}>{view.subscriptionError} <button type="button" onClick={() => client.retryThreadView(viewId!)}>Retry</button></div> : card && view && empty !== undefined && agents.counts.total === 0 && agents.nativeAgentsDropped === 0 && outbox.length === 0 && !view.lines.some((line) => line.type === "input.accepted")
