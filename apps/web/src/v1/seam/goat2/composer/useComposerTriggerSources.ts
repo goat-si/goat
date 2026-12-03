@@ -64,7 +64,7 @@ import {
 import { useHostSettingsFeed } from "../hostSettingsFeed.ts";
 import { resolveHostThreadSearcher, usePaletteRemoteThreadSearch } from "../palette/search.ts";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel.tsx";
-import { useComposerPullRequestSource, type ComposerPullRequestSuggestion } from "./useComposerPullRequestSource.ts";
+import { useComposerPullRequestSource, type ComposerPullRequestPort, type ComposerPullRequestSuggestion } from "./useComposerPullRequestSource.ts";
 import { basenameForChipPath } from "./composerChipNodes.tsx";
 import {
   buildUnifiedAtMentionItems,
