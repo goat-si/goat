@@ -4,6 +4,7 @@ import * as DateTime from "effect/DateTime";
 import { derivePendingThreadRequests } from "../state/threadRequests.ts";
 import { hasMissingPendingRequestCard } from "../state/threadPendingRequestCache.ts";
 import { getGoat2ProjectionFollowUpMode } from "./threadConfirmation.ts";
+import { deriveGoat2PendingQueueIds } from "./threadProjectionQueue.ts";
 import {
   appendStream,
   applyItemStarted,
@@ -1175,5 +1176,687 @@ describe("Goat2ThreadState reducers and projectGoat2Thread", () => {
         clientRequestId: "cmd-never-sent",
       }),
     ).toBe(false);
+  });
+
+  it("projects queued inputs as pending queued_turn runs, tracks edits/reorders/cancels/startsRun, and promotes to sent on run.started", () => {
+    let state = applyThreadEvents(emptyThreadState("t-queue"), "t-queue", [
+      makeLine(1, {
+        type: "run.started",
+        runId: "run-1",
+        generation: 1,
+        engineRef: null,
+        inputIds: [],
+        v: 1,
+        seq: 1,
+        at: AT,
+      }),
+      makeLine(2, {
+        type: "input.accepted",
+        inputId: "in-q1",
+        from: { kind: "user" },
+        mode: "followup",
+        text: "first queued",
+        clientRequestId: "cr-1",
+        v: 1,
+        seq: 2,
+        at: AT,
+      }),
+      makeLine(3, {
+        type: "input.accepted",
+        inputId: "in-q2",
+        from: { kind: "user" },
+        mode: "followup",
+        text: "second queued",
+        clientRequestId: "cr-2",
+        v: 1,
+        seq: 3,
+        at: AT2,
+      }),
+    ]);
+
+    const initial = projectGoat2Thread(state);
+    expect(initial.runs.map((r) => ({ id: r.id, status: r.status, queuePosition: r.queuePosition }))).toEqual([
+      { id: "run-1", status: "running", queuePosition: undefined },
+      { id: "in-q1", status: "queued", queuePosition: 1 },
+      { id: "in-q2", status: "queued", queuePosition: 2 },
+    ]);
+    expect(
+      initial.turnItems
+        .filter((item) => item.type === "user_message")
+        .map((item) => ({
+          id: item.id,
+          runId: item.runId,
+          status: item.status,
+          inputIntent: item.inputIntent,
+          text: item.text,
+        })),
+    ).toEqual([
+      { id: "in-q1", runId: "in-q1", status: "pending", inputIntent: "queued_turn", text: "first queued" },
+      { id: "in-q2", runId: "in-q2", status: "pending", inputIntent: "queued_turn", text: "second queued" },
+    ]);
+
+    // Edit text and reorder in-q2 ahead of in-q1.
+    state = applyThreadEvents(state, "t-queue", [
+      makeLine(4, {
+        type: "input.changed",
+        inputId: "in-q1",
+        text: "first queued (edited)",
+        v: 1,
+        seq: 4,
+        at: AT2,
+      }),
+      makeLine(5, {
+        type: "input.changed",
+        inputId: "in-q2",
+        position: 0,
+        v: 1,
+        seq: 5,
+        at: AT2,
+      }),
+    ]);
+    const reordered = projectGoat2Thread(state);
+    expect(
+      reordered.runs
+        .filter((r) => r.status === "queued")
+        .map((r) => ({ id: r.id, queuePosition: r.queuePosition })),
+    ).toEqual([
+      { id: "in-q2", queuePosition: 1 },
+      { id: "in-q1", queuePosition: 2 },
+    ]);
+    expect(reordered.messages.find((m) => m.id === "in-q1")?.text).toBe("first queued (edited)");
+
+    // Active run finishes and run-2 starts carrying in-q2.
+    state = applyThreadEvents(state, "t-queue", [
+      makeLine(6, {
+        type: "run.finished",
+        runId: "run-1",
+        outcome: "completed",
+        v: 1,
+        seq: 6,
+        at: AT2,
+      }),
+      makeLine(7, {
+        type: "run.started",
+        runId: "run-2",
+        generation: 1,
+        engineRef: null,
+        inputIds: ["in-q2"],
+        v: 1,
+        seq: 7,
+        at: AT2,
+      }),
+    ]);
+    const started = projectGoat2Thread(state);
+    expect(
+      started.runs.map((r) => ({ id: r.id, status: r.status, queuePosition: r.queuePosition })),
+    ).toEqual([
+      { id: "run-1", status: "completed", queuePosition: undefined },
+      { id: "run-2", status: "running", queuePosition: undefined },
+      { id: "in-q1", status: "queued", queuePosition: 1 },
+    ]);
+    expect(
+      started.turnItems
+        .filter((item) => item.type === "user_message")
+        .map((item) => ({
+          id: item.id,
+          runId: item.runId,
+          status: item.status,
+          inputIntent: item.inputIntent,
+        })),
+    ).toEqual([
+      { id: "in-q1", runId: "in-q1", status: "pending", inputIntent: "queued_turn" },
+      { id: "in-q2", runId: "run-2", status: "completed", inputIntent: "turn_start" },
+    ]);
+
+    // Cancel remaining queued input.
+    state = applyThreadEvent(state, {
+      type: "thread_event",
+      subId: "s",
+      threadId: "t-queue",
+      line: makeLine(8, {
+        type: "input.changed",
+        inputId: "in-q1",
+        cancelled: true,
+        v: 1,
+        seq: 8,
+        at: AT2,
+      }),
+    });
+    const cancelled = projectGoat2Thread(state);
+    expect(cancelled.runs.filter((r) => r.status === "queued")).toEqual([]);
+    expect(cancelled.messages.some((m) => m.id === "in-q1")).toBe(false);
+  });
+
+  it("handles startsRun admission and withdrawal, checkpoint Fold.queuedInputs, and steer delivery/decline", () => {
+    let state = applyThreadEvents(emptyThreadState("t-start"), "t-start", [
+      makeLine(1, {
+        type: "input.accepted",
+        inputId: "in-start",
+        from: { kind: "user" },
+        mode: "followup",
+        text: "starting now",
+        clientRequestId: "cr-start",
+        startsRun: true,
+        v: 1,
+        seq: 1,
+        at: AT,
+      }),
+    ]);
+
+    const admitted = projectGoat2Thread(state);
+    expect(admitted.runs.filter((r) => r.status === "queued")).toEqual([]);
+    expect(admitted.turnItems.find((i) => i.type === "user_message")).toMatchObject({
+      id: "in-start",
+      status: "completed",
+      inputIntent: "turn_start",
+    });
+
+    // Host withdraws start admission -> falls back to pending queued_turn.
+    state = applyThreadEvent(state, {
+      type: "thread_event",
+      subId: "s",
+      threadId: "t-start",
+      line: makeLine(2, {
+        type: "input.changed",
+        inputId: "in-start",
+        startsRun: false,
+        v: 1,
+        seq: 2,
+        at: AT2,
+      }),
+    });
+    const withdrawn = projectGoat2Thread(state);
+    expect(withdrawn.runs).toEqual([
+      expect.objectContaining({ id: "in-start", status: "queued", queuePosition: 1 }),
+    ]);
+    expect(withdrawn.turnItems.find((i) => i.type === "user_message")).toMatchObject({
+      id: "in-start",
+      status: "pending",
+      inputIntent: "queued_turn",
+    });
+
+    // Checkpoint line with queuedInputs seeds the queue; steer delivery moves to completed steer,
+    // and steer decline requeues it.
+    let cpState = applyThreadEvents(emptyThreadState("t-cp"), "t-cp", [
+      makeLine(10, {
+        type: "checkpoint",
+        card: makeCard({ appliedSeq: 10 }),
+        fold: {
+          activeRunId: "run-live",
+          activeRunStartedAt: AT,
+          activeRunInputIds: ["in-active"],
+          activeRunReachedEngine: true,
+          queuedInputs: [
+            { inputId: "in-active", text: "active prompt", mode: "followup", source: { kind: "user" } },
+            { inputId: "in-cp-q1", text: "checkpoint queued", mode: "followup", source: { kind: "user" } },
+          ],
+          heldInputs: [],
+          openRequests: [],
+          runningChildIds: [],
+          lastRunOutcome: null,
+          counters: { runs: 1, items: 2, inputs: 2 },
+        },
+        v: 1,
+        seq: 10,
+        at: AT,
+      }),
+    ]);
+    const fromCp = projectGoat2Thread(cpState);
+    // in-active is in activeRunInputIds (not pending queue), in-cp-q1 is pending queued.
+    expect(fromCp.runs.map((r) => ({ id: r.id, status: r.status, queuePosition: r.queuePosition }))).toEqual([
+      { id: "run-live", status: "running", queuePosition: undefined },
+      { id: "in-cp-q1", status: "queued", queuePosition: 1 },
+    ]);
+    expect(fromCp.turnItems.find((i) => i.id === "in-cp-q1")).toMatchObject({
+      type: "user_message",
+      status: "pending",
+      inputIntent: "queued_turn",
+    });
+
+    cpState = applyThreadEvent(cpState, {
+      type: "thread_event",
+      subId: "s",
+      threadId: "t-cp",
+      line: makeLine(11, {
+        type: "input.delivered",
+        inputId: "in-cp-q1",
+        runId: "run-live",
+        as: "steer",
+        outcome: "accepted",
+        v: 1,
+        seq: 11,
+        at: AT2,
+      }),
+    });
+    const steered = projectGoat2Thread(cpState);
+    expect(steered.runs.filter((r) => r.status === "queued")).toEqual([]);
+    expect(steered.turnItems.find((i) => i.id === "in-cp-q1")).toMatchObject({
+      type: "user_message",
+      runId: "run-live",
+      status: "completed",
+      inputIntent: "steer",
+    });
+
+    cpState = applyThreadEvent(cpState, {
+      type: "thread_event",
+      subId: "s",
+      threadId: "t-cp",
+      line: makeLine(12, {
+        type: "input.delivered",
+        inputId: "in-cp-q1",
+        runId: "run-live",
+        as: "steer",
+        outcome: "declined",
+        v: 1,
+        seq: 12,
+        at: AT2,
+      }),
+    });
+    const requeued = projectGoat2Thread(cpState);
+    expect(requeued.runs.filter((r) => r.status === "queued")).toEqual([
+      expect.objectContaining({ id: "in-cp-q1", status: "queued", queuePosition: 1 }),
+    ]);
+    expect(requeued.turnItems.find((i) => i.id === "in-cp-q1")).toMatchObject({
+      type: "user_message",
+      status: "pending",
+      inputIntent: "queued_turn",
+    });
+  });
+
+  it("deriveGoat2PendingQueueIds tracks reorder positions, checkpoints, activeRunInputIds, and startingInputIds", () => {
+    let state = applyThreadEvents(emptyThreadState("t-qids"), "t-qids", [
+      makeLine(1, {
+        type: "checkpoint",
+        card: makeCard({ appliedSeq: 1 }),
+        fold: {
+          activeRunId: "run-1",
+          activeRunStartedAt: AT,
+          activeRunInputIds: ["in-active"],
+          activeRunReachedEngine: false,
+          queuedInputs: [
+            { inputId: "in-active", text: "active", mode: "followup", source: { kind: "user" } },
+            { inputId: "in-q1", text: "one", mode: "followup", source: { kind: "user" } },
+            { inputId: "in-q2", text: "two", mode: "followup", source: { kind: "user" } },
+          ],
+          heldInputs: [],
+          openRequests: [],
+          runningChildIds: [],
+          lastRunOutcome: null,
+          counters: { runs: 1, items: 0, inputs: 3 },
+        },
+        v: 1,
+        seq: 1,
+        at: AT,
+      }),
+    ]);
+    expect(deriveGoat2PendingQueueIds(state)).toEqual(["in-q1", "in-q2"]);
+
+    // Host reorder_queued uses whole-queue positions (index 0 is in-active, so index 1 is first pending).
+    state = applyThreadEvent(state, {
+      type: "thread_event",
+      subId: "s",
+      threadId: "t-qids",
+      line: makeLine(2, {
+        type: "input.changed",
+        inputId: "in-q2",
+        position: 1,
+        v: 1,
+        seq: 2,
+        at: AT2,
+      }),
+    });
+    expect(deriveGoat2PendingQueueIds(state)).toEqual(["in-q2", "in-q1"]);
+  });
+
+  it("applies thread_caught_up fold at cursor.seq without resurrecting tail-cancelled or tail-delivered inputs", () => {
+    const tailLines: Array<LogLine> = [
+      makeLine(190, {
+        type: "input.accepted",
+        inputId: "in-cancelled",
+        from: { kind: "user" },
+        mode: "followup",
+        text: "cancel me",
+        clientRequestId: "cr-c",
+        v: 1,
+        seq: 190,
+        at: AT,
+      }),
+      makeLine(191, {
+        type: "input.changed",
+        inputId: "in-cancelled",
+        cancelled: true,
+        v: 1,
+        seq: 191,
+        at: AT,
+      }),
+      makeLine(192, {
+        type: "input.accepted",
+        inputId: "in-delivered",
+        from: { kind: "user" },
+        mode: "steer",
+        text: "delivered steer",
+        clientRequestId: "cr-d",
+        v: 1,
+        seq: 192,
+        at: AT,
+      }),
+      makeLine(193, {
+        type: "input.delivered",
+        inputId: "in-delivered",
+        runId: "run-live",
+        as: "steer",
+        outcome: "accepted",
+        v: 1,
+        seq: 193,
+        at: AT,
+      }),
+      makeLine(194, {
+        type: "input.accepted",
+        inputId: "in-still-queued",
+        from: { kind: "user" },
+        mode: "followup",
+        text: "still queued",
+        clientRequestId: "cr-q",
+        v: 1,
+        seq: 194,
+        at: AT,
+      }),
+    ];
+
+    let state = applyThreadEvents(emptyThreadState("t-compact"), "t-compact", tailLines);
+    state = applyThreadCaughtUp(state, {
+      type: "thread_caught_up",
+      subId: "s",
+      threadId: "t-compact",
+      cursor: { epoch: "ep-1", seq: 200 },
+      fold: {
+        activeRunId: "run-live",
+        activeRunStartedAt: AT,
+        activeRunInputIds: ["in-active"],
+        activeRunReachedEngine: true,
+        queuedInputs: [
+          { inputId: "in-pre-window", text: "from before window", mode: "followup", source: { kind: "user" } },
+          { inputId: "in-still-queued", text: "still queued", mode: "followup", source: { kind: "user" } },
+        ],
+        steeredInputs: [
+          { inputId: "in-delivered", text: "delivered steer", mode: "steer", source: { kind: "user" } },
+        ],
+        heldInputs: [],
+        openRequests: [],
+        runningChildIds: [],
+        lastRunOutcome: null,
+        counters: { runs: 1, items: 5, inputs: 4 },
+      },
+    });
+
+    const atCaughtUp = projectGoat2Thread(state);
+    expect(
+      atCaughtUp.runs
+        .filter((r) => r.status === "queued")
+        .map((r) => ({ id: r.id, queuePosition: r.queuePosition })),
+    ).toEqual([
+      { id: "in-pre-window", queuePosition: 1 },
+      { id: "in-still-queued", queuePosition: 2 },
+    ]);
+    expect(atCaughtUp.messages.some((m) => m.id === "in-cancelled")).toBe(false);
+    expect(atCaughtUp.turnItems.find((i) => i.id === "in-delivered")).toMatchObject({
+      type: "user_message",
+      runId: "run-live",
+      status: "completed",
+      inputIntent: "steer",
+    });
+
+    // Live event after caught-up cursor mutates the authoritative seq=200 fold cleanly.
+    state = applyThreadEvent(state, {
+      type: "thread_event",
+      subId: "s",
+      threadId: "t-compact",
+      line: makeLine(201, {
+        type: "input.changed",
+        inputId: "in-pre-window",
+        cancelled: true,
+        v: 1,
+        seq: 201,
+        at: AT2,
+      }),
+    });
+    const afterLive = projectGoat2Thread(state);
+    expect(afterLive.runs.filter((r) => r.status === "queued").map((r) => r.id)).toEqual([
+      "in-still-queued",
+    ]);
+  });
+
+  it("folds declined/unknown deliveries and resend resolutions across the 600-line eviction boundary", () => {
+    let state = applyThreadCaughtUp(emptyThreadState("t-evict-q"), {
+      type: "thread_caught_up",
+      subId: "s",
+      threadId: "t-evict-q",
+      cursor: { epoch: "ep-1", seq: 1 },
+      fold: {
+        activeRunId: "run-1",
+        activeRunStartedAt: AT,
+        activeRunInputIds: [],
+        activeRunReachedEngine: true,
+        queuedInputs: [],
+        heldInputs: [],
+        openRequests: [],
+        runningChildIds: [],
+        lastRunOutcome: null,
+        counters: { runs: 1, items: 0, inputs: 0 },
+      },
+    });
+
+    const events: Array<LogLine> = [
+      // 1) Steer accepted then declined -> requeued at back as followup.
+      makeLine(2, {
+        type: "input.accepted",
+        inputId: "in-steer-declined",
+        from: { kind: "user" },
+        mode: "steer",
+        text: "declined steer survives eviction",
+        clientRequestId: "cr-sd",
+        v: 1,
+        seq: 2,
+        at: AT,
+      }),
+      makeLine(3, {
+        type: "input.delivered",
+        inputId: "in-steer-declined",
+        runId: "run-1",
+        as: "steer",
+        outcome: "accepted",
+        v: 1,
+        seq: 3,
+        at: AT,
+      }),
+      makeLine(4, {
+        type: "input.delivered",
+        inputId: "in-steer-declined",
+        runId: "run-1",
+        as: "steer",
+        outcome: "declined",
+        v: 1,
+        seq: 4,
+        at: AT,
+      }),
+      // 2) Unknown delivery -> held behind resend:run-1, then resolved as resend -> prepended to queue.
+      makeLine(5, {
+        type: "input.accepted",
+        inputId: "in-resend-ok",
+        from: { kind: "user" },
+        mode: "followup",
+        text: "resent after hold",
+        clientRequestId: "cr-ro",
+        v: 1,
+        seq: 5,
+        at: AT,
+      }),
+      makeLine(6, {
+        type: "input.delivered",
+        inputId: "in-resend-ok",
+        runId: "run-1",
+        as: "turn",
+        outcome: "unknown",
+        v: 1,
+        seq: 6,
+        at: AT,
+      }),
+      makeLine(7, {
+        type: "request.resolved",
+        requestId: "resend:run-1",
+        outcome: "resend",
+        v: 1,
+        seq: 7,
+        at: AT,
+      }),
+      // 3) Unknown delivery -> held behind resend:run-2, then dropped -> stays gone.
+      makeLine(8, {
+        type: "input.accepted",
+        inputId: "in-resend-drop",
+        from: { kind: "user" },
+        mode: "followup",
+        text: "dropped after hold",
+        clientRequestId: "cr-rd",
+        v: 1,
+        seq: 8,
+        at: AT,
+      }),
+      makeLine(9, {
+        type: "input.delivered",
+        inputId: "in-resend-drop",
+        runId: "run-2",
+        as: "turn",
+        outcome: "unknown",
+        v: 1,
+        seq: 9,
+        at: AT,
+      }),
+      makeLine(10, {
+        type: "request.resolved",
+        requestId: "resend:run-2",
+        outcome: "decline",
+        v: 1,
+        seq: 10,
+        at: AT,
+      }),
+    ];
+
+    // Push > 600 items so seq 2..10 are all evicted into checkpointFold.
+    for (let seq = 11; seq <= 630; seq++) {
+      events.push(
+        makeLine(seq, {
+          type: "item.completed",
+          runId: "run-1",
+          item: {
+            ...baseItem(`ev-${seq}`, seq, "run-1"),
+            type: "assistant_message",
+            messageId: `evm-${seq}`,
+            text: `step ${seq}`,
+            streaming: false,
+          },
+          engineLocator: null,
+          v: 1,
+          seq,
+          at: AT2,
+        }),
+      );
+    }
+
+    state = applyThreadEvents(state, "t-evict-q", events);
+    const projected = projectGoat2Thread(state);
+    expect(
+      projected.runs
+        .filter((r) => r.status === "queued")
+        .map((r) => ({ id: r.id, queuePosition: r.queuePosition })),
+    ).toEqual([
+      { id: "in-resend-ok", queuePosition: 1 },
+      { id: "in-steer-declined", queuePosition: 2 },
+    ]);
+    expect(projected.messages.some((m) => m.id === "in-resend-drop")).toBe(false);
+  });
+
+  it("retains queued inputs and active run when thread.created replay evicts >600 lines without any checkpoint or caught-up fold", () => {
+    const lines: Array<LogLine> = [
+      makeLine(1, {
+        type: "thread.created",
+        kind: "human",
+        title: "Long First Run",
+        projectId: "proj-1",
+        botId: null,
+        parent: null,
+        engine: {
+          providerInstanceId: "codex",
+          modelSelection: { instanceId: "codex", model: "gpt-5" },
+          runtimeMode: "full-access",
+          cwd: "/workspace/app",
+        },
+        followUpMode: "followup",
+        v: 1,
+        seq: 1,
+        at: AT,
+      }),
+      makeLine(2, {
+        type: "run.started",
+        runId: "run-first",
+        generation: 1,
+        engineRef: null,
+        inputIds: [],
+        v: 1,
+        seq: 2,
+        at: AT,
+      }),
+      makeLine(3, {
+        type: "input.accepted",
+        inputId: "in-early-q1",
+        from: { kind: "user" },
+        mode: "followup",
+        text: "queued early during long first run",
+        clientRequestId: "cr-early-q1",
+        v: 1,
+        seq: 3,
+        at: AT,
+      }),
+    ];
+    for (let seq = 4; seq <= 625; seq++) {
+      lines.push(
+        makeLine(seq, {
+          type: "item.completed",
+          runId: "run-first",
+          item: {
+            ...baseItem(`first-${seq}`, seq, "run-first"),
+            type: "assistant_message",
+            messageId: `first-m-${seq}`,
+            text: `step ${seq}`,
+            streaming: false,
+          },
+          engineLocator: null,
+          v: 1,
+          seq,
+          at: AT2,
+        }),
+      );
+    }
+
+    // No checkpoint line and no fold on thread_caught_up (host omits caught-up snapshot on thread.created replay).
+    let state = applyThreadEvents(emptyThreadState("t-no-cp"), "t-no-cp", lines);
+    state = applyThreadCaughtUp(state, {
+      type: "thread_caught_up",
+      subId: "s",
+      threadId: "t-no-cp",
+      cursor: { epoch: "ep-1", seq: 625 },
+    });
+
+    const projected = projectGoat2Thread(state);
+    expect(projected.runs.map((r) => ({ id: r.id, status: r.status, queuePosition: r.queuePosition }))).toEqual([
+      { id: "run-first", status: "running", queuePosition: undefined },
+      { id: "in-early-q1", status: "queued", queuePosition: 1 },
+    ]);
+    expect(projected.turnItems.find((i) => i.id === "in-early-q1")).toMatchObject({
+      type: "user_message",
+      status: "pending",
+      inputIntent: "queued_turn",
+      text: "queued early during long first run",
+    });
+    expect(deriveGoat2PendingQueueIds(state)).toEqual(["in-early-q1"]);
   });
 });
