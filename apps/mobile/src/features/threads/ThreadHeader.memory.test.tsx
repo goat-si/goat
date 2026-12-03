@@ -39,13 +39,17 @@ vi.mock("./ThreadGitControls", () => ({
 vi.mock("../../components/ui/ScreenHeaderButton", () => ({ ScreenHeaderButton: () => null }));
 vi.mock("../../components/ui/AppBar", () => ({
   AppBar: (props: {
+    subtitle?: string;
     options: {
+      unstable_headerSubtitle?: string;
       unstable_headerRightItems?: () => Array<{ identifier: string; onPress: () => void }>;
     };
     actions: Array<{ accessibilityLabel: string; onPress: () => void }>;
     menus?: Array<{ title: string; items: Array<{ title: string; onPress: () => void }> }>;
   }) => (
     <div>
+      <span>{props.subtitle}</span>
+      <span>{props.options.unstable_headerSubtitle}</span>
       {props.options.unstable_headerRightItems?.().map((item) => (
         <button key={item.identifier} onClick={item.onPress}>
           iOS {item.identifier}
@@ -72,6 +76,35 @@ let view: ReturnType<typeof renderNative>;
 afterEach(async () => {
   await view?.unmount();
   h?.dispose();
+});
+
+it("hides remote thread actions and names the managing Mac", async () => {
+  h = createNativeMemoryHarness();
+  const props = {
+    title: "Remote thread",
+    subtitle: "",
+    remoteManagementReason: "Manage this thread on Studio Mac.",
+    headerColor: "#000",
+    usesNativeHeaderGlass: true,
+    gitControls: {
+      environmentId: nativeEnv,
+      threadId: "goat2-remote:studio:thread",
+      projectScripts: [],
+      terminalSessions: [],
+    },
+    hasThreadCwd: false,
+    hasWorkspaceRoot: false,
+    fileInspectorSupported: false,
+    inspectorMode: null,
+    onToggleInspector: () => {},
+    onOpenGitInspector: () => {},
+    onOpenFilesInspector: () => {},
+  } as unknown as Parameters<typeof ThreadHeader>[0];
+  view = renderNative(h, <ThreadHeader {...props} />);
+  await view.render();
+  expect(view.container.textContent).not.toContain("Computer use history");
+  expect(view.container.textContent).toContain("Manage this thread on Studio Mac.");
+  expect(view.container.textContent?.match(/Manage this thread on Studio Mac\./g)).toHaveLength(2);
 });
 it("keeps memory management out of persistent headers on both platforms", async () => {
   h = createNativeMemoryHarness();

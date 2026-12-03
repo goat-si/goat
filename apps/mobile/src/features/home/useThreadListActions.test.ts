@@ -285,6 +285,32 @@ describe("thread list operation permissions", () => {
 });
 
 describe("pinned thread operation permissions", () => {
+  it("never reorders a remote thread or writes its key while moving a local thread", async () => {
+    const remote = makeThread({
+      id: ThreadId.make("goat2-remote:studio:thread"),
+      pinnedAt: "2026-09-02T00:00:00.000Z",
+      pinOrderKey: "g",
+    });
+    const moved = makeThread({
+      id: ThreadId.make("moved"),
+      pinnedAt: "2026-09-02T00:00:00.000Z",
+      pinOrderKey: "m",
+    });
+    const other = makeThread({
+      id: ThreadId.make("local"),
+      pinnedAt: "2026-09-02T00:00:00.000Z",
+      pinOrderKey: "c",
+    });
+    state.shells = [other, remote, moved];
+    const actions = useThreadListActions();
+    expect(await actions.moveThread(remote, "up")).toBe(false);
+    expect(state.requests).toEqual([]);
+    expect(await actions.moveThread(moved, "up")).toBe(true);
+    expect(state.requests).toHaveLength(1);
+    expect(state.requests[0]?.input.threadId).toBe("moved");
+    expect(state.requests[0]!.input.orderKey! < "c").toBe(true);
+  });
+
   it("checks every materialization target before writing any keys", async () => {
     const moved = makeThread({ pinnedAt: "2026-09-02T00:00:00.000Z" });
     state.shells = [

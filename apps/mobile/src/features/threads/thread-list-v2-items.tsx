@@ -6,6 +6,8 @@ import {
 } from "../../state/threadOutboxRetryRequests";
 import { resolveThreadListRowStatus } from "@goat/client-runtime/state/thread-list-priority";
 import { ThreadRowMenu } from "./thread-row-menu";
+import { isRemoteMachineThread } from "../fleet/threadMachine";
+import { useSafeGT } from "../../i18n/safeGT";
 import { usePendingDraftBranch } from "./use-pending-draft-branch";
 import { copyThreadShell } from "../../lib/copyThreadReference";
 import * as Dialog from "../../components/ui/Dialog";
@@ -401,6 +403,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly searchQuery?: string;
   readonly simultaneousSwipeGesture?: ComponentProps<typeof ThreadSwipeable>["simultaneousWith"];
 }) {
+  const gt = useSafeGT();
   const { width: windowWidth } = useWindowDimensions();
   const {
     thread,
@@ -465,7 +468,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     status === "ready" && (threadHasUnseenCompletion(thread) || props.lift === "unseen");
   const markableUnread = canMarkThreadUnread(thread) && threadCanArchive(thread.runtime);
   const workingLabel = STATUS_LABEL_BY_STATUS[status];
-  const showsWoke = status === "ready" && props.wokeAt !== null;
+  const remoteThread = isRemoteMachineThread(thread);
+  const showsWoke = !remoteThread && status === "ready" && props.wokeAt !== null;
   const statusLabel =
     (status === "working" && workingLabel !== undefined && thread.goal?.status === "active"
       ? { ...workingLabel, label: "Goal" }
@@ -832,7 +836,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     [handleMenuAction, snoozePresetActions, swipeActions.secondary, thread.title],
   );
   const canSwipe =
-    canOperateThread || (triageOnly && TRIAGE_MENU_ACTION_IDS.has(swipeActions.primary));
+    !remoteThread &&
+    (canOperateThread || (triageOnly && TRIAGE_MENU_ACTION_IDS.has(swipeActions.primary)));
   const swipeAccessibilityHint = !canSwipe
     ? "Opens the thread"
     : secondaryAction === null
@@ -1275,7 +1280,18 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     );
 
   if (!canSwipe)
-    return <View style={rowAppearance.swipeContainerStyle}>{rowContent(() => {})}</View>;
+    return (
+      <View style={rowAppearance.swipeContainerStyle}>
+        {rowContent(() => {})}
+        {remoteThread ? (
+          <Text className="px-5 pb-2 text-xs text-foreground-muted">
+            {gt("Manage this thread on {machine}.", {
+              machine: thread.source.remoteMachine?.name ?? gt("the remote Mac"),
+            })}
+          </Text>
+        ) : null}
+      </View>
+    );
 
   const rowMenuActions: MenuAction[] = [
     ...(thread.branch

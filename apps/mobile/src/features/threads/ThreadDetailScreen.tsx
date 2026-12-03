@@ -1,4 +1,5 @@
 import { threadStatusLines } from "./thread-status-lines";
+import { isRemoteMachineThread } from "../fleet/threadMachine";
 import { USER_INPUT_TOGGLE_TIMING } from "./threadDetailMotion";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { CloudTaskStatus } from "./CloudTaskStatus";
@@ -382,6 +383,7 @@ function ThreadDetailBody(
   });
   const canForceStop =
     useAtomValue(orchestrationEnvironment.forceStopThread.permissionAtom(props.environmentId)) &&
+    !isRemoteMachineThread(props.selectedThread) &&
     props.serverConfig?.environment.capabilities.threadForceStop === true;
   const [forceStoppingKey, setForceStoppingKey] = useState<string | null>(null);
   // The run that ignored Stop, so a confirmation left open cannot hit a newer run.
@@ -455,6 +457,7 @@ function ThreadDetailBody(
     latestRunCompletedAt: props.selectedThread.latestRun?.completedAt ?? null,
   });
   const runStatusAction = async (action: "stop" | "wake" | "unsettle" | "dismiss") => {
+    if (action !== "stop" && isRemoteMachineThread(props.selectedThread)) return;
     const permitted =
       action === "wake" || action === "unsettle" ? canTriageThread : props.canOperateThread;
     if (statusPending || !permitted) return;
@@ -572,7 +575,9 @@ function ThreadDetailBody(
                   : "Dismiss",
             accessibilityLabel: snoozeShown ? "Wake now" : settled ? "Un-settle" : "Dismiss",
             disabled:
-              !(snoozeShown || settled ? canTriageThread : props.canOperateThread) || statusPending,
+              isRemoteMachineThread(props.selectedThread) ||
+              !(snoozeShown || settled ? canTriageThread : props.canOperateThread) ||
+              statusPending,
             onPress: () =>
               void runStatusAction(snoozeShown ? "wake" : settled ? "unsettle" : "dismiss"),
           },
@@ -1334,7 +1339,7 @@ function ThreadDetailBody(
                       threadId: props.selectedThread.id,
                     });
                   }}
-                  queuedCount={queuedCount}
+                  queuedCount={isRemoteMachineThread(props.selectedThread) ? 0 : queuedCount}
                   onOpenQueue={() => {
                     Keyboard.dismiss();
                     navigation.navigate("ThreadQueue", {

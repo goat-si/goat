@@ -42,6 +42,7 @@ import {
 } from "./threadListV2";
 import { useThreadListV2ShelfPreferences } from "./use-thread-list-v2-shelf-preferences";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
+import { isRemoteMachineThread } from "../fleet/threadMachine";
 
 const keyOf = (thread: EnvironmentThreadShell) => scopedThreadKey(thread.environmentId, thread.id);
 type Section = "pinned" | "active" | "snoozed" | "settled";
@@ -170,7 +171,11 @@ export function ThreadArrangementSheet(props: { onClose: () => void }) {
     baseFontSize: appearance.baseFontSize,
     fontScale,
   });
-  const threads = useAtomValue(steadyNavigationThreadShellsAtom);
+  const allThreads = useAtomValue(steadyNavigationThreadShellsAtom);
+  const threads = useMemo(
+    () => allThreads.filter((thread) => !isRemoteMachineThread(thread)),
+    [allThreads],
+  );
   const launchOwners = useAtomValue(launchSubagentRowsAtom);
   const hiddenBotThreadKeys = useAtomValue(hiddenGoatBotThreadKeysAtom);
   const configs = useAtomValue(environmentServerConfigsAtom);

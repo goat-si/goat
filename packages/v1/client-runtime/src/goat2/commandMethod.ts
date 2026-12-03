@@ -603,6 +603,16 @@ export function dispatchGoat2Command(
 ): Effect.Effect<OrchestrationV2DispatchCommandResult, unknown> {
   const threadId = "threadId" in input ? input.threadId : undefined;
   const remote = threadId === undefined ? null : decodeRemoteMachineThreadId(threadId);
+  // Fork, merge back and side chats name their threads in other fields; a remote thread there would
+  // reach the paired host as a foreign id, so refuse before anything is sent.
+  const linkedThreadIds = [
+    "sourceThreadId" in input ? input.sourceThreadId : undefined,
+    "targetThreadId" in input ? input.targetThreadId : undefined,
+    "sideChatOf" in input ? input.sideChatOf : undefined,
+  ];
+  if (linkedThreadIds.some((id) => typeof id === "string" && decodeRemoteMachineThreadId(id) !== null)) {
+    return Effect.fail(dispatchError(input, "This action is unavailable on a remote thread.", "unsupported"));
+  }
   if (remote && threadId !== undefined) {
     if (!["message.dispatch", "thread.stop", "run.interrupt", "runtime-request.respond", "thread.user-input.dismiss"].includes(input.type)) {
       return Effect.fail(dispatchError(input, "This action is unavailable on a remote thread.", "unsupported"));

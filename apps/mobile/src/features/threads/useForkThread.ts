@@ -1,4 +1,6 @@
 import type { EnvironmentProject, EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+import { isRemoteMachineThread } from "../fleet/threadMachine";
+import { useSafeGT } from "../../i18n/safeGT";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import {
   threadForkAvailability,
@@ -174,6 +176,7 @@ export function useComposerFork(input: {
   readonly canOperate: boolean;
 }) {
   const { start } = useForkThread();
+  const gt = useSafeGT();
   const { thread, serverConfig } = input;
   const serverForks = serverConfig?.environment.capabilities.threadForkWorkspace === true;
   const availability = mobileThreadForkAvailability({
@@ -182,9 +185,16 @@ export function useComposerFork(input: {
     project: input.project,
     cloud: threadRunsInCloud(thread, serverConfig?.providers),
   });
-  const choice: ForkEntryChoice = input.canOperate
-    ? forkEntryChoice(availability)
-    : { kind: "blocked", reason: "Connect with permission to operate threads to fork this one." };
+  const choice: ForkEntryChoice = isRemoteMachineThread(thread)
+    ? {
+        kind: "blocked",
+        reason: gt("Manage this thread on {machine}.", {
+          machine: thread.source.remoteMachine?.name ?? gt("the remote Mac"),
+        }),
+      }
+    : input.canOperate
+      ? forkEntryChoice(availability)
+      : { kind: "blocked", reason: "Connect with permission to operate threads to fork this one." };
   const startFork = () =>
     void start(
       {
