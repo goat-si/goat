@@ -130,10 +130,9 @@ export async function resumeHeldQueue<E>(
     ...input,
     thread,
     runtimeMode: draft.runtimeMode ?? thread.runtimeMode,
-    interactionMode: resolveProviderInteractionMode(
-      input.provider,
-      draft.interactionMode ?? thread.interactionMode,
-    ),
+    interactionMode: input.provider?.showInteractionModeToggle === true
+      ? (draft.interactionMode ?? thread.interactionMode)
+      : thread.interactionMode,
   });
   if (failed !== null) return failed;
   return input.resumeQueue({

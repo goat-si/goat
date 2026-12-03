@@ -2,7 +2,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
-const state = vi.hoisted(() => ({ supported: false, select: vi.fn() }));
+const state = vi.hoisted(() => ({ supported: false as boolean | undefined, mode: "default" as "default" | "plan", select: vi.fn() }));
 vi.mock("@effect/atom-react", () => ({ useAtomValue: () => new Map([["machine", { providers: [{ instanceId: "codex", showInteractionModeToggle: state.supported }] }]]) }));
 vi.mock("react-native", async () => {
   const { createElement } = await import("react");
@@ -19,7 +19,7 @@ vi.mock("../../components/ui/Menu", async () => {
 vi.mock("../../state/server", () => ({ environmentServerConfigsAtom: {} }));
 vi.mock("./ChatGptSharingStatus", () => ({ ChatGptSharingStatus: () => null }));
 vi.mock("./ReasoningStepSlider", () => ({ ReasoningStepSlider: () => null }));
-vi.mock("./thread-settings-session", () => ({ useThreadSettingsSession: () => ({ environmentId: "machine", providerInstanceId: "codex", descriptors: [], promptTraits: {}, appliedModel: null, appliedModelSelection: null, reportedModelSelection: null, runtimeMode: "full-access", runtimeModeChoices: [], interactionMode: "default", onUpdateInteractionMode: state.select, onUpdateRuntimeMode: vi.fn() }) }));
+vi.mock("./thread-settings-session", () => ({ useThreadSettingsSession: () => ({ environmentId: "machine", providerInstanceId: "codex", descriptors: [], promptTraits: {}, appliedModel: null, appliedModelSelection: null, reportedModelSelection: null, runtimeMode: "full-access", runtimeModeChoices: [], interactionMode: state.mode, onUpdateInteractionMode: state.select, onUpdateRuntimeMode: vi.fn() }) }));
 import { ThreadSettingsTraits } from "./ThreadSettingsTraits";
 
 it("offers Build and Plan only for the selected host-supported engine", async () => {
@@ -29,7 +29,13 @@ it("offers Build and Plan only for the selected host-supported engine", async ()
   state.supported = false;
   await act(() => root.render(<ThreadSettingsTraits onOpenModelPicker={() => {}} />));
   expect(container.textContent).not.toContain("ModeBuild");
+  state.supported = undefined;
+  state.mode = "plan";
+  await act(() => root.render(<ThreadSettingsTraits onOpenModelPicker={() => {}} />));
+  expect(container.textContent).toContain("ModePlan");
+  expect([...container.querySelectorAll("button")].find((button) => button.textContent === "Plan")).toBeUndefined();
   state.supported = true;
+  state.mode = "default";
   await act(() => root.render(<ThreadSettingsTraits onOpenModelPicker={() => {}} />));
   expect(container.textContent).toContain("ModeBuild");
   expect(container.textContent).not.toMatch(/read.?only/i);

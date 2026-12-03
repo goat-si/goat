@@ -279,7 +279,22 @@ it("uses the host mode for an existing thread with a stale Plan draft", async ()
   expect(state.enqueue.mock.calls[0]?.[0]).not.toHaveProperty("interactionMode");
 });
 
+it("mirrors a host Plan thread with no toggle and sends without changing it", async () => {
+  Object.assign(state.thread, { interactionMode: "plan" });
+  try {
+    const composer = useThreadComposerState();
+    expect(composer.interactionMode).toBe("plan");
+    await composer.onSendMessage();
+    expect(state.enqueue).toHaveBeenCalledOnce();
+    expect(state.enqueue.mock.calls[0]?.[0]).not.toHaveProperty("interactionMode");
+    expect(state.setInteractionMode).not.toHaveBeenCalled();
+  } finally {
+    Object.assign(state.thread, { interactionMode: "default" });
+  }
+});
+
 it("refuses a mode change visibly when the target has no operate grant", () => {
+  state.serverConfig = { providers: [{ instanceId: "codex", showInteractionModeToggle: true }], environment: { capabilities: {} } } as unknown as ServerConfig;
   state.grantedEnvironments.delete("secondary");
   useThreadComposerState().onUpdateInteractionMode("plan");
   expect(state.setInteractionMode).not.toHaveBeenCalled();
