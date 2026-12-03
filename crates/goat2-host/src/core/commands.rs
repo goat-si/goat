@@ -1638,116 +1638,124 @@ async fn handle_merge_back_inner(
     // Remote starts remain caller-owned so cancelling the caller drops the dial and releases
     // its in-flight entry. Local starts must continue after disconnect once a card may exist.
     if matches!(frame, Command::StartThread { machine: None, .. }) {
-        let (mut receiver, deduped) = {
+        let admission = {
             let _sessions = host.inner.sessions.lock().expect("sessions");
-            if host.is_shutting_down() {
-                return Err(command_error(Reason::NotAvailable, "host is shutting down"));
-            }
             let _admit = REFRESH_ADMISSION.lock().unwrap_or_else(|e| e.into_inner());
             let cached = host.inner.dedupe.lock().expect("dedupe").get(&key);
             let mut in_flight = host.inner.in_flight.lock().expect("in flight");
-            if let Some(running) = in_flight.get(&key) {
-                if running.args != args {
-                    return Err(command_error(
-                        Reason::IdempotencyConflict,
-                        "clientRequestId was already used with different arguments",
-                    ));
-                }
-                (running.reply.clone(), true)
-            } else if let Some(entry) = cached {
-                if !entry.matches(&frame, &args) {
-                    return Err(command_error(
-                        Reason::IdempotencyConflict,
-                        "clientRequestId was already used with different arguments",
-                    ));
-                }
-                if !entry.rerun {
-                    return entry.reply.map(|mut value| {
-                        value.deduped = Some(true);
-                        value
-                    });
-                }
-                if let Some((until, _)) = host
-                    .inner
-                    .dedupe
-                    .lock()
-                    .expect("dedupe")
-                    .starts
-                    .get_mut(&key)
-                {
-                    *until = None;
-                }
-                let (answered, receiver) = tokio::sync::watch::channel(None);
-                in_flight.insert(
-                    key.clone(),
-                    InFlight {
-                        args: args.clone(),
-                        reply: receiver.clone(),
-                    },
-                );
-                spawn_detached_start(
-                    host,
-                    DetachedStart {
-                        key,
-                        args,
-                        frame,
-                        arrived,
-                        conn_id,
-                        conn_alive,
-                        answered,
-                    },
-                );
-                (receiver, false)
+            if host.is_shutting_down()
+                && !in_flight.contains_key(&key)
+                && cached.as_ref().is_none_or(|entry| entry.rerun)
+            {
+                // Use the ordinary serialized command path without a detached reservation.
+                // The engine admission fence still leaves the new card pending.
+                None
             } else {
-                if !host
-                    .inner
-                    .dedupe
-                    .lock()
-                    .expect("dedupe")
-                    .reserve_start(key.clone(), args.clone())
-                {
-                    return Err(command_error(
-                        Reason::NotAvailable,
-                        "start reconciliation capacity is full",
-                    ));
+                Some(if let Some(running) = in_flight.get(&key) {
+                    if running.args != args {
+                        return Err(command_error(
+                            Reason::IdempotencyConflict,
+                            "clientRequestId was already used with different arguments",
+                        ));
+                    }
+                    (running.reply.clone(), true)
+                } else if let Some(entry) = cached {
+                    if !entry.matches(&frame, &args) {
+                        return Err(command_error(
+                            Reason::IdempotencyConflict,
+                            "clientRequestId was already used with different arguments",
+                        ));
+                    }
+                    if !entry.rerun {
+                        return entry.reply.map(|mut value| {
+                            value.deduped = Some(true);
+                            value
+                        });
+                    }
+                    if let Some((until, _)) = host
+                        .inner
+                        .dedupe
+                        .lock()
+                        .expect("dedupe")
+                        .starts
+                        .get_mut(&key)
+                    {
+                        *until = None;
+                    }
+                    let (answered, receiver) = tokio::sync::watch::channel(None);
+                    in_flight.insert(
+                        key.clone(),
+                        InFlight {
+                            args: args.clone(),
+                            reply: receiver.clone(),
+                        },
+                    );
+                    spawn_detached_start(
+                        host,
+                        DetachedStart {
+                            key: key.clone(),
+                            args: args.clone(),
+                            frame: frame.clone(),
+                            arrived,
+                            conn_id,
+                            conn_alive: conn_alive.clone(),
+                            answered,
+                        },
+                    );
+                    (receiver, false)
+                } else {
+                    if !host
+                        .inner
+                        .dedupe
+                        .lock()
+                        .expect("dedupe")
+                        .reserve_start(key.clone(), args.clone())
+                    {
+                        return Err(command_error(
+                            Reason::NotAvailable,
+                            "start reconciliation capacity is full",
+                        ));
+                    }
+                    let (answered, receiver) = tokio::sync::watch::channel(None);
+                    in_flight.insert(
+                        key.clone(),
+                        InFlight {
+                            args: args.clone(),
+                            reply: receiver.clone(),
+                        },
+                    );
+                    spawn_detached_start(
+                        host,
+                        DetachedStart {
+                            key: key.clone(),
+                            args: args.clone(),
+                            frame: frame.clone(),
+                            arrived,
+                            conn_id,
+                            conn_alive: conn_alive.clone(),
+                            answered,
+                        },
+                    );
+                    (receiver, false)
+                })
+            }
+        };
+        if let Some((mut receiver, deduped)) = admission {
+            drop(guard);
+            let reply = match receiver.wait_for(Option::is_some).await {
+                Ok(reply) => reply.clone().expect("checked"),
+                Err(_) => Err(command_error(
+                    Reason::UnknownOutcome,
+                    "start command stopped",
+                )),
+            };
+            return reply.map(|mut value| {
+                if deduped {
+                    value.deduped = Some(true);
                 }
-                let (answered, receiver) = tokio::sync::watch::channel(None);
-                in_flight.insert(
-                    key.clone(),
-                    InFlight {
-                        args: args.clone(),
-                        reply: receiver.clone(),
-                    },
-                );
-                spawn_detached_start(
-                    host,
-                    DetachedStart {
-                        key,
-                        args,
-                        frame,
-                        arrived,
-                        conn_id,
-                        conn_alive,
-                        answered,
-                    },
-                );
-                (receiver, false)
-            }
-        };
-        drop(guard);
-        let reply = match receiver.wait_for(Option::is_some).await {
-            Ok(reply) => reply.clone().expect("checked"),
-            Err(_) => Err(command_error(
-                Reason::UnknownOutcome,
-                "start command stopped",
-            )),
-        };
-        return reply.map(|mut value| {
-            if deduped {
-                value.deduped = Some(true);
-            }
-            value
-        });
+                value
+            });
+        }
     }
     if matches!(frame, Command::ForkThread { .. }) {
         loop {
