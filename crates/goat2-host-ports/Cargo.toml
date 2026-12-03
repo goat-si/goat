@@ -1,0 +1,19 @@
+[package]
+name = "goat2-host-ports"
+version = "0.0.0"
+description = "GOAT 2 host: host ports: traits, shared MCP model and API args. Planned (PART_HOT Wave 2); empty until its lane moves the code."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# Layer check (docs/structure/41_host_crates.md, scripts/check-layers.py).
+[package.metadata.goat2]
+layer = 4
+
+[features]
+# Test helpers for goat2-host tests, filled in by this crate lane.
+test-support = []

@@ -54,6 +54,15 @@ goat2-host-cua = { path = "crates/goat2-host-cua" }
 goat2-host-projects = { path = "crates/goat2-host-projects" }
 goat2-host-forge = { path = "crates/goat2-host-forge" }
 goat2-host-terminal = { path = "crates/goat2-host-terminal" }
+goat2-host-device = { path = "crates/goat2-host-device" }
+goat2-host-service = { path = "crates/goat2-host-service" }
+goat2-host-mesh = { path = "crates/goat2-host-mesh" }
+goat2-host-mcp-catalog = { path = "crates/goat2-host-mcp-catalog" }
+goat2-host-ports = { path = "crates/goat2-host-ports" }
+goat2-host-core = { path = "crates/goat2-host-core" }
+goat2-host-ws = { path = "crates/goat2-host-ws" }
+goat2-host-mcp = { path = "crates/goat2-host-mcp" }
+goat2-host-cli = { path = "crates/goat2-host-cli" }
 # External crates (goat2-host's versions and features).
 async-trait = "0.1"
 axum = { version = "0.8", features = ["ws"] }

@@ -1271,24 +1271,33 @@ dependencies = [
  "goat2-host-assets",
  "goat2-host-channels",
  "goat2-host-checkpoint",
+ "goat2-host-cli",
+ "goat2-host-core",
  "goat2-host-cua",
+ "goat2-host-device",
  "goat2-host-diagnostics",
  "goat2-host-engines",
  "goat2-host-forge",
  "goat2-host-gateway",
  "goat2-host-kit",
+ "goat2-host-mcp",
+ "goat2-host-mcp-catalog",
  "goat2-host-memory",
+ "goat2-host-mesh",
  "goat2-host-peer",
+ "goat2-host-ports",
  "goat2-host-projects",
  "goat2-host-screen",
  "goat2-host-search",
  "goat2-host-secrets",
+ "goat2-host-service",
  "goat2-host-skills",
  "goat2-host-speech",
  "goat2-host-store",
  "goat2-host-terminal",
  "goat2-host-testkit",
  "goat2-host-worktree",
+ "goat2-host-ws",
  "goat2-memory",
  "goat2-mesh",
  "goat2-sandbox",
@@ -1410,7 +1419,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "goat2-host-cli"
+version = "0.0.0"
+
+[[package]]
+name = "goat2-host-core"
+version = "0.0.0"
+
+[[package]]
 name = "goat2-host-cua"
+version = "0.0.0"
+
+[[package]]
+name = "goat2-host-device"
 version = "0.0.0"
 
 [[package]]
@@ -1510,6 +1531,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "goat2-host-mcp"
+version = "0.0.0"
+
+[[package]]
+name = "goat2-host-mcp-catalog"
+version = "0.0.0"
+
+[[package]]
 name = "goat2-host-memory"
 version = "0.0.0"
 dependencies = [
@@ -1538,6 +1567,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "goat2-host-mesh"
+version = "0.0.0"
+
+[[package]]
 name = "goat2-host-peer"
 version = "0.0.0"
 dependencies = [
@@ -1550,6 +1583,10 @@ dependencies = [
  "serde_json",
  "tokio",
 ]
+
+[[package]]
+name = "goat2-host-ports"
+version = "0.0.0"
 
 [[package]]
 name = "goat2-host-projects"
@@ -1636,6 +1673,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "goat2-host-service"
+version = "0.0.0"
+
+[[package]]
 name = "goat2-host-skills"
 version = "0.0.0"
 dependencies = [
@@ -1712,6 +1753,10 @@ dependencies = [
  "tracing",
  "uuid",
 ]
+
+[[package]]
+name = "goat2-host-ws"
+version = "0.0.0"
 
 [[package]]
 name = "goat2-memory"
