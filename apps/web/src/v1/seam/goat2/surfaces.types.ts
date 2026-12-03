@@ -735,8 +735,22 @@ export declare const V1ThreadTimeline: ComponentType<{
   history?: { readonly hasOlder: boolean; readonly loading: boolean; readonly error?: string | null; readonly onLoadOlder: () => void } | undefined;
   cwd?: string | undefined;
   awaitingUser?: "approval" | "input" | null;
-  /** Outbox messages not logged yet, drawn as v1 optimistic user messages. */
-  pending?: ReadonlyArray<{ readonly id: string; readonly text: string; readonly createdAt: string }>;
+  /** Outbox messages not logged yet, drawn as v1 optimistic user messages with inline delivery status. */
+  pending?: ReadonlyArray<{
+    readonly id: string;
+    readonly isClientRequestId?: boolean | undefined;
+    readonly text: string;
+    readonly createdAt: string;
+    readonly attachments?: ReadonlyArray<import("@goat2/contracts-rs").ChatAttachment | import("@goat2/contracts-rs").ChatAttachmentInput> | undefined;
+    readonly outbox?: {
+      readonly status: import("../../../host/outbox.ts").OutboxStatus;
+      readonly error: string | null;
+      readonly connected: boolean;
+      readonly onRetry?: (() => void) | undefined;
+      readonly onCopyToComposer?: (() => void) | undefined;
+      readonly onDiscard?: (() => void) | undefined;
+    } | undefined;
+  }>;
   /** The host admitted an input to start the next run that no run carries yet: show the Working row. */
   starting?: boolean;
   /** The host stopped writing this thread (card.fenced): no live run, no Working row. */

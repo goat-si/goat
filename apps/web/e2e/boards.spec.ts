@@ -80,7 +80,7 @@ test("U8-1 state notes", async ({ page }) => {
 
 test("12P-1 send-first holds the message", async ({ page }) => {
   await open(page, "12P-1");
-  await expect(page.getByText("Sent · Reviewer starts when the host connects")).toBeVisible();
+  await expect(page.locator("[data-bot-timeline] [data-outbox]")).toContainText("Waiting for the host");
   await sideBySide(page, "12P-1");
   // Reviewer's open decision is choice-only (resolve_request decided + optionId) and offline it cannot be answered yet.
   await expect(page.getByLabel("Message Reviewer")).toBeDisabled();
@@ -88,7 +88,7 @@ test("12P-1 send-first holds the message", async ({ page }) => {
   await page.getByLabel("Message Standup").fill("one more");
   await page.getByLabel("Message Standup").press("Enter");
   await expect(page.getByText("one more")).toBeVisible();
-  await expect(page.getByText("Sent · Standup starts when the host connects")).toBeVisible();
+  await expect(page.locator("[data-bot-timeline] [data-outbox]")).toContainText("Waiting for the host");
 });
 
 test("decision answer goes to the host from the dock; the transcript keeps the record", async ({ page }) => {
@@ -225,7 +225,7 @@ test("a message the host has not logged yet is a v1 user row with the outbox sta
   await page.getByLabel("Message", { exact: true }).press("Enter");
   const tl = page.locator("[data-timeline=t-billing]");
   await expect(tl.locator("[data-message-role=user]", { hasText: "sent while offline" })).toBeVisible();
-  await expect(tl.locator("[data-outbox]")).toContainText("Sent · starts when the host connects");
+  await expect(tl.locator("[data-outbox]")).toContainText("Waiting for the host");
 });
 
 test("bot chat shows a streaming answer growing with each delta (no new log line)", async ({ page }) => {
@@ -1560,8 +1560,8 @@ test("a fenced thread (the host stopped writing it) shows stopped: no Stop, no W
   await page.getByLabel("Message", { exact: true }).press("Enter");
   await expect(page.getByLabel("Message", { exact: true })).toHaveText("are you there?");
   await expect(page.getByRole("alert").filter({ hasText: "This thread stopped writing" })).not.toHaveCount(0);
-  // Resend does nothing while fenced: the row stays "Not sent" with its Delete.
-  await page.locator('[data-outbox="failed"]').getByRole("button", { name: "Resend" }).click();
+  // Retry does nothing while fenced: the row stays "Not sent" with its Delete.
+  await page.locator('[data-outbox="failed"]').getByRole("button", { name: "Retry" }).click();
   await expect(page.locator('[data-outbox="failed"]').getByRole("button", { name: "Delete" })).toBeVisible();
   expect(await received(page, "send_input")).toHaveLength(sentBefore);
 });
@@ -1762,7 +1762,7 @@ test("New worktree follows the host's newWorktreesStartFromOrigin setting (lane 
   expect((await received(page, "start_thread"))[1]).toMatchObject({ workspaceStrategy: { type: "worktree", startFromOrigin: true } });
 });
 
-test("a refused message's row stays on one line in a narrow chat column: Resend and Delete never wrap (P3-T S13 report)", async ({ page }) => {
+test("a refused message's row stays on one line in a narrow chat column: Retry, Copy to composer and Delete never wrap (P3-T S13 report)", async ({ page }) => {
   await open(page, "1NEM-1");
   const reason = "This session is open in the terminal. Close it or send from there.";
   await page.evaluate((message) => {
@@ -1778,7 +1778,7 @@ test("a refused message's row stays on one line in a narrow chat column: Resend 
   await page.getByLabel("Message", { exact: true }).press("Enter");
   const row = page.locator('[data-outbox="failed"]');
   await expect(row).toBeVisible();
-  for (const name of ["Resend", "Delete"]) {
+  for (const name of ["Retry", "Copy to composer", "Delete"]) {
     const box = (await row.getByRole("button", { name, exact: true }).boundingBox())!;
     expect(box.height).toBeLessThan(20);
   }

@@ -10,6 +10,7 @@ import { useClient, useHostContext, useHostSelector, useThread, useThreadView } 
 import { useHostProjects } from "./host/useHostProjects.ts";
 import { useComposerDock } from "./requests/useDock.tsx";
 import { botRows, workerThreads, type BotRowData } from "./host/store.ts";
+import { buildPendingTimelineMessages, hasActiveOutboxEntries } from "./host/pendingTimeline.ts";
 import { threadKey } from "./host/threadIdentity.ts";
 import type { ThreadCard, TurnItem } from "./host/wire.ts";
 import { hiddenProps, plannedProps } from "./planned/Planned.tsx";
@@ -1055,8 +1056,13 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
   const draft = composer.draft;
   const setDraft = composer.setDraft;
   const outbox = useMemo(
-    () => snap.outbox.filter((e) => e.target.botId === bot.botId || (bot.threadId !== null && e.target.threadId === bot.threadId)),
-    [snap.outbox, bot.botId, bot.threadId],
+    () =>
+      snap.outbox.filter(
+        (e) =>
+          (e.target.botId === bot.botId || (bot.threadId !== null && e.target.threadId === bot.threadId)) &&
+          !thread.acceptedClientRequestIds.has(e.clientRequestId),
+      ),
+    [snap.outbox, bot.botId, bot.threadId, thread.acceptedClientRequestIds],
   );
   const uploads = useComposerAttachmentUploads({ threadId: bot.threadId });
   // Needs-you dock (docs/structure/70): the bot's asks are answered in the composer's top drawer, not in the transcript.
@@ -1095,13 +1101,32 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
   const fenced = bot.card?.fenced !== undefined && bot.card?.fenced !== null;
   const running = !fenced && thread.activeRunId !== null;
   const queued = bot.threadId && !fenced ? thread.queued : [];
+  const copyOutboxToComposerRef = useRef<(text: string) => void>(() => {});
+  copyOutboxToComposerRef.current = (rawText: string) => {
+    const collapsed = collapseV1CapabilityContextForDraft(rawText);
+    if (editing !== null) {
+      setEditing(null);
+      setEditingDraft("");
+    }
+    dock.onInput(collapsed);
+    requestAnimationFrame(() => {
+      inputRef.current?.focusAtEnd();
+    });
+  };
   const pending = useMemo(
-    () => [
-      ...(fenced ? [] : thread.starting).map((s) => ({ id: s.clientRequestId, text: s.text, createdAt: s.at })),
-      ...outbox.map((o) => ({ id: o.clientRequestId, text: o.text, createdAt: o.createdAt })),
-    ],
-    [outbox, thread.starting, fenced],
+    () =>
+      buildPendingTimelineMessages({
+        starting: thread.starting,
+        outbox,
+        fenced,
+        connection: snap.connection,
+        onRetry: (id) => client.resend(id),
+        onCopyToComposer: (o) => copyOutboxToComposerRef.current(o.text),
+        onDiscard: (id) => client.discard(id),
+      }),
+    [outbox, thread.starting, fenced, snap.connection, client],
   );
+  const hasActiveOutbox = hasActiveOutboxEntries(snap.connection, outbox);
   const providerUsage = useProviderUsage(modelSelection);
   const contextUsage = view?.usage?.usage ?? bot.card?.contextUsage ?? null;
   const locale = useWebLocale();
@@ -1195,14 +1220,24 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
       }
     }
     for (const o of outbox) {
-      const status = o.status === "unconfirmed" ? "Not confirmed" : o.status === "failed" ? `Not sent · ${o.error ?? ""}` : snap.connection === "open" ? "Sent" : `Sent · ${bot.name} starts when the host connects`;
+      const status =
+        o.status === "unconfirmed"
+          ? webTForLocale("outbox.unconfirmed", undefined, locale)
+          : o.status === "failed"
+            ? o.error
+              ? `${webTForLocale("outbox.failedPrefix", undefined, locale)} · ${o.error}`
+              : webTForLocale("outbox.failedPrefix", undefined, locale)
+            : snap.connection === "open"
+              ? webTForLocale("outbox.sending", undefined, locale)
+              : webTForLocale("outbox.waitingForHost", undefined, locale);
       const label = o.text || (o.attachments?.map((a) => a.name).join(", ") ?? "");
       items.push(
         <P.SentMessage key={o.clientRequestId} text={label} status={status}
           face={o.status === "unconfirmed" || o.status === "failed" ? null : <Face bot={bot} size={12} live reading />}
           actions={o.status === "unconfirmed" || o.status === "failed" ? <>
-            <TextButton label="Resend" onClick={() => client.resend(o.clientRequestId)} />
-            <TextButton label="Delete" onClick={() => client.discard(o.clientRequestId)} />
+            <TextButton label={webTForLocale("outbox.retry", undefined, locale)} onClick={() => client.resend(o.clientRequestId)} />
+            <TextButton label={webTForLocale("outbox.copyToComposer", undefined, locale)} onClick={() => copyOutboxToComposerRef.current(o.text)} />
+            <TextButton label={webTForLocale("outbox.delete", undefined, locale)} onClick={() => client.discard(o.clientRequestId)} />
           </> : null} />,
       );
     }
@@ -1210,26 +1245,6 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
   };
 
   // Worker threads are listed in the right panel (Tasks), not in the chat (owner 2026-11-30).
-  const timelineFooter =
-    outbox.length > 0 ? (
-      <div className="mx-auto flex w-full max-w-[43.75rem] flex-col gap-1.5 px-6 pb-3">
-        {outbox.map((o) => {
-          const status = o.status === "unconfirmed" ? "Not confirmed" : o.status === "failed" ? `Not sent · ${o.error ?? ""}` : snap.connection === "open" ? "Sent" : `Sent · ${bot.name} starts when the host connects`;
-          const label = o.text || (o.attachments?.map((a) => a.name).join(", ") ?? "");
-          return (
-            <div key={o.clientRequestId} data-outbox={o.status} className="flex min-w-0 justify-end gap-2 text-muted-foreground text-xs">
-              <span className="min-w-8 max-w-60 shrink truncate" title={label}>{label}</span>
-              <span className="min-w-0 truncate" title={status}>{status}</span>
-              {(o.status === "unconfirmed" || o.status === "failed") && <>
-                <button type="button" className="shrink-0 whitespace-nowrap underline" onClick={() => client.resend(o.clientRequestId)}>Resend</button>
-                <button type="button" className="shrink-0 whitespace-nowrap underline" onClick={() => client.discard(o.clientRequestId)}>Delete</button>
-              </>}
-            </div>
-          );
-        })}
-      </div>
-    ) : null;
-
   const botThreadId = bot.threadId;
   const transcript =
     botThreadId && view ? (
@@ -1253,8 +1268,8 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
           awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null}
           history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, error: view.pageError ?? null, onLoadOlder: () => client.readOlder(botThreadId) }}
           pending={pending}
-          starting={!fenced && thread.starting.length > 0}
-          footer={timelineFooter}
+          starting={!fenced && (thread.starting.length > 0 || hasActiveOutbox)}
+          locale={locale}
           rowsFilter={botChatRows}
         />
       </V1Boundary>

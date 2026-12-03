@@ -439,13 +439,18 @@ export class HostClient {
       // remote card can never stand in for a local thread with the same id.
       state.cards = Object.fromEntries(Object.entries(cached.cards).map(([key, card]) => [card.machine && key === card.id ? threadKey(card.id, card.machine) : key, card]));
       state.bots = cached.bots;
+      const cachedAcceptedIds = new Set<string>();
       for (const [threadId, lines] of Object.entries(cached.lines ?? {})) {
         const card = cached.cards[threadId];
         const last = lines.at(-1);
         const replayRule = cached.replayRules?.[threadId];
+        for (const line of lines) {
+          if (line.type === "input.accepted" && line.clientRequestId) cachedAcceptedIds.add(line.clientRequestId);
+        }
         state.threads[threadId] = { ...emptyThread(threadId, null), lines, hasOlder: (lines[0]?.seq ?? 1) > 1,
           cursor: card && last ? { epoch: card.epoch, seq: last.seq } : null, ...(replayRule === undefined ? {} : { replayRule }) };
       }
+      if (cachedAcceptedIds.size > 0) this.outbox.onAccepted(cachedAcceptedIds);
       // Cached transcripts are closed threads too: newest by card time are kept, the rest dropped (and not re-saved).
       const byAge = Object.keys(state.threads).sort((a, b) => (cached.cards[a]?.updatedAt ?? "").localeCompare(cached.cards[b]?.updatedAt ?? ""));
       for (const id of byAge.slice(0, Math.max(0, byAge.length - CLOSED_THREADS_KEPT))) delete state.threads[id];

@@ -2093,5 +2093,12 @@
   "context.outcome": "Compaction {outcome}.",
   "context.hostRejected": "The host did not accept the compaction request.",
   "context.timeout": "The provider did not start compaction. Check the thread and try again.",
-  "context.startBotFirst": "Start the bot thread first."
+  "context.startBotFirst": "Start the bot thread first.",
+  "outbox.sending": "Sending",
+  "outbox.waitingForHost": "Waiting for the host",
+  "outbox.unconfirmed": "Not confirmed",
+  "outbox.failedPrefix": "Not sent",
+  "outbox.retry": "Retry",
+  "outbox.copyToComposer": "Copy to composer",
+  "outbox.delete": "Delete"
 }

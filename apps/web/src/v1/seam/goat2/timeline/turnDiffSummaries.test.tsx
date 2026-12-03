@@ -258,7 +258,7 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
     expect(summaries.map((summary) => [summary.runId, summary.checkpointTurnCount])).toEqual([["r-old", 7]]);
     const entries = deriveTimelineEntriesFromVisibleTurnItems({ visibleTurnItems: projected.visibleTurnItems, optimisticMessages: [] });
     const mapping = deriveRevertTurnCountByUserMessageId({ timelineEntries: entries, checkpoints: toTimelineTurnDiffSummaries(summaries), threadStartCheckpointAvailable: true });
-    expect(mapping.get("next-user" as never)).toBe(7);
+    expect(mapping.get("req:next-user" as never)).toBe(7);
   });
   it("derives TurnDiffSummary entries per run from completed file_change items", () => {
     const t0 = "2026-11-30T00:00:00.000Z";
