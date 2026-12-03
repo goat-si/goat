@@ -634,7 +634,7 @@ pub fn setup_command_preview(command: &str) -> String {
 fn shell_credential_mask(command: &str) -> String {
     static SHELL_CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
         re(
-            r"(?i)\b(?:[a-z_][a-z0-9_]*(?:password|passwd|pwd|secret|token|auth|api_?key)[a-z0-9_]*|password|passwd|pwd|secret|token|auth)=[ \t]*|\b(?:mysql|mariadb)\b[^\r\n;|&]*?(?:^|[ \t])-p[ \t]*|\bredis-cli\b[^\r\n;|&]*?(?:^|[ \t])-a[ \t]+",
+            r"(?i)\b(?:[a-z_][a-z0-9_]*(?:password|passwd|pwd|secret|token|auth|api_?key)[a-z0-9_]*|password|passwd|pwd|secret|token|auth)=[ \t]*|\b(?:mysql|mariadb|docker[ \t]+login)\b[^\r\n;|&]*?(?:^|[ \t])-p[ \t]*|\bredis-cli\b[^\r\n;|&]*?(?:^|[ \t])-a[ \t]+|\bnpm[ \t]+config[ \t]+set[ \t]+\S*:_auth(?:token)?[ \t]+",
         )
     });
     let joined = command;
@@ -673,6 +673,25 @@ pub struct LineState {
     hidden: bool,
     /// A shell continuation is hidden through its final physical line.
     shell_continuation: bool,
+    /// A quote opened on a recognized shell credential line.
+    shell_quote: Option<u8>,
+}
+
+fn shell_quote_after(text: &str, mut quote: Option<u8>) -> Option<u8> {
+    let mut bytes = text.bytes();
+    while let Some(c) = bytes.next() {
+        match (quote, c) {
+            (Some(b'\''), b'\'') => quote = None,
+            (Some(b'\''), _) => {}
+            (_, b'\\') => {
+                bytes.next();
+            }
+            (Some(q), c) if q == c => quote = None,
+            (None, b'\'' | b'"') => quote = Some(c),
+            _ => {}
+        }
+    }
+    quote
 }
 
 impl LineState {
@@ -860,9 +879,6 @@ pub fn redact_log_line(text: &str, state: &mut LineState) -> String {
         .replace_all(&ESCAPE_SEQUENCE.replace_all(text, ""), "")
         .into_owned();
     let text: &str = &visible;
-    if text.trim().is_empty() {
-        return text.to_string();
-    }
     // A leftover escape, or a line already masked whole by another redactor (a stream that
     // started hiding): hide the rest too.
     if text.contains('\x1b') || text.trim() == MASK {
@@ -874,18 +890,30 @@ pub fn redact_log_line(text: &str, state: &mut LineState) -> String {
         state.hidden = true;
         return MASK.to_string();
     }
+    if state.shell_quote.is_some() {
+        state.shell_quote = shell_quote_after(text, state.shell_quote);
+        state.shell_continuation = text.trim_end().ends_with('\\');
+        return "[redacted shell credential]".to_string();
+    }
+    if text.trim().is_empty() {
+        return text.to_string();
+    }
     // An escaped newline can split a credential name, flag, or value. Hide the physical
     // lines as a unit; the neutral marker survives a second redaction without hiding later output.
     let continued = text.trim_end().ends_with('\\');
     if state.shell_continuation
         || (continued && (!names_credential(text) || setup_shell_credential_present(text)))
     {
+        if !state.shell_continuation && setup_shell_credential_present(text) {
+            state.shell_quote = shell_quote_after(text, None);
+        }
         state.shell_continuation = continued;
         return "[redacted shell continuation]".to_string();
     }
     // Shell credentials have an unambiguous end on this line. Mask the entire line so other
     // unrecognized values beside them cannot leak, but allow subsequent ordinary output.
     if setup_shell_credential_present(text) {
+        state.shell_quote = shell_quote_after(text, None);
         return "[redacted shell credential]".to_string();
     }
     let form = detection_form(text);
@@ -916,11 +944,11 @@ pub fn redact_log_line(text: &str, state: &mut LineState) -> String {
 fn setup_shell_credential_present(text: &str) -> bool {
     static SHELL_OUTPUT: LazyLock<Regex> = LazyLock::new(|| {
         re(
-            r"(?i)\b(?:mysql|mariadb)\b[^\r\n;|&]*[ \t]-p[ \t]*\S|\bredis-cli\b[^\r\n;|&]*[ \t]-a[ \t]+\S|\bAWS_SECRET_ACCESS_KEY=[^\s]+|(?:^|[/ :])_auth(?:token)?=[^\s]+",
+            r"(?i)\b(?:mysql|mariadb|docker[ \t]+login)\b[^\r\n;|&]*[ \t]-p[ \t]*\S|\bredis-cli\b[^\r\n;|&]*[ \t]-a[ \t]+\S|\b(?:AWS_SECRET_ACCESS_KEY|MYSQL_PWD|REDISCLI_AUTH)=[^\s]+|(?:^|[/ :])_auth(?:token)?=[^\s]+|\bnpm[ \t]+config[ \t]+set[ \t]+\S*:_auth(?:token)?[ \t]+\S",
         )
     });
     static RECOGNIZED_NAMES: LazyLock<Regex> =
-        LazyLock::new(|| re(r"(?i)AWS_SECRET_ACCESS_KEY|_auth(?:token)?"));
+        LazyLock::new(|| re(r"(?i)AWS_SECRET_ACCESS_KEY|MYSQL_PWD|REDISCLI_AUTH|_auth(?:token)?"));
     SHELL_OUTPUT.is_match(text) && !names_credential(&RECOGNIZED_NAMES.replace_all(text, ""))
 }
 
@@ -962,6 +990,101 @@ fn v1_pass(text: &str, open_keys: &mut Vec<String>) -> String {
 #[cfg(test)]
 mod shared_ruleset_tests {
     use super::*;
+
+    #[test]
+    fn setup_credentials_do_not_leak_in_preview_or_trace() {
+        for (command, secret, context) in [
+            (
+                "npm config set //registry.example/:_authToken example-npm-value",
+                "example-npm-value",
+                "npm config set",
+            ),
+            (
+                "docker login -u user -p example-docker-value registry.example",
+                "example-docker-value",
+                "docker login",
+            ),
+            (
+                "MYSQL_PWD=example-mysql-value mysql",
+                "example-mysql-value",
+                "mysql",
+            ),
+            (
+                "REDISCLI_AUTH=example-redis-value redis-cli ping",
+                "example-redis-value",
+                "redis-cli ping",
+            ),
+        ] {
+            let preview = setup_command_preview(command);
+            assert!(!preview.contains(secret));
+            assert!(preview.contains("***"));
+            assert!(preview.contains(context));
+            let mut state = LineState::default();
+            let trace = redact_log_line(&format!("+ {command}"), &mut state);
+            assert!(!trace.contains(secret));
+            assert_eq!(
+                redact_log_line("ordinary output", &mut state),
+                "ordinary output"
+            );
+        }
+    }
+
+    #[test]
+    fn quoted_multiline_shell_credential_hides_through_closing_quote() {
+        let first = "first-part";
+        let second = "second-part";
+        let mut state = LineState::default();
+        for line in [
+            format!("+ AWS_SECRET_ACCESS_KEY='{first}"),
+            format!("{second}' command"),
+        ] {
+            let masked = redact_log_line(&line, &mut state);
+            assert!(!masked.contains(first));
+            assert!(!masked.contains(second));
+        }
+        assert_eq!(
+            redact_log_line("ordinary output", &mut state),
+            "ordinary output"
+        );
+        let preview = redact_preview(
+            "AWS_SECRET_ACCESS_KEY='first-part\nsecond-part' command\nordinary output",
+        );
+        assert!(!preview.contains(first));
+        assert!(!preview.contains(second));
+        assert!(preview.ends_with("ordinary output"));
+        let mut state = LineState::default();
+        redact_log_line("+ AWS_SECRET_ACCESS_KEY=\"first-part", &mut state);
+        assert_eq!(
+            redact_log_line("still inside", &mut state),
+            "[redacted shell credential]"
+        );
+        assert_eq!(
+            redact_log_line("escaped \\\" quote", &mut state),
+            "[redacted shell credential]"
+        );
+        assert_eq!(
+            redact_log_line("end\" command", &mut state),
+            "[redacted shell credential]"
+        );
+        assert_eq!(
+            redact_log_line("ordinary output", &mut state),
+            "ordinary output"
+        );
+        let mut state = LineState::default();
+        redact_log_line("+ AWS_SECRET_ACCESS_KEY='first\\", &mut state);
+        assert_eq!(
+            redact_log_line("middle", &mut state),
+            "[redacted shell credential]"
+        );
+        assert_eq!(
+            redact_log_line("last' command", &mut state),
+            "[redacted shell credential]"
+        );
+        assert_eq!(
+            redact_log_line("ordinary output", &mut state),
+            "ordinary output"
+        );
+    }
 
     #[test]
     fn preview_keeps_safe_lines_and_hides_credentials_and_following_lines() {

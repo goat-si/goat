@@ -142,7 +142,8 @@ async fn cancelling_during_worktree_add_records_and_unlocks_checkout() {
         &hook,
         format!(
             "#!/bin/sh\ntouch '{}'\nwhile [ ! -f '{}' ]; do sleep 0.05; done\n",
-            ready.display(), gate.display()
+            ready.display(),
+            gate.display()
         ),
     )
     .unwrap();
