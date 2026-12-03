@@ -410,7 +410,22 @@ test("D39b unapproved runOnWorktreeCreate script: refusal card, Start without se
     };
     steps.cancelCleanup = `PASS(threadDir=${cancelThreadDirExists},wtDir=${cancelWtDirExists},wtReg=${cancelWtRegistered},branch=${cancelBranchExists})`;
 
-    // --- Part 4: Already-approved script runs silently and creates marker file ---
+    console.log(`D39B_STEPS=${JSON.stringify(steps)}`);
+    console.log(`D39B_DIAG=${JSON.stringify(diag)}`);
+  } catch (err) {
+    console.log(`D39B_STEPS_ON_ERR=${JSON.stringify(steps)}`);
+    console.log(`D39B_DIAG_ON_ERR=${JSON.stringify(diag)}`);
+    await saveFailureArtifacts(page, host, "D39b", `${String(err)}\nsteps=${JSON.stringify(steps)}\ndiag=${JSON.stringify(diag)}`);
+    throw err;
+  } finally {
+    await host?.stop();
+  }
+});
+
+test("D39b-approved already-approved runOnWorktreeCreate script runs silently and writes marker", async ({ page }) => {
+  let host: ManagedHost | null = null;
+  const diag: Record<string, unknown> = {};
+  try {
     const approvedProject = join(SCRATCH_ROOT, "D39b-approved-repo");
     rmSync(approvedProject, { recursive: true, force: true });
     mkdirSync(approvedProject, { recursive: true });
@@ -440,8 +455,19 @@ test("D39b unapproved runOnWorktreeCreate script: refusal card, Start without se
     gitApp("add", ".");
     gitApp("commit", "-m", "Initial commit with approved goat.json");
 
+    host = await startRealHost("D39b-approved");
+    await openThreadsMode(page, host);
     await addProjectViaUi(page, approvedProject);
-    await switchToNewWorktree();
+    await selectModelAndEffort(page, /GPT-6\.1 Terra|gpt-6\.1-terra/i, "low");
+
+    const toolbar = page.locator("[data-new-thread-toolbar]");
+    await expect(toolbar).toBeVisible({ timeout: 15_000 });
+    const envBtn = toolbar.locator("[data-composer-context-control]").filter({ hasText: /Local|New worktree/ }).first();
+    if ((await envBtn.innerText()).includes("Local")) {
+      await envBtn.click();
+      await page.getByRole("menuitemradio", { name: "New worktree" }).click();
+    }
+
     await sendComposerMessage(page, "Reply with exactly: D39B_APPROVED_OK");
     await waitForTimelineText(page, "D39B_APPROVED_OK", 90_000);
     await waitForRunToFinish(page);
@@ -458,14 +484,9 @@ test("D39b unapproved runOnWorktreeCreate script: refusal card, Start without se
     expect(existsSync(approvedMarkerPath), "Approved setup script must have created marker file").toBe(true);
     expect(readFileSync(approvedMarkerPath, "utf8").trim()).toBe("D39B_APPROVED_RAN");
     diag.alreadyApprovedRuns = { threadId: approvedThreadId, worktreePath: approvedWtPath, markerPresent: true };
-    steps.alreadyApprovedRuns = "PASS";
-
-    console.log(`D39B_STEPS=${JSON.stringify(steps)}`);
-    console.log(`D39B_DIAG=${JSON.stringify(diag)}`);
+    console.log(`D39B_APPROVED_DIAG=${JSON.stringify(diag)}`);
   } catch (err) {
-    console.log(`D39B_STEPS_ON_ERR=${JSON.stringify(steps)}`);
-    console.log(`D39B_DIAG_ON_ERR=${JSON.stringify(diag)}`);
-    await saveFailureArtifacts(page, host, "D39b", `${String(err)}\nsteps=${JSON.stringify(steps)}\ndiag=${JSON.stringify(diag)}`);
+    await saveFailureArtifacts(page, host, "D39b-approved", `${String(err)}\ndiag=${JSON.stringify(diag)}`);
     throw err;
   } finally {
     await host?.stop();
