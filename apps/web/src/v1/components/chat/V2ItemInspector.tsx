@@ -43,6 +43,9 @@ import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { CopyRegion, ShellCommandLine, ToolCallCard } from "./ToolCallCard";
 import { useInitialOutputReady, type TurnItemSource } from "./timelineRowContext";
 import { OutputLoadError } from "./OutputLoadError";
+import { TimelineCheckpointPendingContext, useTimelineThreadId } from "../../state/checkpointPendingContext";
+import { useWebT } from "../../../i18n/index";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
 interface V2ItemInspectorProps {
   readonly onInitialOutputReady?: (() => void) | undefined;
@@ -438,6 +441,10 @@ function WebSearchResultLink(props: {
 }
 
 export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspectorProps) {
+  const contextPending = use(TimelineCheckpointPendingContext);
+  const timelineThreadId = useTimelineThreadId();
+  const checkpointPending = timelineThreadId && props.projectedItem.sourceThreadId !== timelineThreadId ? null : contextPending;
+  const tr = useWebT();
   // Command rows stream their output, including the final output, from the server.
   const environmentStreamsOutput = useCommandOutputStreaming(props.environmentId);
   const streamsOutput =
@@ -599,20 +606,26 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
             {support.checkpoint?.status ?? item.status} ·{" "}
             {(item.filesTotal?.count ?? item.files.length).toLocaleString()} files
           </span>
-          {props.onRollbackCheckpoint && support.checkpoint?.status === "ready" ? (
+          {props.onRollbackCheckpoint && (support.checkpoint?.status === "ready" || checkpointPending === "checking" || checkpointPending === "error") ? (
+            <Tooltip>
+            <TooltipTrigger render={
             <Button
               size="xs"
               variant="outline"
+              aria-disabled={checkpointPending ? true : undefined}
               onClick={() =>
-                props.onRollbackCheckpoint?.({
+                !checkpointPending && props.onRollbackCheckpoint?.({
                   checkpointId: item.checkpointId,
                   scopeId: item.scopeId,
                 })
               }
-            >
+            />
+            }>
               <RotateCcwIcon className="size-3" />
               Roll back
-            </Button>
+            </TooltipTrigger>
+            {checkpointPending ? <TooltipPopup>{tr(checkpointPending === "error" ? "rollback.checkpoints.failed" : "rollback.checkpoints.checking")}</TooltipPopup> : null}
+            </Tooltip>
           ) : null}
         </div>
       ) : null}

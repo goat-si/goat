@@ -130,7 +130,7 @@ apps/web/src/projectIconColors.ts
 # wp7 (owner 2026-11-29 direction: the whole thread view from v1): MessagesTimeline and its message rows
 apps/web/src/components/chat/MessagesTimeline.tsx
 adapted:apps/web/src/components/chat/TimelineAssistantRows.tsx c88c38654fc9f5cd0d5f314d0b6fbd855bfb723f3714366fc4c4d777ef293b2f  # GOAT 2: show the final-answer card with run-specific host diff statistics
-apps/web/src/components/chat/TimelineUserMessageRow.tsx
+adapted:apps/web/src/components/chat/TimelineUserMessageRow.tsx 9f1c9cf239ba226649a145f3ff9ec7b6f5cef8999752082811c8044cf5ea90ad
 apps/web/src/components/chat/TimelineUserMessageRow.logic.ts
 apps/web/src/components/chat/MessageCopyButton.tsx
 apps/web/src/components/chat/ThreadActivityAnnouncer.tsx

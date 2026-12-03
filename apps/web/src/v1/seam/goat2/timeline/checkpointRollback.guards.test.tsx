@@ -43,6 +43,7 @@ import {
   executeCheckpointRollback,
   resolveCheckpointItemRollbackTarget,
   useCheckpointRollbackStore,
+  useCheckpointRetry,
 } from "../../state/checkpointRollback.ts";
 import { projectGoat2Thread } from "./projectThread.ts";
 import { V1I18n } from "../i18n.tsx";
@@ -61,7 +62,7 @@ import { useTimelineProjectedItems } from "./threadContext.ts";
 import { V1ThreadTimeline } from "./V1ThreadTimeline.tsx";
 import { V2ItemInspector } from "../../../components/chat/V2ItemInspector.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
-import { TimelineProjectedItemsContext, TimelineThreadContext } from "./threadContext.ts";
+import { TimelineCheckpointPendingContext, TimelineProjectedItemsContext, TimelineThreadContext } from "./threadContext.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -340,6 +341,11 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
     // Before vcsDiff resolves: ZERO "Edit from here" buttons (cannot falsely map Turn 41 -> Turn 1 or Turn 0).
     expect(container.querySelectorAll('button[aria-label="Edit from here"]').length).toBe(0);
 
+    await act(async () => { await new Promise((r) => setTimeout(r, 350)); });
+    const loadingButtons = container.querySelectorAll<HTMLButtonElement>('button[aria-label="Edit from here"]');
+    expect(loadingButtons.length).toBeGreaterThan(0);
+    expect([...loadingButtons].every((button) => button.getAttribute("aria-disabled") === "true" && !button.disabled)).toBe(true);
+
     // Resolve vcsDiff with real host turns 0 and 41..52.
     await act(async () => {
       resolveVcsDiff?.({
@@ -427,7 +433,7 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
     // Non-git workspace must hide "Edit from here" and show "Copy to composer" instead.
     expect(diffSpy).not.toHaveBeenCalled();
     expect(container.querySelectorAll('button[aria-label="Edit from here"]').length).toBe(0);
-    const copyButtons = container.querySelectorAll<HTMLButtonElement>('button[aria-label="Copy to composer"]');
+    const copyButtons = container.querySelectorAll<HTMLButtonElement>('button[data-copy-to-composer]');
     expect(copyButtons.length).toBe(3);
 
     await act(async () => {
@@ -528,13 +534,112 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
     expect(onRollbackCheckpoint).not.toHaveBeenCalled();
   });
 
-  it("hides rollback on a background load failure without exposing a raw alert", async () => {
+  it("renders a disabled inspector Roll back after checkpoint load failure", async () => {
+    const world = demoWorld();
+    const card = makeCard("t-unresolved-ckpt");
+    const t0 = "2026-12-01T00:00:00.000Z";
+    const lines: LogLine[] = [
+      makeLine(1, t0, {
+        type: "item.completed",
+        runId: "r-unmapped",
+        engineLocator: null,
+        item: makeItem(card.id, "r-unmapped", "ckpt-unmapped-item", t0, {
+          type: "checkpoint",
+          checkpointId: "ckpt-unmapped",
+          scopeId: "scope-1",
+          status: "completed",
+          files: [{ path: "src/app.ts", kind: "modified", additions: 1, deletions: 0 }],
+        }),
+      }),
+    ];
+    world.threads[card.id] = { card, lines };
+    const fake = new FakeHost(world, { connect: "open" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+    // Even on a git repo with other valid turns, r-unmapped has no host checkpoint record.
+    useCheckpointRollbackStore.getState().setThreadCheckpoints(card.id, {
+      isGitRepo: true,
+      turns: [{ turn: 1, runId: "r-other", status: "ready", capturedAt: t0, files: { count: 0, additions: 0, deletions: 0 } }],
+    });
+    const projected = projectGoat2Lines(card.id, lines);
+    const ckptItem = projected.visibleTurnItems.find((p) => p.item.type === "checkpoint");
+    expect(ckptItem).toBeDefined();
+    const map = new Map([[ckptItem!.sourceItemId, ckptItem!]]);
+    const onRollbackCheckpoint = vi.fn();
+
+    await act(async () => {
+      root.render(
+        createElement(HostProvider, {
+          value: { client, now: () => new Date(), desktop: false, build: null },
+          children: createElement(TimelineThreadContext.Provider, {
+            value: card.id,
+            children: createElement(TimelineProjectedItemsContext.Provider, {
+              value: map,
+              children: createElement(V2ItemInspector, {
+                environmentId: GOAT2_ENVIRONMENT_ID,
+                projectedItem: ckptItem!,
+                onOpenThread: vi.fn(),
+                onRollbackCheckpoint,
+                onImageExpand: vi.fn(),
+              }),
+            }),
+          }),
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    const rollbackBtn = [...container.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Roll back"),
+    );
+    expect(rollbackBtn).toBeUndefined();
+    expect(onRollbackCheckpoint).not.toHaveBeenCalled();
+    await act(async () => {
+      root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null }, children:
+        createElement(TimelineThreadContext.Provider, { value: card.id, children:
+          createElement(TimelineProjectedItemsContext.Provider, { value: map, children:
+            createElement(TimelineCheckpointPendingContext.Provider, { value: "error", children:
+              createElement(V2ItemInspector, { environmentId: GOAT2_ENVIRONMENT_ID, projectedItem: ckptItem!, onOpenThread: vi.fn(), onRollbackCheckpoint }) }) }) }) }));
+    });
+    const unavailable = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Roll back"));
+    expect(unavailable?.getAttribute("aria-disabled")).toBe("true");
+    expect(unavailable?.disabled).toBe(false);
+    await act(async () => { unavailable?.click(); });
+    expect(onRollbackCheckpoint).not.toHaveBeenCalled();
+  });
+
+  it("delays pending controls and never guesses a turn after a slow failure", async () => {
+    const world = demoWorld();
+    const card = makeCard("t-slow-checkpoint");
+    const lines = threeTurnLines(card.id);
+    world.threads[card.id] = { card, lines };
+    const client = new HostClient(new FakeHost(world, { connect: "open" }), { outbox: memoryStorage(), cache: null, demo: null });
+    const real = client.vcsDiff.bind(client);
+    let rejectRead!: (error: Error) => void;
+    vi.spyOn(client, "vcsDiff").mockImplementation((input) => input.runId === undefined
+      ? new Promise((_resolve, reject) => { rejectRead = reject; }) : real(input));
+    await act(async () => {
+      root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null }, children: createElement(V1I18n, { children: createElement(V1ThreadTimeline, { threadId: card.id, lines, streaming: {}, cwd: "/repo", onOpenThread: vi.fn() }) }) }));
+    });
+    expect(container.querySelector('button[aria-label="Edit from here"]')).toBeNull();
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 200)); });
+    expect(container.querySelector('button[aria-label="Edit from here"]')).toBeNull();
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 150)); });
+    const edit = container.querySelector<HTMLButtonElement>('button[aria-label="Edit from here"]');
+    expect(edit?.getAttribute("aria-disabled")).toBe("true");
+    await act(async () => { edit?.click(); rejectRead(new Error("offline")); });
+    expect(container.querySelector('[data-edit-from-here-menu]')).toBeNull();
+    expect(container.querySelector('[data-checkpoint-rollback-dialog]')).toBeNull();
+    expect(container.querySelector('[data-checkpoint-load-error]')).not.toBeNull();
+  });
+
+  it("offers a fresh retry and disabled actions on a background load failure", async () => {
     const world = demoWorld();
     const card = makeCard("t-vcs-err");
     const lines = threeTurnLines(card.id);
     world.threads[card.id] = { card, lines };
     const fake = new FakeHost(world, { connect: "open" });
     const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+    const onSetComposerDraft = vi.fn();
     // Only the thread-level checkpoint load fails; the per-run changed-files read (scope turn + runId) mounts
     // deeper and may run first, so it must not consume the rejection meant for the thread load.
     const realVcsDiff = client.vcsDiff.bind(client);
@@ -553,6 +658,7 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
               streaming: {},
               cwd: "/repo",
               onOpenThread: vi.fn(),
+              onSetComposerDraft,
             }),
           }),
         }),
@@ -561,10 +667,22 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
     });
 
     const errorBanner = container.querySelector('[data-checkpoint-load-error]');
-    expect(errorBanner).toBeNull();
+    expect(errorBanner?.textContent).toContain("Checkpoints didn't load");
     expect(container.textContent).not.toContain("git checkpoint index unreadable");
-    expect(container.querySelector('[role="status"]')?.textContent).toContain("Checkpoint rollback is unavailable.");
-    expect(container.querySelectorAll('button[aria-label="Edit from here"]').length).toBe(0);
+    expect(container.querySelector('button[aria-label="Edit from here"]')?.getAttribute("aria-disabled")).toBe("true");
+    const copy = container.querySelector<HTMLButtonElement>("[data-copy-to-composer]");
+    expect(copy).not.toBeNull();
+    await act(async () => { copy?.click(); });
+    expect(onSetComposerDraft).toHaveBeenCalledWith("Explain architecture");
+    const attempts = vi.mocked(client.vcsDiff).mock.calls.filter(([input]) => input.runId === undefined).length;
+    await act(async () => {
+      const retry = errorBanner?.querySelector("button") as HTMLButtonElement;
+      retry.click();
+      retry.click();
+    });
+    expect(vi.mocked(client.vcsDiff).mock.calls.filter(([input]) => input.runId === undefined)).toHaveLength(attempts);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 250)); });
+    expect(vi.mocked(client.vcsDiff).mock.calls.filter(([input]) => input.runId === undefined)).toHaveLength(attempts + 1);
   });
 
   it("quietly retries a busy checkpoint read and restores rollback availability", async () => {
@@ -592,6 +710,31 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
     expect(useCheckpointRollbackStore.getState().checkpointsByThread[card.id]?.error).toBeNull();
   });
 
+  it("bounds manual retry backoff and cancels a pending retry when switching threads", async () => {
+    vi.useFakeTimers();
+    let retry = () => {};
+    function Harness({ id }: { id: string }) {
+      retry = useCheckpointRetry(id, true, "unavailable");
+      return null;
+    }
+    const epoch = (id: string) => useCheckpointRollbackStore.getState().diffEpochByThread[id] ?? 0;
+    try {
+      await act(async () => { root.render(createElement(Harness, { id: "retry-a" })); });
+      for (const [index, delay] of [200, 400, 800, 1600, 2000, 2000].entries()) {
+        await act(async () => { retry(); retry(); vi.advanceTimersByTime(delay - 1); });
+        expect(epoch("retry-a")).toBe(index);
+        await act(async () => { vi.advanceTimersByTime(1); });
+        expect(epoch("retry-a")).toBe(index + 1);
+      }
+      await act(async () => { retry(); root.render(createElement(Harness, { id: "retry-b" })); });
+      await act(async () => { vi.advanceTimersByTime(2000); });
+      expect(epoch("retry-a")).toBe(6);
+      expect(epoch("retry-b")).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("rolls back to Turn 0 (thread start) via HostClient.revertCheckpoint and surfaces host refusals without mutating state", async () => {
     const world = demoWorld();
     const lines = threeTurnLines("t-rb-t0");
@@ -604,6 +747,7 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
       state: "ready",
       files: [],
       totals: { count: 0, additions: 0, deletions: 0 },
+      restoreSafety: { externalEditCount: 0, externalEditPaths: [], truncated: false },
       turns: [
         { turn: 0, runId: null, status: "ready", capturedAt: "2026-12-01T00:00:00.000Z", files: { count: 0, additions: 0, deletions: 0 } },
         { turn: 1, runId: "r-1", status: "ready", capturedAt: "2026-12-01T00:00:05.000Z", files: { count: 0, additions: 0, deletions: 0 } },

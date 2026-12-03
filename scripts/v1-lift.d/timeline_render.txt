@@ -3,7 +3,7 @@ apps/web/src/components/settings/ToolCallVisibilityRow.tsx
 # GOAT 2 adaptation: rowsFilter after row derivation.
 adapted:apps/web/src/components/chat/MessagesTimeline.tsx b7ceaa10d140f3586ea928eb096ad28752d913efa36910b2815d81e9f85384f4
 # GOAT 2 adaptation (lane F, owner P1 2026-12-01): a failed output read renders through seam OutputLoadError (v1's red line, or a calm muted line for output an older run never kept); one import + one line each, outputPanels.test.ts
-adapted:apps/web/src/components/chat/V2ItemInspector.tsx adb8f59bc812ef65f57ed4f21d1c8ebfaf6a33a40fe02c9de6982f57c31dbd6c
+adapted:apps/web/src/components/chat/V2ItemInspector.tsx 920c804d598130732681f1ef181c47102fbe4c4c20d19afe5f80721ed380a805
 adapted:apps/web/src/components/chat/CommandOutputPanel.tsx c8e0bef88ba3a44419b2ee488056ea324db8107119c82631fc201ee7e6f31cd2
 apps/web/src/components/chat/ToolCallCard.tsx
 apps/web/src/components/chat/V2ItemInspector.logic.ts

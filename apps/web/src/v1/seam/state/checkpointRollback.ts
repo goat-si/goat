@@ -1,6 +1,6 @@
 // GOAT 2 seam: Checkpoint rollback state, diff-panel revision epoch, thread turn-checkpoint
 // discovery, durable Undo hydration, fresh restoreSafety checks, and revert_checkpoint / undo RPC orchestration.
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { create } from "zustand";
 import type { HostClient } from "../../../host/client.ts";
 import { findThreadCard } from "../../../host/threadIdentity.ts";
@@ -449,17 +449,50 @@ export async function refreshThreadCheckpoints(input: {
   readonly client: HostClient;
   readonly threadId: string;
   readonly completedRunCount?: number;
+  readonly isCurrent?: () => boolean;
 }): Promise<CheckpointRestoreSafety | null> {
   const { client, threadId, completedRunCount } = input;
   if (client.getSnapshot().connection !== "open") {
-    return useCheckpointRollbackStore.getState().checkpointsByThread[threadId]?.restoreSafety ?? null;
+    throw new Error("Checkpoint connection is unavailable");
   }
   const list = await client.vcsDiff({
     threadId,
     scope: "turn",
     ignoreWhitespace: true,
   });
+  if (input.isCurrent && !input.isCurrent()) throw new Error("Checkpoint request cancelled");
+  if (list.state === "unavailable" || list.state === "not_repository" || !readDiffListRestoreSafety(list)) {
+    throw new Error("Checkpoint safety information is unavailable");
+  }
   return applyDiffListCheckpoints(client, threadId, list, completedRunCount);
+}
+
+/** Coalesce manual retries and cap their delay, cancelling them when the thread changes. */
+export function useCheckpointRetry(threadId: string, loaded: boolean, error: string | null): () => void {
+  const retry = useRef<{ attempts: number; timer: number | null }>({ attempts: 0, timer: null });
+  // ratchet-allow react-effect-hooks -- cancel a queued retry when its thread changes or unmounts
+  useEffect(() => {
+    const state = retry.current;
+    state.attempts = 0;
+    return () => {
+      if (state.timer !== null) window.clearTimeout(state.timer);
+      state.timer = null;
+    };
+  }, [threadId]);
+  // ratchet-allow react-effect-hooks -- reset the delay after an authoritative successful read
+  useEffect(() => {
+    if (loaded && !error) retry.current.attempts = 0;
+  }, [loaded, error]);
+  return () => {
+    const state = retry.current;
+    if (state.timer !== null || error === null) return;
+    const delay = Math.min(200 * 2 ** Math.min(state.attempts, 4), 2000);
+    state.attempts += 1;
+    state.timer = window.setTimeout(() => {
+      state.timer = null;
+      useCheckpointRollbackStore.getState().bumpDiffEpoch(threadId);
+    }, delay);
+  };
 }
 
 /**
@@ -498,6 +531,14 @@ export function useThreadCheckpoints(input: {
     }
     if (!enabled || !client || !cwd) return;
     if (client.getSnapshot().connection !== "open") return;
+    if (useCheckpointRollbackStore.getState().checkpointsByThread[threadId]) {
+      useCheckpointRollbackStore.getState().setThreadCheckpoints(threadId, {
+        turns: EMPTY_TURNS,
+        isGitRepo: false,
+        loaded: false,
+        error: null,
+      });
+    }
     let cancelled = false;
     const controller = new AbortController();
     void backgroundDiff(client, {

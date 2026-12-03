@@ -66,6 +66,9 @@ import { markdownProseDirection } from "~/textDirection";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../timestampFormat";
 import { WorkflowOpeningBlock } from "./WorkflowOpeningBlock";
 import { useTallEnoughToFold } from "./useTallEnoughToFold";
+import { TimelineCheckpointPendingContext } from "../../state/checkpointPendingContext";
+import { useTimelineThreadId } from "../../state/checkpointPendingContext";
+import { useWebT } from "../../../i18n/index";
 import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
 import {
   MESSAGE_HEADING_LEVEL,
@@ -185,9 +188,7 @@ function AutomationMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mess
               alwaysVisible
             />
             <div className="flex items-center gap-0.5">
-              {typeof revertTurnCount === "number" && (
-                <RevertUserMessageButton turnCount={revertTurnCount} messageId={row.message.id} />
-              )}
+              <RevertUserMessageButton turnCount={revertTurnCount} messageId={row.message.id} sourceThreadId={row.projectedItem?.sourceThreadId} />
               <MessageCopyButton text={text} variant="ghost" />
               {promptLink !== null && (
                 <MessageCopyButton
@@ -749,9 +750,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
               </TooltipPopup>
             </Tooltip>
             <div className="flex items-center gap-0.5">
-              {typeof revertTurnCount === "number" && (
-                <RevertUserMessageButton turnCount={revertTurnCount} messageId={row.message.id} />
-              )}
+              <RevertUserMessageButton turnCount={revertTurnCount} messageId={row.message.id} sourceThreadId={row.projectedItem?.sourceThreadId} />
               {copyText && (
                 <MessageCopyButton
                   text={contextClipboardFragment ? copyText : plainText}
@@ -810,12 +809,20 @@ function UserMessageStandingInstructions({ block }: { readonly block: StandingIn
 function RevertUserMessageButton({
   turnCount,
   messageId,
+  sourceThreadId,
 }: {
-  turnCount: number;
+  turnCount: number | undefined;
   messageId: MessageId;
+  sourceThreadId: string | undefined;
 }) {
   const ctx = use(TimelineRowCtx);
   const activity = use(TimelineRowActivityCtx);
+  const threadId = useTimelineThreadId();
+  const contextPending = use(TimelineCheckpointPendingContext);
+  const pending = sourceThreadId && threadId && sourceThreadId !== threadId ? null : contextPending;
+  const tr = useWebT();
+  if (turnCount === undefined && (pending === null || pending === "hidden")) return null;
+  const unavailable = turnCount === undefined;
 
   return (
     <Tooltip>
@@ -825,15 +832,16 @@ function RevertUserMessageButton({
             type="button"
             size="xs"
             variant="ghost"
-            disabled={activity.isRevertingCheckpoint || activity.isWorking}
-            onClick={() => ctx.onRevertToTurnCount(turnCount, messageId)}
+            disabled={!unavailable && (activity.isRevertingCheckpoint || activity.isWorking)}
+            aria-disabled={unavailable || undefined}
+            onClick={() => { if (turnCount !== undefined) ctx.onRevertToTurnCount(turnCount, messageId); }}
             aria-label="Edit from here"
           />
         }
       >
         <Undo2Icon className="size-3" />
       </TooltipTrigger>
-      <TooltipPopup side="top">Edit from here</TooltipPopup>
+      <TooltipPopup side="top">{unavailable ? tr(pending === "error" ? "rollback.checkpoints.failed" : "rollback.checkpoints.checking") : "Edit from here"}</TooltipPopup>
     </Tooltip>
   );
 }

@@ -9,6 +9,6 @@ export default defineConfig({
   testIgnore: ["**/mesh-30.spec.ts", "**/many-threads.spec.ts", "**/fork-history.real.spec.ts", "**/startup-vcs-read.real.spec.ts", "**/concurrent-projects.real.spec.ts"], // Dedicated configs own the real-host and large-workload proofs.
   outputDir: "e2e/.results",
   timeout: 60_000,
-  use: { baseURL: `http://localhost:${port}`, deviceScaleFactor: 1, browserName: "chromium", actionTimeout: 5000 },
+  use: { baseURL: `http://localhost:${port}`, deviceScaleFactor: 1, browserName: "chromium", actionTimeout: 5000, launchOptions: { executablePath: process.env.GOAT2_PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } },
   webServer: { command: `vite --port ${port} --strictPort`, url: `http://localhost:${port}`, reuseExistingServer: false },
 });

@@ -2,18 +2,20 @@
 // Surfaces turn memory provenance (recalled memories, reads, and writes) under a user message row
 // via a compact neutral progressive-disclosure trigger, returning null when no provenance exists.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useContext, useEffect, useState, useSyncExternalStore } from "react";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import type { LogLine } from "../../../../host/wire.ts";
 import { useWebT, webT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { BrainIcon, ChevronDownIcon } from "../../../components/solar";
 import { Badge } from "../../../components/ui/badge";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import type { TimelineRow } from "../../../components/chat/timelineRowContext";
 import { cn } from "../../../lib/utils";
 import {
   useTimelineCopyToComposer,
   useTimelineThreadId,
+  TimelineCheckpointPendingContext,
 } from "../../goat2/timeline/threadContext.ts";
 import { memoryTurnReceipt } from "../../../../host/memoryReview.ts";
 
@@ -342,21 +344,22 @@ export function UserMessageTurnMemory({
   const inputIntent = row.message.inputIntent;
   const isSteer = inputIntent === "steer" || inputIntent === "promoted_queued_to_steer";
   const onCopyToComposer = useTimelineCopyToComposer();
+  const checkpointPending = useContext(TimelineCheckpointPendingContext);
   const showCopyToComposer =
     onCopyToComposer !== null &&
     row.message.role === "user" &&
     row.revertTurnCount === undefined &&
     row.message.text.trim().length > 0;
   const copyButton = showCopyToComposer ? (
-    <button
+    <Tooltip><TooltipTrigger render={<button
       type="button"
       data-copy-to-composer=""
-      aria-label="Copy to composer"
+      aria-label={t("rollback.checkpoints.copyPrompt")}
       onClick={() => onCopyToComposer(row.message.text)}
-      className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-    >
-      Copy to composer
-    </button>
+      className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+    />}>
+      {t("rollback.checkpoints.copyPrompt")}
+    </TooltipTrigger><TooltipPopup>{t(checkpointPending === "error" ? "rollback.checkpoints.failed" : checkpointPending === "checking" ? "rollback.checkpoints.checking" : "rollback.checkpoints.nonGit")}</TooltipPopup></Tooltip>
   ) : null;
 
   const runId = row.message.runId;
