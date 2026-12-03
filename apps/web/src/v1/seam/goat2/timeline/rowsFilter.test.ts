@@ -3,8 +3,8 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 // P3-R for P3-A (owner exception 2026-11-30, PROVENANCE "adapted" row): v1's lifted MessagesTimeline.tsx takes one
-// optional rowsFilter prop, applied once after deriveMessagesTimelineRows. These tests pin that it is the only change
-// and that filtering rows (unlike filtering items) keeps v1's work summary.
+// optional rowsFilter prop, applied once after deriveMessagesTimelineRows. The lift also adds turn-memory rendering
+// for user messages and expanded work rows. Pin these exact adaptations and v1's work summary after filtering.
 import { line, item } from "../../../../host/fakeHost.ts";
 import type { LogLine } from "../../../../host/wire.ts";
 import { projectGoat2Thread } from "./projectThread.ts";
@@ -25,6 +25,9 @@ function withoutAdaptation(source: string): string {
   s = cut(s, "  footer?: ReactNode;\n  /**\n   * GOAT 2 adaptation (P3-R for P3-A, recorded in scripts/v1-lift.d/timeline_render.txt): hides rows another GOAT 2\n   * surface already shows, after deriveMessagesTimelineRows and before row stabilization. Keep it a stable reference.\n   */\n  rowsFilter?: (rows: MessagesTimelineRow[]) => MessagesTimelineRow[];\n", "  footer?: ReactNode;\n");
   s = cut(s, "  footer = null,\n  rowsFilter,\n", "  footer = null,\n");
   s = cut(s, "  const filteredRows = useMemo(() => (rowsFilter ? rowsFilter(rawRows) : rawRows), [rawRows, rowsFilter]);\n  const rows = useStableRows(filteredRows, listIdentityKey);\n", "  const rows = useStableRows(rawRows, listIdentityKey);\n");
+  s = cut(s, 'import { UserMessageTurnMemory } from "./TurnMemoryDetails";\n', "");
+  s = cut(s, '{row.kind === "message" && row.message.role === "user" ? <><UserMessageRow row={row} />{row.showMemoryWork ? <UserMessageTurnMemory row={row} /> : null}</> : null}', '{row.kind === "message" && row.message.role === "user" ? <UserMessageRow row={row} /> : null}');
+  s = cut(s, '      {row.expanded && row.memoryUserRow ? <UserMessageTurnMemory row={row.memoryUserRow} /> : null}\n', "");
   return s;
 }
 
@@ -61,6 +64,13 @@ describe("rowsFilter on v1 MessagesTimeline (recorded adaptation)", () => {
   it("contains only the documented adaptations to the lifted file", () => {
     const stripped = withoutAdaptation(readFileSync(LIFTED, "utf8"));
     expect(createHash("sha256").update(stripped).digest("hex")).toBe(V1_SHA256);
+  });
+
+  it("rejects an unrecognized change to the lifted file", () => {
+    const source = readFileSync(LIFTED, "utf8");
+    const changed = source.replace('import { WorkLogBlock } from "./WorkLog";', 'import { WorkLogBlock } from "./UnexpectedWorkLog";');
+    expect(changed).not.toBe(source);
+    expect(createHash("sha256").update(withoutAdaptation(changed)).digest("hex")).not.toBe(V1_SHA256);
   });
 
   it("hiding the thread cards row after derivation keeps v1's 'created 1 thread' work summary", () => {

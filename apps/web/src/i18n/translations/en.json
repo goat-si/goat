@@ -1,4 +1,10 @@
 {
+  "split.resize": "Resize thread pane",
+  "split.paneWidth": "Pane width",
+  "split.narrow": "Narrow",
+  "split.default": "Default",
+  "split.wide": "Wide",
+  "split.back": "Back",
   "split.open": "Split thread",
   "split.search": "Search threads",
   "split.empty": "No matching threads",
@@ -1115,6 +1121,7 @@
   "settings.projects.add.errPickToastTitle": "Failed to pick folder",
   "settings.projects.add.warnNoCommitTitle": "Project created without initial commit",
   "timeline.forkedFrom": "Forked from",
+  "timeline.copyToComposer": "Copy to composer",
   "timeline.openParentThread": "Open parent thread",
   "fleet.controls.cordonedTag": "Cordoned",
   "fleet.controls.drainingTag": "Draining",
@@ -1646,7 +1653,9 @@
   "turnMemory.kind.write": "Saved",
   "turnMemory.kind.forgotten": "Forgotten",
   "turnMemory.summary.recalled": "{count} recalled",
+  "turnMemory.searching": "Searching memory",
   "turnMemory.summary.read": "{count} read",
+  "turnMemory.summary.forgotten": "{count} forgotten",
   "turnMemory.summary.saved": "{count} saved",
   "turnMemory.summary.activityRecorded": "activity recorded",
   "turnMemory.summary.entryOne": "{count} entry",
@@ -2062,5 +2071,6 @@
   "context.refused": "The provider refused the compaction request.",
   "context.outcome": "Compaction {outcome}.",
   "context.hostRejected": "The host did not accept the compaction request.",
-  "context.timeout": "The provider did not start compaction. Check the thread and try again."
+  "context.timeout": "The provider did not start compaction. Check the thread and try again.",
+  "context.startBotFirst": "Start the bot thread first."
 }

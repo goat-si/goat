@@ -1,4 +1,10 @@
 {
+  "split.resize": "스레드 창 크기 조절",
+  "split.paneWidth": "창 너비",
+  "split.narrow": "좁게",
+  "split.default": "기본",
+  "split.wide": "넓게",
+  "split.back": "뒤로",
   "split.open": "스레드 분할",
   "split.search": "스레드 검색",
   "split.empty": "일치하는 스레드가 없습니다",
@@ -1115,6 +1121,7 @@
   "settings.projects.add.errPickToastTitle": "폴더 선택 실패",
   "settings.projects.add.warnNoCommitTitle": "초기 커밋 없이 프로젝트가 생성됨",
   "timeline.forkedFrom": "포크 원본",
+  "timeline.copyToComposer": "작성창에 복사",
   "timeline.openParentThread": "상위 스레드 열기",
   "fleet.controls.cordonedTag": "스케줄 중지됨",
   "fleet.controls.drainingTag": "드레인 중",
@@ -1646,7 +1653,9 @@
   "turnMemory.kind.write": "저장됨",
   "turnMemory.kind.forgotten": "삭제됨",
   "turnMemory.summary.recalled": "{count}개 불러옴",
+  "turnMemory.searching": "메모리 검색 중",
   "turnMemory.summary.read": "{count}개 읽음",
+  "turnMemory.summary.forgotten": "{count}개 잊음",
   "turnMemory.summary.saved": "{count}개 저장됨",
   "turnMemory.summary.activityRecorded": "활동 기록됨",
   "turnMemory.summary.entryOne": "{count}개 항목",
@@ -2062,5 +2071,6 @@
   "context.refused": "제공자가 압축 요청을 거절했어요.",
   "context.outcome": "압축 상태: {outcome}.",
   "context.hostRejected": "호스트가 압축 요청을 받지 않았어요.",
-  "context.timeout": "제공자가 압축을 시작하지 않았어요. 스레드를 확인하고 다시 시도해 주세요."
+  "context.timeout": "제공자가 압축을 시작하지 않았어요. 스레드를 확인하고 다시 시도해 주세요.",
+  "context.startBotFirst": "먼저 봇 스레드를 시작해 주세요."
 }

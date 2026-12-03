@@ -1046,6 +1046,7 @@ export declare const V1ComposerEditor: import("react").ForwardRefExoticComponent
     readonly value: string;
     readonly placeholder: string;
     readonly ariaLabel?: string;
+    readonly title?: string | undefined;
     readonly disabled?: boolean;
     readonly isRunning?: boolean;
     readonly enableInlineChips?: boolean;
@@ -1085,6 +1086,8 @@ export declare const V1ComposerTriggerMenu: ComponentType<{
 /** Unified composer trigger orchestration hook (@ / # / $ / /, W5-S2 + Web-S2/S3). */
 export declare function useV1ComposerTriggers(input: {
   readonly cwd: string | null;
+  readonly pullRequestCwd?: string | null;
+  readonly remoteThread?: boolean;
   readonly threadId: string | null;
   readonly providers?: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null;
   readonly sideChatAvailable: boolean;

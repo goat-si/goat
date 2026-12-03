@@ -21,6 +21,7 @@ import type {
   PullRequestDetail,
   PullRequestRef,
   PullRequestSummary,
+  PullRequestListResult,
   ThreadId,
   ThreadPullRequestStatus,
 } from "@goat2/contracts-rs";
@@ -265,6 +266,7 @@ export interface ForgePort {
   runGitAction(input: ForgeGitActionInput): Promise<GitActionResult>;
   getThreadPullRequest(input: ForgeThreadPrInput): Promise<ThreadPullRequestStatus>;
   getPullRequest(input: ForgePullRequestGetInput): Promise<ForgePullRequestGetResult>;
+  listPullRequests?(input: Omit<CommandBody<"pull_request_list">, "type">): Promise<PullRequestListResult>;
   subscribePullRequest(
     input: ForgePullRequestSubscribeInput,
     cb: (detail: PullRequestDetail) => void,
@@ -379,7 +381,7 @@ function unavailableError(): Error {
 }
 
 /** Host-backed ForgePort bound 1:1 to typed `HostClient` commands and `subscribe_pull_request`. */
-export function createHostForgePort(client: HostClient): ForgePort {
+export function createHostForgePort(client: HostClient): ForgePort & Required<Pick<ForgePort, "listPullRequests">> {
   let enabled = false;
   let version = 0;
   const listeners = new Set<() => void>();
@@ -545,6 +547,18 @@ export function createHostForgePort(client: HostClient): ForgePort {
         return status;
       });
     },
+    async listPullRequests(input) {
+      if (!enabled) throw unavailableError();
+      const cursor = input.cursor;
+      const key = JSON.stringify([input.cwd, input.host ?? null, input.repository ?? null, input.query ?? null,
+        input.state, input.involvement, input.limit, cursor ? [cursor.updatedBefore, cursor.delivered, cursor.seenAt ?? null, cursor.resumeAfter ?? null, cursor.scopeHash] : null]);
+      return coalesced(`pull_request_list:${key}`, async () => {
+        const result = await client.pullRequestList(input);
+        if (!result.ok) throw Object.assign(new Error(result.error?.message ?? "Could not load pull requests."), result.error);
+        if (!result.value?.pullRequestList) throw new Error("Invalid pull_request_list response from host.");
+        return result.value.pullRequestList;
+      });
+    },
     async getPullRequest(input) {
       if (!enabled) throw unavailableError();
       const key = pullRequestKey(input.pullRequest);
@@ -562,7 +576,7 @@ export function createHostForgePort(client: HostClient): ForgePort {
       return coalesced(flightKey, async () => {
         const result = await client.pullRequestGet(input);
         if (!result.ok) {
-          throw new Error(result.error?.message ?? "Could not load pull request.");
+          throw Object.assign(new Error(result.error?.message ?? "Could not load pull request."), result.error);
         }
         const detail = result.value?.pullRequestDetail;
         const summary = result.value?.pullRequest ?? detail?.summary;

@@ -3,6 +3,7 @@ import { act, createElement, memo } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ThreadId } from "@goat/contracts";
+import { setWebLocaleForTest } from "../../../../i18n/index.ts";
 
 vi.mock("@legendapp/list/react", () => ({
   LegendList: (props: {
@@ -429,12 +430,22 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
     expect(container.querySelectorAll('button[aria-label="Edit from here"]').length).toBe(0);
     const copyButtons = container.querySelectorAll<HTMLButtonElement>('button[aria-label="Copy to composer"]');
     expect(copyButtons.length).toBe(3);
+    expect(copyButtons[0]!.textContent).toBe("");
+    expect(copyButtons[0]!.querySelector("svg")).not.toBeNull();
+    const footer = copyButtons[0]!.closest(".focus-within\\:opacity-100");
+    expect(footer?.className).toContain("group-hover:opacity-100");
+    expect(footer?.className).toContain("pointer-coarse:opacity-100");
+    copyButtons[0]!.focus();
+    expect(document.activeElement).toBe(copyButtons[0]);
 
     await act(async () => {
       copyButtons[0]!.click();
     });
     expect(onSetComposerDraft).toHaveBeenCalledWith("Explain architecture");
     expect(commandSpy).not.toHaveBeenCalledWith(expect.objectContaining({ type: "revert_checkpoint" }));
+    await act(async () => setWebLocaleForTest("ko"));
+    expect(container.querySelectorAll('button[aria-label="작성창에 복사"]').length).toBe(3);
+    await act(async () => setWebLocaleForTest(null));
 
     // Checkpoint inspector must NOT render an active "Roll back" button on a non-git workspace.
     const projected = projectGoat2Lines(card.id, lines);

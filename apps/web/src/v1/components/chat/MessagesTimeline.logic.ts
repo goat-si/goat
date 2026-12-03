@@ -432,6 +432,7 @@ type MessagesTimelineRowContent =
     }
   | {
       kind: "turn-fold";
+      memoryUserRow?: Extract<MessagesTimelineRowContent, { kind: "message" }>;
       deferredWorkItemIds?: ReadonlyArray<string>;
       id: string;
       createdAt: string;
@@ -465,6 +466,7 @@ type MessagesTimelineRowContent =
     }
   | {
       kind: "message";
+      showMemoryWork?: boolean;
       id: string;
       createdAt: string;
       message: ChatMessage;
@@ -1992,8 +1994,27 @@ export function deriveMessagesTimelineRows(input: {
     ),
     input.cloudRun ?? null,
   );
-  return result.map((row, index) =>
-    timelineRowIsWorkLog(row) && timelineRowIsWorkLog(result[index + 1])
+  const userByRun = new Map<RunId, Extract<MessagesTimelineRow, { kind: "message" }>>();
+  for (const row of result) {
+    if (row.kind === "message" && row.message.role === "user" && row.message.runId &&
+        row.message.inputIntent !== "steer" && row.message.inputIntent !== "promoted_queued_to_steer") {
+      userByRun.set(row.message.runId, row);
+    }
+  }
+  const foldedRuns = new Set(result.flatMap((row) => row.kind === "turn-fold" ? [row.runId] : []));
+  const withMemory = result.map((row): MessagesTimelineRow => {
+    if (row.kind === "turn-fold" && row.expanded) {
+      const memoryUserRow = userByRun.get(row.runId);
+      return memoryUserRow ? { ...row, memoryUserRow } : row;
+    }
+    if (row.kind === "message" && row.message.role === "user" && row.message.runId &&
+        !foldedRuns.has(row.message.runId) && userByRun.get(row.message.runId) === row) {
+      return { ...row, showMemoryWork: true };
+    }
+    return row;
+  });
+  return withMemory.map((row, index) =>
+    timelineRowIsWorkLog(row) && timelineRowIsWorkLog(withMemory[index + 1])
       ? { ...row, continuesWorkLog: true }
       : row,
   );
@@ -2180,7 +2201,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       return (
         a.createdAt === bf.createdAt &&
         (a.kind === "turn-fold" && bf.kind === "turn-fold"
-          ? a.status === bf.status && a.duration === bf.duration
+          ? a.status === bf.status && a.duration === bf.duration && a.memoryUserRow?.message === bf.memoryUserRow?.message && a.memoryUserRow?.projectedItem === bf.memoryUserRow?.projectedItem
           : a.kind === "attempt-fold" && bf.kind === "attempt-fold" && a.label === bf.label) &&
         a.expanded === bf.expanded &&
         anchors.length === nextAnchors.length &&
@@ -2284,6 +2305,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       const bm = b as typeof a;
       return (
         a.message === bm.message &&
+        a.showMemoryWork === bm.showMemoryWork &&
         a.projectedItem === bm.projectedItem &&
         a.durationStart === bm.durationStart &&
         a.showAssistantMeta === bm.showAssistantMeta &&

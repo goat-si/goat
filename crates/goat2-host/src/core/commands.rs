@@ -1633,7 +1633,9 @@ async fn handle_merge_back_inner(
     {
         return *reply;
     }
-    if matches!(frame, Command::StartThread { .. }) {
+    // Remote starts remain caller-owned so cancelling the caller drops the dial and releases
+    // its in-flight entry. Local starts must continue after disconnect once a card may exist.
+    if matches!(frame, Command::StartThread { machine: None, .. }) {
         let (mut receiver, deduped) = {
             let _sessions = host.inner.sessions.lock().expect("sessions");
             if host.is_shutting_down() {
@@ -1683,12 +1685,15 @@ async fn handle_merge_back_inner(
                 );
                 spawn_detached_start(
                     host,
-                    key,
-                    args,
-                    frame,
-                    arrived,
-                    (conn_id, conn_alive),
-                    answered,
+                    DetachedStart {
+                        key,
+                        args,
+                        frame,
+                        arrived,
+                        conn_id,
+                        conn_alive,
+                        answered,
+                    },
                 );
                 (receiver, false)
             } else {
@@ -1714,12 +1719,15 @@ async fn handle_merge_back_inner(
                 );
                 spawn_detached_start(
                     host,
-                    key,
-                    args,
-                    frame,
-                    arrived,
-                    (conn_id, conn_alive),
-                    answered,
+                    DetachedStart {
+                        key,
+                        args,
+                        frame,
+                        arrived,
+                        conn_id,
+                        conn_alive,
+                        answered,
+                    },
                 );
                 (receiver, false)
             }
@@ -2313,17 +2321,28 @@ fn with_saved_path(reply: CommandReply, frame: &Command) -> CommandReply {
 /// lock first; refresh never takes it. Both take dedupe before in_flight under this mutex.
 static REFRESH_ADMISSION: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn spawn_detached_start(
-    host: &Host,
+struct DetachedStart {
     key: String,
     args: Value,
     frame: Command,
     arrived: tokio::time::Instant,
-    (conn_id, conn_alive): (u64, Option<Arc<std::sync::atomic::AtomicBool>>),
+    conn_id: u64,
+    conn_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
     answered: tokio::sync::watch::Sender<Option<CommandReply>>,
-) {
+}
+
+fn spawn_detached_start(host: &Host, start: DetachedStart) {
     let owned_host = host.clone();
     let task = tokio::spawn(async move {
+        let DetachedStart {
+            key,
+            args,
+            frame,
+            arrived,
+            conn_id,
+            conn_alive,
+            answered,
+        } = start;
         let mut finish = FinishInFlight {
             host: &owned_host,
             key: &key,
@@ -3216,6 +3235,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::GitCheckoutBranch { .. }
         | Command::GitDeleteBranch { .. }
         | Command::ForgeProviders { .. }
+        | Command::PullRequestList { .. }
         | Command::PullRequestGet { .. }
         | Command::ThreadPullRequest { .. }
         | Command::LinkThreadPullRequest { .. }

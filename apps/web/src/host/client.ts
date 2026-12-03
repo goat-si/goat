@@ -2746,6 +2746,10 @@ export class HostClient {
   }
 
   /** Read a pull request summary and optional detail/checks (P3-G / S12). */
+  pullRequestList(input: Omit<CommandBody<"pull_request_list">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    return this.command({ type: "pull_request_list", ...input }, clientRequestId);
+  }
+
   pullRequestGet(
     input: Omit<CommandBody<"pull_request_get">, "type">,
     clientRequestId = newId(),

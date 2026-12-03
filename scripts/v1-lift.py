@@ -126,7 +126,10 @@ def resolve_seam(base, spec):
     It resolves as a bridge, so the generated re-export carries it like any other."""
     cand = "apps/web/src/" + spec[2:] if spec.startswith("~/") else os.path.normpath(os.path.join(os.path.dirname(base), spec))
     for ext in [".ts", ".tsx"]:
-        if cand + ext not in FILES and os.path.isfile(os.path.join(SEAM, mirror(cand + ext))): return cand + ext
+        target = mirror(cand + ext)
+        if target.startswith("seam/"): target = target[len("seam/"):]
+        if cand + ext not in FILES and os.path.isfile(os.path.join(SEAM, target)):
+            return "apps/web/src/" + target
     return None
 
 # Side-effect imports (import "x";) count too: TypeScript does not resolve them, so only this scan catches a missing one.

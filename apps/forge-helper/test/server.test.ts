@@ -13,6 +13,7 @@ import { createFramer } from "../src/framer.ts";
 import { MAX_FRAME_LENGTH, type ForgeDriver } from "../src/protocol.ts";
 import { createServer, type ServerOptions } from "../src/server.ts";
 import { parseFakeOptions } from "../src/validation.ts";
+import { listScopeHash } from "../src/list-cursor.ts";
 
 const summary: PullRequestSummary = {
   host: "github.com", repository: "org/repo", number: 7, url: "https://github.com/org/repo/pull/7",
@@ -23,6 +24,121 @@ const summary: PullRequestSummary = {
 const second: PullRequestSummary = { ...summary, host: "git.example", number: 8, title: "second" };
 const key = { cwd: "/work/repo", host: summary.host, repository: summary.repository, number: summary.number };
 const init = { protocol: 1, driver: "fake" };
+
+test("repository list returns its scoped page and rejects unknown inputs", async () => {
+  const page = { scopeId: "scope", host: summary.host, repository: summary.repository, items: [summary], truncated: false, continues: false };
+  const driver = { getPullRequest: async () => summary, listPullRequests: async () => page };
+  const h = harness({ makeDriver: () => driver });
+  h.request(1, "initialize", init);
+  await h.waitFor(1);
+  const input = { cwd: key.cwd, host: key.host, repository: key.repository, state: "all", involvement: "all", limit: 20, scopeId: "scope" };
+  h.request(2, "pr.list", input);
+  assert.deepEqual((await h.waitFor(2)).result, page);
+  h.request(3, "pr.list", { ...input, extra: true });
+  assert.equal(((await h.waitFor(3)).error as { code: string }).code, "bad_request");
+  await h.server.close();
+});
+
+test("repository list trims the final encoded frame and advances only over delivered rows", async () => {
+  const updatedAt = "2026-11-29T00:00:00Z";
+  const items = [7, 8].map((number) => ({ ...summary, number, updatedAt, title: '한"'.repeat(140_000) }));
+  const page = { scopeId: "scope", host: summary.host, repository: summary.repository, items, truncated: false, continues: false };
+  const h = harness({ makeDriver: () => ({ getPullRequest: async () => summary, listPullRequests: async () => page }) });
+  h.request(1, "initialize", init);
+  await h.waitFor(1);
+  h.request(2, "pr.list", { cwd: key.cwd, host: key.host, repository: key.repository, state: "all", involvement: "all", limit: 20, scopeId: "scope" });
+  const frame = await h.waitFor(2);
+  assert.ok(Buffer.byteLength(JSON.stringify(frame)) <= MAX_FRAME_LENGTH);
+  const result = frame.result as { items: typeof items; continues: boolean; truncated: boolean; nextCursor: { seenAt: number[]; delivered: number } };
+  assert.equal(result.items.length, 1);
+  assert.equal(result.continues, true);
+  assert.equal(result.truncated, true);
+  assert.deepEqual(result.nextCursor.seenAt, [7]);
+  assert.equal(result.nextCursor.delivered, 1);
+  await h.server.close();
+});
+
+test("trimmed tied pages retain incoming identities and quota pauses", async () => {
+  const updatedAt = "2026-11-29T00:00:00Z";
+  const items = [8, 9].map((number) => ({ ...summary, number, updatedAt, title: '한"'.repeat(140_000) }));
+  const input = { cwd: key.cwd, host: key.host, repository: key.repository, state: "all" as const, involvement: "all" as const, limit: 20, scopeId: "scope" };
+  const cursor = { updatedBefore: updatedAt, delivered: 1, seenAt: [7], resumeAfter: "full-page-position", scopeHash: listScopeHash(input) };
+  const credential = { provider: "github", origin: "https://github.com", account: "alice", sourceFingerprint: "opaque", value: "CANARY-private-token" };
+  const until = Date.now() + 60_000;
+  const h = harness({ makeDriver: () => ({ getPullRequest: async () => summary,
+    listPullRequests: async () => ({ scopeId: input.scopeId, host: input.host, repository: input.repository, items, truncated: false, continues: false }),
+    pauseUpdates: async () => [{ mechanism: "rate-limit-backoff", until }] }) });
+  h.request(1, "initialize", init); await h.waitFor(1);
+  h.request(2, "pr.list", { ...input, cursor, credential });
+  const frame = await h.waitFor(2);
+  assert.ok(Buffer.byteLength(JSON.stringify(frame)) <= MAX_FRAME_LENGTH);
+  assert.equal((frame.pauses as unknown[]).length, 1);
+  const result = frame.result as { items: typeof items; nextCursor: { seenAt: number[]; delivered: number; resumeAfter?: string } };
+  assert.deepEqual(result.items.map((item) => item.number), [8]);
+  assert.deepEqual(result.nextCursor.seenAt, [7, 8]);
+  assert.equal(result.nextCursor.delivered, 2);
+  assert.equal(result.nextCursor.resumeAfter, undefined);
+  assert.doesNotMatch(JSON.stringify(frame), /CANARY-private-token/);
+  h.request(3, "pr.list", { ...input, query: "different", cursor, credential });
+  assert.equal(((await h.waitFor(3)).error as { code: string }).code, "bad_request");
+  await h.server.close();
+});
+
+test("repository list refuses malformed cursors and leaked credentials in results", async () => {
+  let leak = false;
+  const credential = { provider: "github", origin: "https://github.com", account: "alice", sourceFingerprint: "opaque", value: "CANARY-private-token" };
+  const input = { cwd: key.cwd, host: key.host, repository: key.repository, state: "all", involvement: "all", limit: 20, scopeId: "scope", credential };
+  const h = harness({ makeDriver: () => ({ getPullRequest: async () => summary, listPullRequests: async () => ({ scopeId: "scope", host: key.host, repository: key.repository, items: leak ? [{ ...summary, title: credential.value }] : [], truncated: true, continues: true, nextCursor: { scopeHash: "invalid" } }) as never }) });
+  h.request(1, "initialize", init); await h.waitFor(1);
+  h.request(2, "pr.list", input);
+  assert.equal(((await h.waitFor(2)).error as { code: string }).code, "transport");
+  leak = true;
+  h.request(3, "pr.list", input);
+  assert.equal(((await h.waitFor(3)).error as { code: string }).code, "transport");
+  assert.doesNotMatch(JSON.stringify(h.lines), /CANARY-private-token/);
+  await h.server.close();
+});
+
+test("repository list rejects an impossible cursor date before driver dispatch", async () => {
+  const input = { cwd: key.cwd, host: key.host, repository: key.repository, state: "all" as const, involvement: "all" as const, limit: 20, scopeId: "scope" };
+  let calls = 0;
+  const h = harness({ makeDriver: () => ({ getPullRequest: async () => summary, listPullRequests: async () => { calls++; return { scopeId: "scope", host: key.host, repository: key.repository, items: [], truncated: false, continues: false }; } }) });
+  h.request(1, "initialize", init); await h.waitFor(1);
+  h.request(2, "pr.list", { ...input, cursor: { updatedBefore: "2026-02-30T00:00:00Z", delivered: 1, scopeHash: listScopeHash(input) } });
+  assert.equal(((await h.waitFor(2)).error as { code: string }).code, "bad_request");
+  assert.equal(calls, 0);
+  await h.server.close();
+});
+
+test("size-trimmed tied pages deliver each row once across successive reads", async () => {
+  const updatedAt = "2026-11-29T00:00:00Z";
+  const items = [1, 2, 3, 4].map((number) => ({ ...summary, number, updatedAt, title: '한"'.repeat(140_000) }));
+  const input = { cwd: key.cwd, host: key.host, repository: key.repository, state: "all", involvement: "all", limit: 20, scopeId: "scope" };
+  const h = harness({ makeDriver: () => ({ getPullRequest: async () => summary, listPullRequests: async (request) => ({ scopeId: "scope", host: key.host, repository: key.repository, items: items.filter((item) => !request.cursor?.seenAt?.includes(item.number)), truncated: false, continues: false }) }) });
+  h.request(1, "initialize", init); await h.waitFor(1);
+  const delivered: number[] = [];
+  let cursor: unknown;
+  for (let id = 2; id <= 5; id += 1) {
+    h.request(id, "pr.list", { ...input, ...(cursor === undefined ? {} : { cursor }) });
+    const frame = await h.waitFor(id);
+    assert.ok(Buffer.byteLength(JSON.stringify(frame)) <= MAX_FRAME_LENGTH);
+    const page = frame.result as { items: typeof items; nextCursor?: unknown };
+    delivered.push(...page.items.map((item) => item.number));
+    cursor = page.nextCursor;
+  }
+  assert.deepEqual(delivered, [1, 2, 3, 4]);
+  assert.equal(cursor, undefined);
+  await h.server.close();
+});
+
+test("an individually oversized list item returns payload_too_large", async () => {
+  const page = { scopeId: "scope", host: key.host, repository: key.repository, items: [{ ...summary, updatedAt: "2026-11-29T00:00:00Z", title: "한".repeat(400_000) }], truncated: false, continues: false };
+  const h = harness({ makeDriver: () => ({ getPullRequest: async () => summary, listPullRequests: async () => page }) });
+  h.request(1, "initialize", init); await h.waitFor(1);
+  h.request(2, "pr.list", { cwd: key.cwd, host: key.host, repository: key.repository, state: "all", involvement: "all", limit: 20, scopeId: "scope" });
+  assert.equal(((await h.waitFor(2)).error as { code: string }).code, "payload_too_large");
+  await h.server.close();
+});
 
 function harness(extra: Partial<ServerOptions> = {}) {
   const lines: Array<Record<string, unknown>> = [];

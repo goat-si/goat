@@ -25,6 +25,7 @@ import { ComputerUseRunCard } from "./ComputerUseRunCard.tsx";
 import { HandoffCard } from "./HandoffCard.tsx";
 import { SecretRequestCard, type SecretRequestTurnItem } from "./SecretRequestCard.tsx";
 import { UserMessageTurnMemory } from "./TurnMemoryDetails.tsx";
+import { recallActivity } from "./recallActivity.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -599,6 +600,40 @@ describe("ComputerUseHistorySection", () => {
 });
 
 describe("UserMessageTurnMemory", () => {
+  it("shows delayed recall activity and then the real receipt details", () => {
+    vi.useFakeTimers();
+    const run = "run-mem-1";
+    const row = makeUserRow({ turnMemory: { entries: [{ id: "memory-1", kind: "recalled", excerpt: "Real memory" }] } });
+    act(() => recallActivity.recallStarted(THREAD_ID, run));
+    const { container, unmount } = mount(<TimelineThreadContext.Provider value={THREAD_ID}><UserMessageTurnMemory row={row} /></TimelineThreadContext.Provider>);
+    act(() => vi.advanceTimersByTime(299));
+    expect(container.querySelector("[data-recall-running]")).toBeNull();
+    act(() => vi.advanceTimersByTime(1));
+    expect(container.textContent).toContain("Searching memory");
+    act(() => recallActivity.recallFinished(THREAD_ID, run, 1));
+    expect(container.textContent).toContain("1 recalled");
+    act(() => container.querySelector<HTMLElement>('[data-turn-memory="recalled"] [role=button]')?.click());
+    expect(container.textContent).toContain("Real memory");
+    unmount();
+    recallActivity.recallCancelled(THREAD_ID, run);
+    vi.useRealTimers();
+  });
+  it("separates recall, save and forget and omits empty receipts", () => {
+    const empty = mount(<UserMessageTurnMemory row={makeUserRow({ turnMemory: { events: [{ kind: "recall", query: "none", items: [] }] } })} />);
+    expect(empty.container.querySelector("[data-turn-memory]")).toBeNull();
+    const row = makeUserRow({ turnMemory: { entries: [
+      { id: "r", kind: "recalled", excerpt: "Recall" },
+      { id: "w", kind: "write", excerpt: "Saved" },
+      { id: "f", kind: "forgotten", source: "USER.md" },
+    ] } });
+    const { container } = mount(<UserMessageTurnMemory row={row} />);
+    const triggers = [...container.querySelectorAll<HTMLElement>('[data-turn-memory] [role=button]')];
+    expect(triggers.map((node) => node.textContent)).toEqual(["1 recalled", "1 saved", "1 forgotten"]);
+    act(() => triggers[2]?.click());
+    expect(container.querySelector('[data-turn-memory="forgotten"] [data-turn-memory-source]')?.textContent).toBe("USER.md");
+    expect(container.querySelector('[data-turn-memory="recalled"] [data-turn-memory-panel]')).toBeNull();
+  });
+
   it("returns null when no memory provenance exists", () => {
     const { container } = mount(<UserMessageTurnMemory row={makeUserRow()} />);
     expect(container.innerHTML).toBe("");
@@ -631,9 +666,9 @@ describe("UserMessageTurnMemory", () => {
     });
 
     const { container } = mount(<UserMessageTurnMemory row={row} />);
-    const trigger = container.querySelector<HTMLButtonElement>("[data-turn-memory-trigger]");
+    const trigger = container.querySelector<HTMLButtonElement>('[data-turn-memory] [role=button]');
     expect(trigger).not.toBeNull();
-    expect(trigger?.textContent).toContain("Memory · 2 recalled");
+    expect(trigger?.textContent).toContain("2 recalled");
     expect(trigger?.getAttribute("aria-expanded")).toBe("false");
     expect(container.querySelector("[data-turn-memory-panel]")).toBeNull();
 
@@ -676,15 +711,49 @@ describe("UserMessageTurnMemory", () => {
       client,
     );
 
-    const trigger = container.querySelector<HTMLButtonElement>("[data-turn-memory-trigger]");
-    expect(trigger?.textContent).toContain("Memory · 1 recalled");
+    const trigger = container.querySelector<HTMLButtonElement>('[data-turn-memory] [role=button]');
+    expect(trigger?.textContent).toContain("1 recalled");
     act(() => {
       trigger?.click();
     });
     expect(container.textContent).toContain("Query: deploy policy");
   });
 
-  it("loads and merges a real host turn receipt and offers retry on failure", async () => {
+  it.each(["null", "populated"] as const)("keeps the right memory entries after a %s receipt", async (receiptKind) => {
+    const memToolLine = fakeLine(1, "2026-12-01T10:00:01.000Z", {
+      type: "item.completed",
+      runId: "run-mem-1",
+      engineLocator: null,
+      item: fakeItem(THREAD_ID, "run-mem-1", "mem-call-1", "2026-12-01T10:00:01.000Z", {
+        type: "dynamic_tool",
+        toolName: "memory_search",
+        input: { query: "deploy policy" },
+        output: null,
+      } as never),
+    });
+    const { client, command } = makeMockClient({ threadLines: { [THREAD_ID]: [memToolLine] } });
+    command.mockResolvedValue({
+      type: "command_result", reqId: "r-receipt", ok: true,
+      value: { memoryTurnReceipt: receiptKind === "null" ? null : {
+        threadId: THREAD_ID, turnId: "run-mem-1", updatedAt: "2026-12-01T10:00:02.000Z",
+        entries: [{ id: "receipt-entry", kind: "recalled", excerpt: "Receipt memory", recordedAt: "2026-12-01T10:00:02.000Z" }],
+      } },
+    } as CommandResult);
+    const { container } = mount(
+      <TimelineThreadContext.Provider value={THREAD_ID}>
+        <UserMessageTurnMemory row={makeUserRow()} />
+      </TimelineThreadContext.Provider>, client,
+    );
+
+    await act(async () => {});
+    const trigger = container.querySelector<HTMLElement>('[data-turn-memory] [role=button]');
+    expect(trigger?.textContent).toContain("1 recalled");
+    act(() => trigger?.click());
+    expect(container.textContent).toContain(receiptKind === "null" ? "Query: deploy policy" : "Receipt memory");
+    if (receiptKind === "populated") expect(container.textContent).not.toContain("deploy policy");
+  });
+
+  it("loads a real host turn receipt and hides an unavailable receipt", async () => {
     const { client, command } = makeMockClient();
     command.mockImplementation(async (body) => {
       if (body.type !== "memory_turn_receipt") throw new Error("unexpected command");
@@ -719,9 +788,9 @@ describe("UserMessageTurnMemory", () => {
       client,
     );
     await act(async () => {});
-    act(() => mounted.container.querySelector<HTMLButtonElement>("[data-turn-memory-trigger]")?.click());
+    act(() => mounted.container.querySelector<HTMLButtonElement>('[data-turn-memory] [role=button]')?.click());
     await act(async () => {});
-    expect(mounted.container.querySelector("[data-turn-memory-trigger]")?.textContent).toContain("Memory · 1 recalled");
+    expect(mounted.container.querySelector('[data-turn-memory] [role=button]')?.textContent).toContain("1 recalled");
     expect(command).toHaveBeenCalledWith(expect.objectContaining({
       type: "memory_turn_receipt",
       threadId: THREAD_ID,
@@ -742,13 +811,9 @@ describe("UserMessageTurnMemory", () => {
       failure.client,
     );
     await act(async () => {});
-    act(() => failed.container.querySelector<HTMLButtonElement>("[data-turn-memory-trigger]")?.click());
+    act(() => failed.container.querySelector<HTMLButtonElement>('[data-turn-memory] [role=button]')?.click());
     await act(async () => {});
-    const retry = failed.container.querySelector<HTMLButtonElement>("[data-turn-memory-retry]");
-    expect(retry?.textContent).toContain("Could not load memory details. Try again.");
-    act(() => retry?.click());
-    await act(async () => {});
-    expect(failure.command.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(failed.container.querySelector("[data-turn-memory]")).toBeNull();
   });
 
   it("skips steer rows without fetching a receipt", async () => {
@@ -825,12 +890,15 @@ describe("UserMessageTurnMemory", () => {
       client,
     );
 
-    const trigger = container.querySelector<HTMLButtonElement>("[data-turn-memory-trigger]");
-    expect(trigger?.textContent).toContain("Memory · 2 recalled · 1 read · 1 saved");
+    const trigger = container.querySelector<HTMLButtonElement>('[data-turn-memory] [role=button]');
+    expect(trigger?.textContent).toContain("2 recalled");
     act(() => {
       trigger?.click();
     });
-    const panelText = container.querySelector("[data-turn-memory-panel]")?.textContent ?? "";
+    const triggers = container.querySelectorAll<HTMLElement>('[data-turn-memory] [role="button"]');
+    expect([...triggers].map((node) => node.textContent)).toEqual(["2 recalled", "1 read", "1 saved"]);
+    act(() => { triggers[1]?.click(); triggers[2]?.click(); });
+    const panelText = [...container.querySelectorAll("[data-turn-memory-panel]")].map((node) => node.textContent).join(" ");
     expect(panelText).toContain("Query: ship checklist");
     expect(panelText).toContain("MEMORY.md");
     expect(panelText).toContain("USER.md");

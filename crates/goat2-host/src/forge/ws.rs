@@ -14,7 +14,9 @@ use goat2_contracts::{
 use serde_json::Value;
 
 use super::PullRequestRef;
-use super::host::{ForgeHost, ForgeHostError, ForgePollCadence, GitRunActionError};
+use super::host::{
+    ForgeHost, ForgeHostError, ForgePollCadence, GitRunActionError, PullRequestListInput,
+};
 use crate::api::{Reason, WsHost, command_error};
 
 /// Map [`ForgeHostError`] to a wire [`CommandError`] (v1 `AgentSurfaceError` shape).
@@ -36,9 +38,13 @@ pub fn map_forge_error(err: ForgeHostError) -> CommandError {
             details: None,
         },
         ForgeHostError::Unavailable(msg) => command_error(Reason::NotAvailable, msg),
-        ForgeHostError::RateLimited { .. } => {
-            command_error(Reason::NotAvailable, "forge rate limit reached".to_owned())
-        }
+        ForgeHostError::RateLimited { retry_at } => CommandError {
+            code: AgentSurfaceErrorCode::ResourceExhausted,
+            reason: "rate_limited".into(),
+            message: "Forge rate limit reached".into(),
+            retryable: true,
+            details: retry_at.map(|n| serde_json::json!({"retryAt":n})),
+        },
         ForgeHostError::Busy(msg) => CommandError {
             code: AgentSurfaceErrorCode::ResourceExhausted,
             reason: "busy".to_owned(),
@@ -54,6 +60,47 @@ pub fn map_forge_error(err: ForgeHostError) -> CommandError {
             details: None,
         },
         ForgeHostError::Failed(msg) => command_error(Reason::Internal, msg),
+    }
+}
+
+fn map_list_error(err: super::ForgeError) -> CommandError {
+    match err {
+        super::ForgeError::PayloadTooLarge => CommandError {
+            code: AgentSurfaceErrorCode::InvalidRequest,
+            reason: "payload_too_large".into(),
+            message: "Pull request list is too large; narrow it with filters.".into(),
+            retryable: false,
+            details: None,
+        },
+        super::ForgeError::BadRequest => CommandError {
+            code: AgentSurfaceErrorCode::InvalidRequest,
+            reason: "bad_request".into(),
+            message: "Invalid pull request list request.".into(),
+            retryable: false,
+            details: None,
+        },
+        super::ForgeError::Unauthenticated => CommandError {
+            code: AgentSurfaceErrorCode::Unauthenticated,
+            reason: "authentication_required".into(),
+            message: "Forge authentication required".into(),
+            retryable: false,
+            details: None,
+        },
+        super::ForgeError::Forbidden => CommandError {
+            code: AgentSurfaceErrorCode::PermissionDenied,
+            reason: "forbidden".into(),
+            message: "Forge access forbidden".into(),
+            retryable: false,
+            details: None,
+        },
+        super::ForgeError::NoRepository => CommandError {
+            code: AgentSurfaceErrorCode::Unavailable,
+            reason: "no_repository".into(),
+            message: "No supported repository origin found.".into(),
+            retryable: false,
+            details: None,
+        },
+        other => map_forge_error(other.into()),
     }
 }
 
@@ -192,6 +239,16 @@ pub async fn validate_cwd_and_thread(
 }
 
 pub enum ForgeReadRequest {
+    PullRequestList {
+        cwd: PathBuf,
+        host: Option<String>,
+        repository: Option<String>,
+        query: Option<String>,
+        state: goat2_contracts::PullRequestListState,
+        involvement: goat2_contracts::PullRequestInvolvement,
+        limit: u8,
+        cursor: Option<goat2_contracts::PullRequestListCursor>,
+    },
     GitStatus {
         cwd: PathBuf,
         thread_id: Option<ThreadId>,
@@ -233,6 +290,7 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
         frame,
         ClientFrame::GitStatus { .. }
             | ClientFrame::ForgeProviders { .. }
+            | ClientFrame::PullRequestList { .. }
             | ClientFrame::PullRequestGet { .. }
             | ClientFrame::ThreadPullRequest { .. }
     ) {
@@ -269,6 +327,32 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
             args,
             request: ForgeReadRequest::ForgeProviders {
                 cwd: cwd.map(|c| PathBuf::from(c.as_str())),
+            },
+        }),
+        ClientFrame::PullRequestList {
+            req_id,
+            client_request_id,
+            cwd,
+            host,
+            repository,
+            query,
+            state,
+            involvement,
+            limit,
+            cursor,
+        } => Ok(TakenRead {
+            req_id,
+            key: client_request_id,
+            args,
+            request: ForgeReadRequest::PullRequestList {
+                cwd: PathBuf::from(cwd.as_str()),
+                host,
+                repository,
+                query,
+                state,
+                involvement,
+                limit,
+                cursor,
             },
         }),
         ClientFrame::PullRequestGet {
@@ -330,6 +414,35 @@ pub async fn execute_read(
     request: ForgeReadRequest,
 ) -> Result<CommandValue, CommandError> {
     match request {
+        ForgeReadRequest::PullRequestList {
+            cwd,
+            host: requested_host,
+            repository,
+            query,
+            state,
+            involvement,
+            limit,
+            cursor,
+        } => {
+            validate_cwd_and_thread(host, cwd.clone(), None).await?;
+            let page = forge
+                .pull_request_list(PullRequestListInput {
+                    cwd,
+                    host: requested_host,
+                    repository,
+                    query,
+                    state,
+                    involvement,
+                    limit,
+                    cursor,
+                })
+                .await
+                .map_err(map_list_error)?;
+            Ok(CommandValue {
+                pull_request_list: Some(page),
+                ..Default::default()
+            })
+        }
         ForgeReadRequest::GitStatus {
             cwd,
             thread_id,

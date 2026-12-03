@@ -38,8 +38,11 @@ import { QueuedMessages } from "./threads/QueuedMessages.tsx";
 import { WorkerPanel } from "./bot-home/WorkerPanel.tsx";
 import { SplitThreadDialog } from "./bot-home/SplitThreadDialog.tsx";
 import { SplitThreadPane } from "./bot-home/SplitThreadPane.tsx";
+import { SplitThreadLayout } from "./bot-home/SplitThreadLayout.tsx";
+import { restoreSplitFocus } from "./bot-home/splitFocus.ts";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
 import { collapseV1CapabilityContextForDraft, connectAppearanceHost, connectSnoozeSettings, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, openThreadPullRequestsList, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1ProjectCloneToastCoordinator, setHostProjectClones, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
+import { pullRequestSearchContext } from "./composer/pullRequestSearchContext.ts";
 import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
 import { resolveContextWindowFallbackMaxTokens, resolveContextWindowModelDisplayName } from "./threads/contextWindowCatalog.ts";
 import { useManualCompaction } from "./threads/useManualCompaction.ts";
@@ -224,6 +227,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const railMoreRef = useRef<HTMLDivElement>(null);
   const [newBot, setNewBot] = useState(scene === "2PU-1" || hasChunkReloadGuard("new-bot"));
   const [splitDialog, setSplitDialog] = useState(false);
+  const splitOriginMessage = useRef<string | null>(null);
   const [botDiffThreadId, setBotDiffThreadId] = useState<string | null>(null);
   const botDiffPanel = useThreadRightPanel(botDiffThreadId);
   const openPalette = useCallback(() => openCommandPalette(), []);
@@ -335,7 +339,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   );
   const botTopBar = renderTopBar(
     bot ? <P.TopTitle face={<Face bot={bot} size={20} live />} name={bot.name} button={{}} /> : null,
-    <P.TopActions split={btn(webT("split.open"), () => setSplitDialog(true))} share={hiddenProps("share")} stamp={stamp}
+    <P.TopActions split={btn(webT("split.open"), () => { splitOriginMessage.current = document.activeElement?.closest<HTMLElement>("[data-message-id]")?.dataset.messageId ?? null; setSplitDialog(true); }, { "data-split-opener": "" })} share={hiddenProps("share")} stamp={stamp}
       panel={btn(webT("nav.toggleRightPanel"), toggleBotRightPanel, { "aria-pressed": responsiveRightPanel.effectiveOpen, "data-active": responsiveRightPanel.effectiveOpen })} />,
   );
 
@@ -676,16 +680,21 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         />,
       )
     : null;
-  const botRightPanelContent = bot && responsiveRightPanel.effectiveOpen
+  const closeSplitPane = () => {
+    setUi({ splitThreadId: null, panelOpen: false });
+    responsiveRightPanel.closeOverlay();
+    requestAnimationFrame(() => restoreSplitFocus(splitOriginMessage.current));
+  };
+  const botRightPanelContent = bot && (responsiveRightPanel.effectiveOpen || (ui.splitThreadId && ui.panelOpen))
     ? (ui.splitThreadId
-        ? <SplitThreadPane threadId={ui.splitThreadId} cards={hostState.cards} onClose={() => { setUi({ splitThreadId: null, panelOpen: false }); responsiveRightPanel.closeOverlay(); }} onOpen={(id) => { responsiveRightPanel.closeOverlay(); setUi({ mode: "threads", threadId: id, splitThreadId: null, panelOpen: false }); }} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} />
+        ? <SplitThreadPane threadId={ui.splitThreadId} cards={hostState.cards} onClose={closeSplitPane} onOpen={(id) => { responsiveRightPanel.closeOverlay(); setUi({ mode: "threads", threadId: id, splitThreadId: null, panelOpen: false }); }} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} />
         : ui.panelThreadId
         ? <WorkerPanel threadId={ui.panelThreadId} onBack={() => setUi({ panelThreadId: null })} onOpen={() => { responsiveRightPanel.closeOverlay(); setUi((s) => ({ mode: "threads", threadId: s.panelThreadId, panelThreadId: null })); }} />
         : bot.threadId && botDiffThreadId === bot.threadId && botDiffPanel.open
           ? <V1Boundary style={{ display: "flex", flexDirection: "column", height: "100%" }}><button type="button" onClick={() => setBotDiffThreadId(null)}>Back to overview</button><V1ThreadRightPanel threadId={bot.threadId} cwd={effectiveThreadCwd(bot.card)} container={null} /></V1Boundary>
           : <Overview bot={bot} scene={scene} onOpenTask={(id) => setUi({ panelThreadId: id })} onOpenMemory={() => setUi({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: {} })} onEdit={() => { responsiveRightPanel.closeOverlay(); setUi({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId } }); }} />)
     : null;
-  const botRightPanel = !botRightPanelContent ? null : responsiveRightPanel.overlayOpen ? (
+  const botRightPanel = !botRightPanelContent ? null : responsiveRightPanel.overlayOpen && !ui.splitThreadId ? (
     <>
       <div
         data-right-panel-scrim=""
@@ -718,7 +727,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     </>
   ) : botRightPanelContent;
   const mainArea = bot
-    ? <P.Main chat={<BotChat key={bot.botId} bot={bot} onOpenTask={(id) => { setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onShowTurnDiff={() => { setBotDiffThreadId(bot.threadId); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} />} panel={botRightPanel} />
+    ? <SplitThreadLayout split={Boolean(ui.splitThreadId && botRightPanelContent)} onClose={closeSplitPane} chat={<BotChat key={bot.botId} bot={bot} onOpenTask={(id) => { setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onShowTurnDiff={() => { setBotDiffThreadId(bot.threadId); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} />} panel={botRightPanel} />
     : <P.Main chat={<Disconnected />} panel={null} />;
 
   const projectsUnavailableRef = useRef(projectsUnavailable);
@@ -1065,6 +1074,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
     providerEntries?.find((p) => p.instanceId === modelSelection.instanceId)?.driver ?? null;
   const triggers = useV1ComposerTriggers({
     cwd: effectiveThreadCwd(bot.card),
+    ...pullRequestSearchContext(bot.card, null),
     threadId: bot.threadId,
     providers: providerEntries,
     providerDriver: activeProviderDriver,
@@ -1091,20 +1101,20 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
   );
   const providerUsage = useProviderUsage(modelSelection);
   const contextUsage = view?.usage?.usage ?? bot.card?.contextUsage ?? null;
-  const compactDisabledReason = !bot.threadId ? "Start the bot thread first."
-    : running ? "Wait for the current turn to finish."
-    : snap.connection !== "open" ? "Not connected to the host."
-    : modelChangePending(bot.threadId) ? "Wait for the model change to finish."
-    : editing !== null ? "Finish editing the queued message first."
-    : dock.active !== null ? "Answer the pending request first."
-    : fenced ? "This thread cannot accept input right now."
+  const locale = useWebLocale();
+  const compactDisabledReason = !bot.threadId ? webTForLocale("context.startBotFirst", undefined, locale)
+    : running ? webTForLocale("context.waitTurn", undefined, locale)
+    : snap.connection !== "open" ? webTForLocale("context.offline", undefined, locale)
+    : modelChangePending(bot.threadId) ? webTForLocale("context.waitModel", undefined, locale)
+    : editing !== null ? webTForLocale("context.finishEditing", undefined, locale)
+    : dock.active !== null ? webTForLocale("context.answerRequest", undefined, locale)
+    : fenced ? webTForLocale("context.cannotAccept", undefined, locale)
     : null;
   const compaction = useManualCompaction({
     threadId: bot.threadId,
     provider: engineProvider,
     disabledReason: compactDisabledReason,
   });
-  const locale = useWebLocale();
   const statusBanners = useMemo(
     () =>
       deriveStatusBanners({
@@ -1359,6 +1369,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
               value={activeDraft}
               placeholder={dock.placeholder ?? `Message ${bot.name}`}
               ariaLabel={`Message ${bot.name}`}
+              title={bot.card?.machine ? "Pull request search is unavailable for threads on another machine." : undefined}
               disabled={dock.inputDisabled}
               isRunning={running && editing === null && dock.active !== "question"}
               largePastes={editing !== null ? [] : composer.largePastes}
