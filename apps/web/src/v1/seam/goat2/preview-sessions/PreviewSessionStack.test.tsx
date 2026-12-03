@@ -52,6 +52,7 @@ it("makes controls focusable and Escape collapses without invoking actions", asy
   expect(expand.getAttribute("aria-expanded")).toBe("false");
   await act(async () => expand.click());
   expect(expand.getAttribute("aria-expanded")).toBe("true");
+  vi.spyOn(container.querySelector<HTMLElement>('[data-expanded="true"]')!, "getBoundingClientRect").mockReturnValue({ x: 0, y: 0, left: 0, right: 240, top: 0, bottom: 200, width: 240, height: 200, toJSON: () => ({}) } as DOMRect);
   const emergencyStop = vi.fn((event: KeyboardEvent) => { if (!event.defaultPrevented) stop(); });
   window.addEventListener("keydown", emergencyStop);
   await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));

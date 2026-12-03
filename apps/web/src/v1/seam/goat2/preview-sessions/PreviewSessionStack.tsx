@@ -1,5 +1,5 @@
 // Adapted from GOAT 1 PreviewSessionStack / AgentScreenCard @ aff016ec4486.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { selectActiveRightPanel } from "../../../rightPanelStore.ts";
 import { PreviewSessionStackSurface } from "./PreviewSessionStackSurface.tsx";
 import { usePreviewSessionStack } from "./previewSessionStackStore.ts";
@@ -42,11 +42,17 @@ export function PreviewSessionCards({ cards, stopped, onStop, onTakeOver, onResu
   const hidden = usePreviewSessionStack((state) => threadId ? state.hidden[threadId] ?? EMPTY : EMPTY);
   const dismiss = usePreviewSessionStack((state) => state.dismiss);
   const [expanded, setExpanded] = useState<string | null>(null);
+  const stackRef = useRef<HTMLElement | null>(null);
   const [pinned, setPinned] = useState<ReadonlyMap<string, PreviewCard>>(new Map());
   useEffect(() => {
     if (!expanded || !stackVisible) return;
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.isComposing) return;
+      const article = stackRef.current?.querySelector<HTMLElement>('[data-expanded="true"]');
+      const bounds = article?.getBoundingClientRect();
+      const container = stackRef.current?.closest<HTMLElement>("[data-agent-screen-stack-position]");
+      const viewport = container?.getBoundingClientRect();
+      if (!article || !bounds || bounds.width <= 0 || bounds.height <= 0 || (container && (!viewport || viewport.height <= 0 || viewport.bottom <= bounds.top || viewport.top >= bounds.bottom))) return;
       event.preventDefault();
       event.stopPropagation();
       setExpanded(null);
@@ -64,7 +70,7 @@ export function PreviewSessionCards({ cards, stopped, onStop, onTakeOver, onResu
   }, [cards]);
   const visible = [...cards.filter((card) => !hidden.includes(card.id)), ...[...pinned.values()].filter((card) => !cards.some((active) => active.id === card.id)).map((card) => ({ ...card, status: "stopped" as const }))];
   if (!visible.length) return null;
-  return <aside aria-label={t("previewSessions.title")} className="pointer-events-auto flex min-h-0 flex-col items-end gap-2 overflow-y-auto">
+  return <aside ref={stackRef} aria-label={t("previewSessions.title")} className="pointer-events-auto flex min-h-0 flex-col items-end gap-2 overflow-y-auto">
     {visible.map((card) => {
       const large = expanded === card.id;
       const isPinned = pinned.has(card.id);

@@ -44,3 +44,21 @@ it("keeps child state mounted when the pane narrows and widens", async () => {
     expect(input.value).toBe("pinned");
   } finally { await act(async () => root.unmount()); host.remove(); }
 });
+
+it("does not intercept Escape after an expanded card is closed or clipped to zero height", async () => {
+  const { PreviewSessionCards } = await import("./PreviewSessionStack.tsx");
+  const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
+  const card = { id: "escape", threadId: "escape-thread", target: "Calendar", thread: "Thread", status: "working" as const, kind: "desktop" as const };
+  const render = (height: number) => <div data-agent-screen-stack-position style={{ height, overflow: "hidden" }}><PreviewSessionCards threadId="escape-thread" cards={[card]} stopped={false} onStop={() => {}} onTakeOver={() => {}} onResume={() => {}} /></div>;
+  try {
+    await act(async () => root.render(render(500)));
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Expand"]')!.click());
+    await act(async () => root.render(render(0)));
+    const clipped = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    await act(async () => window.dispatchEvent(clipped)); expect(clipped.defaultPrevented).toBe(false);
+    await act(async () => root.render(render(500)));
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
+    const closed = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    await act(async () => window.dispatchEvent(closed)); expect(closed.defaultPrevented).toBe(false);
+  } finally { await act(async () => root.unmount()); host.remove(); }
+});
