@@ -301,8 +301,8 @@ async fn delayed_duplicate_start_replays_one_thread_and_real_worktree() {
     let path = PathBuf::from(card.workspace.unwrap().worktree_path.unwrap());
     assert!(path.join(".git").is_file());
     assert_eq!(
-        git(&path, &["rev-parse", "--show-toplevel"]),
-        path.to_string_lossy()
+        std::fs::canonicalize(git(&path, &["rev-parse", "--show-toplevel"])).unwrap(),
+        std::fs::canonicalize(&path).unwrap()
     );
 
     let replay = t.host.command(frame).await.unwrap();
