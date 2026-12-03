@@ -194,8 +194,9 @@ function Details({ card, threadId, agents, density }: {
         onOpenPullRequest={(summary) => openThreadPullRequest(threadId, summary)} /></>}
     </ThreadDetailsSection>}
     {density !== "essential" ? <StartedThreadLimits card={card} /> : null}
-    <ComputerUseAppsSection threadId={threadId} />
-    <ComputerUseHistorySection environmentId={GOAT2_ENVIRONMENT_ID} threadId={id} hideWithoutPermission />
+    {/* Computer-use grants and history live on the machine that runs the thread; this host has none for a remote one. */}
+    {card.machine ? null : <><ComputerUseAppsSection threadId={threadId} />
+    <ComputerUseHistorySection environmentId={GOAT2_ENVIRONMENT_ID} threadId={id} hideWithoutPermission /></>}
     {/* PRD part3/sidebar.md: Workspace -> Version Control -> usage -> input history -> Agents -> Automations. */}
     {density === "full" ? agents : null}
     {density === "full" ? <ThreadAutomationsPanel environmentId={GOAT2_ENVIRONMENT_ID} threadId={id} /> : null}
