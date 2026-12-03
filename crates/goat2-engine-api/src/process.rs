@@ -226,18 +226,18 @@ pub fn inheritable_copy(fd: std::os::fd::BorrowedFd<'_>) -> std::io::Result<std:
     Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(copy) })
 }
 
-/// A file holding `payload`, with no name on disk and positioned at 0, whose contents nobody can
-/// change: for handing data to a child with [inheritable_copy], where a host child started on
-/// another thread may inherit the copy too. Linux: a memfd sealed against writes, resizing and
-/// further seals, so even reopening it through `/proc/<pid>/fd` cannot write. Elsewhere: a private
-/// temp file reopened read-only and then unlinked (macOS has no such reopen; `/dev/fd/<n>` only
-/// duplicates the read-only handle). Readers should read at explicit offsets: the offset itself is
-/// shared with every copy.
+/// A file holding `payload` that never has a name and that nobody can change, for handing data to a
+/// child with [inheritable_copy], where a host child started on another thread may inherit the copy
+/// too. Linux: a memfd at offset 0, sealed against writes, resizing and further seals, so even a
+/// reopen through `/proc/<pid>/fd` cannot write. Elsewhere: the read end of a pipe whose write end
+/// only this process ever holds (CLOEXEC, closed once the payload is written), so a stray holder can
+/// at most consume bytes, and a reader then gets a truncated document and fails. Readers should read
+/// at explicit offsets where they can (the memfd offset is shared with every copy).
 #[cfg(unix)]
 pub fn sealed_payload_file(payload: &[u8]) -> std::io::Result<std::fs::File> {
-    use std::io::{Seek, Write};
     #[cfg(target_os = "linux")]
     {
+        use std::io::{Seek, Write};
         use std::os::fd::FromRawFd;
         // SAFETY: memfd_create returns a new descriptor (or -1) that only this function owns.
         let fd = unsafe {
@@ -270,39 +270,28 @@ pub fn sealed_payload_file(payload: &[u8]) -> std::io::Result<std::fs::File> {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            ".goat2-payload-{}-{nanos}-{next}",
-            std::process::id()
-        ));
-        let open = |write: bool| {
-            std::fs::OpenOptions::new()
-                .read(true)
-                .write(write)
-                .create_new(write)
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-                .open(&path)
-        };
-        let mut writer = open(true)?;
-        let reader = writer.write_all(payload).and_then(|()| {
-            let reader = open(false)?;
-            let id = |f: &std::fs::File| f.metadata().map(|m| (m.dev(), m.ino()));
-            if id(&reader)? != id(&writer)? {
-                return Err(std::io::Error::other("the payload file was replaced"));
-            }
-            Ok(reader)
-        });
-        let _ = std::fs::remove_file(&path);
-        let mut reader = reader?;
-        reader.rewind()?;
-        Ok(reader)
+        pipe_payload(payload)
     }
+}
+
+/// [sealed_payload_file] off Linux: the read end of a pipe holding `payload`. Up to 16 KiB (the
+/// smallest pipe buffer, macOS) is written here; a larger payload is written by a thread that ends
+/// when the reader has taken it all or is gone (EPIPE).
+#[cfg(all(unix, any(not(target_os = "linux"), test)))]
+fn pipe_payload(payload: &[u8]) -> std::io::Result<std::fs::File> {
+    use std::io::Write;
+    let (reader, mut writer) = std::io::pipe()?;
+    if payload.len() <= 16 * 1024 {
+        writer.write_all(payload)?;
+    } else {
+        let payload = payload.to_vec();
+        std::thread::Builder::new()
+            .name("goat2-payload".into())
+            .spawn(move || {
+                let _ = writer.write_all(&payload);
+            })?;
+    }
+    Ok(std::fs::File::from(std::os::fd::OwnedFd::from(reader)))
 }
 
 #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
@@ -368,6 +357,24 @@ mod tests {
         let mut text = String::new();
         copy.read_to_string(&mut text).unwrap();
         assert_eq!(text, "{\"policy\":1}");
+    }
+
+    /// The pipe form (macOS): small and large payloads arrive whole and the reader holds no name or
+    /// write access.
+    #[cfg(unix)]
+    #[test]
+    fn pipe_payload_delivers_whole_payloads_read_only() {
+        use std::io::{Read, Write};
+        use std::os::unix::fs::FileTypeExt;
+        for size in [10, 16 * 1024, 200 * 1024] {
+            let payload: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+            let mut file = pipe_payload(&payload).unwrap();
+            assert!(file.metadata().unwrap().file_type().is_fifo());
+            assert!(file.write(b"x").is_err());
+            let mut read = Vec::new();
+            file.read_to_end(&mut read).unwrap();
+            assert_eq!(read, payload);
+        }
     }
 
     #[test]

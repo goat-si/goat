@@ -637,8 +637,7 @@ fn create_unlinked_policy_file(payload: &[u8]) -> Result<std::fs::File, HostSand
             actual: payload.len(),
         }));
     }
-    // Sealed (Linux memfd) or read-only (elsewhere), so a host child that inherits the copy passed
-    // to the launcher (see below) can read the policy but never change it.
+    // A sealed memfd (Linux) or a pipe (elsewhere): no name and no writer anyone else can reach.
     Ok(goat2_engine_api::process::sealed_payload_file(payload)?)
 }
 
@@ -669,9 +668,10 @@ where
             .map_err(|err| HostSandboxError::SerializePolicy(err.to_string()))?;
         // Passed by its own number, no pre_exec dup2 onto 3 (std would fork on macOS). A host child
         // started meanwhile on another thread also inherits this copy until the caller drops it
-        // after the spawn. It cannot be changed and the launcher reads it at offset 0, so that child
-        // can read this policy but not alter it or the launcher's read; goat2-sandbox-exec closes every
-        // other descriptor >= 3 before running a program, so no sandboxed program holds one.
+        // after the spawn. That child can read the policy (paths and env.set values) or, off Linux,
+        // consume it so this launch fails closed, but never change what the launcher reads
+        // (sealed_payload_file); goat2-sandbox-exec closes every other descriptor >= 3 before running
+        // a program, so no sandboxed program holds one.
         let policy_file = std::fs::File::from(goat2_engine_api::process::inheritable_copy(
             create_unlinked_policy_file(&payload)?.as_fd(),
         )?);

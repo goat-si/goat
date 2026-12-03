@@ -96,9 +96,14 @@ impl Transport<RoleClient> for HelperProcess {
         };
         self.transport.close().await?;
         for terminate in [true, false] {
-            if tokio::time::timeout(EXIT_WAIT, child.wait()).await.is_ok() {
-                self.child = None;
-                return Ok(());
+            match tokio::time::timeout(EXIT_WAIT, child.wait()).await {
+                Ok(Ok(_)) => {
+                    self.child = None;
+                    return Ok(());
+                }
+                // The child stays held (and killed on drop), as rmcp keeps its cleanup guard.
+                Ok(Err(error)) => return Err(error),
+                Err(_) => {}
             }
             if let (true, Some(pid)) = (terminate, child.id()) {
                 // SAFETY: signals our own unreaped child (its pid cannot have been reused).
