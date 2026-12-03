@@ -1,37 +1,41 @@
 // Adapted from GOAT 1 PreviewSessionStackSurface.tsx @916b5ccc1b2: position the floating stack under its header control.
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { observeResize } from "../../../lib/observeResize.ts";
+import { layoutAgentScreen } from "./agentCardsPlacement.ts";
 
 export function PreviewSessionStackSurface({ children, anchorKey }: { readonly children: ReactNode; readonly anchorKey?: string | undefined }) {
   const probe = useRef<HTMLSpanElement | null>(null);
-  const [position, setPosition] = useState<{ top: number; right: number } | null>(null);
+  const [position, setPosition] = useState<{ top: number; right: number; maxHeight: number } | null>(null);
   // ratchet-allow react-effect-hooks -- Observe the header control and viewport to anchor a floating surface.
   useLayoutEffect(() => {
     const column = probe.current?.closest("[data-chat-column]");
-    if (!column) { setPosition((old) => old?.top === 56 && old.right === 12 ? old : { top: 56, right: 12 }); return; }
+    if (!column) { setPosition((old) => old?.top === 56 && old.right === 12 ? old : { top: 56, right: 12, maxHeight: Math.max(0, window.innerHeight - 68) }); return; }
     const measure = () => {
-      const anchor = column.querySelector<HTMLElement>("[data-agent-screen-toggle]") ?? column.querySelector<HTMLElement>("[data-chat-header]");
-      if (!anchor || !anchor.isConnected) return;
-      const rect = anchor.getBoundingClientRect();
-      const obstacle = column.querySelector<HTMLElement>("[data-thread-details-card]")?.getBoundingClientRect();
-      const overlaps = obstacle && obstacle.width > 0 && obstacle.height > 0 && obstacle.right > rect.right - 480 && obstacle.left < rect.right && obstacle.bottom > rect.bottom;
-      const top = overlaps ? Math.max(rect.bottom, obstacle.bottom + 8) : rect.bottom;
-      const right = window.innerWidth - rect.right;
-      setPosition((old) => old?.top === top && old.right === right ? old : { top, right });
+      const header = column.querySelector<HTMLElement>("[data-chat-header]");
+      if (!header) return;
+      const rect = header.getBoundingClientRect();
+      const obstacles = [...document.querySelectorAll<HTMLElement>("[data-thread-details-card], [data-preview-mini-player]")].map((element) => element.getBoundingClientRect()).filter((box) => box.width > 0 && box.height > 0);
+      const next = layoutAgentScreen({ pane: { left: rect.left, right: rect.right, top: rect.bottom, bottom: window.innerHeight }, viewport: { width: window.innerWidth, height: window.innerHeight }, obstacles, browser: true }).card;
+      setPosition((old) => old?.top === next.top && old.right === next.right && old.maxHeight === next.maxHeight ? old : next);
     };
     let stopObserving = () => {};
+    let lastTargets: Element[] = [];
+    const moves = new MutationObserver(measure);
     const refresh = () => {
-      stopObserving();
-      const targets = [column, ...column.querySelectorAll("[data-agent-screen-toggle], [data-chat-header], [data-thread-details-card]")];
+      const targets = [column, ...column.querySelectorAll("[data-chat-header]"), ...document.querySelectorAll("[data-thread-details-card], [data-preview-mini-player]")];
+      if (targets.length === lastTargets.length && targets.every((target, index) => target === lastTargets[index])) return;
+      lastTargets = targets;
+      stopObserving(); moves.disconnect();
       stopObserving = observeResize(targets, measure);
+      for (const target of targets.slice(1)) moves.observe(target, { attributes: true, attributeFilter: ["style", "class"] });
       measure();
     };
     const changes = new MutationObserver(refresh);
-    changes.observe(column, { childList: true, subtree: true });
+    changes.observe(document.body, { childList: true, subtree: true });
     refresh();
     window.addEventListener("resize", measure);
     window.addEventListener("scroll", measure, true);
-    return () => { changes.disconnect(); stopObserving(); window.removeEventListener("resize", measure); window.removeEventListener("scroll", measure, true); };
+    return () => { changes.disconnect(); moves.disconnect(); stopObserving(); window.removeEventListener("resize", measure); window.removeEventListener("scroll", measure, true); };
   }, [anchorKey]);
-  return <><span ref={probe} style={{ display: "contents" }} />{position && <div data-agent-screen-stack-position="" style={{ position: "fixed", top: position.top, right: position.right, zIndex: 40 }}>{children}</div>}</>;
+  return <><span ref={probe} style={{ display: "contents" }} />{position && <div data-agent-screen-stack-position="" style={{ position: "fixed", top: position.top, right: position.right, maxHeight: position.maxHeight, display: "flex", flexDirection: "column", minHeight: 0, pointerEvents: "none", zIndex: 40 }}>{children}</div>}</>;
 }

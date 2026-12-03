@@ -3838,3 +3838,5 @@ Desk ruling: provider commands must start at position zero, following `packages/
 | GOAT 2 adaptation | GOAT 1 reference | Reason |
 |---|---|---|
 | `apps/web/src/v1/components/chat/TimelineWorkEntryRow.tsx` | `apps/web/src/components/chat/TimelineWorkEntryRow.tsx:236` and `:285` @ `916b5ccc1b2` | Owner-requested skip-only recovery for a typed setup-script refusal, in the existing preparation failure row. |
+
+| `apps/web/src/v1/seam/goat2/preview-sessions/agentCardsPlacement.ts` | `apps/web/src/components/preview/sessions/useAgentScreenCards.ts:63-102` @ `916b5ccc1b2` | Docked right inset, obstacle clearance and viewport height budget. |
