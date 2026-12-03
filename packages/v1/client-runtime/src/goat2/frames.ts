@@ -18,6 +18,8 @@ export type PhoneHello = FrameOf<HostFrame, "phone_hello">;
 // U+2028/2029), phone::read_phone_id for phoneId, and minProtocolVersion <= protocolVersion.
 const MACHINE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const PHONE_ID = /^[a-z2-7]{26}$/;
+const PHONE_SCOPE = /^[a-z][a-z0-9:_-]{1,62}[a-z0-9_-]$/;
+const MAX_PHONE_SCOPES = 64;
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 const cleanText = (value: unknown): string | undefined => {
   if (typeof value !== "string") return undefined;
@@ -25,6 +27,8 @@ const cleanText = (value: unknown): string | undefined => {
   return text.length === 0 || text.length > 256 || CONTROL.test(text) ? undefined : text;
 };
 const u32 = (value: unknown): value is number => Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 0xffffffff;
+const isValidPhoneScope = (value: unknown): value is string =>
+  typeof value === "string" && value.includes(":") && PHONE_SCOPE.test(value);
 export function decodePhoneHello(value: unknown): PhoneHello | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const v = value as Record<string, unknown>;
@@ -39,8 +43,35 @@ export function decodePhoneHello(value: unknown): PhoneHello | undefined {
   const hostVersion = cleanText(hello.hostVersion);
   if (!u32(hello.protocolVersion) || !u32(hello.minProtocolVersion) || hello.minProtocolVersion > hello.protocolVersion || hostVersion === undefined) return undefined;
   if (!Array.isArray(hello.capabilities) || !hello.capabilities.every((c) => typeof c === "string")) return undefined;
+  let trustLevel: "owner" | undefined;
+  if ("trustLevel" in v) {
+    if (v.trustLevel !== "owner") return undefined;
+    trustLevel = v.trustLevel;
+  }
+  let scopes: Array<string> | undefined;
+  if ("scopes" in v) {
+    if (!Array.isArray(v.scopes) || v.scopes.length > MAX_PHONE_SCOPES) return undefined;
+    const seen = new Set<string>();
+    const parsed: Array<string> = [];
+    for (const entry of v.scopes) {
+      if (!isValidPhoneScope(entry) || seen.has(entry)) return undefined;
+      seen.add(entry);
+      parsed.push(entry);
+    }
+    scopes = parsed;
+  }
   return {
-    type: "phone_hello", environmentId: v.environmentId, label, phoneId: v.phoneId,
-    hello: { protocolVersion: hello.protocolVersion, minProtocolVersion: hello.minProtocolVersion, capabilities: hello.capabilities as string[], hostVersion },
+    type: "phone_hello",
+    environmentId: v.environmentId,
+    label,
+    phoneId: v.phoneId,
+    hello: {
+      protocolVersion: hello.protocolVersion,
+      minProtocolVersion: hello.minProtocolVersion,
+      capabilities: hello.capabilities as string[],
+      hostVersion,
+    },
+    ...(trustLevel !== undefined ? { trustLevel } : {}),
+    ...(scopes !== undefined ? { scopes } : {}),
   };
 }

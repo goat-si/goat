@@ -1,13 +1,22 @@
 import { describe, expect, it } from "@effect/vitest";
 import {
+  AuthAccessReadScope,
+  AuthAccessWriteScope,
   AuthDiagnosticsReadScope,
+  AuthEnvironmentMaintainScope,
+  AuthFilesystemReadScope,
   AuthHubProxyScope,
+  AuthMemorySyncScope,
+  AuthOrchestrationApproveScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
+  AuthVoiceManageScope,
   EnvironmentId,
+  ThreadId,
   WS_METHODS,
+  authScopeResponse,
   sessionGrantsScope,
   type AuthSessionState,
 } from "@goat/contracts";
@@ -31,7 +40,9 @@ import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as RpcHttp from "../rpc/http.ts";
 import type { RpcSession } from "../rpc/session.ts";
+import { blockedAssetUrlState } from "./assets.ts";
 import { createCommandPermissions } from "./commandPermissions.ts";
+import { resolveFilesystemReadAccess } from "./filesystem.ts";
 import { createEnvironmentSessionAtoms, sessionDeniesScope } from "./session.ts";
 import { resolveUsageAccess } from "./usageAccess.ts";
 
@@ -259,9 +270,47 @@ describe("environment session state", () => {
         expect(sessionGrantsScope(settled.value, AuthDiagnosticsReadScope)).toBe(true);
         expect(sessionGrantsScope(settled.value, AuthOrchestrationReadScope)).toBe(true);
         expect(sessionGrantsScope(settled.value, AuthOrchestrationOperateScope)).toBe(true);
+        expect(sessionGrantsScope(settled.value, AuthFilesystemReadScope)).toBe(true);
         expect(sessionDeniesScope(settled, AuthProvidersManageScope)).toBe(true);
         expect(sessionDeniesScope(settled, AuthSettingsWriteScope)).toBe(true);
         expect(sessionDeniesScope(settled, AuthHubProxyScope)).toBe(true);
+        expect(sessionDeniesScope(settled, AuthAccessReadScope)).toBe(true);
+        expect(sessionDeniesScope(settled, AuthAccessWriteScope)).toBe(true);
+        expect(sessionDeniesScope(settled, AuthEnvironmentMaintainScope)).toBe(true);
+        expect(sessionDeniesScope(settled, AuthMemorySyncScope)).toBe(true);
+        expect(sessionDeniesScope(settled, AuthVoiceManageScope)).toBe(true);
+        expect(sessionDeniesScope(settled, AuthOrchestrationApproveScope)).toBe(true);
+
+        // Paired Pen phone sessions can browse host folders, read files, and mint workspace/media assets.
+        const fileAccess = resolveFilesystemReadAccess({
+          isCatalogReady: true,
+          connection: { phase: "connected", error: null },
+          session: settled.value,
+          sessionError: null,
+        });
+        expect(fileAccess).toEqual({
+          canReadFiles: true,
+          isPending: false,
+          error: null,
+        });
+        expect(
+          blockedAssetUrlState(
+            { _tag: "workspace-file", threadId: ThreadId.make("thr-1"), path: "/repo/a.png" },
+            fileAccess,
+          ),
+        ).toBeNull();
+        expect(
+          blockedAssetUrlState(
+            { _tag: "media-file", threadId: ThreadId.make("thr-1"), path: "/repo/v.mp4" },
+            fileAccess,
+          ),
+        ).toBeNull();
+        expect(
+          blockedAssetUrlState(
+            { _tag: "draft-workspace-file", cwd: "/repo", path: "a.png" },
+            fileAccess,
+          ),
+        ).toBeNull();
 
         // Real resolveUsageAccess and commandPermissions (serverRefreshProviders) both succeed.
         expect(
@@ -282,6 +331,128 @@ describe("environment session state", () => {
         );
         yield* refreshPermissions.authorize(registry, penTarget.environmentId, {});
         expect(httpRequests).toBe(0);
+      }),
+  );
+
+  it.effect(
+    "keeps restricted non-Pen sessions without filesystem:read blocked from browsing and workspace assets",
+    () =>
+      Effect.gen(function* () {
+        const restrictedSession = {
+          ...SESSION,
+          ...authScopeResponse([AuthOrchestrationReadScope]),
+        } satisfies AuthSessionState;
+        const harness = yield* makeHarness(() =>
+          Promise.resolve(Response.json(restrictedSession)),
+        );
+        const settled = yield* harness.nextSettled();
+        expect(settled._tag).toBe("Success");
+        if (settled._tag !== "Success") return;
+
+        expect(sessionGrantsScope(settled.value, AuthFilesystemReadScope)).toBe(false);
+        const fileAccess = resolveFilesystemReadAccess({
+          isCatalogReady: true,
+          connection: { phase: "connected", error: null },
+          session: settled.value,
+          sessionError: null,
+        });
+        expect(fileAccess).toEqual({
+          canReadFiles: false,
+          isPending: false,
+          error: null,
+        });
+        expect(
+          blockedAssetUrlState(
+            { _tag: "workspace-file", threadId: ThreadId.make("thr-1"), path: "/repo/a.png" },
+            fileAccess,
+          ),
+        ).toEqual({ _tag: "Failure", reason: "missing-file-access" });
+      }),
+  );
+
+  it.effect(
+    "uses host-authoritative sessionState from the connected GOAT 2 Pen RpcSession instead of fallback",
+    () =>
+      Effect.gen(function* () {
+        const penTarget = new Goat2PenConnectionTarget({
+          environmentId: EnvironmentId.make("pen-machine-auth-1"),
+          label: "Owner Pen Mac",
+          connectionId: "pen-auth-1",
+          nodeId: "node-pen-auth-1",
+          noisePub: "pub-auth-1",
+          relays: [],
+          phoneKeyRef: "key-pen-auth-1",
+        });
+        const penPrepared: PreparedConnection = {
+          environmentId: penTarget.environmentId,
+          label: penTarget.label,
+          httpBaseUrl: "http://pen.invalid",
+          socketUrl: "ws://pen.invalid/ws",
+          httpAuthorization: null,
+          target: penTarget,
+        };
+        const hostState = {
+          ...SESSION,
+          ...authScopeResponse([AuthOrchestrationReadScope, AuthSettingsWriteScope]),
+        } satisfies AuthSessionState;
+        const transport = yield* SubscriptionRef.make<Option.Option<RpcSession>>(
+          Option.some({
+            ...rpcSession(),
+            sessionState: Effect.succeed(hostState),
+          }),
+        );
+        const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+          target: penTarget,
+          state: yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE),
+          session: transport,
+          prepared: yield* SubscriptionRef.make(Option.some(penPrepared)),
+          connect: Effect.void,
+          disconnect: Effect.void,
+          retryNow: Effect.void,
+        } satisfies EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
+        const followStream: EnvironmentRegistry.EnvironmentRegistry["Service"]["followStream"] = (
+          _environmentId,
+          stream,
+        ) => Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+        const runtime = Atom.runtime(
+          Layer.mergeAll(
+            Layer.succeed(
+              EnvironmentRegistry.EnvironmentRegistry,
+              EnvironmentRegistry.EnvironmentRegistry.of({
+                followStream,
+              } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]),
+            ),
+            Layer.succeed(Clock.Clock, yield* Clock.Clock),
+          ),
+        );
+        const registry = yield* Effect.acquireRelease(
+          Effect.sync(AtomRegistry.make),
+          (reg) => Effect.sync(() => reg.dispose()),
+        );
+        const atoms = createEnvironmentSessionAtoms(runtime);
+        const atom = atoms.sessionStateAtom(penTarget.environmentId);
+        const results = yield* Queue.unbounded<AsyncResult.AsyncResult<AuthSessionState, unknown>>();
+        const unsubscribe = registry.subscribe(atom, (result) => Queue.offerUnsafe(results, result), {
+          immediate: true,
+        });
+        yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
+
+        let settled: AsyncResult.AsyncResult<AuthSessionState, unknown>;
+        for (;;) {
+          const next = yield* Queue.take(results);
+          if (!next.waiting && next._tag !== "Initial") {
+            settled = next;
+            break;
+          }
+        }
+        expect(settled._tag).toBe("Success");
+        if (settled._tag !== "Success") return;
+
+        // Reflects host-announced scopes exactly: grants settings:write and denies filesystem:read.
+        expect(sessionGrantsScope(settled.value, AuthOrchestrationReadScope)).toBe(true);
+        expect(sessionGrantsScope(settled.value, AuthSettingsWriteScope)).toBe(true);
+        expect(sessionGrantsScope(settled.value, AuthFilesystemReadScope)).toBe(false);
+        expect(sessionGrantsScope(settled.value, AuthOrchestrationOperateScope)).toBe(false);
       }),
   );
 });

@@ -1,5 +1,6 @@
 import {
   AuthDiagnosticsReadScope,
+  AuthFilesystemReadScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthSessionState,
@@ -57,15 +58,20 @@ const MAX_SESSION_STATE_TIMEOUT_MS = 60_000;
 const SESSION_STATE_RETRY_BASE_MS = 2_000;
 const SESSION_STATE_RETRY_MAX_MS = 60_000;
 
+/**
+ * Fallback scopes for older GOAT 2 hosts whose `phone_hello` omits `scopes` (or test stub
+ * sessions without `sessionState`). Newer hosts advertise authoritative scopes in `phone_hello`.
+ */
 const GOAT2_PEN_SESSION_SCOPES: ReadonlyArray<AuthEnvironmentScope> = [
   AuthOrchestrationReadScope,
   AuthOrchestrationOperateScope,
   AuthDiagnosticsReadScope,
+  AuthFilesystemReadScope,
 ];
 
 /**
- * Connected GOAT 2 Pen targets authenticate via Noise pairing + `phone_hello` rather than a v1
- * HTTP `/auth/session` endpoint. Keep grants scoped to the operations Pen sessions support.
+ * Legacy-host fallback `AuthSessionState` for GOAT 2 Pen targets when the connected `RpcSession`
+ * does not supply host-authoritative `sessionState` from `phone_hello.scopes`.
  */
 const GOAT2_PEN_SESSION_STATE: AuthSessionState = Schema.decodeUnknownSync(AuthSessionState)({
   authenticated: true,
@@ -238,7 +244,9 @@ function makeEnvironmentSessionAtoms<R, E>(
           consecutiveFailures = 0;
         }
         if (prepared.target._tag === "Goat2PenConnectionTarget") {
-          return Effect.succeed(GOAT2_PEN_SESSION_STATE);
+          return connection.value.sessionState
+            ? connection.value.sessionState.pipe(Effect.catch(() => Effect.never))
+            : Effect.succeed(GOAT2_PEN_SESSION_STATE);
         }
         return Effect.gen(function* () {
           const signer = yield* Effect.serviceOption(ManagedRelay.ManagedRelayDpopSigner);

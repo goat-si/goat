@@ -16,7 +16,49 @@ fn phone(id: &str, key: &str) -> StoredPhone {
         platform: "android".into(),
         paired_at: "2026-11-30T09:00:00Z".into(),
         last_seen_at: None,
+        trust_level: PhoneTrustLevel::Owner,
+        scopes: default_owner_scopes(),
     }
+}
+
+#[test]
+fn legacy_phones_json_defaults_to_owner_standard_scopes_and_explicit_empty_stays_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("mesh")).unwrap();
+    std::fs::write(
+        dir.path().join("mesh/phones.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "phones": [
+                {
+                    "id": A,
+                    "noisePub": KEY_A,
+                    "name": "Legacy Phone",
+                    "platform": "ios",
+                    "pairedAt": "2026-11-30T09:00:00Z"
+                },
+                {
+                    "id": B,
+                    "noisePub": KEY_B,
+                    "name": "Zero Scope",
+                    "platform": "ios",
+                    "pairedAt": "2026-11-30T09:00:00Z",
+                    "trustLevel": "owner",
+                    "scopes": []
+                }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let phones = Phones::load(dir.path());
+    let (legacy_trust, legacy_scopes) = phones.session_grant(A, KEY_A).expect("legacy phone");
+    assert_eq!(legacy_trust, PhoneTrustLevel::Owner);
+    assert_eq!(legacy_scopes, default_owner_scopes());
+
+    let (empty_trust, empty_scopes) = phones.session_grant(B, KEY_B).expect("empty scope phone");
+    assert_eq!(empty_trust, PhoneTrustLevel::Owner);
+    assert!(empty_scopes.is_empty());
 }
 
 fn seed(dir: &Path, phones: &[StoredPhone]) {

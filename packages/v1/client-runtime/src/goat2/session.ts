@@ -1,12 +1,30 @@
 import {
+  AuthDiagnosticsReadScope,
+  AuthEnvironmentScope,
+  AuthFilesystemReadScope,
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  AuthSessionState,
+  authScopeResponse,
+  ComputerUseApp,
+  CuaHostStatus,
   EnvironmentId,
+  GLOBAL_SKILLS_WS_METHODS,
+  GlobalSkillsRpcError,
+  MESSAGE_NAMED_BUILTIN_SKILLS,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   ServerConfig,
+  ServerProviderSkill,
+  ServerSettings,
   WS_METHODS,
   type ServerConfigStreamProviderStatusesEvent,
+  type ServerConfigStreamSettingsUpdatedEvent,
   type ServerProvider,
 } from "@goat/contracts";
 import type {
+  ComputerUsePermissions,
+  ComputerUsePlatform,
+  HostSettings,
   MachineInterest,
   MachineRef,
   MemoryFileDocument,
@@ -356,6 +374,166 @@ export function searchGoat2Memory(
   });
 }
 
+const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
+const decodeCuaHostStatus = Schema.decodeUnknownSync(CuaHostStatus);
+const decodeComputerUseApp = Schema.decodeUnknownSync(ComputerUseApp);
+const decodeServerProviderSkill = Schema.decodeUnknownSync(ServerProviderSkill);
+const decodeAuthSessionState = Schema.decodeUnknownSync(AuthSessionState);
+const isAuthEnvironmentScope = Schema.is(AuthEnvironmentScope);
+
+/** Legacy-host fallback when `phone_hello.scopes` is absent on an older GOAT 2 host. */
+const GOAT2_PEN_LEGACY_SESSION_SCOPES: ReadonlyArray<AuthEnvironmentScope> = [
+  AuthOrchestrationReadScope,
+  AuthOrchestrationOperateScope,
+  AuthDiagnosticsReadScope,
+  AuthFilesystemReadScope,
+];
+
+function buildGoat2SessionState(announcedScopes: ReadonlyArray<string> | undefined): AuthSessionState {
+  const scopes: ReadonlyArray<AuthEnvironmentScope> =
+    announcedScopes === undefined
+      ? GOAT2_PEN_LEGACY_SESSION_SCOPES
+      : announcedScopes.filter(isAuthEnvironmentScope);
+  return decodeAuthSessionState({
+    authenticated: true,
+    auth: {
+      policy: "loopback-browser",
+      bootstrapMethods: ["one-time-token"],
+      sessionMethods: ["browser-session-cookie", "bearer-access-token"],
+      sessionCookieName: "goat-session",
+    },
+    ...authScopeResponse(scopes),
+  });
+}
+
+function mapComputerUsePlatform(platform: ComputerUsePlatform): "darwin" | "linux" | "win32" | "other" {
+  switch (platform) {
+    case "macos":
+      return "darwin";
+    case "windows":
+      return "win32";
+    case "linux":
+      return "linux";
+    default:
+      return "other";
+  }
+}
+
+function toV1CuaHostStatus(permissions: ComputerUsePermissions | undefined): CuaHostStatus {
+  if (!permissions) {
+    return decodeCuaHostStatus({
+      platform: "other",
+      running: false,
+      tools: "unavailable",
+    });
+  }
+  const enabled = permissions.enabled ?? true;
+  const ready = permissions.state === "ready";
+  return decodeCuaHostStatus({
+    platform: mapComputerUsePlatform(permissions.platform),
+    running: ready,
+    ...(permissions.nextStep && !ready ? { failure: permissions.nextStep } : {}),
+    tools: !enabled ? "off" : ready ? "available" : "unavailable",
+  });
+}
+
+function checkGoat2ComputerUse(wire: Wire): Effect.Effect<CuaHostStatus, unknown> {
+  return wire
+    .command({ type: "computer_use_permissions" })
+    .pipe(Effect.map((value) => toV1CuaHostStatus(value?.computerUsePermissions)));
+}
+
+function listGoat2ComputerUseApps(
+  wire: Wire,
+): Effect.Effect<{ readonly apps: ReadonlyArray<ComputerUseApp> }, unknown> {
+  return wire.command({ type: "list_desktop_apps" }).pipe(
+    Effect.map((value) => {
+      const rawApps = value?.desktopApps?.apps ?? [];
+      const apps: Array<ComputerUseApp> = [];
+      for (const app of rawApps) {
+        const id = app.id.trim();
+        const name = app.name.trim();
+        if (id.length === 0 || name.length === 0) continue;
+        try {
+          apps.push(decodeComputerUseApp({ id, name }));
+        } catch {
+          // Skip malformed entries rather than dropping the whole list.
+        }
+      }
+      return { apps };
+    }),
+  );
+}
+
+function rescanGoat2GlobalSkills(
+  wire: Wire,
+): Effect.Effect<
+  { readonly globalSkillsDir: string; readonly skills: ReadonlyArray<ServerProviderSkill> },
+  GlobalSkillsRpcError
+> {
+  return wire.command({ type: "rescan_global_skills" }).pipe(
+    Effect.map((value) => {
+      const inventory = value?.globalSkills;
+      const skills: Array<ServerProviderSkill> = [];
+      for (const entry of inventory?.skills ?? []) {
+        const name = entry.name.trim();
+        const path = entry.path.trim();
+        if (name.length === 0 || path.length === 0) continue;
+        const displayName = entry.displayName?.trim() || undefined;
+        const description = entry.description?.trim() || undefined;
+        const scope = entry.scope.trim() || undefined;
+        try {
+          skills.push(
+            decodeServerProviderSkill({
+              name,
+              path,
+              enabled: entry.enabled,
+              ...(scope !== undefined ? { scope } : {}),
+              ...(displayName !== undefined ? { displayName } : {}),
+              ...(description !== undefined ? { description } : {}),
+              ...(entry.userInvocationOnly !== undefined
+                ? { userInvocationOnly: entry.userInvocationOnly }
+                : {}),
+              ...(entry.userInvocable !== undefined ? { userInvocable: entry.userInvocable } : {}),
+            }),
+          );
+        } catch {
+          // Skip malformed entries rather than failing the whole catalog.
+        }
+      }
+      return {
+        globalSkillsDir: inventory?.globalSkillsDir ?? "",
+        skills,
+      };
+    }),
+    Effect.mapError(
+      (error) =>
+        new GlobalSkillsRpcError({
+          message:
+            error instanceof Goat2CommandError || error instanceof Goat2WireError
+              ? error.message
+              : error instanceof Error
+                ? error.message
+                : String(error),
+        }),
+    ),
+  );
+}
+
+interface Goat2ServerSettingsInput {
+  readonly enableCua: boolean;
+  readonly disabledBuiltInSkills: ReadonlyArray<string>;
+  readonly disabledGlobalSkills: ReadonlyArray<string>;
+}
+
+function toV1ServerSettingsInput(hostSettings: HostSettings): Goat2ServerSettingsInput {
+  return {
+    enableCua: hostSettings.computerUseEnabled ?? true,
+    disabledBuiltInSkills: [...hostSettings.disabledBuiltInSkills],
+    disabledGlobalSkills: [...hostSettings.disabledGlobalSkills],
+  };
+}
+
 export const registerGoat2ComputerUseMethods = () => ({
   [GOAT2_COMPUTER_USE_STATES_METHOD]: (wire: Wire) => wire.computerUseStates,
   [GOAT2_SUBSCRIBE_COMPUTER_USE_STATE_METHOD]: (wire: Wire) =>
@@ -364,6 +542,8 @@ export const registerGoat2ComputerUseMethods = () => ({
     stopGoat2ComputerUse(wire, (input ?? {}) as StopGoat2ComputerUseInput),
   [GOAT2_RESUME_COMPUTER_USE_METHOD]: (wire: Wire, input: unknown) =>
     resumeGoat2ComputerUse(wire, (input ?? {}) as ResumeGoat2ComputerUseInput),
+  [WS_METHODS.serverCheckComputerUse]: (wire: Wire) => checkGoat2ComputerUse(wire),
+  [WS_METHODS.computerUseApps]: (wire: Wire) => listGoat2ComputerUseApps(wire),
   [WS_METHODS.computerUseStatusChanges]: (wire: Wire) =>
     Stream.suspend(() => {
       let revision = 0;
@@ -377,6 +557,10 @@ export const registerGoat2ComputerUseMethods = () => ({
     ),
   [WS_METHODS.computerUseResume]: (wire: Wire, input: unknown) =>
     resumeGoat2ComputerUse(wire, (input ?? {}) as ResumeGoat2ComputerUseInput).pipe(Effect.as({})),
+});
+
+export const registerGoat2SkillsMethods = () => ({
+  [GLOBAL_SKILLS_WS_METHODS.globalRescan]: (wire: Wire) => rescanGoat2GlobalSkills(wire),
 });
 
 export const registerGoat2MemoryLibraryMethods = () => ({
@@ -406,6 +590,7 @@ export const goat2Methods: Record<
   registerGoat2Methods(),
   registerGoat2MachineMethods(),
   registerGoat2ComputerUseMethods(),
+  registerGoat2SkillsMethods(),
   registerGoat2MemoryLibraryMethods(),
   registerGoat2UsageMethods(),
   registerGoat2WorkspaceMethods(),
@@ -498,32 +683,76 @@ export const makeGoat2RpcSession = (
         Effect.forkIn(sessionScope),
       );
     }
-    const liveProvidersRef = yield* Ref.make<{
+    const liveConfigStateRef = yield* Ref.make<{
       readonly revision: number;
       readonly providers: ReadonlyArray<ServerProvider>;
       readonly providerHandoff: boolean;
-    }>({ revision: 0, providers: [], providerHandoff: false });
-    const providerUpdates = yield* PubSub.sliding<{
+      readonly settingsInput: Goat2ServerSettingsInput;
+    }>({
+      revision: 0,
+      providers: [],
+      providerHandoff: false,
+      settingsInput: {
+        enableCua: true,
+        disabledBuiltInSkills: [],
+        disabledGlobalSkills: [],
+      },
+    });
+    const configUpdates = yield* PubSub.sliding<{
       readonly revision: number;
-      readonly event: ServerConfigStreamProviderStatusesEvent;
-    }>(16);
+      readonly event:
+        | ServerConfigStreamProviderStatusesEvent
+        | ServerConfigStreamSettingsUpdatedEvent;
+    }>(32);
     const providersStreamStarted = yield* Ref.make(false);
+    const settingsStreamStarted = yield* Ref.make(false);
     const ensureProvidersSubscription = Effect.gen(function* () {
       if (yield* Ref.getAndSet(providersStreamStarted, true)) return;
       yield* getHello.pipe(
         Effect.andThen(
           subscribeGoat2ProviderUpdates(wire).pipe(
             Stream.runForEach(({ event, providerHandoff }) =>
-              Ref.updateAndGet(liveProvidersRef, (current) => ({
+              Ref.updateAndGet(liveConfigStateRef, (current) => ({
+                ...current,
                 revision: current.revision + 1,
                 providers: event.payload.providers,
                 providerHandoff,
               })).pipe(
                 Effect.flatMap((next) =>
-                  PubSub.publish(providerUpdates, { revision: next.revision, event }),
+                  PubSub.publish(configUpdates, { revision: next.revision, event }),
                 ),
               ),
             ),
+          ),
+        ),
+        Effect.catch(() => Effect.void),
+        Effect.forkIn(sessionScope),
+      );
+    });
+    const ensureSettingsSubscription = Effect.gen(function* () {
+      if (yield* Ref.getAndSet(settingsStreamStarted, true)) return;
+      yield* getHello.pipe(
+        Effect.andThen(
+          wire.subscribe({ type: "subscribe_settings" }).pipe(
+            Stream.runForEach((frame) => {
+              if (frame.type !== "settings") return Effect.void;
+              const settingsInput = toV1ServerSettingsInput(frame.settings);
+              const settings = decodeServerSettings(settingsInput);
+              const event: ServerConfigStreamSettingsUpdatedEvent = {
+                version: 1,
+                type: "settingsUpdated",
+                payload: { settings },
+              };
+              return Ref.updateAndGet(liveConfigStateRef, (current) => ({
+                ...current,
+                revision: current.revision + 1,
+                settingsInput,
+              })).pipe(
+                Effect.flatMap((next) =>
+                  PubSub.publish(configUpdates, { revision: next.revision, event }),
+                ),
+              );
+            }),
           ),
         ),
         Effect.catch(() => Effect.void),
@@ -534,6 +763,7 @@ export const makeGoat2RpcSession = (
       options.subscribeProvidersOnConnect ?? options.recordIdentity !== false;
     if (shouldSubscribeProvidersOnConnect) {
       yield* ensureProvidersSubscription;
+      yield* ensureSettingsSubscription;
     }
     if (options.recordIdentity !== false && Option.isSome(identity)) {
       const service = identity.value;
@@ -576,7 +806,7 @@ export const makeGoat2RpcSession = (
       const hostCapabilities = new Set(h.hello.capabilities);
       const attachmentsSupported =
         hostCapabilities.has("attachments") || hostCapabilities.has("http_tunnel");
-      const { revision, providers } = yield* Ref.get(liveProvidersRef);
+      const { revision, providers, settingsInput } = yield* Ref.get(liveConfigStateRef);
       const config = Schema.decodeUnknownSync(ServerConfig)({
         environment: {
           environmentId: h.environmentId,
@@ -584,6 +814,9 @@ export const makeGoat2RpcSession = (
           platform: { os: "linux", arch: "x64" },
           serverVersion: h.hello.hostVersion,
           capabilities: {
+            builtInSkills: [...MESSAGE_NAMED_BUILTIN_SKILLS],
+            devDisciplineSkill: true,
+            inlineMessageContext: true,
             serverResolvedCommandContext: true,
             threadStop: true,
             threadForkWorkspace: true,
@@ -640,13 +873,14 @@ export const makeGoat2RpcSession = (
           otlpMetricsEnabled: false,
           otlpLogsEnabled: false,
         },
-        settings: {},
+        settings: settingsInput,
         threadSnapshotPagination: true,
         threadResumeCompletionMarker: true,
       });
       return { revision, config };
     });
     const initialConfig = initialConfigWithRevision.pipe(Effect.map(({ config }) => config));
+    const sessionState = getHello.pipe(Effect.map((h) => buildGoat2SessionState(h.scopes)));
     const closed = wire.closed.pipe(Effect.mapError(mapError));
     const client = new Proxy(
       {},
@@ -677,11 +911,13 @@ export const makeGoat2RpcSession = (
       client,
       ready,
       initialConfig,
+      sessionState,
       subscribeServerConfig: () =>
         Stream.unwrap(
           Effect.gen(function* () {
-            const subscription = yield* PubSub.subscribe(providerUpdates);
+            const subscription = yield* PubSub.subscribe(configUpdates);
             yield* ensureProvidersSubscription;
+            yield* ensureSettingsSubscription;
             const { revision, config } = yield* initialConfigWithRevision;
             return Stream.concat(
               Stream.succeed({ version: 1 as const, type: "snapshot" as const, config }),

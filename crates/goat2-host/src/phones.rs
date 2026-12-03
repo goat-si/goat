@@ -15,13 +15,24 @@ use std::sync::{Arc, Mutex};
 
 use std::collections::BTreeMap;
 
-use goat2_contracts::{MAX_PHONES, PhoneInvite, PhonePairingOutcome, PhoneRow};
+use goat2_contracts::{
+    AUTH_STANDARD_CLIENT_SCOPES, MAX_PHONE_SCOPES, MAX_PHONES, PhoneInvite, PhonePairingOutcome,
+    PhoneRow, PhoneTrustLevel, valid_scope,
+};
 use goat2_mesh::pen::{
     InviteSecret, PenChannel, Registration, invite_id, invite_psk, pair_link, pair_qr,
 };
 use rand::RngCore as _;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, watch};
+
+/// Default GOAT 1 owner scope list (`AuthStandardClientScopes`) granted to paired owner devices.
+pub fn default_owner_scopes() -> Vec<String> {
+    AUTH_STANDARD_CLIENT_SCOPES
+        .iter()
+        .map(|scope| (*scope).to_owned())
+        .collect()
+}
 
 /// One paired phone as kept on disk.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +47,14 @@ pub struct StoredPhone {
     pub paired_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_seen_at: Option<String>,
+    /// Trust level assigned by this host. Legacy `phones.json` records default to `owner`.
+    #[serde(default)]
+    pub trust_level: PhoneTrustLevel,
+    /// Host-authoritative GOAT 1 scopes granted to this paired device.
+    /// Legacy records omitting this field default to `AUTH_STANDARD_CLIENT_SCOPES`; an explicit
+    /// empty list (`[]`) remains empty and grants zero scopes (fail-closed).
+    #[serde(default = "default_owner_scopes")]
+    pub scopes: Vec<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -560,9 +579,39 @@ impl Phones {
         });
     }
 
+    /// Returns the live trust level and host-authoritative scopes for `(id, noise_pub)`, or `None`
+    /// if the device is not currently listed (unpaired or revoked).
+    pub fn session_grant(
+        &self,
+        id: &str,
+        noise_pub: &str,
+    ) -> Option<(PhoneTrustLevel, Vec<String>)> {
+        let list = self.list.lock().unwrap_or_else(|p| p.into_inner());
+        list.iter()
+            .find(|p| p.id == id && p.noise_pub == noise_pub)
+            .map(|p| (p.trust_level, p.scopes.clone()))
+    }
+
     /// Tests: insert a paired phone directly in memory without a Pen pairing handshake.
     #[cfg(test)]
     pub(crate) fn add_phone_for_test(&self, id: &str, noise_pub: &str) {
+        self.add_phone_with_grant_for_test(
+            id,
+            noise_pub,
+            PhoneTrustLevel::Owner,
+            default_owner_scopes(),
+        );
+    }
+
+    /// Tests: insert a paired phone with an explicit trust level and scope list.
+    #[cfg(test)]
+    pub(crate) fn add_phone_with_grant_for_test(
+        &self,
+        id: &str,
+        noise_pub: &str,
+        trust_level: PhoneTrustLevel,
+        scopes: Vec<String>,
+    ) {
         let mut list = self.list.lock().unwrap_or_else(|p| p.into_inner());
         list.retain(|p| p.id != id);
         list.push(StoredPhone {
@@ -572,6 +621,8 @@ impl Phones {
             platform: "ios".to_owned(),
             paired_at: rfc3339_ms(now_ms()),
             last_seen_at: None,
+            trust_level,
+            scopes,
         });
         drop(list);
         self.list_rev.send_modify(|n| *n = n.wrapping_add(1));
@@ -964,6 +1015,8 @@ impl Phones {
             platform: view.platform,
             paired_at: rfc3339_ms(now_ms()),
             last_seen_at: None,
+            trust_level: PhoneTrustLevel::Owner,
+            scopes: default_owner_scopes(),
         });
         *self.list.lock().unwrap_or_else(|p| p.into_inner()) = next;
         if let Err(e) = self.save() {
@@ -1059,11 +1112,16 @@ fn owner_only(path: &Path) {
 
 /// A stored phone the node would take (service.clients' rules): a refused entry would stop every list send.
 fn valid_stored(p: &StoredPhone) -> bool {
+    let mut seen_scopes = std::collections::BTreeSet::new();
     p.id.len() == 26
         && p.id
             .bytes()
             .all(|c| c.is_ascii_lowercase() || (b'2'..=b'7').contains(&c))
         && goat2_mesh::pen::decode_key32(&p.noise_pub).is_some()
+        && p.scopes.len() <= MAX_PHONE_SCOPES
+        && p.scopes
+            .iter()
+            .all(|scope| valid_scope(scope) && seen_scopes.insert(scope.as_str()))
 }
 
 #[cfg(test)]

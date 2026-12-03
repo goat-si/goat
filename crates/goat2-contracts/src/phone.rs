@@ -251,6 +251,103 @@ fn write_capacity<S: Serializer>(n: &u8, s: S) -> Result<S::Ok, S::Error> {
 
 crate::open_enum! { pub enum PhonePairingOutcome { Accepted => "accepted", Declined => "declined", Expired => "expired", Full => "full", } }
 
+/// Maximum number of scope strings carried on one paired device record or `phone_hello`.
+pub const MAX_PHONE_SCOPES: usize = 64;
+
+/// GOAT 1 `AuthStandardClientScopes` (`packages/contracts/src/auth.ts:182-201`): the default scope
+/// set granted to every owner-paired Pen device (phone, iPad, another Mac's GOAT).
+pub const AUTH_STANDARD_CLIENT_SCOPES: &[&str] = &[
+    "memory:read",
+    "memory:write",
+    "orchestration:read",
+    "orchestration:operate",
+    "settings:write",
+    "providers:manage",
+    "environment:maintain",
+    "preview:operate",
+    "diagnostics:read",
+    "terminal:read",
+    "terminal:operate",
+    "source-control:write",
+    "filesystem:read",
+    "filesystem:write",
+    "relay:read",
+    "access:read",
+    "access:write",
+    "relay:write",
+];
+
+/// Trust level recorded by the host on a paired Pen device.
+///
+/// Today GOAT 2 host only creates `owner` pairings (a person pairing their own phone, iPad, or
+/// Mac); guest/share invites and isolated-bot pairings do not exist in the host pairing flow yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PhoneTrustLevel {
+    #[default]
+    Owner,
+}
+
+/// Scope token syntax (`<domain>:<action>`, 1..=64 ASCII `[a-z0-9:_-]`, containing at least one `:`).
+pub fn valid_scope(s: &str) -> bool {
+    let b = s.as_bytes();
+    (3..=64).contains(&b.len())
+        && b[0].is_ascii_lowercase()
+        && b[b.len() - 1] != b':'
+        && b.contains(&b':')
+        && b.iter().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b':' | b'_' | b'-')
+        })
+}
+
+fn scopes_ok(scopes: &[String]) -> bool {
+    if scopes.len() > MAX_PHONE_SCOPES {
+        return false;
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    scopes
+        .iter()
+        .all(|s| valid_scope(s) && seen.insert(s.as_str()))
+}
+
+pub(crate) fn read_opt_trust_level<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<PhoneTrustLevel>, D::Error> {
+    PhoneTrustLevel::deserialize(d).map(Some)
+}
+
+pub(crate) fn write_opt_trust_level<S: Serializer>(
+    v: &Option<PhoneTrustLevel>,
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    match v {
+        Some(t) => t.serialize(s),
+        None => Err(ser::Error::custom("invalid phone trust level")),
+    }
+}
+
+pub(crate) fn read_opt_scopes<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Vec<String>>, D::Error> {
+    let scopes =
+        Vec::<String>::deserialize(d).map_err(|_| de::Error::custom("invalid phone scope list"))?;
+    if scopes_ok(&scopes) {
+        Ok(Some(scopes))
+    } else {
+        Err(de::Error::custom("invalid phone scope list"))
+    }
+}
+
+pub(crate) fn write_opt_scopes<S: Serializer>(
+    v: &Option<Vec<String>>,
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    match v {
+        Some(scopes) if scopes_ok(scopes) => scopes.serialize(s),
+        _ => Err(ser::Error::custom("invalid phone scope list")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,5 +366,7 @@ mod tests {
         );
         assert!(valid_platform("ios") && !valid_platform("iOS"));
         assert!(valid_qr("goat2-pair:abc") && !valid_qr("a b"));
+        assert!(AUTH_STANDARD_CLIENT_SCOPES.iter().all(|s| valid_scope(s)));
+        assert!(!valid_scope("no-colon") && !valid_scope(":lead") && !valid_scope("trail:"));
     }
 }

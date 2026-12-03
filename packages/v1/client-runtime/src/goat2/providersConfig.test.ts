@@ -413,3 +413,65 @@ it("skips a single malformed entry in a providers frame without crashing or drop
     ]);
   }
 });
+
+it("preserves provider slashCommands, skills, workspaceSnapshots, showInteractionModeToggle, and catalogDigest", () => {
+  const entry: ServerProviderEntry = {
+    ...makeProviderEntry("codex", "codex"),
+    showInteractionModeToggle: true,
+    catalogDigest: "digest-abc-123",
+    probe: {
+      ...makeProviderEntry("codex", "codex").probe,
+      slashCommands: [
+        { name: "compact", description: "Compact conversation", input: { hint: "notes" } },
+      ],
+      skills: [
+        {
+          name: "review-pr",
+          displayName: "Review PR",
+          description: "Reviews pull requests",
+          path: "/skills/review-pr/SKILL.md",
+          scope: "user",
+          enabled: true,
+        },
+      ],
+    },
+    workspaceSnapshots: [
+      {
+        cwd: "/repo/app",
+        checkedAt: "2026-12-03T00:00:00Z",
+        slashCommands: [{ name: "test-all", description: "Run tests" }],
+        skills: [
+          {
+            name: "repo-deploy",
+            path: "/repo/app/.goat/skills/repo-deploy/SKILL.md",
+            scope: "repo",
+            enabled: true,
+          },
+        ],
+      },
+    ],
+  };
+
+  const provider = toV1ServerProvider(entry);
+  expect(provider.showInteractionModeToggle).toBe(true);
+  expect(provider.catalogDigest).toBe("digest-abc-123");
+  expect(provider.slashCommands).toEqual([
+    { name: "compact", description: "Compact conversation", input: { hint: "notes" } },
+  ]);
+  expect(provider.skills).toEqual([
+    expect.objectContaining({
+      name: "review-pr",
+      displayName: "Review PR",
+      path: "/skills/review-pr/SKILL.md",
+      scope: "user",
+      enabled: true,
+    }),
+  ]);
+  expect(provider.workspaceSnapshots).toEqual([
+    expect.objectContaining({
+      cwd: "/repo/app",
+      slashCommands: [{ name: "test-all", description: "Run tests" }],
+      skills: [expect.objectContaining({ name: "repo-deploy", scope: "repo" })],
+    }),
+  ]);
+});

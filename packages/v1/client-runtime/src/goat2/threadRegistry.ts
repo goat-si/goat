@@ -350,6 +350,17 @@ export function getGoat2ProjectRoot(wire: Goat2Wire, projectId: string): string 
   return undefined;
 }
 
+export function listGoat2ProjectRoots(
+  wire: Goat2Wire,
+): ReadonlyArray<{ readonly projectId: string; readonly workspaceRoot: string }> {
+  const roots = wireRegistries.get(wire)?.projectRoots;
+  if (!roots) return [];
+  return Array.from(roots.entries(), ([projectId, workspaceRoot]) => ({
+    projectId,
+    workspaceRoot,
+  }));
+}
+
 export function getGoat2ThreadCwd(wire: Goat2Wire, threadId: string): string | undefined {
   const entry = wireRegistries.get(wire)?.threads.get(threadId);
   if (!entry) return undefined;

@@ -11,6 +11,7 @@ type SubType =
   | "subscribe_inbox"
   | "subscribe_terminal"
   | "subscribe_providers"
+  | "subscribe_settings"
   | "subscribe_usage"
   | "subscribe_memory"
   | "subscribe_storage_cleanup";
@@ -58,6 +59,10 @@ const resolveSubscription = (
     }
     case "subscribe_providers": {
       const entry = subs?.subscribe_providers;
+      return typeof entry === "function" ? entry(frame) : (entry ?? []);
+    }
+    case "subscribe_settings": {
+      const entry = subs?.subscribe_settings;
       return typeof entry === "function" ? entry(frame) : (entry ?? []);
     }
     case "subscribe_usage": {

@@ -9539,6 +9539,13 @@
       ],
       "type": "object"
     },
+    "PhoneTrustLevel": {
+      "description": "Trust level recorded by the host on a paired Pen device.\n\nToday GOAT 2 host only creates `owner` pairings (a person pairing their own phone, iPad, or\nMac); guest/share invites and isolated-bot pairings do not exist in the host pairing flow yet.",
+      "enum": [
+        "owner"
+      ],
+      "type": "string"
+    },
     "PlanId": {
       "description": "A plan id carried by plan and todo TurnItems.",
       "type": "string"
@@ -21168,6 +21175,17 @@
         "phoneId": {
           "pattern": "^[a-z2-7]{26}$",
           "type": "string"
+        },
+        "scopes": {
+          "description": "Host-authoritative GOAT 1 scopes granted to this paired device session.\nAbsent on older hosts (client falls back to legacy scopes); an explicit empty list\ngrants zero scopes (fail-closed).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "trustLevel": {
+          "$ref": "#/$defs/PhoneTrustLevel",
+          "description": "Pairing trust level assigned by this host. Absent on older hosts (absent-only)."
         },
         "type": {
           "const": "phone_hello",

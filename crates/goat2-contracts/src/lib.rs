@@ -123,7 +123,10 @@ pub use memory_sync::*;
 pub use model::*;
 pub use panel::*;
 pub use peer::*;
-pub use phone::{MAX_PHONES, PhoneCapacity, PhoneInvite, PhonePairingOutcome, PhoneRow};
+pub use phone::{
+    AUTH_STANDARD_CLIENT_SCOPES, MAX_PHONE_SCOPES, MAX_PHONES, PhoneCapacity, PhoneInvite,
+    PhonePairingOutcome, PhoneRow, PhoneTrustLevel, valid_scope,
+};
 pub use probe::*;
 pub use project::*;
 pub use project_clone::*;

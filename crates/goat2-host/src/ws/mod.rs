@@ -874,7 +874,9 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             }
                             _ => None,
                         };
-                        if phone.is_some() && !phone::phone_frame_allowed(&frame) {
+                        if let Some(ref p) = phone
+                            && !p.frame_allowed(&frame)
+                        {
                             let sub_id = value.get("subId").and_then(Value::as_str).map(str::to_owned);
                             phone::deny_frame(&tx, &frame, req_id, sub_id);
                             continue;

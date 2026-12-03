@@ -421,6 +421,7 @@ export type * from "./PhoneCapacity.ts";
 export type * from "./PhoneInvite.ts";
 export type * from "./PhonePairingOutcome.ts";
 export type * from "./PhoneRow.ts";
+export type * from "./PhoneTrustLevel.ts";
 export type * from "./PlacementAdmitRefusal.ts";
 export type * from "./PlacementAnswer.ts";
 export type * from "./PlacementFencedRefusal.ts";

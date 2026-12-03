@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use goat2_contracts::{ClientFrame, CommandValue, HostFrame, limits};
+use goat2_contracts::{ClientFrame, CommandError, CommandValue, HostFrame, ThreadId, limits};
 use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -52,6 +52,41 @@ fn send(tx: &Tx, frame: HostFrame) {
     }
 }
 
+/// Enforces fail-closed thread worktree resolution (commit 6f7dd55) for thread-scoped workspace
+/// reads so a preparing, failed, or missing worktree thread never reads or mints assets from the
+/// project's main checkout. Blocking: run inside `spawn_blocking`.
+fn check_thread_read_cwd(
+    host: &dyn WsHost,
+    thread_id: Option<&ThreadId>,
+    cwd: &str,
+) -> Result<(), Box<CommandError>> {
+    let Some(tid) = thread_id else {
+        return Ok(());
+    };
+    let Some(card) = host.store().card(tid) else {
+        return Err(Box::new(command_error(
+            Reason::ThreadNotFound,
+            "This thread is not on this machine (it may run on another one); open it there to use files, terminal and Git",
+        )));
+    };
+    let resolved = crate::worktree::wiring::resolve_existing_thread_cwd(&card)
+        .map_err(|err| Box::new(command_error(Reason::NotAvailable, err.to_string())))?;
+    let is_worktree = card.workspace.as_ref().is_some_and(|w| {
+        w.mode == goat2_contracts::ThreadEnvMode::Worktree
+            || w.worktree_path
+                .as_deref()
+                .is_some_and(|p| !p.trim().is_empty())
+    });
+    if is_worktree && !super::file_io::known_workspace(cwd, &[std::path::PathBuf::from(&resolved)])
+    {
+        return Err(Box::new(command_error(
+            Reason::NotAllowed,
+            "cwd does not belong to the specified thread",
+        )));
+    }
+    Ok(())
+}
+
 /// Handles a workspace frame; any other frame comes back untouched.
 pub(crate) fn handle(
     frame: ClientFrame,
@@ -95,12 +130,18 @@ pub(crate) fn handle(
             req_id,
             cwd,
             directory_path,
+            thread_id,
             ..
         } => {
-            let (service, tx) = (host.files(), tx.clone());
+            let (service, tx, host) = (host.files(), tx.clone(), host.clone());
             tokio::spawn(async move {
-                let listed =
-                    tokio::task::spawn_blocking(move || service.list(&cwd, &directory_path)).await;
+                let listed = tokio::task::spawn_blocking(move || {
+                    check_thread_read_cwd(host.as_ref(), thread_id.as_ref(), &cwd)?;
+                    service
+                        .list(&cwd, &directory_path)
+                        .map_err(|e| Box::new(e.to_command_error()))
+                })
+                .await;
                 send(
                     &tx,
                     match listed {
@@ -111,7 +152,7 @@ pub(crate) fn handle(
                                 ..Default::default()
                             },
                         ),
-                        Ok(Err(e)) => HostFrame::command_err(req_id, e.to_command_error()),
+                        Ok(Err(e)) => HostFrame::command_err(req_id, *e),
                         Err(e) => HostFrame::command_err(
                             req_id,
                             command_error(Reason::Internal, e.to_string()),
@@ -129,6 +170,7 @@ pub(crate) fn handle(
             relative_path,
             allow_missing,
             range,
+            thread_id,
             ..
         } => {
             let (internal, tx, host) = (host.files_internal_dir(), tx.clone(), host.clone());
@@ -153,6 +195,7 @@ pub(crate) fn handle(
                     return;
                 };
                 let read = tokio::task::spawn_blocking(move || {
+                    check_thread_read_cwd(host.as_ref(), thread_id.as_ref(), cwd.as_str())?;
                     super::file_io::read(
                         cwd.as_str(),
                         &relative_path,
@@ -161,6 +204,7 @@ pub(crate) fn handle(
                         internal.as_deref(),
                         budget,
                     )
+                    .map_err(|failure| Box::new(failure.to_command_error()))
                 })
                 .await;
                 send(
@@ -173,9 +217,7 @@ pub(crate) fn handle(
                                 ..Default::default()
                             },
                         ),
-                        Ok(Err(failure)) => {
-                            HostFrame::command_err(req_id, failure.to_command_error())
-                        }
+                        Ok(Err(e)) => HostFrame::command_err(req_id, *e),
                         Err(_) => HostFrame::command_err(
                             req_id,
                             command_error(Reason::Internal, "the file read did not finish"),
@@ -192,6 +234,7 @@ pub(crate) fn handle(
             req_id,
             cwd,
             relative_path,
+            thread_id,
             ..
         } => {
             let (tx, host) = (tx.clone(), host.clone());
@@ -217,19 +260,25 @@ pub(crate) fn handle(
                 };
                 let internal = host.files_internal_dir();
                 let minted = tokio::task::spawn_blocking(move || {
+                    check_thread_read_cwd(host.as_ref(), thread_id.as_ref(), cwd.as_str())?;
                     // Resolved here for the v1 reason a refusal carries; mint resolves again with the
                     // same rules but keeps only "outside", so both checks stay.
                     super::file_io::resolve_asset_file(
                         cwd.as_str(),
                         &relative_path,
                         internal.as_deref(),
-                    )?;
+                    )
+                    .map_err(|failure| Box::new(failure.to_command_error()))?;
                     assets
                         .mint(crate::assets::AssetSource::WorkspaceFile {
                             cwd: cwd.as_str().to_owned(),
                             relative_path,
                         })
-                        .map_err(|_| super::file_io::FileFailure::OperationFailed)
+                        .map_err(|_| {
+                            Box::new(
+                                super::file_io::FileFailure::OperationFailed.to_command_error(),
+                            )
+                        })
                 })
                 .await;
                 send(
@@ -242,9 +291,7 @@ pub(crate) fn handle(
                                 ..Default::default()
                             },
                         ),
-                        Ok(Err(failure)) => {
-                            HostFrame::command_err(req_id, failure.to_command_error())
-                        }
+                        Ok(Err(e)) => HostFrame::command_err(req_id, *e),
                         Err(_) => HostFrame::command_err(
                             req_id,
                             command_error(Reason::Internal, "the asset URL did not finish"),
@@ -290,7 +337,12 @@ pub(crate) fn handle(
         // Workspace search (lane P3-F; v1 projects.searchEntries / searchContents): reads, reserved
         // like workspace_read_file and answered afresh, on a blocking thread. The host's data folder
         // is left out as for MCP workspace.search. Names come from the workspace's kept index.
-        ClientFrame::WorkspaceSearchEntries { req_id, input, .. } => {
+        ClientFrame::WorkspaceSearchEntries {
+            req_id,
+            input,
+            thread_id,
+            ..
+        } => {
             let (service, internal, tx, host) = (
                 host.files(),
                 host.files_internal_dir(),
@@ -305,7 +357,10 @@ pub(crate) fn handle(
                     return;
                 }
                 let found = tokio::task::spawn_blocking(move || {
-                    service.search_entries_indexed(&input, internal.as_deref())
+                    check_thread_read_cwd(host.as_ref(), thread_id.as_ref(), input.cwd.as_str())?;
+                    service
+                        .search_entries_indexed(&input, internal.as_deref())
+                        .map_err(|failure| Box::new(failure.to_command_error()))
                 })
                 .await;
                 send(
@@ -318,9 +373,7 @@ pub(crate) fn handle(
                                 ..Default::default()
                             },
                         ),
-                        Ok(Err(failure)) => {
-                            HostFrame::command_err(req_id, failure.to_command_error())
-                        }
+                        Ok(Err(e)) => HostFrame::command_err(req_id, *e),
                         Err(e) => HostFrame::command_err(
                             req_id,
                             command_error(Reason::Internal, e.to_string()),
@@ -330,7 +383,12 @@ pub(crate) fn handle(
             });
             None
         }
-        ClientFrame::WorkspaceSearchContents { req_id, input, .. } => {
+        ClientFrame::WorkspaceSearchContents {
+            req_id,
+            input,
+            thread_id,
+            ..
+        } => {
             let (service, internal, tx, host) = (
                 host.files(),
                 host.files_internal_dir(),
@@ -345,7 +403,10 @@ pub(crate) fn handle(
                     return;
                 }
                 let found = tokio::task::spawn_blocking(move || {
-                    service.search_contents_excluding(&input, internal.as_deref())
+                    check_thread_read_cwd(host.as_ref(), thread_id.as_ref(), input.cwd.as_str())?;
+                    service
+                        .search_contents_excluding(&input, internal.as_deref())
+                        .map_err(|failure| Box::new(failure.to_command_error()))
                 })
                 .await;
                 send(
@@ -358,9 +419,7 @@ pub(crate) fn handle(
                                 ..Default::default()
                             },
                         ),
-                        Ok(Err(failure)) => {
-                            HostFrame::command_err(req_id, failure.to_command_error())
-                        }
+                        Ok(Err(e)) => HostFrame::command_err(req_id, *e),
                         Err(e) => HostFrame::command_err(
                             req_id,
                             command_error(Reason::Internal, e.to_string()),

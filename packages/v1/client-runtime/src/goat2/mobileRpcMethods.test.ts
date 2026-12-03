@@ -1,11 +1,19 @@
 import {
+  AuthFilesystemReadScope,
+  AuthFilesystemWriteScope,
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  AuthSettingsWriteScope,
+  AuthStandardClientScopes,
   CommandId,
   EnvironmentId,
+  GLOBAL_SKILLS_WS_METHODS,
   ProjectId,
   SecretProviderId,
   ThreadId,
   TurnItemId,
   WS_METHODS,
+  sessionGrantsScope,
 } from "@goat/contracts";
 import type { ProviderCapabilities, ServerProviderEntry } from "@goat2/contracts-rs";
 import * as Deferred from "effect/Deferred";
@@ -203,7 +211,12 @@ describe("GOAT 2 mobile RPC methods", () => {
       expect.arrayContaining([
         expect.objectContaining({ type: "create_attachment_upload_url" }),
         expect.objectContaining({ type: "create_asset_url", threadId: "t-1", attachmentId: "att-1" }),
-        expect.objectContaining({ type: "workspace_asset_url", cwd: "/repo", relativePath: "img/photo.png" }),
+        expect.objectContaining({
+          type: "workspace_asset_url",
+          cwd: "/repo",
+          relativePath: "img/photo.png",
+          threadId: "t-1",
+        }),
         expect.objectContaining({ type: "workspace_asset_url", cwd: "/repo", relativePath: "img/draft.png" }),
       ]),
     );
@@ -671,5 +684,329 @@ describe("GOAT 2 mobile RPC methods", () => {
     expect(withAttachments.environment.capabilities.attachmentUploads).toBe(true);
     expect(withAttachments.environment.capabilities.fileAttachments).toBeDefined();
     expect(withAttachments.environment.capabilities.goatBotAttachments).toBe(true);
+  });
+
+  it("exposes composer capabilities, live settings updates, CUA/skills reads, and clamped PR list/filter RPCs", async () => {
+    const result = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            command: (frame) => {
+              if (frame.type === "create_project") {
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: {
+                    projectCreated: {
+                      ...SAMPLE_PROJECT,
+                      id: "proj-1",
+                      title: "App",
+                      workspaceRoot: "/repo/app",
+                    },
+                  },
+                };
+              }
+              if (frame.type === "computer_use_permissions") {
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: {
+                    computerUsePermissions: {
+                      platform: "macos",
+                      state: "ready",
+                      accessibility: "granted",
+                      screenRecording: "granted",
+                      nextStep: null,
+                      panes: {
+                        accessibility: {
+                          url: "x-apple.systempreferences:accessibility",
+                          name: "Accessibility",
+                        },
+                        screenRecording: {
+                          url: "x-apple.systempreferences:screen",
+                          name: "Screen Recording",
+                        },
+                      },
+                      checkedAt: 1_700_000_000_000,
+                      enabled: true,
+                    },
+                  },
+                };
+              }
+              if (frame.type === "list_desktop_apps") {
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: {
+                    desktopApps: {
+                      platform: "macos",
+                      computerUseEnabled: true,
+                      windowTitlesAvailable: true,
+                      apps: [
+                        {
+                          id: "com.apple.Safari",
+                          name: "Safari",
+                          running: true,
+                          frontmost: true,
+                          installed: true,
+                          alwaysAllowed: false,
+                        },
+                      ],
+                    },
+                  },
+                };
+              }
+              if (frame.type === "rescan_global_skills") {
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: {
+                    globalSkills: {
+                      globalSkillsDir: "/Users/jun/.goat/skills",
+                      skills: [
+                        {
+                          name: "goat:deploy",
+                          displayName: "Deploy",
+                          description: "Deploy workflow",
+                          path: "/Users/jun/.goat/skills/deploy/SKILL.md",
+                          scope: "goat",
+                          enabled: true,
+                        },
+                      ],
+                    },
+                  },
+                };
+              }
+              if (frame.type === "pull_request_list") {
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: {
+                    pullRequestList: {
+                      scopeId: "scope-1",
+                      host: "github.com",
+                      repository: "acme/app",
+                      items: [
+                        {
+                          host: "github.com",
+                          repository: "acme/app",
+                          number: 42,
+                          url: "https://github.com/acme/app/pull/42",
+                          state: "open",
+                          title: "Fix mobile composer",
+                          headBranch: "feat/composer",
+                          baseBranch: "main",
+                          isDraft: false,
+                          updatedAt: "2026-12-03T12:00:00Z",
+                          syncedAt: "2026-12-03T12:00:00Z",
+                          author: { login: "alice", name: "Alice", avatarUrl: null },
+                        },
+                      ],
+                      truncated: false,
+                      continues: false,
+                    },
+                  },
+                };
+              }
+              return { type: "command_result", ok: true };
+            },
+          });
+          const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, {
+            recordIdentity: false,
+            subscribeProvidersOnConnect: true,
+          });
+          yield* session.ready;
+
+          // Populate project root in threadRegistry via public project mutation RPC.
+          yield* session.client[WS_METHODS.projectsMutate]({
+            type: "project.create",
+            commandId: CommandId.make("cid-open-proj"),
+            projectId: ProjectId.make("proj-1"),
+            title: "App",
+            workspaceRoot: "/repo/app",
+          });
+
+          // Subscribe server config and push a live HostFrame::Settings turning computerUseEnabled off.
+          const configEventsFiber = yield* session.subscribeServerConfig().pipe(
+            Stream.take(2),
+            Stream.runCollect,
+            Effect.forkChild,
+          );
+          for (let i = 0; i < 50 && !host.sent.some((f) => f.type === "subscribe_settings"); i++) {
+            yield* Effect.yieldNow;
+          }
+          const settingsSub = host.sent.find((f) => f.type === "subscribe_settings");
+          if (!settingsSub || settingsSub.type !== "subscribe_settings") {
+            return yield* Effect.fail(new Error("Expected subscribe_settings frame on session connect"));
+          }
+          const initialConfig = yield* session.client[WS_METHODS.serverGetConfig]({});
+          host.push({
+            type: "settings",
+            subId: settingsSub.subId,
+            settings: {
+              goatBotAlerts: "needs_you",
+              newWorktreesStartFromOrigin: true,
+              textGenerationModelSelection: { instanceId: "codex", model: "gpt-6-luna" },
+              threadTitleInstructions: "",
+              disabledGlobalSkills: ["goat:old"],
+              agentToolListing: "core",
+              enableAgentThemeWrites: false,
+              disabledBuiltInSkills: ["goat-docs"],
+              mcpServers: {},
+              storageCleanup: {
+                keepSnapshotsDays: 14,
+                keepWorktreesDays: 14,
+                keepCompletedRunsDays: 30,
+              },
+              snoozePresets: [],
+              snoozeLimitedThreads: false,
+              autoResumeLimitedThreads: false,
+              keepAwakeWhileAgentsWork: true,
+              computerUseEnabled: false,
+            },
+          });
+          const configEvents = Array.from(yield* Fiber.join(configEventsFiber));
+          const updatedConfig = yield* session.client[WS_METHODS.serverGetConfig]({});
+
+          const cuaStatus = yield* session.client[WS_METHODS.serverCheckComputerUse]({});
+          const cuaApps = yield* session.client[WS_METHODS.computerUseApps]({});
+          const globalSkills = yield* session.client[GLOBAL_SKILLS_WS_METHODS.globalRescan]({});
+          const prList = yield* session.client[WS_METHODS.pullRequestsList]({
+            state: "all",
+            limit: 200,
+          });
+          const prFilters = yield* session.client[WS_METHODS.pullRequestsFilterOptions]({
+            kind: "references",
+            projectId: ProjectId.make("proj-1"),
+          });
+
+          return {
+            initialConfig,
+            updatedConfig,
+            configEvents,
+            cuaStatus,
+            cuaApps,
+            globalSkills,
+            prList,
+            prFilters,
+            sent: host.sent,
+          };
+        }),
+      ),
+    );
+
+    expect(result.initialConfig.environment.capabilities.builtInSkills).toEqual([
+      "goat-discipline",
+      "goat-docs",
+    ]);
+    expect(result.initialConfig.environment.capabilities.devDisciplineSkill).toBe(true);
+    expect(result.initialConfig.environment.capabilities.inlineMessageContext).toBe(true);
+    expect(result.initialConfig.settings.enableCua).toBe(true);
+
+    expect(result.configEvents.map((e) => e.type)).toEqual(["snapshot", "settingsUpdated"]);
+    expect(result.updatedConfig.settings.enableCua).toBe(false);
+    expect(result.updatedConfig.settings.disabledBuiltInSkills).toEqual(["goat-docs"]);
+    expect(result.updatedConfig.settings.disabledGlobalSkills).toEqual(["goat:old"]);
+
+    expect(result.cuaStatus).toMatchObject({
+      platform: "darwin",
+      running: true,
+      tools: "available",
+    });
+    expect(result.cuaApps.apps).toEqual([{ id: "com.apple.Safari", name: "Safari" }]);
+    expect(result.globalSkills).toEqual({
+      globalSkillsDir: "/Users/jun/.goat/skills",
+      skills: [
+        expect.objectContaining({
+          name: "goat:deploy",
+          displayName: "Deploy",
+          scope: "goat",
+          enabled: true,
+        }),
+      ],
+    });
+
+    const prListFrame = result.sent.find((f) => f.type === "pull_request_list");
+    expect(prListFrame).toMatchObject({
+      type: "pull_request_list",
+      cwd: "/repo/app",
+      limit: 50,
+    });
+    expect(result.prList.entries).toHaveLength(1);
+    expect(result.prList.entries[0]).toMatchObject({
+      projectId: "proj-1",
+      repository: "acme/app",
+      number: 42,
+      title: "Fix mobile composer",
+    });
+    expect(result.prFilters.references).toEqual([
+      {
+        reference: "#42",
+        kind: "change-request",
+        number: 42,
+        title: "Fix mobile composer",
+        state: "open",
+      },
+    ]);
+    expect(result.prFilters.authors).toEqual([{ login: "alice", name: "Alice", avatarUrl: null }]);
+  });
+
+  it("derives sessionState from host-announced phone_hello scopes and falls back only for legacy hosts", async () => {
+    const check = (hello: unknown) =>
+      run(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const host = makeHostDouble({ hello });
+            const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, {
+              recordIdentity: false,
+              subscribeProvidersOnConnect: false,
+            });
+            yield* session.ready;
+            if (!session.sessionState) {
+              return yield* Effect.fail(new Error("Expected session.sessionState on GOAT 2 Pen session"));
+            }
+            return yield* session.sessionState;
+          }),
+        ),
+      );
+
+    const baseHello = {
+      type: "phone_hello",
+      hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities: [], hostVersion: "test" },
+      environmentId: "machine",
+      label: "Machine",
+      phoneId: "abcdefghijklmnopqrstuvwxyz",
+    };
+
+    const ownerState = await check({
+      ...baseHello,
+      trustLevel: "owner",
+      scopes: [...AuthStandardClientScopes, "future:unknown-scope"],
+    });
+    expect(ownerState.authenticated).toBe(true);
+    expect(sessionGrantsScope(ownerState, AuthSettingsWriteScope)).toBe(true);
+    expect(sessionGrantsScope(ownerState, AuthFilesystemWriteScope)).toBe(true);
+    expect(sessionGrantsScope(ownerState, AuthFilesystemReadScope)).toBe(true);
+
+    const narrowState = await check({
+      ...baseHello,
+      trustLevel: "owner",
+      scopes: [AuthOrchestrationReadScope],
+    });
+    expect(sessionGrantsScope(narrowState, AuthOrchestrationReadScope)).toBe(true);
+    expect(sessionGrantsScope(narrowState, AuthOrchestrationOperateScope)).toBe(false);
+    expect(sessionGrantsScope(narrowState, AuthFilesystemReadScope)).toBe(false);
+
+    const emptyState = await check({
+      ...baseHello,
+      trustLevel: "owner",
+      scopes: [],
+    });
+    expect(sessionGrantsScope(emptyState, AuthOrchestrationReadScope)).toBe(false);
+
+    const legacyState = await check(baseHello);
+    expect(sessionGrantsScope(legacyState, AuthOrchestrationReadScope)).toBe(true);
+    expect(sessionGrantsScope(legacyState, AuthFilesystemReadScope)).toBe(true);
+    expect(sessionGrantsScope(legacyState, AuthSettingsWriteScope)).toBe(false);
   });
 });

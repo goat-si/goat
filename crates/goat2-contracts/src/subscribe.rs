@@ -6238,6 +6238,28 @@ pub enum HostFrame {
         )]
         #[schemars(regex(pattern = r"^[a-z2-7]{26}$"))]
         phone_id: String,
+        /// Pairing trust level assigned by this host. Absent on older hosts (absent-only).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::phone::read_opt_trust_level",
+            serialize_with = "crate::phone::write_opt_trust_level"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::PhoneTrustLevel")]
+        trust_level: Option<crate::PhoneTrustLevel>,
+        /// Host-authoritative GOAT 1 scopes granted to this paired device session.
+        /// Absent on older hosts (client falls back to legacy scopes); an explicit empty list
+        /// grants zero scopes (fail-closed).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::phone::read_opt_scopes",
+            serialize_with = "crate::phone::write_opt_scopes"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "Vec<String>")]
+        scopes: Option<Vec<String>>,
     },
     /// Drop everything held for this thread; replay from the latest checkpoint follows.
     ThreadReset {

@@ -324,6 +324,20 @@ pub(super) struct PhoneSession {
 }
 
 impl PhoneSession {
+    /// Live membership, gate, and host-authoritative scope check.
+    pub(super) fn frame_allowed(&self, frame: &ClientFrame) -> bool {
+        if *self.gate.borrow() {
+            return false;
+        }
+        let Some((_trust_level, scopes)) = self
+            .phones
+            .session_grant(&self.client.id, &self.client.noise_pub)
+        else {
+            return false;
+        };
+        phone_frame_allowed_for_scopes(frame, &scopes)
+    }
+
     /// Synchronous membership and gate check so a frame racing with revocation or Pen session end
     /// can never execute (even if the socket arm wins a `tokio::select!` poll).
     pub(super) fn is_still_active(&self) -> bool {
@@ -415,6 +429,11 @@ async fn phone_connection(
         let _ = tokio::time::timeout(Duration::from_secs(1), socket.close()).await;
         return;
     };
+    let Some((trust_level, scopes)) = app.phones.session_grant(&client.id, &client.noise_pub)
+    else {
+        let _ = tokio::time::timeout(Duration::from_secs(1), socket.close()).await;
+        return;
+    };
     let mut session = PhoneSession {
         client: client.clone(),
         phones: app.phones.clone(),
@@ -427,6 +446,8 @@ async fn phone_connection(
         environment_id,
         label,
         phone_id: client.id.clone(),
+        trust_level: Some(trust_level),
+        scopes: Some(scopes),
     };
     let Ok(hello_text) = serde_json::to_string(&hello) else {
         tracing::error!(phone = %client.id, "phone_hello failed to serialize; closing stream");
@@ -754,26 +775,34 @@ async fn phone_voice_transcribe(
     }
 }
 
-/// Exhaustive allow/deny policy for every [ClientFrame] variant on a phone WebSocket connection.
+/// Scope/policy requirement for one [ClientFrame] on a Pen phone/device WebSocket connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhoneFramePolicy {
+    /// Connection-level protocol control (`pong`, `unsubscribe`) allowed for any live pairing.
+    SessionControl,
+    /// Requires this GOAT 1 scope (`AuthEnvironmentScope`) in the pairing record's scopes.
+    Scope(&'static str),
+    /// Strictly local-UI-only by explicit product or security decision (never allowed over Pen).
+    LocalUiOnly,
+}
+
+/// Exhaustive frame -> required scope / policy mapping for every [ClientFrame] variant.
 ///
 /// Intentionally has NO wildcard arm so any newly added [ClientFrame] requires an explicit
-/// security decision before it can compile.
-pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
+/// authorization decision before it can compile. Matches GOAT 1 `RpcAuthorization.ts` for all
+/// scope-gated operations while preserving Verdict 49 and explicit local-UI-only boundaries.
+pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
     match frame {
-        // The optional machine on these reads uses the bound-peer route. Resync is scoped to
-        // the already-authorized subscription. These writes have the same phone policy as their
-        // local equivalents; peer-side authorization still applies.
+        // Protocol housekeeping allowed for any authenticated Pen session.
+        ClientFrame::Pong { .. } | ClientFrame::Unsubscribe { .. } => {
+            PhoneFramePolicy::SessionControl
+        }
+
+        // orchestration:read (includes remote-thread reads routed to bound peers)
         ClientFrame::SubscribeThread { .. }
         | ClientFrame::ReadPage { .. }
         | ClientFrame::ResyncItem { .. }
-        | ClientFrame::SendInput { .. }
-        | ClientFrame::StartThread { .. }
-        | ClientFrame::StopThread { .. }
-        | ClientFrame::ResolveRequest { .. } => true,
-        // Allowed: mobile workspace, thread, chat, inbox, diff, terminal, search, project, bot, PR,
-        // fleet summary/interest, memory read/write/search/forget, and usage ledger
-        ClientFrame::SubscribeCards { .. }
-        | ClientFrame::Unsubscribe { .. }
+        | ClientFrame::SubscribeCards { .. }
         | ClientFrame::SubscribeProjects { .. }
         | ClientFrame::SubscribeInbox { .. }
         | ClientFrame::SubscribeAttention { .. }
@@ -786,18 +815,29 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::GetMachineNewThreadOptions { .. }
         | ClientFrame::SetMachineInterest { .. }
         | ClientFrame::SubscribeSettings { .. }
-        | ClientFrame::SubscribeMemory { .. }
-        | ClientFrame::MemoryListFiles { .. }
-        | ClientFrame::MemoryReadFile { .. }
-        | ClientFrame::MemoryWriteFile { .. }
-        | ClientFrame::MemorySearch { .. }
-        | ClientFrame::MemoryForget { .. }
-        | ClientFrame::MemoryRemoveFile { .. }
-        | ClientFrame::MemoryListHistoryRuns { .. }
-        | ClientFrame::MemoryEffectivePrompt { .. }
-        | ClientFrame::SubscribeUsage { .. }
-        | ClientFrame::QueryUsage { .. }
-        | ClientFrame::Pong { .. }
+        | ClientFrame::ComputerUsePermissions { .. }
+        | ClientFrame::ListComputerUseApps { .. }
+        | ClientFrame::ListDesktopApps { .. }
+        | ClientFrame::GetTurnItem { .. }
+        | ClientFrame::VcsDiff { .. }
+        | ClientFrame::VcsPatch { .. }
+        | ClientFrame::ListRefs { .. }
+        | ClientFrame::GitStatus { .. }
+        | ClientFrame::ForgeProviders { .. }
+        | ClientFrame::PullRequestList { .. }
+        | ClientFrame::PullRequestGet { .. }
+        | ClientFrame::ThreadPullRequest { .. }
+        | ClientFrame::SubscribePullRequest { .. }
+        | ClientFrame::SearchThreads { .. }
+        | ClientFrame::ListWorktrees { .. }
+        | ClientFrame::GetThreadWorkspaceStatus { .. }
+        | ClientFrame::ListScheduledTasks { .. } => PhoneFramePolicy::Scope("orchestration:read"),
+
+        // orchestration:operate (includes remote-thread writes routed to bound peers)
+        ClientFrame::SendInput { .. }
+        | ClientFrame::StartThread { .. }
+        | ClientFrame::StopThread { .. }
+        | ClientFrame::ResolveRequest { .. }
         | ClientFrame::StopAgents { .. }
         | ClientFrame::ResumeQueue { .. }
         | ClientFrame::RetryThread { .. }
@@ -831,41 +871,10 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::ReorderQueued { .. }
         | ClientFrame::PromoteToSteer { .. }
         | ClientFrame::MarkRead { .. }
-        | ClientFrame::GetTurnItem { .. }
         | ClientFrame::CreateBot { .. }
         | ClientFrame::UpdateBot { .. }
         | ClientFrame::ArchiveBot { .. }
         | ClientFrame::RestoreBot { .. }
-        | ClientFrame::ListBotNotes { .. }
-        | ClientFrame::WriteBotNotes { .. }
-        | ClientFrame::VcsDiff { .. }
-        | ClientFrame::VcsPatch { .. }
-        | ClientFrame::ListRefs { .. }
-        | ClientFrame::GitStatus { .. }
-        | ClientFrame::GitRunAction { .. }
-        | ClientFrame::ForgeProviders { .. }
-        | ClientFrame::PullRequestGet { .. }
-        | ClientFrame::ThreadPullRequest { .. }
-        | ClientFrame::SubscribePullRequest { .. }
-        | ClientFrame::SearchThreads { .. }
-        | ClientFrame::TerminalOpen { .. }
-        | ClientFrame::TerminalOpenTui { .. }
-        | ClientFrame::TerminalList { .. }
-        | ClientFrame::TerminalClose { .. }
-        | ClientFrame::TerminalClear { .. }
-        | ClientFrame::TerminalRestart { .. }
-        | ClientFrame::SubscribeTerminal { .. }
-        | ClientFrame::TerminalInput { .. }
-        | ClientFrame::TerminalResize { .. }
-        | ClientFrame::WorkspaceListEntries { .. }
-        | ClientFrame::BrowseDirectory { .. }
-        | ClientFrame::WorkspaceReadFile { .. }
-        | ClientFrame::WorkspaceWriteFile { .. }
-        | ClientFrame::WorkspaceAssetUrl { .. }
-        | ClientFrame::WorkspaceGitStatus { .. }
-        | ClientFrame::WorkspaceSearchEntries { .. }
-        | ClientFrame::WorkspaceSearchContents { .. }
-        | ClientFrame::SubscribeWorkspace { .. }
         | ClientFrame::CreateAssetUrl { .. }
         | ClientFrame::CreateAttachmentUploadUrl { .. }
         | ClientFrame::AnswerSecretRequest { .. }
@@ -873,26 +882,16 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::UpdateProject { .. }
         | ClientFrame::DeleteProject { .. }
         | ClientFrame::OpenProjectFolder { .. }
-        | ClientFrame::ListWorktrees { .. }
         | ClientFrame::RemoveWorktree { .. }
-        | ClientFrame::GetThreadWorkspaceStatus { .. }
         | ClientFrame::RestoreThreadWorkspace { .. }
         | ClientFrame::McpAppRequest { .. }
-        | ClientFrame::ListScheduledTasks { .. }
         | ClientFrame::RunScheduledTask { .. }
         // Allowed: emergency computer-use stop from a paired phone (resume stays desktop-only)
-        | ClientFrame::StopComputerUse { .. }
-        // Allowed for owner-paired devices (v1 AuthStandardClientScopes -> AuthSettingsWriteScope
-        // `"settings:write"`, plus AuthProvidersManageScope `"providers:manage"` for provider
-        // instances; apps/server/src/auth/RpcAuthorization.ts:157,401-409 @ 916b5ccc1b2).
-        // Below-owner trust levels (unlisted/revoked pairings) fail closed at Pen delivery;
-        // MCP agents remain refused.
-        | ClientFrame::ImportFromDev { .. }
-        | ClientFrame::DismissDevImportOffer { .. } => true,
+        | ClientFrame::StopComputerUse { .. } => PhoneFramePolicy::Scope("orchestration:operate"),
 
-        // Allowed on phone socket ONLY when toggling `enabled` and leaving every other mutable
-        // field omitted. Destructure every field explicitly (no `..`) so any newly added field
-        // requires an explicit security decision before compiling.
+        // Verdict 49: allowed on phone socket ONLY when toggling `enabled` and leaving every other
+        // mutable field omitted. Destructure every field explicitly (no `..`) so any newly added
+        // field requires an explicit security decision before compiling.
         ClientFrame::UpdateScheduledTask {
             req_id: _,
             client_request_id: _,
@@ -905,39 +904,94 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
             bound_thread_id,
             fresh_session,
         } => {
-            enabled.is_some()
+            if enabled.is_some()
                 && title.is_none()
                 && prompt.is_none()
                 && schedule.is_none()
                 && notification_policy.is_none()
                 && bound_thread_id.is_none()
                 && fresh_session.is_none()
+            {
+                PhoneFramePolicy::Scope("orchestration:operate")
+            } else {
+                PhoneFramePolicy::LocalUiOnly
+            }
         }
 
-        // Denied: desktop screen relay
+        // diagnostics:read
+        ClientFrame::SubscribeUsage { .. } | ClientFrame::QueryUsage { .. } => {
+            PhoneFramePolicy::Scope("diagnostics:read")
+        }
+
+        // filesystem:read / filesystem:write
+        ClientFrame::WorkspaceListEntries { .. }
+        | ClientFrame::BrowseDirectory { .. }
+        | ClientFrame::WorkspaceReadFile { .. }
+        | ClientFrame::WorkspaceAssetUrl { .. }
+        | ClientFrame::WorkspaceGitStatus { .. }
+        | ClientFrame::WorkspaceSearchEntries { .. }
+        | ClientFrame::WorkspaceSearchContents { .. }
+        | ClientFrame::SubscribeWorkspace { .. } => PhoneFramePolicy::Scope("filesystem:read"),
+        ClientFrame::WorkspaceWriteFile { .. } => PhoneFramePolicy::Scope("filesystem:write"),
+
+        // terminal:read / terminal:operate
+        ClientFrame::TerminalList { .. } | ClientFrame::SubscribeTerminal { .. } => {
+            PhoneFramePolicy::Scope("terminal:read")
+        }
+        ClientFrame::TerminalOpen { .. }
+        | ClientFrame::TerminalOpenTui { .. }
+        | ClientFrame::TerminalClose { .. }
+        | ClientFrame::TerminalClear { .. }
+        | ClientFrame::TerminalRestart { .. }
+        | ClientFrame::TerminalInput { .. }
+        | ClientFrame::TerminalResize { .. } => PhoneFramePolicy::Scope("terminal:operate"),
+
+        // source-control:write
+        ClientFrame::GitRunAction { .. } => PhoneFramePolicy::Scope("source-control:write"),
+
+        // memory:read / memory:write
+        ClientFrame::SubscribeMemory { .. }
+        | ClientFrame::MemoryListFiles { .. }
+        | ClientFrame::MemoryReadFile { .. }
+        | ClientFrame::MemorySearch { .. }
+        | ClientFrame::MemoryListHistoryRuns { .. }
+        | ClientFrame::MemoryEffectivePrompt { .. }
+        | ClientFrame::ListBotNotes { .. } => PhoneFramePolicy::Scope("memory:read"),
+        ClientFrame::MemoryWriteFile { .. }
+        | ClientFrame::MemoryForget { .. }
+        | ClientFrame::MemoryRemoveFile { .. }
+        | ClientFrame::WriteBotNotes { .. } => PhoneFramePolicy::Scope("memory:write"),
+
+        // settings:write (matches GOAT 1 GLOBAL_SKILLS_WS_METHODS.globalRescan -> settings:write
+        // and owner-paired dev import / dismiss; apps/server/src/auth/RpcAuthorization.ts:157)
+        ClientFrame::RescanGlobalSkills { .. }
+        | ClientFrame::ImportFromDev { .. }
+        | ClientFrame::DismissDevImportOffer { .. } => PhoneFramePolicy::Scope("settings:write"),
+
+        // LocalUiOnly: explicit product & security boundaries preserved from existing policy.
+        // - Desktop screen relay
         ClientFrame::DesktopScreenAttach { .. }
         | ClientFrame::ScreenTabReply { .. }
         | ClientFrame::PermissionGuideReply { .. }
         | ClientFrame::ScreenTabEvent { .. }
-        // Denied: phone pairing & management (local UI only)
+        // - Phone pairing & management (local UI only; invites hold QR secrets)
         | ClientFrame::SubscribePhones { .. }
         | ClientFrame::CreatePhoneInvite { .. }
         | ClientFrame::AnswerPhonePairing { .. }
         | ClientFrame::CancelPhoneInvite { .. }
         | ClientFrame::RemovePhones { .. }
-        // Denied: host-local native app icon URL minting (desktop-only)
+        // - Host-local native app icon URL minting (desktop-only)
         | ClientFrame::NativeAppIconUrl { .. }
-        // Denied: host-local settings, MCP, global skills
+        // - Host-local settings, MCP, global skill deletion, and raw secret vault CRUD
         | ClientFrame::UpdateSettings { .. }
         | ClientFrame::UpsertMcpServer { .. }
         | ClientFrame::RemoveMcpServer { .. }
-        | ClientFrame::RescanGlobalSkills { .. }
         | ClientFrame::RemoveGlobalSkill { .. }
         | ClientFrame::ListSecrets { .. }
         | ClientFrame::CreateSecret { .. }
         | ClientFrame::RotateSecret { .. }
         | ClientFrame::RevokeSecret { .. }
-        // Denied: provider install, auth, and instance management
+        // - Provider install, auth, and instance management
         | ClientFrame::ProviderInstallStart { .. }
         | ClientFrame::ProviderInstallCancel { .. }
         | ClientFrame::ProviderAuthStart { .. }
@@ -949,19 +1003,15 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::PrepareAcpRegistryAgent { .. }
         | ClientFrame::SetProviderInstance { .. }
         | ClientFrame::DeleteProviderInstance { .. }
-        // Denied: storage cleanup, machine trust/admin, computer use
+        // - Storage cleanup, machine trust/admin, CUA app revocation & resume (StopComputerUse is allowed above)
         | ClientFrame::RunStorageCleanup { .. }
         | ClientFrame::RespondWorktreeCleanupPreview { .. }
         | ClientFrame::SubscribeStorageCleanup { .. }
         | ClientFrame::ForgetMachine { .. }
         | ClientFrame::TrustMachine { .. }
-        | ClientFrame::ComputerUsePermissions { .. }
-        | ClientFrame::ListComputerUseApps { .. }
-        | ClientFrame::ListDesktopApps { .. }
         | ClientFrame::RevokeComputerUseApp { .. }
-        // Resuming computer use stays strictly desktop-only (StopComputerUse is allowed above).
         | ClientFrame::ResumeComputerUse { .. }
-        // Denied: host-local memory subsystem maintenance
+        // - Host-local memory subsystem maintenance
         | ClientFrame::MemorySyncNow { .. }
         | ClientFrame::MemoryCompact { .. }
         | ClientFrame::MemoryRebuildIndex { .. }
@@ -974,23 +1024,17 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::MemoryRejectPendingL1 { .. }
         | ClientFrame::MemoryRevertRun { .. }
         | ClientFrame::MemorySemanticAction { .. }
-        // Denied: git branch create/checkout/delete (no phone consumer yet; allow explicitly once
-        // the mobile app ships a branch picker)
+        // - Git branch create/checkout/delete & checkpoint file revert
         | ClientFrame::GitCreateBranch { .. }
         | ClientFrame::GitCheckoutBranch { .. }
         | ClientFrame::GitDeleteBranch { .. }
-        | ClientFrame::PullRequestList { .. }
-        // Denied: checkpoint file revert/undo (no phone consumer yet; rewrites workspace files)
         | ClientFrame::RevertCheckpoint { .. }
-        // Denied: desktop-only scheduled task creation and permanent deletion (paired phones may
-        // list, pause/resume via enabled-only update, and run-now)
+        // - Verdict 49: scheduled task creation and permanent deletion stay desktop-only
         | ClientFrame::CreateScheduledTask { .. }
         | ClientFrame::DeleteScheduledTask { .. }
-        // Denied: permanent bot deletion (destructive removal of bot profile, notes, routines,
-        // and session thread is local-UI-only; mobile uses reversible archive_bot / restore_bot)
+        // - Permanent bot deletion stays local-UI-only (reversible archive_bot / restore_bot allowed)
         | ClientFrame::DeleteBot { .. }
-        // Denied: SSH host auto-bootstrap, fleet-wide update check/apply, and OpenCodex sync
-        // (privileged host-owner administration operations; local UI socket only)
+        // - SSH host bootstrap, fleet updates, project clones, OpenCodex sync, manual PR links
         | ClientFrame::SshHostPrepare { .. }
         | ClientFrame::FleetUpdateCheck { .. }
         | ClientFrame::FleetUpdateApply { .. }
@@ -998,10 +1042,24 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::CloneProject { .. }
         | ClientFrame::CancelProjectClone { .. }
         | ClientFrame::OpencodexSync { .. }
-        // Denied: manual thread PR linking/unlinking (desktop/web only for now)
         | ClientFrame::LinkThreadPullRequest { .. }
-        | ClientFrame::UnlinkThreadPullRequest { .. } => false,
+        | ClientFrame::UnlinkThreadPullRequest { .. } => PhoneFramePolicy::LocalUiOnly,
     }
+}
+
+/// Checks whether `frame` is authorized for a paired Pen session holding `scopes`.
+pub fn phone_frame_allowed_for_scopes<S: AsRef<str>>(frame: &ClientFrame, scopes: &[S]) -> bool {
+    match phone_frame_policy(frame) {
+        PhoneFramePolicy::SessionControl => true,
+        PhoneFramePolicy::Scope(required) => scopes.iter().any(|s| s.as_ref() == required),
+        PhoneFramePolicy::LocalUiOnly => false,
+    }
+}
+
+/// Checks whether `frame` is authorized for a standard owner-paired Pen session
+/// (`AUTH_STANDARD_CLIENT_SCOPES`).
+pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
+    phone_frame_allowed_for_scopes(frame, goat2_contracts::AUTH_STANDARD_CLIENT_SCOPES)
 }
 
 /// Denies a raw pre-decode frame (such as `desktop_screen_attach`) on a phone connection.
@@ -1087,12 +1145,20 @@ mod tests {
             environment_id: "mac-studio-1".into(),
             label: "Mac Studio".into(),
             phone_id: "aaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            trust_level: Some(goat2_contracts::PhoneTrustLevel::Owner),
+            scopes: Some(crate::phones::default_owner_scopes()),
         };
         let value = serde_json::to_value(&frame).expect("PhoneHello must serialize");
         assert_eq!(value["type"], "phone_hello");
         assert_eq!(value["environmentId"], "mac-studio-1");
         assert_eq!(value["label"], "Mac Studio");
         assert_eq!(value["phoneId"], "aaaaaaaaaaaaaaaaaaaaaaaaaa");
+        assert_eq!(value["trustLevel"], "owner");
+        assert!(
+            value["scopes"]
+                .as_array()
+                .is_some_and(|a| a.len() == goat2_contracts::AUTH_STANDARD_CLIENT_SCOPES.len())
+        );
         assert_eq!(value["hello"]["protocolVersion"], PHONE_PROTOCOL);
         assert_eq!(value["hello"]["minProtocolVersion"], PHONE_MIN_PROTOCOL);
         assert_eq!(value["hello"]["capabilities"], json!([]));
@@ -1101,6 +1167,42 @@ mod tests {
         let decoded: HostFrame =
             serde_json::from_value(value).expect("PhoneHello must round-trip cleanly");
         assert_eq!(decoded, frame);
+    }
+
+    #[test]
+    fn phone_frame_policy_enforces_required_scopes_for_narrowed_pairings() {
+        let browse: ClientFrame = serde_json::from_value(json!({
+            "type": "browse_directory",
+            "reqId": "r1",
+            "clientRequestId": "c1",
+            "partialPath": "/tmp/"
+        }))
+        .unwrap();
+        let cards: ClientFrame =
+            serde_json::from_value(json!({"type": "subscribe_cards", "subId": "s1"})).unwrap();
+        let rescan: ClientFrame = serde_json::from_value(json!({
+            "type": "rescan_global_skills",
+            "reqId": "r2",
+            "clientRequestId": "c2"
+        }))
+        .unwrap();
+        let pong: ClientFrame =
+            serde_json::from_value(json!({"type": "pong", "at": "2026-12-03T00:00:00Z"})).unwrap();
+
+        let read_only = ["orchestration:read"];
+        assert!(phone_frame_allowed_for_scopes(&cards, &read_only));
+        assert!(phone_frame_allowed_for_scopes(&pong, &read_only));
+        assert!(!phone_frame_allowed_for_scopes(&browse, &read_only));
+        assert!(!phone_frame_allowed_for_scopes(&rescan, &read_only));
+
+        let with_fs = ["orchestration:read", "filesystem:read"];
+        assert!(phone_frame_allowed_for_scopes(&browse, &with_fs));
+        assert!(!phone_frame_allowed_for_scopes(&rescan, &with_fs));
+
+        let empty: [&str; 0] = [];
+        assert!(phone_frame_allowed_for_scopes(&pong, &empty));
+        assert!(!phone_frame_allowed_for_scopes(&cards, &empty));
+        assert!(!phone_frame_allowed_for_scopes(&browse, &empty));
     }
 
     #[test]
@@ -1258,6 +1360,11 @@ mod tests {
                 "clientRequestId": "c25",
                 "workspaceRoot": "/tmp/repo"
             }),
+            json!({"type": "rescan_global_skills", "reqId": "r26", "clientRequestId": "c26"}),
+            json!({"type": "computer_use_permissions", "reqId": "r27", "clientRequestId": "c27"}),
+            json!({"type": "list_desktop_apps", "reqId": "r28", "clientRequestId": "c28"}),
+            json!({"type": "list_computer_use_apps", "reqId": "r29", "clientRequestId": "c29", "threadId": "th-1"}),
+            json!({"type": "pull_request_list", "reqId": "r30", "clientRequestId": "c30", "cwd": "/repo", "state": "all", "involvement": "all", "limit": 20}),
         ];
         for sample in allowed_samples {
             let frame: ClientFrame = serde_json::from_value(sample.clone())
@@ -1266,7 +1373,6 @@ mod tests {
         }
 
         let denied_samples = [
-            json!({"type":"pull_request_list","reqId":"pr-list","clientRequestId":"pr-list","cwd":"/repo","state":"all","involvement":"all","limit":20}),
             json!({"type": "subscribe_phones", "subId": "ph1"}),
             json!({"type": "create_phone_invite", "reqId": "r1", "clientRequestId": "c1"}),
             json!({
@@ -1316,8 +1422,6 @@ mod tests {
             }),
             json!({"type": "update_settings", "reqId": "r12", "clientRequestId": "c12"}),
             json!({"type": "delete_provider_instance", "reqId": "r5", "clientRequestId": "c5", "instanceId": "codex"}),
-            json!({"type": "computer_use_permissions", "reqId": "r6", "clientRequestId": "c6"}),
-            json!({"type": "list_desktop_apps", "reqId": "r7", "clientRequestId": "c7"}),
             json!({"type": "resume_computer_use", "reqId": "r9", "clientRequestId": "c9"}),
             json!({"type": "git_create_branch", "reqId": "r10", "clientRequestId": "c10", "cwd": "/tmp", "branch": "feat/x"}),
             json!({"type": "git_checkout_branch", "reqId": "r11", "clientRequestId": "c11", "cwd": "/tmp", "branch": "main"}),

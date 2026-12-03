@@ -7,6 +7,9 @@ import type {
   ProviderCapabilities,
   ProviderOptionDescriptor,
   ServerProviderEntry,
+  ServerProviderSkill as Goat2ServerProviderSkill,
+  ServerProviderSlashCommand as Goat2ServerProviderSlashCommand,
+  ServerProviderWorkspaceSnapshot as Goat2ServerProviderWorkspaceSnapshot,
 } from "@goat2/contracts-rs";
 import { providerUsageToV1Limits } from "@goat2/usage-model";
 import * as Effect from "effect/Effect";
@@ -198,6 +201,65 @@ const sanitizeModel = (model: ServerProviderEntry["probe"]["models"][number]) =>
   };
 };
 
+const sanitizeSlashCommand = (command: Goat2ServerProviderSlashCommand) => {
+  const name = trimNonEmpty(command.name);
+  if (name === undefined) return null;
+  const description = trimNonEmpty(command.description);
+  const inputHint = trimNonEmpty(command.input?.hint);
+  return {
+    name,
+    ...(description !== undefined ? { description } : {}),
+    ...(inputHint !== undefined ? { input: { hint: inputHint } } : {}),
+  };
+};
+
+const sanitizeSkill = (skill: Goat2ServerProviderSkill) => {
+  const name = trimNonEmpty(skill.name);
+  const path = trimNonEmpty(skill.path);
+  if (name === undefined || path === undefined) return null;
+  const description = trimNonEmpty(skill.description);
+  const scope = trimNonEmpty(skill.scope);
+  const displayName = trimNonEmpty(skill.displayName);
+  const shortDescription = trimNonEmpty(skill.shortDescription);
+  return {
+    name,
+    path,
+    enabled: skill.enabled,
+    ...(description !== undefined ? { description } : {}),
+    ...(scope !== undefined ? { scope } : {}),
+    ...(displayName !== undefined ? { displayName } : {}),
+    ...(shortDescription !== undefined ? { shortDescription } : {}),
+    ...(skill.userInvocationOnly !== undefined
+      ? { userInvocationOnly: skill.userInvocationOnly }
+      : {}),
+    ...(skill.userInvocable !== undefined ? { userInvocable: skill.userInvocable } : {}),
+  };
+};
+
+const sanitizeWorkspaceSnapshot = (snapshot: Goat2ServerProviderWorkspaceSnapshot) => {
+  const cwd = trimNonEmpty(snapshot.cwd);
+  if (cwd === undefined) return null;
+  const slashCommands = Array.isArray(snapshot.slashCommands)
+    ? snapshot.slashCommands
+        .map(sanitizeSlashCommand)
+        .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+    : [];
+  const skills = Array.isArray(snapshot.skills)
+    ? snapshot.skills
+        .map(sanitizeSkill)
+        .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+    : [];
+  return {
+    cwd,
+    checkedAt: snapshot.checkedAt,
+    slashCommands,
+    ...(snapshot.slashCommandsPending !== undefined
+      ? { slashCommandsPending: snapshot.slashCommandsPending }
+      : {}),
+    skills,
+  };
+};
+
 /**
  * Convert a GOAT 2 wire `ServerProviderEntry` into a validated v1 `ServerProvider`,
  * including `usageLimits` mapped via `@goat2/usage-model` when present.
@@ -210,6 +272,7 @@ export function toV1ServerProvider(
   const displayName = trimNonEmpty(entry.displayName);
   const setup = sanitizeSetup(entry.setup);
   const message = trimNonEmpty(probe.message);
+  const catalogDigest = trimNonEmpty(entry.catalogDigest);
   const usageLimits = providerUsageToV1Limits(entry);
   const caps = entry.capabilities as Partial<ProviderCapabilities> | undefined;
   const supportsConversationRollback =
@@ -223,6 +286,21 @@ export function toV1ServerProvider(
   const supportsHandoff =
     options?.providerHandoff === true &&
     caps?.sessions?.supportsProviderSwitchingViaHandoff === true;
+  const slashCommands = Array.isArray(probe.slashCommands)
+    ? probe.slashCommands
+        .map(sanitizeSlashCommand)
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+    : [];
+  const skills = Array.isArray(probe.skills)
+    ? probe.skills
+        .map(sanitizeSkill)
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+    : [];
+  const workspaceSnapshots = Array.isArray(entry.workspaceSnapshots)
+    ? entry.workspaceSnapshots
+        .map(sanitizeWorkspaceSnapshot)
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+    : undefined;
 
   return decodeServerProvider({
     executionLocation: "local",
@@ -230,6 +308,9 @@ export function toV1ServerProvider(
     driver: entry.driver,
     ...(displayName !== undefined ? { displayName } : {}),
     ...(supportsHandoff ? { continuation: { groupKey: "goat2-handoff" } } : {}),
+    ...(entry.showInteractionModeToggle !== undefined
+      ? { showInteractionModeToggle: entry.showInteractionModeToggle }
+      : {}),
     ...(supportsConversationRollback !== undefined ? { supportsConversationRollback } : {}),
     ...(requiresNewThreadForModelChange !== undefined ? { requiresNewThreadForModelChange } : {}),
     ...(setup !== undefined ? { setup } : {}),
@@ -245,8 +326,10 @@ export function toV1ServerProvider(
     ...(message !== undefined ? { message } : {}),
     ...(probe.cli !== undefined ? { cli: probe.cli, cliCheckedAt: probe.checkedAt } : {}),
     models: Array.isArray(probe.models) ? probe.models.map(sanitizeModel) : probe.models,
-    slashCommands: [],
-    skills: [],
+    slashCommands,
+    skills,
+    ...(catalogDigest !== undefined ? { catalogDigest } : {}),
+    ...(workspaceSnapshots !== undefined ? { workspaceSnapshots } : {}),
     ...(usageLimits !== null ? { usageLimits } : {}),
   });
 }

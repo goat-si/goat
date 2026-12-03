@@ -3,6 +3,8 @@ import {
   ChatAttachmentId,
   CheckpointId,
   CommandId,
+  ComposerContextId,
+  EnvironmentId,
   MessageId,
   OrchestrationV2DispatchCommandError,
   OrchestrationV2GetThreadProjectionError,
@@ -18,6 +20,7 @@ import {
   type OrchestrationV2ThreadForkInput,
   type OrchestrationV2ThreadLaunchInput,
 } from "@goat/contracts";
+import { appCapabilityContextRecord } from "@goat/shared/turnCapabilities";
 import type { TurnItem } from "@goat2/contracts-rs";
 import { Effect, Fiber } from "effect";
 import { isTransportConnectionErrorMessage } from "../errors/transport.ts";
@@ -60,6 +63,7 @@ function makeDispatchMessage(
     threadId?: ThreadId;
     text?: string;
     attachments?: DispatchMessageCommand["attachments"];
+    context?: DispatchMessageCommand["context"];
     deliveryIntent?: NonNullable<DispatchMessageCommand["deliveryIntent"]>;
     dispatchMode?: DispatchMessageCommand["dispatchMode"];
   } = {},
@@ -72,6 +76,7 @@ function makeDispatchMessage(
     messageId: MessageId.make("msg-1"),
     text: overrides.text ?? "hello world",
     attachments: overrides.attachments ?? [],
+    ...(overrides.context !== undefined ? { context: overrides.context } : {}),
     dispatchMode: overrides.dispatchMode ?? { type: "start_immediately" },
     ...(overrides.deliveryIntent !== undefined ? { deliveryIntent: overrides.deliveryIntent } : {}),
   };
@@ -944,7 +949,7 @@ describe("GOAT 2 command methods", () => {
     expect(unknown).toBeInstanceOf(Goat2ResultUnknownError);
   });
 
-  it("refuses reuseExistingThread and non-default interactionMode without sending frames", async () => {
+  it("refuses reuseExistingThread without sending frames", async () => {
     const result = await run(
       scoped((host, wire) =>
         Effect.gen(function* () {
@@ -960,33 +965,7 @@ describe("GOAT 2 command methods", () => {
               workspaceStrategy: { type: "root" },
             }),
           );
-          const launchPlanErr = yield* Effect.flip(
-            launchGoat2Thread(wire, {
-              commandId: cid("c-launch-plan"),
-              projectId: ProjectId.make("proj-1"),
-              title: "Plan Launch",
-              modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
-              runtimeMode: "full-access",
-              interactionMode: "plan",
-              workspaceStrategy: { type: "root" },
-            }),
-          );
-          const createPlanErr = yield* Effect.flip(
-            dispatchGoat2Command(wire, {
-              ...created,
-              type: "thread.create",
-              commandId: cid("c-create-plan"),
-              threadId: tid("t-plan"),
-              projectId: ProjectId.make("proj-1"),
-              title: "Plan Create",
-              modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
-              runtimeMode: "full-access",
-              interactionMode: "plan",
-              branch: null,
-              worktreePath: null,
-            }),
-          );
-          return { reuseErr, launchPlanErr, createPlanErr, sent: host.sent };
+          return { reuseErr, sent: host.sent };
         }),
       ),
     );
@@ -995,13 +974,199 @@ describe("GOAT 2 command methods", () => {
     expect((result.reuseErr as OrchestrationV2ThreadLaunchError).message).toContain(
       "Reusing an existing thread during launch is not supported by this host",
     );
-    expect(result.launchPlanErr).toBeInstanceOf(OrchestrationV2ThreadLaunchError);
-    expect((result.launchPlanErr as OrchestrationV2ThreadLaunchError).message).toContain(
-      'Interaction mode "plan" is not supported by this host',
+  });
+
+  it("forwards interactionMode on start_thread and thread.interaction-mode.set on change_thread", async () => {
+    const startHost = makeHostDouble({
+      command: (frame) => ({
+        type: "command_result",
+        ok: true,
+        ...(frame.type === "start_thread" ? { value: { threadId: "thr_plan_launched" } } : {}),
+      }),
+    });
+    const result = await run(
+      scoped((host, wire) =>
+        Effect.gen(function* () {
+          yield* launchGoat2Thread(wire, {
+            commandId: cid("c-launch-plan"),
+            projectId: ProjectId.make("proj-1"),
+            title: "Plan Launch",
+            modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+            runtimeMode: "full-access",
+            interactionMode: "plan",
+            workspaceStrategy: { type: "root" },
+          });
+          yield* dispatchGoat2Command(wire, {
+            ...created,
+            type: "thread.create",
+            commandId: cid("c-create-plan"),
+            threadId: tid("t-plan"),
+            projectId: ProjectId.make("proj-1"),
+            title: "Plan Create",
+            modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+            runtimeMode: "full-access",
+            interactionMode: "plan",
+            branch: null,
+            worktreePath: null,
+          });
+          yield* dispatchGoat2Command(wire, {
+            ...created,
+            type: "thread.interaction-mode.set",
+            commandId: cid("c-set-plan"),
+            threadId: tid("t-1"),
+            interactionMode: "plan",
+          });
+          return { sent: host.sent };
+        }),
+        startHost,
+      ),
     );
-    expect(result.createPlanErr).toBeInstanceOf(OrchestrationV2DispatchCommandError);
-    expect((result.createPlanErr as OrchestrationV2DispatchCommandError).message).toContain(
-      'Interaction mode "plan" is not supported by this host',
+
+    expect(result.sent[0]).toMatchObject({
+      type: "start_thread",
+      title: "Plan Launch",
+      interactionMode: "plan",
+    });
+    expect(result.sent[1]).toMatchObject({
+      type: "start_thread",
+      title: "Plan Create",
+      interactionMode: "plan",
+    });
+    expect(result.sent[2]).toMatchObject({
+      type: "change_thread",
+      threadId: "t-1",
+      interactionMode: "plan",
+    });
+  });
+
+  it("maps structured contextRecords and legacy-serializes unmapped records on send_input and start_thread", async () => {
+    const envId = EnvironmentId.make("env-1");
+    const threadCtxId = ComposerContextId.make("ctx-thread-1");
+    const appRecord = appCapabilityContextRecord({ id: "com.apple.Safari", name: "Safari" });
+    const appCtxId = appRecord.contextId;
+    const tabCtxId = ComposerContextId.make("ctx-tab-1");
+    const prCtxId = ComposerContextId.make("ctx-pr-42");
+
+    const mixedContext = {
+      version: 1 as const,
+      records: [
+        {
+          version: 1 as const,
+          kind: "thread" as const,
+          contextId: threadCtxId,
+          label: "Fix auth",
+          environmentId: envId,
+          threadId: ThreadId.make("thr_ref_1"),
+          title: "Fix auth",
+        },
+        appRecord,
+        {
+          version: 1 as const,
+          kind: "preview-tab" as const,
+          contextId: tabCtxId,
+          label: "Docs",
+          environmentId: envId,
+          browserInstanceId: "browser-1",
+          tabId: "tab-9",
+          title: "Docs",
+          url: "https://example.com/docs",
+        },
+        {
+          version: 1 as const,
+          kind: "review-comment" as const,
+          contextId: prCtxId,
+          label: "#42",
+          sectionId: "pull-request:42",
+          sectionTitle: "PR #42",
+          filePath: "PR #42",
+          startIndex: 0,
+          endIndex: 0,
+          rangeLabel: "Fix mobile composer",
+          text: "PR #42 body",
+          diff: "",
+        },
+      ],
+    };
+
+    const inlineText =
+      `Check [Fix auth](goat-context://v1/thread/${threadCtxId}) ` +
+      `[Safari](goat-context://v1/capability/${appCtxId}) ` +
+      `[Docs](goat-context://v1/preview-tab/${tabCtxId}) ` +
+      `and [#42](goat-context://v1/review-comment/${prCtxId})`;
+
+    const ctxHost = makeHostDouble({
+      command: (frame) => ({
+        type: "command_result",
+        ok: true,
+        ...(frame.type === "start_thread" ? { value: { threadId: "thr_ctx_launched" } } : {}),
+      }),
+    });
+    const result = await run(
+      scoped((host, wire) =>
+        Effect.gen(function* () {
+          yield* dispatchGoat2Command(
+            wire,
+            makeDispatchMessage({
+              commandId: cid("c-ctx-send"),
+              text: inlineText,
+              context: mixedContext,
+            }),
+          );
+          yield* launchGoat2Thread(wire, {
+            commandId: cid("c-ctx-launch"),
+            projectId: ProjectId.make("proj-1"),
+            title: "With Context",
+            modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            workspaceStrategy: { type: "root" },
+            initialMessage: {
+              messageId: MessageId.make("m-ctx"),
+              text: "Look at [Fix auth](goat-context://v1/thread/ctx-thread-1)",
+              attachments: [],
+              context: {
+                version: 1,
+                records: [mixedContext.records[0]!],
+              },
+            },
+          });
+          return { sent: host.sent };
+        }),
+        ctxHost,
+      ),
     );
+
+    const sendFrame = result.sent[0];
+    expect(sendFrame?.type).toBe("send_input");
+    if (sendFrame?.type === "send_input") {
+      expect(sendFrame.contextRecords).toEqual([
+        { kind: "thread", mentionId: "ctx-thread-1", threadId: "thr_ref_1", title: "Fix auth" },
+        { kind: "app", mentionId: appCtxId, appBundleId: "com.apple.Safari", name: "Safari" },
+        {
+          kind: "tab",
+          mentionId: "ctx-tab-1",
+          tabId: "tab-9",
+          title: "Docs",
+          url: "https://example.com/docs",
+          environmentId: "env-1",
+          browserInstanceId: "browser-1",
+        },
+      ]);
+      expect(sendFrame.text).not.toContain("goat-context://v1/");
+      expect(sendFrame.text).toContain("[Thread: Fix auth](thread:thr_ref_1)");
+      expect(sendFrame.text).toContain("[@Safari](app:com.apple.Safari)");
+      expect(sendFrame.text).toContain("PR #42 body");
+    }
+
+    const launchFrame = result.sent[1];
+    expect(launchFrame?.type).toBe("start_thread");
+    if (launchFrame?.type === "start_thread") {
+      expect(launchFrame.contextRecords).toEqual([
+        { kind: "thread", mentionId: "ctx-thread-1", threadId: "thr_ref_1", title: "Fix auth" },
+      ]);
+      expect(launchFrame.text).toContain("[Thread: Fix auth](thread:thr_ref_1)");
+      expect(launchFrame.text).not.toContain("goat-context://v1/");
+      expect("interactionMode" in launchFrame).toBe(false);
+    }
   });
 });

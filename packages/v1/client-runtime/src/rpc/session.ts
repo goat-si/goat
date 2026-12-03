@@ -1,5 +1,6 @@
 import { beginServerClockSample, endServerClockSample, recordServerClockSample } from "../clock.ts";
 import {
+  type AuthSessionState,
   type ServerConfig,
   type ServerConfigStreamEvent,
   WsSubscribeServerConfigRpc,
@@ -72,6 +73,8 @@ export interface RpcSession {
   readonly client: WsRpcProtocolClient;
   readonly vcsBranchTransportSupported?: boolean;
   readonly initialConfig: Effect.Effect<ServerConfig, ConnectionAttemptError>;
+  /** Host-authoritative session grants (e.g. from GOAT 2 `phone_hello.scopes`). */
+  readonly sessionState?: Effect.Effect<AuthSessionState, ConnectionAttemptError>;
   readonly subscribeServerConfig: (
     input?: ServerConfigSubscriptionInput,
   ) => ServerConfigSubscription;

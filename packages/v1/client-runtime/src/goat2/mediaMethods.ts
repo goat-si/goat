@@ -108,6 +108,7 @@ export function createGoat2AssetUrl(
         type: "workspace_asset_url",
         cwd,
         relativePath: resource.path,
+        threadId: resource.threadId,
       })
       .pipe(
         Effect.flatMap((value) => {

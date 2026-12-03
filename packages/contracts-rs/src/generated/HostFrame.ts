@@ -35,6 +35,7 @@ import type { PermissionGuideTarget } from "./PermissionGuideTarget.ts";
 import type { PhoneCapacity } from "./PhoneCapacity.ts";
 import type { PhonePairingOutcome } from "./PhonePairingOutcome.ts";
 import type { PhoneRow } from "./PhoneRow.ts";
+import type { PhoneTrustLevel } from "./PhoneTrustLevel.ts";
 import type { Project } from "./Project.ts";
 import type { ProjectCloneSnapshot } from "./ProjectCloneSnapshot.ts";
 import type { PullRequestDetail } from "./PullRequestDetail.ts";
@@ -170,7 +171,17 @@ cardSeq: number, } | { "type": "cards_caught_up", subId: string, cursor: CardCur
  * Remote machines whose cards the client gets only in part (R-D; the host caps each machine's
  * projection): sorted by `nodeId`, no repeats, at most 256, absent when empty (null is invalid).
  */
-remotesTruncated?: Array<RemoteCardsTruncated>, } | { "type": "mesh_hello", hello: MeshHello, machine: MachineRef, } | { "type": "phone_hello", hello: MeshHello, environmentId: string, label: string, phoneId: string, } | { "type": "thread_reset",
+remotesTruncated?: Array<RemoteCardsTruncated>, } | { "type": "mesh_hello", hello: MeshHello, machine: MachineRef, } | { "type": "phone_hello", hello: MeshHello, environmentId: string, label: string, phoneId: string,
+/**
+ * Pairing trust level assigned by this host. Absent on older hosts (absent-only).
+ */
+trustLevel?: PhoneTrustLevel,
+/**
+ * Host-authoritative GOAT 1 scopes granted to this paired device session.
+ * Absent on older hosts (client falls back to legacy scopes); an explicit empty list
+ * grants zero scopes (fail-closed).
+ */
+scopes?: Array<string>, } | { "type": "thread_reset",
 /**
  * Forwarded origin; absent for this host.
  */

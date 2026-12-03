@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 204] = [
+pub const ROOTS: [&str; 205] = [
     "OwnerProfile",
     "AccountState",
     "EntitlementSnapshot",
@@ -55,6 +55,7 @@ pub const ROOTS: [&str; 204] = [
     "StorageCleanupReportEntry",
     "PhoneRow",
     "PhoneInvite",
+    "PhoneTrustLevel",
     "AttachmentUploadRequest",
     "AttachmentUploadUrl",
     "ComputerUsePermissions",
@@ -320,6 +321,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<StorageCleanupReportEntry>(&cfg)?;
         export::<PhoneRow>(&cfg)?;
         export::<PhoneInvite>(&cfg)?;
+        export::<PhoneTrustLevel>(&cfg)?;
         export::<AttachmentImageMimeType>(&cfg)?;
         export::<AttachmentUploadRequest>(&cfg)?;
         export::<AttachmentUploadUrl>(&cfg)?;
@@ -797,6 +799,7 @@ pub fn render_json_schemas() -> Files {
     schema_file::<StorageCleanupReportEntry>(&mut files, "StorageCleanupReportEntry");
     schema_file::<PhoneRow>(&mut files, "PhoneRow");
     schema_file::<PhoneInvite>(&mut files, "PhoneInvite");
+    schema_file::<PhoneTrustLevel>(&mut files, "PhoneTrustLevel");
     schema_file::<AttachmentUploadRequest>(&mut files, "AttachmentUploadRequest");
     schema_file::<AttachmentUploadUrl>(&mut files, "AttachmentUploadUrl");
     schema_file::<ComputerUsePermissions>(&mut files, "ComputerUsePermissions");
@@ -1040,6 +1043,7 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "storage_cleanup_report_entry",
         "phone_row",
         "phone_invite",
+        "phone_trust_level",
         "attachment_upload_request",
         "attachment_upload_url",
         "computer_use_permissions",

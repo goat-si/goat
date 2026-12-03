@@ -12,7 +12,7 @@ use goat2_contracts::{HostFrame, MachineRef};
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::pen_service::{SERVICE, dispatch_delivery};
-use goat2_host::phones::{Phones, StoredPhone};
+use goat2_host::phones::{Phones, StoredPhone, default_owner_scopes};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
 use goat2_host::ws::WsOptions;
@@ -78,12 +78,7 @@ async fn setup_harness() -> PhoneHarness {
 }
 
 async fn setup_harness_with_script(script: FakeScript) -> PhoneHarness {
-    let dir = tempfile::tempdir().unwrap();
-    let data_dir = dir.path().to_path_buf();
-    let fake_home = data_dir.join("fake-home");
-    std::fs::create_dir_all(&fake_home).unwrap();
-    seed_phones(
-        &data_dir,
+    setup_harness_with_phones(
         &[StoredPhone {
             id: PHONE_ID.into(),
             noise_pub: PHONE_KEY.into(),
@@ -91,8 +86,23 @@ async fn setup_harness_with_script(script: FakeScript) -> PhoneHarness {
             platform: "ios".into(),
             paired_at: "2026-12-01T00:00:00Z".into(),
             last_seen_at: None,
+            trust_level: goat2_contracts::PhoneTrustLevel::Owner,
+            scopes: default_owner_scopes(),
         }],
-    );
+        script,
+    )
+    .await
+}
+
+async fn setup_harness_with_phones(
+    initial_phones: &[StoredPhone],
+    script: FakeScript,
+) -> PhoneHarness {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().to_path_buf();
+    let fake_home = data_dir.join("fake-home");
+    std::fs::create_dir_all(&fake_home).unwrap();
+    seed_phones(&data_dir, initial_phones);
 
     let mut opts = HostOptions::new(data_dir.clone(), 1, "ui-token".into(), "/tmp".into());
     opts.memory_sample = Duration::from_secs(3600);
@@ -1255,4 +1265,572 @@ async fn paired_phone_can_list_toggle_and_run_scheduled_tasks_but_not_create_edi
     .await;
     assert_eq!(res["ok"], true, "{res}");
     assert_eq!(res["value"]["scheduledTaskRun"]["scheduledTaskId"], task_id);
+}
+
+#[tokio::test]
+async fn paired_phone_browse_read_and_assets_succeed_and_preparing_worktree_fails_closed() {
+    let h = setup_harness().await;
+
+    // 1. Set up a real project folder outside the host data dir with a nested subdirectory,
+    //    a readable text file, and a PNG.
+    let project_temp = tempfile::tempdir().unwrap();
+    let browse_root = project_temp.path().join("phone-browse-root");
+    let workspace = browse_root.join("project-a");
+    std::fs::create_dir_all(workspace.join("src")).unwrap();
+    std::fs::create_dir_all(browse_root.join("project-b")).unwrap();
+    std::fs::write(workspace.join("src/hello.txt"), "hello from phone read\n").unwrap();
+    let png_bytes = b"\x89PNG\r\n\x1a\nphone-workspace-asset";
+    std::fs::write(workspace.join("preview.png"), png_bytes).unwrap();
+    let browse_root_s = browse_root.to_str().unwrap().to_owned();
+    let workspace_s = workspace.to_str().unwrap().to_owned();
+
+    // Initialize a minimal git repository so worktree thread creation can stage a Preparing card.
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&workspace)
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .status()
+            .expect("git available");
+        assert!(status.success(), "git {args:?} failed");
+    };
+    git(&["init", "-b", "main"]);
+    git(&["add", "."]);
+    git(&["commit", "-m", "init"]);
+
+    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
+        .await
+        .unwrap();
+    assert_eq!(next_json(&mut ws).await.unwrap()["type"], "phone_hello");
+    assert_eq!(
+        next_json(&mut ws).await.unwrap()["type"],
+        "computer_use_state"
+    );
+
+    // 2. Browse host folders (AddProjectScreen > Local folder).
+    ws.send(Message::text(
+        json!({
+            "type": "browse_directory",
+            "reqId": "req-browse",
+            "clientRequestId": "cid-browse",
+            "partialPath": format!("{browse_root_s}/")
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let (res, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "req-browse"
+    })
+    .await;
+    assert_eq!(res["ok"], true, "{res}");
+    let browse_names: Vec<&str> = res["value"]["directoryBrowse"]["entries"]
+        .as_array()
+        .expect("browse entries")
+        .iter()
+        .filter_map(|e| e["name"].as_str())
+        .collect();
+    assert_eq!(browse_names, vec!["project-a", "project-b"]);
+
+    // 3. Start a normal local thread in `workspace` and verify list/read/search/asset URL.
+    ws.send(Message::text(
+        json!({
+            "type": "start_thread",
+            "reqId": "req-start-local",
+            "clientRequestId": "cid-start-local",
+            "kind": "user",
+            "title": "Local phone files",
+            "modelSelection": { "instanceId": "codex", "model": "test-model" },
+            "cwd": workspace_s
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let (res, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "req-start-local"
+    })
+    .await;
+    assert_eq!(res["ok"], true, "{res}");
+    let local_thread_id = res["value"]["threadId"]
+        .as_str()
+        .expect("local thread id")
+        .to_owned();
+
+    ws.send(Message::text(
+        json!({
+            "type": "workspace_list_entries",
+            "reqId": "req-list",
+            "clientRequestId": "cid-list",
+            "cwd": workspace_s,
+            "directoryPath": "",
+            "threadId": local_thread_id
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let (res, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "req-list"
+    })
+    .await;
+    assert_eq!(res["ok"], true, "{res}");
+    let listed_paths: Vec<&str> = res["value"]["workspaceListing"]["entries"]
+        .as_array()
+        .expect("workspace entries")
+        .iter()
+        .filter_map(|e| e["path"].as_str())
+        .collect();
+    assert!(listed_paths.contains(&"src"), "{listed_paths:?}");
+    assert!(listed_paths.contains(&"preview.png"), "{listed_paths:?}");
+
+    ws.send(Message::text(
+        json!({
+            "type": "workspace_read_file",
+            "reqId": "req-read",
+            "clientRequestId": "cid-read",
+            "cwd": workspace_s,
+            "relativePath": "src/hello.txt",
+            "threadId": local_thread_id
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let (res, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "req-read"
+    })
+    .await;
+    assert_eq!(res["ok"], true, "{res}");
+    assert_eq!(
+        res["value"]["workspaceFile"]["contents"],
+        "hello from phone read\n"
+    );
+
+    ws.send(Message::text(
+        json!({
+            "type": "workspace_asset_url",
+            "reqId": "req-asset",
+            "clientRequestId": "cid-asset",
+            "cwd": workspace_s,
+            "relativePath": "preview.png",
+            "threadId": local_thread_id
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let (res, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "req-asset"
+    })
+    .await;
+    assert_eq!(res["ok"], true, "{res}");
+    let relative_url = res["value"]["assetUrl"]["relativeUrl"]
+        .as_str()
+        .expect("relativeUrl")
+        .to_owned();
+    assert!(relative_url.starts_with("/api/assets/"), "{relative_url}");
+
+    // Fetch the minted asset URL over a real paired-phone Pen stream.
+    let mut asset_stream = pen_client_stream(h.port, &h.key, PHONE_ID, PHONE_KEY).await;
+    let http_req = format!("GET {relative_url} HTTP/1.1\r\nHost: pen\r\nConnection: close\r\n\r\n");
+    asset_stream.write_all(http_req.as_bytes()).await.unwrap();
+    let mut raw_response = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut asset_stream, &mut raw_response)
+        .await
+        .unwrap();
+    let header_end = raw_response
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("HTTP response headers");
+    let headers = std::str::from_utf8(&raw_response[..header_end]).unwrap();
+    assert!(headers.starts_with("HTTP/1.1 200 OK"), "{headers}");
+    assert_eq!(&raw_response[header_end + 4..], png_bytes);
+
+    // 4. Preparing worktree thread (commit 6f7dd55): thread-bound workspace reads must fail closed
+    //    and never fall back to reading or minting assets from the project's main checkout.
+    ws.send(Message::text(
+        json!({
+            "type": "start_thread",
+            "reqId": "req-start-wt",
+            "clientRequestId": "cid-start-wt",
+            "kind": "user",
+            "title": "Preparing worktree thread",
+            "modelSelection": { "instanceId": "codex", "model": "test-model" },
+            "cwd": workspace_s,
+            "workspaceStrategy": {
+                "type": "worktree",
+                "baseRef": "main",
+                "startFromOrigin": false
+            }
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let (res, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "req-start-wt"
+    })
+    .await;
+    assert_eq!(res["ok"], true, "{res}");
+    let preparing_thread_id = res["value"]["threadId"]
+        .as_str()
+        .expect("preparing thread id")
+        .to_owned();
+
+    for (req_id, frame) in [
+        (
+            "req-prep-list",
+            json!({
+                "type": "workspace_list_entries",
+                "reqId": "req-prep-list",
+                "clientRequestId": "cid-prep-list",
+                "cwd": workspace_s,
+                "directoryPath": "",
+                "threadId": preparing_thread_id
+            }),
+        ),
+        (
+            "req-prep-read",
+            json!({
+                "type": "workspace_read_file",
+                "reqId": "req-prep-read",
+                "clientRequestId": "cid-prep-read",
+                "cwd": workspace_s,
+                "relativePath": "src/hello.txt",
+                "threadId": preparing_thread_id
+            }),
+        ),
+        (
+            "req-prep-asset",
+            json!({
+                "type": "workspace_asset_url",
+                "reqId": "req-prep-asset",
+                "clientRequestId": "cid-prep-asset",
+                "cwd": workspace_s,
+                "relativePath": "preview.png",
+                "threadId": preparing_thread_id
+            }),
+        ),
+        (
+            "req-prep-search-entries",
+            json!({
+                "type": "workspace_search_entries",
+                "reqId": "req-prep-search-entries",
+                "clientRequestId": "cid-prep-search-entries",
+                "input": { "cwd": workspace_s, "query": "hello", "limit": 10 },
+                "threadId": preparing_thread_id
+            }),
+        ),
+        (
+            "req-prep-search-contents",
+            json!({
+                "type": "workspace_search_contents",
+                "reqId": "req-prep-search-contents",
+                "clientRequestId": "cid-prep-search-contents",
+                "input": {
+                    "cwd": workspace_s,
+                    "query": "hello",
+                    "limit": 10,
+                    "caseSensitive": false,
+                    "wholeWord": false,
+                    "useRegex": false
+                },
+                "threadId": preparing_thread_id
+            }),
+        ),
+    ] {
+        ws.send(Message::text(frame.to_string())).await.unwrap();
+        let (res, _) = until(&mut ws, |f| {
+            f["type"] == "command_result" && f["reqId"] == req_id
+        })
+        .await;
+        assert_eq!(
+            res["ok"], false,
+            "preparing worktree must fail closed for {req_id}: {res}"
+        );
+        assert_eq!(res["error"]["reason"], "not_available", "{req_id}: {res}");
+    }
+}
+
+#[tokio::test]
+async fn paired_phone_allows_catalog_cua_pr_reads_and_context_records_while_denying_writes() {
+    let h = setup_harness().await;
+    let project_temp = tempfile::tempdir().unwrap();
+    let workspace_s = project_temp.path().to_str().unwrap().to_owned();
+
+    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
+        .await
+        .unwrap();
+    assert_eq!(next_json(&mut ws).await.unwrap()["type"], "phone_hello");
+    assert_eq!(
+        next_json(&mut ws).await.unwrap()["type"],
+        "computer_use_state"
+    );
+
+    // 1. Start a thread and send_input with structured contextRecords.
+    ws.send(Message::text(
+        json!({
+            "type": "start_thread",
+            "reqId": "req-start-ctx",
+            "clientRequestId": "cid-start-ctx",
+            "kind": "user",
+            "title": "Catalog thread",
+            "modelSelection": { "instanceId": "codex", "model": "test-model" },
+            "cwd": workspace_s
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let (res, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "req-start-ctx"
+    })
+    .await;
+    assert_eq!(res["ok"], true, "{res}");
+    let thread_id = res["value"]["threadId"].as_str().unwrap().to_owned();
+
+    ws.send(Message::text(
+        json!({
+            "type": "send_input",
+            "reqId": "req-send-ctx",
+            "clientRequestId": "cid-send-ctx",
+            "threadId": thread_id,
+            "text": "Check Safari",
+            "mode": "followup",
+            "contextRecords": [
+                {
+                    "kind": "app",
+                    "mentionId": "app_safari",
+                    "appBundleId": "com.apple.Safari",
+                    "name": "Safari"
+                }
+            ]
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let (res, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "req-send-ctx"
+    })
+    .await;
+    assert_eq!(res["ok"], true, "{res}");
+
+    // 2. Allowed read/catalog frames on paired phone: rescan_global_skills, computer_use_permissions,
+    //    list_desktop_apps, list_computer_use_apps, pull_request_list (must NOT return not_authorized).
+    for (req_id, frame) in [
+        (
+            "req-rescan-skills",
+            json!({
+                "type": "rescan_global_skills",
+                "reqId": "req-rescan-skills",
+                "clientRequestId": "cid-rescan-skills"
+            }),
+        ),
+        (
+            "req-cua-perms",
+            json!({
+                "type": "computer_use_permissions",
+                "reqId": "req-cua-perms",
+                "clientRequestId": "cid-cua-perms"
+            }),
+        ),
+        (
+            "req-desktop-apps",
+            json!({
+                "type": "list_desktop_apps",
+                "reqId": "req-desktop-apps",
+                "clientRequestId": "cid-desktop-apps"
+            }),
+        ),
+        (
+            "req-cua-apps",
+            json!({
+                "type": "list_computer_use_apps",
+                "reqId": "req-cua-apps",
+                "clientRequestId": "cid-cua-apps",
+                "threadId": thread_id
+            }),
+        ),
+        (
+            "req-pr-list",
+            json!({
+                "type": "pull_request_list",
+                "reqId": "req-pr-list",
+                "clientRequestId": "cid-pr-list",
+                "cwd": workspace_s,
+                "state": "all",
+                "involvement": "all",
+                "limit": 20
+            }),
+        ),
+    ] {
+        ws.send(Message::text(frame.to_string())).await.unwrap();
+        let (res, _) = until(&mut ws, |f| {
+            f["type"] == "command_result" && f["reqId"] == req_id
+        })
+        .await;
+        assert_ne!(
+            res["error"]["reason"], "not_authorized",
+            "{req_id} must be authorized on a paired owner phone: {res}"
+        );
+    }
+
+    // 3. Privileged / local-only writes stay denied (resume_computer_use, revoke_computer_use_app,
+    //    remove_global_skill).
+    for (req_id, frame) in [
+        (
+            "req-resume-cua",
+            json!({
+                "type": "resume_computer_use",
+                "reqId": "req-resume-cua",
+                "clientRequestId": "cid-resume-cua"
+            }),
+        ),
+        (
+            "req-revoke-cua-app",
+            json!({
+                "type": "revoke_computer_use_app",
+                "reqId": "req-revoke-cua-app",
+                "clientRequestId": "cid-revoke-cua-app",
+                "threadId": thread_id,
+                "app": "com.apple.Safari"
+            }),
+        ),
+        (
+            "req-remove-skill",
+            json!({
+                "type": "remove_global_skill",
+                "reqId": "req-remove-skill",
+                "clientRequestId": "cid-remove-skill",
+                "name": "goat:example"
+            }),
+        ),
+    ] {
+        ws.send(Message::text(frame.to_string())).await.unwrap();
+        let (res, _) = until(&mut ws, |f| {
+            f["type"] == "command_result" && f["reqId"] == req_id
+        })
+        .await;
+        assert_eq!(res["ok"], false, "{req_id}: {res}");
+        assert_eq!(res["error"]["reason"], "not_authorized", "{req_id}: {res}");
+    }
+}
+
+#[tokio::test]
+async fn paired_phone_hello_advertises_owner_trust_and_scopes() {
+    let h = setup_harness().await;
+    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
+        .await
+        .unwrap();
+    let hello = next_json(&mut ws).await.unwrap();
+    assert_eq!(hello["type"], "phone_hello", "{hello}");
+    assert_eq!(hello["trustLevel"], "owner", "{hello}");
+    let scopes: Vec<&str> = hello["scopes"]
+        .as_array()
+        .expect("phone_hello must include scopes array")
+        .iter()
+        .map(|s| s.as_str().unwrap())
+        .collect();
+    for expected in [
+        "orchestration:read",
+        "orchestration:operate",
+        "filesystem:read",
+        "filesystem:write",
+        "settings:write",
+        "terminal:read",
+        "terminal:operate",
+        "source-control:write",
+        "memory:read",
+        "memory:write",
+        "diagnostics:read",
+    ] {
+        assert!(
+            scopes.contains(&expected),
+            "expected scope {expected} in phone_hello.scopes: {scopes:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn narrowed_pairing_scopes_are_advertised_in_phone_hello_and_enforced_by_host() {
+    let h = setup_harness_with_phones(
+        &[StoredPhone {
+            id: PHONE_ID.into(),
+            noise_pub: PHONE_KEY.into(),
+            name: "Read-only Tablet".into(),
+            platform: "ios".into(),
+            paired_at: "2026-12-01T00:00:00Z".into(),
+            last_seen_at: None,
+            trust_level: goat2_contracts::PhoneTrustLevel::Owner,
+            scopes: vec!["orchestration:read".into()],
+        }],
+        FakeScript::default(),
+    )
+    .await;
+
+    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
+        .await
+        .unwrap();
+    let hello = next_json(&mut ws).await.unwrap();
+    assert_eq!(hello["type"], "phone_hello", "{hello}");
+    assert_eq!(hello["trustLevel"], "owner", "{hello}");
+    assert_eq!(hello["scopes"], json!(["orchestration:read"]), "{hello}");
+    assert_eq!(
+        next_json(&mut ws).await.unwrap()["type"],
+        "computer_use_state"
+    );
+
+    // Allowed under orchestration:read
+    ws.send(Message::text(
+        json!({"type": "subscribe_cards", "subId": "sub-ro"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let (cards_res, _) = until(&mut ws, |f| f["subId"] == "sub-ro").await;
+    assert_ne!(cards_res["type"], "error", "{cards_res}");
+
+    // Denied: missing filesystem:read, orchestration:operate, settings:write
+    for (req_id, frame) in [
+        (
+            "req-ro-browse",
+            json!({
+                "type": "browse_directory",
+                "reqId": "req-ro-browse",
+                "clientRequestId": "cid-ro-browse",
+                "partialPath": "/tmp/"
+            }),
+        ),
+        (
+            "req-ro-start",
+            json!({
+                "type": "start_thread",
+                "reqId": "req-ro-start",
+                "clientRequestId": "cid-ro-start",
+                "kind": "user",
+                "title": "Denied",
+                "modelSelection": { "instanceId": "codex", "model": "test-model" }
+            }),
+        ),
+        (
+            "req-ro-rescan",
+            json!({
+                "type": "rescan_global_skills",
+                "reqId": "req-ro-rescan",
+                "clientRequestId": "cid-ro-rescan"
+            }),
+        ),
+    ] {
+        ws.send(Message::text(frame.to_string())).await.unwrap();
+        let (res, _) = until(&mut ws, |f| {
+            f["type"] == "command_result" && f["reqId"] == req_id
+        })
+        .await;
+        assert_eq!(res["ok"], false, "{req_id}: {res}");
+        assert_eq!(res["error"]["reason"], "not_authorized", "{req_id}: {res}");
+    }
 }
