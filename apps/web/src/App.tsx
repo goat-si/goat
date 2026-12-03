@@ -39,7 +39,7 @@ import { WorkerPanel } from "./bot-home/WorkerPanel.tsx";
 import { SplitThreadDialog } from "./bot-home/SplitThreadDialog.tsx";
 import { SplitThreadPane } from "./bot-home/SplitThreadPane.tsx";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
-import { collapseV1CapabilityContextForDraft, connectAppearanceHost, connectSnoozeSettings, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, openThreadPullRequestsList, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
+import { collapseV1CapabilityContextForDraft, connectAppearanceHost, connectSnoozeSettings, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, openThreadPullRequestsList, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1ProjectCloneToastCoordinator, setHostProjectClones, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
 import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
 import { resolveContextWindowFallbackMaxTokens, resolveContextWindowModelDisplayName } from "./threads/contextWindowCatalog.ts";
 import { useManualCompaction } from "./threads/useManualCompaction.ts";
@@ -94,11 +94,18 @@ export function App({ ui: store, scene }: { ui: UiStore; scene: string | null })
   // <webview> keeps its page while its panel tab is hidden or another thread is open.
   // App-root overlays (ToastProvider, AnchoredToastProvider, ConfirmDialogHost) stay mounted across every mode inside
   // a sibling [data-v1] boundary, while a non-DOM context tells sub-screens on render 1 not to mount duplicate toasts.
-  return <WithProviders><V1AppRootOverlay><InboxBridge /><NotificationsMount ui={store} />
+  return <WithProviders><V1AppRootOverlay><InboxBridge /><NotificationsMount ui={store} /><ProjectCloneMount />
     {/* v1 routes/__root.tsx:273-274: keep disk and cleanup notices mounted in every mode. */}
     <V1Boundary style={{ display: "contents" }}><V1DiskPressureNotificationCoordinator /><V1WorktreeCleanupNotice /></V1Boundary>
     <V1Boundary data-browser-host-root="" style={{ display: "contents" }}><LazyRouteBoundary route="browser-host"><Suspense fallback={null}><Goat2BrowserHost /><LazyRouteLoaded route="browser-host" /></Suspense></LazyRouteBoundary></V1Boundary>
     <Workspace ui={store} scene={scene} /></V1AppRootOverlay></WithProviders>;
+}
+
+function ProjectCloneMount() {
+  const client = useClient();
+  // oxlint-disable-next-line goat/react-effect-budget -- bridges the host clone subscription to the app-root coordinator
+  useEffect(() => client.watchProjectClones((feed) => setHostProjectClones(feed.clones)), [client]);
+  return <V1Boundary style={{ display: "contents" }}><V1ProjectCloneToastCoordinator /></V1Boundary>;
 }
 
 /** Thread notifications and the dock badge (the count of what waits on the person, PRD part6/health.md 알림). */
@@ -724,6 +731,16 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       browse={async (partialPath, cwd) => {
         const r = await client.command({ type: "browse_directory", partialPath, ...(cwd ? { cwd } : {}) });
         return (r.ok ? r.value?.directoryBrowse : undefined) ?? { error: r.error ?? { message: webT("app.hostRefused") } };
+      }}
+      cloneProject={async (input) => {
+        const result = await client.cloneProject(input);
+        const started = result.value?.projectCloneStarted;
+        return result.ok && started ? { ok: true, ...started } : { ok: false, ...(result.error?.reason ? { reason: result.error.reason } : {}), error: result.error?.message ?? "Clone did not start." };
+      }}
+      cancelProjectClone={async (cloneId) => {
+        const result = await client.cancelProjectClone(cloneId);
+        const action = result.value?.projectCloneAction;
+        return result.ok && action ? { ok: true, applied: action.applied } : { ok: false, error: result.error?.message ?? "Clone cancellation failed." };
       }}
       openProjectFolder={(workspaceRoot, options) => openPaletteProject(client, workspaceRoot, options)}
       cards={() => shortcutStateRef.current.cards}

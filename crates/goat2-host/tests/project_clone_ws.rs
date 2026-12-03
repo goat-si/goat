@@ -418,6 +418,31 @@ async fn destination_cannot_escape_through_symlinks_or_enter_host_data() {
     h.end().await;
 }
 
+#[tokio::test]
+async fn hidden_home_destinations_are_refused_over_websocket() {
+    let tmp = scratch();
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    let data = tmp.path().join("host-data");
+    let mut h = Harness::new(&data, &home, None).await;
+    for (id, path) in [
+        ("ssh", home.join(".ssh/goat-clone-test")),
+        ("config", home.join(".config/goat-clone-test")),
+        ("codex", home.join(".codex/worktrees/goat-clone-test")),
+        ("library", home.join("Library/goat-clone-test")),
+    ] {
+        h.send(json!({"type":"clone_project","reqId":id,"clientRequestId":id,"remoteUrl":"owner/repo","destinationPath":path.display().to_string()})).await;
+        let reply = h.until(|f| f["reqId"] == id).await;
+        assert_eq!(
+            reply["error"]["reason"], "destination_outside_allowed_roots",
+            "{reply}"
+        );
+        let message = reply["error"]["message"].as_str().unwrap();
+        assert!(message.contains(&home.display().to_string()), "{reply}");
+        assert!(message.contains("hidden home"), "{reply}");
+    }
+    h.end().await;
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn classifies_host_key_and_missing_repository_without_leaking_credentials() {

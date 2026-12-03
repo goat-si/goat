@@ -1059,7 +1059,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             }
                             ClientFrame::CloneProject { req_id, client_request_id, remote_url, destination_path, title, protocol } => {
                                 let host=app.host.clone(); let tx=tx.clone();
-                                tokio::spawn(async move { let req=crate::projects::StartProjectCloneRequest { client_request_id, remote_url, destination_path, title, protocol }; let frame=match host.start_project_clone(req) { Ok(started) => HostFrame::command_ok(req_id, goat2_contracts::CommandValue { project_clone_started:Some(started), ..Default::default() }), Err(e) => HostFrame::command_err(req_id, *e) }; send(&tx,frame); });
+                                tokio::spawn(async move { let req=crate::projects::StartProjectCloneRequest { client_request_id, remote_url, destination_path, title, protocol }; let frame=match host.start_project_clone(req) { Ok(started) => HostFrame::command_ok(req_id, goat2_contracts::CommandValue { project_clone_started:Some(Box::new(started)), ..Default::default() }), Err(e) => HostFrame::command_err(req_id, *e) }; send(&tx,frame); });
                             }
                             ClientFrame::CancelProjectClone { req_id, client_request_id: _, clone_id } => {
                                 let host=app.host.clone(); let tx=tx.clone();

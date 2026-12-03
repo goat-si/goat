@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import type { DirectoryBrowseEntry } from "@goat2/contracts-rs";
+import type { DirectoryBrowseEntry, ProjectCloneSnapshot } from "@goat2/contracts-rs";
 import { useClient } from "../../host/HostProvider.tsx";
+import { useHostProjectClones } from "../../host/useHostProjectClones.ts";
+import { formatCloneFailureMessage } from "../../v1/seam/goat2/projectCloneFormatting.ts";
 import { useWebT } from "../../i18n/index.ts";
 import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
-import { projectSettingsToast } from "@v1/surfaces";
+import { projectSettingsToast, projectCloneProgressSummary } from "@v1/surfaces";
 import {
   buildCreateProjectCommand,
   inferProjectTitleFromPath,
@@ -48,10 +50,36 @@ export function AddProjectCard({
   const [title, setTitle] = useState("");
   const [createIfMissing, setCreateIfMissing] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [cloneUnavailable, setCloneUnavailable] = useState(false);
+  const [initialClone, setInitialClone] = useState<ProjectCloneSnapshot | null>(null);
+  const [activeCloneId, setActiveCloneId] = useState<string | null>(null);
+  const cloneFeed = useHostProjectClones();
+  const feedClone = cloneFeed.clones.find((clone) => clone.cloneId === activeCloneId);
+  const activeClone = feedClone && (!initialClone || feedClone.sequence >= initialClone.sequence)
+    ? feedClone : initialClone;
   const [error, setError] = useState<string | null>(null);
   const [suggestions, setSuggestions] = useState<ReadonlyArray<DirectoryBrowseEntry>>([]);
   const browseSeq = useRef(0);
   const lastPickedPath = useRef<string | null>(null);
+
+  // oxlint-disable-next-line goat/react-effect-budget -- settles the active host clone when its subscription reaches a terminal state
+  useEffect(() => {
+    if (!activeCloneId || !activeClone || activeClone.cloneId !== activeCloneId || activeClone.phase === "running") return;
+    setActiveCloneId(null);
+    setInitialClone(null);
+    setBusy(false);
+    if (activeClone.phase === "done" && activeClone.projectId) {
+      onCreated(activeClone.projectId);
+    } else if (activeClone.phase === "failed") {
+      const message = formatCloneFailureMessage(activeClone.errorReason, activeClone.error);
+      setError(message);
+      projectSettingsToast("error", webT("settings.projects.add.errCloneToastTitle"), message);
+    } else if (activeClone.phase === "cancelled") {
+      setError("Clone cancelled");
+    } else {
+      setError("Clone completed without a project ID.");
+    }
+  }, [activeClone, activeCloneId, onCreated, webT]);
 
   const activeFolderPath = mode === "clone" ? cloneDestination : workspaceRoot;
 
@@ -164,6 +192,7 @@ export function AddProjectCard({
   };
 
   const submit = async () => {
+    if (busy) return;
     if (mode === "clone") {
       if (!parsedClone.ok) {
         setError(
@@ -173,14 +202,39 @@ export function AddProjectCard({
         );
         return;
       }
-      if (!directCloneHandler) {
-        setError(
-          `${webT("settings.projects.add.cloneFallbackTitle")} — ${webT("settings.projects.add.cloneFallbackDescription")}`,
-        );
-        return;
-      }
       setError(null);
       setBusy(true);
+      if (!directCloneHandler) {
+        try {
+          const result = await client.cloneProject({
+            remoteUrl: parsedClone.target.cloneUrl,
+            destinationPath: parsedClone.target.destinationPath,
+            ...(title.trim() ? { title: title.trim() } : {}),
+            protocol: cloneProtocol,
+          });
+          if (!result.ok) {
+            setCloneUnavailable(result.error?.reason === "not_available");
+            const message = result.error?.reason === "not_available"
+              ? `${webT("settings.projects.add.cloneFallbackTitle")} — ${webT("settings.projects.add.cloneFallbackDescription")}`
+              : formatCloneFailureMessage(result.error?.reason, result.error?.message);
+            setError(message);
+            projectSettingsToast("error", webT("settings.projects.add.errCloneToastTitle"), message);
+            setBusy(false);
+            return;
+          }
+          const started = result.value?.projectCloneStarted;
+          if (!started) throw new Error("Host did not return a clone ID.");
+          setCloneUnavailable(false);
+          setInitialClone(started.snapshot);
+          setActiveCloneId(started.cloneId);
+        } catch (err: unknown) {
+          const message = err instanceof Error ? err.message : webT("settings.projects.add.errCloneFailed");
+          setError(message);
+          projectSettingsToast("error", webT("settings.projects.add.errCloneToastTitle"), message);
+          setBusy(false);
+        }
+        return;
+      }
       try {
         const cloned = await directCloneHandler({
           ...cloneDraft,
@@ -240,6 +294,18 @@ export function AddProjectCard({
       projectSettingsToast("error", webT("settings.projects.add.errAddToastTitle"), message);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const cancelClone = async () => {
+    if (!activeCloneId) return;
+    try {
+      const result = await client.cancelProjectClone(activeCloneId);
+      if (!result.ok) throw new Error(result.error?.message ?? "Failed to cancel clone.");
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Failed to cancel clone.";
+      setError(message);
+      projectSettingsToast("error", "Failed to cancel clone", message);
     }
   };
 
@@ -547,7 +613,17 @@ export function AddProjectCard({
             />
           </div>
 
-          {!directCloneHandler && (
+          {activeCloneId && activeClone?.phase === "running" && (
+            <div data-clone-progress="" style={SUBTLE_BOX_STYLE}>
+              <span>{projectCloneProgressSummary(activeClone)}</span>
+              <progress max={100} {...(activeClone.percent === null ? {} : { value: activeClone.percent })} />
+              <button type="button" data-clone-cancel="" onClick={() => void cancelClone()} style={SECONDARY_BUTTON}>
+                {webT("settings.projects.add.cancel")}
+              </button>
+            </div>
+          )}
+
+          {cloneUnavailable && !directCloneHandler && (
             <div data-clone-fallback="" style={SUBTLE_BOX_STYLE}>
               <span style={text(12, INK, 600)}>{webT("settings.projects.add.cloneFallbackTitle")}</span>
               <p style={{ ...text(12, MUTED), margin: 0 }}>
@@ -640,7 +716,6 @@ export function AddProjectCard({
         >
           {webT("settings.projects.add.cancel")}
         </button>
-        {(mode !== "clone" || directCloneHandler !== null) && (
           <button
             type="button"
             disabled={busy}
@@ -657,7 +732,6 @@ export function AddProjectCard({
                   ? webT("settings.projects.add.cloneAction")
                   : webT("settings.projects.add.addAction")}
           </button>
-        )}
       </div>
     </section>
   );

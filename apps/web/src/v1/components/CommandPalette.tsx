@@ -1,4 +1,3 @@
-import { AddProjectSourceSetupBadge } from "./AddProjectSourceSetupBadge";
 import { webThreadFollowPaletteItems } from "./goatBot/goatBotThreadFollowMenu";
 import { topLevelThreadCandidates } from "./sidebar/topLevelThreadCandidates";
 import { useGT, useMessages } from "gt-react";
@@ -163,7 +162,7 @@ import {
   useEnvironments,
   usePrimaryEnvironmentId,
 } from "../state/environments";
-import { useProjects, useServerConfigs, waitForProject } from "../state/entities";
+import { useProjects, useServerConfigs } from "../state/entities";
 import { useCanPromoteThread, usePromoteThread } from "./promoteThread";
 import { useForkPaletteItems } from "../hooks/useForkPaletteItems";
 import { resolveThreadActionProjectRef, startNewThreadFromContext } from "../lib/chatThreadActions";
@@ -1035,11 +1034,6 @@ function OpenCommandPaletteDialog(props: {
     });
   };
 
-  const openSourceControlSettings = () => {
-    setOpen(false);
-    void navigate({ to: "/settings/source-control" });
-  };
-
   const buildAddProjectSourceGroups = (
     environmentId: EnvironmentId,
     readinessBySource: AddProjectRemoteSourceReadiness,
@@ -1083,6 +1077,7 @@ function OpenCommandPaletteDialog(props: {
       ];
 
       for (const source of orderedSources) {
+        if (source !== "url" && !readinessBySource(source).ready) continue;
         const label = addProjectRemoteSourceLabel(source);
         const englishTitle = source === "url" ? "Git URL" : `${label} repository`;
         const title =
@@ -1094,39 +1089,6 @@ function OpenCommandPaletteDialog(props: {
                 provider: label,
                 path: addProjectRemoteSourcePathHint(source),
               });
-        const readiness = readinessBySource(source);
-        const titleTrailingContent = readiness.ready ? undefined : (
-          <AddProjectSourceSetupBadge
-            hint={readiness.hint}
-            onOpenSettings={openSourceControlSettings}
-          />
-        );
-
-        if (!readiness.ready) {
-          sourceItems.push({
-            kind: "action",
-            value: `action:add-project:${environmentId}:${source}:not-ready`,
-            searchTerms: [
-              englishTitle,
-              "clone",
-              "remote",
-              "repository",
-              "repo",
-              "git",
-              label,
-              "setup required",
-            ],
-            searchNameCount: 1,
-            title,
-            description,
-            disabled: true,
-            icon: remoteProjectSourceIcon(source, ITEM_ICON_CLASS),
-            ...(titleTrailingContent ? { titleTrailingContent } : {}),
-            run: async () => {},
-          });
-          continue;
-        }
-
         sourceItems.push({
           kind: "action",
           value: `action:add-project:${environmentId}:${source}`,
@@ -1135,7 +1097,6 @@ function OpenCommandPaletteDialog(props: {
           title,
           description,
           icon: remoteProjectSourceIcon(source, ITEM_ICON_CLASS),
-          ...(titleTrailingContent ? { titleTrailingContent } : {}),
           keepOpen: true,
           run: async () => {
             startAddProjectClone(environmentId, source);
@@ -2221,7 +2182,7 @@ function OpenCommandPaletteDialog(props: {
     }
 
     // Older servers lack clone tracking; wait for the blocking clone before adding the project.
-    if (browseEnvironment?.serverConfig?.environment.capabilities.projectCloneTracking !== true) {
+    if (browseEnvironment?.serverConfig && browseEnvironment.serverConfig.environment.capabilities.projectCloneTracking !== true) {
       setIsRemoteProjectCloning(true);
       const cloneResult = await cloneRepository({
         environmentId: addProjectCloneFlow.environmentId,
@@ -2273,22 +2234,6 @@ function OpenCommandPaletteDialog(props: {
       return;
     }
     setOpen(false);
-    const projectRef = scopeProjectRef(
-      addProjectCloneFlow.environmentId,
-      startResult.value.projectId,
-    );
-    await waitForProject(projectRef, 3_000).catch(() => null);
-    const navigationResult = await settlePromise(() => handleNewThread(projectRef));
-    if (navigationResult._tag === "Failure") {
-      const error = squashAtomCommandFailure(navigationResult);
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: "Failed to open project",
-          description: error instanceof Error ? error.message : "An error occurred.",
-        }),
-      );
-    }
   }
 
   const browseTo = async (name: string): Promise<void> => {

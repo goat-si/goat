@@ -199,7 +199,9 @@ impl ProjectCloneTracker {
                 )
             })?,
         };
-        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from);
         let named = projects.named_projects_root();
         let roots = self
             .roots
@@ -214,9 +216,16 @@ impl ProjectCloneTracker {
         )
         .map_err(clone_error)?;
         let dest_text = dest.to_string_lossy().into_owned();
+        let matches_destination = |other: &str| {
+            super::paths::same_folder(other, &dest_text)
+                || clone::canonicalize_with_nonexistent_tail(std::path::Path::new(other)).is_ok_and(
+                    |path| {
+                        clone::path_components_equal(&path, &dest, clone::CASE_INSENSITIVE_PATHS)
+                    },
+                )
+        };
         if state.entries.iter().any(|e| {
-            e.snapshot.phase == Phase::Running
-                && super::paths::same_folder(&e.snapshot.destination_path, &dest_text)
+            e.snapshot.phase == Phase::Running && matches_destination(&e.snapshot.destination_path)
         }) {
             return Err(error(
                 Code::Conflict,
@@ -227,7 +236,7 @@ impl ProjectCloneTracker {
         if projects
             .list(false)
             .iter()
-            .any(|p| super::paths::same_folder(p.workspace_root.as_str(), &dest_text))
+            .any(|p| matches_destination(p.workspace_root.as_str()))
         {
             return Err(error(
                 Code::Conflict,
@@ -343,13 +352,25 @@ impl ProjectCloneTracker {
                     });
                 })),
             };
-            let result =
-                clone::execute_admitted_clone_with_cancel(permit, opts, Some(cancel_rx)).await;
+            let result = clone::execute_ws_clone_with_cleanup(
+                permit,
+                opts,
+                cancel_rx,
+                roots,
+                tracker.data_dir.clone(),
+                named,
+            )
+            .await;
             stall_task.abort();
-            let (result, created) = match result {
-                Ok((r, created)) => (Ok(r), created),
-                Err((e, created)) => (Err(e), created),
-            };
+            let result = result.map(|(r, _)| r).map_err(|(e, _)| e);
+            #[cfg(test)]
+            if let Ok(ref cloned) = result {
+                let pause_path = PathBuf::from(cloned.cwd.as_str());
+                let _ = tokio::task::spawn_blocking(move || {
+                    super::clone_race_tests::pause_at(&pause_path, "post_clone_before_lock");
+                })
+                .await;
+            }
             let cancelled = {
                 let mut s = tracker.state.lock().unwrap_or_else(|p| p.into_inner());
                 let e = s
@@ -358,13 +379,13 @@ impl ProjectCloneTracker {
                     .find(|e| e.snapshot.clone_id == id)
                     .expect("running clone retained");
                 let cancelled = e.cancel_requested;
-                if result.is_ok() && !cancelled {
+                if result.is_ok() {
                     e.completing = true;
                 }
                 cancelled
             };
             let outcome = match result {
-                Ok(cloned) if !cancelled => {
+                Ok(cloned) => {
                     let pid = ProjectId::new(format!("project_{}", uuid::Uuid::new_v4().simple()));
                     match tokio::task::spawn_blocking(move || {
                         let project = projects.create(ProjectCreate {
@@ -402,26 +423,15 @@ impl ProjectCloneTracker {
                         ),
                     }
                 }
-                other => {
-                    let d = dest.clone();
-                    let data = tracker.data_dir.clone();
-                    let cleanup = tokio::task::spawn_blocking(move || {
-                        clone::discard_partial_clone(&d, created, &roots, &data, &named)
-                    })
-                    .await;
-                    if !matches!(cleanup, Ok(Ok(()))) {
-                        tracing::warn!("Could not clean up partial clone");
-                    }
-                    match other {
-                        Err(e) if !cancelled && e.reason != Reason::Cancelled => (
-                            Phase::Failed,
-                            None,
-                            Some(e.reason),
-                            Some(clamp(&e.detail, PROJECT_CLONE_ERROR_MAX_LENGTH)),
-                        ),
-                        _ => (Phase::Cancelled, None, Some(Reason::Cancelled), None),
-                    }
-                }
+                Err(e) => match e {
+                    e if !cancelled && e.reason != Reason::Cancelled => (
+                        Phase::Failed,
+                        None,
+                        Some(e.reason),
+                        Some(clamp(&e.detail, PROJECT_CLONE_ERROR_MAX_LENGTH)),
+                    ),
+                    _ => (Phase::Cancelled, None, Some(Reason::Cancelled), None),
+                },
             };
             tracker.update(&id, |e| {
                 e.snapshot.phase = if e.cancel_requested && !e.completing {
@@ -499,7 +509,22 @@ impl ProjectCloneTracker {
         })
         .await
         .unwrap_or(false);
-        ProjectCloneActionResult { applied: finished }
+        let applied = finished
+            && self
+                .state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .entries
+                .iter()
+                .any(|e| e.snapshot.clone_id == id && e.snapshot.phase == Phase::Cancelled);
+        ProjectCloneActionResult { applied }
+    }
+    #[cfg(test)]
+    pub(crate) fn is_cancel_requested(&self, id: &str) -> bool {
+        let s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        s.entries
+            .iter()
+            .any(|e| e.snapshot.clone_id == id && e.cancel_requested)
     }
     pub fn shutdown(&self) {
         let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());

@@ -4706,7 +4706,7 @@ pub enum StartMode {
 pub struct CommandValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub project_clone_started: Option<crate::ProjectCloneStarted>,
+    pub project_clone_started: Option<Box<crate::ProjectCloneStarted>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub project_clone_action: Option<crate::ProjectCloneActionResult>,

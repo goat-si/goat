@@ -483,6 +483,7 @@ const configValueAtom = Atom.family((environmentId: EnvironmentId | null) =>
         label: GOAT2_ENVIRONMENT_LABEL,
         platform: goat2Platform(),
         capabilities: {
+          projectCloneTracking: true,
           storageUsage: true,
           // GOAT 2 reads free space from host_status but has no storage scan / clean-up command (mirrors SettingsScopeContext.tsx:75).
           storageScan: false,

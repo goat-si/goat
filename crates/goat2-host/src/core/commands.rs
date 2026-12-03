@@ -5543,7 +5543,7 @@ async fn execute_8(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 })
                 .map_err(Refused::from)?;
             Ok(CommandValue {
-                project_clone_started: Some(started),
+                project_clone_started: Some(Box::new(started)),
                 ..Default::default()
             })
         }

@@ -130,11 +130,11 @@ function resolveRepositoryUrl(
   const trimmed = rawRepo.trim();
   if (!trimmed || /\s/.test(trimmed)) return null;
 
-  if (/^(?:https?|ssh):\/\//i.test(trimmed)) {
+  if (/^(?:https?|ssh|file):\/\//i.test(trimmed)) {
     try {
       const parsed = new URL(trimmed);
       const cleanPath = parsed.pathname.replace(/^\/+|\/+$/g, "");
-      if (!parsed.hostname || !cleanPath) return null;
+      if ((!parsed.hostname && parsed.protocol !== "file:") || !cleanPath) return null;
       const segments = cleanPath.split("/").filter(Boolean);
       const last = segments[segments.length - 1];
       if (!last) return null;

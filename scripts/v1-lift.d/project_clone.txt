@@ -1,0 +1,2 @@
+# GOAT 2 adapts the v1 clone toasts for host-assigned project IDs and clone cancellation.
+adapted:apps/web/src/components/ProjectCloneToastCoordinator.tsx d93450483cbe81ed72c2c29dc3a1797c2b05d04e35ae347377338a92b36e55e4

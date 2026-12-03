@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DirectoryBrowse, Project, ThreadCard } from "@goat2/contracts-rs";
 import { openCommandPalette } from "../../../commandPaletteBus";
+import { toastManager } from "../../../components/ui/toast";
 import { __resetThemeStoreForTests, getThemeMode } from "../../hooks/useTheme";
 import { __resetAppearancePrefsForTests } from "../../hooks/useAppearancePrefs";
 import { setGoat2Navigator } from "../../npm/tanstack-react-router";
@@ -242,6 +243,73 @@ describe("V1CommandPalette (G20 verbatim GOAT 1 CommandPalette)", () => {
     });
     return props;
   }
+
+  async function submitGitUrlClone(beforeSubmit?: () => void) {
+    await act(async () => { openCommandPalette({ open: "add-project" }); });
+    let palette = document.querySelector('[data-testid="command-palette"]')!;
+    const urlOption = Array.from(palette.querySelectorAll('[role="option"]')).find((el) =>
+      el.textContent?.includes("Git URL"),
+    ) as HTMLElement;
+    expect(urlOption).toBeDefined();
+    await act(async () => { urlOption.click(); });
+    palette = document.querySelector('[data-testid="command-palette"]')!;
+    await act(async () => {
+      const input = palette.querySelector("input")!;
+      setInputValue(input, "https://github.com/owner/repo.git");
+    });
+    const continueButton = Array.from(palette.querySelectorAll("button")).find((el) =>
+      el.textContent?.includes("Continue"),
+    );
+    expect(continueButton).toBeDefined();
+    await act(async () => { continueButton!.click(); });
+    palette = document.querySelector('[data-testid="command-palette"]')!;
+    await act(async () => {
+      const input = palette.querySelector("input")!;
+      setInputValue(input, "/Users/dev/repo");
+    });
+    const button = Array.from(palette.querySelectorAll("button")).find((el) =>
+      /^(Create & )?Clone/.test(el.textContent?.trim() ?? ""),
+    );
+    expect(button).toBeDefined();
+    beforeSubmit?.();
+    await act(async () => { button!.click(); await Promise.resolve(); });
+  }
+
+  it("starts a Git URL clone and closes without opening a thread", async () => {
+    const cloneProject = vi.fn(async () => ({
+      ok: true as const,
+      cloneId: "clone-1",
+      snapshot: {
+        cloneId: "clone-1", projectId: null, remoteUrl: "https://github.com/owner/repo.git",
+        destinationPath: "/Users/dev/repo", phase: "running" as const, stage: "connecting" as const,
+        percent: null, detail: null, stalled: false, error: null, errorReason: null,
+        startedAt: "2026-11-30T12:00:00.000Z", endedAt: null, sequence: 1,
+      },
+    }));
+    const openNewThread = vi.fn();
+    renderPalette({ cloneProject, openNewThread });
+    await submitGitUrlClone(() => expect(openNewThread).not.toHaveBeenCalled());
+    expect(cloneProject).toHaveBeenCalledWith(expect.objectContaining({
+      remoteUrl: "https://github.com/owner/repo.git", destinationPath: "/Users/dev/repo",
+    }));
+    expect(document.querySelector('[data-testid="command-palette"]')).toBeNull();
+    expect(openNewThread).not.toHaveBeenCalled();
+  });
+
+  it("keeps the palette open and reports clone admission failures", async () => {
+    const cloneProject = vi.fn(async () => ({
+      ok: false as const, reason: "invalid_url", error: "Remote URL rejected",
+    }));
+    const toastSpy = vi.spyOn(toastManager, "add");
+    renderPalette({ cloneProject });
+    await submitGitUrlClone();
+    expect(cloneProject).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[data-testid="command-palette"]')).not.toBeNull();
+    expect(toastSpy).toHaveBeenCalledWith(expect.objectContaining({
+      title: "Clone failed", description: expect.stringContaining("Invalid repository URL"),
+    }));
+    toastSpy.mockRestore();
+  });
 
   it("opens on Cmd+K, renders exactly one lifted CommandPalette dialog, and closes on Escape", async () => {
     renderPalette();

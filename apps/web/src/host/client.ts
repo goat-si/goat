@@ -4,6 +4,7 @@ import { threadKey, threadKeyParts } from "./threadIdentity.ts";
 import { effectiveThreadCwd, isLegacyWorktreeCard, LEGACY_WORKTREE_UPDATE_REASON } from "./threadCwd.ts";
 // HostClient: owns the transport, the folded state (store.ts) and the outbox; React reads it via HostProvider.
 import type { StorageCleanupReport, StorageCleanupSettingsPatch } from "./wire.ts";
+import type { ProjectCloneSnapshot, SourceControlCloneProtocol } from "@goat2/contracts-rs";
 import { goat2PerfHook } from "./perfHook.ts";
 import { apply, botRows, clearEndedThreadTransient, presentFenced, dropToolOutput, emptyState, emptyThread, isEndedCardStatus, isToolOutputFrame, type HostState, type ThreadView } from "./store.ts";
 import { Outbox, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
@@ -79,6 +80,7 @@ export type {
 
 /** The host's projects (subscribe_projects): the live list, or the host's refusal while its projects module is a lane. */
 export type ProjectsFeed = { readonly projects: ReadonlyArray<Project>; readonly unavailable: string | null };
+export interface ProjectClonesFeed { readonly clones: ReadonlyArray<ProjectCloneSnapshot>; readonly unavailable: string | null }
 /**
  * The fleet (subscribe_fleet, lane R-E): the host's last whole snapshot, kept while the connection is down (stale
  * until the next snapshot replaces it, never cleared), or the host's refusal. Null snapshot only before the first one.
@@ -346,6 +348,9 @@ export class HostClient {
   private projectWatchers = new Set<(feed: ProjectsFeed) => void>();
   private projectsSubId: string | null = null;
   private lastProjects: ProjectsFeed | null = null;
+  private projectCloneWatchers = new Set<(feed: ProjectClonesFeed) => void>();
+  private projectClonesSubId: string | null = null;
+  private lastProjectClones: ProjectClonesFeed | null = null;
   private fleetWatchers = new Set<(feed: FleetFeed) => void>();
   private fleetSubId: string | null = null;
   private lastFleet: FleetFeed | null = null;
@@ -680,6 +685,7 @@ export class HostClient {
       if (resubscribed !== threads) this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, ...resubscribed } });
       if (this.providerSubscribers() > 0) this.subscribeProviders();
       if (this.projectWatchers.size > 0) this.subscribeProjects();
+      if (this.projectCloneWatchers.size > 0) this.subscribeProjectClones();
       if (this.fleetWatchers.size > 0) this.subscribeFleet();
       if (this.usageWatchers > 0) this.subscribeUsage();
       this.phonesFeed.onOpen();
@@ -994,6 +1000,14 @@ export class HostClient {
     if (frame.type === "projects") {
       if (frame.subId !== this.projectsSubId) return; // a stale subscription's list
       this.publishProjects({ projects: frame.projects, unavailable: null });
+      return;
+    }
+    if (frame.type === "error" && frame.subId !== undefined && frame.subId === this.projectClonesSubId) {
+      this.publishProjectClones({ clones: [], unavailable: frame.message || frame.code });
+      return;
+    }
+    if (frame.type === "project_clones") {
+      if (frame.subId === this.projectClonesSubId) this.publishProjectClones({ clones: frame.clones, unavailable: null });
       return;
     }
     // Fleet (lane R-E): one whole snapshot per change, batched by the host; a refusal keeps the last snapshot shown.
@@ -1843,6 +1857,32 @@ export class HostClient {
   /** Update one or more host settings fields via `update_settings` (e.g. `computerUseEnabled`). */
   updateSettings(patch: Omit<CommandBody<"update_settings">, "type">, clientRequestId?: string): Promise<CommandResult> {
     return this.command({ type: "update_settings", ...patch }, clientRequestId);
+  }
+
+  watchProjectClones(cb: (feed: ProjectClonesFeed) => void): () => void {
+    this.projectCloneWatchers.add(cb);
+    if (this.projectCloneWatchers.size === 1 && this.snapshot.connection === "open") this.subscribeProjectClones();
+    else if (this.lastProjectClones) cb(this.lastProjectClones);
+    return () => {
+      this.projectCloneWatchers.delete(cb);
+      if (this.projectCloneWatchers.size > 0) return;
+      if (this.projectClonesSubId && this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: this.projectClonesSubId });
+      this.projectClonesSubId = null;
+    };
+  }
+  private subscribeProjectClones() {
+    this.projectClonesSubId = `project-clones-${++this.subCounter}`;
+    this.send({ type: "subscribe_project_clones", subId: this.projectClonesSubId });
+  }
+  private publishProjectClones(feed: ProjectClonesFeed) {
+    this.lastProjectClones = feed;
+    for (const cb of this.projectCloneWatchers) cb(feed);
+  }
+  cloneProject(input: { remoteUrl: string; destinationPath: string; title?: string; protocol?: SourceControlCloneProtocol }, clientRequestId?: string): Promise<CommandResult> {
+    return this.command({ type: "clone_project", ...input }, clientRequestId);
+  }
+  cancelProjectClone(cloneId: string, clientRequestId?: string): Promise<CommandResult> {
+    return this.command({ type: "cancel_project_clone", cloneId }, clientRequestId);
   }
 
   /** The host's projects; the latest feed is replayed to a new watcher. */

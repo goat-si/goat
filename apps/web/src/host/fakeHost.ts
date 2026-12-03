@@ -5,7 +5,7 @@ import { effectiveThreadCwd } from "./threadCwd.ts";
 // pretends an engine ran: a demo run answers that no engine is connected.
 import type { StorageCleanupReport } from "./wire.ts";
 import { fakeWorktreeInventory, fakeRemoveWorktree } from "./fakeWorktreeInventory.ts";
-import type { WorktreeInventory } from "@goat2/contracts-rs";
+import type { ProjectCloneSnapshot, WorktreeInventory } from "@goat2/contracts-rs";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { ATTACHMENT_UPLOAD_URL_TTL_MS, ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENT_FILE_MAX_BYTES, REPLAY_MAX_BYTES, isKnownTurnItem, type InheritedHistory, type InheritedHistoryCursor, type InheritedHistorySegment } from "@goat2/contracts-rs";
 import type { AgentCursorSnapshot, AttachmentUploadRequest, ChatAttachment, ClientAppearanceSettings, ComputerUsePermissions, EnvironmentThemeRecord, FleetSnapshot, ManagedSecretEntry, PhoneInvite, PhoneRow, Project, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
@@ -331,6 +331,14 @@ export class FakeHost implements Transport {
   private deletedProviders = new Set<string>();
   private settingsSubs = new Set<string>();
   private projectSubs = new Set<string>();
+  private projectCloneSubs = new Set<string>();
+  private projectClones: ProjectCloneSnapshot[] = [];
+  projectCloneHandler: ((frame: Extract<ClientFrame, { type: "clone_project" }>) => Omit<CommandResult, "reqId">) | null = null;
+  cancelProjectCloneHandler: ((frame: Extract<ClientFrame, { type: "cancel_project_clone" }>) => Omit<CommandResult, "reqId">) | null = null;
+  setProjectClones(clones: ProjectCloneSnapshot[]) {
+    this.projectClones = clones;
+    for (const subId of this.projectCloneSubs) this.emit({ type: "project_clones", subId, clones });
+  }
   private hostStatusSubs = new Set<string>();
   private fleetSubs = new Set<string>();
   private usageSubs = new Set<string>();
@@ -814,7 +822,7 @@ export class FakeHost implements Transport {
 
   /** Tests: drop the connection (frames in flight are lost). */
   drop() {
-    this.cleanupSubs.clear(); this.cardSubs.clear(); this.threadSubs.clear(); this.projectSubs.clear(); this.hostStatusSubs.clear(); this.fleetSubs.clear(); this.phoneSubs.clear(); this.usageSubs.clear(); this.terminals.resetConnection();
+    this.cleanupSubs.clear(); this.cardSubs.clear(); this.threadSubs.clear(); this.projectSubs.clear(); this.projectCloneSubs.clear(); this.hostStatusSubs.clear(); this.fleetSubs.clear(); this.phoneSubs.clear(); this.usageSubs.clear(); this.terminals.resetConnection();
     this.setState("closed");
   }
   reconnect() { this.setState("open"); }
@@ -978,6 +986,7 @@ export class FakeHost implements Transport {
         this.providerSubEmitters.delete(frame.subId);
         this.settingsSubs.delete(frame.subId);
         this.projectSubs.delete(frame.subId);
+        this.projectCloneSubs.delete(frame.subId);
         this.hostStatusSubs.delete(frame.subId);
         this.fleetSubs.delete(frame.subId);
         this.phoneSubs.delete(frame.subId);
@@ -1006,7 +1015,8 @@ export class FakeHost implements Transport {
         return;
       }
       case "subscribe_project_clones":
-        this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "Project cloning is not available yet." });
+        this.projectCloneSubs.add(frame.subId);
+        this.emit({ type: "project_clones", subId: frame.subId, clones: this.projectClones });
         return;
       case "subscribe_projects":
         if (this.world.projectsRefused !== undefined) {
@@ -1400,8 +1410,9 @@ export class FakeHost implements Transport {
     }
     switch (frame.type) {
       case "clone_project":
+        return this.projectCloneHandler?.(frame) ?? this.fail("not_available", "Project cloning is not available yet.");
       case "cancel_project_clone":
-        return this.fail("not_available", "Project cloning is not available yet.");
+        return this.cancelProjectCloneHandler?.(frame) ?? this.fail("not_available", "Project cloning is not available yet.");
       // Answered before dispatch (fleet updater / SSH prepare RPCs); unreachable here.
       case "fleet_update_check":
       case "fleet_update_apply":

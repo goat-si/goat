@@ -1,6 +1,6 @@
 // GOAT 2 seam (G20): Host port connecting lifted GOAT 1 CommandPalette (@916b5ccc1b2) to live GOAT 2 host state.
 // Follows the same install/subscribe pattern as providerPort.ts and inbox/source.ts.
-import type { DirectoryBrowse, Project, ThreadCard } from "@goat2/contracts-rs";
+import type { DirectoryBrowse, Project, ThreadCard, ProjectCloneSnapshot, SourceControlCloneProtocol } from "@goat2/contracts-rs";
 import { useSyncExternalStore } from "react";
 import type { HostThreadSearcher } from "./search.ts";
 
@@ -13,6 +13,8 @@ export interface PaletteBotEntry {
 }
 
 export interface PaletteHostPort {
+  readonly cloneProject?: (input: { remoteUrl: string; destinationPath: string; title?: string; protocol?: SourceControlCloneProtocol }) => Promise<{ readonly ok: true; readonly cloneId: string; readonly snapshot: ProjectCloneSnapshot } | { readonly ok: false; readonly reason?: string; readonly error: string }>;
+  readonly cancelProjectClone?: (cloneId: string) => Promise<{ readonly ok: true; readonly applied: boolean } | { readonly ok: false; readonly error: string }>;
   readonly browse: (
     partialPath: string,
     cwd?: string,

@@ -713,14 +713,14 @@ describe("Command Palette Parity: Per-Thread Actions, Project Pin/Update, and De
         expect.objectContaining({ type: "pin_thread", threadId: "t-idle" }),
       );
 
-      // Add project flow shows Local folder and hides broken remote sources / Setup Required badge.
+      // Add project offers local folders and Git URLs without unavailable providers.
       await act(async () => {
         openCommandPalette({ open: "add-project" });
       });
       const addPalette = document.querySelector('[data-testid="command-palette"]')!;
       expect(addPalette.textContent).toContain("Local folder");
       expect(addPalette.textContent).not.toContain("Setup Required");
-      expect(addPalette.textContent).not.toContain("Git URL");
+      expect(addPalette.textContent).toContain("Git URL");
       expect(navigated).not.toContain("/settings/source-control");
 
       // Close Add project palette and switch to RUNNING thread -> "Restart agent session" stays hidden

@@ -1,51 +1,49 @@
-// Seam (G20) for v1 apps/web/src/state/sourceControl.ts @916b5ccc1b2:
-// Remote source control discovery & cloning are not bridged in GOAT 2 yet; returns empty discovery
-// (so remote sources cleanly show "Setup required" / disabled) and honest errors on clone commands.
-import type {
-  EnvironmentId,
-  ProjectId,
-  SourceControlDiscoveryResult,
-  SourceControlProviderKind,
-  SourceControlRepositoryInfo,
-} from "@goat/contracts";
+// Adapted bridge for v1 state/sourceControl.ts @ 916b5ccc1b2; clone requests are kept only in memory.
+import type { EnvironmentId, ProjectId, SourceControlDiscoveryResult, SourceControlProviderKind, SourceControlRepositoryInfo } from "@goat/contracts";
+import type { SourceControlCloneProtocol } from "@goat2/contracts-rs";
 import type { AtomCommand } from "@goat/client-runtime/state/runtime";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { currentPalettePort } from "../goat2/palette/palettePort";
+import { formatCloneFailureMessage } from "../goat2/projectCloneFormatting";
+import { findHostProjectClone } from "./projectClones";
 
-const unavailable = new Error("Cloning remote repositories is not available in GOAT 2 yet.");
-
-/** Remote source-control discovery & repository cloning are not wired in GOAT 2 yet. */
-export const REMOTE_PROJECT_CLONE_SUPPORTED: boolean = false;
-
-const EMPTY_DISCOVERY = Atom.make<AsyncResult.AsyncResult<SourceControlDiscoveryResult, Error>>(
-  AsyncResult.initial(false),
-);
-
-const FAILING_REPOSITORY = Atom.make<AsyncResult.AsyncResult<SourceControlRepositoryInfo, Error>>(
-  AsyncResult.failure<SourceControlRepositoryInfo, Error>(Cause.fail(unavailable)),
-);
-
+export const REMOTE_PROJECT_CLONE_SUPPORTED: boolean = true;
+const unavailable = new Error("Cloning remote repositories is not available.");
+const EMPTY_DISCOVERY = Atom.make<AsyncResult.AsyncResult<SourceControlDiscoveryResult, Error>>(AsyncResult.initial(false));
+const FAILING_REPOSITORY = Atom.make<AsyncResult.AsyncResult<SourceControlRepositoryInfo, Error>>(AsyncResult.failure<SourceControlRepositoryInfo, Error>(Cause.fail(unavailable)));
+type CloneInput = { readonly projectId?: ProjectId; readonly createdAt?: string; readonly remoteUrl?: string; readonly destinationPath: string; readonly title?: string; readonly protocol?: SourceControlCloneProtocol };
+type Request = { readonly remoteUrl: string; readonly destinationPath: string; readonly title?: string; readonly protocol?: SourceControlCloneProtocol };
+const requests = new Map<string, Request>();
+async function start(input: CloneInput) {
+  const port = currentPalettePort();
+  if (!port?.cloneProject || !input.remoteUrl) throw unavailable;
+  const request: Request = { remoteUrl: input.remoteUrl, destinationPath: input.destinationPath, ...(input.title ? { title: input.title } : {}), ...(input.protocol ? { protocol: input.protocol } : {}) };
+  const result = await port.cloneProject(request);
+  if (!result.ok) throw new Error(formatCloneFailureMessage(result.reason, result.error));
+  requests.set(result.cloneId, request);
+  return { projectId: result.cloneId as ProjectId, cloneId: result.cloneId, cwd: input.destinationPath };
+}
+function command<I, O>(label: string, action: (input: I) => Promise<O>): AtomCommand<{ readonly environmentId: EnvironmentId; readonly input: I }, O, Error> {
+  return { label, run: async (_registry, { input }) => { try { return AsyncResult.success(await action(input)); } catch (error) { return AsyncResult.failure(Cause.fail(error instanceof Error ? error : new Error(String(error)))); } } };
+}
 export const sourceControlEnvironment = {
-  discovery: (_target: { readonly environmentId: EnvironmentId; readonly input: Record<string, never> }) =>
-    EMPTY_DISCOVERY,
-  repository: (_target: {
-    readonly environmentId: EnvironmentId;
-    readonly input: { readonly provider: SourceControlProviderKind; readonly repository: string };
-  }) => FAILING_REPOSITORY,
-  cloneRepository: {
-    label: "source-control:clone-repository",
-    run: async () => AsyncResult.failure(Cause.fail(unavailable)),
-  } satisfies AtomCommand<
-    { readonly environmentId: EnvironmentId; readonly input: unknown },
-    { readonly cwd: string },
-    Error
-  >,
-  startProjectClone: {
-    label: "source-control:start-project-clone",
-    run: async () => AsyncResult.failure(Cause.fail(unavailable)),
-  } satisfies AtomCommand<
-    { readonly environmentId: EnvironmentId; readonly input: unknown },
-    { readonly projectId: ProjectId },
-    Error
-  >,
+  discovery: (_target: { readonly environmentId: EnvironmentId; readonly input: Record<string, never> }) => EMPTY_DISCOVERY,
+  repository: (_target: { readonly environmentId: EnvironmentId; readonly input: { readonly provider: SourceControlProviderKind; readonly repository: string } }) => FAILING_REPOSITORY,
+  cloneRepository: command("source-control:clone-repository", start),
+  startProjectClone: command("source-control:start-project-clone", start),
+  cancelProjectClone: command("source-control:cancel-project-clone", async (input: { readonly projectId: ProjectId }) => {
+    const cloneId = findHostProjectClone(input.projectId)?.cloneId ?? input.projectId;
+    const cancel = currentPalettePort()?.cancelProjectClone;
+    if (!cancel) throw unavailable;
+    const result = await cancel(cloneId);
+    if (!result.ok) throw new Error(result.error);
+    return { applied: result.applied };
+  }),
+  retryProjectClone: command("source-control:retry-project-clone", async (input: { readonly projectId: ProjectId }) => {
+    const snapshot = findHostProjectClone(input.projectId);
+    const request = requests.get(snapshot?.cloneId ?? input.projectId) ?? (snapshot && { remoteUrl: snapshot.remoteUrl, destinationPath: snapshot.destinationPath });
+    if (!request) throw new Error("Clone request is no longer available.");
+    return start(request);
+  }),
 } as const;

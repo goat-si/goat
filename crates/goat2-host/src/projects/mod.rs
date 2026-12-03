@@ -45,6 +45,8 @@ pub use service::{
 };
 
 #[cfg(test)]
+mod clone_race_tests;
+#[cfg(test)]
 mod clone_tests;
 #[cfg(test)]
 mod tests;

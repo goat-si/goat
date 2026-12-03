@@ -543,7 +543,7 @@ impl Drop for Claim {
 /// beyond that in-memory claim.
 pub struct ClonePermit {
     destination: PathBuf,
-    claim: Claim,
+    claim: std::sync::Arc<Claim>,
     remote_url: String,
     https_fallback: Option<String>,
 }
@@ -943,6 +943,7 @@ async fn run_clone(
         }
     };
     let outcome = tokio::select! {
+        biased;
         timed_out = wait => if timed_out { Some(ProjectCloneFailureReason::Timeout) } else { None },
         _ = async {
             if let Some(rx) = cancel.as_mut() {
@@ -955,6 +956,9 @@ async fn run_clone(
         } => Some(ProjectCloneFailureReason::Cancelled),
     };
     let status = process.settle(outcome.is_some()).await;
+    if status.is_some_and(|s| s.success()) {
+        return Ok(());
+    }
     if let Some(reason) = outcome {
         let detail = if reason == ProjectCloneFailureReason::Cancelled {
             "The clone was cancelled.".to_owned()
@@ -1037,7 +1041,7 @@ pub fn admit_clone(
             },
         );
     }
-    let claim = Claim(id);
+    let claim = std::sync::Arc::new(Claim(id));
     let explicit_ssh = matches!(input.protocol, Some(SourceControlCloneProtocol::Ssh));
     let https_fallback = (!explicit_ssh
         && clone_url_protocol(&remote_url) == Some(CloneProtocol::Ssh))
@@ -1076,6 +1080,34 @@ pub async fn execute_admitted_clone_with_cancel(
     result
         .map(|result| (result, created))
         .map_err(|error| (error, created))
+}
+
+pub(crate) async fn execute_ws_clone_with_cleanup(
+    permit: ClonePermit,
+    options: CloneOptions,
+    cancel: tokio::sync::watch::Receiver<bool>,
+    roots: Vec<PathBuf>,
+    data: PathBuf,
+    named: PathBuf,
+) -> Result<(ProjectCloneResult, bool), (CloneError, bool)> {
+    let claim = permit.claim.clone();
+    let destination = permit.destination.clone();
+    let result = execute_admitted_clone_with_cancel(permit, options, Some(cancel)).await;
+    if let Err((error, created)) = &result
+        && error.effect != CloneEffect::None
+    {
+        let expected = claimed().get(&claim.0).and_then(|entry| entry.running);
+        let created = *created;
+        let cleanup = tokio::task::spawn_blocking(move || {
+            let _claim = claim;
+            discard_pinned_partial_clone(&destination, created, &roots, &data, &named, expected)
+        })
+        .await;
+        if !matches!(cleanup, Ok(Ok(()))) {
+            tracing::warn!("Could not clean up partial clone");
+        }
+    }
+    result
 }
 
 async fn execute_clone_inner(
@@ -1128,10 +1160,7 @@ async fn execute_clone_inner(
     };
     // The process guard owns the claim from here: whether this ends normally or is cancelled, the destination is
     // released only once git's group is gone.
-    let mut process = GitProcess {
-        child: None,
-        claim: std::sync::Arc::new(claim),
-    };
+    let mut process = GitProcess { child: None, claim };
     let cloned_url = match run_clone(
         &folder,
         &remote_url,
@@ -1348,6 +1377,88 @@ pub fn default_clone_allowed_roots(
     roots
 }
 
+pub(crate) const CASE_INSENSITIVE_PATHS: bool = cfg!(any(target_os = "macos", windows));
+
+fn component_equal(a: &std::ffi::OsStr, b: &std::ffi::OsStr, insensitive: bool) -> bool {
+    if insensitive {
+        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+    } else {
+        a == b
+    }
+}
+
+pub(crate) fn path_components_equal(a: &Path, b: &Path, insensitive: bool) -> bool {
+    let a: Vec<_> = a.components().collect();
+    let b: Vec<_> = b.components().collect();
+    a.len() == b.len()
+        && a.iter()
+            .zip(b.iter())
+            .all(|(a, b)| component_equal(a.as_os_str(), b.as_os_str(), insensitive))
+}
+
+fn path_is_same_or_within(dest: &Path, root: &Path, insensitive: bool) -> bool {
+    let mut d = dest.components();
+    root.components().all(|r| {
+        d.next()
+            .is_some_and(|c| component_equal(c.as_os_str(), r.as_os_str(), insensitive))
+    })
+}
+
+fn path_is_strictly_within(dest: &Path, root: &Path, insensitive: bool) -> bool {
+    path_is_same_or_within(dest, root, insensitive)
+        && !path_components_equal(dest, root, insensitive)
+}
+
+fn resolve_case_conflicting_existing_path(
+    path: &Path,
+    insensitive: bool,
+) -> std::io::Result<PathBuf> {
+    if !insensitive {
+        return Ok(path.to_path_buf());
+    }
+    let mut result = PathBuf::new();
+    for component in path.components() {
+        if let std::path::Component::Normal(name) = component {
+            let exact = result.join(name);
+            if std::fs::symlink_metadata(&exact).is_ok() {
+                result = exact;
+                continue;
+            }
+            match std::fs::read_dir(&result) {
+                Ok(entries) => {
+                    let mut found = None;
+                    for entry in entries {
+                        let entry = entry?;
+                        if component_equal(&entry.file_name(), name, true) {
+                            found = Some(entry.path());
+                            break;
+                        }
+                    }
+                    result = found.unwrap_or(exact);
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    result = exact
+                }
+                Err(e) => return Err(e),
+            }
+        } else {
+            result.push(component.as_os_str());
+        }
+    }
+    Ok(result)
+}
+
+fn canonicalize_for_policy(path: &Path, insensitive: bool) -> Result<PathBuf, String> {
+    let resolved =
+        resolve_case_conflicting_existing_path(path, insensitive).map_err(|e| e.to_string())?;
+    canonicalize_with_nonexistent_tail(&resolved)
+}
+
 pub fn validate_ws_clone_destination(
     raw: &str,
     home: Option<&Path>,
@@ -1355,7 +1466,32 @@ pub fn validate_ws_clone_destination(
     data_dir: &Path,
     named_projects_root: &Path,
 ) -> Result<PathBuf, CloneError> {
-    let dest = validate_clone_path(raw, home, allowed_roots, data_dir, named_projects_root)?;
+    validate_ws_clone_destination_with_policy(
+        raw,
+        home,
+        allowed_roots,
+        data_dir,
+        named_projects_root,
+        CASE_INSENSITIVE_PATHS,
+    )
+}
+
+pub(crate) fn validate_ws_clone_destination_with_policy(
+    raw: &str,
+    home: Option<&Path>,
+    allowed_roots: &[PathBuf],
+    data_dir: &Path,
+    named_projects_root: &Path,
+    insensitive: bool,
+) -> Result<PathBuf, CloneError> {
+    let dest = validate_clone_path_with_policy(
+        raw,
+        home,
+        allowed_roots,
+        data_dir,
+        named_projects_root,
+        insensitive,
+    )?;
     check_destination(&dest)?;
     Ok(dest)
 }
@@ -1367,8 +1503,31 @@ pub(crate) fn validate_clone_path(
     data_dir: &Path,
     named_projects_root: &Path,
 ) -> Result<PathBuf, CloneError> {
+    validate_clone_path_with_policy(
+        raw,
+        home,
+        allowed_roots,
+        data_dir,
+        named_projects_root,
+        CASE_INSENSITIVE_PATHS,
+    )
+}
+
+fn validate_clone_path_with_policy(
+    raw: &str,
+    home: Option<&Path>,
+    allowed_roots: &[PathBuf],
+    data_dir: &Path,
+    named_projects_root: &Path,
+    insensitive: bool,
+) -> Result<PathBuf, CloneError> {
+    let allowed = allowed_roots
+        .iter()
+        .map(|root| root.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
     let invalid = || {
-        CloneError::new("Destination is outside the allowed roots.")
+        CloneError::new(format!("Destination is not permitted. Allowed roots: {allowed}. Within hidden home and Library folders, use an explicit allowed root or the projects folder; host data outside the projects folder is excluded."))
             .with_reason(ProjectCloneFailureReason::DestinationOutsideAllowedRoots)
     };
     if raw.trim().is_empty() || raw.chars().any(char::is_control) || raw.starts_with('-') {
@@ -1392,16 +1551,39 @@ pub(crate) fn validate_clone_path(
     {
         return Err(invalid());
     }
-    let dest = canonicalize_with_nonexistent_tail(&path).map_err(|_| invalid())?;
+    let dest = canonicalize_for_policy(&path, insensitive).map_err(|_| invalid())?;
     let mut permitted = false;
+    let mut canonical_roots = Vec::new();
     for root in allowed_roots {
-        let root = canonicalize_with_nonexistent_tail(root).map_err(|_| invalid())?;
-        permitted |= dest.starts_with(&root) && dest != root;
+        let root = canonicalize_for_policy(root, insensitive).map_err(|_| invalid())?;
+        permitted |= path_is_strictly_within(&dest, &root, insensitive);
+        canonical_roots.push(root);
     }
-    let data = canonicalize_with_nonexistent_tail(data_dir).map_err(|_| invalid())?;
-    let named = canonicalize_with_nonexistent_tail(named_projects_root).map_err(|_| invalid())?;
-    if !permitted || (dest.starts_with(&data) && !(dest.starts_with(&named) && dest != named)) {
+    let data = canonicalize_for_policy(data_dir, insensitive).map_err(|_| invalid())?;
+    let named = canonicalize_for_policy(named_projects_root, insensitive).map_err(|_| invalid())?;
+    if !permitted
+        || (path_is_same_or_within(&dest, &data, insensitive)
+            && !path_is_strictly_within(&dest, &named, insensitive))
+    {
         return Err(invalid());
+    }
+    if let Some(home) = home {
+        let home = canonicalize_for_policy(home, insensitive).map_err(|_| invalid())?;
+        if path_is_strictly_within(&dest, &home, insensitive) {
+            let first = dest
+                .components()
+                .nth(home.components().count())
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let hidden = first.starts_with('.') || first.eq_ignore_ascii_case("library");
+            let explicit = canonical_roots.iter().any(|root| {
+                path_is_strictly_within(root, &home, insensitive)
+                    && path_is_strictly_within(&dest, root, insensitive)
+            });
+            if hidden && !path_is_strictly_within(&dest, &named, insensitive) && !explicit {
+                return Err(invalid());
+            }
+        }
     }
     Ok(dest)
 }
@@ -1414,10 +1596,33 @@ pub fn discard_partial_clone(
     data_dir: &Path,
     named_projects_root: &Path,
 ) -> Result<(), CloneError> {
+    discard_pinned_partial_clone(
+        destination,
+        created_by_clone,
+        allowed_roots,
+        data_dir,
+        named_projects_root,
+        None,
+    )
+}
+
+fn discard_pinned_partial_clone(
+    destination: &Path,
+    created_by_clone: bool,
+    allowed_roots: &[PathBuf],
+    data_dir: &Path,
+    named_projects_root: &Path,
+    expected: Option<FolderId>,
+) -> Result<(), CloneError> {
     let raw = destination
         .to_str()
         .ok_or_else(|| CloneError::new("Invalid destination."))?;
     let path = validate_clone_path(raw, None, allowed_roots, data_dir, named_projects_root)?;
+    if expected.is_some() && path.exists() && folder_id(&path) != expected {
+        return Err(CloneError::new(
+            "Refusing to remove a replaced clone destination.",
+        ));
+    }
     let entries = match std::fs::read_dir(&path) {
         Ok(entries) => entries
             .collect::<Result<Vec<_>, _>>()
@@ -1449,7 +1654,11 @@ pub fn discard_partial_clone(
     };
     for attempt in 0..5 {
         match remove() {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                #[cfg(test)]
+                super::clone_race_tests::pause_at(&path, "cleanup");
+                return Ok(());
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) if attempt == 4 => return Err(CloneError::new(e.to_string())),
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
@@ -1540,5 +1749,34 @@ mod redaction_tests {
             redact_remote_url("git@github.com:o/r.git"),
             "git@github.com:o/r.git"
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod cleanup_identity_tests {
+    use super::*;
+
+    #[test]
+    fn cleanup_refuses_a_replaced_destination() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("clone");
+        std::fs::create_dir(&path).unwrap();
+        let expected = folder_id(&path);
+        std::fs::rename(&path, tmp.path().join("old")).unwrap();
+        std::fs::create_dir_all(path.join(".git")).unwrap();
+        std::fs::write(path.join("keep"), "keep").unwrap();
+        let roots = vec![tmp.path().to_path_buf()];
+        assert!(
+            discard_pinned_partial_clone(
+                &path,
+                true,
+                &roots,
+                &tmp.path().join("data"),
+                &tmp.path().join("data/projects"),
+                expected
+            )
+            .is_err()
+        );
+        assert!(path.join("keep").exists());
     }
 }

@@ -19,6 +19,8 @@ export function V1CommandPalette(props: V1CommandPaletteProps) {
   // Keep a stable object identity while reactive fields are unchanged,
   // and update synchronously via useLayoutEffect so consumers subscribed to usePalettePort() see the port on render 1.
   const nextSnapshot: PaletteHostPort = {
+    ...(props.cloneProject ? { cloneProject: (input) => latestRef.current.cloneProject!(input) } : {}),
+    ...(props.cancelProjectClone ? { cancelProjectClone: (id) => latestRef.current.cancelProjectClone!(id) } : {}),
     browse: (partialPath, cwd) => latestRef.current.browse(partialPath, cwd),
     openProjectFolder: (workspaceRoot, options) => latestRef.current.openProjectFolder(workspaceRoot, options),
     cards: () => latestRef.current.cards(),
@@ -36,7 +38,7 @@ export function V1CommandPalette(props: V1CommandPaletteProps) {
 
   useLayoutEffect(() => {
     installPalettePort(nextSnapshot);
-  }, [props.connected, props.searcher, props.bots, props.cwd, props.activeThreadId]);
+  }, [props.connected, props.searcher, props.bots, props.cwd, props.activeThreadId, Boolean(props.cloneProject), Boolean(props.cancelProjectClone)]);
 
   useEffect(() => {
     // Capture-phase guard runs before lifted CommandPalette's bubble-phase window keydown listener,

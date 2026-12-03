@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Project } from "@goat2/contracts-rs";
+import type { Project, ProjectCloneSnapshot } from "@goat2/contracts-rs";
 import { HostProvider } from "../../host/HostProvider.tsx";
 import type { HostClient } from "../../host/client.ts";
 import { setWebLocaleForTest } from "../../i18n/index.ts";
@@ -13,7 +13,8 @@ const mocks = vi.hoisted(() => ({
   projectSettingsToast: vi.fn(),
 }));
 
-vi.mock("@v1/surfaces", () => ({
+vi.mock("@v1/surfaces", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@v1/surfaces")>()),
   projectSettingsToast: mocks.projectSettingsToast,
 }));
 
@@ -73,7 +74,14 @@ function mountCard(options: {
       ok: true as const,
       value: { projectOpened: { project: makeProject("prj-cloned", "demo-repo", "/work/demo-repo"), created: true } },
     }));
-  const client = { command, setDocumentHidden: vi.fn() } as unknown as HostClient;
+  let publish: ((feed: { clones: ProjectCloneSnapshot[]; unavailable: string | null }) => void) | undefined;
+  const client = {
+    command,
+    cloneProject: (input: Parameters<HostClient["cloneProject"]>[0]) => command({ type: "clone_project", ...input }),
+    cancelProjectClone: (cloneId: string) => command({ type: "cancel_project_clone", cloneId }),
+    watchProjectClones: (callback: typeof publish) => { publish = callback; return () => { publish = undefined; }; },
+    setDocumentHidden: vi.fn(),
+  } as unknown as HostClient;
   const onCreated = options.onCreated ?? vi.fn();
   const onCancel = options.onCancel ?? vi.fn();
 
@@ -96,7 +104,21 @@ function mountCard(options: {
     act(() => root.unmount());
     host.remove();
   });
-  return { host, command, onCreated, onCancel };
+  return { host, command, onCreated, onCancel, publish: (clone: ProjectCloneSnapshot) => act(() => publish?.({ clones: [clone], unavailable: null })) };
+}
+
+const runningClone: ProjectCloneSnapshot = {
+  cloneId: "clone-1", projectId: null, remoteUrl: "https://github.com/acme/app.git", destinationPath: "/work/app",
+  phase: "running", stage: "receiving", percent: 42, detail: "1 MiB/s", stalled: false,
+  error: null, errorReason: null, startedAt: "2026-12-01T00:00:00Z", endedAt: null, sequence: 1,
+};
+
+async function startHostClone(host: HTMLElement) {
+  await click(getButton(host, "Clone repository"));
+  await typeInto(host.querySelector<HTMLInputElement>('input[aria-label="Repository URL"]')!, "acme/app");
+  await typeInto(host.querySelector<HTMLInputElement>('input[aria-label="Destination folder path"]')!, "/work/app");
+  const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).filter((button) => button.textContent?.trim() === "Clone repository");
+  await click(buttons[buttons.length - 1]!);
 }
 
 beforeEach(() => {
@@ -252,7 +274,6 @@ describe("parseCloneRepositoryInput", () => {
       "acme/-app",
       "acme/app/extra",
       "acme/app;rm",
-      "file:///tmp/repo",
     ]) {
       expect(
         parseCloneRepositoryInput({
@@ -263,6 +284,10 @@ describe("parseCloneRepositoryInput", () => {
         }),
       ).toEqual({ ok: false, reason: "invalid_repo" });
     }
+
+    expect(parseCloneRepositoryInput({ repository: "file:///tmp/repo", protocol: "https", destination: "/work/app", title: "" })).toMatchObject({
+      ok: true, target: { cloneUrl: "file:///tmp/repo", destinationPath: "/work/app" },
+    });
 
     expect(
       parseCloneRepositoryInput({
@@ -355,14 +380,15 @@ describe("AddProjectCard -> Clone repository mode", () => {
     expect(titleInput.value).toBe("Private Repo");
   });
 
-  it("shows honest git clone guidance + copyable command + 'Use cloned folder' switch when no clone handler is wired", async () => {
+  it("shows copyable guidance after the host refuses cloning as unavailable", async () => {
     const writeText = vi.fn(async () => undefined);
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
 
-    const { host, command, onCreated } = mountCard({});
+    const command = vi.fn<HostClient["command"]>(async () => ({ type: "command_result", reqId: "r-1", ok: false, error: { code: "unavailable", reason: "not_available", message: "Unavailable", retryable: false } }));
+    const { host, onCreated } = mountCard({ command });
 
     await click(getButton(host, "Clone repository"));
-    expect(host.querySelector("[data-clone-fallback]")).not.toBeNull();
+    expect(host.querySelector("[data-clone-fallback]")).toBeNull();
 
     const repoInput = host.querySelector<HTMLInputElement>('input[aria-label="Repository URL"]') as HTMLInputElement;
     const destInput = host.querySelector<HTMLInputElement>('input[aria-label="Destination folder path"]') as HTMLInputElement;
@@ -372,6 +398,10 @@ describe("AddProjectCard -> Clone repository mode", () => {
     await typeInto(destInput, "/work/cli-tool");
     await typeInto(titleInput, "CLI Tool");
 
+    const submitButtons = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).filter((button) => button.textContent?.trim() === "Clone repository");
+    await click(submitButtons[submitButtons.length - 1]!);
+    expect(host.querySelector("[data-clone-fallback]")).not.toBeNull();
+
     const cmdEl = host.querySelector("[data-clone-command]");
     expect(cmdEl?.textContent).toBe("git clone -- https://git.example.com/team/cli-tool.git /work/cli-tool");
 
@@ -380,7 +410,7 @@ describe("AddProjectCard -> Clone repository mode", () => {
     expect(host.querySelector("[data-clone-copy-command]")?.textContent).toBe("Copied");
 
     // Never fakes success before user switches to From folder and confirms.
-    expect(command).not.toHaveBeenCalled();
+    expect(command).toHaveBeenCalledTimes(1);
     expect(onCreated).not.toHaveBeenCalled();
 
     // Clicking "Use cloned folder" switches to From folder pre-populated with destination + title!
@@ -391,30 +421,49 @@ describe("AddProjectCard -> Clone repository mode", () => {
     expect(folderTitleInput?.value).toBe("CLI Tool");
   });
 
-  it("never silently no-ops on Enter when no clone handler is wired and surfaces inline fallback alert", async () => {
-    const { host, command, onCreated } = mountCard({});
-
-    await click(getButton(host, "Clone repository"));
-    const repoInput = host.querySelector<HTMLInputElement>('input[aria-label="Repository URL"]') as HTMLInputElement;
-    const destInput = host.querySelector<HTMLInputElement>('input[aria-label="Destination folder path"]') as HTMLInputElement;
-
-    await typeInto(repoInput, "acme/app");
-    await typeInto(destInput, "/work/app");
-
-    expect(host.querySelector("[data-clone-command]")?.textContent).toBe(
-      "git clone -- https://github.com/acme/app.git /work/app",
-    );
-
-    await act(async () => {
-      destInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-      await Promise.resolve();
-    });
-
-    const alert = host.querySelector('[role="alert"]');
-    expect(alert).not.toBeNull();
-    expect(alert?.textContent).toContain("Direct cloning is not available on this host yet");
-    expect(command).not.toHaveBeenCalled();
+  it("shows live progress and sends cancellation to the host", async () => {
+    const command = vi.fn<HostClient["command"]>(async (frame) => ({ type: "command_result", reqId: "r", ok: true, value: frame.type === "clone_project" ? { projectCloneStarted: { cloneId: "clone-1", snapshot: runningClone } } : { projectCloneAction: { applied: true } } }));
+    const { host, publish, onCreated } = mountCard({ command });
+    await startHostClone(host);
+    expect(command).toHaveBeenCalledWith({ type: "clone_project", remoteUrl: "https://github.com/acme/app.git", destinationPath: "/work/app", protocol: "https" });
+    publish({ ...runningClone, percent: 73, detail: "2 MiB/s", sequence: 2 });
+    expect(host.querySelector("[data-clone-progress]")?.textContent).toContain("Receiving objects · 73% · 2 MiB/s");
+    expect(host.querySelector("progress")?.value).toBe(73);
+    await click(host.querySelector<HTMLButtonElement>("[data-clone-cancel]")!);
+    expect(command).toHaveBeenCalledWith({ type: "cancel_project_clone", cloneId: "clone-1" });
+    publish({ ...runningClone, phase: "cancelled", sequence: 3 });
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("cancelled");
+    expect(host.querySelector("[data-clone-progress]")).toBeNull();
     expect(onCreated).not.toHaveBeenCalled();
+  });
+
+  it("reports host clone failure and re-enables the form", async () => {
+    const command = vi.fn<HostClient["command"]>(async () => ({ type: "command_result", reqId: "r", ok: true, value: { projectCloneStarted: { cloneId: "clone-1", snapshot: runningClone } } }));
+    const { host, publish } = mountCard({ command });
+    await startHostClone(host);
+    publish({ ...runningClone, phase: "failed", errorReason: "authentication_failed", error: "Permission denied", sequence: 2 });
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Authentication failed: Permission denied");
+    expect(mocks.projectSettingsToast).toHaveBeenCalledWith("error", "Failed to clone repository", "Authentication failed: Permission denied");
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="Repository URL"]')?.disabled).toBe(false);
+  });
+
+  it("shows admission failures without offering the unavailable fallback", async () => {
+    const command = vi.fn<HostClient["command"]>(async () => ({ type: "command_result", reqId: "r", ok: false, error: { code: "invalid_request", reason: "invalid_url", message: "Rejected by host", retryable: false } }));
+    const { host } = mountCard({ command });
+    await startHostClone(host);
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Invalid repository URL: Rejected by host");
+    expect(host.querySelector("[data-clone-fallback]")).toBeNull();
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="Repository URL"]')?.disabled).toBe(false);
+  });
+
+  it("opens the registered project when the host clone completes", async () => {
+    const command = vi.fn<HostClient["command"]>(async () => ({ type: "command_result", reqId: "r", ok: true, value: { projectCloneStarted: { cloneId: "clone-1", snapshot: runningClone } } }));
+    const { host, publish, onCreated } = mountCard({ command });
+    await startHostClone(host);
+    publish({ ...runningClone, phase: "done", projectId: "prj-1", sequence: 2 });
+    expect(onCreated).toHaveBeenCalledOnce();
+    expect(onCreated).toHaveBeenCalledWith("prj-1");
+    expect(command).toHaveBeenCalledTimes(1);
   });
 
   it("normalizes owner/repo shorthand through window.goat2Desktop.cloneRepository and registers the cloned folder", async () => {
@@ -464,6 +513,6 @@ describe("AddProjectCard -> Clone repository mode", () => {
     await click(getButton(host, "저장소 복제"));
     expect(host.textContent).toContain("저장소 URL");
     expect(host.textContent).toContain("복제 프로토콜");
-    expect(host.textContent).toContain("이 호스트에서는 아직 직접 복제를 지원하지 않아요");
+    expect(host.querySelector("[data-clone-fallback]")).toBeNull();
   });
 });

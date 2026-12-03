@@ -186,6 +186,8 @@ export type HostThreadSearcher = (
 export declare function resolveHostThreadSearcher(client: unknown): HostThreadSearcher | null;
 /** G20: Single app-root mount of GOAT 1's verbatim lifted CommandPalette (@916b5ccc1b2). */
 export declare const V1CommandPalette: ComponentType<{
+  readonly cloneProject?: import("./palette/palettePort").PaletteHostPort["cloneProject"];
+  readonly cancelProjectClone?: import("./palette/palettePort").PaletteHostPort["cancelProjectClone"];
   readonly browse: (partialPath: string, cwd?: string) => Promise<import("@goat2/contracts-rs").DirectoryBrowse | { readonly error: { readonly code?: string; readonly reason?: string; readonly message: string } }>;
   readonly openProjectFolder: (workspaceRoot: string, options?: { readonly createIfMissing: boolean; readonly title: string }) => Promise<{ readonly project: import("@goat2/contracts-rs").Project; readonly created: boolean } | { readonly error: string }>;
   readonly cards: () => Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
@@ -200,6 +202,9 @@ export declare const V1CommandPalette: ComponentType<{
   readonly activeThreadId?: string | null;
   readonly onToggleRightPanel?: () => void;
 }>;
+export declare const V1ProjectCloneToastCoordinator: ComponentType;
+export declare function setHostProjectClones(clones: ReadonlyArray<import("@goat2/contracts-rs").ProjectCloneSnapshot>): void;
+export declare function projectCloneProgressSummary(clone: Pick<import("@goat2/contracts-rs").ProjectCloneSnapshot, "stage" | "percent" | "detail" | "stalled">): string;
 /** The new thread's v1 BranchToolbar under the composer (workspace mode, ref; owner new-thread brief part 1 slice 2). */
 export declare const NewThreadToolbar: ComponentType;
 /** The new thread's v1 chat canvas with the floating thread details card (workspace, Open in, scripts, Select ref). */
