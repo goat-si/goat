@@ -6,6 +6,8 @@ import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environmen
 import { ThreadId } from "@goat/contracts";
 import type { ProjectSearchContentsInput } from "@goat2/contracts-rs";
 
+import { demoWorld } from "../../../../host/demoWorld.ts";
+import { threadKey } from "../../../../host/threadIdentity.ts";
 import type { HostClient } from "../../../../host/client.ts";
 import { HostProvider, type HostContextValue } from "../../../../host/HostProvider.tsx";
 import { useRightPanelStore } from "../../../rightPanelStore";
@@ -132,6 +134,17 @@ describe("ProjectContentSearchDialog", () => {
     act(() => root.render(node));
     return { onOpenChange };
   }
+
+  it("does not search the local host for a remote thread sharing its cwd", async () => {
+    const machine = { nodeId: "remote-node", name: "mac-studio" };
+    const card = { ...Object.values(demoWorld().threads)[0]!.card, id: "t-search", machine, engine: { ...Object.values(demoWorld().threads)[0]!.card.engine, cwd: "/repo/goat-app" } };
+    installPalettePort(makePalettePort({ cards: () => ({ [threadKey(card.id, machine)]: card }) }));
+    const search = vi.fn(async () => ({ ok: true, value: { workspaceSearchContents: { matches: [], truncated: false } } }));
+    renderDialog(makeFakeHostClient(search));
+    await act(async () => { vi.advanceTimersByTime(500); });
+    expect(search).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("Content search on mac-studio isn't available yet · Local threads only for now");
+  });
 
   it("does not query on empty input, runs workspace_search_contents with flags, and highlights matchRanges", async () => {
     installPalettePort(makePalettePort());

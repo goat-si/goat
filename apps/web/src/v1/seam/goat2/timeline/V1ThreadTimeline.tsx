@@ -321,13 +321,11 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   };
 
   // v1 ChatView.tsx:3481 / useChatTerminalActions.ts:308-315: run fenced shell blocks in a drawer terminal.
-  const canRunShell = onRunShellCommand !== undefined || (client !== null && Boolean(cwd) && !stopped);
+  const canRunShell = !card?.machine && (onRunShellCommand !== undefined || (client !== null && Boolean(cwd) && !stopped));
   const runShellCommand = useCallback(
     (command: string) => {
-      if (onRunShellCommand) {
-        onRunShellCommand(command);
-        return;
-      }
+      if (card?.machine) return;
+      if (onRunShellCommand) return onRunShellCommand(command);
       if (!client || !cwd) return;
       setProjectScriptRunError(threadId, null);
       void runProjectScriptInDrawer({
@@ -342,7 +340,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
         }
       });
     },
-    [client, cwd, onRunShellCommand, threadId],
+    [card?.machine, client, cwd, onRunShellCommand, threadId],
   );
 
   // Lines project once per new line; a streamed delta only decodes the streaming items (perf budget: 5k tokens at
@@ -797,7 +795,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   return (
     // P3-R / Wave 2C / G25-5 / Wave B-2: rows that load a thread's kept files, workspace assets, item support, or conversation:// links read context here.
     <TimelineThreadContext.Provider value={threadId}>
-      <TimelineWorkspaceContext.Provider value={cwd ?? null}>
+      <TimelineWorkspaceContext.Provider value={isRemoteThread ? null : cwd ?? null}>
         <TimelineIsGitRepoContext.Provider value={isGitRepoProp === false ? false : hostCheckpoints.loaded ? hostCheckpoints.isGitRepo : rollbackSurfaceEligible ? false : null}>
         <TimelineCopyToComposerContext.Provider value={isConfirmedNonGit ? applyMessageToComposer : null}>
         <TimelineProjectedItemsContext.Provider value={projectedItemsById}>
@@ -857,10 +855,10 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
             isRevertingCheckpoint={isRevertingCheckpoint}
             onImageExpand={setExpandedImage}
             activeThreadEnvironmentId={GOAT2_ENVIRONMENT_ID}
-            markdownCwd={cwd}
+            markdownCwd={isRemoteThread ? undefined : cwd}
             resolvedTheme={resolvedTheme}
             timestampFormat={timestampFormat}
-            workspaceRoot={cwd}
+            workspaceRoot={isRemoteThread ? undefined : cwd}
             anchorMessageId={null}
             onAnchorReady={noop}
             onAnchorSizeChanged={noop}

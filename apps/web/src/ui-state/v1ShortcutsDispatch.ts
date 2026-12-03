@@ -150,11 +150,12 @@ function pinnedOrderKeysFromCards(cards: Readonly<Record<string, ThreadCard>>): 
   return keys;
 }
 
-function resolveFavoriteEditorTarget(
+export function resolveFavoriteEditorTarget(
   card: ThreadCard | null,
   projects: ReadonlyArray<Project>,
 ): { readonly cwd: string; readonly projectRoot?: string } | null {
-  if (!card) return null;
+  // A remote thread's folder is on another machine: never open the same path on this Mac (verdict 44a).
+  if (!card || card.machine) return null;
   const project = card.projectId ? projects.find((entry) => entry.id === card.projectId && !entry.deletedAt) : null;
   const projectRoot = project?.workspaceRoot || undefined;
   const cwd = card.engine.cwd || projectRoot || "";

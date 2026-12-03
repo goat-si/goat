@@ -71,6 +71,20 @@ afterEach(() => {
 });
 
 describe("V1ThreadDetailsPopover and NewThreadDetailsToggle live panel controls", () => {
+  it("hides local editor and Finder actions for a remote thread", () => {
+    const fixture = thread_card__example as unknown as ThreadCard;
+    const card: ThreadCard = { ...fixture, id: "remote-details", machine: { nodeId: "remote-node", name: "mac-studio" }, engine: { ...fixture.engine, cwd: "/tmp/repo" } };
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => root.render(startedDetails(card)));
+    cleanup = () => { act(() => root.unmount()); container.remove(); };
+    act(() => capturedControls.at(-1)!.onToggleThreadPanel());
+    expect(document.body.textContent).toContain("Version control on mac-studio isn't available yet · Local threads only for now");
+    expect(document.body.textContent).not.toContain("Open in Finder");
+    expect(document.body.textContent).not.toContain("Open in editor");
+  });
+
   it("wires live terminal drawer, right panel, and thread panel toggles in V1ThreadDetailsPopover", () => {
     const fixture = thread_card__example as unknown as ThreadCard;
     const card: ThreadCard = { ...fixture, id: "t-details-live", engine: { ...fixture.engine, cwd: "/tmp/repo" } };

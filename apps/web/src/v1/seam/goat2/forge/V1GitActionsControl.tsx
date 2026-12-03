@@ -1,3 +1,4 @@
+import { RemoteSurfaceNotice, useRemoteThreadMachine } from "../remote/RemoteSurfaceNotice";
 // GOAT 2 seam (P3-G / S12): lifted from GOAT 1 `apps/web/src/components/GitActionsControl.tsx`
 // (:147-1345) @ 916b5ccc1b2, bound 1:1 to `@goat2/contracts-rs` `GitStatusResult`,
 // `GitStackedAction`, and `GitActionResult`. Provides the split quick-action button,
@@ -203,7 +204,14 @@ function ChangesAction({
   );
 }
 
-export function V1GitActionsControl({
+export function V1GitActionsControl(props: V1GitActionsControlProps) {
+  const machine = useRemoteThreadMachine(props.draftId ? null : props.threadId ?? props.activeThreadRef?.threadId ?? null);
+  const draft = useNewThreadDraft();
+  const remote = machine ?? (props.draftId ? draft.machine : null);
+  return remote ? (props.displayMode === "panel" ? <RemoteSurfaceNotice surface="Version control" machine={remote} /> : null) : <LocalGitActionsControl {...props} />;
+}
+
+function LocalGitActionsControl({
   threadId,
   activeThreadRef,
   gitCwd,

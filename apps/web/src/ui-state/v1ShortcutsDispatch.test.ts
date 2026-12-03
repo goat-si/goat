@@ -4,6 +4,7 @@ import { DEFAULT_UI, type UiState } from "./uiState.ts";
 import {
   dispatchDailyShortcut,
   liveDailyShortcutLookup,
+  resolveFavoriteEditorTarget,
   type DispatchableKeyboardEvent,
 } from "./v1ShortcutsDispatch.ts";
 import type { ShortcutKeyEventLike } from "./shortcuts.ts";
@@ -86,5 +87,14 @@ describe("dispatchDailyShortcut -> sidebar.toggleActivity", () => {
     const evt = makeEvent("¨", { metaKey: true, altKey: true, code: "KeyU" });
     expect(dispatchDailyShortcut(evt, makeDeps("threads", undefined))).toBe(false);
     expect(evt.prevented()).toBe(false);
+  });
+});
+
+describe("open_favorite_editor target (verdict 44a)", () => {
+  it("opens a local thread's folder but never a remote thread's path on this Mac", () => {
+    const local = { id: "t1", projectId: null, engine: { cwd: "/Users/jun/Developer/goat" } } as never;
+    const remote = { id: "t2", projectId: null, engine: { cwd: "/Users/jun/Developer/goat" }, machine: { nodeId: "studio", name: "Studio" } } as never;
+    expect(resolveFavoriteEditorTarget(local, [])).toEqual({ cwd: "/Users/jun/Developer/goat" });
+    expect(resolveFavoriteEditorTarget(remote, [])).toBeNull();
   });
 });

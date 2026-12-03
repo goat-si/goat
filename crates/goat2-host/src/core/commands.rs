@@ -25,6 +25,47 @@ use crate::store::{StoreError, ThreadStore};
 use crate::thread_actions::OrganizeOp;
 use crate::util::new_id;
 
+/// Refuse filesystem and process operations addressed to a thread owned by another host.
+/// Cwd-only requests deliberately remain local project operations.
+#[allow(clippy::result_large_err)]
+pub(crate) fn require_local_thread_for_command(
+    host: &dyn WsHost,
+    frame: &Command,
+) -> Result<(), CommandError> {
+    let thread_id = match frame {
+        Command::GitStatus { thread_id, .. }
+        | Command::GitRunAction { thread_id, .. }
+        | Command::GitCreateBranch { thread_id, .. }
+        | Command::GitCheckoutBranch { thread_id, .. }
+        | Command::GitDeleteBranch { thread_id, .. }
+        | Command::RemoveWorktree { thread_id, .. }
+        | Command::SubscribePullRequest { thread_id, .. }
+        | Command::RescanGlobalSkills { thread_id, .. } => thread_id.as_ref(),
+        Command::TerminalOpen { thread_id, .. }
+        | Command::TerminalOpenTui { thread_id, .. }
+        | Command::TerminalList { thread_id, .. }
+        | Command::VcsDiff { thread_id, .. }
+        | Command::VcsPatch { thread_id, .. }
+        | Command::GetThreadWorkspaceStatus { thread_id, .. }
+        | Command::RestoreThreadWorkspace { thread_id, .. }
+        | Command::RevertCheckpoint { thread_id, .. }
+        | Command::ChangeThreadWorkspace { thread_id, .. }
+        | Command::HandoffWorktree { thread_id, .. }
+        | Command::ThreadPullRequest { thread_id, .. }
+        | Command::LinkThreadPullRequest { thread_id, .. }
+        | Command::UnlinkThreadPullRequest { thread_id, .. } => Some(thread_id),
+        _ => None,
+    };
+    if thread_id.is_some_and(|id| host.store().card(id).is_none()) {
+        // thread_not_found keeps the existing contract for an unknown thread; the message says why it matters.
+        return Err(command_error(
+            Reason::ThreadNotFound,
+            "This thread is not on this machine (it may run on another one); open it there to use files, terminal and Git",
+        ));
+    }
+    Ok(())
+}
+
 /// Arguments recovered from an `input.accepted` log line at startup so a retry matches the
 /// original send (or initial `start_thread`) while mismatched arguments or another command fail
 /// with `idempotency_conflict`.
@@ -1294,6 +1335,63 @@ async fn handle_merge_back_inner(
     conn_id: u64,
     conn_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
 ) -> CommandReply {
+    if caller_run.is_none()
+        && let Err(error) = require_local_thread_for_command(host, &frame)
+    {
+        let key = frame
+            .client_request_id()
+            .ok_or_else(|| command_error(Reason::InvalidRequest, "not a command frame"))?;
+        if key.is_empty() {
+            return Err(command_error(
+                Reason::InvalidRequest,
+                "clientRequestId is empty",
+            ));
+        }
+        if is_reserved_read_command(&frame)
+            || matches!(
+                frame,
+                Command::GitStatus { .. } | Command::ThreadPullRequest { .. }
+            )
+        {
+            host.reserve_read(key, args_of(&frame)).await?;
+        } else {
+            let args = dedupe_args(&frame);
+            let _guard = host.inner.command_lock.lock().await;
+            let conflict = || {
+                command_error(
+                    Reason::IdempotencyConflict,
+                    "clientRequestId was already used with different arguments",
+                )
+            };
+            if host
+                .inner
+                .in_flight
+                .lock()
+                .expect("in flight")
+                .get(key)
+                .is_some_and(|entry| entry.args != args)
+            {
+                return Err(conflict());
+            }
+            let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
+            if let Some(entry) = dedupe.get(key) {
+                if !entry.matches(&frame, &args) {
+                    return Err(conflict());
+                }
+            } else {
+                dedupe.insert(
+                    key.to_owned(),
+                    DedupeEntry {
+                        args: Some(args),
+                        rebuilt: None,
+                        reply: Err(error.clone()),
+                        rerun: true,
+                    },
+                );
+            }
+        }
+        return Err(error);
+    }
     // refresh_providers answers within REFRESH_ANSWER_WITHIN of its arrival.
     let arrived = tokio::time::Instant::now();
     if matches!(
@@ -7862,6 +7960,119 @@ impl Host {
 mod dedupe_tests {
 
     use super::*;
+
+    #[tokio::test]
+    async fn local_thread_guard_blocks_git_and_preserves_local_and_project_operations() {
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        use std::process::Command as ProcessCommand;
+
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let output = ProcessCommand::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            output.stdout
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "test@example.invalid"]);
+        let file = repo.join("file.txt");
+        std::fs::write(&file, b"original\n").unwrap();
+        git(&["add", "file.txt"]);
+        git(&["commit", "-qm", "initial"]);
+        std::fs::write(&file, b"changed\n").unwrap();
+        let before = git(&["rev-parse", "HEAD"]);
+
+        let data = dir.path().join("data");
+        let (store, _) = LaneAStore::open(&data).unwrap();
+        let local = ThreadId::new("local-thread");
+        let example: ThreadCard = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        ))
+        .unwrap();
+        let mut engine = example.engine;
+        engine.cwd = repo.to_string_lossy().into_owned();
+        store
+            .create(
+                &local,
+                ThreadCreated {
+                    kind: ThreadKind::User,
+                    title: "local".into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine,
+                    follow_up_mode: FollowUpMode::Followup,
+                },
+            )
+            .unwrap();
+        let host = Host::open(
+            HostOptions::new(
+                data.clone(),
+                1,
+                "token".into(),
+                repo.to_string_lossy().into_owned(),
+            ),
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(&data).unwrap(),
+        )
+        .unwrap();
+        let frame = |key: &str, thread: Option<&str>| {
+            let mut value = serde_json::json!({
+                "type":"git_run_action", "reqId":"r", "clientRequestId":key,
+                "cwd":repo.to_str().unwrap(), "action":"commit", "commitMessage":"changed"
+            });
+            if let Some(thread) = thread {
+                value["threadId"] = thread.into();
+            } else {
+                // DF1 e1e5e6d21f: a cwd-only Git write names its intent.
+                value["cwdOnlyIntent"] = "project".into();
+            }
+            serde_json::from_value::<Command>(value).unwrap()
+        };
+        let refusal = host
+            .command(frame("remote", Some("other-machine")))
+            .await
+            .unwrap_err();
+        assert_eq!(refusal.reason, "thread_not_found");
+        assert_eq!(std::fs::read(&file).unwrap(), b"changed\n");
+        assert_eq!(git(&["rev-parse", "HEAD"]), before);
+        let conflict = host
+            .command(frame("remote", Some(local.as_str())))
+            .await
+            .unwrap_err();
+        assert_eq!(conflict.reason, "idempotency_conflict");
+        assert_eq!(git(&["rev-parse", "HEAD"]), before);
+        host.command(frame("local", Some(local.as_str())))
+            .await
+            .unwrap();
+        assert_ne!(git(&["rev-parse", "HEAD"]), before);
+
+        std::fs::write(&file, b"project\n").unwrap();
+        let local_head = git(&["rev-parse", "HEAD"]);
+        host.command(frame("project", None)).await.unwrap();
+        assert_ne!(git(&["rev-parse", "HEAD"]), local_head);
+    }
 
     #[tokio::test]
     async fn omitted_start_keeps_legacy_plan_options_and_launch_args_live() {

@@ -48,7 +48,7 @@ export function NewThreadCanvas({ children }: { readonly children: ReactNode }) 
   }, [hostClient]);
   const draft = useNewThreadDraft();
   const project = newThreadProject(draft);
-  const isProject = project.id !== GOAT2_SCRATCH_PROJECT_ID;
+  const isProject = draft.machine === null && project.id !== GOAT2_SCRATCH_PROJECT_ID;
   const actions = projectScriptActions(hostClient, draft.hostProjects.find((p) => p.id === project.id), draft.hostProjects, draft.projectsUnavailable);
   const environments: ReadonlyArray<EnvironmentOption> = [
     { environmentId: GOAT2_ENVIRONMENT_ID, projectId: ProjectId.make(project.id), label: GOAT2_ENVIRONMENT_LABEL, isPrimary: true, machine: "laptop" },

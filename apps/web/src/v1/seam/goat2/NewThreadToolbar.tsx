@@ -32,7 +32,7 @@ export function NewThreadToolbar() {
         projectId={project.id}
         worktreePath={null}
         isServerThread={false}
-        showGitControls={project.id !== GOAT2_SCRATCH_PROJECT_ID}
+        showGitControls={!draft.machine && project.id !== GOAT2_SCRATCH_PROJECT_ID}
         draftId={GOAT2_NEW_THREAD_DRAFT_ID as DraftId}
         envMode={draft.workspace.envMode}
         onEnvModeChange={chooseNewThreadEnvMode}

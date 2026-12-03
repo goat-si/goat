@@ -1,3 +1,4 @@
+import { findThreadCard } from "../../../../host/threadIdentity";
 // P3-T project script terminals, run side (PRD part3/sidebar.md row "스크립트 실행 터미널 | PersistentThreadTerminals.tsx:30 |
 // 확정: 그대로. 'Add project script'로 만든 스크립트가 서랍 새 탭으로 열림").
 // v1 @916b5ccc1b2 runs a project script in a drawer terminal and types the command into its shell
@@ -122,6 +123,8 @@ export function runProjectScriptInDrawer(input: {
   readonly cwd: string;
   readonly script: Pick<ProjectScript, "name" | "command">;
 }): Promise<string | null> {
+  const machine = findThreadCard(input.client.getSnapshot().state.cards, input.threadId)?.machine;
+  if (machine) return Promise.resolve(`Terminal on ${machine.name.trim() || machine.nodeId} isn't available yet · Local threads only for now`);
   const registry = threadTerminals(input.client, input.threadId);
   // The drawer may be closed (not mounted): the run holds the registry itself until the drawer has taken the terminal.
   // It holds it from the start, also while it waits for an earlier run, so the list stays in.

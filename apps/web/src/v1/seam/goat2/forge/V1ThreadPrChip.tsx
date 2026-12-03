@@ -1,3 +1,4 @@
+import { useRemoteThreadMachine } from "../remote/RemoteSurfaceNotice";
 // GOAT 2 seam: thread header PR status chip (`#123` or `#123 · +2`) with single worst-state dot,
 // multi-PR popover switcher, lazy checks loading, and live `subscribe_pull_request` updates.
 // Strictly gated on host forge capability (`host_status.forge === true`).
@@ -72,7 +73,12 @@ function replaceSummaryInList(
   return replaced ? next : [updated, ...next];
 }
 
-export function V1ThreadPrChip({
+export function V1ThreadPrChip(props: V1ThreadPrChipProps) {
+  const machine = useRemoteThreadMachine(props.threadId);
+  return machine ? null : <LocalThreadPrChip {...props} />;
+}
+
+function LocalThreadPrChip({
   threadId,
   cwd,
   currentBranch: explicitCurrentBranch,

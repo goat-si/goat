@@ -1,3 +1,6 @@
+import { findThreadCard } from "../../../../host/threadIdentity";
+import { remoteSurfaceMessage, useRemoteThreadMachine } from "../remote/RemoteSurfaceNotice";
+import { useNewThreadDraft } from "../newThreadDraft";
 // Live & client-local data sources for GOAT 2 composer triggers (@ / # / $ / /, W5-S2 + Web-S1/S2/S3 + U-23a).
 // - @ Files & folders: pluggable WorkspacePathSearchPort backed by host `workspace_search_entries` RPC
 // - @ Open browser tabs: client-local useGoat2BrowserTabsStore for the active thread key
@@ -712,13 +715,17 @@ export function useComposerTriggerSources(
 
   const client = useOptionalHostClient();
   const cards = useOptionalHostCards(cardsOverride, trigger?.kind === "path");
+  const threadMachine = useRemoteThreadMachine(threadId);
+  const draft = useNewThreadDraft();
+  const machine = threadMachine ?? (threadId ? findThreadCard(cards, threadId)?.machine : draft.machine) ?? null;
+  const localCwd = machine ? null : cwd;
   const { liveSettings } = useHostSettingsFeed({
     onLiveFrame: (next, activeClient) => {
       syncGlobalSkillsSettingsFromHost(activeClient, next);
     },
   });
   const globalSkillsFeed = useGlobalSkillsFeed(client);
-  const composerSkillsFeed = useComposerSkillCatalogFeed(client, cwd);
+  const composerSkillsFeed = useComposerSkillCatalogFeed(client, localCwd);
   const computerUseFeed = useComputerUseTargetsFeed(client, threadId);
   const mentionUsageSnapshot = useSyncExternalStore(
     subscribeMentionUsageStore,
@@ -764,7 +771,7 @@ export function useComposerTriggerSources(
     titlesOnly: true,
   });
   const shouldSearchFiles =
-    isPathTrigger &&
+    !machine && isPathTrigger &&
     (parsedAtQuery?.prefix === null || parsedAtQuery?.prefix === "file");
   const pathQuery = shouldSearchFiles ? (parsedAtQuery?.query ?? "") : "";
 
@@ -816,8 +823,9 @@ export function useComposerTriggerSources(
   useEffect(() => {
     if (!client) return;
     if (needsSkills && globalSkillsOverride === undefined && composerSkillsOverride === undefined) {
-      void ensureComposerSkillCatalogLoaded(client, cwd, {
-        threadId,
+      // A remote thread's id is not on this host (it refuses it): ask for this machine's catalog without the thread.
+      void ensureComposerSkillCatalogLoaded(client, localCwd, {
+        threadId: machine ? null : threadId,
         maxAgeMs: COMPOSER_SKILL_CATALOG_TTL_MS,
       });
       void ensureGlobalSkillsLoaded(client, { maxAgeMs: WORKSPACE_CACHE_TTL_MS });
@@ -831,7 +839,7 @@ export function useComposerTriggerSources(
     needsSkills,
     needsComputerUseTargets,
     client,
-    cwd,
+    localCwd,
     threadId,
     globalSkillsOverride,
     composerSkillsOverride,
@@ -867,7 +875,7 @@ export function useComposerTriggerSources(
     [];
 
   const items = useMemo<ReadonlyArray<ComposerTriggerItem>>(() => {
-    if (!trigger) return [];
+    if (!trigger || (trigger.kind === "path" && machine)) return [];
     const usageLookup = (id: string) => mentionUsageSnapshot[id] ?? getMentionUsage(id);
     switch (trigger.kind) {
       case "path":
@@ -928,6 +936,7 @@ export function useComposerTriggerSources(
     }
   }, [
     trigger,
+    machine,
     cwd,
     pathResult,
     browserTabs,
@@ -964,14 +973,14 @@ export function useComposerTriggerSources(
       : needsComputerUseTargets && computerUseFeed.loading;
 
   const isLoading =
-    (shouldSearchFiles && pathLoading) || (needsSkills && skillsLoading) || cuaLoading || threadSearch.loading;
+    !(machine && isPathTrigger) && ((shouldSearchFiles && pathLoading) || (needsSkills && skillsLoading) || cuaLoading || threadSearch.loading);
 
-  const emptyMessage = defaultEmptyMessage(
+  const emptyMessage = machine && isPathTrigger ? remoteSurfaceMessage("File search", machine) : defaultEmptyMessage(
     trigger?.kind ?? null,
     trigger?.query ?? "",
     pullRequests !== undefined && pullRequests !== null,
     showSkillsInSlashMenu,
   );
 
-  return { items, isLoading, emptyMessage, errorText: threadSearch.failed ? "Couldn't search threads." : undefined };
+  return { items, isLoading, emptyMessage, errorText: !machine && threadSearch.failed ? "Couldn't search threads." : undefined };
 }

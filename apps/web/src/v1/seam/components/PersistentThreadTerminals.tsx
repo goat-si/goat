@@ -1,3 +1,4 @@
+import { useRemoteThreadMachine } from "../goat2/remote/RemoteSurfaceNotice";
 // v1 ChatTerminalDrawers' per-thread mount. GOAT 2 opens terminals explicitly
 // and places the IDs returned by the host in v1's persisted drawer layout.
 // P3-T panel move: the thread's terminal list, opens and closes live in the thread's registry
@@ -72,7 +73,12 @@ function useTerminalChords(owner: TerminalFocusOwner, enabled: boolean, keybindi
   }, [enabled]);
 }
 
-export function PersistentThreadTerminalDrawer({
+export function PersistentThreadTerminalDrawer(props: Props) {
+  const machine = useRemoteThreadMachine(props.threadId);
+  return machine ? null : <LocalThreadTerminalDrawer {...props} />;
+}
+
+function LocalThreadTerminalDrawer({
   threadRef, threadId, active, composerHeight, launchContext, keybindings,
   splitShortcutLabel, splitVerticalShortcutLabel, newShortcutLabel, closeShortcutLabel,
   onAddTerminalContext,

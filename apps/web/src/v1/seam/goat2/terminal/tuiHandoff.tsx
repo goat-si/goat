@@ -1,3 +1,4 @@
+import { findThreadCard } from "../../../../host/threadIdentity";
 // P3-T "open this session as TUI" hand-off (PRD part3/lanes.md P3-T row "\"open this session as TUI\" hand-off";
 // part3/stack.md row C and roadmap.md "\"이 세션을 TUI로 열기\" 넘겨받기 (`codex resume`, `claude --resume`)";
 // goat2 docs/DECISIONS.md "Execution": the terminal is a lens and a hand-off, never a second driver of one session).
@@ -62,6 +63,8 @@ const laidOut = () => new Promise<void>((resolve) => requestAnimationFrame(() =>
 export async function openThreadTuiInDrawer(
   client: HostClient, threadId: string, scope?: ParentNode | null,
 ): Promise<string | null> {
+  const machine = findThreadCard(client.getSnapshot().state.cards, threadId)?.machine;
+  if (machine) return `Terminal on ${machine.name.trim() || machine.nodeId} isn't available yet · Local threads only for now`;
   const registry = threadTerminals(client, threadId);
   if (opening.has(registry)) return null;
   opening.add(registry);

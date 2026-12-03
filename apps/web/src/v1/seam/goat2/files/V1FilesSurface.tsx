@@ -33,6 +33,7 @@ import { ThreadComposerHandleProvider } from "../../composerHandleContext";
 import { useDesktopAvailableEditors } from "../../state/shell";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { useResolvedKeybindings } from "../keybindingsStore";
+import { RemoteSurfaceNotice, useRemoteThreadMachine } from "../remote/RemoteSurfaceNotice";
 import { registerFilesThread, setGoat2FilesClient, useWorkspaceMutationRevision } from "./hostFiles";
 
 registerOpenFileInThreadHandler(({ threadId, relativePath }) => {
@@ -145,7 +146,12 @@ function hasExternalBlockingDialog(root: HTMLElement): boolean {
   return false;
 }
 
-export function V1FilesSurface({
+export function V1FilesSurface(props: Parameters<typeof LocalFilesSurface>[0]) {
+  const machine = useRemoteThreadMachine(props.threadRef.threadId);
+  return machine ? <RemoteSurfaceNotice surface="Files" machine={machine} /> : <LocalFilesSurface {...props} />;
+}
+
+function LocalFilesSurface({
   cwd,
   surfaceId,
   threadRef,
