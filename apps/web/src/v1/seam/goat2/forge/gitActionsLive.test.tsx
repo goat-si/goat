@@ -14,7 +14,7 @@ import {
   writeWorkspaceFile,
 } from "../files/hostFiles.ts";
 import { installForgePort, type ForgePort } from "./forgePort.ts";
-import { V1GitActionsControl } from "./V1GitActionsControl.tsx";
+import { GIT_STATUS_RETRY_DELAYS_MS, V1GitActionsControl } from "./V1GitActionsControl.tsx";
 import { __resetNewThreadDraftForTests, setNewThreadWorkspace } from "../newThreadDraft.ts";
 
 function baseGitStatus(insertions = 100, deletions = 2): GitStatusResult {
@@ -351,5 +351,186 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     await flush();
     expect(statusCalls).toBe(4);
     expect(container.querySelector("[data-changes-action]")?.textContent).toContain("+77");
+  });
+
+  it("shows loading during a slow cold-start git_status (>15s) and fills in automatically with no Retry or duplicate request", async () => {
+    vi.useFakeTimers();
+    const sent: ClientFrame[] = [];
+    let frameCb: ((frame: HostFrame) => void) | null = null;
+    let stateCb: ((state: ConnectionState) => void) | null = null;
+    const transport: Transport = {
+      state: "closed",
+      send(frame) {
+        sent.push(frame);
+      },
+      onFrame(cb) {
+        frameCb = cb;
+        return () => {};
+      },
+      onState(cb) {
+        stateCb = cb;
+        return () => {};
+      },
+      close() {},
+    };
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    stateCb?.("open");
+
+    const onStatusChange = vi.fn();
+    await act(async () => {
+      root.render(
+        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+          <V1Boundary>
+            <V1GitActionsControl
+              draftId="goat2-new-thread"
+              activeThreadRef={{ threadId: "goat2-new-thread" }}
+              gitCwd="/slow-repo"
+              displayMode="panel"
+              onStatusChange={onStatusChange}
+            />
+          </V1Boundary>
+        </HostProvider>,
+      );
+    });
+    const sub = sent.find((frame) => frame.type === "subscribe_host_status");
+    if (sub?.type === "subscribe_host_status") {
+      await act(async () => {
+        frameCb?.({ type: "host_status", subId: sub.subId, forge: true } as HostFrame);
+      });
+    }
+    const firstReq = sent.find((frame) => frame.type === "git_status");
+    expect(firstReq?.type).toBe("git_status");
+
+    // While waiting past both the old 15s deadline and 30s: stays in loading state, zero alerts, zero Retry, zero duplicate host reads.
+    expect(container.querySelector("[data-git-status-loading]")?.textContent).toContain("Loading Git status");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(45_000);
+    });
+    expect(container.querySelector("[data-git-status-loading]")?.textContent).toContain("Loading Git status");
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.textContent).not.toContain("may still apply");
+    expect(container.textContent).not.toContain("Retry");
+    expect(sent.filter((frame) => frame.type === "git_status")).toHaveLength(1);
+
+    // Late host answer resolves the original pending read and fills in automatically without Retry.
+    await act(async () => {
+      if (firstReq?.type === "git_status") {
+        frameCb?.({
+          type: "command_result",
+          reqId: firstReq.reqId,
+          ok: true,
+          value: { gitStatus: baseGitStatus(12, 3) },
+        } as HostFrame);
+      }
+    });
+    await flush();
+
+    expect(container.querySelector("[data-git-status-loading]")).toBeNull();
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.querySelector("[data-changes-action]")?.textContent).toContain("+12");
+    expect(container.querySelector("[data-changes-action]")?.textContent).toContain("-3");
+    expect(sent.filter((frame) => frame.type === "git_status")).toHaveLength(1);
+    expect(onStatusChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ status: expect.objectContaining({ isRepo: true }), error: null, pending: false }),
+    );
+    client.close();
+  });
+
+  it("retries quietly with backoff on retryable host errors and shows a read-specific message if retries exhaust", async () => {
+    vi.useFakeTimers();
+    const sent: ClientFrame[] = [];
+    let frameCb: ((frame: HostFrame) => void) | null = null;
+    let stateCb: ((state: ConnectionState) => void) | null = null;
+    const transport: Transport = {
+      state: "closed",
+      send(frame) {
+        sent.push(frame);
+      },
+      onFrame(cb) {
+        frameCb = cb;
+        return () => {};
+      },
+      onState(cb) {
+        stateCb = cb;
+        return () => {};
+      },
+      close() {},
+    };
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    stateCb?.("open");
+
+    await act(async () => {
+      root.render(
+        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+          <V1Boundary>
+            <V1GitActionsControl
+              draftId="goat2-new-thread"
+              activeThreadRef={{ threadId: "goat2-new-thread" }}
+              gitCwd="/timeout-repo"
+              displayMode="panel"
+            />
+          </V1Boundary>
+        </HostProvider>,
+      );
+    });
+    const sub = sent.find((frame) => frame.type === "subscribe_host_status");
+    if (sub?.type === "subscribe_host_status") {
+      await act(async () => {
+        frameCb?.({ type: "host_status", subId: sub.subId, forge: true } as HostFrame);
+      });
+    }
+
+    const failLatestWithHostTimeout = async () => {
+      const req = sent.findLast((frame) => frame.type === "git_status");
+      expect(req?.type).toBe("git_status");
+      if (req?.type === "git_status") {
+        await act(async () => {
+          frameCb?.({
+            type: "command_result",
+            reqId: req.reqId,
+            ok: false,
+            error: { code: "timeout", reason: "timeout", message: "git timed out", retryable: true },
+          } as HostFrame);
+        });
+      }
+      await flush();
+    };
+
+    // Walk through initial attempt + every quiet backoff retry while host replies with retryable timeout.
+    for (const delay of GIT_STATUS_RETRY_DELAYS_MS) {
+      await failLatestWithHostTimeout();
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      expect(container.querySelector("[data-git-status-loading]")).not.toBeNull();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(delay);
+      });
+    }
+    // Final retry attempt fails -> surfaces read-specific timeout message (never "it may still apply") + Retry.
+    await failLatestWithHostTimeout();
+    expect(sent.filter((frame) => frame.type === "git_status")).toHaveLength(1 + GIT_STATUS_RETRY_DELAYS_MS.length);
+    const alertText = container.querySelector('[role="alert"]')?.textContent ?? "";
+    expect(alertText).toContain("Could not load Git status: timed out waiting for the host.");
+    expect(alertText).not.toContain("may still apply");
+    expect(container.textContent).toContain("Retry");
+
+    // Manual Retry after exhaustion recovers cleanly when host succeeds.
+    await act(async () => {
+      [...container.querySelectorAll("button")].find((b) => b.textContent === "Retry")?.click();
+    });
+    const manualReq = sent.findLast((frame) => frame.type === "git_status");
+    if (manualReq?.type === "git_status") {
+      await act(async () => {
+        frameCb?.({
+          type: "command_result",
+          reqId: manualReq.reqId,
+          ok: true,
+          value: { gitStatus: baseGitStatus(5, 1) },
+        } as HostFrame);
+      });
+    }
+    await flush();
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.querySelector("[data-changes-action]")?.textContent).toContain("+5");
+    client.close();
   });
 });

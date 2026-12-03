@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AsyncResult } from "effect/reactivity";
 import type { ClientFrame, GitStatusResult, HostFrame } from "@goat2/contracts-rs";
 import { HostClient } from "../../../host/client.ts";
@@ -66,6 +66,7 @@ function makeHarness() {
 
 afterEach(() => {
   setGoat2RefsClient(null);
+  vi.useRealTimers();
 });
 
 describe("vcs seam branch operations", () => {
@@ -325,5 +326,47 @@ describe("vcs seam branch operations", () => {
       isUnmerged: false,
       unmergedCount: null,
     });
+  });
+
+  it("populates vcsEnvironment.branch when a slow git_status reply arrives after the normal command deadline", async () => {
+    vi.useFakeTimers();
+    const h = makeHarness();
+    h.open();
+    setGoat2RefsClient(h.client);
+
+    const atom = vcsEnvironment.branch({ environmentId: GOAT2_ENVIRONMENT_ID, input: { cwd: "/slow-branch-repo" } });
+    expect(atom).not.toBeNull();
+    if (!atom) return;
+    const unsub = appAtomRegistry.subscribe(atom, () => {});
+    const sub = h.sent.find((frame) => frame.type === "subscribe_host_status");
+    if (sub?.type === "subscribe_host_status") {
+      h.emit({ type: "host_status", subId: sub.subId, forge: true } as HostFrame);
+    }
+    const req = h.sent.find((frame) => frame.type === "git_status");
+    expect(req?.type).toBe("git_status");
+
+    // Past both 15s and 120s while connected: stays pending with a single host request, no failure exposed.
+    await vi.advanceTimersByTimeAsync(121_000);
+    expect(AsyncResult.isFailure(appAtomRegistry.get(atom))).toBe(false);
+    expect(h.sent.filter((frame) => frame.type === "git_status")).toHaveLength(1);
+
+    // Late reply for req arrives: branch atom populates cleanly without needing manual retry.
+    if (req?.type === "git_status") {
+      h.emit({
+        type: "command_result",
+        reqId: req.reqId,
+        ok: true,
+        value: { gitStatus: { ...SAMPLE_STATUS, refName: "goat2" } },
+      } as HostFrame);
+    }
+    await Promise.resolve();
+    await Promise.resolve();
+    const result = appAtomRegistry.get(atom);
+    expect(AsyncResult.isSuccess(result)).toBe(true);
+    if (AsyncResult.isSuccess(result)) {
+      expect(result.value).toEqual({ refName: "goat2", isRepo: true });
+    }
+    unsub();
+    h.client.close();
   });
 });

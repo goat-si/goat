@@ -25,7 +25,7 @@ import type {
   ThreadPullRequestStatus,
 } from "@goat2/contracts-rs";
 import type { HostClient } from "../../../../host/client.ts";
-import type { CommandBody } from "../../../../host/wire.ts";
+import type { CommandBody, CommandError } from "../../../../host/wire.ts";
 
 export const WORKSPACE_MUTATION_DEBOUNCE_MS = 250;
 
@@ -208,6 +208,50 @@ export interface ForgePullRequestSubscribeInput {
   readonly cwd: string;
   readonly pullRequest: PullRequestRef;
   readonly threadId?: ThreadId;
+}
+
+/** Structured error for read-only forge/Git queries, distinguishing retryable startup/timeout delays from true failures. */
+export class ForgeReadError extends Error {
+  readonly code: string;
+  readonly reason: string;
+  readonly retryable: boolean;
+
+  constructor(
+    message: string,
+    opts: { readonly code: string; readonly reason: string; readonly retryable: boolean },
+  ) {
+    super(message);
+    this.name = "ForgeReadError";
+    this.code = opts.code;
+    this.reason = opts.reason;
+    this.retryable = opts.retryable;
+  }
+}
+
+export function isRetryableForgeReadError(error: unknown): boolean {
+  return error instanceof ForgeReadError && error.retryable;
+}
+
+export function toForgeReadError(
+  error: CommandError | undefined,
+  fallbackMessage: string,
+): ForgeReadError {
+  const code = error?.code ?? "internal";
+  const reason = error?.reason ?? "internal";
+  if (reason === "no_answer" || code === "timeout") {
+    return new ForgeReadError(`${fallbackMessage.replace(/\.$/, "")}: timed out waiting for the host.`, {
+      code,
+      reason,
+      retryable: true,
+    });
+  }
+  const retryable =
+    error?.retryable === true ||
+    reason === "not_connected" ||
+    reason === "disconnected" ||
+    reason === "busy" ||
+    code === "resource_exhausted";
+  return new ForgeReadError(error?.message || fallbackMessage, { code, reason, retryable });
 }
 
 export interface ForgePort {
@@ -435,13 +479,17 @@ export function createHostForgePort(client: HostClient): ForgePort {
       return coalesced(key, async () => {
         const result = await client.gitStatus(input);
         if (!result.ok) {
-          throw new Error(result.error?.message ?? "Could not load Git status.");
+          throw toForgeReadError(result.error, "Could not load Git status.");
         }
-        const status = result.value?.gitStatus;
-        if (!status) {
-          throw new Error("Invalid git_status response from host.");
+        const parsed = result.value?.gitStatus;
+        if (!parsed) {
+          throw new ForgeReadError("Invalid git_status response from host.", {
+            code: "internal",
+            reason: "invalid_response",
+            retryable: false,
+          });
         }
-        return status;
+        return parsed;
       });
     },
     async runGitAction(input) {

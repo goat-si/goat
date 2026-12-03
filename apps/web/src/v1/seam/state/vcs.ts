@@ -26,7 +26,12 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
 import type { HostClient } from "../../../host/client.ts";
-import { subscribeWorkspaceMutation } from "../goat2/forge/forgePort";
+import {
+  ForgeReadError,
+  isRetryableForgeReadError,
+  subscribeWorkspaceMutation,
+  toForgeReadError,
+} from "../goat2/forge/forgePort";
 import { timelineHostAtom } from "../goat2/timeline/hostItems";
 import {
   bumpGoat2Refs,
@@ -71,6 +76,7 @@ export {
 };
 
 const VCS_STATUS_IDLE_TTL_MS = 10_000;
+const VCS_STATUS_RETRY_DELAYS_MS: readonly number[] = [1_500, 3_000, 6_000];
 
 function normalizePrState(state: string): "open" | "closed" | "merged" {
   if (state === "open" || state === "closed" || state === "merged") return state;
@@ -138,11 +144,15 @@ async function readGoat2GitStatus(
 ): Promise<GitStatusResult> {
   const answer = await client.gitStatus(input);
   if (!answer.ok) {
-    throw new Error(answer.error?.message ?? "Could not load Git status.");
+    throw toForgeReadError(answer.error, "Could not load Git status.");
   }
   const status = answer.value?.gitStatus;
   if (!status) {
-    throw new Error("Invalid git_status response from host.");
+    throw new ForgeReadError("Invalid git_status response from host.", {
+      code: "internal",
+      reason: "invalid_response",
+      retryable: false,
+    });
   }
   return status;
 }
@@ -161,9 +171,17 @@ function createGitStatusAtom<A>(
     let live = true;
     let generation = 0;
     let forgeEnabled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let stopCapWatch: (() => void) | null = null;
     let stopWorkspaceWatch: (() => void) | null = null;
     let stopRefsWatch: (() => void) | null = null;
+
+    const clearRetryTimer = () => {
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
 
     const onClientChange = () => {
       if (live) get.refreshSelf();
@@ -173,6 +191,7 @@ function createGitStatusAtom<A>(
     get.addFinalizer(() => {
       live = false;
       generation += 1;
+      clearRetryTimer();
       vcsClientListeners.delete(onClientChange);
       stopCapWatch?.();
       stopCapWatch = null;
@@ -190,16 +209,26 @@ function createGitStatusAtom<A>(
       return AsyncResult.initial(false);
     }
 
-    const fetchStatus = () => {
+    const fetchStatus = (attempt = 0) => {
       if (!live || !forgeEnabled) return;
+      clearRetryTimer();
       const currentGen = ++generation;
       void readGoat2GitStatus(client, { cwd, includePr }).then(
         (status) => {
           if (!live || currentGen !== generation) return;
+          clearRetryTimer();
           get.setSelf(AsyncResult.success(map(status)));
         },
         (error: unknown) => {
           if (!live || currentGen !== generation) return;
+          if (isRetryableForgeReadError(error) && attempt < VCS_STATUS_RETRY_DELAYS_MS.length) {
+            const delayMs = VCS_STATUS_RETRY_DELAYS_MS[attempt] ?? 6_000;
+            retryTimer = setTimeout(() => {
+              retryTimer = null;
+              if (live && currentGen === generation) fetchStatus(attempt + 1);
+            }, delayMs);
+            return;
+          }
           get.setSelf(
             AsyncResult.failure(
               Cause.fail(error instanceof Error ? error : new Error(String(error))),

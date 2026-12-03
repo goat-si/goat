@@ -106,6 +106,16 @@ export type ProviderFeedState = {
 /** The storage cleanup feed (C5-37): ready once the host serves it; its latest report, if any. */
 export type StorageCleanupFeed = { readonly ready: boolean; readonly report: StorageCleanupReport | null };
 const NO_STORAGE_CLEANUP: StorageCleanupFeed = { ready: false, report: null };
+/** Per-command options for HostClient.command(). */
+export interface CommandOptions {
+  /** Timeout override honored when `commandTimeoutMs` is at its default (tests overriding `commandTimeoutMs` still win). */
+  readonly timeoutMs?: number;
+  /** Read-only command: a client timeout or disconnect reports a retryable read error instead of write `unknown_outcome`. */
+  readonly readOnly?: boolean;
+  /** Retain the pending waiter while connected (same mechanism as `fork_thread`, c443bf9c673) so slow host answers are never discarded. */
+  readonly retainWhileConnected?: boolean;
+}
+
 /** list_refs's answer: v1 VcsListRefsResult, or the host's command error. */
 export type ListRefsAnswer = { readonly ok: true; readonly value: VcsListRefsResult } | { readonly ok: false; readonly error: CommandError };
 /** search_threads's answer (P5-S): the host's ThreadSearchResults, or its command error. */
@@ -401,6 +411,7 @@ export class HostClient {
   private static readonly DEFAULT_COMMAND_TIMEOUT_MS = 15000;
   commandTimeoutMs = HostClient.DEFAULT_COMMAND_TIMEOUT_MS;
   vcsTimeoutMs = 30000;
+  private pendingReadOnly = new Set<string>();
   /** The current subscribe_cards was sent without a cursor (a cold start from the cache): the host answers "from the
    * start" with every current card and no cards_reset. Its cards replace the cached ones whatever their cardSeq (after
    * a host crash the index starts a new epoch whose cardSeqs begin low again), and cached cards and bots it does not
@@ -708,9 +719,21 @@ export class HostClient {
       this.terminalInput.clear();
       this.outbox.onDisconnect();
       for (const [reqId, resolve] of this.pending) {
-        resolve({ type: "command_result", reqId, ok: false, error: { code: "unknown_outcome", reason: "disconnected", message: "Lost the connection to the host before it answered.", retryable: true } });
+        const readOnly = this.pendingReadOnly.delete(reqId);
+        resolve({
+          type: "command_result",
+          reqId,
+          ok: false,
+          error: {
+            code: readOnly ? "unavailable" : "unknown_outcome",
+            reason: "disconnected",
+            message: "Lost the connection to the host before it answered.",
+            retryable: true,
+          },
+        });
       }
       this.pending.clear();
+      this.pendingReadOnly.clear();
       this.forwardReadReqIds.clear();
       this.appearanceReqIds.clear();
       this.fleetUpdateReqIds.clear();
@@ -1309,18 +1332,38 @@ export class HostClient {
   discard(clientRequestId: string) { this.outbox.remove(clientRequestId); }
 
   /** Any other command; resolves with its command_result (or a local failure when not connected). */
-  command<T extends CommandBody>(body: T, clientRequestId = newId()): Promise<CommandResult> {
+  command<T extends CommandBody>(body: T, clientRequestId = newId(), options?: CommandOptions): Promise<CommandResult> {
     const reqId = newId();
     if (this.snapshot.connection !== "open") {
       return Promise.resolve({ type: "command_result", reqId, ok: false, error: { code: "unavailable", reason: "not_connected", message: "Not connected to the host.", retryable: true } });
     }
+    const retain = options?.retainWhileConnected === true || body.type === "fork_thread";
+    const readOnly = options?.readOnly === true;
+    const effectiveTimeoutMs =
+      options?.timeoutMs !== undefined && this.commandTimeoutMs === HostClient.DEFAULT_COMMAND_TIMEOUT_MS
+        ? options.timeoutMs
+        : this.commandTimeoutMs;
     return new Promise((resolve) => {
-      // Forks stay pending while connected; other commands report an unknown outcome after a bound.
-      const timer = body.type === "fork_thread" ? null : setTimeout(() => {
+      // Retained commands (fork_thread, slow cold-start git_status) stay pending while connected;
+      // other commands time out after a bound (read-only: retryable timeout; writes: unknown_outcome).
+      const timer = retain ? null : setTimeout(() => {
         if (!this.pending.delete(reqId)) return;
-        resolve({ type: "command_result", reqId, ok: false, error: { code: "unknown_outcome", reason: "no_answer", message: "No answer from the host yet; it may still apply. Check before trying again.", retryable: false } });
-      }, this.commandTimeoutMs);
-      this.pending.set(reqId, (r) => { if (timer !== null) clearTimeout(timer); resolve(r); });
+        this.pendingReadOnly.delete(reqId);
+        resolve({
+          type: "command_result",
+          reqId,
+          ok: false,
+          error: readOnly
+            ? { code: "timeout", reason: "no_answer", message: "Timed out waiting for the host to respond.", retryable: true }
+            : { code: "unknown_outcome", reason: "no_answer", message: "No answer from the host yet; it may still apply. Check before trying again.", retryable: false },
+        });
+      }, effectiveTimeoutMs);
+      if (readOnly) this.pendingReadOnly.add(reqId);
+      this.pending.set(reqId, (r) => {
+        if (timer !== null) clearTimeout(timer);
+        this.pendingReadOnly.delete(reqId);
+        resolve(r);
+      });
       this.send({ ...body, reqId, clientRequestId } as unknown as ClientFrame);
     });
   }
@@ -1467,7 +1510,10 @@ export class HostClient {
 
   /** The workspace's changed paths for the Files tree's git colours (lane P3-F). */
   workspaceGitStatus(cwd: string) {
-    return this.command({ type: "workspace_git_status", cwd });
+    return this.command({ type: "workspace_git_status", cwd }, undefined, {
+      readOnly: true,
+      timeoutMs: this.vcsTimeoutMs,
+    });
   }
 
   /** File and folder names matching a query, best first (lane P3-F; v1 projects.searchEntries). A read: never replayed. */
@@ -1536,8 +1582,15 @@ export class HostClient {
   /** A folder's git branches and remote-tracking refs (list_refs, lane R-REF): v1 VcsListRefsInput fields in
    * (cwd, query, cursor, limit, refKind, includeMatchingRemoteRefs, refresh), v1 VcsListRefsResult out. A folder outside
    * any repository answers isRepo: false. Every call reads the repository again. */
-  async listRefs(input: Omit<CommandBody<"list_refs">, "type">): Promise<ListRefsAnswer> {
-    const result = await this.command({ type: "list_refs", ...input });
+  async listRefs(
+    input: Omit<CommandBody<"list_refs">, "type">,
+    options?: Pick<CommandOptions, "timeoutMs" | "retainWhileConnected">,
+  ): Promise<ListRefsAnswer> {
+    const result = await this.command({ type: "list_refs", ...input }, undefined, {
+      readOnly: true,
+      timeoutMs: options?.timeoutMs ?? this.vcsTimeoutMs,
+      ...(options?.retainWhileConnected !== undefined ? { retainWhileConnected: options.retainWhileConnected } : {}),
+    });
     if (result.ok && result.value?.listRefs) return { ok: true, value: result.value.listRefs };
     return { ok: false, error: result.error ?? { code: "internal", reason: "internal", message: "The host answered list_refs without refs.", retryable: false } };
   }
@@ -2528,12 +2581,19 @@ export class HostClient {
     return this.command(body as CommandBody, clientRequestId);
   }
 
-  /** Inspect git branch, ahead/behind, working tree, and optional PR status (P3-G / S12). */
+  /** Inspect git branch, ahead/behind, working tree, and optional PR status (P3-G / S12).
+   * Retains the pending waiter while connected (like fork_thread, c443bf9c673) so a slow cold-start
+   * git status on a large repository is never discarded or duplicated while the host is still working. */
   gitStatus(
     input: Omit<CommandBody<"git_status">, "type">,
     clientRequestId = newId(),
+    options?: Pick<CommandOptions, "timeoutMs" | "retainWhileConnected">,
   ): Promise<CommandResult> {
-    return this.command({ type: "git_status", ...input }, clientRequestId);
+    return this.command({ type: "git_status", ...input }, clientRequestId, {
+      readOnly: true,
+      retainWhileConnected: options?.retainWhileConnected ?? true,
+      ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    });
   }
 
   /** Run a stacked git commit / push / create-PR action (P3-G / S12). */
@@ -2549,7 +2609,7 @@ export class HostClient {
     input: Omit<CommandBody<"thread_pull_request">, "type">,
     clientRequestId = newId(),
   ): Promise<CommandResult> {
-    return this.command({ type: "thread_pull_request", ...input }, clientRequestId);
+    return this.command({ type: "thread_pull_request", ...input }, clientRequestId, { readOnly: true });
   }
 
   /** Link a pull request to a thread (multi-PR link). */
@@ -2573,7 +2633,7 @@ export class HostClient {
     input: Omit<CommandBody<"pull_request_get">, "type">,
     clientRequestId = newId(),
   ): Promise<CommandResult> {
-    return this.command({ type: "pull_request_get", ...input }, clientRequestId);
+    return this.command({ type: "pull_request_get", ...input }, clientRequestId, { readOnly: true });
   }
 
   /** Read discovered forge providers and auth status (P3-G / S12). */
@@ -2581,7 +2641,7 @@ export class HostClient {
     input: Omit<CommandBody<"forge_providers">, "type"> = {},
     clientRequestId = newId(),
   ): Promise<CommandResult> {
-    return this.command({ type: "forge_providers", ...input }, clientRequestId);
+    return this.command({ type: "forge_providers", ...input }, clientRequestId, { readOnly: true });
   }
 
   /** Subscribes to live agent_cursor frames without causing HostSnapshot re-renders. */

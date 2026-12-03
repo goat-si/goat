@@ -50,6 +50,7 @@ import { cn } from "../../../lib/utils";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { V1Boundary } from "../../V1Boundary";
 import {
+  isRetryableForgeReadError,
   notifyWorkspaceMutation,
   useForgePort,
   useWorkspaceMutationRevision,
@@ -70,6 +71,9 @@ import {
   resolveFeatureBranchUnavailableReason,
   resolveGitQuickAction,
 } from "./gitActions.logic.ts";
+
+/** Quiet backoff delays (ms) before retrying a retryable startup/timeout `git_status` read. */
+export const GIT_STATUS_RETRY_DELAYS_MS: readonly number[] = [1_500, 3_000, 6_000];
 
 export interface V1GitActionsControlProps {
   readonly threadId?: string | null | undefined;
@@ -276,26 +280,46 @@ function LocalGitActionsControl({
       return;
     }
     let cancelled = false;
-    void port
-      .getGitStatus({
-        cwd: gitCwd,
-        ...(resolvedThreadId ? { threadId: resolvedThreadId } : {}),
-        includePr: true,
-      })
-      .then((next) => {
-        if (cancelled) return;
-        setStatusEntry({ scope: currentScope, status: next, error: null });
-      })
-      .catch((error: unknown) => {
-        if (cancelled) return;
-        setStatusEntry({
-          scope: currentScope,
-          status: null,
-          error: error instanceof Error ? error.message : "Could not load Git status.",
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearRetryTimer = () => {
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
+    const requestInput = {
+      cwd: gitCwd, ...(resolvedThreadId ? { threadId: resolvedThreadId } : {}), includePr: true,
+    };
+    const loadStatus = (attempt: number) => {
+      void port
+        .getGitStatus(requestInput)
+        .then((next) => {
+          if (cancelled) return;
+          clearRetryTimer();
+          setStatusEntry({ scope: currentScope, status: next, error: null });
+        })
+        .catch((error: unknown) => {
+          if (cancelled) return;
+          if (isRetryableForgeReadError(error) && attempt < GIT_STATUS_RETRY_DELAYS_MS.length) {
+            const delayMs = GIT_STATUS_RETRY_DELAYS_MS[attempt] ?? 6_000;
+            clearRetryTimer();
+            retryTimer = setTimeout(() => {
+              retryTimer = null;
+              if (!cancelled) loadStatus(attempt + 1);
+            }, delayMs);
+            return;
+          }
+          setStatusEntry((prev) => ({
+            scope: currentScope,
+            status: prev.scope === currentScope ? prev.status : null,
+            error: error instanceof Error ? error.message : "Could not load Git status.",
+          }));
         });
-      });
+    };
+    loadStatus(0);
     return () => {
       cancelled = true;
+      clearRetryTimer();
     };
   }, [
     enabled,
@@ -323,6 +347,10 @@ function LocalGitActionsControl({
   </div>;
   if (isPanel && statusError) return <div role="alert" className="my-2 flex min-w-0 w-full items-center gap-2 px-2 text-xs text-muted-foreground">
     <span className="min-w-0 flex-1 break-words">{statusError}</span><ThreadDetailsControl part="meta" className="w-auto shrink-0" size="xs" variant="ghost" onClick={() => { setStatusEntry({ scope: currentScope, status: null, error: null }); setReloadTick((tick) => tick + 1); }}>Retry</ThreadDetailsControl>
+  </div>;
+  if (isPanel && !compact && gitStatus === null) return <div role="status" data-git-status-loading="" className="mx-2 my-2 flex items-center gap-2 text-xs text-muted-foreground">
+    <Spinner aria-hidden className="size-3.5 shrink-0" />
+    <span>Loading Git status...</span>
   </div>;
   if (gitStatus !== null && !gitStatus.isRepo) return isPanel ? <div className="mx-2 my-2 text-xs text-muted-foreground">No Git repository</div> : null;
   if (compact && !isBusy) return null;
