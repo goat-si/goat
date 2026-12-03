@@ -1011,6 +1011,20 @@ async fn scoped_missing_read_token_refuses_missing_aba_and_other_host() {
             .reason,
         "workspace_binding_invalid"
     );
+    let stale_nested = serde_json::from_value(serde_json::json!({
+        "type":"workspace_write_file", "reqId":"stale-nested", "clientRequestId":"stale-nested",
+        "cwd":a, "threadId":id, "relativePath":"new/deep/plan.md", "contents":"wrong",
+        "workspaceBindingToken":token
+    }))
+    .unwrap();
+    assert_eq!(
+        host.command(stale_nested).await.unwrap_err().reason,
+        "workspace_binding_invalid"
+    );
+    assert!(
+        !a.join("new").exists(),
+        "stale token must not create directories"
+    );
     ws.send(tokio_tungstenite::tungstenite::Message::Text(
         serde_json::json!({
             "type":"workspace_read_file", "reqId":"read-fresh", "clientRequestId":"read-fresh",
@@ -1065,4 +1079,69 @@ async fn scoped_missing_read_token_refuses_missing_aba_and_other_host() {
         "workspace_binding_invalid"
     );
     restarted.shutdown().await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_scoped_preview_is_read_only_and_save_is_refused() {
+    use futures_util::{SinkExt, StreamExt};
+    let data = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let cwd = std::fs::canonicalize(work.path())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    std::fs::write(work.path().join("readme.txt"), "original").unwrap();
+    let host = Arc::new(host(data.path()).await);
+    let started = host.command(serde_json::from_value(serde_json::json!({
+        "type":"start_thread", "reqId":"start", "clientRequestId":"start", "kind":"user",
+        "title":"preview", "cwd":cwd, "modelSelection":{"instanceId":"codex", "model":"test-model"}
+    })).unwrap()).await.unwrap();
+    let thread = started.thread_id.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = goat2_host::ws::router(host.clone() as Arc<dyn WsHost>);
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token=ui-token"))
+        .await
+        .unwrap();
+    ws.send(tokio_tungstenite::tungstenite::Message::Text(serde_json::json!({
+        "type":"workspace_read_file", "reqId":"read", "clientRequestId":"read", "threadId":thread,
+        "cwd":cwd, "relativePath":"readme.txt"
+    }).to_string().into())).await.unwrap();
+    let reply = loop {
+        let frame = tokio::time::timeout(Duration::from_secs(10), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if let tokio_tungstenite::tungstenite::Message::Text(text) = frame {
+            let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+            if json["reqId"] == "read" {
+                break json;
+            }
+        }
+    };
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["value"]["workspaceFile"]["contents"], "original");
+    assert!(
+        reply["value"]["workspaceFile"]
+            .get("workspaceBindingToken")
+            .is_none()
+    );
+    let write = serde_json::from_value(serde_json::json!({
+        "type":"workspace_write_file", "reqId":"write", "clientRequestId":"write", "threadId":thread,
+        "cwd":cwd, "relativePath":"readme.txt", "contents":"wrong", "workspaceBindingToken":"test-token"
+    })).unwrap();
+    assert_eq!(
+        host.command(write).await.unwrap_err().reason,
+        "not_available"
+    );
+    assert_eq!(
+        std::fs::read_to_string(work.path().join("readme.txt")).unwrap(),
+        "original"
+    );
+    ws.close(None).await.unwrap();
+    server.abort();
+    host.shutdown().await;
 }

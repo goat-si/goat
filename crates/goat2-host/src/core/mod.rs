@@ -4947,35 +4947,42 @@ mod tool_output_seal_tests {
             .unwrap();
         let token = token.unwrap();
         let changed_thread = thread.clone();
-        publish_hook::set(old.join("race.txt"), Stage::Before, move || {
-            store
-                .append(
-                    &changed_thread,
-                    vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
-                        workspace: Some(Some(workspace)),
-                        ..Default::default()
-                    }))],
-                )
-                .unwrap();
-        });
+        publish_hook::set(
+            old.join("new/nested/race.txt"),
+            Stage::BeforeFence,
+            move || {
+                store
+                    .append(
+                        &changed_thread,
+                        vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                            workspace: Some(Some(workspace)),
+                            ..Default::default()
+                        }))],
+                    )
+                    .unwrap();
+            },
+        );
         let result = host
             .command(
                 serde_json::from_value(serde_json::json!({
                     "type":"workspace_write_file", "reqId":"r-race", "clientRequestId":"k-race",
-                    "cwd":old, "threadId":thread, "relativePath":"race.txt", "contents":"new", "workspaceBindingToken": token
+                    "cwd":old, "threadId":thread, "relativePath":"new/nested/race.txt", "contents":"new", "workspaceBindingToken": token
                 }))
                 .unwrap(),
             )
             .await;
         assert!(result.is_err(), "a rebind before publication must refuse");
-        assert!(!old.join("race.txt").exists());
-        assert!(!new.join("race.txt").exists());
+        assert!(
+            !old.join("new").exists(),
+            "stale token must not create parent directories"
+        );
+        assert!(!new.join("new").exists());
         host.shutdown().await;
     }
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn in_place_restore_invalidates_binding_and_leftovers_are_refused() {
+    async fn in_place_restore_invalidates_binding() {
         use crate::api::WsHost;
         use goat2_contracts::storage_cleanup::WorkspaceRestoreMode;
         use goat2_contracts::{FollowUpMode, ThreadCard, ThreadCreated, ThreadKind};
@@ -5080,25 +5087,6 @@ mod tool_output_seal_tests {
         );
         assert!(!wt.join("after.txt").exists());
 
-        let leftovers = data.path().join("worktrees/project/leftovers");
-        std::fs::create_dir_all(leftovers.join("node_modules")).unwrap();
-        std::fs::write(leftovers.join("node_modules/keep"), "keep").unwrap();
-        let leftover_id = make_thread("restore-leftovers", &leftovers);
-        let error = crate::worktree::restore::restore_thread_workspace(
-            &host,
-            &leftover_id,
-            WorkspaceRestoreMode::Restore,
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(
-            error.kind,
-            crate::worktree::restore::RestoreErrorKind::VerifyFailed
-        );
-        assert_eq!(
-            std::fs::read_to_string(leftovers.join("node_modules/keep")).unwrap(),
-            "keep"
-        );
         host.shutdown().await;
     }
 

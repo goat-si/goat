@@ -1162,13 +1162,25 @@ fn save(
     if bytes.len() > limits::WORKSPACE_FILE_CONTENTS_MAX_BYTES {
         return Err(FileFailure::UnsupportedTextFormat);
     }
-    atomic_write(
-        &target,
-        &bytes,
-        expected_version,
-        create_only,
-        authorization,
-    )?;
+    // The binding fence covers every filesystem mutation, including parent creation and staging.
+    // A rebind cannot be admitted between those mutations and publication.
+    #[cfg(test)]
+    if authorization.is_some() {
+        publish_hook::run(&target.real_target, publish_hook::Stage::BeforeFence);
+    }
+    let mut write = || {
+        atomic_write(
+            &target,
+            &bytes,
+            expected_version,
+            create_only,
+            authorization.as_ref(),
+        )
+    };
+    match authorization.as_ref() {
+        Some(authorization) => (authorization.fence)(&mut write)?,
+        None => write()?,
+    }
     Ok(WorkspaceFileWritten {
         relative_path: target.relative,
         version: Some(version_of(&bytes)),
@@ -1232,7 +1244,7 @@ fn atomic_write(
     bytes: &[u8],
     expected_version: Option<&str>,
     create_only: bool,
-    authorization: Option<SaveAuthorization<'_>>,
+    authorization: Option<&SaveAuthorization<'_>>,
 ) -> Outcome<()> {
     let real_root = &target.real_root;
     let canonical = |p: &Path| -> Outcome<PathBuf> {
@@ -1245,7 +1257,7 @@ fn atomic_write(
     };
     // The root held once for the whole save, walked from `/` without links (review on 0b8e879b3).
     #[cfg(unix)]
-    let held_root = match authorization.as_ref() {
+    let held_root = match authorization {
         Some(authorization) => {
             let root = authorization.root;
             if authorization.root_path != real_root {
@@ -1461,24 +1473,18 @@ fn atomic_write(
         #[cfg(test)]
         publish_hook::run(&destination, publish_hook::Stage::Before);
         #[cfg(unix)]
-        let mut publish = || {
-            publish_held(PublishHeld {
-                parent_dir: &parent_dir,
-                temporary_name: &temporary_name,
-                destination_name: &destination_name,
-                create_only,
-                replaces: existing.is_some(),
-                require_rollback: authorization.is_some(),
-                still_inside: &still_inside,
-                ours: &ours,
-                #[cfg(test)]
-                destination: &destination,
-            })
-        };
-        return match authorization.as_ref() {
-            Some(authorization) => (authorization.fence)(&mut publish),
-            None => publish(),
-        };
+        return publish_held(PublishHeld {
+            parent_dir: &parent_dir,
+            temporary_name: &temporary_name,
+            destination_name: &destination_name,
+            create_only,
+            replaces: existing.is_some(),
+            require_rollback: authorization.is_some(),
+            still_inside: &still_inside,
+            ours: &ours,
+            #[cfg(test)]
+            destination: &destination,
+        });
         #[cfg(not(unix))]
         if create_only {
             // v1 :298-303: a link, never a rename, so a file created meanwhile is not replaced.
@@ -1599,6 +1605,8 @@ pub(crate) mod publish_hook {
 
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub enum Stage {
+        /// Before binding validation and any workspace mutation.
+        BeforeFence,
         /// Just before the version is checked a last time.
         Version,
         Before,

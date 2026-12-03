@@ -961,6 +961,21 @@ async fn leftover_set_aside_and_sync_setup_script_and_failure_recovery() {
         "expected exit code detail: {}",
         err.message
     );
+    let prefix = format!(
+        "{}-set-aside-",
+        wt_path.file_name().unwrap().to_string_lossy()
+    );
+    let preserved = std::fs::read(wt_path.join("node_modules/pkg/index.js"))
+        .is_ok_and(|bytes| bytes == b"old\n")
+        || std::fs::read_dir(wt_path.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .any(|entry| {
+                entry.file_name().to_string_lossy().starts_with(&prefix)
+                    && std::fs::read(entry.path().join("node_modules/pkg/index.js"))
+                        .is_ok_and(|bytes| bytes == b"old\n")
+            });
+    assert!(preserved, "the set-aside must retain the leftover files");
 
     // Clear failure flag and retry with a new key -> recovers cleanly and runs setup script.
     std::fs::remove_file(&fail_flag).unwrap();

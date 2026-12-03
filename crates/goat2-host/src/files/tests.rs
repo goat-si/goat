@@ -2394,6 +2394,27 @@ mod file_io_tests {
 
     #[cfg(unix)]
     #[test]
+    fn stale_binding_creates_no_parent_directories() {
+        let (_d, cwd) = ws();
+        let root = crate::files::anchored::open_root(Path::new(&cwd)).unwrap();
+        let refuse = |_: &mut dyn FnMut() -> Result<(), FileFailure>| {
+            Err(FileFailure::WorkspaceBindingInvalid)
+        };
+        let result = file_io::write_authorized(
+            &cwd,
+            "new/deep/file.txt",
+            "wrong",
+            None,
+            None,
+            (&root, Path::new(&cwd)),
+            &refuse,
+        );
+        assert_eq!(result.unwrap_err(), FileFailure::WorkspaceBindingInvalid);
+        assert!(!Path::new(&cwd).join("new").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn authorized_save_rolls_back_when_root_is_replaced_around_publication() {
         use file_io::publish_hook::Stage;
         for stage in [Stage::Before, Stage::After] {

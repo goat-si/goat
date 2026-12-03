@@ -194,19 +194,67 @@ pub(crate) fn handle(
                     None
                 };
                 #[cfg(not(unix))]
-                if thread_id.is_some() {
-                    send(
-                        &tx,
-                        HostFrame::command_err(
-                            req_id,
-                            command_error(
-                                Reason::NotAvailable,
-                                "Scoped file reads are unavailable.",
+                let cwd = if let Some(thread) = thread_id {
+                    let Some(card) = host.store().card(&thread) else {
+                        send(
+                            &tx,
+                            HostFrame::command_err(
+                                req_id,
+                                command_error(Reason::ThreadNotFound, "thread not found"),
                             ),
-                        ),
-                    );
-                    return;
-                }
+                        );
+                        return;
+                    };
+                    if card.workspace.as_ref().is_some_and(|workspace| {
+                        workspace.preparation.is_some()
+                            && workspace.preparation
+                                != Some(goat2_contracts::WorktreePreparation::Ready)
+                    }) {
+                        send(
+                            &tx,
+                            HostFrame::command_err(
+                                req_id,
+                                command_error(
+                                    Reason::NotAvailable,
+                                    "The thread workspace is unavailable.",
+                                ),
+                            ),
+                        );
+                        return;
+                    }
+                    let Ok(resolved) = crate::worktree::wiring::resolve_existing_thread_cwd(&card)
+                    else {
+                        send(
+                            &tx,
+                            HostFrame::command_err(
+                                req_id,
+                                command_error(
+                                    Reason::NotAvailable,
+                                    "The thread workspace is unavailable.",
+                                ),
+                            ),
+                        );
+                        return;
+                    };
+                    if super::paths::lexical_root(cwd.as_str())
+                        != super::paths::lexical_root(&resolved)
+                    {
+                        send(
+                            &tx,
+                            HostFrame::command_err(
+                                req_id,
+                                command_error(
+                                    Reason::NotAvailable,
+                                    "The thread workspace changed.",
+                                ),
+                            ),
+                        );
+                        return;
+                    }
+                    resolved
+                } else {
+                    cwd.as_str().to_owned()
+                };
                 let read = tokio::task::spawn_blocking(move || {
                     #[cfg(unix)]
                     if let Some((thread, store, generation, auth)) = scoped {
