@@ -3,7 +3,7 @@
 // and revokes individual grants via `revoke_computer_use_app`, gated strictly on
 // `host_status.computerUseApps`.
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
-import type { ComputerUseApp, ThreadId } from "@goat2/contracts-rs";
+import type { ComputerUseApp, RequestOpened, ThreadId } from "@goat2/contracts-rs";
 import {
   isRetryableComputerUseAppsError,
   readComputerUseApps,
@@ -85,6 +85,15 @@ interface ScopedAppsState {
   readonly revokeError: string | null;
 }
 
+function isComputerUseAppRequest(
+  request: Pick<RequestOpened, "computerUseApp" | "item">,
+): boolean {
+  return (
+    request.computerUseApp != null ||
+    (request.item != null && isComputerUseHistoryItem(request.item))
+  );
+}
+
 function focusHeadingIfWithinSection(section: HTMLElement | null) {
   if (!section) return;
   const activeEl = document.activeElement;
@@ -146,13 +155,16 @@ export function ComputerUseAppsSection({ threadId }: { readonly threadId: Thread
       }
       // Complete contiguous history from seq 1 with no CUA activity proves no standing grant exists.
       // Checkpoint lines emitted after normal turns do not hide earlier events when seq 1..N are present.
+      const isCompleteContiguousHistory =
+        view != null &&
+        !view.hasOlder &&
+        view.lines.every((line, index) => line.seq === index + 1);
       if (
         view?.caughtUp &&
-        !view.hasOlder &&
-        view.lines.every((line, index) => line.seq === index + 1) &&
+        isCompleteContiguousHistory &&
         !Object.values(view.running ?? {}).some(isComputerUseHistoryItem) &&
         !view.lines.some((line) =>
-          (line.type === "request.opened" && (line.computerUseApp != null || (line.item != null && isComputerUseHistoryItem(line.item)))) ||
+          (line.type === "request.opened" && isComputerUseAppRequest(line)) ||
           (line.type === "item.completed" && isComputerUseHistoryItem(line.item)),
         )
       ) {
@@ -160,22 +172,39 @@ export function ComputerUseAppsSection({ threadId }: { readonly threadId: Thread
       }
       // Track the latest standing-grant resolution (Always allow / Revoke) so an open details panel
       // refreshes automatically when a person grants or revokes an app in this conversation.
+      // Match known request IDs from checkpoint openRequests and request.opened lines; only fall
+      // back on partial history when the matching open record is missing.
       let grantSeq = 0;
       if (view) {
-        const partialHistory = view.hasOlder || (view.lines.length > 0 && view.lines[0]?.seq !== 1);
-        const cuaRequestIds = new Set<string>();
+        const partialHistory = !isCompleteContiguousHistory;
+        const knownRequestIsCua = new Map<string, boolean>();
+        const recordOpenRequest = (
+          request: Pick<RequestOpened, "requestId" | "computerUseApp" | "item">,
+        ) => {
+          const isCua = isComputerUseAppRequest(request);
+          knownRequestIsCua.set(
+            request.requestId,
+            isCua || (knownRequestIsCua.get(request.requestId) ?? false),
+          );
+        };
+        for (const open of view.checkpointFold?.openRequests ?? []) {
+          recordOpenRequest(open);
+        }
         for (const line of view.lines) {
-          if (
-            line.type === "request.opened" &&
-            (line.computerUseApp != null || (line.item != null && isComputerUseHistoryItem(line.item)))
-          ) {
-            cuaRequestIds.add(line.requestId);
+          if (line.type === "checkpoint") {
+            for (const open of line.fold?.openRequests ?? []) {
+              recordOpenRequest(open);
+            }
+          } else if (line.type === "request.opened") {
+            recordOpenRequest(line);
           } else if (
             line.type === "request.resolved" &&
-            (line.outcome === "acceptForSession" || line.outcome === "acceptAlways" || line.outcome === "withdrawn") &&
-            (partialHistory || cuaRequestIds.has(line.requestId))
+            (line.outcome === "acceptForSession" || line.outcome === "acceptAlways" || line.outcome === "withdrawn")
           ) {
-            if (line.seq > grantSeq) grantSeq = line.seq;
+            const knownIsCua = knownRequestIsCua.get(line.requestId);
+            if (knownIsCua === true || (knownIsCua === undefined && partialHistory)) {
+              if (line.seq > grantSeq) grantSeq = line.seq;
+            }
           }
         }
       }
