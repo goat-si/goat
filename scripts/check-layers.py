@@ -43,10 +43,14 @@ def packages_from_metadata(meta):
     return out
 
 
-def _deps_of_table(table, kind_prefix=""):
+def _deps_of_table(table, workspace_deps):
     deps = []
     for kind in DEP_TABLES:
         for key, spec in (table.get(kind) or {}).items():
+            # A dependency inherited with `workspace = true` takes its package (and any rename) from the root table.
+            if isinstance(spec, dict) and spec.get("workspace") is True:
+                inherited = workspace_deps.get(key)
+                spec = inherited if isinstance(inherited, dict) else {}
             name = spec.get("package", key) if isinstance(spec, dict) else key
             deps.append((name, kind.replace("-dependencies", "").replace("dependencies", "normal")))
     return deps
@@ -57,6 +61,7 @@ def packages_from_manifests(root):
 
     with open(os.path.join(root, "Cargo.toml"), "rb") as f:
         ws = tomllib.load(f)
+    workspace_deps = ws.get("workspace", {}).get("dependencies", {})
     paths = []
     for pattern in ws.get("workspace", {}).get("members", []):
         paths.extend(sorted(glob.glob(os.path.join(root, pattern))))
@@ -69,9 +74,9 @@ def packages_from_manifests(root):
             doc = tomllib.load(f)
         pkg = doc.get("package", {})
         goat2 = (pkg.get("metadata") or {}).get("goat2") or {}
-        deps = _deps_of_table(doc)
+        deps = _deps_of_table(doc, workspace_deps)
         for target in (doc.get("target") or {}).values():
-            deps.extend(_deps_of_table(target))
+            deps.extend(_deps_of_table(target, workspace_deps))
         out.append({
             "name": pkg["name"],
             "manifest": os.path.relpath(manifest, root),
