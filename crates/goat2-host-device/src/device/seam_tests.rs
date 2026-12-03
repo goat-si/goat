@@ -525,3 +525,25 @@ async fn revoking_a_ticket_cancels_its_expiry_timer() {
         "the expiry timer still holds the revoked ticket"
     );
 }
+
+/// Light-check P2: a stop immediately followed by a re-enable (no yield between, so a boolean watch would coalesce to
+/// "not stopped") must still revoke the tickets minted before it.
+#[tokio::test]
+async fn a_stop_coalesced_with_a_reenable_still_revokes_earlier_tickets() {
+    let fake = FakeDeviceHost::new(Vec::new());
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui".to_owned(), fake);
+    let tickets = MediaTicketStore::default();
+    let peers = WebRtcPeerRegistry::new();
+    let _router = router_with_state(proxy_state(&svc, &tickets, &peers));
+    let ticket = tickets.mint(None).unwrap().ticket;
+    let auth = tickets.verify(&ticket, None, false).unwrap();
+
+    svc.stop_media();
+    let _ = svc.media_stop_tx.send(false);
+    assert!(
+        wait_until(|| *auth.stop_rx.borrow()).await,
+        "the stop was lost behind the re-enable"
+    );
+    assert_eq!(tickets.stream_holds(&ticket), None);
+}

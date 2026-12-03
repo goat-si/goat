@@ -62,6 +62,9 @@ pub struct DeviceService {
     inner: Arc<StdMutex<DeviceServiceInner>>,
     events_tx: broadcast::Sender<DeviceServiceState>,
     media_stop_tx: watch::Sender<bool>,
+    /// Counts media stops (device support off, host shutdown). Unlike the boolean stop watch, a disable quickly
+    /// followed by a re-enable can never coalesce away: any change seen means at least one stop happened.
+    media_revocations: watch::Sender<u64>,
     agent_releaser: AgentSessionReleaser,
 }
 
@@ -114,6 +117,7 @@ impl DeviceService {
         };
         let (events_tx, _) = broadcast::channel(128);
         let (media_stop_tx, _) = watch::channel(false);
+        let (media_revocations, _) = watch::channel(0u64);
         let inner = Arc::new(StdMutex::new(DeviceServiceInner {
             config,
             state,
@@ -134,12 +138,25 @@ impl DeviceService {
             inner,
             events_tx,
             media_stop_tx,
+            media_revocations,
             agent_releaser: AgentSessionReleaser::new(),
         })
     }
 
     pub fn media_stop_watch(&self) -> watch::Receiver<bool> {
         self.media_stop_tx.subscribe()
+    }
+
+    /// Changes each time device media is stopped (support turned off, host shutdown); the hub proxy revokes every
+    /// media ticket on each change.
+    pub fn media_revocation_watch(&self) -> watch::Receiver<u64> {
+        self.media_revocations.subscribe()
+    }
+
+    fn stop_media(&self) {
+        let _ = self.media_stop_tx.send(true);
+        self.media_revocations
+            .send_modify(|n| *n = n.wrapping_add(1));
     }
 
     pub fn ui_token(&self) -> &str {
@@ -567,7 +584,7 @@ impl DeviceService {
                 guard.discovery_details.clear();
             }
             if !next_cfg.enable_device_support {
-                let _ = self.media_stop_tx.send(true);
+                self.stop_media();
                 self.agent_proxy.clear_all();
                 self.host.shutdown().await;
                 remove_all_agent_device_configs(&self.data_dir).await;
@@ -961,7 +978,7 @@ impl DeviceService {
 
     pub async fn shutdown_all(&self) {
         let _lifecycle = self.lifecycle_lock.lock().await;
-        let _ = self.media_stop_tx.send(true);
+        self.stop_media();
         self.agent_proxy.shutdown().await;
         self.host.shutdown().await;
     }

@@ -361,13 +361,11 @@ fn revoke_tickets_when_media_stops(state: &ProxyState) {
         );
         return;
     };
-    let mut media_stop = state.service.media_stop_watch();
+    let mut revocations = state.service.media_revocation_watch();
     let tickets = state.tickets.clone();
     handle.spawn(async move {
-        while media_stop.changed().await.is_ok() {
-            if *media_stop.borrow_and_update() {
-                tickets.revoke_all();
-            }
+        while revocations.changed().await.is_ok() {
+            tickets.revoke_all();
         }
     });
 }
