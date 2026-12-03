@@ -5835,6 +5835,33 @@ impl Actor {
                     .recover_screen_run(&self.id, &run_id, &mut item);
                 item.redact_screen_tool();
                 redact_approval_item(&self.host, &mut item);
+                if super::tool_images::output_has_inline_images(&item)
+                    && let TurnItemBody::DynamicTool { output, .. } = &mut item.body
+                    && let Some(raw_output) = output.take()
+                {
+                    let assets = self.host.inner.assets.clone();
+                    let thread_id = self.id.clone();
+                    match tokio::task::spawn_blocking(move || {
+                        let mut ingested = raw_output;
+                        super::tool_images::ingest_tool_output_value(
+                            &assets,
+                            &thread_id,
+                            &mut ingested,
+                        );
+                        ingested
+                    })
+                    .await
+                    {
+                        Ok(ingested) => *output = Some(ingested),
+                        Err(err) => {
+                            tracing::warn!(
+                                thread = %self.id,
+                                item = %item_id,
+                                "tool image ingestion failed: {err}"
+                            );
+                        }
+                    }
+                }
                 if active
                     && let TurnItemBody::AssistantMessage { phase, text, .. } = &item.body
                     && !matches!(phase, Some(AssistantMessagePhase::Commentary))

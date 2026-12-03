@@ -396,6 +396,8 @@ pub enum ThreadItem {
         #[serde(default)]
         saved_path: Option<String>,
         #[serde(default)]
+        result: Option<String>,
+        #[serde(default)]
         failure: Option<Value>,
         #[serde(default)]
         transparent_background: Option<bool>,

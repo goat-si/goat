@@ -28,6 +28,7 @@ pub(crate) mod secret_ledger;
 pub mod settle;
 pub(crate) mod side_chat;
 mod stop_agents;
+pub(crate) mod tool_images;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;

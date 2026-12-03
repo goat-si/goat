@@ -96,6 +96,7 @@ function isSupportedResource(resource: AssetResource): boolean {
     resource._tag === "workspace-file" ||
     resource._tag === "media-file" ||
     resource._tag === "draft-workspace-file" ||
+    resource._tag === "tool-output-image" ||
     resource._tag === "native-app-icon"
   );
 }
@@ -201,7 +202,7 @@ export function useAssetUrlState(
     const epoch = cacheEpoch;
     let pending = inFlightMints.get(key);
     if (!pending) {
-      pending = mintAssetResourceUrl(client, resource, { threadId, cwd })
+      pending = mintAssetResourceUrl(client, resource, { threadId, cwd, revision: revision ?? null })
         .catch(() => null)
         .then((minted) => {
           inFlightMints.delete(key);
@@ -330,7 +331,7 @@ export function useAssetUrlRefresh(
     const cwd = resolveResourceCwd(resource, workspaceRootOverride, timelineCwd);
     const key = resourceCacheKey(environmentId, resource, threadId, cwd, revision);
     const epoch = cacheEpoch;
-    const minted = await mintAssetResourceUrl(client, resource, { threadId, cwd }).catch(() => null);
+    const minted = await mintAssetResourceUrl(client, resource, { threadId, cwd, forceRefresh: true, revision: revision ?? null }).catch(() => null);
     if (epoch !== cacheEpoch || client.getSnapshot().connection !== "open") {
       return null;
     }

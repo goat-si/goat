@@ -37,6 +37,14 @@ pub const TOKEN_TTL: Duration = Duration::from_secs(60 * 60);
 pub const ROUTE_PREFIX: &str = "/api/assets";
 /// Largest thread blob kept for a frame (P3-F/P3-S agreement).
 pub const MAX_THREAD_BLOB: usize = 2 * 1024 * 1024;
+/// Largest raster image blob kept from a tool's output (v1 `PROVIDER_SEND_TURN_MAX_IMAGE_BYTES`,
+/// `packages/contracts/src/chatAttachment.ts:15`).
+pub const MAX_TOOL_OUTPUT_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+/// Most images kept from one completed tool item (v1 `MAX_TOOL_OUTPUT_IMAGES`,
+/// `packages/shared/src/toolOutput.ts:394`).
+pub const MAX_TOOL_OUTPUT_IMAGES_PER_ITEM: usize = 8;
+/// Cumulative decoded image byte budget for one completed tool item.
+pub const MAX_TOOL_OUTPUT_IMAGES_TOTAL_BYTES: usize = 32 * 1024 * 1024;
 /// Largest text/html thread blob: an html.render page with its images inlined as data: URLs, up
 /// to v1's MAX_PAGE_BYTES (apps/server/src/htmlRender/HtmlRender.ts:49 @916b5ccc1b2). Images and
 /// every other kept type stay at [MAX_THREAD_BLOB].
@@ -814,6 +822,99 @@ impl AssetService {
         );
         Self::write_index(&path, &index)?;
         Ok(blob)
+    }
+
+    /// Keep a raster image from a completed tool output as a real image file under
+    /// `<thread_dir>/blobs/<attachment_id>.<ext>` and record it in `assets.json` so
+    /// `create_asset_url` and `/api/assets/{token}/{name}` serve it across reconnects, restarts,
+    /// and Pen phone clients.
+    ///
+    /// Enforces [MAX_TOOL_OUTPUT_IMAGE_BYTES] and magic-byte sniffing restricted to the four safe
+    /// raster formats (`image/png`, `image/jpeg`, `image/gif`, `image/webp`).
+    pub fn put_tool_output_image_blob(
+        &self,
+        thread_id: &ThreadId,
+        attachment_id: &str,
+        bytes: &[u8],
+    ) -> Result<(&'static str, BlobRef), AssetError> {
+        if !valid_attachment_id(attachment_id) {
+            return Err(AssetError::InvalidId);
+        }
+        if bytes.is_empty() {
+            return Err(AssetError::UnsupportedType);
+        }
+        if bytes.len() > MAX_TOOL_OUTPUT_IMAGE_BYTES {
+            return Err(AssetError::TooLarge);
+        }
+        let mime = match sniff_media_mime(bytes) {
+            Some(m @ ("image/png" | "image/jpeg" | "image/gif" | "image/webp")) => m,
+            _ => return Err(AssetError::UnsupportedType),
+        };
+        let ext = extension_for(mime);
+        let blob_name = format!("{attachment_id}.{ext}");
+        if !valid_blob_name(&blob_name) {
+            return Err(AssetError::InvalidId);
+        }
+        let thread_dir =
+            thread_folder(&self.threads_dir, thread_id).ok_or(AssetError::InvalidId)?;
+        if !std::fs::symlink_metadata(&thread_dir).is_ok_and(|m| m.is_dir()) {
+            return Err(AssetError::NotFound);
+        }
+        let index_path = thread_dir.join(INDEX_FILE);
+        let _guard = self.index_lock.lock().expect("asset index");
+        let mut index = Self::read_index(&index_path)?;
+        let digest = sha256_hex(bytes);
+        if let Some(entry) = index.attachments.get(attachment_id) {
+            return if entry.sha256 == digest && entry.mime == mime {
+                Ok((mime, entry.blob.clone()))
+            } else {
+                Err(AssetError::Conflict)
+            };
+        }
+        let blobs_dir = thread_dir.join("blobs");
+        match std::fs::symlink_metadata(&blobs_dir) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return Err(AssetError::Storage),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::create_dir(&blobs_dir).map_err(|_| AssetError::Storage)?;
+            }
+            Err(_) => return Err(AssetError::Storage),
+        }
+        let dest_path = blobs_dir.join(&blob_name);
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dest_path)
+            .map_err(|_| AssetError::Storage)?;
+        let written = (|| -> std::io::Result<()> {
+            use std::io::Write;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            Ok(())
+        })();
+        drop(file);
+        if written.is_err() {
+            let _ = std::fs::remove_file(&dest_path);
+            return Err(AssetError::Storage);
+        }
+        let blob = BlobRef {
+            path: format!("blobs/{blob_name}"),
+            size_bytes: bytes.len() as u64,
+        };
+        index.v = 1;
+        index.attachments.insert(
+            attachment_id.to_string(),
+            IndexEntry {
+                blob: blob.clone(),
+                mime: mime.to_string(),
+                sha256: digest,
+            },
+        );
+        if let Err(err) = Self::write_index(&index_path, &index) {
+            let _ = std::fs::remove_file(&dest_path);
+            return Err(err);
+        }
+        Ok((mime, blob))
     }
 
     /// The kept file's type from the index alone (minting reads no bytes; serving checks the file).

@@ -348,6 +348,95 @@ pub fn file_change_line_counts(
 
 const IMAGE_TYPES: [&str; 4] = ["image/gif", "image/jpeg", "image/png", "image/webp"];
 const MAX_TOOL_OUTPUT_IMAGES: usize = 8;
+/// Largest local raster image read for `imageView` / `imageGeneration` items (matches v1
+/// `PROVIDER_SEND_TURN_MAX_IMAGE_BYTES`, `packages/contracts/src/chatAttachment.ts:15`).
+const MAX_VIEWED_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
+
+/// Magic-byte sniffing for the four safe raster image formats (never SVG/HTML/arbitrary files).
+fn sniff_raster_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Some("image/png");
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("image/jpeg");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("image/gif");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    None
+}
+
+/// Safely open a regular non-symlink file without opening devices or blocking on FIFOs/named
+/// pipes, read up to [MAX_VIEWED_IMAGE_BYTES], magic-byte sniff it as a safe raster image, and
+/// return a standard `{"type": "image", "mimeType": ..., "data": ...}` block for the host to
+/// persist into `blobs/`.
+pub fn load_raster_image_block(path: &str, root: Option<&str>) -> Option<Value> {
+    use std::io::Read as _;
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = std::path::Path::new(trimmed);
+    let resolved = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        std::path::Path::new(root?).join(candidate)
+    };
+    #[cfg(unix)]
+    if resolved.starts_with("/dev") {
+        return None;
+    }
+    // Inspect with lstat before calling open() so symlinks, devices, sockets, and FIFOs are
+    // rejected without ever opening them (matches v1 MediaFile.ts:93-150 and goat2-host
+    // html_render/mod.rs:440-465).
+    let pre = std::fs::symlink_metadata(&resolved).ok()?;
+    if pre.file_type().is_symlink()
+        || !pre.file_type().is_file()
+        || pre.len() == 0
+        || pre.len() > MAX_VIEWED_IMAGE_BYTES
+    {
+        return None;
+    }
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC)
+            .open(&resolved)
+            .ok()?
+    };
+    #[cfg(not(unix))]
+    let file = std::fs::File::open(&resolved).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_VIEWED_IMAGE_BYTES {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if meta.dev() != pre.dev() || meta.ino() != pre.ino() {
+            return None;
+        }
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(MAX_VIEWED_IMAGE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.is_empty() || bytes.len() as u64 > MAX_VIEWED_IMAGE_BYTES {
+        return None;
+    }
+    let mime = sniff_raster_image_mime(&bytes)?;
+    let encoded = crate::attachments::base64(&bytes);
+    Some(json!({
+        "type": "image",
+        "mimeType": mime,
+        "data": encoded,
+    }))
+}
 
 fn is_image_block(block: &Value) -> bool {
     if block.get("type").and_then(Value::as_str) != Some("image") {
@@ -721,5 +810,42 @@ mod tests {
             ),
             Some(json!({"success": false}))
         );
+    }
+
+    #[test]
+    fn load_raster_image_block_reads_png_and_rejects_non_raster() {
+        let dir = std::env::temp_dir().join(format!("goat2-codex-img-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let png: &[u8] = &[
+            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H',
+            b'D', b'R',
+        ];
+        let png_path = dir.join("shot.png");
+        let svg_path = dir.join("bad.svg");
+        let txt_path = dir.join("secret.txt");
+        std::fs::write(&png_path, png).unwrap();
+        std::fs::write(&svg_path, b"<svg><script>alert(1)</script></svg>").unwrap();
+        std::fs::write(&txt_path, b"not an image").unwrap();
+
+        let abs = load_raster_image_block(png_path.to_str().unwrap(), None).expect("absolute png");
+        assert_eq!(abs["type"], "image");
+        assert_eq!(abs["mimeType"], "image/png");
+        assert_eq!(abs["data"], crate::attachments::base64(png));
+
+        let rel =
+            load_raster_image_block("shot.png", Some(dir.to_str().unwrap())).expect("relative png");
+        assert_eq!(rel, abs);
+
+        assert!(load_raster_image_block(svg_path.to_str().unwrap(), None).is_none());
+        assert!(load_raster_image_block(txt_path.to_str().unwrap(), None).is_none());
+        assert!(load_raster_image_block(dir.join("missing.png").to_str().unwrap(), None).is_none());
+        #[cfg(unix)]
+        {
+            let link_path = dir.join("link.png");
+            std::os::unix::fs::symlink(&png_path, &link_path).unwrap();
+            assert!(load_raster_image_block(link_path.to_str().unwrap(), None).is_none());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

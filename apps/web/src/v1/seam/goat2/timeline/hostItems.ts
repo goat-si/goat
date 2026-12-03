@@ -4,6 +4,7 @@
 // same command, get_turn_item (goat2-contracts subscribe.rs:199 -> CommandValue.turnItem), answered by the host from the
 // log line, its blob, or the engine's read_item. One request per (thread, item, revision) while the row is open.
 import { OrchestrationV2TurnItem, type OrchestrationV2GetTurnItemResult } from "@goat/contracts";
+import { readToolOutputImage, toolOutputImageBlocks } from "@goat/shared/toolOutput";
 import { hostItemRef } from "./itemKeys.ts";
 import type { HistoryAddress } from "./projectThread.ts";
 import { OUTPUT_NOT_KEPT } from "../../components/chat/OutputLoadError.tsx";
@@ -12,6 +13,88 @@ import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
 import type { HostClient } from "../../../../host/client.ts";
 import { appAtomRegistry } from "../../../rpc/atomRegistry";
+
+export type ToolOutputImageSource =
+  | { readonly kind: "attachment"; readonly threadId: string; readonly attachmentId: string }
+  | { readonly kind: "data-url"; readonly url: string };
+
+const MAX_CACHED_TOOL_IMAGE_ITEMS = 256;
+interface CachedToolImages {
+  readonly revision: string | null;
+  readonly sources: ReadonlyArray<ToolOutputImageSource | null>;
+}
+const toolImageSourcesByClient = new WeakMap<HostClient, Map<string, CachedToolImages>>();
+
+function toolImageCacheKey(threadId: string, itemId: string): string {
+  return JSON.stringify([threadId, itemId]);
+}
+
+function getClientToolImageCache(client: HostClient): Map<string, CachedToolImages> {
+  let cache = toolImageSourcesByClient.get(client);
+  if (!cache) {
+    cache = new Map();
+    toolImageSourcesByClient.set(client, cache);
+  }
+  return cache;
+}
+
+function writeToolImageCache(
+  client: HostClient,
+  key: string,
+  revision: string | null,
+  sources: ReadonlyArray<ToolOutputImageSource | null>,
+): void {
+  const cache = getClientToolImageCache(client);
+  cache.delete(key);
+  cache.set(key, { revision, sources });
+  if (cache.size > MAX_CACHED_TOOL_IMAGE_ITEMS) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+}
+
+function extractToolOutputImageSources(
+  sourceThreadId: string,
+  output: unknown,
+): ReadonlyArray<ToolOutputImageSource | null> {
+  return toolOutputImageBlocks(output).map((block): ToolOutputImageSource | null => {
+    if (typeof block === "object" && block !== null && !Array.isArray(block)) {
+      const attachmentId = (block as Record<string, unknown>)["attachmentId"];
+      if (typeof attachmentId === "string" && attachmentId.trim().length > 0) {
+        return { kind: "attachment", threadId: sourceThreadId, attachmentId: attachmentId.trim() };
+      }
+    }
+    const image = readToolOutputImage(block);
+    if (image?.data) {
+      return { kind: "data-url", url: `data:${image.mimeType};base64,${image.data}` };
+    }
+    return null;
+  });
+}
+
+export async function resolveToolOutputImageSource(
+  client: HostClient,
+  threadId: string,
+  itemId: string,
+  index: number,
+  options?: { readonly forceRefresh?: boolean; readonly revision?: string | null },
+): Promise<ToolOutputImageSource | null> {
+  if (!Number.isInteger(index) || index < 0) return null;
+  const cache = getClientToolImageCache(client);
+  const requestedRevision = options?.revision ?? null;
+  if (!options?.forceRefresh) {
+    const direct = cache.get(toolImageCacheKey(threadId, itemId));
+    if (direct !== undefined && (requestedRevision === null || direct.revision === requestedRevision)) {
+      return direct.sources[index] ?? null;
+    }
+  }
+  try {
+    await fetchTurnItemDetail(client, threadId, itemId);
+  } catch {
+    return null;
+  }
+  return cache.get(toolImageCacheKey(threadId, itemId))?.sources[index] ?? null;
+}
 
 export const timelineHostAtom = Atom.make<HostClient | null>(null).pipe(Atom.keepAlive);
 export const historyAddressRevisionAtom = Atom.make(0).pipe(Atom.keepAlive);
@@ -80,12 +163,24 @@ export async function fetchTurnItemDetail(client: HostClient, threadId: string, 
   const view = client.getSnapshot().state.threads[threadId];
   const address = findHistoryAddress(client, threadId, key)?.address;
   const { itemId, runId } = address ? { itemId: address.originalItemId, runId: address.originalRunId } : hostItemRef(key, view?.lines ?? []);
-  const result = await client.command({ type: "get_turn_item", threadId: address?.sourceThreadId ?? threadId, itemId, ...(runId !== null ? { runId } : {}) });
+  const sourceThreadId = address?.sourceThreadId ?? threadId;
+  const result = await client.command({ type: "get_turn_item", threadId: sourceThreadId, itemId, ...(runId !== null ? { runId } : {}) });
   if (!result.ok) throw new TurnItemDetailError(turnItemDetailErrorText(result.error?.reason));
   const raw = (result.value as { turnItem?: Record<string, unknown> } | undefined)?.turnItem;
   if (raw === undefined || raw === null) return { item: null };
   const exit = decodeItem({ ...raw, ...(key !== itemId ? { id: key } : {}), nodeId: null });
   if (exit._tag !== "Success") throw new TurnItemDetailError("This item's detail could not be read.");
+  if (exit.value.type === "dynamic_tool" && exit.value.outputOmitted !== true) {
+    const sources = extractToolOutputImageSources(sourceThreadId, exit.value.output);
+    const updatedAt = typeof raw["updatedAt"] === "string" ? raw["updatedAt"] : null;
+    writeToolImageCache(client, toolImageCacheKey(sourceThreadId, key), updatedAt, sources);
+    if (threadId !== sourceThreadId) {
+      writeToolImageCache(client, toolImageCacheKey(threadId, key), updatedAt, sources);
+    }
+    if (itemId !== key) {
+      writeToolImageCache(client, toolImageCacheKey(sourceThreadId, itemId), updatedAt, sources);
+    }
+  }
   return { item: exit.value };
 }
 

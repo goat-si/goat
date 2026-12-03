@@ -2585,9 +2585,41 @@ impl Actor {
                     completed_at_ms: n.completed_at_ms.unwrap_or_else(now_ms),
                     root: Some(self.cwd.as_str()),
                 };
-                if let Some(item) = items::completed_item(&n.item, &ctx) {
+                if let Some(mut item) = items::completed_item(&n.item, &ctx) {
                     if reserved.is_none() {
                         owned.ordinal += 1;
+                    }
+                    // Codex's native `imageView` (`tools.view_image`) and file-saved
+                    // `imageGeneration` items report only the image file path (often in a scratch
+                    // dir outside the workspace). Read the raster image off-thread here so the host
+                    // persists it into the thread's `blobs/` before scratch files change or vanish.
+                    let image_file_path = match &n.item {
+                        crate::protocol::server::ThreadItem::ImageView {
+                            path: Some(path), ..
+                        } => Some(path.clone()),
+                        crate::protocol::server::ThreadItem::ImageGeneration {
+                            saved_path: Some(path),
+                            ..
+                        } if item.status == goat2_contracts::TurnItemStatus::Completed => {
+                            Some(path.clone())
+                        }
+                        _ => None,
+                    };
+                    if let Some(path) = image_file_path {
+                        let cwd = self.cwd.clone();
+                        if let Ok(Some(block)) = tokio::task::spawn_blocking(move || {
+                            crate::detail::load_raster_image_block(&path, Some(&cwd))
+                        })
+                        .await
+                            && let goat2_contracts::TurnItemBody::DynamicTool {
+                                output,
+                                output_omitted,
+                                ..
+                            } = &mut item.body
+                        {
+                            *output = Some(serde_json::Value::Array(vec![block]));
+                            *output_omitted = None;
+                        }
                     }
                     let locator = n.item.id().map(|item_id| EngineItemLocator {
                         turn_id: n.turn_id.clone(),

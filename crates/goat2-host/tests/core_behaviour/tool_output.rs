@@ -123,7 +123,7 @@ async fn kept_tool_output_is_read_after_the_session_ended() {
 fn kept_tool_output_is_read_after_a_host_restart() {
     let keep = tempfile::tempdir().unwrap();
     let path = keep.path().to_path_buf();
-    let id = first_generation(path.clone(), |t| {
+    let id = first_generation(path.clone(), move |t| {
         Box::pin(async move {
             let live = t.host.register_approval_value(KNOWN).unwrap();
             let id = start_user_thread(&t, "tool-restart", Some("go")).await;
@@ -139,4 +139,161 @@ fn kept_tool_output_is_read_after_a_host_restart() {
         assert_kept(&t, &id, "restarted").await;
     });
     assert_no_secret_on_disk(&path, &id);
+}
+
+/// Build a valid PNG whose encoded size exceeds 256 KiB (`TOOL_OUTPUT_BLOB_MAX_BYTES`) by attaching
+/// a large benign tEXt/iTXt/ancillary chunk before IEND so it is both a valid PNG header and larger
+/// than the text-output cap.
+fn large_valid_png_bytes(min_bytes: usize) -> Vec<u8> {
+    // 1x1 transparent PNG
+    let mut png: Vec<u8> = vec![
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, // signature
+        0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D', b'R', // IHDR
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15,
+        0xC4, 0x89, // IHDR data + crc
+        0x00, 0x00, 0x00, 0x0A, b'I', b'D', b'A', b'T', 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+        0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, // IDAT
+    ];
+    let pad_len = min_bytes.saturating_sub(png.len() + 12);
+    if pad_len > 0 {
+        let len_u32 = u32::try_from(pad_len).unwrap();
+        png.extend_from_slice(&len_u32.to_be_bytes());
+        png.extend_from_slice(b"tEXt");
+        png.extend(std::iter::repeat_n(b'A', pad_len));
+        png.extend_from_slice(&[0u8; 4]);
+    }
+    png.extend_from_slice(&[
+        0x00, 0x00, 0x00, 0x00, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82,
+    ]);
+    png
+}
+
+#[test]
+fn kept_tool_image_outputs_survive_256kib_cap_and_host_restart() {
+    use base64::Engine as _;
+
+    let png_bytes = large_valid_png_bytes(300 * 1024);
+    let png_b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+
+    let id = first_generation(path.clone(), move |t| {
+        let png_b64 = png_b64.clone();
+        Box::pin(async move {
+            let id = start_user_thread(&t, "tool-img-restart", Some("go")).await;
+            eventually("running", || running(&t, &id)).await;
+            let turn = t.fake.active_turn(&id).unwrap();
+            let mut img_tool = assistant_item(&id, &ItemId::new("img-1"), &turn, "x");
+            img_tool.body = serde_json::from_value(serde_json::json!({
+                "type": "dynamic_tool",
+                "toolName": "view_image",
+                "input": null,
+                "toolSummary": "/tmp/after-list.png",
+                "output": [
+                    {"type": "image", "mimeType": "image/png", "data": png_b64},
+                    {"type": "text", "text": "caption Authorization: Bearer img-secret.tok.999"}
+                ]
+            }))
+            .unwrap();
+            assert!(t.fake.emit(
+                &id,
+                EngineEvent::ItemCompleted {
+                    turn_id: turn.clone(),
+                    item: Box::new(img_tool),
+                    locator: Some(EngineItemLocator {
+                        turn_id: turn,
+                        item_id: "img-1".into(),
+                    }),
+                },
+            ));
+            eventually("image item stored", || {
+                count(&t, &id, "item.completed") >= 1
+            })
+            .await;
+            id
+        })
+    });
+
+    // Restart host (no live engine session) and verify get_turn_item + create_asset_url + blobs/.
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+        let item = read(&t, &id, "img-1", "img-after-restart").await;
+        let TurnItemBody::DynamicTool {
+            output: Some(output),
+            output_omitted: None,
+            ..
+        } = &item.body
+        else {
+            panic!(
+                "expected DynamicTool output after restart, got {:?}",
+                item.body
+            );
+        };
+        let blocks = output
+            .as_array()
+            .unwrap_or_else(|| panic!("expected structured JSON array output, got {output}"));
+        assert_eq!(blocks.len(), 2, "expected image + text blocks: {blocks:?}");
+        assert_eq!(blocks[0]["type"], "image");
+        assert_eq!(blocks[0]["mimeType"], "image/png");
+        assert!(
+            blocks[0].get("data").is_none(),
+            "inline base64 data must be externalized to blobs/: {:?}",
+            blocks[0]
+        );
+        let attachment_id = blocks[0]["attachmentId"]
+            .as_str()
+            .expect("image block must carry attachmentId");
+        assert_eq!(
+            blocks[1]["text"],
+            "caption Authorization: Bearer [REDACTED]"
+        );
+        assert!(
+            !blocks[1]["text"]
+                .as_str()
+                .unwrap()
+                .contains("img-secret.tok.999")
+        );
+
+        // Verify the image blob exists as a .png file under threads/<id>/blobs/.
+        let blobs_dir = path.join("threads").join(id.as_str()).join("blobs");
+        let png_files: Vec<_> = std::fs::read_dir(&blobs_dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("png"))
+            .collect();
+        assert_eq!(
+            png_files.len(),
+            1,
+            "expected one .png blob file in {blobs_dir:?}"
+        );
+        assert_eq!(std::fs::read(&png_files[0]).unwrap(), png_bytes);
+
+        // Verify create_asset_url mints a working URL serving the exact PNG bytes.
+        let minted = t
+            .host
+            .command(ClientFrame::CreateAssetUrl {
+                req_id: "r-img-url".into(),
+                client_request_id: "c-img-url".into(),
+                thread_id: id.clone(),
+                attachment_id: attachment_id.to_string(),
+            })
+            .await
+            .expect("create_asset_url must succeed")
+            .asset_url
+            .expect("assetUrl present");
+        let token = minted
+            .relative_url
+            .strip_prefix("/api/assets/")
+            .and_then(|rest| rest.split('/').next())
+            .expect("valid /api/assets/{token}/{name} URL");
+        let served = t
+            .host
+            .assets()
+            .expect("host assets")
+            .serve(token)
+            .expect("serve image blob");
+        assert_eq!(served.content_type, "image/png");
+        assert_eq!(served.bytes, png_bytes);
+    });
 }

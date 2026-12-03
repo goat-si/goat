@@ -209,6 +209,80 @@ describe("GOAT 2 mobile RPC methods", () => {
     );
   });
 
+  it("mints tool-output-image asset URLs via get_turn_item + create_asset_url (Pen asset path)", async () => {
+    const result = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            command: (frame) => {
+              if (frame.type === "get_turn_item") {
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: {
+                    turnItem: {
+                      id: "img-item-1",
+                      threadId: "t-1",
+                      runId: "r-1",
+                      providerThreadId: null,
+                      providerTurnId: null,
+                      nativeItemRef: null,
+                      parentItemId: null,
+                      ordinal: 1,
+                      status: "completed",
+                      title: null,
+                      startedAt: "2026-12-03T08:48:16.000Z",
+                      completedAt: "2026-12-03T08:48:16.000Z",
+                      updatedAt: "2026-12-03T08:48:16.000Z",
+                      type: "dynamic_tool",
+                      toolName: "view_image",
+                      input: null,
+                      output: [
+                        { type: "image", mimeType: "image/png", attachmentId: "timg_mob_1" },
+                      ],
+                    },
+                  },
+                };
+              }
+              if (frame.type === "create_asset_url") {
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: {
+                    assetUrl: {
+                      relativeUrl: "/api/assets/tok-mob/timg_mob_1.png",
+                      expiresAt: 1_900_000_000_000,
+                    },
+                  },
+                };
+              }
+              return undefined;
+            },
+          });
+          const wire = yield* makeGoat2Wire(host.socket);
+          yield* wire.hello;
+          const asset = yield* createGoat2AssetUrl(wire, {
+            resource: {
+              _tag: "tool-output-image",
+              threadId: ThreadId.make("t-1"),
+              itemId: TurnItemId.make("img-item-1"),
+              index: 0,
+            },
+          });
+          return { asset, sent: host.sent };
+        }),
+      ),
+    );
+
+    expect(result.asset.relativeUrl).toBe("/api/assets/tok-mob/timg_mob_1.png");
+    expect(result.sent).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "get_turn_item", threadId: "t-1", itemId: "img-item-1" }),
+        expect.objectContaining({ type: "create_asset_url", threadId: "t-1", attachmentId: "timg_mob_1" }),
+      ]),
+    );
+  });
+
   it("refuses secret answers locally without transmitting when host does not advertise secret_requests, and sends them when advertised", async () => {
     const blocked = await run(
       Effect.scoped(

@@ -14,7 +14,8 @@ import {
   type AttachmentCreateUploadUrlInput,
   type AttachmentCreateUploadUrlResult,
 } from "@goat/contracts";
-import type { AttachmentImageMimeType } from "@goat2/contracts-rs";
+import { isKnownTurnItem, type AttachmentImageMimeType } from "@goat2/contracts-rs";
+import { toolOutputImageBlocks } from "@goat/shared/toolOutput";
 import * as Effect from "effect/Effect";
 import {
   getGoat2AttachmentThread,
@@ -117,6 +118,55 @@ export function createGoat2AssetUrl(
             expiresAt: asset.expiresAt,
             sourcePath: resource.path,
           });
+        }),
+        Effect.mapError((error) =>
+          error instanceof AssetWorkspaceAssetNotFoundError
+            ? error
+            : mapAssetError(resource, error),
+        ),
+      );
+  }
+
+  if (resource._tag === "tool-output-image") {
+    return wire
+      .command({
+        type: "get_turn_item",
+        threadId: resource.threadId,
+        itemId: resource.itemId,
+      })
+      .pipe(
+        Effect.flatMap((value) => {
+          const item = value?.turnItem;
+          if (!item || !isKnownTurnItem(item) || item.type !== "dynamic_tool" || item.outputOmitted === true) {
+            return Effect.fail(new AssetWorkspaceAssetNotFoundError({ resource }));
+          }
+          const block = toolOutputImageBlocks(item.output)[resource.index];
+          const attachmentId =
+            typeof block === "object" &&
+            block !== null &&
+            !Array.isArray(block) &&
+            typeof (block as Record<string, unknown>)["attachmentId"] === "string"
+              ? ((block as Record<string, unknown>)["attachmentId"] as string).trim()
+              : "";
+          if (!attachmentId) {
+            return Effect.fail(new AssetWorkspaceAssetNotFoundError({ resource }));
+          }
+          return wire
+            .command({
+              type: "create_asset_url",
+              threadId: resource.threadId,
+              attachmentId,
+            })
+            .pipe(
+              Effect.flatMap((minted) => {
+                const asset = minted?.assetUrl;
+                if (!asset) return Effect.fail(new AssetWorkspaceAssetNotFoundError({ resource }));
+                return Effect.succeed<AssetCreateUrlResult>({
+                  relativeUrl: asset.relativeUrl,
+                  expiresAt: asset.expiresAt,
+                });
+              }),
+            );
         }),
         Effect.mapError((error) =>
           error instanceof AssetWorkspaceAssetNotFoundError

@@ -1,0 +1,183 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@legendapp/list/react", () => ({
+  LegendList: (props: {
+    readonly data: ReadonlyArray<unknown>;
+    readonly renderItem: (info: { readonly item: unknown; readonly index: number }) => unknown;
+    readonly keyExtractor?: (item: unknown, index: number) => string;
+    readonly ListFooterComponent?: unknown;
+  }) => {
+    const { createElement: h, Fragment } = require("react");
+    return h(
+      "div",
+      { "data-mock-legend-list": "" },
+      props.data.map((item, index) =>
+        h(
+          Fragment,
+          { key: props.keyExtractor ? props.keyExtractor(item, index) : String(index) },
+          props.renderItem({ item, index }),
+        ),
+      ),
+      typeof props.ListFooterComponent === "function"
+        ? h(props.ListFooterComponent)
+        : props.ListFooterComponent ?? null,
+    );
+  },
+}));
+
+import type { ThreadCard, TurnItem } from "@goat2/contracts-rs";
+import { HostClient } from "../../../../host/client.ts";
+import { demoWorld } from "../../../../host/demoWorld.ts";
+import { FakeHost, item as makeItem, line as makeLine } from "../../../../host/fakeHost.ts";
+import { HostProvider } from "../../../../host/HostProvider.tsx";
+import { memoryStorage } from "../../../../host/outbox.ts";
+import { clearAssetUrlCache } from "../../assets/assetUrls.ts";
+import { OUTPUT_NOT_KEPT } from "../../components/chat/OutputLoadError.tsx";
+import { V1I18n } from "../i18n.tsx";
+import { V1ThreadTimeline } from "./V1ThreadTimeline.tsx";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+if (typeof globalThis.ResizeObserver === "undefined") {
+  globalThis.ResizeObserver = class ResizeObserver {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+}
+if (typeof window.matchMedia !== "function") {
+  window.matchMedia = () =>
+    ({
+      matches: false,
+      media: "",
+      onchange: null,
+      addListener() {},
+      removeListener() {},
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent: () => false,
+    }) as MediaQueryList;
+}
+
+const AT = "2026-12-03T08:48:16.516Z";
+const PNG_1X1_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+
+function makeCard(id: string): ThreadCard {
+  const base = Object.values(demoWorld().threads)[0]!.card;
+  return {
+    ...base,
+    id,
+    title: "tool image output",
+    status: "idle",
+    appliedSeq: 3,
+    updatedAt: AT,
+    createdAt: AT,
+    cwd: "/Users/jun/Developer/goat2",
+  };
+}
+
+function makeViewImageItem(threadId: string, output: unknown | null): TurnItem {
+  return makeItem(threadId, "r-1", "exec-view-image-1", AT, {
+    type: "dynamic_tool",
+    toolName: "view_image",
+    input: null,
+    toolSummary: "/Users/jun/.cache/goat2/scratch/agents_panel_unify/after-list.png",
+    ...(output === null ? { outputOmitted: true } : { output }),
+  });
+}
+
+describe("tool image output in timeline", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    clearAssetUrlCache();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+    clearAssetUrlCache();
+  });
+
+  it("renders the persisted image when expanding a view_image row instead of 'This run's output wasn't kept.'", async () => {
+    const world = demoWorld();
+    const threadId = "thr_tool_image_ui";
+    const card = makeCard(threadId);
+    const lines = [
+      makeLine(1, AT, { type: "run.started", runId: "r-1", inputIds: [], generation: 1, engineRef: null }),
+      makeLine(2, AT, { type: "item.completed", runId: "r-1", engineLocator: null, item: makeViewImageItem(threadId, null) }),
+      makeLine(3, AT, { type: "run.finished", runId: "r-1", outcome: "completed" }),
+    ];
+    world.threads[threadId] = {
+      card,
+      lines,
+      details: {
+        "exec-view-image-1": makeViewImageItem(threadId, [
+          { type: "image", mimeType: "image/png", attachmentId: "timg_afterlist", sizeBytes: 68 },
+        ]),
+      },
+      assets: {
+        timg_afterlist: { mime: "image/png", body: PNG_1X1_B64 },
+      },
+    };
+    const fake = new FakeHost(world, { connect: "open" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+    await vi.waitFor(() => expect(client.getSnapshot().connection).toBe("open"));
+    const stop = client.watchThread(threadId);
+    await vi.waitFor(() => expect(client.getSnapshot().state.threads[threadId]?.caughtUp).toBe(true));
+
+    await act(async () => {
+      root.render(
+        createElement(HostProvider, {
+          value: { client, now: () => new Date(), desktop: false, build: null },
+          children: createElement(V1I18n, {
+            children: createElement(V1ThreadTimeline, {
+              threadId,
+              lines,
+              streaming: {},
+              onOpenThread: vi.fn(),
+            }),
+          }),
+        }),
+      );
+    });
+
+    await act(async () => {
+      for (const button of container.querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]')) {
+        button.click();
+      }
+    });
+
+    const row = await vi.waitFor(() => {
+      const el = container.querySelector<HTMLElement>('[data-v2-item-type="dynamic_tool"]');
+      expect(el).toBeTruthy();
+      return el!;
+    });
+    await act(async () => {
+      row.click();
+    });
+
+    await vi.waitFor(() => {
+      expect(fake.received).toContainEqual(
+        expect.objectContaining({
+          type: "create_asset_url",
+          threadId,
+          attachmentId: "timg_afterlist",
+        }),
+      );
+      const img = container.querySelector<HTMLImageElement>("img");
+      expect(img).toBeTruthy();
+      expect(img?.getAttribute("src")).toContain("data:image/png");
+    });
+    expect(container.textContent).not.toContain(OUTPUT_NOT_KEPT);
+    stop();
+  });
+});

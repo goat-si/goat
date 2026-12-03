@@ -3738,3 +3738,83 @@ async fn config_read_emits_native_code_mode_detected_for_true_and_false() {
     );
     finish(h).await;
 }
+
+#[tokio::test]
+async fn image_view_completed_item_carries_raster_image_output_block() {
+    let dir =
+        std::env::temp_dir().join(format!("goat2-codex-engine-imgview-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let png_path = dir.join("after-list.png");
+    let png_bytes: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',
+        b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, b'I', b'D', b'A', b'T', 0x78, 0x9C, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, b'I',
+        b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82,
+    ];
+    std::fs::write(&png_path, png_bytes).unwrap();
+
+    let recorded = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&recorded);
+    let turn = recorded_turn(&recorded);
+    let mut entries = entries_until(&recorded, |e| method_of(e) == Some("turn/started"));
+    entries.push(emit(json!({"method": "item/completed", "params": {
+        "threadId": thread,
+        "turnId": turn,
+        "item": {
+            "type": "imageView",
+            "id": "exec-view-1",
+            "path": png_path.to_str().unwrap(),
+        }
+    }})));
+    entries.push(emit(json!({"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": turn, "items": [], "status": "completed", "error": null}}})));
+
+    let mut h = start(
+        &synthetic("image-view-output", entries),
+        RuntimeMode::ApprovalRequired,
+        None,
+        |_| {},
+    )
+    .await;
+    accepted(
+        h.session
+            .start_turn(
+                input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+                &settings(RuntimeMode::ApprovalRequired),
+            )
+            .await,
+    );
+    let events = until(&mut h, is_finished).await;
+    let view_item = events
+        .iter()
+        .find_map(|e| match e {
+            EngineEvent::ItemCompleted { item, .. } if item.id.as_str() == "exec-view-1" => {
+                Some(item)
+            }
+            _ => None,
+        })
+        .expect("imageView completed item");
+    let TurnItemBody::DynamicTool {
+        tool_name,
+        tool_summary,
+        output: Some(output),
+        output_omitted: None,
+        ..
+    } = &view_item.body
+    else {
+        panic!(
+            "expected DynamicTool with raster image output, got {:?}",
+            view_item.body
+        );
+    };
+    assert_eq!(tool_name.as_deref(), Some("view_image"));
+    assert_eq!(tool_summary.as_deref(), Some(png_path.to_str().unwrap()));
+    let blocks = output.as_array().expect("image block array");
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0]["type"], "image");
+    assert_eq!(blocks[0]["mimeType"], "image/png");
+    assert!(blocks[0]["data"].as_str().is_some_and(|s| !s.is_empty()));
+    finish(h).await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
