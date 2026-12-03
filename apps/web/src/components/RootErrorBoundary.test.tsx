@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { act, createElement } from "react";
+import { act, createElement, lazy, Suspense } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setWebLocaleForTest } from "../i18n/index.ts";
-import { RootErrorBoundary } from "./RootErrorBoundary.tsx";
+import { LazyRouteLoaded, RootErrorBoundary } from "./RootErrorBoundary.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -14,6 +14,7 @@ describe("RootErrorBoundary and index.html external font hygiene", () => {
   let root: Root;
 
   beforeEach(() => {
+    sessionStorage.clear();
     setWebLocaleForTest(null);
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -83,5 +84,36 @@ describe("RootErrorBoundary and index.html external font hygiene", () => {
     const html = readFileSync(resolve(__dirname, "../../index.html"), "utf8");
     expect(html).not.toContain("fonts.googleapis.com");
     expect(html).not.toContain("fonts.gstatic.com");
+  });
+
+  it("guards a failed Settings import until the lazy pane really loads", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const reload = vi.fn();
+    const route = "settings/appearance";
+    const error = new TypeError("Failed to fetch dynamically imported module: /old.js");
+    const failedImport = () => lazy(() => Promise.reject(error));
+    const renderPane = (key: string, Pane: React.ComponentType) => root.render(
+      <RootErrorBoundary key={key} route={route} onReload={reload}>
+        <Suspense fallback={<div>loading</div>}><Pane /><LazyRouteLoaded route={route} /></Suspense>
+      </RootErrorBoundary>,
+    );
+    await act(async () => { renderPane("first", failedImport()); });
+    expect(reload).toHaveBeenCalledTimes(1);
+    await act(async () => { renderPane("second", failedImport()); });
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("could not be loaded");
+    act(() => container.querySelector<HTMLButtonElement>("button")!.click());
+    expect(reload).toHaveBeenCalledTimes(2);
+
+    let resolve!: (value: { default: () => React.ReactNode }) => void;
+    const pending = new Promise<{ default: () => React.ReactNode }>((done) => { resolve = done; });
+    const Pane = lazy(() => pending);
+    act(() => renderPane("pending", Pane));
+    expect(sessionStorage.getItem(`goat2:chunk-reload:${route}`)).toBe("1");
+    await act(async () => { resolve({ default: () => <div>Settings ready</div> }); await pending; });
+    expect(container.textContent).toBe("Settings ready");
+    expect(sessionStorage.getItem(`goat2:chunk-reload:${route}`)).toBeNull();
+    await act(async () => { renderPane("later", failedImport()); });
+    expect(reload).toHaveBeenCalledTimes(3);
   });
 });

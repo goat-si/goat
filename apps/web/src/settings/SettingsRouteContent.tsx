@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { Suspense, type ReactNode } from "react";
 import * as P from "../paper/parts.tsx";
 import { TopBarTitle } from "../shell/TopBar.tsx";
 import { useHostSelector } from "../host/HostProvider.tsx";
@@ -32,7 +32,11 @@ import { SETTINGS_SNAP_SHOT_PATH, SnapShotSettingsMain } from "./SnapShotSetting
 import { AboutSettingsMain, SETTINGS_ABOUT_PATH } from "./AboutSettingsPage.tsx";
 import { MachinesSettingsMain, SETTINGS_MACHINES_PATH } from "./MachinesSettingsPage.tsx";
 import { ArchivedThreadsMain } from "./ArchivedThreadsPage.tsx";
-import { ProvidersMode } from "../providers/ProvidersMode.tsx";
+import { ProvidersContent } from "../providers/ProvidersMode.tsx";
+import { LazyRouteLoaded, RootErrorBoundary } from "../components/RootErrorBoundary.tsx";
+import { RouteSuspenseFallback } from "../components/RouteSuspenseFallback.tsx";
+
+function SettingsPage({ main }: { main: ReactNode }) { return main; }
 import { BotSettingsMain } from "../providers/BotSettings.tsx";
 
 /** Settings > GOAT Bot: the bot's model (board 1QYE-2), wired through update_bot across any enabled provider. */
@@ -48,14 +52,14 @@ function BotSettingsPage({ bot }: { bot: BotRowData | null }) {
   return <BotSettingsMain name={bot.name} purpose={bot.purpose || null} selection={selection ?? DEFAULT_SELECTION} onChange={change} error={error} applying={applying} />;
 }
 
-export function SettingsRouteContent({ ui, setUi, rail, renderTopBar, responsiveSidebar, wrapFrameSidebar, settingsHash, setSettingsHash, railCustomized, rows, cards, settingsBot, memoryReviewPending }: {
+export function SettingsRouteContent({ ui, setUi, rail, renderTopBar, responsiveSidebar, wrapFrameSidebar, settingsHash, setSettingsHash, railCustomized, rows, cards, settingsBot, memoryReviewPending, recoveryRoute }: {
   ui: UiState; setUi: UiStore["set"]; rail: ReactNode;
   renderTopBar: (title: ReactNode) => ReactNode;
   responsiveSidebar: { effectiveOpen: boolean; overlayOpen: boolean; closeOverlay: () => void };
   wrapFrameSidebar: (content: ReactNode) => ReactNode;
   settingsHash: string; setSettingsHash: (hash: string) => void; railCustomized: boolean;
   rows: BotRowData[]; cards: Record<string, ThreadCard>; settingsBot: BotRowData | null;
-  memoryReviewPending: boolean;
+  memoryReviewPending: boolean; recoveryRoute: string;
 }) {
   const locale = useWebLocale();
   const webT = useWebT();
@@ -77,11 +81,11 @@ export function SettingsRouteContent({ ui, setUi, rail, renderTopBar, responsive
       />
     );
     const settingsSidebar = responsiveSidebar.effectiveOpen ? wrapFrameSidebar(settingsNav) : null;
-    return (
+    const page = (
       ui.settingsPath === SETTINGS_GOAT_BOT_PATH
-        ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<BotSettingsPage bot={settingsBot} />} />
+        ? <SettingsPage main={<BotSettingsPage bot={settingsBot} />} />
         : ui.settingsPath === SETTINGS_GENERAL_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={
+          ? <SettingsPage main={
               <GeneralSettingsMain
                 hash={settingsHash}
                 railCustomized={railCustomized}
@@ -93,34 +97,33 @@ export function SettingsRouteContent({ ui, setUi, rail, renderTopBar, responsive
               />
             } />
         : ui.settingsPath === SETTINGS_ACCOUNT_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<AccountSettingsMain cloudAuthEnabled={false} onOpenMachines={() => setUi({ settingsPath: SETTINGS_MACHINES_PATH, settingsSearch: {} })} />} />
+          ? <SettingsPage main={<AccountSettingsMain cloudAuthEnabled={false} onOpenMachines={() => setUi({ settingsPath: SETTINGS_MACHINES_PATH, settingsSearch: {} })} />} />
         : ui.settingsPath === SETTINGS_APPEARANCE_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<AppearanceSettingsMain />} />
+          ? <SettingsPage main={<AppearanceSettingsMain />} />
         : ui.settingsPath === SETTINGS_COMPUTER_USE_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<ComputerUseSettingsMain onOpenPermissions={() => setUi({ settingsPath: SETTINGS_PERMISSIONS_PATH, settingsSearch: {} })} onOpenThread={(threadId) => {
+          ? <SettingsPage main={<ComputerUseSettingsMain onOpenPermissions={() => setUi({ settingsPath: SETTINGS_PERMISSIONS_PATH, settingsSearch: {} })} onOpenThread={(threadId) => {
               const bot = rows.find((r) => r.threadId === threadId);
               const card = cards[threadId];
               const botId = bot?.botId ?? (card?.kind === "bot" ? card.botId : null);
               setUi(botId ? { mode: "bots", botId, panelThreadId: null } : { mode: "threads", threadId });
             }} />} />
         : ui.settingsPath === SETTINGS_INTEGRATIONS_PATH
-        ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={
+        ? <SettingsPage main={
             <V1Boundary data-settings-page="integrations" style={{ backgroundColor: "var(--background)", display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, overflow: "auto", paddingBlock: 28 }}>
               <SkillsMcpSettingsScreen />
             </V1Boundary>} />
         : ui.settingsPath === SETTINGS_PERMISSIONS_PATH && permissionsAvailable()
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<PermissionsSettingsMain onOpenComputerUse={() => setUi({ settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} />} />
+          ? <SettingsPage main={<PermissionsSettingsMain onOpenComputerUse={() => setUi({ settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} />} />
         : ui.settingsPath === SETTINGS_NOTIFICATIONS_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<NotificationsSettingsMain />} />
+          ? <SettingsPage main={<NotificationsSettingsMain />} />
         : ui.settingsPath === SETTINGS_VOICE_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<VoiceSettingsMain />} />
+          ? <SettingsPage main={<VoiceSettingsMain />} />
         : ui.settingsPath === SETTINGS_KEYBINDINGS_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<ShortcutsSettingsMain hash={settingsHash} />} />
+          ? <SettingsPage main={<ShortcutsSettingsMain hash={settingsHash} />} />
         : ui.settingsPath === SETTINGS_ABOUT_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<AboutSettingsMain />} />
+          ? <SettingsPage main={<AboutSettingsMain />} />
         : ui.settingsPath === SETTINGS_MACHINES_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar}
-              main={<MachinesSettingsMain
+          ? <SettingsPage main={<MachinesSettingsMain
                 machineId={ui.settingsSearch?.machine ?? null}
                 hash={settingsHash}
                 subpage={ui.settingsSearch?.subpage === "home" || ui.settingsSearch?.subpage === "relay" ? ui.settingsSearch.subpage : undefined}
@@ -136,28 +139,30 @@ export function SettingsRouteContent({ ui, setUi, rail, renderTopBar, responsive
                 }}
               />} />
         : ui.settingsPath === SETTINGS_SOURCE_CONTROL_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<SourceControlSettingsMain />} />
+          ? <SettingsPage main={<SourceControlSettingsMain />} />
         : ui.settingsPath === SETTINGS_CHANNELS_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<ChannelsSettingsMain />} />
+          ? <SettingsPage main={<ChannelsSettingsMain />} />
         : ui.settingsPath === SETTINGS_ROUTINES_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<RoutinesGlobalSettingsMain onOpenRoutines={() => setUi({ mode: "routines" })} />} />
+          ? <SettingsPage main={<RoutinesGlobalSettingsMain onOpenRoutines={() => setUi({ mode: "routines" })} />} />
         : ui.settingsPath === SETTINGS_SECRETS_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<SecretsSettingsMain />} />
+          ? <SettingsPage main={<SecretsSettingsMain />} />
         : ui.settingsPath === SETTINGS_ARCHIVED_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<ArchivedThreadsMain onDeleted={(threadId) => setUi((s) => (s.threadId === threadId ? { threadId: null } : {}))} />} />
+          ? <SettingsPage main={<ArchivedThreadsMain onDeleted={(threadId) => setUi((s) => (s.threadId === threadId ? { threadId: null } : {}))} />} />
         : ui.settingsPath === SETTINGS_PROJECTS_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar}
-              main={<ProjectsSettingsMain projectId={ui.settingsSearch?.projectId ?? null} onSelect={(projectId) => setUi({ settingsSearch: { projectId } })} />} />
+          ? <SettingsPage main={<ProjectsSettingsMain projectId={ui.settingsSearch?.projectId ?? null} onSelect={(projectId) => setUi({ settingsSearch: { projectId } })} />} />
         : ui.settingsPath === SETTINGS_STORAGE_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<StorageSettingsMain hash={settingsHash} />} />
+          ? <SettingsPage main={<StorageSettingsMain hash={settingsHash} />} />
         : ui.settingsPath === SETTINGS_MEMORY_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<MemorySettingsMain onOpenThread={(threadId) => setUi({ mode: "threads", threadId })} />} />
+          ? <SettingsPage main={<MemorySettingsMain onOpenThread={(threadId) => setUi({ mode: "threads", threadId })} />} />
         : ui.settingsPath === SETTINGS_SNAP_SHOT_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<SnapShotSettingsMain />} />
+          ? <SettingsPage main={<SnapShotSettingsMain />} />
         : ui.settingsPath === SETTINGS_DEVELOPER_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<DeveloperSettingsMain />} />
+          ? <SettingsPage main={<DeveloperSettingsMain />} />
         : (ui.settingsPath ?? SETTINGS_PROVIDERS_PATH) === SETTINGS_PROVIDERS_PATH
-          ? <ProvidersMode ui={ui} setUi={setUi} top={top} rail={rail} nav={settingsNav} sidebar={settingsSidebar} />
-          : <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<PlannedSettingsPage label={activeSettingsSection ? settingsSectionDisplayLabel(activeSettingsSection, locale, webT) : webT("nav.settings")} />} />
+          ? <ProvidersContent ui={ui} setUi={setUi} />
+          : <SettingsPage main={<PlannedSettingsPage label={activeSettingsSection ? settingsSectionDisplayLabel(activeSettingsSection, locale, webT) : webT("nav.settings")} />} />
     );
+    return <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={
+      <RootErrorBoundary key={recoveryRoute} route={recoveryRoute}><Suspense fallback={<RouteSuspenseFallback />}>{page}<LazyRouteLoaded route={recoveryRoute} /></Suspense></RootErrorBoundary>
+    } />;
 }

@@ -328,7 +328,8 @@ export const setV1Navigator: typeof Api.setV1Navigator = (navigate) =>
   setGoat2Navigator((options) => {
     const search =
       typeof options.search === "function" ? options.search(current.search) : options.search ?? (options.to ? {} : current.search);
-    navigate({ pathname: options.to ?? current.pathname, hash: options.hash ?? "", search });
+    navigate({ pathname: options.to ?? current.pathname, hash: options.hash ?? "", search,
+      ...(options.to === undefined && options.search === undefined && options.hash !== undefined ? { hashOnly: true } : {}) });
   });
 
 // v1 WorktreeCleanupNotice and WorktreeCleanupPreviewPanel @ 916b5ccc1b2.
