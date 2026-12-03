@@ -721,8 +721,9 @@ func TestEntitlementBoundQuotaAndV2TunnelOverCapSiblings(t *testing.T) {
 	lv.s.traffic.now = clk.Now
 	pub, priv := genEd25519(t)
 	lv.s.Entitlements = &EntitlementVerifier{
-		Keys: map[string]ed25519.PublicKey{"k1": pub},
-		Now:  clk.Now,
+		ExpectedRoom: "mesh_test",
+		Keys:         map[string]ed25519.PublicKey{"k1": pub},
+		Now:          clk.Now,
 	}
 	lv.s.RequireEntitlement = true
 	lv.s.EnableV2Tunnel = true
@@ -731,6 +732,7 @@ func TestEntitlementBoundQuotaAndV2TunnelOverCapSiblings(t *testing.T) {
 
 	sign := func(accountID, nodeID string, capBytes uint64) string {
 		tok, err := SignEntitlement(priv, "k1", Entitlement{
+			Room:         "mesh_test",
 			AccountID:    accountID,
 			NodeID:       nodeID,
 			RelayAllowed: true,

@@ -624,6 +624,51 @@ func TestTrafficNodesTakeFullNodeIDsOnly(t *testing.T) {
 	}
 }
 
+func TestRelayServeIssuerRoomIsolation(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const roomA = "aaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const roomB = "bbbbbbbbbbbbbbbbbbbbbbbbbb"
+	base := []string{"--plain", "--listen", "127.0.0.1:0", "--entitlement-key", "k=" + ident.B64.EncodeToString(pub), "--require-entitlement"}
+	if _, err := parseServe(base, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "--entitlement-room") {
+		t.Fatalf("missing room should refuse startup with a clear error: %v", err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	c, err := parseServe(append(base, "--entitlement-room", roomA), &bytes.Buffer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go serveOn(ctx, c, ln, nil, relayserver.Hooks{})
+	id, err := ident.Generate(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		room string
+		want int
+	}{{roomA, http.StatusSwitchingProtocols}, {roomB, http.StatusForbidden}} {
+		tok, err := relayserver.SignEntitlement(priv, "k", relayserver.Entitlement{AccountID: "account", NodeID: id.NodeID(), Room: tc.room, RelayAllowed: true, ExpiresAt: time.Now().Add(time.Hour).Unix()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ws, resp, err := websocket.Dial(ctx, "ws://"+ln.Addr().String()+"/v1/node/"+id.NodeID(), &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{"Bearer " + tok}}})
+		if ws != nil {
+			ws.CloseNow()
+		}
+		if resp == nil || resp.StatusCode != tc.want {
+			t.Fatalf("room %s: response=%v error=%v, want %d", tc.room, resp, err, tc.want)
+		}
+	}
+}
+
 func TestRelayServeEntitlementFlagsWireVerifierAndEnforceUplinks(t *testing.T) {
 	pub1, priv1, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {

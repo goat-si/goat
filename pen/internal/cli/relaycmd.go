@@ -266,6 +266,9 @@ func parseServe(args []string, stderr io.Writer) (serveConfig, error) {
 	if c.entitlementRoom != "" {
 		c.requireEntitlement = true
 	}
+	if c.requireEntitlement && c.entitlementRoom == "" {
+		return c, errors.New("--require-entitlement needs --entitlement-room")
+	}
 	if c.requireEntitlement && len(c.entitlementKeys) == 0 {
 		return c, errors.New("--require-entitlement needs at least one --entitlement-key or --entitlement-keys-file")
 	}

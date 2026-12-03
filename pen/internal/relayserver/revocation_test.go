@@ -1141,9 +1141,10 @@ func TestEntitlementAndRevocationHeaderSeparation(t *testing.T) {
 	rs := relaytest.NewWithLimits(relayserver.DefaultLimits())
 	rs.Relay.Now = clk.Now
 	rs.Relay.Entitlements = &relayserver.EntitlementVerifier{
-		Keys:   map[string]ed25519.PublicKey{"ent-k1": entPub},
-		Issuer: "https://auth.example",
-		Now:    clk.Now,
+		ExpectedRoom: "mesh_test",
+		Keys:         map[string]ed25519.PublicKey{"ent-k1": entPub},
+		Issuer:       "https://auth.example",
+		Now:          clk.Now,
 	}
 	rs.Relay.RequireEntitlement = true
 	rs.Relay.JWTVerifier = relayserver.NewHMACJWTVerifier(revSecret)
@@ -1163,6 +1164,7 @@ func TestEntitlementAndRevocationHeaderSeparation(t *testing.T) {
 	}
 
 	validEnt, err := relayserver.SignEntitlement(entPriv, "ent-k1", relayserver.Entitlement{
+		Room:         "mesh_test",
 		AccountID:    "acct_dual_1",
 		Tier:         "pro",
 		RelayAllowed: true,
@@ -1174,6 +1176,7 @@ func TestEntitlementAndRevocationHeaderSeparation(t *testing.T) {
 		t.Fatal(err)
 	}
 	deniedEnt, err := relayserver.SignEntitlement(entPriv, "ent-k1", relayserver.Entitlement{
+		Room:         "mesh_test",
 		AccountID:    "acct_dual_1",
 		Tier:         "free",
 		RelayAllowed: false,
