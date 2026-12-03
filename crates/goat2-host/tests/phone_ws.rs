@@ -329,6 +329,7 @@ async fn paired_phone_end_to_end_hello_cards_start_thread_subscribe_and_presence
             "computer_use_stop",
             "host_memory",
             "usage_ledger",
+            "effective_cwd/1",
             "http_tunnel",
             "attachments"
         ])
