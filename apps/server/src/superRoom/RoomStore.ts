@@ -16,6 +16,7 @@ import { randomUuidV4 } from "@goat/shared/randomUuid";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import { DEV_REPLAY_INSTANCE_ID } from "../provider/devReplayInstance.ts";
 import { roomPrompt } from "./roomProtocol.ts";
 
 interface Header {
@@ -180,7 +181,11 @@ export const makeRoomStore = Effect.gen(function* () {
         yield* sql`INSERT INTO super_rooms(project,owner,room_id,ordinal,enabled,handoff_limit)
         SELECT ${p},${project},${roomId},COALESCE(MAX(ordinal),0)+1,1,2 FROM super_rooms WHERE owner=${project}
         ON CONFLICT(project) DO NOTHING RETURNING project`;
-      if (inserted.length) for (const provider of providers) yield* join(p, provider);
+      if (inserted.length) {
+        for (const provider of providers) {
+          if (provider.modelSelection.instanceId !== DEV_REPLAY_INSTANCE_ID) yield* join(p, provider);
+        }
+      }
       return;
     }
     if (!roomId && input.kind !== "retry" && input.kind !== "cancelHandoff")

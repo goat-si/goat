@@ -436,11 +436,20 @@ it.effect(
 );
 
 it.effect(
-  "creates independent rooms with all available providers and persists membership changes",
+  "creates independent rooms with real providers only and persists membership changes",
   () =>
     Effect.gen(function* () {
       const { store } = yield* fixture;
-      for (const id of ["a", "b"]) yield* store.change(project, { kind: "create" }, roster, id);
+      const replayId = ProviderInstanceId.make("devReplay");
+      const available = [
+        ...roster,
+        {
+          handle: replayId,
+          label: "Replay (dev)",
+          modelSelection: { instanceId: replayId, model: "replay" },
+        },
+      ];
+      for (const id of ["a", "b"]) yield* store.change(project, { kind: "create" }, available, id);
       const first = yield* store.read(project, undefined, "a");
       const second = yield* store.read(project, undefined, "b");
       assert.deepEqual(

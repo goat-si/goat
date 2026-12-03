@@ -32,6 +32,7 @@ import * as ProviderHostLive from "./ProviderHostLive.ts";
 import type * as ProviderHost from "@goat/provider-core/server/ProviderHost";
 import type * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../config.ts";
+import { DEV_REPLAY_INSTANCE_ID } from "./devReplayInstance.ts";
 import { cachedResolveSecret } from "../secrets/secretResolver.ts";
 
 type ProviderInstanceRegistryHydrationEnv =
@@ -86,8 +87,6 @@ export const deriveProviderInstanceConfigMap = (
 
   return merged as ProviderInstanceConfigMap;
 };
-
-export const DEV_REPLAY_INSTANCE_ID = ProviderInstanceId.make("devReplay");
 
 /**
  * Whether the settings file, with every link resolved, lives inside the checkout. A missing file
