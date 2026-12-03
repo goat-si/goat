@@ -13,7 +13,7 @@ use crate::gateway::share_links::{
     ClockFn, GUEST_SHARE_TOKEN_VERSION, GuestShareService, GuestShareSigningKey, MAX_CLOCK_SKEW_MS,
     MAX_LABEL_CHARS, MAX_SHARE_TTL_SECS, MIN_SHARE_TTL_SECS, RawShareMessage, ShareLinkError,
 };
-use crate::gateway::store::GatewayStore;
+use crate::gateway::store::{GatewayStore, PendingWebhook};
 use crate::gateway::webhooks::{
     GITHUB_REPLAY_RETENTION_SECS, InboundWebhookRequest, MAX_DELIVERY_ID_LEN, MAX_FUTURE_SKEW_SECS,
     WebhookAuthScheme, WebhookEndpoint, WebhookGatewayError, WebhookIngressGateway, WebhookSecret,
@@ -21,6 +21,365 @@ use crate::gateway::webhooks::{
 };
 use crate::secrets::approval_values::ApprovalValues;
 use crate::secrets::store::FileSecretStore;
+
+#[tokio::test]
+async fn production_http_signed_hook_reaches_scheduler_and_share_route() {
+    use crate::scheduled_tasks::{CreateTaskRequest, StoredNotificationPolicy, StoredSchedule};
+    use goat2_contracts::WebhookSignatureEncoding;
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+    let host = crate::core::Host::open(
+        crate::core::HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "test-token".into(),
+            dir.path().display().to_string(),
+        ),
+        Arc::new(store),
+        Arc::new(crate::engine::fake::FakeEngine::new(
+            crate::engine::fake::FakeScript::default(),
+        )),
+        crate::stall::StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    let task = host
+        .scheduled_tasks()
+        .create_task(CreateTaskRequest {
+            project_id: "default".into(),
+            title: "Webhook".into(),
+            prompt: "Check {{body.action}} raw={{body}} event={{headers.x-event}} missing={{body.absent}}".into(),
+            enabled: true,
+            bound_thread_id: None,
+            fresh_session: false,
+            schedule: StoredSchedule::Webhook {
+                signature: None,
+                max_delivery_age_minutes: None,
+                dedupe: None,
+                filters: Some(vec![crate::scheduled_tasks::StoredWebhookFilter { path: "body.action".into(), op: crate::scheduled_tasks::StoredWebhookFilterOp::Equals, value: Some(serde_json::json!("opened")) }]),
+                allow_checks_without_pull_request: None,
+            },
+            notification_policy: StoredNotificationPolicy::AllRuns,
+            webhook_secret: None,
+            webhook_signature_secret_ref: None,
+            creator_model_selection: None,
+            creator_runtime_mode: None,
+            creator_cwd: None,
+        })
+        .unwrap();
+    let (router, gateway) = super::production(&host, "test-token".into()).unwrap();
+    host.scheduled_tasks()
+        .start_webhook_consumer(&host, gateway);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let client = reqwest::Client::new();
+    let cfg = default_webhook_config(&task.scheduled_task_id);
+    let registration = serde_json::json!({"config": cfg, "secret": "http-signing-secret"});
+    let base = format!("http://{addr}");
+    assert_eq!(
+        client
+            .post(format!("{base}/api/gateway/webhooks"))
+            .json(&registration)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/api/gateway/webhooks"))
+            .bearer_auth("test-token")
+            .json(&registration)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        204
+    );
+    let ts = (std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs())
+    .to_string();
+    let secret = WebhookSecret::new(b"http-signing-secret").unwrap();
+    let signature = compute_webhook_signature(
+        &secret,
+        Some(&ts),
+        br#"{"action":"opened"}"#,
+        WebhookSignatureEncoding::Hex,
+        Some("sha256="),
+    );
+    let send = || {
+        client
+            .post(format!("{base}/v1/hooks/{}", task.scheduled_task_id))
+            .header("X-Webhook-Timestamp", &ts)
+            .header("X-Hub-Signature-256", &signature)
+            .header("content-type", "application/json")
+            .header("x-event", "issue")
+            .body(r#"{"action":"opened"}"#)
+            .send()
+    };
+    assert_eq!(send().await.unwrap().status(), 200);
+    assert_eq!(send().await.unwrap().status(), 409);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let delivery = loop {
+        let rows = host
+            .scheduled_tasks()
+            .list_deliveries(&task.scheduled_task_id, None)
+            .unwrap();
+        if let Some(row) = rows.into_iter().find(|r| r.firing_accepted == Some(true)) {
+            break row;
+        }
+        assert!(Instant::now() < deadline, "webhook not admitted");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    let target = host
+        .scheduled_tasks()
+        .get_task(&task.scheduled_task_id)
+        .unwrap()
+        .unwrap()
+        .last_run
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let admitted = host
+        .inner
+        .store
+        .read_after(&ThreadId::new(target.clone()), 0)
+        .unwrap();
+    let text = admitted
+        .iter()
+        .find_map(|line| match &line.event {
+            goat2_contracts::LogEvent::InputAccepted(input)
+                if input.client_request_id == delivery.id =>
+            {
+                Some(input.text.as_str())
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(text.contains("opened") && text.contains("issue") && text.contains("webhook-data-"));
+    assert_eq!(delivery.missing_fields, vec!["body.absent"]);
+    let other_body = br#"{"action":"closed"}"#;
+    let other_signature = compute_webhook_signature(
+        &secret,
+        Some(&ts),
+        other_body,
+        WebhookSignatureEncoding::Hex,
+        Some("sha256="),
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/v1/hooks/{}", task.scheduled_task_id))
+            .header("X-Webhook-Timestamp", &ts)
+            .header("X-Hub-Signature-256", other_signature)
+            .header("content-type", "application/json")
+            .body(other_body.as_slice())
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let rows = host
+            .scheduled_tasks()
+            .list_deliveries(&task.scheduled_task_id, None)
+            .unwrap();
+        if rows
+            .iter()
+            .any(|r| r.outcome == "filtered" && r.firing_accepted == Some(false))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "filtered delivery was not recorded"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(
+        host.inner
+            .store
+            .read_after(&ThreadId::new(target.clone()), 0)
+            .unwrap()
+            .iter()
+            .filter(|line| matches!(&line.event, goat2_contracts::LogEvent::InputAccepted(_)))
+            .count(),
+        1
+    );
+    let share = client.post(format!("{base}/api/gateway/shares")).bearer_auth("test-token").json(&serde_json::json!({"threadId": target.clone(), "scope": "thread_read_only", "ttlSeconds": 300})).send().await.unwrap();
+    assert_eq!(share.status(), 200);
+    let share: serde_json::Value = share.json().await.unwrap();
+    assert_eq!(
+        client
+            .get(format!("{base}/s/{}", share["token"].as_str().unwrap()))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/s/invalid"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    assert_eq!(delivery.outcome, "accepted");
+    // Recreate the crash window after actor admission but before scheduler acknowledgement.
+    let db = rusqlite::Connection::open(dir.path().join("scheduled-tasks.sqlite")).unwrap();
+    db.execute(
+        "UPDATE webhook_admissions SET state = 'pending' WHERE delivery_id = ?1",
+        [&delivery.id],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE webhook_deliveries SET outcome = 'pending', firing_accepted = 0 WHERE id = ?1",
+        [&delivery.id],
+    )
+    .unwrap();
+    let pending = super::store::PendingWebhook {
+        delivery_id: delivery.id.clone(),
+        webhook_id: task.scheduled_task_id.clone(),
+        body: br#"{"action":"opened"}"#.to_vec(),
+        headers: [
+            ("content-type".into(), "application/json".into()),
+            ("x-event".into(), "opened".into()),
+        ]
+        .into_iter()
+        .collect(),
+        path: "/v1/hooks/outbox".into(),
+        query: "a=1".into(),
+        received_at_ms: 1,
+    };
+    host.scheduled_tasks()
+        .accept_webhook(&host, &pending)
+        .await
+        .unwrap();
+    let tid = goat2_contracts::ThreadId::new(target.clone());
+    let count = host.inner.store.read_after(&tid, 0).unwrap().iter().filter(|line| matches!(&line.event, goat2_contracts::LogEvent::InputAccepted(input) if input.client_request_id == delivery.id)).count();
+    assert_eq!(count, 1);
+    assert_eq!(
+        host.scheduled_tasks()
+            .list_deliveries(&task.scheduled_task_id, None)
+            .unwrap()
+            .into_iter()
+            .find(|row| row.id == delivery.id)
+            .unwrap()
+            .firing_accepted,
+        Some(true)
+    );
+
+    let missing = super::store::PendingWebhook {
+        delivery_id: "missing-delivery".into(),
+        webhook_id: "missing-task".into(),
+        body: Vec::new(),
+        headers: Default::default(),
+        path: String::new(),
+        query: String::new(),
+        received_at_ms: 1,
+    };
+    host.scheduled_tasks()
+        .accept_webhook(&host, &missing)
+        .await
+        .unwrap();
+    let failures: i64 = db
+        .query_row(
+            "SELECT count(*) FROM webhook_orphan_failures WHERE delivery_id = 'missing-delivery'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(failures, 1);
+
+    // Simulate a crash after creating the deterministic target and before submitting input.
+    let second = host
+        .scheduled_tasks()
+        .create_task(CreateTaskRequest {
+            project_id: "default".into(),
+            title: "Recovery".into(),
+            prompt: "Recover once".into(),
+            enabled: true,
+            bound_thread_id: None,
+            fresh_session: false,
+            schedule: StoredSchedule::Webhook {
+                signature: None,
+                max_delivery_age_minutes: None,
+                dedupe: None,
+                filters: None,
+                allow_checks_without_pull_request: None,
+            },
+            notification_policy: StoredNotificationPolicy::AllRuns,
+            webhook_secret: None,
+            webhook_signature_secret_ref: None,
+            creator_model_selection: None,
+            creator_runtime_mode: None,
+            creator_cwd: None,
+        })
+        .unwrap();
+    let second_id = "whdel-recovery";
+    let second_target = format!("thr-{second_id}");
+    db.execute("INSERT INTO webhook_deliveries VALUES (?1, ?2, 1, 'POST', NULL, 0, 'pending', 1, 1, 0, '[]', NULL)", rusqlite::params![second_id, second.scheduled_task_id]).unwrap();
+    db.execute(
+        "INSERT INTO webhook_admissions VALUES (?1, ?2, 'pending', ?3, NULL)",
+        rusqlite::params![second_id, second.scheduled_task_id, second_target],
+    )
+    .unwrap();
+    let existing_card = host.inner.store.card(&tid).unwrap();
+    crate::core::commands::create_thread(
+        &host,
+        Some(goat2_contracts::ThreadId::new(second_target.clone())),
+        crate::core::commands::NewThread {
+            kind: goat2_contracts::ThreadKind::User,
+            title: "Recovery".into(),
+            bot_id: None,
+            parent: None,
+            launched_by: None,
+            side_chat_of: None,
+            engine: existing_card.engine,
+            project_id: None,
+        },
+    )
+    .unwrap();
+    let pending = super::store::PendingWebhook {
+        delivery_id: second_id.into(),
+        webhook_id: second.scheduled_task_id.clone(),
+        body: Vec::new(),
+        headers: Default::default(),
+        path: String::new(),
+        query: String::new(),
+        received_at_ms: 1,
+    };
+    host.scheduled_tasks()
+        .accept_webhook(&host, &pending)
+        .await
+        .unwrap();
+    host.scheduled_tasks()
+        .accept_webhook(&host, &pending)
+        .await
+        .unwrap();
+    let recovery_tid = goat2_contracts::ThreadId::new(second_target);
+    let inputs = host.inner.store.read_after(&recovery_tid, 0).unwrap().iter().filter(|line| matches!(&line.event, goat2_contracts::LogEvent::InputAccepted(input) if input.client_request_id == second_id)).count();
+    assert_eq!(inputs, 1);
+    server.abort();
+    host.shutdown().await;
+}
 
 struct FakeClock {
     now_ms: Arc<AtomicU64>,
@@ -1123,6 +1482,258 @@ fn webhook_payload_too_large_rejected_pre_hmac() {
         WebhookIngressVerdict::RejectedPayloadTooLarge
     );
     assert_eq!(gateway.hmac_evaluations(), 0);
+}
+
+#[test]
+fn gateway_outbox_claim_is_atomic_and_survives_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("outbox.sqlite");
+    let endpoint = WebhookEndpoint::new(
+        default_webhook_config("outbox"),
+        WebhookSecret::new(b"outbox-secret").unwrap(),
+    );
+    let delivery = PendingWebhook {
+        delivery_id: "stable-delivery".into(),
+        webhook_id: "outbox".into(),
+        body: b"payload".to_vec(),
+        headers: [
+            ("content-type".into(), "application/json".into()),
+            ("x-event".into(), "opened".into()),
+        ]
+        .into_iter()
+        .collect(),
+        path: "/v1/hooks/outbox".into(),
+        query: "a=1".into(),
+        received_at_ms: 100,
+    };
+    {
+        let store = GatewayStore::open(&path).unwrap();
+        store.upsert_webhook_endpoint(&endpoint).unwrap();
+        assert!(
+            store
+                .enqueue_webhook(&delivery, &["signed".into()], 1000, 100)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .enqueue_webhook(&delivery, &["signed".into()], 1000, 100)
+                .unwrap()
+        );
+    }
+    let store = GatewayStore::open(&path).unwrap();
+    let rows = store.pending_webhooks(10).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].body, b"payload");
+    assert_eq!(rows[0].headers, delivery.headers);
+    assert_eq!(rows[0].path, delivery.path);
+    assert_eq!(rows[0].query, delivery.query);
+    assert!(
+        !store
+            .enqueue_webhook(&delivery, &["signed".into()], 1000, 100)
+            .unwrap()
+    );
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let count: i64 = db
+        .query_row("SELECT count(*) FROM webhook_outbox", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
+#[test]
+fn gateway_outbox_concurrent_claim_has_one_winner() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("concurrent.sqlite");
+    let store = Arc::new(GatewayStore::open(&path).unwrap());
+    store
+        .upsert_webhook_endpoint(&WebhookEndpoint::new(
+            default_webhook_config("concurrent"),
+            WebhookSecret::new(b"secret").unwrap(),
+        ))
+        .unwrap();
+    let barrier = Arc::new(std::sync::Barrier::new(8));
+    let mut workers = Vec::new();
+    for _ in 0..8 {
+        let store = store.clone();
+        let barrier = barrier.clone();
+        workers.push(std::thread::spawn(move || {
+            let delivery = PendingWebhook {
+                delivery_id: "same".into(),
+                webhook_id: "concurrent".into(),
+                body: b"payload".to_vec(),
+                headers: Default::default(),
+                path: String::new(),
+                query: String::new(),
+                received_at_ms: 100,
+            };
+            barrier.wait();
+            store
+                .enqueue_webhook(&delivery, &["signed".into()], 1000, 100)
+                .unwrap()
+        }));
+    }
+    assert_eq!(
+        workers
+            .into_iter()
+            .map(|thread| thread.join().unwrap())
+            .filter(|won| *won)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn gateway_outbox_rejects_total_body_bytes_without_claiming_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("capacity.sqlite");
+    let store = GatewayStore::open(&path).unwrap();
+    store
+        .upsert_webhook_endpoint(&WebhookEndpoint::new(
+            default_webhook_config("capacity"),
+            WebhookSecret::new(b"secret").unwrap(),
+        ))
+        .unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute(
+        "INSERT INTO webhook_outbox (delivery_id, webhook_id, body, received_at_ms) VALUES ('existing', 'capacity', zeroblob(?1), 100)",
+        [crate::gateway::store::MAX_PENDING_WEBHOOK_BYTES],
+    )
+    .unwrap();
+    let delivery = PendingWebhook {
+        delivery_id: "new".into(),
+        webhook_id: "capacity".into(),
+        body: vec![1],
+        headers: Default::default(),
+        path: String::new(),
+        query: String::new(),
+        received_at_ms: 100,
+    };
+    assert!(
+        store
+            .enqueue_webhook(&delivery, &["new-key".into()], 1000, 100)
+            .is_err()
+    );
+    let count: i64 = db
+        .query_row(
+            "SELECT count(*) FROM webhook_replay_nonces WHERE replay_key = 'new-key'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[test]
+fn webhook_sqlite_never_persists_new_secret_in_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gateway.sqlite");
+    let gateway = WebhookIngressGateway::open_sqlite(&path).unwrap();
+    let secret = b"gateway-storage-canary-secret-84592";
+    gateway
+        .register_endpoint(WebhookEndpoint::new(
+            default_webhook_config("vault-test"),
+            WebhookSecret::new(secret.as_slice()).unwrap(),
+        ))
+        .unwrap();
+    drop(gateway);
+    for suffix in ["", "-wal", "-shm"] {
+        let path = std::path::PathBuf::from(format!("{}{suffix}", path.display()));
+        if let Ok(bytes) = std::fs::read(path) {
+            assert!(!bytes.windows(secret.len()).any(|window| window == secret));
+        }
+    }
+    let reopened = WebhookIngressGateway::open_sqlite(&path).unwrap();
+    assert!(reopened.get_config("vault-test").is_some());
+}
+
+#[test]
+fn webhook_sqlite_migrates_legacy_secret_without_changing_signature() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("legacy.sqlite");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE webhook_endpoints (webhook_id TEXT PRIMARY KEY NOT NULL, scheme TEXT NOT NULL, signature_header TEXT NOT NULL, timestamp_header TEXT NOT NULL, signature_prefix TEXT, encoding TEXT NOT NULL, replay_window_secs INTEGER NOT NULL, max_payload_bytes INTEGER NOT NULL, rate_limit_per_minute INTEGER NOT NULL, held INTEGER NOT NULL, timestamp_in_signed_payload INTEGER NOT NULL, secret BLOB NOT NULL);").unwrap();
+        conn.execute("INSERT INTO webhook_endpoints VALUES ('old', 'standard', 'X-Hub-Signature-256', 'X-Webhook-Timestamp', 'sha256=', 'hex', 300, 65536, 10, 0, 1, ?1)", [b"legacy-secret-canary-71904".as_slice()]).unwrap();
+    }
+    let clock = FakeClock::new(1_764_624_000_000);
+    let gateway = WebhookIngressGateway::open_sqlite_with_clock(&path, clock.clock_fn()).unwrap();
+    let secret = WebhookSecret::new(b"legacy-secret-canary-71904").unwrap();
+    let req = make_signed_webhook_request("old", &secret, "1764624000", b"body", None);
+    assert_eq!(
+        gateway.verify_delivery(&req).unwrap().verdict,
+        WebhookIngressVerdict::Accepted
+    );
+    drop(gateway);
+    for suffix in ["", "-wal", "-shm"] {
+        let file = std::path::PathBuf::from(format!("{}{suffix}", path.display()));
+        if let Ok(bytes) = std::fs::read(file) {
+            assert!(
+                !bytes
+                    .windows(secret.as_bytes().len())
+                    .any(|w| w == secret.as_bytes())
+            );
+        }
+    }
+}
+
+#[test]
+fn webhook_replay_does_not_consume_authenticated_rate_budget() {
+    let clock = FakeClock::new(1_764_624_000_000);
+    let gateway = WebhookIngressGateway::with_clock(clock.clock_fn());
+    let secret = WebhookSecret::new(b"rate-replay-test").unwrap();
+    let mut cfg = default_webhook_config("wh-replay-rate");
+    cfg.rate_limit_per_minute = 2;
+    gateway
+        .register_endpoint(WebhookEndpoint::new(cfg, secret.clone()))
+        .unwrap();
+    let first =
+        make_signed_webhook_request("wh-replay-rate", &secret, "1764624000", b"first", None);
+    let second =
+        make_signed_webhook_request("wh-replay-rate", &secret, "1764624000", b"second", None);
+    assert_eq!(
+        gateway.verify_delivery(&first).unwrap().verdict,
+        WebhookIngressVerdict::Accepted
+    );
+    assert_eq!(
+        gateway.verify_delivery(&first).unwrap().verdict,
+        WebhookIngressVerdict::RejectedReplay
+    );
+    assert_eq!(
+        gateway.verify_delivery(&second).unwrap().verdict,
+        WebhookIngressVerdict::Accepted
+    );
+}
+
+#[test]
+fn webhook_replay_expiry_order_survives_window_shrink() {
+    let clock = FakeClock::new(1_764_624_000_000);
+    let gateway = WebhookIngressGateway::with_clock(clock.clock_fn());
+    let secret = WebhookSecret::new(b"expiry-order-test").unwrap();
+    let mut cfg = default_webhook_config("wh-expiry");
+    gateway
+        .register_endpoint(WebhookEndpoint::new(cfg.clone(), secret.clone()))
+        .unwrap();
+    gateway.set_max_replay_entries_for_test("wh-expiry", 2);
+    let first = make_signed_webhook_request("wh-expiry", &secret, "1764624000", b"first", None);
+    assert_eq!(
+        gateway.verify_delivery(&first).unwrap().verdict,
+        WebhookIngressVerdict::Accepted
+    );
+    cfg.replay_window_secs = 10;
+    gateway
+        .register_endpoint(WebhookEndpoint::new(cfg, secret.clone()))
+        .unwrap();
+    let second = make_signed_webhook_request("wh-expiry", &secret, "1764624000", b"second", None);
+    assert_eq!(
+        gateway.verify_delivery(&second).unwrap().verdict,
+        WebhookIngressVerdict::Accepted
+    );
+    clock.advance_ms(72_000);
+    let ts = (clock.now_ms() / 1000).to_string();
+    let third = make_signed_webhook_request("wh-expiry", &secret, &ts, b"third", None);
+    assert_eq!(
+        gateway.verify_delivery(&third).unwrap().verdict,
+        WebhookIngressVerdict::Accepted
+    );
 }
 
 #[test]

@@ -1,0 +1,100 @@
+import { readFileSync, readdirSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+import { readMemoryStatusDetail } from "../../../host/memory";
+import { memory_status_snapshot__example } from "../../../../../../packages/contracts-rs/test/fixtures.gen";
+import type { MemoryStatusSnapshot } from "@goat2/contracts-rs";
+import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
+
+const root = resolve(import.meta.dirname, "../../../../../..");
+const source = (path: string) => readFileSync(resolve(root, path), "utf8");
+
+describe("cross-language seam contracts", () => {
+  it("uses the local environment only as a fallback, without confusing a node id", () => {
+    expect(GOAT2_ENVIRONMENT_ID).toBe("goat2-local");
+    const bridge = source("packages/usage-model/src/v1Bridge.ts");
+    expect(bridge).toMatch(/hostId\?\.trim\(\)\s*\|\|\s*"goat2-local"/);
+    expect("node-123".trim() || GOAT2_ENVIRONMENT_ID).toBe("node-123");
+    expect("  ".trim() || GOAT2_ENVIRONMENT_ID).toBe(GOAT2_ENVIRONMENT_ID);
+  });
+
+  it("accounts for every declared server capability and enabled handlers", () => {
+    const config = source("apps/web/src/v1/seam/state/server.ts");
+    const declaration = config.split("export interface Goat2ServerConfig")[1]?.split("readonly capabilities: {")[1]?.split("\n    };")[0];
+    expect(declaration).toBeDefined();
+    const declared = [...declaration!.matchAll(/^\s{6}readonly (\w+)\??:/gm)].map(m => m[1]!);
+    const expected = ["storageUsage", "storageScan", "modelCatalogRefresh", "projectProviderInstanceOverrides", "providerInstancePreconditions", "projectSettingsOverrides", "pullRequests", "threadPullRequests", "projectCloneTracking", "memory", "worktreeRestore"];
+    expect(declared.sort()).toEqual(expected.sort());
+    const configBlock = config.split("const configValueAtom =")[1]?.split("capabilities: {")[1]?.split("\n        },")[0];
+    expect(configBlock).toBeDefined();
+    const flags = Object.fromEntries([...configBlock!.matchAll(/^\s{10}(\w+):\s*([^,\n]+),/gm)].map(m => [m[1]!, m[2]!.trim()]));
+    expect(flags).toEqual({
+      projectCloneTracking: "true",
+      storageUsage: "true",
+      storageScan: "false",
+      modelCatalogRefresh: "true",
+      projectProviderInstanceOverrides: "false",
+      providerInstancePreconditions: "false",
+      worktreeRestore: "get(cleanupReadyAtom)",
+    });
+    const handlers: Record<string, [string, RegExp]> = {
+      projectCloneTracking: ["crates/goat2-host/src/ws/mod.rs", /ClientFrame::SubscribeProjectClones\s*\{[^}]*\}\s*=>/],
+      storageUsage: ["crates/goat2-host/src/ws/mod.rs", /ClientFrame::SubscribeHostStatus/],
+      modelCatalogRefresh: ["crates/goat2-host/src/ws/mod.rs", /ClientFrame::RefreshProviders/],
+      worktreeRestore: ["crates/goat2-host/src/core/commands.rs", /Command::RestoreThreadWorkspace\s*\{/],
+      commandOutputStreaming: ["crates/goat2-host/src/ws/mod.rs", /ContentStreamKind::CommandOutput/],
+    };
+    for (const [flag, state] of Object.entries(flags)) {
+      if (state === "false") continue;
+      expect(handlers[flag], `missing handler mapping: ${flag}`).toBeDefined();
+      const [file, handler] = handlers[flag]!;
+      expect(source(file), flag).toMatch(handler);
+    }
+    const entities = source("apps/web/src/v1/seam/state/entities.ts");
+    expect(entities).toMatch(/capabilities:\s*\{\s*commandOutputStreaming:\s*true\s*\}/);
+    expect(source(handlers.commandOutputStreaming![0])).toMatch(handlers.commandOutputStreaming![1]);
+    const fallback = source("apps/web/src/v1/seam/components/settings/SettingsScopeContext.tsx");
+    expect(fallback).toMatch(/storageUsage:\s*true/);
+    expect(fallback).toMatch(/modelCatalogRefresh:\s*true/);
+    expect(fallback).toMatch(/storageScan:\s*false/);
+    expect(handlers["inventedCapability"]).toBeUndefined();
+  });
+
+  it("keeps shared runtime desktop-only frames outside the phone allowlist", () => {
+    const policy = source("crates/goat2-host/src/ws/phone.rs").split("pub fn phone_frame_allowed")[1]?.split("// Denied: desktop screen relay")[0];
+    expect(policy).toBeDefined();
+    const variants = new Set([...policy!.matchAll(/ClientFrame::([A-Za-z0-9_]+)/g)].map(m => m[1]!.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase()));
+    const dir = resolve(root, "packages/v1/client-runtime/src/goat2");
+    const files = readdirSync(dir).filter(f => f.endsWith(".ts") && !f.endsWith(".test.ts"));
+    const frames = files.flatMap(f => [...source(`packages/v1/client-runtime/src/goat2/${f}`).matchAll(/\.(?:subscribe|read|command)\(\s*\{\s*type:\s*"([a-z_]+)"/g)].map(m => `${f}:${m[1]}`));
+    expect(frames.length).toBeGreaterThan(10);
+    // The runtime is shared by desktop and phone. These are the only frames it may construct
+    // while the paired-phone policy intentionally denies them; any new mismatch is a seam bug.
+    const desktopOnly = new Set([
+      "git_checkout_branch",
+      "git_create_branch",
+      "git_delete_branch",
+      "native_app_icon_url",
+      "resume_computer_use",
+    ]);
+    const denied = new Set(frames.filter(frame => !variants.has(frame.split(":")[1]!)).map(frame => frame.split(":")[1]!));
+    expect(denied).toEqual(desktopOnly);
+    expect(variants.has("subscribe_memory")).toBe(true);
+    expect(variants.has("update_scheduled_task")).toBe(true); // conditionally allowed
+    expect(variants.has("subscribe_storage_cleanup")).toBe(false);
+    expect(variants.has("not_a_frame")).toBe(false);
+  });
+
+  it("uses Rust's false defaults for omitted memory booleans", () => {
+    const currentHost = { ...memory_status_snapshot__example, memoryRootPath: "/memory" } as MemoryStatusSnapshot;
+    const omitted = readMemoryStatusDetail(currentHost);
+    expect(omitted.dreamEnabled).toBe(false);
+    expect(omitted.dreamRequireL1Approval).toBe(false);
+    expect(omitted.hasGitDir).toBe(false);
+    const explicit = readMemoryStatusDetail({ ...currentHost, dreamEnabled: true, dreamRequireL1Approval: true, hasGitDir: true } as MemoryStatusSnapshot);
+    expect(explicit.dreamEnabled).toBe(true);
+    expect(explicit.dreamRequireL1Approval).toBe(true);
+    expect(explicit.hasGitDir).toBe(true);
+  });
+
+});

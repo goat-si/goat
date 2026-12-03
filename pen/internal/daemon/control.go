@@ -358,6 +358,11 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		if req.Op == "account-unbind" {
+			if _, err := d.AccountLogoutContext(ctx); err != nil {
+				return nil, err
+			}
+		}
 		return map[string]any{"results": res, "status": d.status()}, nil
 	case "lock":
 		res, err := d.setLock(ctx, req.On)

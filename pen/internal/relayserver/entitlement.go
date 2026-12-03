@@ -189,6 +189,8 @@ type EntitlementVerifier struct {
 	Issuer string
 	// ExpectedAudience, when non-empty, requires the token's aud claim to match exactly.
 	ExpectedAudience string
+	// ExpectedRoom binds signed entitlements to the operator-provisioned mesh. Empty permits legacy rooms without mesh isolation.
+	ExpectedRoom string
 	// Skew bounds clock skew for iat/nbf/exp (DefaultEntitlementSkew when <= 0).
 	Skew time.Duration
 	// Now provides the current time (time.Now when nil).
@@ -462,6 +464,9 @@ func (v *EntitlementVerifier) VerifyAt(token string, now time.Time) (*Entitlemen
 	}
 	if e.Room != "" && !ValidRoomID(e.Room) {
 		return nil, fmt.Errorf("%w: invalid room", ErrEntitlementMalformed)
+	}
+	if v.ExpectedRoom != "" && e.Room != v.ExpectedRoom {
+		return nil, fmt.Errorf("%w: room mismatch", ErrEntitlementMalformed)
 	}
 	if e.VM != "" && !ValidVMID(e.VM) {
 		return nil, fmt.Errorf("%w: invalid vm", ErrEntitlementMalformed)

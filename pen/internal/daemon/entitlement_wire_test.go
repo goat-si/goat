@@ -914,3 +914,27 @@ func TestStopUplinksPreservesTerminalHaltReasons(t *testing.T) {
 		t.Fatalf("uplinkState after left = %q, want left", got)
 	}
 }
+
+func TestPushRevokerDoesNotFollowCrossOriginRedirect(t *testing.T) {
+	var received atomic.Int32
+	dst := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { received.Add(1) }))
+	defer dst.Close()
+	src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, dst.URL, http.StatusTemporaryRedirect)
+	}))
+	defer src.Close()
+	id, err := ident.Generate(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revoke, err := NewHTTPPushRevoker(src.URL, id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := revoke(context.Background(), "account", []string{"device-1"}); err == nil {
+		t.Fatal("redirect accepted")
+	}
+	if got := received.Load(); got != 0 {
+		t.Fatalf("redirected requests: %d", got)
+	}
+}
