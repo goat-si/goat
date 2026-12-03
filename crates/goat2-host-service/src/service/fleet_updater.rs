@@ -2842,14 +2842,22 @@ pub mod test_support {
             }
         }
 
-        pub fn set_server_outcome(&self, entry_id: &str, outcome: Result<ApplyStepOutcome, String>) {
+        pub fn set_server_outcome(
+            &self,
+            entry_id: &str,
+            outcome: Result<ApplyStepOutcome, String>,
+        ) {
             self.apply_server_outcomes
                 .lock()
                 .unwrap()
                 .insert(entry_id.to_string(), outcome);
         }
 
-        pub fn set_runtime_outcome(&self, entry_id: &str, outcome: Result<ApplyStepOutcome, String>) {
+        pub fn set_runtime_outcome(
+            &self,
+            entry_id: &str,
+            outcome: Result<ApplyStepOutcome, String>,
+        ) {
             self.apply_runtime_outcomes
                 .lock()
                 .unwrap()
@@ -3079,7 +3087,7 @@ pub mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::Ordering;
 
     use super::test_support::*;
 

@@ -8,9 +8,6 @@
 pub mod api;
 pub mod appearance;
 
-/// The running test binary (goat2-host-testkit).
-#[cfg(test)]
-pub(crate) use goat2_host_testkit::test_self_exe;
 pub mod assets;
 pub mod auth;
 pub mod bot;
