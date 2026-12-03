@@ -1634,8 +1634,6 @@ export interface UpdateEverythingDialogProps {
     snapshot: import("../../../host/fleetUpdateRpc.ts").FleetUpdateCheckResult,
     counts: { readonly appAndServers: number; readonly runtimes: number; readonly total: number },
   ) => void;
-  readonly checkingMorePollMs?: number;
-  readonly maxCheckingMorePolls?: number;
 }
 export declare const ProviderUpdatesAction: ComponentType<ProviderUpdatesActionProps>;
 export declare const UpdateEverythingDialog: ComponentType<UpdateEverythingDialogProps>;

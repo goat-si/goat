@@ -417,6 +417,9 @@ export class HostClient {
   /** Whether the connected host injects external MCP servers into engine sessions (W4-3 Slice 2). */
   private lastExternalMcpInjectionEnabled = false;
   readonly outbox: Outbox;
+  private outboxSending = false;
+  private outboxLastSendEnd = 0;
+  getOutboxLastSendEnd = () => this.outboxLastSendEnd;
   private readonly cache: CacheStorage | null;
   private static readonly DEFAULT_COMMAND_TIMEOUT_MS = 15000;
   commandTimeoutMs = HostClient.DEFAULT_COMMAND_TIMEOUT_MS;
@@ -457,7 +460,12 @@ export class HostClient {
       this.closedThreads = byAge.slice(-CLOSED_THREADS_KEPT);
     }
     this.snapshot = { state, connection: transport.state, everConnected: transport.state === "open", disconnectCount: 0, intentionallyClosed: false, fromCache: cached !== null, outbox: this.outbox.list(), demo: opts.demo, usageLedger: null, computerUseState: INITIAL_COMPUTER_USE_STATE };
-    this.outbox.subscribe(() => this.set({ outbox: this.outbox.list() }));
+    this.outbox.subscribe(() => {
+      const sending = this.outbox.list().some((entry) => entry.status === "sending");
+      if (this.outboxSending && !sending) this.outboxLastSendEnd = Date.now();
+      this.outboxSending = sending;
+      this.set({ outbox: this.outbox.list() });
+    });
     this.hostStatusFeed.watch((status) => {
       this.workspaceFilesThreadScope = (status as (HostStatus & { workspaceFilesThreadScope?: boolean }) | null)?.workspaceFilesThreadScope === true;
     });
@@ -550,6 +558,8 @@ export class HostClient {
     return this.snapshot;
   };
   subscribe = (cb: () => void) => { this.listeners.add(cb); return () => { this.listeners.delete(cb); }; };
+  private connectionListeners = new Set<() => void>();
+  subscribeConnection = (cb: () => void) => { this.connectionListeners.add(cb); return () => { this.connectionListeners.delete(cb); }; };
   /** Watches the cards, woken from the host frames themselves (a microtask), never from an animation frame: Chromium
    * runs no animation frames for a hidden or covered window, and the readers that must act while the app is in the
    * background (P5-N notifications and the dock badge, S19) would otherwise hear nothing until the person comes back.
@@ -671,6 +681,7 @@ export class HostClient {
         ? (prev.disconnectCount ?? 0) + 1
         : (prev.disconnectCount ?? 0);
     this.set({ connection: s, everConnected, disconnectCount, intentionallyClosed: this.intentionallyClosed });
+    if (s !== prev.connection) for (const cb of this.connectionListeners) cb();
     if (s === "open") {
       const cardsSubId = `cards-${++this.subCounter}`;
       let state = { ...this.snapshot.state, cardsSubId, cardsCaughtUp: false };
