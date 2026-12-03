@@ -565,9 +565,11 @@ pub fn map_message_range(
     let trimmed = message.trim();
     let trim_start = message.len() - message.trim_start().len();
     let trim_end = trim_start + trimmed.len();
-    if source.start < trim_start || source.end > trim_end || trimmed.is_empty() {
-        return None;
+    if trimmed.is_empty() {
+        return Some(rendered.start..rendered.start);
     }
+    let source =
+        source.start.max(trim_start).min(trim_end)..source.end.max(trim_start).min(trim_end);
     let before = &message[trim_start..source.start];
     let inside = &message[source.clone()];
     let escaped_before = trimmed
@@ -816,6 +818,20 @@ mod tests {
         assert_eq!(&rendered[mapped], "한글 $review");
         let mapped = map_message_range(message, section_range, 0..message.len()).unwrap();
         assert_eq!(&rendered[mapped], "\\## ignored $review\n한글 $review");
+    }
+
+    #[test]
+    fn message_mapping_preserves_trimmed_and_empty_authored_text() {
+        for (message, expected) in [("  한글 $review\n", "한글 $review"), ("  \n", ""), ("", "")]
+        {
+            let parts = Parts {
+                message: message.into(),
+                ..Default::default()
+            };
+            let (rendered, section) = frozen_prefix_with_message_range(&parts);
+            let range = map_message_range(message, section, 0..message.len()).unwrap();
+            assert_eq!(&rendered[range], expected);
+        }
     }
 
     #[test]

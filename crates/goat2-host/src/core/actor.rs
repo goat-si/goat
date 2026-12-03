@@ -4833,15 +4833,7 @@ impl Actor {
         let snapshot = if let Some(session) = self.session.as_ref() {
             match session.session.native_skill_snapshot().await {
                 Ok(snapshot) => snapshot,
-                Err(_) => {
-                    // The Claude driver validates this boundary before writing a frame.
-                    for input in inputs.iter_mut() {
-                        if input.authored_text.is_some() {
-                            input.authored_range = None;
-                        }
-                    }
-                    return;
-                }
+                Err(_) => None,
             }
         } else {
             None
@@ -4933,12 +4925,17 @@ impl Actor {
                         return eng;
                     }
                     let allow = is_trusted_context_input(&q);
+                    let eligible: Vec<String> = goat2_engine_api::native_skill_mentions(&q.text)
+                        .into_iter()
+                        .filter(|(_, name)| native_names.iter().any(|native| native == name))
+                        .map(|(_, name)| name.to_owned())
+                        .collect();
                     let skill_text = if allow {
                         skills.turn_skill_prefix_excluding(
                             &q.text,
                             &ctx,
                             crate::mcp::listed,
-                            &native_names,
+                            &eligible,
                         )
                     } else {
                         String::new()

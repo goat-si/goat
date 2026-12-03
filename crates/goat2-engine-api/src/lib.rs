@@ -409,6 +409,47 @@ pub struct NativeSkill {
     pub path: std::path::PathBuf,
     pub user_invocation_only: bool,
 }
+
+/// Exact v1 composer skill tokens: a currency sign, invocable name, then whitespace or EOF.
+pub fn native_skill_mentions(text: &str) -> Vec<(std::ops::Range<usize>, &str)> {
+    use unicode_general_category::{GeneralCategory, get_general_category};
+    let mut out = Vec::new();
+    let mut offset = 0;
+    for part in text.split_inclusive(char::is_whitespace) {
+        let word = part.trim_end_matches(char::is_whitespace);
+        if let Some(sigil) = word.chars().next()
+            && get_general_category(sigil) == GeneralCategory::CurrencySymbol
+        {
+            let name = &word[sigil.len_utf8()..];
+            if name
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric())
+                && name.chars().any(|c| c.is_ascii_alphabetic())
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '-'))
+            {
+                out.push((offset..offset + word.len(), name));
+            }
+        }
+        offset += part.len();
+    }
+    out
+}
+
+#[cfg(test)]
+mod native_skill_grammar_tests {
+    #[test]
+    fn v1_currency_and_punctuation_boundaries() {
+        let names: Vec<_> =
+            super::native_skill_mentions("$review. €review $review $100 foo$review")
+                .into_iter()
+                .map(|(_, name)| name)
+                .collect();
+        assert_eq!(names, ["review", "review"]);
+    }
+}
 impl std::fmt::Debug for NativeSkillSnapshot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NativeSkillSnapshot")
