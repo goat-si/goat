@@ -1652,6 +1652,7 @@
   "computerUse.actionStepOne": "작업 단계 {count}개",
   "computerUse.actionStepOther": "작업 단계 {count}개",
   "computerUse.history.title": "컴퓨터 조작 기록",
+  "computerUse.apps.loadError": "허용된 앱을 불러오지 못했어요.",
   "computerUse.history.inputHistory": "입력 기록",
   "computerUse.history.noActions": "작업 없음",
   "computerUse.history.actionOne": "작업 {count}개",

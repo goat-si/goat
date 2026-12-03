@@ -1373,7 +1373,8 @@ export class HostClient {
       return Promise.resolve({ type: "command_result", reqId, ok: false, error: { code: "unavailable", reason: "not_connected", message: "Not connected to the host.", retryable: true } });
     }
     const retain = options?.retainWhileConnected === true || body.type === "fork_thread" || body.type === "start_thread";
-    const readOnly = options?.readOnly === true;
+    // This read also goes through the generic command path in the thread details panel.
+    const readOnly = options?.readOnly === true || body.type === "list_computer_use_apps";
     const effectiveTimeoutMs =
       options?.timeoutMs !== undefined && this.commandTimeoutMs === HostClient.DEFAULT_COMMAND_TIMEOUT_MS
         ? options.timeoutMs

@@ -1652,6 +1652,7 @@
   "computerUse.actionStepOne": "{count} action step",
   "computerUse.actionStepOther": "{count} action steps",
   "computerUse.history.title": "Computer use history",
+  "computerUse.apps.loadError": "Could not load approved apps.",
   "computerUse.history.inputHistory": "Input history",
   "computerUse.history.noActions": "No actions",
   "computerUse.history.actionOne": "{count} action",

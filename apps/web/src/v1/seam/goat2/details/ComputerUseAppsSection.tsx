@@ -2,12 +2,30 @@
 // Lists apps granted Always allow in the current thread via `list_computer_use_apps`
 // and revokes individual grants via `revoke_computer_use_app`, gated strictly on
 // `host_status.computerUseApps`.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ComputerUseApp, ThreadId } from "@goat2/contracts-rs";
 import { readComputerUseApps, revokeComputerUseApp } from "../../../../host/computerUseApps.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { ThreadDetailsControl } from "../../../components/chat/ThreadDetailsControl";
 import { ThreadDetailsSection } from "../../../components/chat/ThreadDetailsSection";
+import { useWebT } from "../../../../i18n/index.ts";
+import type { HostClient } from "../../../../host/client.ts";
+import { isComputerUseHistoryItem } from "../../components/chat/ComputerUseHistorySection.tsx";
+
+const NO_SUBSCRIBE = () => () => {};
+const RETRY_DELAYS = [2_000, 5_000, 15_000] as const;
+const flights = new WeakMap<HostClient, Map<ThreadId, ReturnType<typeof readComputerUseApps>>>();
+
+function readOnce(client: HostClient, threadId: ThreadId) {
+  const byThread = flights.get(client) ?? new Map<ThreadId, ReturnType<typeof readComputerUseApps>>();
+  flights.set(client, byThread);
+  const existing = byThread.get(threadId);
+  if (existing) return existing;
+  const promise = readComputerUseApps(true, threadId, (body) => client.command(body));
+  byThread.set(threadId, promise);
+  void promise.then(() => byThread.delete(threadId), () => byThread.delete(threadId));
+  return promise;
+}
 
 interface ScopedAppsState {
   readonly threadId: ThreadId;
@@ -20,6 +38,7 @@ interface ScopedAppsState {
 
 export function ComputerUseAppsSection({ threadId }: { readonly threadId: ThreadId }) {
   const client = useOptionalHostClient();
+  const t = useWebT();
   const [capability, setCapability] = useState<boolean | null>(null);
   const [state, setState] = useState<ScopedAppsState | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -32,6 +51,24 @@ export function ComputerUseAppsSection({ threadId }: { readonly threadId: Thread
 
   activeThreadRef.current = threadId;
   capabilityRef.current = capability;
+
+  const canObserve = !!client && typeof client.subscribe === "function" && typeof client.getSnapshot === "function";
+  const readGate = useSyncExternalStore(
+    canObserve ? client.subscribe : NO_SUBSCRIBE,
+    () => {
+      if (!canObserve) return "read";
+      const snapshot = client.getSnapshot();
+      if (snapshot.outbox.some((entry) => entry.target.threadId === threadId && (entry.status === "queued" || entry.status === "sending"))) return "pending";
+      const view = snapshot.state.threads[threadId];
+      // A checkpoint or incomplete replay cannot prove that activity and grants are absent.
+      if (view?.caughtUp && !view.hasOlder && (view.lines.length === 0 || view.lines[0]?.seq === 1) &&
+          !Object.values(view.running ?? {}).some(isComputerUseHistoryItem) &&
+          !view.lines.some((line) => line.type === "checkpoint" ||
+            (line.type === "request.opened" && (line.computerUseApp != null || (line.item != null && isComputerUseHistoryItem(line.item)))) ||
+            (line.type === "item.completed" && isComputerUseHistoryItem(line.item)))) return "inactive";
+      return "read";
+    },
+  );
 
   // oxlint-disable-next-line goat/react-effect-budget -- Tracks unmount so late async command replies never write state after teardown.
   useEffect(() => {
@@ -58,17 +95,18 @@ export function ComputerUseAppsSection({ threadId }: { readonly threadId: Thread
       return;
     }
 
+    if (readGate === "inactive") {
+      setState({ threadId, status: "ready", apps: [], error: null, revokingApp: null, revokeError: null });
+      return;
+    }
+    if (readGate === "pending") return;
     let cancelled = false;
-    setState({
-      threadId,
-      status: "loading",
-      apps: [],
-      error: null,
-      revokingApp: null,
-      revokeError: null,
-    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    setState((prev) => prev?.threadId === threadId
+      ? { ...prev, status: "loading", error: null }
+      : { threadId, status: "loading", apps: [], error: null, revokingApp: null, revokeError: null });
 
-    void readComputerUseApps(true, threadId, (body) => client.command(body))
+    const attempt = (retry: number) => { void readOnce(client, threadId)
       .then((result) => {
         if (cancelled || !mountedRef.current || loadSeqRef.current !== seq || activeThreadRef.current !== threadId) {
           return;
@@ -86,24 +124,35 @@ export function ComputerUseAppsSection({ threadId }: { readonly threadId: Thread
           revokeError: null,
         });
       })
-      .catch((err: unknown) => {
+      .catch(() => {
         if (cancelled || !mountedRef.current || loadSeqRef.current !== seq || activeThreadRef.current !== threadId) {
           return;
         }
-        setState({
-          threadId,
-          status: "error",
-          apps: [],
-          error: err instanceof Error ? err.message : "Could not load approved apps.",
-          revokingApp: null,
-          revokeError: null,
-        });
-      });
+        const delay = RETRY_DELAYS[retry];
+        if (delay !== undefined) {
+          setState((prev) => prev?.threadId === threadId ? { ...prev, status: "ready" } : prev);
+          timer = setTimeout(() => attempt(retry + 1), delay);
+          return;
+        }
+        setState((prev) => prev?.threadId === threadId
+          ? { ...prev, status: "error", error: "load" }
+          : prev);
+      }); };
+    attempt(0);
 
     return () => {
       cancelled = true;
+      if (timer !== undefined) clearTimeout(timer);
     };
-  }, [client, capability, threadId, reloadNonce]);
+  }, [client, capability, threadId, reloadNonce, readGate]);
+
+  // oxlint-disable-next-line goat/react-effect-budget -- A window focus is an external retry opportunity after exhaustion.
+  useEffect(() => {
+    if (state?.threadId !== threadId || state.status !== "error") return;
+    const retry = () => setReloadNonce((n) => n + 1);
+    window.addEventListener("focus", retry);
+    return () => window.removeEventListener("focus", retry);
+  }, [state?.threadId, state?.status, threadId]);
 
   if (!client || capability !== true) {
     return null;
@@ -174,26 +223,7 @@ export function ComputerUseAppsSection({ threadId }: { readonly threadId: Thread
       headingId="thread-details-computer-use-apps-heading"
       title="Apps GOAT may control in this conversation"
     >
-      {activeState === null || activeState.status === "loading" ? (
-        <div
-          aria-label="Loading approved apps"
-          className="mx-2.5 my-1.5 h-5 w-36 animate-pulse rounded bg-muted"
-        />
-      ) : activeState.status === "error" ? (
-        <div className="flex items-center justify-between gap-2 px-2.5 py-1">
-          <p role="alert" className="min-w-0 flex-1 text-xs text-destructive">
-            {activeState.error ?? "Could not load approved apps."}
-          </p>
-          <ThreadDetailsControl
-            part="meta"
-            onClick={() => {
-              setReloadNonce((n) => n + 1);
-            }}
-          >
-            Retry
-          </ThreadDetailsControl>
-        </div>
-      ) : activeState.apps.length === 0 ? (
+      {activeState === null || activeState.apps.length === 0 ? (
         <p className="px-2.5 py-1 text-xs text-muted-foreground">
           No apps always allowed in this conversation.
         </p>
@@ -203,26 +233,30 @@ export function ComputerUseAppsSection({ threadId }: { readonly threadId: Thread
             const isRevokingThis = activeState.revokingApp === app;
             const isBusy = activeState.revokingApp !== null;
             return (
-              <li
-                key={app}
-                className="flex min-h-8 items-center justify-between gap-2 rounded-lg px-2.5 text-[13px] font-medium text-foreground/80"
-              >
+              <li key={app} className="flex min-h-8 items-center justify-between gap-2 rounded-lg px-2.5 text-[13px] font-medium text-foreground/80">
                 <span className="min-w-0 flex-1 truncate">{app}</span>
-                <ThreadDetailsControl
-                  part="meta"
-                  tone="destructive"
-                  aria-label={`Revoke ${app}`}
-                  disabled={isBusy}
-                  onClick={() => {
-                    void handleRevoke(app);
-                  }}
-                >
+                <ThreadDetailsControl part="meta" tone="destructive" aria-label={`Revoke ${app}`} disabled={isBusy} onClick={() => { void handleRevoke(app); }}>
                   {isRevokingThis ? "Revoking…" : "Revoke"}
                 </ThreadDetailsControl>
               </li>
             );
           })}
         </ul>
+      )}
+      {activeState?.status === "error" && (
+        <div className="flex items-center justify-between gap-2 px-2.5 py-1">
+          <p className="min-w-0 flex-1 text-xs text-muted-foreground">
+            {t("computerUse.apps.loadError")}
+          </p>
+          <ThreadDetailsControl
+            part="meta"
+            onClick={() => {
+              setReloadNonce((n) => n + 1);
+            }}
+          >
+            {t("status.action.retry")}
+          </ThreadDetailsControl>
+        </div>
       )}
       {activeState !== null && activeState.revokeError !== null && (
         <p role="alert" className="px-2.5 pt-1 text-xs text-destructive">
