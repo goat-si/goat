@@ -6,7 +6,7 @@ import type { StorageCleanupReport } from "./wire.ts";
 import { fakeWorktreeInventory, fakeRemoveWorktree } from "./fakeWorktreeInventory.ts";
 import type { WorktreeInventory } from "@goat2/contracts-rs";
 import type { ConnectionState, Transport } from "./transport.ts";
-import { ATTACHMENT_UPLOAD_URL_TTL_MS, ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENT_FILE_MAX_BYTES, isKnownTurnItem } from "@goat2/contracts-rs";
+import { ATTACHMENT_UPLOAD_URL_TTL_MS, ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENT_FILE_MAX_BYTES, REPLAY_MAX_BYTES, isKnownTurnItem, type InheritedHistory, type InheritedHistoryCursor, type InheritedHistorySegment } from "@goat2/contracts-rs";
 import type { AgentCursorSnapshot, AttachmentUploadRequest, ChatAttachment, ClientAppearanceSettings, ComputerUsePermissions, EnvironmentThemeRecord, FleetSnapshot, ManagedSecretEntry, PhoneInvite, PhoneRow, Project, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
 import { installFakeUploadXhr } from "./fakeUploadXhr.ts";
 import type { FakeProviders } from "./fakeProviders.ts";
@@ -79,6 +79,62 @@ export interface FakeOptions {
 }
 
 let cardSeqCounter = 1000;
+const encodedBytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+
+/** The context the host repeats before a partial turn page; completed items never repeat. */
+function inheritedContext(lines: readonly LogLine[], before: number, selected: readonly LogLine[]): LogLine[] | null {
+  const runs = new Set<string>();
+  const inputs = new Set<string>();
+  for (const line of selected) {
+    if (line.type === "run.started") { runs.add(line.runId); for (const id of line.inputIds) inputs.add(id); }
+    else if (line.type === "run.accepted" || line.type === "run.finished" || line.type === "item.completed") runs.add(line.runId);
+    else if (line.type === "input.accepted" || line.type === "input.changed") inputs.add(line.inputId);
+    else if (line.type === "input.delivered") { runs.add(line.runId); inputs.add(line.inputId); }
+  }
+  const context: LogLine[] = [];
+  let scanned = 0;
+  for (const line of [...lines].reverse()) {
+    if (line.seq >= before) continue;
+    if (++scanned > 8192) return null;
+    let needed = line.type === "checkpoint";
+    if (line.type === "run.started" && runs.has(line.runId)) { for (const id of line.inputIds) inputs.add(id); needed = true; }
+    else if (line.type === "input.delivered" && (runs.has(line.runId) || inputs.has(line.inputId))) { inputs.add(line.inputId); needed = true; }
+    else if ((line.type === "input.accepted" || line.type === "input.changed") && inputs.has(line.inputId)) needed = true;
+    if (needed) context.push(line);
+    if (line.type === "checkpoint") break;
+  }
+  return context.reverse();
+}
+
+/** The fake has the whole log in memory; use the host's checkpoint and byte boundaries for fresh replay. */
+function fakeFreshTail(lines: readonly LogLine[], maxTurns: number, maxBytes: number, compact: boolean): LogLine[] {
+  const reversed: LogLine[] = [];
+  const waiting = new Set<string>();
+  let runs = 0;
+  let bestLength: number | undefined;
+  let bytes = 0;
+  let stopped = false;
+  for (const entry of [...lines].reverse()) {
+    const size = encodedBytes(entry) + 1;
+    if (compact) {
+      if (reversed.length > 0 && bytes + size > maxBytes) { stopped = true; break; }
+      bytes += size;
+    } else if (bestLength !== undefined) {
+      bytes += size;
+      if (bytes > maxBytes) { stopped = true; break; }
+    }
+    if (entry.type === "run.started") { runs++; for (const id of entry.inputIds) waiting.add(id); }
+    else if (entry.type === "input.accepted") waiting.delete(entry.inputId);
+    reversed.push(entry);
+    if (entry.type === "checkpoint" && runs > 0 && waiting.size === 0) {
+      if (!compact && bestLength === undefined) bytes = 0;
+      bestLength = reversed.length;
+      if (runs >= maxTurns) { stopped = true; break; }
+    }
+  }
+  if (stopped && bestLength !== undefined) reversed.length = bestLength;
+  return reversed.reverse();
+}
 /** Ids of projects the demo host creates (C5-15). */
 let projectCounter = 0;
 /** goat2-host's refusal while the session's TUI is open (core/actor.rs check_tui_free). */
@@ -174,6 +230,64 @@ export function defaultFakeHostSettings(overrides?: Partial<HostSettings>): Host
 }
 
 export class FakeHost implements Transport {
+  // Cursor tokens are opaque in the fake; a stable token is assigned to each complete lineage.
+  private lineageTokens = new Map<string, string>();
+  private inheritedHistory(threadId: string, cursor?: InheritedHistoryCursor, limit = 500, budget = 256 * 1024): InheritedHistory | undefined {
+    const target = this.world.threads[threadId];
+    if (!target?.card.forkedFrom) {
+      if (cursor) throw new Error("invalid inherited cursor");
+      return undefined;
+    }
+    const incomplete = (): InheritedHistory => ({ status: "incomplete", detail: "Inherited history is unavailable.", segments: [] });
+    const lineage: Array<{ source: FakeThread; link: NonNullable<ThreadCard["forkedFrom"]> }> = [];
+    const seen = new Set([threadId]);
+    let current: FakeThread | undefined = target;
+    while (current?.card.forkedFrom) {
+      const link: NonNullable<ThreadCard["forkedFrom"]> = current.card.forkedFrom;
+      const source: FakeThread | undefined = this.world.threads[link.threadId];
+      if (!source || seen.has(link.threadId) || link.epoch !== source.card.epoch || seen.size > 64 || link.seq < 1 || !source.lines.some((line) => line.seq === link.seq)) return incomplete();
+      seen.add(link.threadId);
+      lineage.unshift({ source, link });
+      current = source;
+    }
+    const lineageKey = JSON.stringify(lineage.map(({ link }) => link));
+    let hash = this.lineageTokens.get(lineageKey);
+    if (!hash) { hash = (this.lineageTokens.size + 1).toString(16).padStart(64, "0"); this.lineageTokens.set(lineageKey, hash); }
+    let index = cursor?.segment ?? lineage.length - 1;
+    const initial = lineage[index];
+    if (!initial) throw new Error("invalid inherited cursor");
+    let through = cursor?.through ?? initial.link.seq;
+    if (cursor && (cursor.v !== 1 || cursor.threadId !== threadId || cursor.epoch !== target.card.epoch || cursor.lineageHash !== hash || !Number.isInteger(index) || index < 0 || index >= lineage.length || !Number.isInteger(through) || through < 1 || through > initial.link.seq)) throw new Error("invalid inherited cursor");
+    for (;;) {
+      const segment = lineage[index];
+      if (!segment) throw new Error("invalid inherited cursor");
+      const { source, link } = segment;
+      const selected = source.lines.filter((line) => line.seq <= through).slice(-limit);
+      if (selected.length === 0) {
+        if (index === 0) return { status: "resolved", segments: [] };
+        index--;
+        const previous = lineage[index];
+        if (!previous) throw new Error("invalid inherited cursor");
+        through = previous.link.seq;
+        continue;
+      }
+      while (selected.length > 0) {
+        const firstLine = selected[0];
+        if (!firstLine) break;
+        const first = firstLine.seq;
+        const context = inheritedContext(source.lines, first, selected);
+        if (context === null) return incomplete();
+        const previous = lineage[index - 1];
+        if (index > 0 && !previous) throw new Error("invalid inherited cursor");
+        const next = first > 1 ? { segment: index, through: first - 1 } : previous ? { segment: index - 1, through: previous.link.seq } : undefined;
+        const segment: InheritedHistorySegment = { threadId: link.threadId, epoch: source.card.epoch, through, contextLines: context, lines: selected };
+        const answer: InheritedHistory = { status: "resolved", segments: [segment], ...(next ? { nextCursor: { v: 1, threadId, epoch: target.card.epoch, lineageHash: hash, ...next } } : {}) };
+        if (encodedBytes(answer) <= budget) return answer;
+        if (selected.length === 1) return incomplete();
+        selected.shift();
+      }
+    }
+  }
   private restoredWorktrees = new Set<string>();
   private worktreeInventory: WorktreeInventory | null = null;
   private appearance: ClientAppearanceSettings = { themeMode: "system", customThemes: [] };
@@ -830,10 +944,18 @@ export class FakeHost implements Transport {
         const t = this.world.threads[frame.threadId];
         if (!t) { this.emit({ type: "thread_reset", subId: frame.subId, threadId: frame.threadId, reason: "thread_missing", epoch: this.world.epoch }); return; }
         this.threadSubs.set(frame.subId, frame.threadId);
-        const after = frame.after && frame.after.epoch === this.world.epoch ? frame.after.seq : 0;
-        for (const l of t.lines) if (l.seq > after) this.emit({ type: "thread_event", subId: frame.subId, threadId: frame.threadId, line: l });
         const last = t.lines.at(-1)?.seq ?? 0;
-        this.emit({ type: "thread_caught_up", subId: frame.subId, threadId: frame.threadId, cursor: { epoch: this.world.epoch, seq: last } });
+        const resetReason = frame.after && frame.after.epoch !== t.card.epoch ? "epoch_changed" as const : frame.after && frame.after.seq > last ? "invalid_cursor" as const : undefined;
+        if (resetReason) this.emit({ type: "thread_reset", subId: frame.subId, threadId: frame.threadId, reason: resetReason, epoch: t.card.epoch });
+        const fresh = frame.after == null || resetReason !== undefined;
+        const after = fresh ? 0 : frame.after?.seq ?? 0;
+        const compact = frame.compactWindow === true;
+        const replay = fresh ? fakeFreshTail(t.lines, Math.max(1, frame.maxTurns ?? (compact ? 3 : 10)), Math.min(REPLAY_MAX_BYTES, Math.max(4096, frame.maxBytes ?? (compact ? 128 * 1024 : REPLAY_MAX_BYTES))), compact) : t.lines.filter((line) => line.seq > after);
+        for (const l of replay) this.emit({ type: "thread_event", subId: frame.subId, threadId: frame.threadId, line: l });
+        const inherited = frame.includeInherited && fresh
+          ? replay[0]?.seq === 1 ? this.inheritedHistory(frame.threadId) : t.card.forkedFrom ? { status: "pending" as const, segments: [] } : undefined
+          : undefined;
+        this.emit({ type: "thread_caught_up", subId: frame.subId, threadId: frame.threadId, cursor: { epoch: t.card.epoch, seq: last }, ...(inherited ? { inheritedHistory: inherited } : {}) });
         for (const r of t.running ?? []) {
           const subId = frame.subId;
           this.emit({ type: "item_started", subId, threadId: frame.threadId, item: r.item });
@@ -893,9 +1015,30 @@ export class FakeHost implements Transport {
         return;
       case "read_page": {
         const t = this.world.threads[frame.threadId];
-        const older = (t?.lines ?? []).filter((l) => l.seq < frame.before);
-        const page = older.slice(-frame.limit);
-        this.emit({ type: "page", reqId: frame.reqId, threadId: frame.threadId, lines: page, hasMore: older.length > page.length });
+        if (!t) { this.emit({ type: "error", reqId: frame.reqId, code: "store_error", message: "thread not found" }); return; }
+        if (frame.limit < 1 || frame.limit > 500 || (frame.inheritedCursor && !frame.includeInherited)) {
+          this.emit({ type: "error", reqId: frame.reqId, code: "bad_frame", message: "Invalid history page request." });
+          return;
+        }
+        const older = frame.inheritedCursor ? [] : t.lines.filter((l) => l.seq < frame.before);
+        const page: LogLine[] = [];
+        let pageBytes = 0;
+        for (const entry of [...older].reverse()) {
+          const size = encodedBytes(entry) + 1;
+          if (page.length >= frame.limit || (page.length > 0 && pageBytes + size > REPLAY_MAX_BYTES)) break;
+          page.unshift(entry);
+          pageBytes += size;
+        }
+        const hasMore = older.length > page.length;
+        try {
+          const inherited = frame.includeInherited
+            ? hasMore ? t.card.forkedFrom ? { status: "pending" as const, segments: [] } : undefined
+              : this.inheritedHistory(frame.threadId, frame.inheritedCursor, frame.limit, Math.max(0, REPLAY_MAX_BYTES - encodedBytes(page) - 2048))
+            : undefined;
+          this.emit({ type: "page", reqId: frame.reqId, threadId: frame.threadId, lines: page, hasMore, ...(inherited ? { inheritedHistory: inherited } : {}) });
+        } catch {
+          this.emit({ type: "error", reqId: frame.reqId, code: "store_error", message: "invalid inherited cursor" });
+        }
         return;
       }
       // The demo host has no git folders: the Changes tab shows its "not a git repository" state.
@@ -1279,25 +1422,20 @@ export class FakeHost implements Transport {
           sourceSeq = source.lines.at(-1)?.seq ?? 0;
         }
         const forkId = `fork-${++cardSeqCounter}`;
-        const copiedLines: LogLine[] = sliceLines.map((l, idx) => {
-          if (l.type === "item.completed") {
-            return { ...l, seq: idx + 1, item: { ...l.item, threadId: forkId } };
-          }
-          return { ...l, seq: idx + 1 };
-        });
         const title = frame.title?.trim() || source.card.title;
         const baseRoot = source.card.workspace?.root ?? source.card.engine.cwd;
         const workspace = frame.worktree
           ? demoWorkspace(baseRoot, { type: "worktree", baseRef: source.card.workspace?.branch ?? "main" }, forkId)
           : source.card.workspace ?? null;
         const cwd = workspace?.worktreePath ?? source.card.engine.cwd;
-        const lastAssistant = [...copiedLines]
+        const lastAssistant = [...sliceLines]
           .reverse()
           .find((l) => l.type === "item.completed" && isKnownTurnItem(l.item) && l.item.type === "assistant_message");
         const latestAnswerExcerpt =
           lastAssistant && lastAssistant.type === "item.completed" && isKnownTurnItem(lastAssistant.item) && lastAssistant.item.type === "assistant_message"
             ? lastAssistant.item.text.slice(0, 140)
             : source.card.latestAnswerExcerpt;
+        const forkedFrom = { threadId: source.card.id, epoch: this.world.epoch, seq: sourceSeq, runId: frame.runId ?? null };
         const forkedCard: ThreadCard = {
           ...source.card,
           id: forkId,
@@ -1310,23 +1448,19 @@ export class FakeHost implements Transport {
           latestAnswerExcerpt,
           archivedAt: null,
           workspace,
-          forkedFrom: {
-            threadId: source.card.id,
-            epoch: this.world.epoch,
-            seq: sourceSeq,
-            runId: frame.runId ?? null,
-          },
+          forkedFrom,
           createdAt: now,
           updatedAt: now,
           epoch: this.world.epoch,
-          appliedSeq: copiedLines.at(-1)?.seq ?? 0,
+          appliedSeq: 1,
           cardSeq: ++cardSeqCounter,
         };
         delete forkedCard.activeRunId;
         delete forkedCard.activeRunStartedAt;
         delete forkedCard.pinnedAt;
         delete forkedCard.pinOrderKey;
-        this.world.threads[forkId] = { card: forkedCard, lines: copiedLines };
+        const created = line(1, now, { type: "thread.created", kind: forkedCard.kind, title, projectId: forkedCard.projectId, botId: forkedCard.botId, parent: forkedCard.parent, forkedFrom, engine: forkedCard.engine, followUpMode: forkedCard.followUpMode, ...(workspace ? { workspace } : {}) });
+        this.world.threads[forkId] = { card: forkedCard, lines: [created] };
         for (const subId of this.cardSubs) this.emit({ type: "card_changed", subId, card: forkedCard });
         return this.ok({ threadId: forkId });
       }

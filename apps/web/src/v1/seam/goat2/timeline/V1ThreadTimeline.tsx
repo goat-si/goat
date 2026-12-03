@@ -4,9 +4,9 @@
 // (deriveTurnDiffSummaries + onOpenTurnDiff -> DiffPanel), Turn Fork (onForkFromRun + TurnForkMenu),
 // Checkpoint Rollback (onRevertToTurnCount + onRollbackCheckpoint + CheckpointRollbackDialog + Undo safety),
 // scroll-to-bottom pill (ScrollToEndButton), and optional calm bot presentation (`variant="bot"` for BotChat).
-import { use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { LegendListRef } from "@legendapp/list/react";
-import { MessageId, RunId, ThreadId, type AssistantCitation, type OrchestrationV2ProjectedTurnItem, type OrchestrationV2RunStatus } from "@goat/contracts";
+import { MessageId, RunId, ThreadId, type AssistantCitation, type OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
 import type { ForkWorktreeOptions, ThreadCard } from "@goat2/contracts-rs";
 import type { InlineSkill } from "../../../packages/shared/src/inlineSkills.ts";
 import type { ChatMessage } from "../../../types.ts";
@@ -17,7 +17,7 @@ import { HtmlRenderFrame } from "../../../components/chat/HtmlRenderFrame.tsx";
 import { MessagesTimeline, type MessagesTimelineHistoryControls } from "../../../components/chat/MessagesTimeline.tsx";
 import { TimelineSystemDivider } from "../../../components/chat/TimelineSystemDivider.tsx";
 import { GitForkIcon } from "../../../components/solar/index.tsx";
-import type { MessagesTimelineRow, TimelineLatestRun } from "../../../components/chat/MessagesTimeline.logic.ts";
+import type { MessagesTimelineRow } from "../../../components/chat/MessagesTimeline.logic.ts";
 import { TimelineRowCtx } from "../../../components/chat/timelineRowContext.ts";
 import { useComposerReplyTarget } from "../../../components/chat/composerReplyTarget.ts";
 import { toastManager } from "../../../components/ui/toast.tsx";
@@ -31,7 +31,7 @@ import { useRenderedAppearance } from "../../hooks/useTheme.ts";
 import { ExpandedImageDialog } from "../../components/chat/ExpandedImageDialog.tsx";
 import type { ExpandedImagePreview } from "../../components/chat/ExpandedImagePreview.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
-import { ScreenCellImagesContext, screenCellImagesByToolItem } from "./screenCellThumbnails.tsx";
+import { ScreenCellImagesContext } from "./screenCellThumbnails.tsx";
 import { ToolRowDecorationsContext, cachedToolRowDecorations } from "./toolRowDecorations.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useWebT } from "../../../../i18n/index.ts";
@@ -60,6 +60,7 @@ import {
   type TimelineConversationLinkContextValue,
 } from "./threadContext.ts";
 import { projectGoat2Lines, withStreaming, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
+import { createForkHistoryProjection, qualifyForkDiffSummaries, resolveForkRun, useHistoryAddresses, useInheritedHistory } from "./forkHistoryProjection.ts";
 import { deriveTurnDiffSummaries, toTimelineTurnDiffSummaries } from "./turnDiffSummaries.ts";
 import { ScrollToEndButton } from "./TimelineOverlays.tsx";
 import { ThreadFind } from "./ThreadFind.tsx";
@@ -147,7 +148,6 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
 import { DefaultHtmlRenderRow, NO_OPTIMISTIC_MESSAGES, NO_SUBSCRIBE, READ_FALSE, READ_NULL_CARD } from "./timelineHelpers.tsx";
 import { cachedScreenCellImagesByToolItem, latestRunOf, noop, renderComputerUseHistoryEntry, reportedUndecodable } from "./timelineHelpers.tsx";
 export { renderComputerUseHistoryEntry };
-
 export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   const {
     threadId,
@@ -272,6 +272,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     client ? () => findThreadCard(client.getSnapshot().state.cards, threadId) : READ_NULL_CARD,
     READ_NULL_CARD,
   );
+  const inherited = useInheritedHistory(client, threadId);
   const connected = useSyncExternalStore(
     client ? client.subscribe : NO_SUBSCRIBE,
     client ? () => client.getSnapshot().connection === "open" : READ_FALSE,
@@ -376,10 +377,18 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
           return <DefaultHtmlRenderRow row={row} />;
         }
       : undefined;
-  const projected = useMemo(
+  const childProjected = useMemo(
     () => withStreaming(projectedLines, { threadId, streaming, ...(streamKinds ? { streamKinds } : {}), ...(running ? { running } : {}) }),
     [projectedLines, threadId, streaming, streamKinds, running],
   );
+  const [historyProjection] = useState(createForkHistoryProjection);
+  const inheritedProjection = historyProjection.inheritedProjection(inherited?.segments, card?.forkedFrom != null);
+  const childProjection = historyProjection.childProjection(inheritedProjection !== null, threadId, lines, childProjected, streaming, running);
+  const composed = historyProjection.combine(inheritedProjection, childProjection);
+  useHistoryAddresses(client, threadId, composed);
+  const projected = historyProjection.project(childProjected, composed, threadId);
+  const historyScreenCellImages = historyProjection.images(composed, inherited, screenCellImages, threadId, lines);
+  const historyToolDecorations = historyProjection.decorations(composed, inherited, toolRowDecorations, threadId);
   for (const bad of projected.undecodable) {
     const key = `${threadId}:${bad.itemId}`;
     if (reportedUndecodable.has(key)) continue;
@@ -443,7 +452,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     () => deriveTurnDiffSummaries(projectedLines.visibleTurnItems, projectedLines.runs, cwd, hostCheckpoints.turns),
     [projectedLines.visibleTurnItems, projectedLines.runs, cwd, hostCheckpoints.turns],
   );
-  const timelineTurnDiffSummaries = toTimelineTurnDiffSummaries(turnDiffSummaries);
+  const timelineTurnDiffSummaries = qualifyForkDiffSummaries(toTimelineTurnDiffSummaries(turnDiffSummaries), composed, childProjection, threadId);
 
   const readyHostTurns = hostCheckpoints.turns.filter((t) => t.status === "ready");
   const availableRevertTurnCounts: ReadonlySet<number> | undefined = supportsConversationRollback
@@ -467,20 +476,23 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
 
   const openTurnDiff = useCallback<OpenTurnDiff>(
     (runId, filePath, sourceItem) => {
+      const address = composed?.runs.get(runId);
+      if (composed && (address ? address.sourceThreadId !== threadId : !childProjected.runs.some((run) => run.runId === runId))) return;
+      const hostRunId = address ? RunId.make(address.originalRunId) : runId;
       if (onOpenTurnDiffProp) {
-        onOpenTurnDiffProp(runId, filePath);
+        onOpenTurnDiffProp(hostRunId, filePath);
         return;
       }
       useChangesScopeStore.getState().setThreadScope(threadKey, false);
       if (sourceItem) {
         useDiffPanelStore.getState().selectToolCall(threadRef, sourceItem, filePath);
       } else {
-        useDiffPanelStore.getState().selectTurn(threadRef, runId, filePath);
+        useDiffPanelStore.getState().selectTurn(threadRef, hostRunId, filePath);
       }
       useRightPanelStore.getState().open(threadRef, "diff");
       onShowTurnDiff?.();
     },
-    [onOpenTurnDiffProp, onShowTurnDiff, threadKey, threadRef],
+    [childProjected.runs, composed, onOpenTurnDiffProp, onShowTurnDiff, threadId, threadKey, threadRef],
   );
   const effectiveOpenTurnDiff = onOpenTurnDiffProp !== undefined || ((variant === "thread" || onShowTurnDiff !== undefined) && Boolean(cwd))
     ? openTurnDiff
@@ -575,7 +587,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     await executeFork(input.sourceThreadId, input.runId);
   };
 
-  const effectiveOnForkFromRun = onForkFromRunProp
+  const forkHandler = onForkFromRunProp
     ? (input: {
         readonly sourceThreadId: ThreadId;
         readonly runId: RunId;
@@ -584,6 +596,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     : defaultForkEnabled
       ? handleDefaultForkFromRun
       : undefined;
+  const effectiveOnForkFromRun = forkHandler ? (input: { readonly sourceThreadId: ThreadId; readonly runId: RunId; readonly anchor?: { readonly x: number; readonly y: number } }) => resolveForkRun(composed, input, forkHandler) : undefined;
 
   // Wave B-2: Checkpoint Rollback handlers (timeline "Edit from here" + V2ItemInspector "Roll back").
   const applyMessageToComposer = (text: string) => {
@@ -804,8 +817,8 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
         <TimelineCopyToComposerContext.Provider value={isConfirmedNonGit ? applyMessageToComposer : null}>
         <TimelineProjectedItemsContext.Provider value={projectedItemsById}>
         <TimelineConversationLinkContext.Provider value={conversationLinkContext}>
-        <ScreenCellImagesContext value={screenCellImages}>
-        <ToolRowDecorationsContext value={toolRowDecorations}>
+        <ScreenCellImagesContext value={historyScreenCellImages}>
+        <ToolRowDecorationsContext value={historyToolDecorations}>
         <ComposerHandleContext.Provider value={composerHandleRef}>
         <div
           ref={rootRef}
@@ -814,6 +827,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
           className={variant === "bot" ? "goat-bot-prose relative flex min-h-0 min-w-0 flex-1 flex-col" : "relative flex min-h-0 min-w-0 flex-1 flex-col"}
         >
           <ThreadFind enabled={enableFind} threadKey={threadKey} items={projected.visibleTurnItems} cwd={cwd} skills={skills} hasOlder={history?.hasOlder ?? false} loading={history?.loading ?? false} pageError={history?.error ?? null} onLoadOlder={history?.onLoadOlder ?? noop} connected={connected}>
+          {inherited?.status === "incomplete" ? <div role="status" className="mx-auto w-full max-w-3xl px-5 pt-1 text-sm text-muted-foreground">Some inherited history is unavailable.</div> : null}
           {!parentThreadLink && forkedFromLink ? (
             <div data-forked-from-divider="" className="mx-auto w-full max-w-3xl px-5 pt-1 sm:pt-2">
               <TimelineSystemDivider
@@ -838,7 +852,11 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
             runs={[]}
             retryableWorkspacePreparationRunIds={projected.retryablePreparationRunIds as ReadonlySet<RunId>}
             {...(hasActiveComposer ? { onCiteAssistantText: handleCiteAssistantText } : {})}
-            {...(onRetryWorkspacePreparation ? { onRetryWorkspacePreparation: (runId: RunId) => onRetryWorkspacePreparation(runId) } : {})}
+            {...(onRetryWorkspacePreparation ? { onRetryWorkspacePreparation: (runId: RunId) => {
+              const address = composed?.runs.get(runId);
+              if (composed && (!address || address.sourceThreadId !== threadId)) return;
+              onRetryWorkspacePreparation(address?.originalRunId ?? runId);
+            } } : {})}
             {...(canRunShell ? { onRunShellCommand: runShellCommand } : {})}
             {...(effectiveOpenTurnDiff ? { onOpenTurnDiff: effectiveOpenTurnDiff } : {})}
             {...(effectiveOnForkFromRun ? { onForkFromRun: effectiveOnForkFromRun } : {})}

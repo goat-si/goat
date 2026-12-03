@@ -197,6 +197,62 @@ export function projectGoat2Thread(input: Goat2ThreadInput): ProjectedThread {
   return withStreaming(projectGoat2Lines(input.threadId, input.lines, input.childCards), input);
 }
 
+export interface HistoryAddress {
+  readonly sourceThreadId: string;
+  readonly originalItemId: string;
+  readonly originalRunId: string | null;
+}
+
+export const qualifyHistoryId = (threadId: string, id: string): string => JSON.stringify([threadId, id]);
+export const qualifyHistoryItemId = (threadId: string, id: string, runId: string | null): string => JSON.stringify([threadId, id, runId]);
+export const qualifyHistoryMessageId = (threadId: string, id: string, runId: string | null): string => JSON.stringify([threadId, "message", id, runId]);
+
+/** Project sources independently: sequence numbers and fold state are local to each log. */
+export function composeGoat2History(sources: ReadonlyArray<Pick<Goat2ThreadInput, "threadId" | "lines"> & Partial<Pick<Goat2ThreadInput, "running" | "streaming">> & { readonly contextLines?: ReadonlyArray<LogLine>; readonly projected?: ProjectedThread; readonly inherited?: boolean }>): {
+  visibleTurnItems: OrchestrationV2ProjectedTurnItem[];
+  addresses: Map<string, HistoryAddress>;
+  runs: Map<string, { sourceThreadId: string; originalRunId: string }>;
+  decorationKeys: Map<string, string>;
+} {
+  const visibleTurnItems: OrchestrationV2ProjectedTurnItem[] = [];
+  const addresses = new Map<string, HistoryAddress>();
+  const runs = new Map<string, { sourceThreadId: string; originalRunId: string }>();
+  const decorationKeys = new Map<string, string>();
+  for (const source of sources) {
+    const bySeq = new Map<number, LogLine>();
+    for (const line of source.contextLines ?? []) bySeq.set(line.seq, line);
+    for (const line of source.lines) bySeq.set(line.seq, line);
+    const lines = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+    const projected = source.projected ?? projectGoat2Lines(source.threadId, lines);
+    const qualify = (id: string) => qualifyHistoryId(source.threadId, id);
+    const owners = new ItemIdOwners();
+    const originalItems = new Map<string, { itemId: string; runId: string | null; messageId?: string }>();
+    for (const line of lines) {
+      if (line.type === "item.completed") originalItems.set(owners.claim(line.item.id, line.runId), { itemId: line.item.id, runId: line.runId, ...("messageId" in line.item && typeof line.item.messageId === "string" ? { messageId: line.item.messageId } : {}) });
+    }
+    for (const item of Object.values(source.running ?? {})) originalItems.set(owners.key(item.id, item.runId), { itemId: item.id, runId: item.runId, ...("messageId" in item && typeof item.messageId === "string" ? { messageId: item.messageId } : {}) });
+    for (const id of Object.keys(source.streaming ?? {})) originalItems.set(owners.key(id, projected.activeRunId), { itemId: id, runId: projected.activeRunId, messageId: id });
+    for (const row of projected.visibleTurnItems) {
+      const original: { itemId: string; runId: string | null; messageId?: string } = originalItems.get(row.sourceItemId) ?? { itemId: row.sourceItemId, runId: row.item.runId };
+      const id = qualifyHistoryItemId(source.threadId, original.itemId, original.runId);
+      addresses.set(id, { sourceThreadId: source.threadId, originalItemId: original.itemId, originalRunId: original.runId ?? row.item.runId });
+      decorationKeys.set(qualify(row.sourceItemId), id);
+      const item = row.item;
+      if (item.runId !== null) runs.set(qualify(item.runId), { sourceThreadId: source.threadId, originalRunId: item.runId });
+      const parent = item.parentItemId === null ? null : originalItems.get(item.parentItemId) ?? { itemId: item.parentItemId, runId: item.runId };
+      const qualified = {
+        ...item,
+        id,
+        runId: item.runId === null ? null : qualify(item.runId),
+        parentItemId: parent === null ? null : qualifyHistoryItemId(source.threadId, parent.itemId, parent.runId),
+        ...( "messageId" in item ? { messageId: qualifyHistoryMessageId(source.threadId, original.messageId ?? item.messageId, item.runId) } : {}),
+      };
+      visibleTurnItems.push({ ...row, position: visibleTurnItems.length, visibility: source.inherited ? "inherited" : row.visibility, sourceItemId: id, item: qualified } as OrchestrationV2ProjectedTurnItem);
+    }
+  }
+  return { visibleTurnItems, addresses, runs, decorationKeys };
+}
+
 /**
  * The log lines only. Its items keep their identity while text streams, so v1's incremental timeline entries
  * (useIncrementalTimelineEntries) and timelineStreamingRows rebuild only the streaming row.

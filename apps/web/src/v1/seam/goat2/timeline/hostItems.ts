@@ -5,6 +5,7 @@
 // log line, its blob, or the engine's read_item. One request per (thread, item, revision) while the row is open.
 import { OrchestrationV2TurnItem, type OrchestrationV2GetTurnItemResult } from "@goat/contracts";
 import { hostItemRef } from "./itemKeys.ts";
+import type { HistoryAddress } from "./projectThread.ts";
 import { OUTPUT_NOT_KEPT } from "../../components/chat/OutputLoadError.tsx";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
@@ -13,8 +14,31 @@ import type { HostClient } from "../../../../host/client.ts";
 import { appAtomRegistry } from "../../../rpc/atomRegistry";
 
 export const timelineHostAtom = Atom.make<HostClient | null>(null).pipe(Atom.keepAlive);
+export const historyAddressRevisionAtom = Atom.make(0).pipe(Atom.keepAlive);
 const hostAtom = timelineHostAtom;
 const installedHosts = new Map<HostClient, number>();
+const historyAddresses = new Map<HostClient, Map<symbol, { ownerThreadId: string; addresses: ReadonlyMap<string, HistoryAddress> }>>();
+
+export function findHistoryAddress(client: HostClient, sourceThreadId: string, key: string): { ownerThreadId: string; address: HistoryAddress } | undefined {
+  for (const { ownerThreadId, addresses } of historyAddresses.get(client)?.values() ?? []) {
+    const address = addresses.get(key);
+    if (address?.sourceThreadId === sourceThreadId) return { ownerThreadId, address };
+  }
+  return undefined;
+}
+
+export function installHistoryAddresses(client: HostClient, threadId: string, addresses: ReadonlyMap<string, HistoryAddress>): () => void {
+  let threads = historyAddresses.get(client);
+  if (!threads) { threads = new Map(); historyAddresses.set(client, threads); }
+  const token = Symbol(threadId);
+  threads.set(token, { ownerThreadId: threadId, addresses });
+  appAtomRegistry.set(historyAddressRevisionAtom, appAtomRegistry.get(historyAddressRevisionAtom) + 1);
+  return () => {
+    threads.delete(token);
+    if (threads.size === 0) historyAddresses.delete(client);
+    appAtomRegistry.set(historyAddressRevisionAtom, appAtomRegistry.get(historyAddressRevisionAtom) + 1);
+  };
+}
 
 export function installTimelineHost(client: HostClient): () => void {
   installedHosts.set(client, (installedHosts.get(client) ?? 0) + 1);
@@ -53,8 +77,10 @@ export function turnItemDetailErrorText(reason: string | undefined): string {
 /** The item's full detail from the host; a refusal becomes a sentence for the person. */
 export async function fetchTurnItemDetail(client: HostClient, threadId: string, key: string): Promise<OrchestrationV2GetTurnItemResult> {
   // A row is (runId, itemId) (itemKeys.ts): the read names the row's run, so a reused id reads that run's copy.
-  const { itemId, runId } = hostItemRef(key, client.getSnapshot().state.threads[threadId]?.lines ?? []);
-  const result = await client.command({ type: "get_turn_item", threadId, itemId, ...(runId !== null ? { runId } : {}) });
+  const view = client.getSnapshot().state.threads[threadId];
+  const address = findHistoryAddress(client, threadId, key)?.address;
+  const { itemId, runId } = address ? { itemId: address.originalItemId, runId: address.originalRunId } : hostItemRef(key, view?.lines ?? []);
+  const result = await client.command({ type: "get_turn_item", threadId: address?.sourceThreadId ?? threadId, itemId, ...(runId !== null ? { runId } : {}) });
   if (!result.ok) throw new TurnItemDetailError(turnItemDetailErrorText(result.error?.reason));
   const raw = (result.value as { turnItem?: Record<string, unknown> } | undefined)?.turnItem;
   if (raw === undefined || raw === null) return { item: null };
