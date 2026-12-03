@@ -76,6 +76,10 @@ const PASSED_ENV: &[&str] = &[
 /// bundle (cargo runs, the live tests). A packaged host uses only the helper in its own bundle.
 pub const HELPER_ENV: &str = "GOAT2_CUA_HELPER";
 
+/// CLI flag carrying the inherited overlay/safety Unix socket descriptor to a GOAT 2 computer use
+/// helper without `pre_exec` (keeping `std::process::Command` on `posix_spawn` on macOS).
+pub const OVERLAY_FD_ARG: &str = "--overlay-fd";
+
 /// Bundle ids of the GOAT 2 computer use helpers (`GOAT Computer Use.app`, built by
 /// `scripts/build-computer-use-helper.sh`). Their grants are the ones computer use counts.
 pub const HELPER_BUNDLE_IDS: &[&str] = &[
@@ -150,6 +154,21 @@ impl HelperApp {
     /// The person-facing name of the app the grants belong to.
     pub fn display_name(&self) -> &'static str {
         helper_display_name(&self.bundle_id)
+    }
+
+    /// True when this helper binary understands `--overlay-fd <n>`, allowing the host to pass the
+    /// overlay/safety socket via `posix_spawn` without `pre_exec`.
+    ///
+    /// GOAT 2 helpers (`HELPER_BUNDLE_IDS`, `Bundled` / `Installed`) ship `Overlay.swift` with
+    /// `OverlayChannelFd.resolve`. Adopted GOAT 1 signed helpers (`SHARED_HELPER_BUNDLE_IDS`,
+    /// `SharedNightly` / `SharedStable`) hardcode fd 3 in their shipped `Overlay.swift`, so they
+    /// retain the scoped `pre_exec` `dup2(..., 3)` hand-off to preserve the Esc emergency-stop
+    /// and human-input safety channel.
+    pub fn supports_explicit_overlay_fd(&self) -> bool {
+        matches!(
+            self.source,
+            super::helper::HelperSource::Bundled | super::helper::HelperSource::Installed
+        ) && HELPER_BUNDLE_IDS.contains(&self.bundle_id.as_str())
     }
 }
 
@@ -539,28 +558,30 @@ impl Drop for ActiveHelperGuard {
 /// `cua-driver` so the host/helper can discard driver-generated events defense-in-depth.
 pub const DRIVER_EVENT_USER_DATA_TAG: i64 = 0x474F_4154_4355_4131;
 
-/// Callback invoked immediately when the helper's fd 3 safety channel emits `{"personStop": ...}`.
+/// Callback invoked immediately when the helper's overlay/safety channel emits `{"personStop": ...}`.
 pub type EmergencyStopCallback = std::sync::Arc<dyn Fn(String) + Send + Sync>;
 
-/// Callback invoked when the helper's fd 3 safety channel emits `{"humanInput": ...}`.
+/// Callback invoked when the helper's overlay/safety channel emits `{"humanInput": ...}`.
 pub type HumanInputCallback =
     std::sync::Arc<dyn Fn(i64, Option<super::input_log::InputKind>) + Send + Sync>;
 
-/// Callbacks wired to the helper's fd 3 safety/overlay channel.
+/// Callbacks wired to the helper's overlay/safety channel (`--overlay-fd` on GOAT 2 helpers,
+/// legacy fd 3 on adopted GOAT 1 helpers).
 #[derive(Default, Clone)]
 pub struct DriverCallbacks {
     pub on_emergency_stop: Option<EmergencyStopCallback>,
     pub on_human_input: Option<HumanInputCallback>,
 }
 
-/// Overlay command acknowledgement sent back over fd 3 (`{"ack": <seq>, "ok"?: <bool>, "reason"?: <str>}`).
+/// Overlay command acknowledgement sent back over the helper's overlay/safety channel
+/// (`{"ack": <seq>, "ok"?: <bool>, "reason"?: <str>}`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverlayAck {
     pub ok: bool,
     pub reason: Option<String>,
 }
 
-/// Result of sending an overlay command and waiting for its matching fd 3 `ack`.
+/// Result of sending an overlay command and waiting for its matching `ack`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OverlayHideOutcome {
     NoChannel,
@@ -717,6 +738,81 @@ fn parse_human_input_event(
         _ => None,
     };
     Some((at, kind))
+}
+
+/// Serializes the synchronous `clear FD_CLOEXEC -> spawn() -> restore FD_CLOEXEC` window across
+/// concurrent CUA helper launches so two helper spawns never inherit each other's overlay socket.
+#[cfg(unix)]
+static OVERLAY_SPAWN_FD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Ensures `stream` occupies a descriptor `>= 3` (never stdin/stdout/stderr) with `FD_CLOEXEC`
+/// intact so the child's stdio redirections can never collide with it.
+#[cfg(unix)]
+fn ensure_fd_above_stdio(
+    stream: std::os::unix::net::UnixStream,
+) -> std::io::Result<std::os::unix::net::UnixStream> {
+    use std::os::unix::io::{AsRawFd, FromRawFd};
+    let raw = stream.as_raw_fd();
+    if raw >= 3 {
+        return Ok(stream);
+    }
+    // SAFETY: `raw` is owned by `stream`; `F_DUPFD_CLOEXEC` duplicates it onto the lowest
+    // available descriptor >= 3 with `FD_CLOEXEC` set atomically.
+    let duped = unsafe { libc::fcntl(raw, libc::F_DUPFD_CLOEXEC, 3) };
+    if duped < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `duped` is a newly created Unix socket descriptor owned solely by this caller.
+    let moved = unsafe { std::os::unix::net::UnixStream::from_raw_fd(duped) };
+    drop(stream);
+    Ok(moved)
+}
+
+/// Clears `FD_CLOEXEC` on `stream` for the exact duration of one synchronous `spawn()` call,
+/// restoring `FD_CLOEXEC` on drop while `stream` is still borrowed and open.
+#[cfg(unix)]
+struct ClearCloexecGuard<'a> {
+    stream: &'a std::os::unix::net::UnixStream,
+    restore_flags: libc::c_int,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(unix)]
+impl<'a> ClearCloexecGuard<'a> {
+    fn acquire(stream: &'a std::os::unix::net::UnixStream) -> std::io::Result<Self> {
+        use std::os::unix::io::AsRawFd;
+        let lock = OVERLAY_SPAWN_FD_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let fd = stream.as_raw_fd();
+        // SAFETY: `stream` owns an open Unix socket descriptor for lifetime `'a`.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        if flags < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: clearing `FD_CLOEXEC` on our owned fd for the synchronous spawn below; `Drop`
+        // restores `flags` before `stream` can be dropped.
+        if unsafe { libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Self {
+            stream,
+            restore_flags: flags,
+            _lock: lock,
+        })
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ClearCloexecGuard<'_> {
+    fn drop(&mut self) {
+        use std::os::unix::io::AsRawFd;
+        let fd = self.stream.as_raw_fd();
+        // SAFETY: `self.stream` is still borrowed and open, so `fd` cannot have been reused.
+        unsafe {
+            let _ = libc::fcntl(fd, libc::F_SETFD, self.restore_flags);
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -967,7 +1063,15 @@ impl CuaDriver {
         } = callbacks;
         write_private(&launch.state_dir, MANIFEST_FILE, manifest_text)
             .map_err(|e| CuaError::Start(format!("writing the capability manifest: {e}")))?;
-        let mut command = tokio::process::Command::new(&launch.executable);
+        let executable =
+            if launch.executable.is_relative() && launch.executable.components().count() > 1 {
+                std::env::current_dir()
+                    .map(|cwd| cwd.join(&launch.executable))
+                    .unwrap_or_else(|_| launch.executable.clone())
+            } else {
+                launch.executable.clone()
+            };
+        let mut command = tokio::process::Command::new(&executable);
         if launch.helper.is_some() {
             command
                 .arg("--mcp")
@@ -983,105 +1087,136 @@ impl CuaDriver {
             .kill_on_drop(true);
 
         #[cfg(unix)]
-        let mut overlay_pair: Option<(
-            std::os::unix::net::UnixStream,
-            std::os::unix::net::UnixStream,
-        )> = None;
+        let mut overlay_host: Option<std::os::unix::net::UnixStream> = None;
         #[cfg(unix)]
-        if launch.helper.is_some() {
+        let mut overlay_child: Option<std::os::unix::net::UnixStream> = None;
+        #[cfg(unix)]
+        let mut use_explicit_overlay_fd = false;
+        #[cfg(unix)]
+        if let Some(helper) = launch.helper.as_ref() {
             command.process_group(0);
             let (host_stream, child_stream) = std::os::unix::net::UnixStream::pair()
                 .map_err(|e| CuaError::Start(format!("overlay channel socketpair: {e}")))?;
             host_stream
                 .set_nonblocking(true)
                 .map_err(|e| CuaError::Start(format!("overlay channel nonblocking: {e}")))?;
+            let child_stream = ensure_fd_above_stdio(child_stream)
+                .map_err(|e| CuaError::Start(format!("overlay channel fd: {e}")))?;
             let child_fd = std::os::unix::io::AsRawFd::as_raw_fd(&child_stream);
-            // SAFETY: pre_exec runs in the forked child before exec; only async-signal-safe
-            // libc functions (dup2, fcntl) are invoked to bind the child socket end onto fd 3.
-            unsafe {
-                command.pre_exec(move || {
-                    if child_fd != 3 && libc::dup2(child_fd, 3) < 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    let flags = libc::fcntl(3, libc::F_GETFD);
-                    if flags < 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    if libc::fcntl(3, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
+            if helper.supports_explicit_overlay_fd() {
+                // Pass the inherited descriptor explicitly so std::process::Command stays on
+                // posix_spawn on macOS (no pre_exec fork+exec; docs/backlog/P1.md).
+                command.arg(OVERLAY_FD_ARG).arg(child_fd.to_string());
+                use_explicit_overlay_fd = true;
+            } else {
+                // Adopted GOAT 1 signed helpers (SHARED_HELPER_BUNDLE_IDS) hardcode fd 3 in
+                // their shipped Overlay.swift; keep the scoped pre_exec dup2 hand-off so the
+                // Esc emergency-stop and human-input safety channel still attaches.
+                // SAFETY: pre_exec runs in the forked child before exec; only async-signal-safe
+                // libc functions (dup2, fcntl) are invoked to bind the child socket end onto fd 3.
+                unsafe {
+                    command.pre_exec(move || {
+                        if child_fd != 3 && libc::dup2(child_fd, 3) < 0 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                        let flags = libc::fcntl(3, libc::F_GETFD);
+                        if flags < 0 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                        if libc::fcntl(3, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                        Ok(())
+                    });
+                }
             }
-            overlay_pair = Some((host_stream, child_stream));
+            overlay_host = Some(host_stream);
+            overlay_child = Some(child_stream);
         }
 
         let _active_helper = launch.helper.is_some().then(ActiveHelperGuard::acquire);
-        let (transport, stderr) = TokioChildProcess::builder(command)
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| CuaError::Start(format!("{}: {e}", launch.executable.display())))?;
+        let (transport, stderr) = {
+            #[cfg(unix)]
+            let _cloexec_guard = if use_explicit_overlay_fd {
+                match overlay_child.as_ref() {
+                    Some(child_stream) => {
+                        Some(ClearCloexecGuard::acquire(child_stream).map_err(|e| {
+                            CuaError::Start(format!("overlay channel cloexec: {e}"))
+                        })?)
+                    }
+                    None => None,
+                }
+            } else {
+                None
+            };
+            let spawned = TokioChildProcess::builder(command)
+                .stderr(Stdio::piped())
+                .spawn();
+            // Restore FD_CLOEXEC while overlay_child is still open, then close the parent's copy
+            // immediately (on both success and failure) so EOF fires cleanly when the helper exits.
+            #[cfg(unix)]
+            drop(_cloexec_guard);
+            #[cfg(unix)]
+            drop(overlay_child);
+            spawned.map_err(|e| CuaError::Start(format!("{}: {e}", launch.executable.display())))?
+        };
 
         let mut overlay_tx: Option<tokio::sync::mpsc::UnboundedSender<String>> = None;
         let mut overlay_tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
         let overlay_acks: PendingOverlayAcks = Default::default();
         #[cfg(unix)]
-        if let Some((host_stream, child_stream)) = overlay_pair {
-            // Close the child socket end in the parent immediately after spawn so EOF fires
-            // cleanly when the helper exits.
-            drop(child_stream);
-            if let Ok(tokio_stream) = tokio::net::UnixStream::from_std(host_stream) {
-                let (read_half, mut write_half) = tokio_stream.into_split();
-                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-                overlay_tx = Some(tx);
-                overlay_tasks.push(tokio::spawn(async move {
-                    use tokio::io::AsyncWriteExt;
-                    while let Some(line) = rx.recv().await {
-                        if write_half.write_all(line.as_bytes()).await.is_err() {
-                            break;
-                        }
-                        if write_half.flush().await.is_err() {
-                            break;
+        if let Some(host_stream) = overlay_host
+            && let Ok(tokio_stream) = tokio::net::UnixStream::from_std(host_stream)
+        {
+            let (read_half, mut write_half) = tokio_stream.into_split();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+            overlay_tx = Some(tx);
+            overlay_tasks.push(tokio::spawn(async move {
+                use tokio::io::AsyncWriteExt;
+                while let Some(line) = rx.recv().await {
+                    if write_half.write_all(line.as_bytes()).await.is_err() {
+                        break;
+                    }
+                    if write_half.flush().await.is_err() {
+                        break;
+                    }
+                }
+            }));
+            let acks_reader = overlay_acks.clone();
+            overlay_tasks.push(tokio::spawn(async move {
+                let mut lines = tokio::io::BufReader::new(read_half).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+                        continue;
+                    };
+                    if msg.get("personStop").is_some_and(|v| !v.is_null())
+                        && let Some(cb) = on_emergency_stop.as_ref()
+                    {
+                        cb(super::leases::EMERGENCY_STOP_ESC_REASON.to_owned());
+                    }
+                    if let Some(seq) = msg.get("ack").and_then(Value::as_u64) {
+                        let ok = msg.get("ok").and_then(Value::as_bool).unwrap_or(true);
+                        let reason = msg.get("reason").and_then(Value::as_str).map(str::to_owned);
+                        if let Some(waiter) = acks_reader
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&seq)
+                        {
+                            let _ = waiter.send(OverlayAck { ok, reason });
                         }
                     }
-                }));
-                let acks_reader = overlay_acks.clone();
-                overlay_tasks.push(tokio::spawn(async move {
-                    let mut lines = tokio::io::BufReader::new(read_half).lines();
-                    while let Ok(Some(line)) = lines.next_line().await {
-                        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
-                            continue;
-                        };
-                        if msg.get("personStop").is_some_and(|v| !v.is_null())
-                            && let Some(cb) = on_emergency_stop.as_ref()
-                        {
-                            cb(super::leases::EMERGENCY_STOP_ESC_REASON.to_owned());
-                        }
-                        if let Some(seq) = msg.get("ack").and_then(Value::as_u64) {
-                            let ok = msg.get("ok").and_then(Value::as_bool).unwrap_or(true);
-                            let reason =
-                                msg.get("reason").and_then(Value::as_str).map(str::to_owned);
-                            if let Some(waiter) = acks_reader
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .remove(&seq)
-                            {
-                                let _ = waiter.send(OverlayAck { ok, reason });
-                            }
-                        }
-                        if let Some((at, kind)) = parse_human_input_event(&msg, now_wall_ms())
-                            && let Some(cb) = on_human_input.as_ref()
-                        {
-                            cb(at, kind);
-                        }
+                    if let Some((at, kind)) = parse_human_input_event(&msg, now_wall_ms())
+                        && let Some(cb) = on_human_input.as_ref()
+                    {
+                        cb(at, kind);
                     }
-                    // Channel closed (EOF/error): wake every pending ack waiter immediately.
-                    acks_reader
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clear();
-                }));
-            }
+                }
+                // Channel closed (EOF/error): wake every pending ack waiter immediately.
+                acks_reader
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clear();
+            }));
         }
         #[cfg(not(unix))]
         let _ = (on_emergency_stop, on_human_input);
@@ -1886,6 +2021,14 @@ mod tests {
             Some(u64::from(hello.pid))
         );
         assert_ne!(source["pid"].as_u64(), Some(u64::from(hello.pid)));
+        // Prove the real compiled macOS helper attached its overlay/safety socket via
+        // `--overlay-fd` (no pre_exec) and acknowledges a hide command before clean shutdown.
+        assert_eq!(
+            driver
+                .send_overlay_and_wait(serde_json::json!({"op": "hide"}), Duration::from_secs(2))
+                .await,
+            OverlayHideOutcome::Confirmed
+        );
         driver.shutdown().await;
     }
 
@@ -2385,7 +2528,10 @@ sys.stderr.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid()
 sys.stderr.flush()
 
 def fd3_loop():
-    fd = os.dup(3)
+    argv = sys.argv[1:]
+    assert "--overlay-fd" in argv, f"missing --overlay-fd in {{argv!r}}"
+    ov_fd = int(argv[argv.index("--overlay-fd") + 1])
+    fd = os.dup(ov_fd)
     f_in = os.fdopen(fd, "r", buffering=1)
     with open({ready_file:?}, "w") as rf:
         rf.write("ready\n")
@@ -2396,16 +2542,16 @@ def fd3_loop():
         cmd = msg.get("command", {{}})
         mode = cmd.get("mode")
         if mode == "ok":
-            os.write(3, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+            os.write(ov_fd, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
         elif mode == "fail":
-            os.write(3, (json.dumps({{"ack": seq, "ok": False, "reason": "panel_failed"}}) + "\n").encode())
+            os.write(ov_fd, (json.dumps({{"ack": seq, "ok": False, "reason": "panel_failed"}}) + "\n").encode())
         elif mode == "emit_human":
             # Send GOATCUA1-tagged event (must be filtered) then real keyboard event.
-            os.write(3, (json.dumps({{"humanInput": {{"source": "pointer", "ageMs": 5, "userData": {tag}}}}}) + "\n").encode())
-            os.write(3, (json.dumps({{"humanInput": {{"source": "keyboard", "ageMs": 15}}}}) + "\n").encode())
-            os.write(3, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+            os.write(ov_fd, (json.dumps({{"humanInput": {{"source": "pointer", "ageMs": 5, "userData": {tag}}}}}) + "\n").encode())
+            os.write(ov_fd, (json.dumps({{"humanInput": {{"source": "keyboard", "ageMs": 15}}}}) + "\n").encode())
+            os.write(ov_fd, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
         elif mode == "close":
-            os.close(3)
+            os.close(ov_fd)
             f_in.close()
             return
         # mode == "silent": intentionally do not ack
@@ -2523,6 +2669,330 @@ for raw in sys.stdin:
                 .await,
             OverlayHideOutcome::ChannelClosed
         );
+        driver.shutdown().await;
+    }
+
+    #[test]
+    fn helper_supports_explicit_overlay_fd_classification() {
+        let make = |bundle_id: &str, source: super::super::helper::HelperSource| HelperApp {
+            app: PathBuf::from("/Applications/Helper.app"),
+            executable: PathBuf::from("/Applications/Helper.app/Contents/MacOS/Helper"),
+            bundle_id: bundle_id.to_owned(),
+            source,
+        };
+        for bundle_id in HELPER_BUNDLE_IDS {
+            assert!(
+                make(bundle_id, super::super::helper::HelperSource::Bundled)
+                    .supports_explicit_overlay_fd(),
+                "{bundle_id} bundled must use explicit --overlay-fd"
+            );
+            assert!(
+                make(bundle_id, super::super::helper::HelperSource::Installed)
+                    .supports_explicit_overlay_fd(),
+                "{bundle_id} installed must use explicit --overlay-fd"
+            );
+            assert!(
+                !make(bundle_id, super::super::helper::HelperSource::SharedNightly)
+                    .supports_explicit_overlay_fd()
+            );
+        }
+        for bundle_id in SHARED_HELPER_BUNDLE_IDS {
+            assert!(
+                !make(bundle_id, super::super::helper::HelperSource::SharedNightly)
+                    .supports_explicit_overlay_fd(),
+                "{bundle_id} shared nightly must retain legacy fd 3"
+            );
+            assert!(
+                !make(bundle_id, super::super::helper::HelperSource::SharedStable)
+                    .supports_explicit_overlay_fd(),
+                "{bundle_id} shared stable must retain legacy fd 3"
+            );
+            assert!(
+                !make(bundle_id, super::super::helper::HelperSource::Bundled)
+                    .supports_explicit_overlay_fd(),
+                "{bundle_id} must retain legacy fd 3 regardless of source"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn goat2_helper_passes_explicit_overlay_fd_and_inherits_only_that_socket() {
+        use std::os::unix::io::AsRawFd;
+
+        let dir = tempfile::tempdir().unwrap();
+        let ready_file = dir.path().join("explicit-fd.ready");
+        let meta_file = dir.path().join("explicit-fd.meta.json");
+        let exe = dir.path().join("fake-helper-explicit-fd");
+        let bundle_id = "si.goat.goat2.dev.computer-use";
+        let version = pin::DRIVER_VERSION;
+
+        // Open a CLOEXEC sentinel file in the parent so we prove the child never inherits
+        // unrelated parent descriptors, and also occupy low fds so child_fd > 3.
+        let sentinel_path = dir.path().join("sentinel.txt");
+        std::fs::write(&sentinel_path, "secret-sentinel").unwrap();
+        let sentinel_file = std::fs::File::open(&sentinel_path).unwrap();
+        let sentinel_fd = sentinel_file.as_raw_fd();
+
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import errno, json, os, stat, sys, threading
+
+sys.stderr.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}}}) + "\n")
+sys.stderr.flush()
+
+argv = sys.argv[1:]
+assert {overlay_flag:?} in argv, f"missing --overlay-fd in {{argv!r}}"
+idx = argv.index({overlay_flag:?})
+ov_fd = int(argv[idx + 1])
+
+sentinel_inherited = True
+try:
+    os.fstat({sentinel_fd})
+except OSError as e:
+    if e.errno == errno.EBADF:
+        sentinel_inherited = False
+    else:
+        raise
+
+st = os.fstat(ov_fd)
+assert stat.S_ISSOCK(st.st_mode), f"fd {{ov_fd}} is not a socket"
+
+with open({meta_file:?}, "w") as mf:
+    json.dump({{"ov_fd": ov_fd, "sentinel_inherited": sentinel_inherited, "argv": argv}}, mf)
+    mf.flush()
+
+def overlay_loop():
+    dup_fd = os.dup(ov_fd)
+    f_in = os.fdopen(dup_fd, "r", buffering=1)
+    with open({ready_file:?}, "w") as rf:
+        rf.write("ready\n")
+        rf.flush()
+    for line in f_in:
+        msg = json.loads(line)
+        seq = msg.get("seq", 0)
+        cmd = msg.get("command", {{}})
+        if cmd.get("mode") == "person_stop":
+            os.write(ov_fd, b'{{"personStop":"person_esc"}}\n')
+            os.write(ov_fd, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+        elif cmd.get("op") == "hide":
+            os.write(ov_fd, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+
+threading.Thread(target=overlay_loop, daemon=True).start()
+
+for raw in sys.stdin:
+    req = json.loads(raw)
+    method = req.get("method")
+    req_id = req.get("id")
+    if method == "initialize":
+        resp = {{
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {{
+                "protocolVersion": req.get("params", {{}}).get("protocolVersion", "2024-11-05"),
+                "capabilities": {{"tools": {{}}}},
+                "serverInfo": {{"name": "cua-driver", "version": {version:?}}},
+            }},
+        }}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+"#,
+            bundle_id = bundle_id,
+            overlay_flag = OVERLAY_FD_ARG,
+            sentinel_fd = sentinel_fd,
+            meta_file = meta_file.display().to_string(),
+            ready_file = ready_file.display().to_string(),
+            version = version,
+        );
+        write_fake_executable(&exe, script);
+
+        let helper = HelperApp {
+            app: dir.path().join("FakeHelper.app"),
+            executable: exe,
+            bundle_id: bundle_id.to_owned(),
+            source: super::super::helper::HelperSource::Bundled,
+        };
+        let launch = DriverLaunch::through(helper, dir.path().join("cua"));
+        let manifest_text = manifest::capability_manifest(&[], Some(&["check_permissions"]));
+        let stops = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stops_clone = stops.clone();
+        let driver = CuaDriver::start_with_callbacks(
+            &launch,
+            &manifest_text,
+            Some(std::sync::Arc::new(move |reason| {
+                stops_clone.lock().unwrap().push(reason);
+            })),
+        )
+        .await
+        .expect("start GOAT 2 fake helper");
+
+        let wait_ready = std::time::Instant::now();
+        while !ready_file.exists() {
+            assert!(wait_ready.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let meta: Value =
+            serde_json::from_str(&std::fs::read_to_string(&meta_file).unwrap()).unwrap();
+        assert_eq!(
+            meta["sentinel_inherited"].as_bool(),
+            Some(false),
+            "unrelated CLOEXEC sentinel fd must not be inherited: {meta}"
+        );
+        assert!(
+            meta["ov_fd"].as_i64().is_some_and(|fd| fd >= 3),
+            "explicit --overlay-fd must be >= 3: {meta}"
+        );
+
+        assert_eq!(
+            driver
+                .send_overlay_and_wait(json!({"op": "hide"}), Duration::from_secs(2))
+                .await,
+            OverlayHideOutcome::Confirmed
+        );
+        assert_eq!(
+            driver
+                .send_overlay_and_wait(
+                    json!({"op": "hide", "mode": "person_stop"}),
+                    Duration::from_secs(2)
+                )
+                .await,
+            OverlayHideOutcome::Confirmed
+        );
+        let wait_stop = std::time::Instant::now();
+        while stops.lock().unwrap().is_empty() {
+            assert!(wait_stop.elapsed() < Duration::from_secs(5));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            stops.lock().unwrap().as_slice(),
+            &[super::super::leases::EMERGENCY_STOP_ESC_REASON.to_owned()]
+        );
+
+        drop(sentinel_file);
+        driver.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn adopted_goat1_helper_keeps_legacy_fd3_overlay_channel() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready_file = dir.path().join("adopted-fd3.ready");
+        let meta_file = dir.path().join("adopted-fd3.meta.json");
+        let exe = dir.path().join("fake-adopted-goat1-helper");
+        let bundle_id = "si.goat.desktop.nightly.computer-use";
+        let version = pin::DRIVER_VERSION;
+
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, os, stat, sys, threading
+
+sys.stderr.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}}}) + "\n")
+sys.stderr.flush()
+
+argv = sys.argv[1:]
+st = os.fstat(3)
+assert stat.S_ISSOCK(st.st_mode), "adopted GOAT 1 helper expects overlay socket on fd 3"
+with open({meta_file:?}, "w") as mf:
+    json.dump({{"has_overlay_flag": {overlay_flag:?} in argv, "argv": argv}}, mf)
+    mf.flush()
+
+def fd3_loop():
+    dup_fd = os.dup(3)
+    f_in = os.fdopen(dup_fd, "r", buffering=1)
+    with open({ready_file:?}, "w") as rf:
+        rf.write("ready\n")
+        rf.flush()
+    for line in f_in:
+        msg = json.loads(line)
+        seq = msg.get("seq", 0)
+        cmd = msg.get("command", {{}})
+        if cmd.get("mode") == "person_stop":
+            os.write(3, b'{{"personStop":"person_esc"}}\n')
+            os.write(3, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+        elif cmd.get("op") == "hide":
+            os.write(3, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+
+threading.Thread(target=fd3_loop, daemon=True).start()
+
+for raw in sys.stdin:
+    req = json.loads(raw)
+    method = req.get("method")
+    req_id = req.get("id")
+    if method == "initialize":
+        resp = {{
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {{
+                "protocolVersion": req.get("params", {{}}).get("protocolVersion", "2024-11-05"),
+                "capabilities": {{"tools": {{}}}},
+                "serverInfo": {{"name": "cua-driver", "version": {version:?}}},
+            }},
+        }}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+"#,
+            bundle_id = bundle_id,
+            overlay_flag = OVERLAY_FD_ARG,
+            meta_file = meta_file.display().to_string(),
+            ready_file = ready_file.display().to_string(),
+            version = version,
+        );
+        write_fake_executable(&exe, script);
+
+        let helper = HelperApp {
+            app: dir.path().join("GOAT Computer Use.app"),
+            executable: exe,
+            bundle_id: bundle_id.to_owned(),
+            source: super::super::helper::HelperSource::SharedNightly,
+        };
+        let launch = DriverLaunch::through(helper, dir.path().join("cua"));
+        let manifest_text = manifest::capability_manifest(&[], Some(&["check_permissions"]));
+        let stops = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stops_clone = stops.clone();
+        let driver = CuaDriver::start_with_callbacks(
+            &launch,
+            &manifest_text,
+            Some(std::sync::Arc::new(move |reason| {
+                stops_clone.lock().unwrap().push(reason);
+            })),
+        )
+        .await
+        .expect("start adopted GOAT 1 fake helper");
+
+        let wait_ready = std::time::Instant::now();
+        while !ready_file.exists() {
+            assert!(wait_ready.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let meta: Value =
+            serde_json::from_str(&std::fs::read_to_string(&meta_file).unwrap()).unwrap();
+        assert_eq!(
+            meta["has_overlay_flag"].as_bool(),
+            Some(false),
+            "adopted GOAT 1 helper must not receive --overlay-fd: {meta}"
+        );
+
+        assert_eq!(
+            driver
+                .send_overlay_and_wait(
+                    json!({"op": "hide", "mode": "person_stop"}),
+                    Duration::from_secs(2)
+                )
+                .await,
+            OverlayHideOutcome::Confirmed
+        );
+        let wait_stop = std::time::Instant::now();
+        while stops.lock().unwrap().is_empty() {
+            assert!(wait_stop.elapsed() < Duration::from_secs(5));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            stops.lock().unwrap().as_slice(),
+            &[super::super::leases::EMERGENCY_STOP_ESC_REASON.to_owned()]
+        );
+
         driver.shutdown().await;
     }
 }
