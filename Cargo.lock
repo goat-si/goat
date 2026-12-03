@@ -1433,6 +1433,26 @@ version = "0.0.0"
 [[package]]
 name = "goat2-host-device"
 version = "0.0.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "futures-util",
+ "goat2-host-kit",
+ "hmac",
+ "libc",
+ "rand 0.9.5",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.28.0",
+ "tracing",
+ "url",
+ "uuid",
+]
 
 [[package]]
 name = "goat2-host-diagnostics"
