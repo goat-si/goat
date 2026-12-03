@@ -1,3 +1,7 @@
+import { initializeI18n } from "../../i18n/initializeI18n";
+import "~/index.css";
+import { getTranslationsSnapshot, GTProvider } from "gt-react";
+import { page, userEvent } from "vite-plus/test/browser";
 import { it } from "@effect/vitest";
 import { RegistryContext } from "@effect/atom-react";
 import {
@@ -209,3 +213,38 @@ it.effect("fences a switched machine and all reports/completion after unmount", 
     expect(state.toast).not.toHaveBeenCalled();
   }),
 );
+
+it("switches the language of cloud actions and the machine name", async () => {
+  using _locale = {
+    [Symbol.dispose]() {
+      initializeI18n(() => {});
+    },
+  };
+  const labels = {
+    en: "Create machine",
+    de: "Maschine erstellen",
+    es: "Crear máquina",
+    fr: "Créer une machine",
+    ja: "マシンを作成",
+    ko: "머신 만들기",
+    "pt-BR": "Criar máquina",
+    ru: "Создать машину",
+    zh: "创建云主机",
+  };
+  for (const [locale, label] of Object.entries(labels)) {
+    const translations = await getTranslationsSnapshot(locale);
+    await act(async () =>
+      root.render(
+        <GTProvider locale={locale} translations={translations}>
+          <RegistryContext value={registry}>
+            <CloudMachinesSettings environmentId={environmentId} />
+          </RegistryContext>
+        </GTProvider>,
+      ),
+    );
+    if (locale === "en")
+      await userEvent.click(page.getByRole("button", { name: /Cloud machines/i }));
+    await expect.element(page.getByRole("button", { name: label, exact: true })).toBeVisible();
+    await expect.element(page.getByText(machine.label, { exact: true })).toBeVisible();
+  }
+});

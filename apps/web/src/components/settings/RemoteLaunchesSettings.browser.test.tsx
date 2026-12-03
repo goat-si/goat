@@ -1,3 +1,7 @@
+import { initializeI18n } from "../../i18n/initializeI18n";
+import "~/index.css";
+import { getTranslationsSnapshot, GTProvider } from "gt-react";
+import { page, userEvent } from "vite-plus/test/browser";
 import { it } from "@effect/vitest";
 import { RegistryContext } from "@effect/atom-react";
 import {
@@ -415,3 +419,40 @@ it.effect("a preflight request that fails does not connect, and says why", () =>
     );
   }),
 );
+
+it("switches the language of remote launch information and the original host", async () => {
+  using _locale = {
+    [Symbol.dispose]() {
+      initializeI18n(() => {});
+    },
+  };
+  const labels = {
+    en: "Not connected to this app. Connect over SSH as {host}.",
+    de: "Nicht mit dieser App verbunden. Stelle eine SSH-Verbindung als {host} her.",
+    es: "Sin conexión con esta aplicación. Conéctate por SSH como {host}.",
+    fr: "Non connecté à cette application. Connectez-vous en SSH en tant que {host}.",
+    ja: "このアプリに接続されていません。{host} として SSH 接続してください。",
+    ko: "이 앱에 연결되지 않았습니다. {host}(으)로 SSH에 연결하세요.",
+    "pt-BR": "Sem conexão com este aplicativo. Conecte-se por SSH como {host}.",
+    ru: "Нет подключения к приложению. Подключитесь по SSH как {host}.",
+    zh: "尚未连接到此应用。请通过 SSH 连接到 {host}。",
+  };
+  for (const [locale, label] of Object.entries(labels)) {
+    const translations = await getTranslationsSnapshot(locale);
+    await act(async () =>
+      root.render(
+        <GTProvider locale={locale} translations={translations}>
+          <RegistryContext value={registry}>
+            <RemoteLaunchesSettings />
+          </RegistryContext>
+        </GTProvider>,
+      ),
+    );
+    if (locale === "en")
+      await userEvent.click(page.getByRole("button", { name: /Remote launches/i }));
+    await expect
+      .element(page.getByText(label.replace("{host}", launch.host), { exact: true }))
+      .toBeVisible();
+    await expect.element(page.getByText(launch.host, { exact: true })).toBeVisible();
+  }
+});

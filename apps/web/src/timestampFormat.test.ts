@@ -3,6 +3,7 @@ import { goatBotRowTime } from "@goat/client-runtime/goatBot";
 
 import {
   formatDayAwareTimestamp,
+  formatElapsedDurationLabel,
   formatTimeOfDay,
   formatRelativeElapsed,
   formatUpcomingTimestamp,
@@ -78,4 +79,11 @@ it("formats schedule wall times using the selected time format", () => {
   expect(formatTimeOfDay("16:31", "12-hour")).toMatch(/4:31.*PM/i);
   expect(formatTimeOfDay("16:31", "24-hour")).toBe("16:31");
   expect(formatTimeOfDay("bad", "12-hour")).toBe("bad");
+});
+
+it("uses localized elapsed units when the caller supplies a UI locale", () => {
+  const start = "2026-06-10T09:00:00Z";
+  const now = Date.parse(start) + 90 * 60_000;
+  expect(formatElapsedDurationLabel(start, now)).toBe("1h");
+  expect(formatElapsedDurationLabel(start, now, "zh")).toBe("1小时");
 });
