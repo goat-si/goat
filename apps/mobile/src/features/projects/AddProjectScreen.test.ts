@@ -703,6 +703,49 @@ describe("local project navigation", () => {
     );
   });
 
+  it("waits on the host-assigned project ID returned by create and opens the new-task draft without an alert", async () => {
+    const { created, submit } = setup("/Users/jun/Developer/new/700_projects/opencodex");
+    const navigation = mountProjectFlow(false, true, false, "AddProjectLocal");
+    const hostProjectId = "host-project-42";
+    state.waitForProject.mockImplementation(
+      ({ environmentId, projectId }: { environmentId: string; projectId: string }) =>
+        Promise.resolve(
+          projectId === hostProjectId
+            ? {
+                environmentId,
+                id: hostProjectId,
+                title: "opencodex",
+                workspaceRoot: "/Users/jun/Developer/new/700_projects/opencodex",
+              }
+            : null,
+        ),
+    );
+    const submission = submit();
+    created.resolve(
+      AsyncResult.success({
+        id: hostProjectId,
+        title: "opencodex",
+        workspaceRoot: "/Users/jun/Developer/new/700_projects/opencodex",
+      } as unknown as void),
+    );
+    await submission;
+
+    expect(state.waitForProject).toHaveBeenCalledWith(
+      { environmentId: "environment", projectId: hostProjectId },
+      15_000,
+    );
+    expect(state.alert).not.toHaveBeenCalled();
+    expect(state.dispatch).toHaveBeenCalledTimes(1);
+    expect(navigation.getState().routes.map((route) => route.name)).toEqual(["Home", "Thread"]);
+    expect(navigation.getState().routes[1]?.params).toEqual({
+      draft: {
+        environmentId: "environment",
+        projectId: hostProjectId,
+        title: "opencodex",
+      },
+    });
+  });
+
   it("opens an existing project typed as a home-relative path instead of creating it", async () => {
     state.existingProjects = [
       {

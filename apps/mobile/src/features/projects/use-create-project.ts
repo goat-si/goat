@@ -212,10 +212,10 @@ export function useCreateProject(environment: EnvironmentOption | null) {
     if (await openExistingProject(lookupPath, originRoute)) {
       return;
     }
-    const projectId = ProjectId.make(uuidv4());
+    const clientProjectId = ProjectId.make(uuidv4());
     const command = buildProjectCreateCommand({
       commandId: CommandId.make(uuidv4()),
-      projectId,
+      projectId: clientProjectId,
       workspaceRoot,
       proxiedByHub: readEnvironmentProxiedByHub(environment.environmentId),
     });
@@ -226,6 +226,8 @@ export function useCreateProject(environment: EnvironmentOption | null) {
     if (AsyncResult.isFailure(result)) {
       return result;
     }
+    // GOAT 2 assigns its own project ID in `projectCreated`; GOAT 1 honors the client UUID.
+    const projectId = result.value?.id ?? clientProjectId;
     // A successful command can precede its project in the client store. The
     // draft treats a missing project as a reason to return to the chooser.
     const project = await waitForProject(
@@ -243,7 +245,7 @@ export function useCreateProject(environment: EnvironmentOption | null) {
       {
         environmentId: environment.environmentId,
         projectId,
-        title: inferProjectTitleFromPath(workspaceRoot),
+        title: project.title || result.value?.title || inferProjectTitleFromPath(workspaceRoot),
       },
       originRoute,
     );

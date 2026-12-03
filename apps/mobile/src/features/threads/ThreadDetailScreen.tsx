@@ -135,9 +135,12 @@ import {
   FloatingWorkingControl,
 } from "./floating-working-control";
 import {
+  collectPendingBackgroundTasks,
   connectionFloatingStatus,
   piExtensionStatus,
   piExtensionForControl,
+  resolveComposerBackgroundPlacement,
+  stopBackgroundWorkTargets,
   useRunStopAndStartHold,
   type FloatingWorkingStatus,
 } from "./floating-working-status";
@@ -291,7 +294,8 @@ function ThreadDetailBody(
       setKeyboardStateSuspect(false);
     }
   };
-  const windowHeight = useWindowDimensions().height;
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const [composerOverlayWidth, setComposerOverlayWidth] = useState<number | null>(null);
   const navigationHeaderHeight = useContext(HeaderHeightContext) ?? insets.top + 44;
   const [screenMetrics, setScreenMetrics] = useState<Regions.NativeLayoutMetrics | null>(null);
   const columnMetrics = useNativeColumnLayoutMetrics();
@@ -414,11 +418,14 @@ function ThreadDetailBody(
     props.selectedThreadDetailRef,
     props.environmentId,
   );
+  const effectiveBackgroundTasks = collectPendingBackgroundTasks(
+    props.selectedThread.pendingBackgroundTasks,
+    props.selectedThread.pullRequests,
+    props.activeThreadBusy,
+  );
   // A background Stop matters only while that work is still pending.
   const runStop =
-    anyRunStop?.background && props.selectedThread.pendingBackgroundTasks.length === 0
-      ? null
-      : anyRunStop;
+    anyRunStop?.background && effectiveBackgroundTasks.length === 0 ? null : anyRunStop;
   const forceStopThread = useAtomCommand(orchestrationEnvironment.forceStopThread, {
     reportFailure: false,
   });
@@ -458,7 +465,7 @@ function ThreadDetailBody(
   const statusPending = isBackgroundWorkStopPending(
     statusRequest,
     selectedThreadKey,
-    props.selectedThread.pendingBackgroundTasks,
+    effectiveBackgroundTasks,
     useDeadlinePassed(statusRequest?.retryAt ?? null),
   );
   const [lifecycleNow, setLifecycleNow] = useState(() => new Date().toISOString());
@@ -504,10 +511,7 @@ function ThreadDetailBody(
     if (statusPending || !permitted) return;
     const request: BackgroundWorkStopRequest = {
       threadKey: selectedThreadKey,
-      taskIds:
-        action === "stop"
-          ? props.selectedThread.pendingBackgroundTasks.map((task) => task.taskId)
-          : [],
+      taskIds: action === "stop" ? effectiveBackgroundTasks.map((task) => task.taskId) : [],
       retryAt: null,
     };
     props.setStatusRequests((current) => ({ ...current, [request.threadKey]: request }));
@@ -523,7 +527,14 @@ function ThreadDetailBody(
       Date.parse(snoozedUntil) === Date.parse(recovery.resetAt);
     const result =
       action === "stop"
-        ? await interruptThreadTurn(target)
+        ? await stopBackgroundWorkTargets({
+            environmentId: props.environmentId,
+            parentThreadId: props.selectedThread.id,
+            tasks: effectiveBackgroundTasks,
+            activeThreadBusy: props.activeThreadBusy,
+            interruptThreadTurn,
+            isInterrupted: isAtomCommandInterrupted,
+          })
         : action === "wake"
           ? recoveryOwnsSnooze
             ? await updateMetadata({
@@ -612,7 +623,18 @@ function ThreadDetailBody(
         }
       : null;
   const statusLines = threadStatusLines({ background: null, lifecycle: lifecycleLine });
-  const floatingStatus = ((): FloatingWorkingStatus | null => {
+  const visibleQueuedCount = isRemoteMachineThread(props.selectedThread) ? 0 : queuedCount;
+  const layoutVariant = props.layoutVariant ?? "compact";
+  const isSplitLayout = layoutVariant === "split";
+  const contentMaxWidth =
+    Platform.OS === "android"
+      ? ANDROID_READING_MAX_WIDTH
+      : isSplitLayout
+        ? CHAT_CONTENT_MAX_WIDTH
+        : undefined;
+  const showScrollToEndButton =
+    !props.draftMode && contentPresentationKind === "ready" && !endFollowEnabled;
+  const baseFloatingStatus = ((): FloatingWorkingStatus | null => {
     const connectionStatus = connectionFloatingStatus({
       connectionError: props.connectionError,
       connectionState: props.connectionStateLabel,
@@ -676,10 +698,38 @@ function ThreadDetailBody(
     }
     return null;
   })();
+  const fallbackComposerWidth = Math.max(0, windowWidth - controlInsets.left - controlInsets.right);
+  const measuredComposerWidth = composerOverlayWidth ?? fallbackComposerWidth;
+  const { floatingStatus, cardBackgroundTasks } = resolveComposerBackgroundPlacement({
+    baseStatus: baseFloatingStatus,
+    suppressed:
+      Boolean(props.draftMode) ||
+      contentPresentationKind !== "ready" ||
+      props.activePendingApproval !== null ||
+      props.activePendingUserInput !== null ||
+      props.creationState?.kind === "failed",
+    pendingBackgroundTasks: props.selectedThread.pendingBackgroundTasks,
+    pullRequests: props.selectedThread.pullRequests,
+    activeThreadBusy: props.activeThreadBusy,
+    canOperateThread: props.canOperateThread,
+    stopping: statusPending,
+    availableWidth:
+      contentMaxWidth !== undefined
+        ? Math.min(measuredComposerWidth, contentMaxWidth)
+        : measuredComposerWidth,
+    showScrollToEnd: showScrollToEndButton,
+    agents: agentsSegment,
+    queuedCount: visibleQueuedCount,
+    devicePreviewCount,
+    browserTabCount,
+    extensionLabel: extensionStatus?.label ?? null,
+    onOpenBackgroundWork: openBackgroundWork,
+    onStopBackgroundWork: () => void runStatusAction("stop"),
+  });
   const showWorkingControl = floatingStatus !== null;
   const showFloatingStatus =
     showWorkingControl ||
-    queuedCount > 0 ||
+    visibleQueuedCount > 0 ||
     agentsSegment !== null ||
     devicePreviewCount > 0 ||
     browserTabCount > 0;
@@ -825,6 +875,12 @@ function ThreadDetailBody(
   const handleComposerOverlayLayout = useCallback(
     (event: LayoutChangeEvent) => {
       if (!questionInFlow) onComposerLayout(event);
+      const nextWidth = Math.round(event.nativeEvent.layout.width);
+      if (nextWidth > 0) {
+        setComposerOverlayWidth((current) =>
+          current !== null && Math.abs(current - nextWidth) < 2 ? current : nextWidth,
+        );
+      }
       if (!usageLimitsOpen) return;
       const overlay = event.nativeEvent.layout.height;
       setUsageLimitsLayout((current) =>
@@ -989,14 +1045,6 @@ function ThreadDetailBody(
         : null,
     ),
   );
-  const layoutVariant = props.layoutVariant ?? "compact";
-  const isSplitLayout = layoutVariant === "split";
-  const contentMaxWidth =
-    Platform.OS === "android"
-      ? ANDROID_READING_MAX_WIDTH
-      : isSplitLayout
-        ? CHAT_CONTENT_MAX_WIDTH
-        : undefined;
   const providerSubagentProvider = props.serverConfig?.providers.find(
     (provider) => provider.instanceId === props.selectedThread.modelSelection.instanceId,
   );
@@ -1137,8 +1185,6 @@ function ThreadDetailBody(
     });
   };
 
-  const showScrollToEndButton =
-    !props.draftMode && contentPresentationKind === "ready" && !endFollowEnabled;
   const { themeAppearance } = useAppearancePreferences();
   const isDarkMode = themeAppearance === "dark";
 
@@ -1364,7 +1410,7 @@ function ThreadDetailBody(
                       threadId: props.selectedThread.id,
                     });
                   }}
-                  queuedCount={isRemoteMachineThread(props.selectedThread) ? 0 : queuedCount}
+                  queuedCount={visibleQueuedCount}
                   onOpenQueue={() => {
                     Keyboard.dismiss();
                     navigation.navigate("ThreadQueue", {
@@ -1408,7 +1454,7 @@ function ThreadDetailBody(
                       goal={props.selectedThread.goal}
                       activeThreadBusy={props.activeThreadBusy}
                       canOperateThread={props.canOperateThread}
-                      pendingBackgroundTasks={props.selectedThread.pendingBackgroundTasks}
+                      pendingBackgroundTasks={cardBackgroundTasks}
                       backgroundStopPending={statusPending}
                       onOpenBackgroundWork={openBackgroundWork}
                       onStopBackgroundWork={() => void runStatusAction("stop")}

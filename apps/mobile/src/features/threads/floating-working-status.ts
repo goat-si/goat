@@ -2,16 +2,23 @@ import { useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
 import {
   HELD_TURN_STOP_NOTE,
+  presentPendingBackgroundWork,
   presentProviderGoal,
+  type PendingBackgroundWorkItem,
+  type PendingBackgroundWorkPresentation,
   type RunStartHoldPresentation,
   type RunStopPresentation,
 } from "@goat/client-runtime/state/thread-execution";
+import type { SubagentPillSegment } from "@goat/client-runtime/state/thread-subagents";
 import * as Dialog from "../../components/ui/Dialog";
 import { environmentThreadDetails } from "../../state/threads";
 import type {
   EnvironmentId,
+  OrchestrationV2PendingBackgroundTask,
   OrchestrationV2ProviderSession,
   ScopedThreadRef,
+  ThreadId,
+  ThreadPullRequestLink,
 } from "@goat/contracts";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -36,6 +43,14 @@ export type FloatingWorkingStatus =
       readonly label: string;
       readonly accessibilityLabel: string;
       readonly onPress: () => void;
+    }
+  | {
+      readonly kind: "background";
+      readonly label: string;
+      readonly icon: "person.2" | "eye" | "terminal";
+      readonly accessibilityLabel: string;
+      readonly onPress: () => void;
+      readonly action: FloatingStatusAction | null;
     }
   | {
       readonly kind: "stop";
@@ -136,9 +151,305 @@ export function piExtensionForControl(
   status: FloatingWorkingStatus | null,
   extension: ReturnType<typeof piExtensionStatus>,
 ) {
-  return status !== null && ["working", "compacting", "goal"].includes(status.kind)
+  return status !== null && ["working", "compacting", "goal", "background"].includes(status.kind)
     ? extension
     : null;
+}
+
+const PULL_REQUEST_WATCH_TASK_PREFIX = "pull-request-watch:";
+const PULL_REQUEST_WATCH_LABEL_PATTERN = /^Watching pull request (#\d+)$/i;
+export const MIN_CAPSULE_BACKGROUND_LABEL_WIDTH = 96;
+
+export function isPullRequestWatchTaskId(taskId: string): boolean {
+  return taskId.startsWith(PULL_REQUEST_WATCH_TASK_PREFIX);
+}
+
+/**
+ * Combines explicit pending background tasks with active explicit PR watches
+ * on the thread shell when the thread itself is not running.
+ */
+export function collectPendingBackgroundTasks(
+  pendingBackgroundTasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>,
+  pullRequests: ReadonlyArray<ThreadPullRequestLink> | undefined,
+  activeThreadBusy: boolean,
+): ReadonlyArray<OrchestrationV2PendingBackgroundTask> {
+  if (activeThreadBusy || !pullRequests || pullRequests.length === 0) {
+    return pendingBackgroundTasks;
+  }
+  const seen = new Set(pendingBackgroundTasks.map((task) => task.taskId));
+  const extras: Array<OrchestrationV2PendingBackgroundTask> = [];
+  for (const link of pullRequests) {
+    if (
+      link.watch === undefined ||
+      link.watch.automatic === true ||
+      link.source === "stack-dismissed" ||
+      link.snapshot?.state === "merged" ||
+      link.snapshot?.state === "closed"
+    ) {
+      continue;
+    }
+    const taskId = `${PULL_REQUEST_WATCH_TASK_PREFIX}${link.host.toLowerCase()}/${link.repository.toLowerCase()}#${link.number}`;
+    if (seen.has(taskId)) continue;
+    seen.add(taskId);
+    const waitingForChecks = link.watch.checksPending !== false;
+    const waitingForReview = link.snapshot?.reviewDecision === "review-required";
+    const description = waitingForChecks
+      ? `PR #${link.number} checks`
+      : waitingForReview
+        ? `PR #${link.number} review`
+        : `PR #${link.number}`;
+    extras.push({
+      taskId,
+      kind: "monitor",
+      description,
+      ...(waitingForChecks || waitingForReview ? { awaited: true as const } : {}),
+    });
+  }
+  return extras.length === 0 ? pendingBackgroundTasks : [...pendingBackgroundTasks, ...extras];
+}
+
+function compactBackgroundItemLabel(item: PendingBackgroundWorkItem): string {
+  const prWatchMatch = PULL_REQUEST_WATCH_LABEL_PATTERN.exec(item.label);
+  if (prWatchMatch !== null) {
+    return `PR ${prWatchMatch[1]}`;
+  }
+  return item.label;
+}
+
+function primaryBackgroundWorkItem(
+  items: ReadonlyArray<PendingBackgroundWorkItem>,
+): PendingBackgroundWorkItem | null {
+  const subagent = items.find((item) => item.kind === "subagent");
+  if (subagent !== undefined) return subagent;
+  const prWatch = items.find((item) => isPullRequestWatchTaskId(item.taskId));
+  if (prWatch !== undefined) return prWatch;
+  return items[0] ?? null;
+}
+
+export function backgroundFloatingStatus(input: {
+  readonly presentation: PendingBackgroundWorkPresentation;
+  readonly canOperateThread: boolean;
+  readonly stopping: boolean;
+  readonly onOpen: () => void;
+  readonly onStop: () => void;
+}): Extract<FloatingWorkingStatus, { readonly kind: "background" }> {
+  const { presentation } = input;
+  const primary = primaryBackgroundWorkItem(presentation.items);
+  const primaryLabel = primary !== null ? compactBackgroundItemLabel(primary) : null;
+  const unnamed =
+    primary !== null &&
+    primaryLabel !== null &&
+    (primaryLabel === primary.kind ||
+      (primary.kind === "background_task" && primaryLabel === "background task"));
+  const prefix = presentation.waiting ? "Waiting" : "Running";
+  const extraCount = Math.max(0, presentation.items.length - 1);
+  const label =
+    primary === null || primaryLabel === null || unnamed
+      ? presentation.title
+      : extraCount > 0
+        ? `${prefix} · ${primaryLabel} +${extraCount}`
+        : `${prefix} · ${primaryLabel}`;
+  const icon: "person.2" | "eye" | "terminal" =
+    primary !== null && isPullRequestWatchTaskId(primary.taskId)
+      ? "eye"
+      : presentation.waiting
+        ? "person.2"
+        : "terminal";
+  const accessibilityLabel = `${presentation.title}: ${presentation.items.map((item) => item.label).join(", ")}`;
+  return {
+    kind: "background",
+    label,
+    icon,
+    accessibilityLabel,
+    onPress: input.onOpen,
+    action: {
+      label: input.stopping ? "Stopping..." : "Stop",
+      accessibilityLabel: "Stop background work",
+      disabled: !input.canOperateThread || input.stopping,
+      onPress: input.onStop,
+    },
+  };
+}
+
+/**
+ * Resolves which thread IDs Stop must interrupt for pending background work.
+ * On GOAT 2, `stop_thread` on a `Phase::Idle` parent holds the parent's queue
+ * (`core/actor.rs:7447-7449`) without cascading to running children, so an idle
+ * parent waiting on active children must interrupt every active child thread
+ * AND the parent itself.
+ */
+export function backgroundStopThreadIds(
+  parentThreadId: ThreadId,
+  tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>,
+  activeThreadBusy: boolean,
+): ReadonlyArray<ThreadId> {
+  if (activeThreadBusy || tasks.length === 0) {
+    return [parentThreadId];
+  }
+  const childIds: Array<ThreadId> = [];
+  const seen = new Set<ThreadId>([parentThreadId]);
+  for (const task of tasks) {
+    if (task.kind === "subagent" && task.childThreadId !== undefined) {
+      if (!seen.has(task.childThreadId)) {
+        seen.add(task.childThreadId);
+        childIds.push(task.childThreadId);
+      }
+    }
+  }
+  return [...childIds, parentThreadId];
+}
+
+export async function stopBackgroundWorkTargets<
+  TResult extends { readonly _tag: string },
+>(input: {
+  readonly environmentId: EnvironmentId;
+  readonly parentThreadId: ThreadId;
+  readonly tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
+  readonly activeThreadBusy: boolean;
+  readonly interruptThreadTurn: (target: {
+    readonly environmentId: EnvironmentId;
+    readonly input: { readonly threadId: ThreadId };
+  }) => Promise<TResult>;
+  readonly isInterrupted: (result: TResult) => boolean;
+}): Promise<TResult> {
+  const targetIds = backgroundStopThreadIds(
+    input.parentThreadId,
+    input.tasks,
+    input.activeThreadBusy,
+  );
+  const results = await Promise.all(
+    targetIds.map((threadId) =>
+      input.interruptThreadTurn({
+        environmentId: input.environmentId,
+        input: { threadId },
+      }),
+    ),
+  );
+  const failure = results.find((entry) => entry._tag === "Failure" && !input.isInterrupted(entry));
+  if (failure !== undefined) return failure;
+  return (
+    results[0] ??
+    (await input.interruptThreadTurn({
+      environmentId: input.environmentId,
+      input: { threadId: input.parentThreadId },
+    }))
+  );
+}
+
+export function canFitBackgroundWorkInCapsule(input: {
+  readonly availableWidth: number;
+  readonly showScrollToEnd: boolean;
+  readonly agents: SubagentPillSegment | null;
+  readonly queuedCount: number;
+  readonly devicePreviewCount: number;
+  readonly browserTabCount: number;
+  readonly stopping: boolean;
+  readonly extensionLabel?: string | null;
+}): boolean {
+  const scrollButtonReserve = input.showScrollToEnd ? 44 + 32 : 16;
+  const stopReserve = input.stopping ? 88 : 54;
+  const agentsReserve =
+    input.agents === null ? 0 : 40 + Math.ceil(input.agents.label.length * 7);
+  const queueReserve =
+    input.queuedCount > 0 ? 44 + Math.ceil(`${input.queuedCount} queued`.length * 6.5) : 0;
+  const previewReserve =
+    (input.devicePreviewCount > 0 ? 44 : 0) + (input.browserTabCount > 0 ? 44 : 0);
+  const extensionReserve =
+    input.extensionLabel && input.extensionLabel.length > 0
+      ? Math.min(input.availableWidth * 0.5, 24 + Math.ceil(input.extensionLabel.length * 6.5))
+      : 0;
+  const remaining =
+    input.availableWidth -
+    scrollButtonReserve -
+    stopReserve -
+    agentsReserve -
+    queueReserve -
+    previewReserve -
+    extensionReserve;
+  return remaining >= MIN_CAPSULE_BACKGROUND_LABEL_WIDTH;
+}
+
+/**
+ * Decides whether pending background work rides inside the single floating capsule
+ * or falls back to the separate card when the phone width cannot fit the label.
+ * Guarantees at most one Stop action and prevents stacked status rows.
+ */
+export function resolveComposerBackgroundPlacement(input: {
+  readonly baseStatus: FloatingWorkingStatus | null;
+  readonly suppressed: boolean;
+  readonly pendingBackgroundTasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
+  readonly pullRequests?: ReadonlyArray<ThreadPullRequestLink> | undefined;
+  readonly activeThreadBusy: boolean;
+  readonly canOperateThread: boolean;
+  readonly stopping: boolean;
+  readonly availableWidth: number;
+  readonly showScrollToEnd: boolean;
+  readonly agents: SubagentPillSegment | null;
+  readonly queuedCount: number;
+  readonly devicePreviewCount: number;
+  readonly browserTabCount: number;
+  readonly extensionLabel?: string | null;
+  readonly onOpenBackgroundWork: () => void;
+  readonly onStopBackgroundWork: () => void;
+}): {
+  readonly floatingStatus: FloatingWorkingStatus | null;
+  readonly cardBackgroundTasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
+  readonly effectiveBackgroundTasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
+} {
+  const effectiveBackgroundTasks = collectPendingBackgroundTasks(
+    input.pendingBackgroundTasks,
+    input.pullRequests,
+    input.activeThreadBusy,
+  );
+  const presentation = input.suppressed
+    ? null
+    : presentPendingBackgroundWork(effectiveBackgroundTasks);
+  if (presentation === null) {
+    return {
+      floatingStatus: input.baseStatus,
+      cardBackgroundTasks: [],
+      effectiveBackgroundTasks,
+    };
+  }
+  const canPreemptBase = input.baseStatus === null || input.baseStatus.kind === "extension";
+  if (!canPreemptBase) {
+    return {
+      floatingStatus: input.baseStatus,
+      cardBackgroundTasks: [],
+      effectiveBackgroundTasks,
+    };
+  }
+  const extensionLabel =
+    input.extensionLabel ?? (input.baseStatus?.kind === "extension" ? input.baseStatus.label : null);
+  if (
+    canFitBackgroundWorkInCapsule({
+      availableWidth: input.availableWidth,
+      showScrollToEnd: input.showScrollToEnd,
+      agents: input.agents,
+      queuedCount: input.queuedCount,
+      devicePreviewCount: input.devicePreviewCount,
+      browserTabCount: input.browserTabCount,
+      stopping: input.stopping,
+      extensionLabel,
+    })
+  ) {
+    return {
+      floatingStatus: backgroundFloatingStatus({
+        presentation,
+        canOperateThread: input.canOperateThread,
+        stopping: input.stopping,
+        onOpen: input.onOpenBackgroundWork,
+        onStop: input.onStopBackgroundWork,
+      }),
+      cardBackgroundTasks: [],
+      effectiveBackgroundTasks,
+    };
+  }
+  return {
+    floatingStatus: input.baseStatus,
+    cardBackgroundTasks: effectiveBackgroundTasks,
+    effectiveBackgroundTasks,
+  };
 }
 
 export { connectionFloatingStatus } from "./connection-floating-status";
