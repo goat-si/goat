@@ -1,6 +1,6 @@
 # 41 Host crates (planned split of goat2-host)
 
-State: **in progress**. Owner decision 2026-12-03 evening; plan and lane rules in `docs/lanes/PART_HOT.md` (Fable 5.2 review of `a9bed88c6ae` + public research). As of `origin/goat2` `513b52078b8` (2026-12-04 02:27 KST) 14 crates are real (Waves 0a, 0b, 1a, 1b; `crates/goat2-host/src` down to 454,154 lines) and Wave 1c is in flight. Each row flips to `real` with its merge SHA when that crate lands; until then the code still lives in `crates/goat2-host/src/<module>` and `40_deps.md` describes the real graph. Wave 2 (core, ws, mcp, cli and the crates between them) is designed in `docs/lanes/PART_HOT_W2.md`.
+State: **in progress**. Owner decision 2026-12-03 evening; plan and lane rules in `docs/lanes/PART_HOT.md` (Fable 5.2 review of `a9bed88c6ae` + public research). As of `origin/goat2` `bc8d8e16063` (2026-12-04) 22 crates are real (Waves 0a, 0b, 1a, 1b, 1c; `crates/goat2-host/src` down to 310,692 lines) and the nine Wave 2 crates exist only as empty placeholders (W2-0, `b584cdc8b90`). Each row flips to `real` with its merge SHA when that crate lands; until then the code still lives in `crates/goat2-host/src/<module>` and `40_deps.md` describes the real graph. Wave 2 (core, ws, mcp, cli and the crates between them) is designed in `docs/lanes/PART_HOT_W2.md`.
 
 ## Why
 
@@ -52,17 +52,16 @@ flowchart BT
 | `goat2-host-channels` | 2 | channels | 10.8k | real (1a, `f3edaeec3c8`) |
 | `goat2-host-speech` | 2 | speech | 5.6k | real (1a, `744bd3c00cf`) |
 | `goat2-host-diagnostics` | 2 | diagnostics | 4.7k | real (1a, `2eb4e04a5be`) |
-| `goat2-host-screen` | 2 | screen + cursor | 26k | planned (1c, in flight) |
-| `goat2-host-assets` | 2 | assets + files + html_render (one cycle) | 19k | planned (1c, in flight) |
+| `goat2-host-screen` | 2 | screen + cursor | 26.9k | real (1c, `85a43493ae1`) |
+| `goat2-host-assets` | 2 | assets + files + html_render (one cycle) | 19.3k | real (1c, `8a105da82e6`) |
 | `goat2-host-engines` | 2 | engine (mod, sdk, claude, codex, fake), providers/settings, providers/usage_ledger. `providers/mod.rs` and `engine/acp.rs` (about 8k, `&Host`) stay in the facade until Wave 2 W2-engines | 16.2k | real (1b, `82ec6da6158`) |
 | `goat2-host-worktree` | 2 | worktree minus 5 glue files (restore, cleanup_run, wiring, remove_host, inventory), plus projects/goat_file | 18.1k | real (1b, `5c1e337eef4`) |
 | `goat2-host-memory` | 2 | memory (access, bot_notes, extract, model_manager, receipts, watcher) + bot/notes; glue service, dream, mcp, commands, context, recall, links, peer stays in the facade until Wave 2 W2-memA | 11.5k | real (1c, `43762cd2ba1`) |
-| `goat2-host-search` | 2 | search | - | planned (1c, in flight) |
+| `goat2-host-search` | 2 | search | 7.7k | real (1c, `33063c90ad7`) |
 | `goat2-host-gateway` | 2 | gateway primitives + mcp_servers | 8.2k | real (1b, `45c35aa65fb`) |
-| `goat2-host-cua` | 3 | cua minus desk.rs (-> screen) | 42k | planned (1c, in flight) |
-| `goat2-host-projects` | 3 | projects (-> worktree, assets) | - | planned (1c) |
-| `goat2-host-forge` | 3 | forge (-> worktree, secrets, assets) | - | planned (1c) |
-| `goat2-host-terminal` | 3 | terminal (-> worktree, engines) | - | planned (1c) |
+| `goat2-host-cua` | 3 | cua minus desk.rs (-> screen) | 49k | real (1c, `2db144b54c7`) |
+| `goat2-host-projects` | 3 | projects (-> worktree, assets) | 11.5k | real (1c, `ae18972b82a`) |
+| `goat2-host-forge` | 3 | forge (-> worktree, secrets, assets) | 13k | real (1c, `6801273f8ad`) |
 | `goat2-host` | 6 | facade: core, mcp, ws, cli, bot, control, thread_actions, scheduled_tasks, pen_*, service, server, glue files, 3 bins, `tests/` | src 454k at `513b52078b8`, about 277k after Wave 1c (minus the 177k of the 1c modules) | real |
 | `goat2-host-terminal` | 3 | terminal minus ws.rs (-> engines; terminal/ws.rs, the WebSocket glue, and the tests that need a `Host` stay in the facade) | 5.4k | real (1c, `goat2_hot_1c_terminal`) |
 | `goat2-host` | 6 | facade: core, mcp, ws, cli, bot, control, thread_actions, scheduled_tasks, pen_*, service, server, glue files, 3 bins, `tests/` | about 270k after the split | real |
