@@ -1267,6 +1267,28 @@ dependencies = [
  "goat2-engine-codex",
  "goat2-engine-sdk",
  "goat2-fleet",
+ "goat2-host-api",
+ "goat2-host-assets",
+ "goat2-host-channels",
+ "goat2-host-checkpoint",
+ "goat2-host-cua",
+ "goat2-host-diagnostics",
+ "goat2-host-engines",
+ "goat2-host-forge",
+ "goat2-host-gateway",
+ "goat2-host-kit",
+ "goat2-host-memory",
+ "goat2-host-peer",
+ "goat2-host-projects",
+ "goat2-host-screen",
+ "goat2-host-search",
+ "goat2-host-secrets",
+ "goat2-host-skills",
+ "goat2-host-speech",
+ "goat2-host-store",
+ "goat2-host-terminal",
+ "goat2-host-testkit",
+ "goat2-host-worktree",
  "goat2-memory",
  "goat2-mesh",
  "goat2-sandbox",
@@ -1302,6 +1324,119 @@ dependencies = [
  "windows-sys 0.61.2",
  "zip",
 ]
+
+[[package]]
+name = "goat2-host-api"
+version = "0.0.0"
+
+[[package]]
+name = "goat2-host-assets"
+version = "0.0.0"
+
+[[package]]
+name = "goat2-host-channels"
+version = "0.0.0"
+
+[[package]]
+name = "goat2-host-checkpoint"
+version = "0.0.0"
+
+[[package]]
+name = "goat2-host-cua"
+version = "0.0.0"
+
+[[package]]
+name = "goat2-host-diagnostics"
+version = "0.0.0"
+
+[[package]]
+name = "goat2-host-engines"
+version = "0.0.0"
+
+[[package]]
+name = "goat2-host-forge"
+version = "0.0.0"
+
+[[package]]
+name = "goat2-host-gateway"
+version = "0.0.0"
+
+[[package]]
+name = "goat2-host-kit"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "goat2-contracts",
+ "goat2-fleet",
+ "hmac",
+ "libc",
+ "rand 0.9.5",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "goat2-host-memory"
+version = "0.0.0"
+
+[[package]]
+name = "goat2-host-peer"
+version = "0.0.0"
+
+[[package]]
+name = "goat2-host-projects"
+version = "0.0.0"
+
+[[package]]
+name = "goat2-host-screen"
+version = "0.0.0"
+
+[[package]]
+name = "goat2-host-search"
+version = "0.0.0"
+
+[[package]]
+name = "goat2-host-secrets"
+version = "0.0.0"
+
+[[package]]
+name = "goat2-host-skills"
+version = "0.0.0"
+
+[[package]]
+name = "goat2-host-speech"
+version = "0.0.0"
+
+[[package]]
+name = "goat2-host-store"
+version = "0.0.0"
+
+[[package]]
+name = "goat2-host-terminal"
+version = "0.0.0"
+
+[[package]]
+name = "goat2-host-testkit"
+version = "0.0.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
+name = "goat2-host-worktree"
+version = "0.0.0"
 
 [[package]]
 name = "goat2-memory"

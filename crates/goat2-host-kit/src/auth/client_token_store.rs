@@ -686,7 +686,7 @@ fn create_private_staging_dir(target_path: &Path) -> Result<PathBuf, ClientToken
     #[cfg(not(unix))]
     fs::create_dir(&staging)?;
 
-    if let Err(err) = crate::server::make_staging_private(&staging) {
+    if let Err(err) = crate::staging::make_staging_private(&staging) {
         let _ = fs::remove_dir(&staging);
         return Err(ClientTokenError::Io(err));
     }

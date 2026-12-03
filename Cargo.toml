@@ -1,24 +1,8 @@
 [workspace]
 resolver = "3"
-members = [
-  "crates/goat2-contracts",
-  "crates/goat2-thread-store",
-  "crates/goat2-engine-api",
-  "crates/goat2-engine-codex",
-  "crates/goat2-engine-acp",
-  "crates/goat2-acp-mcp-bridge",
-  "crates/goat2-engine-claude",
-  "crates/goat2-parity",
-  "crates/goat2-host",
-  "crates/goat2-secret-redaction",
-  "crates/goat2-engine-sdk",
-  "crates/goat2-fleet",
-  "crates/goat2-control",
-  "crates/goat2-mesh",
-  "crates/goat2-memory",
-  "crates/goat2-screen-cell",
-  "crates/goat2-sandbox",
-]
+# Flat folders, folder name = crate name (docs/structure/41_host_crates.md). Each crate declares its layer in
+# [package.metadata.goat2]; scripts/check-layers.py (run by pnpm check:ratchets) enforces the order.
+members = ["crates/*"]
 
 [workspace.package]
 edition = "2024"
@@ -26,11 +10,100 @@ rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/goat-si/goat"
 
+# Every internal crate and every external version goat2-host uses, so a PART_HOT lane that moves a module into
+# its goat2-host-* crate writes `<dep>.workspace = true` in its own Cargo.toml only.
 [workspace.dependencies]
+# Internal crates.
+goat2-acp-mcp-bridge = { path = "crates/goat2-acp-mcp-bridge" }
+goat2-contracts = { path = "crates/goat2-contracts" }
+goat2-control = { path = "crates/goat2-control" }
+goat2-engine-acp = { path = "crates/goat2-engine-acp" }
+goat2-engine-api = { path = "crates/goat2-engine-api" }
+goat2-engine-claude = { path = "crates/goat2-engine-claude" }
+goat2-engine-codex = { path = "crates/goat2-engine-codex" }
+goat2-engine-sdk = { path = "crates/goat2-engine-sdk" }
+goat2-fleet = { path = "crates/goat2-fleet" }
+goat2-host = { path = "crates/goat2-host" }
+goat2-memory = { path = "crates/goat2-memory" }
+goat2-mesh = { path = "crates/goat2-mesh" }
+goat2-parity = { path = "crates/goat2-parity" }
+goat2-sandbox = { path = "crates/goat2-sandbox" }
+goat2-screen-cell = { path = "crates/goat2-screen-cell" }
+goat2-secret-redaction = { path = "crates/goat2-secret-redaction" }
+goat2-thread-store = { path = "crates/goat2-thread-store" }
+# goat2-host split (PART_HOT, docs/structure/41_host_crates.md).
+goat2-host-kit = { path = "crates/goat2-host-kit" }
+goat2-host-testkit = { path = "crates/goat2-host-testkit" }
+goat2-host-api = { path = "crates/goat2-host-api" }
+goat2-host-peer = { path = "crates/goat2-host-peer" }
+goat2-host-store = { path = "crates/goat2-host-store" }
+goat2-host-secrets = { path = "crates/goat2-host-secrets" }
+goat2-host-checkpoint = { path = "crates/goat2-host-checkpoint" }
+goat2-host-skills = { path = "crates/goat2-host-skills" }
+goat2-host-channels = { path = "crates/goat2-host-channels" }
+goat2-host-speech = { path = "crates/goat2-host-speech" }
+goat2-host-diagnostics = { path = "crates/goat2-host-diagnostics" }
+goat2-host-screen = { path = "crates/goat2-host-screen" }
+goat2-host-assets = { path = "crates/goat2-host-assets" }
+goat2-host-engines = { path = "crates/goat2-host-engines" }
+goat2-host-worktree = { path = "crates/goat2-host-worktree" }
+goat2-host-memory = { path = "crates/goat2-host-memory" }
+goat2-host-search = { path = "crates/goat2-host-search" }
+goat2-host-gateway = { path = "crates/goat2-host-gateway" }
+goat2-host-cua = { path = "crates/goat2-host-cua" }
+goat2-host-projects = { path = "crates/goat2-host-projects" }
+goat2-host-forge = { path = "crates/goat2-host-forge" }
+goat2-host-terminal = { path = "crates/goat2-host-terminal" }
+# External crates (goat2-host's versions and features).
+async-trait = "0.1"
+axum = { version = "0.8", features = ["ws"] }
+base64 = "0.22.1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# Computer use (lane P3-U): the typed request/result records of goat-cu's cua-driver, the
+# driver's own source of truth, pinned to the release commit of the driver binary the host runs
+# (cua::pin, tag cua-driver-rs-v0.69.0-goat.1). MIT; docs/PROVENANCE.md, docs/structure/40_deps.md.
+cua-driver-contract = { git = "https://github.com/goat-si/goat-cu", rev = "47b4f00f3bf3e1d96591de3e798e971123a42232" }
+futures-util = "0.3"
+hmac = "0.12"
+# Files tab (lane P3-F, PRD part3/files.md decision 2): gitignore matching and folder watching.
+ignore = "0.4"
+jsonschema = { version = "0.63", default-features = false }
+libc = "0.2"
+notify = "8"
+rand = "0.9"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+ring = "0.17"
+rmcp = { version = "3.12", features = ["server", "transport-streamable-http-server", "client", "transport-child-process"] }
+# Thread search index (search.sqlite, lane P5-S): the same SQLite build as goat2-thread-store
+# (FTS5 trigram), and the Unicode tables v1's matcher relies on (NFKD folding, \p{L}/\p{N}/\p{So}).
+rusqlite = { version = "0.40", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha1 = "0.10"
+sha2 = "0.10"
+tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
+# Client side of the remote card links (R-D S10; owner 2026-11-30, docs/structure/40_deps); default features: no TLS.
+tokio-tungstenite = "0.28"
+toml = { version = "1", default-features = false, features = ["parse", "serde"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+unicode-general-category = "1"
+unicode-normalization = "0.1"
+unicode-segmentation = "1"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_Security"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+
+# Code moved out of goat2-host turns pub(crate) items pub (PART_HOT section 6); these lints would then flag
+# signatures that were fine inside one crate. Crates opt in with [lints] workspace = true.
+[workspace.lints.clippy]
+result_unit_err = "allow"
+new_without_default = "allow"
+len_without_is_empty = "allow"
 
 # Dev and test builds carry no debug info (AGENTS.md "Worktrees, disk and caches" section 1). On macOS
 # kache runs dsymutil for every test or bin executable built with any debug info, including

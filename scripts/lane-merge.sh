@@ -129,6 +129,9 @@ for c in changed:
     if c.startswith("apps/engine-helper/") and "goat2-engine-sdk" in pk: hit.add("goat2-engine-sdk")
     if c.startswith("packages/contracts-rs/") and "goat2-contracts" in pk: hit.add("goat2-contracts")
     if c.startswith("crates/") and not owned: unowned = True
+# PART_HOT split (2026-12-03): the goat2-host-* crates hold code moved out of goat2-host and goat2-host re-exports
+# them, so a change in one also tests goat2-host (and so parity, below) until Wave 2 is done.
+if any(n.startswith("goat2-host-") for n in hit) and "goat2-host" in pk: hit.add("goat2-host")
 # goat2-parity drives the built goat2-host binary over the wire (no cargo dependency), so anything goat2-host
 # changes can break it without a compile error: add it whenever goat2-host is touched (owner 2026-11-30, b99b3a1).
 if "goat2-host" in hit and "goat2-parity" in pk: hit.add("goat2-parity")

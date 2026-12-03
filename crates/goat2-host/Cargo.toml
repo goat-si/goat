@@ -7,6 +7,13 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[lints]
+workspace = true
+
+# Facade over the goat2-host-* crates (docs/structure/41_host_crates.md).
+[package.metadata.goat2]
+layer = 6
+
 [lib]
 name = "goat2_host"
 path = "src/lib.rs"
@@ -30,65 +37,87 @@ doc = false
 bench = false
 
 [dependencies]
-goat2-secret-redaction = { path = "../goat2-secret-redaction" }
-goat2-control = { path = "../goat2-control" }
-goat2-contracts = { path = "../goat2-contracts" }
-goat2-engine-api = { path = "../goat2-engine-api" }
-goat2-engine-acp = { path = "../goat2-engine-acp" }
-goat2-engine-claude = { path = "../goat2-engine-claude" }
-goat2-engine-codex = { path = "../goat2-engine-codex" }
-goat2-engine-sdk = { path = "../goat2-engine-sdk" }
-goat2-fleet = { path = "../goat2-fleet" }
-goat2-mesh = { path = "../goat2-mesh" }
-goat2-memory = { path = "../goat2-memory" }
-goat2-sandbox = { path = "../goat2-sandbox" }
-goat2-thread-store = { path = "../goat2-thread-store" }
+goat2-secret-redaction.workspace = true
+goat2-control.workspace = true
+goat2-contracts.workspace = true
+goat2-engine-api.workspace = true
+goat2-engine-acp.workspace = true
+goat2-engine-claude.workspace = true
+goat2-engine-codex.workspace = true
+goat2-engine-sdk.workspace = true
+goat2-fleet.workspace = true
+goat2-mesh.workspace = true
+goat2-memory.workspace = true
+goat2-sandbox.workspace = true
+goat2-thread-store.workspace = true
+# The goat2-host split (PART_HOT): every planned crate, pre-filled by Wave 0a so a lane edits only its own
+# crate's Cargo.toml. Empty crates cost nothing until their lane moves code in.
+goat2-host-kit.workspace = true
+goat2-host-api.workspace = true
+goat2-host-peer.workspace = true
+goat2-host-store.workspace = true
+goat2-host-secrets.workspace = true
+goat2-host-checkpoint.workspace = true
+goat2-host-skills.workspace = true
+goat2-host-channels.workspace = true
+goat2-host-speech.workspace = true
+goat2-host-diagnostics.workspace = true
+goat2-host-screen.workspace = true
+goat2-host-assets.workspace = true
+goat2-host-engines.workspace = true
+goat2-host-worktree.workspace = true
+goat2-host-memory.workspace = true
+goat2-host-search.workspace = true
+goat2-host-gateway.workspace = true
+goat2-host-cua.workspace = true
+goat2-host-projects.workspace = true
+goat2-host-forge.workspace = true
+goat2-host-terminal.workspace = true
 # Client side of the remote card links (R-D S10; owner 2026-11-30, docs/structure/40_deps); default features: no TLS.
-tokio-tungstenite = "0.28"
+tokio-tungstenite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-async-trait = "0.1"
-uuid = { version = "1", features = ["v4"] }
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-rand = "0.9"
-sha2 = "0.10"
-zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
-sha1 = "0.10"
-hmac = "0.12"
-ring = "0.17"
-base64 = "0.22.1"
-url = "2"
-regex = "1"
-toml = { version = "1", default-features = false, features = ["parse", "serde"] }
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-axum = { version = "0.8", features = ["ws"] }
-futures-util = "0.3"
-rmcp = { version = "3.12", features = ["server", "transport-streamable-http-server", "client", "transport-child-process"] }
-# Computer use (lane P3-U): the typed request/result records of goat-cu's cua-driver, the
-# driver's own source of truth, pinned to the release commit of the driver binary the host runs
-# (cua::pin, tag cua-driver-rs-v0.69.0-goat.1). MIT; docs/PROVENANCE.md, docs/structure/40_deps.md.
-cua-driver-contract = { git = "https://github.com/goat-si/goat-cu", rev = "47b4f00f3bf3e1d96591de3e798e971123a42232" }
-unicode-segmentation = "1"
+async-trait.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+rand.workspace = true
+sha2.workspace = true
+zip.workspace = true
+sha1.workspace = true
+hmac.workspace = true
+ring.workspace = true
+base64.workspace = true
+url.workspace = true
+regex.workspace = true
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+axum.workspace = true
+futures-util.workspace = true
+rmcp.workspace = true
+# Computer use (lane P3-U): goat-cu's cua-driver request/result records, pinned in the root Cargo.toml.
+cua-driver-contract.workspace = true
+unicode-segmentation.workspace = true
 # Thread search index (search.sqlite, lane P5-S): the same SQLite build as goat2-thread-store
 # (FTS5 trigram), and the Unicode tables v1's matcher relies on (NFKD folding, \p{L}/\p{N}/\p{So}).
-rusqlite = { version = "0.40", features = ["bundled"] }
-unicode-general-category = "1"
-unicode-normalization = "0.1"
+rusqlite.workspace = true
+unicode-general-category.workspace = true
+unicode-normalization.workspace = true
 # Files tab (lane P3-F, PRD part3/files.md decision 2): gitignore matching and folder watching.
-ignore = "0.4"
-notify = "8"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+ignore.workspace = true
+notify.workspace = true
+reqwest.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_Security"] }
+windows-sys.workspace = true
 
 [dev-dependencies]
+goat2-host-testkit.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
-jsonschema = { version = "0.63", default-features = false }
-tempfile = "3"
+jsonschema.workspace = true
+tempfile.workspace = true

@@ -42,8 +42,8 @@ flowchart BT
 
 | Crate | Layer | Holds (from `goat2-host/src`) | Approx. lines | State |
 |---|---|---|---|---|
-| `goat2-host-kit` | 1 | util, stall, pressure, http_guard + auth, settings, keep_awake | 5.2k | planned (0a) |
-| `goat2-host-testkit` | 1 (dev) | private_tempdir, test_self_exe | small | planned (0a) |
+| `goat2-host-kit` | 1 | util, stall, pressure, http_guard + auth, settings, keep_awake, staging (`make_staging_private`, from server.rs) | 6.7k | real (0a, `goat2_hot_w0a`) |
+| `goat2-host-testkit` | 1 (dev) | private_tempdir, test_self_exe | small | real (0a, `goat2_hot_w0a`) |
 | `goat2-host-api` | 1 | data types of api/commands, envelope, memory_search, Args/enums of api.rs. `WsHost` and `McpHost` stay in the facade | 2.5k | planned (0b) |
 | `goat2-host-peer` | 1 | ws/peer.rs protocol types and constants, OverflowTrigger, PeerRpc*, PeerDialer | - | planned (0b) |
 | `goat2-host-store` | 1 | store/mod.rs (ThreadStore, LaneAStore) | - | planned (0b) |
@@ -72,6 +72,8 @@ Later (next session, after a design review): L4 `goat2-host-ports` (`WsHost`, `M
 
 - Folders stay flat: `crates/goat2-host-<module>`, folder name = crate name, root `members = ["crates/*"]`, every internal path and external version in root `[workspace.dependencies]`. The 16 existing crates do not move.
 - Each crate declares `[package.metadata.goat2] layer = N`. A crate depends (normal, build or dev) only on lower layers; a same-layer dependency must be listed in `same_layer_deps`. `scripts/check-layers.py` (run by `pnpm check:ratchets`) enforces it, plus two ratchets: `crates/goat2-host/src` line count only goes down, and no crate without a layer.
+- The crates that existed before the split are layer 0 (below every host crate) and list their layer-0 dependencies in `same_layer_deps`, except `goat2-host` (6) and `goat2-parity` (7, above the facade it drives over the wire).
+- A moved module's shim in the facade takes the other module-path form, so every moved file is a pure git rename and open lanes' edits follow it: a file module `util.rs` leaves `src/util/mod.rs` (`pub use goat2_host_kit::util::*;`), a folder module `auth/` leaves `src/auth.rs`. Tests that need the facade (a whole `Host`, `server::start`, `logging`, `diagnostics`) stay in that shim file.
 - New behaviour goes into a feature crate; the facade only wires. Feature crates expose non-generic interfaces (`&dyn`, `Arc<dyn>`).
 - Paths `goat2_host::<module>::...` keep working: each moved module's `mod.rs` in the facade re-exports the new crate. Nobody edits `crates/goat2-host/src/lib.rs` during the split.
 - Version stamps (`GOAT2_BUILD_VERSION/COMMIT`, `CARGO_PKG_VERSION` uses) stay in the facade so low crates do not rebuild every commit.

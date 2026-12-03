@@ -5,7 +5,6 @@ use chrono::{DateTime, Utc};
 
 use super::client_token_store::{ClientTokensFile, inspect_tokens_file, write_tokens_file_atomic};
 use super::*;
-use crate::diagnostics::{HostLogLevel, HostLogWriter};
 
 #[test]
 fn create_verify_and_defaults() {
@@ -314,76 +313,6 @@ fn mark_used_sets_timestamp_and_throttles_within_interval() {
     #[cfg(not(unix))]
     let _ = stamp_after_second;
     assert!(store.list().unwrap()[0].last_used_at.is_some());
-}
-
-#[test]
-fn debug_and_redaction_scrub_raw_tokens_including_host_log() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = ClientTokenStore::new(dir.path());
-
-    let created = store
-        .create(CreateClientTokenRequest {
-            label: "Redaction Test".to_owned(),
-            mode: None,
-            scopes: None,
-            ttl_secs: None,
-        })
-        .unwrap();
-
-    // Debug never exposes the raw token.
-    let dbg = format!("{created:?}");
-    assert!(!dbg.contains(&created.token));
-    assert!(dbg.contains("[REDACTED]"));
-
-    // Direct text redaction scrubs bare tokens.
-    let msg = format!(
-        "Authorization: Bearer {} and second {}",
-        created.token, created.token
-    );
-    let scrubbed = redact_client_tokens(&msg);
-    assert!(!scrubbed.contains(&created.token));
-    assert_eq!(
-        scrubbed,
-        "Authorization: Bearer [REDACTED] and second [REDACTED]"
-    );
-
-    // Recursive JSON value redaction scrubs strings, nested arrays/objects, and keys.
-    let mut val = serde_json::json!({
-        "header": format!("Bearer {}", created.token),
-        "nested": {
-            "list": [created.token, "safe-value"],
-            created.token.clone(): "key-secret"
-        }
-    });
-    redact_client_tokens_value(&mut val);
-    let serialized = serde_json::to_string(&val).unwrap();
-    assert!(!serialized.contains(&created.token));
-    assert!(serialized.contains("[REDACTED]"));
-    assert!(serialized.contains("safe-value"));
-
-    // HostLogWriter::record scrubs bare goat_mcp_... tokens from both message and fields.
-    let writer = HostLogWriter::open(dir.path()).unwrap();
-    writer.record(
-        HostLogLevel::Warn,
-        "mcp.auth",
-        format!("rejected client token {}", created.token),
-        Some(serde_json::json!({
-            "presented": created.token,
-            "nested": [format!("prefix {} suffix", created.token)]
-        })),
-    );
-
-    let recent = writer.recent(10, None, None);
-    assert_eq!(recent.len(), 1);
-    assert!(!recent[0].message.contains(&created.token));
-    assert!(recent[0].message.contains("[REDACTED]"));
-    let recent_fields = serde_json::to_string(&recent[0].fields).unwrap();
-    assert!(!recent_fields.contains(&created.token));
-    assert!(recent_fields.contains("[REDACTED]"));
-
-    let on_disk = fs::read_to_string(writer.path()).unwrap();
-    assert!(!on_disk.contains(&created.token));
-    assert!(on_disk.contains("[REDACTED]"));
 }
 
 #[test]

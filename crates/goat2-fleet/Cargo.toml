@@ -16,3 +16,8 @@ libc = "0.2"
 [dev-dependencies]
 serde_json.workspace = true
 tempfile = "3"
+
+# Layer 0: the crates under the goat2-host split (docs/structure/41_host_crates.md, scripts/check-layers.py).
+[package.metadata.goat2]
+layer = 0
+same_layer_deps = ["goat2-contracts"]
