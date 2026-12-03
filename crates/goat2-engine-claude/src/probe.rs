@@ -380,10 +380,15 @@ async fn discover_skills(
         "CLAUDE_CODE_ORGANIZATION_UUID",
         "CLAUDE_CODE_ACCOUNT_UUID",
         "CLAUDE_CODE_OAUTH_TOKEN",
+        "ProgramFiles",
+        "ProgramData",
     ] {
         if let Some(value) = env_value(options, key) {
             discovery.environment.insert(key.to_owned(), value);
         }
+    }
+    if cfg!(windows) {
+        discovery.set_windows_managed_paths();
     }
     tokio::task::spawn_blocking(move || {
         let mut private = Vec::new();

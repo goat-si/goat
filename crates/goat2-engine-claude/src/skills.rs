@@ -60,6 +60,25 @@ impl DiscoveryOptions {
             private_config: true,
         }
     }
+
+    /// Resolve Windows managed locations from the selected launch environment, case-insensitively.
+    pub fn set_windows_managed_paths(&mut self) {
+        let value = |name: &str| {
+            self.environment
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.trim())
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        };
+        let program_data = value("ProgramData");
+        let program_files = value("ProgramFiles");
+        self.managed_settings = program_data
+            .into_iter()
+            .map(|p| p.join("ClaudeCode/managed-settings.json"))
+            .collect();
+        self.managed_dir = program_files.map(|p| p.join("ClaudeCode"));
+    }
 }
 #[derive(Default)]
 struct Budget {
