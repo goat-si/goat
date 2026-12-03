@@ -181,15 +181,26 @@ it("hides the docked stack for an open empty right-panel launcher", async () => 
   state.cards.t = { ...thread_card__example, id: "t", title: "Thread", activeRunId: "r", status: "running", archivedAt: null, fenced: null, machine: null } as never;
   const call = item("t", "r", "call", now, { type: "dynamic_tool", toolName: "goat_screen_run", outputMeta: { screenRun: { targets: [{ kind: "app", label: "Calendar" }] } } });
   state.threads.t = { ...emptyThread("t", null), lines: [line(1, now, { type: "item.completed", runId: "r", engineLocator: null, item: call })] };
-  const snapshot = { state, connection: "open", computerUseState: { emergencyStopped: false } };
-  const client = { setDocumentHidden: () => {}, getSnapshot: () => snapshot, subscribe: () => () => {}, watchThread: () => () => {}, subscribeAgentCursor: () => () => {}, subscribeAgentCursorReset: () => () => {} };
+  let snapshot = { state, connection: "open", computerUseState: { emergencyStopped: false } };
+  const listeners = new Set<() => void>();
+  const client = { setDocumentHidden: () => {}, getSnapshot: () => snapshot, subscribe: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn); }, watchThread: () => () => {}, subscribeAgentCursor: () => () => {}, subscribeAgentCursorReset: () => () => {} };
   const ref = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("t"));
   const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
   try {
     await act(async () => root.render(<HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}><PreviewSessionStack threadId="t" onOpenThread={() => {}} /></HostProvider>));
     expect(container.querySelector("article")).not.toBeNull();
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Pin"]')!.click());
+    state.cards.t = { ...state.cards.t!, activeRunId: null };
+    snapshot = { ...snapshot, state: { ...state } };
+    await act(async () => { for (const listener of listeners) listener(); });
+    expect(container.textContent).toContain("Stopped");
     await act(async () => useRightPanelStore.getState().show(ref));
     expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).activeSurfaceId).toBeNull();
-    expect(container.querySelector("article")).toBeNull();
+    expect(container.querySelector<HTMLElement>("[data-agent-screen-stack-position]")?.hidden).toBe(true);
+    expect(container.querySelector("article")).not.toBeNull();
+    await act(async () => useRightPanelStore.getState().close(ref));
+    expect(container.querySelector<HTMLElement>("[data-agent-screen-stack-position]")?.hidden).toBe(false);
+    expect(container.querySelector('[aria-label="Unpin"]')).not.toBeNull();
+    expect(container.textContent).toContain("Stopped");
   } finally { await act(async () => { useRightPanelStore.getState().close(ref); root.unmount(); }); container.remove(); }
 });

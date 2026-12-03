@@ -105,6 +105,5 @@ export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (thre
     void client.stopComputerUse("Taken over by you");
   };
   const selectedCards = threadId ? cards.filter((card) => card.threadId === threadId) : cards;
-  if (panelOpen || !shown) return null;
-  return <PreviewSessionStackSurface anchorKey={threadId}><PreviewSessionCards threadId={threadId} cards={selectedCards} stopped={stopped} onStop={(card) => { if (client && card.threadId) void client.command({ type: "stop_thread", threadId: card.threadId }); }} onTakeOver={takeOver} onResume={() => { void client?.resumeComputerUse(); }} /></PreviewSessionStackSurface>;
+  return <PreviewSessionStackSurface anchorKey={threadId} dockedHidden={panelOpen || !shown}><PreviewSessionCards threadId={threadId} cards={selectedCards} stopped={stopped} onStop={(card) => { if (client && card.threadId) void client.command({ type: "stop_thread", threadId: card.threadId }); }} onTakeOver={takeOver} onResume={() => { void client?.resumeComputerUse(); }} /></PreviewSessionStackSurface>;
 }
