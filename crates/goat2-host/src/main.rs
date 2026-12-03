@@ -25,6 +25,9 @@ fn main() {
     // Tokio runtime spawn so child engines/terminals can never inherit them.
     goat2_host::secrets::passkeys::capture_and_scrub_passkey_bridge_env();
 
+    // The build stamp the crates below the facade read (PART_HOT_W2 section 3 rule 6).
+    goat2_host::server::stamp_build_info();
+
     // herdr-core runs `goat2-host --terminal-tui <cli> <args>` for a session's terminal UI. It
     // execs the CLI before any host argument parsing, logging, process group or runtime.
     #[cfg(unix)]

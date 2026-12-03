@@ -1,16 +1,23 @@
 //! GOAT 2 host peer protocol: the peer router's protocol constants and wire types, the Pen-proved
 //! caller, its capabilities and roles, the peer stream type, the `/mesh/rpc` wire protocol and peer
-//! dialer abstraction, the closed peer panel-frame deserializer, and the cards overflow trigger,
-//! moved out of goat2-host (PART_HOT Wave 0b, `docs/structure/41_host_crates.md`). goat2-host
-//! re-exports each item at its old path (`goat2_host::ws::peer::*`, `goat2_host::ws::OverflowTrigger`,
-//! `goat2_host::mcp::remote_dispatch::*`).
+//! dialer abstraction, the closed peer panel-frame deserializer, the cards overflow trigger, the peer
+//! gate [access::PeerAccess] with its [access::DrainSource] port, this host's `mesh_hello` and the
+//! peer hello check ([hello]), and the Pen service name, channel and node ([pen]),
+//! moved out of goat2-host (PART_HOT Wave 0b and Wave 2 W2-boot, `docs/structure/41_host_crates.md`).
+//! goat2-host re-exports each item at its old path (`goat2_host::ws::peer::*`,
+//! `goat2_host::ws::OverflowTrigger`, `goat2_host::mcp::remote_dispatch::*`,
+//! `goat2_host::remote_links`, `goat2_host::pen_service`).
 
+pub mod access;
+pub mod hello;
 pub mod overflow;
 pub mod peer;
+pub mod pen;
 pub mod remote_panel;
 pub mod rpc;
 
-// Alias so the moved code keeps its `crate::ws::remote_panel::...` paths unchanged.
+// Alias so the moved code keeps its `crate::ws::remote_panel::...` and `crate::ws::peer::...` paths
+// unchanged.
 mod ws {
-    pub(crate) use crate::remote_panel;
+    pub(crate) use crate::{peer, remote_panel};
 }

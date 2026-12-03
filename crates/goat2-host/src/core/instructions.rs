@@ -336,8 +336,8 @@ struct CatalogGroup {
 
 /// Complete grouped index of GOAT 2's implemented MCP catalog paths. Every entry is filtered at
 /// runtime through `listed` (plus session capability gates for `screen.run` and `code.run`) so
-/// unserved paths are never advertised. Verified by unit test against `src/mcp/registry.json` and
-/// `src/mcp/catalog/*.json`.
+/// unserved paths are never advertised. Verified by unit test against goat2-host-mcp-catalog's
+/// `src/registry.json` and `src/catalog/*.json`.
 const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
     CatalogGroup {
         label: "Core & cells",
@@ -1067,7 +1067,7 @@ mod tests {
     }
 
     fn load_implemented_mcp_catalog_paths() -> BTreeSet<String> {
-        let mcp_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/mcp");
+        let mcp_dir = Path::new(goat2_host_mcp_catalog::CATALOG_DIR);
         let mut files = vec![mcp_dir.join("registry.json")];
         let mut catalog_files: Vec<PathBuf> = std::fs::read_dir(mcp_dir.join("catalog"))
             .expect("read src/mcp/catalog")

@@ -328,9 +328,14 @@ async fn part5_catalog_examples_describe_validate_and_route_to_real_handlers() {
     .await;
     let token = live_token(&env.host, &env.fake, &tid).await;
 
-    let catalog: Vec<Value> =
-        serde_json::from_str(include_str!("../src/mcp/catalog/part5_ops.json"))
-            .expect("valid part5_ops.json");
+    let catalog: Vec<Value> = serde_json::from_str(
+        goat2_host_mcp_catalog::SOURCES
+            .iter()
+            .find(|s| s.name == "catalog/part5_ops.json")
+            .expect("part5_ops.json source")
+            .json,
+    )
+    .expect("valid part5_ops.json");
     assert_eq!(catalog.len(), 6);
 
     let delete_entry = catalog

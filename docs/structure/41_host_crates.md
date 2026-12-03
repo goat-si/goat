@@ -41,10 +41,10 @@ flowchart BT
 
 | Crate | Layer | Holds (from `goat2-host/src`) | Approx. lines | State |
 |---|---|---|---|---|
-| `goat2-host-kit` | 1 | util, stall, pressure, http_guard + auth, settings, keep_awake, staging (`make_staging_private`, from server.rs) | 6.8k | real (0a, `1cfc19032f8`) |
+| `goat2-host-kit` | 1 | util, stall, pressure, http_guard + auth, settings, keep_awake, staging (`make_staging_private`, from server.rs); W2-boot: `build_info` (runtime build stamp, set by the facade's entry points) and `net` (`bind_exclusive`, `PortGuard`, `bound_send_buffer` from server.rs and ws/mod.rs) | 7.0k | real (0a, `1cfc19032f8`; W2-boot) |
 | `goat2-host-testkit` | 1 (dev) | private_tempdir, test_self_exe | small | real (0a, `1cfc19032f8`) |
 | `goat2-host-api` | 1 | data types of api/commands, envelope, memory_search, Args/enums of api.rs, plus `AppImage` (from screen/app_port.rs; `SurfaceResult` holds it). `WsHost`, `McpHost`, `HtmlRenderArgs` (html_render limits) and `HostDiagnosticsArgs` (diagnostics log level) stay in the facade until Wave 2 (goat2-host-ports) | 2.1k | real (0b, `d70b631b4fc`) |
-| `goat2-host-peer` | 1 | ws/peer.rs protocol types and constants, OverflowTrigger, PeerRpc*, PeerDialer (`PeerAccess` and `this_hello` still in the facade: Wave 2 W2-boot) | 1.3k | real (0b, `c36d2fcacdd`) |
+| `goat2-host-peer` | 1 | ws/peer.rs protocol types and constants, OverflowTrigger, PeerRpc*, PeerDialer; W2-boot: `access` (`PeerAccess`, the peer gate, with its `DrainSource` port that `MachineDrainRegistry` implements), `hello` (`this_hello` and the remote_links hello check), `pen` (`SERVICE`, `pen_channel`, `pen_node` from pen_service.rs) | 1.7k | real (0b, `c36d2fcacdd`; W2-boot) |
 | `goat2-host-store` | 1 | store/mod.rs (ThreadStore, LaneAStore) | 1.1k | real (0b, `5b43a4bb28c`) |
 | `goat2-host-secrets` | 2 | secrets | 11.1k | real (1a, `b9f6d8bd22a`) |
 | `goat2-host-checkpoint` | 2 | checkpoint | 8.5k | real (1a, `513b52078b8`) |
@@ -54,6 +54,9 @@ flowchart BT
 | `goat2-host-diagnostics` | 2 | diagnostics | 4.7k | real (1a, `2eb4e04a5be`) |
 | `goat2-host-screen` | 2 | screen + cursor | 26.9k | real (1c, `85a43493ae1`) |
 | `goat2-host-assets` | 2 | assets + files + html_render (one cycle) | 19.3k | real (1c, `8a105da82e6`) |
+| `goat2-host-diagnostics` | 2 | diagnostics, and `HostDiagnostics` (W2-boot; its snapshot reads `build_info`) | 5.3k | real (1a, `2eb4e04a5be`; W2-boot) |
+| `goat2-host-screen` | 2 | screen + cursor | 26k | planned (1c, in flight) |
+| `goat2-host-assets` | 2 | assets + files + html_render (one cycle) | 19k | planned (1c, in flight) |
 | `goat2-host-engines` | 2 | engine (mod, sdk, claude, codex, fake), providers/settings, providers/usage_ledger. `providers/mod.rs` and `engine/acp.rs` (about 8k, `&Host`) stay in the facade until Wave 2 W2-engines | 16.2k | real (1b, `82ec6da6158`) |
 | `goat2-host-worktree` | 2 | worktree minus 5 glue files (restore, cleanup_run, wiring, remove_host, inventory), plus projects/goat_file | 18.1k | real (1b, `5c1e337eef4`) |
 | `goat2-host-memory` | 2 | memory (access, bot_notes, extract, model_manager, receipts, watcher) + bot/notes; glue service, dream, mcp, commands, context, recall, links, peer stays in the facade until Wave 2 W2-memA | 11.5k | real (1c, `43762cd2ba1`) |
@@ -76,6 +79,6 @@ Wave 2 (design in `docs/lanes/PART_HOT_W2.md`): L1 `goat2-host-mcp-catalog`, L2 
 - A moved module's shim in the facade takes the other module-path form, so every moved file is a pure git rename and open lanes' edits follow it: a file module `util.rs` leaves `src/util/mod.rs` (`pub use goat2_host_kit::util::*;`), a folder module `auth/` leaves `src/auth.rs`. Tests that need the facade (a whole `Host`, `server::start`, `logging`, `diagnostics`) stay in that shim file.
 - New behaviour goes into a feature crate; the facade only wires. Feature crates expose non-generic interfaces (`&dyn`, `Arc<dyn>`).
 - Paths `goat2_host::<module>::...` keep working: each moved module's `mod.rs` in the facade re-exports the new crate. Nobody edits `crates/goat2-host/src/lib.rs` during the split.
-- Version stamps (`GOAT2_BUILD_VERSION/COMMIT`, `CARGO_PKG_VERSION` uses) stay in the facade so low crates do not rebuild every commit.
+- Version stamps (`GOAT2_BUILD_VERSION/COMMIT`, `CARGO_PKG_VERSION` uses) stay in the facade so low crates do not rebuild every commit. Crates below the facade read the version from `goat2_host_kit::build_info::version()`, which the facade stamps with `server::version()` in every entry point (`main`, `server::start*`, `server::run_cli`); it is "0.0.0" until then.
 - `goat2-memory` default features are empty; only `goat2-host` turns on `semantic-onnx`.
 - A change in a `goat2-host-*` crate also runs the `goat2-host` and parity gates until Wave 2 is done.
