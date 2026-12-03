@@ -26,6 +26,7 @@ const state = vi.hoisted(() => ({
 vi.mock("react", () => ({
   useCallback: <A>(callback: A) => callback,
   useContext: () => ({ get: () => state.connection }),
+  useEffect: () => undefined,
 }));
 vi.mock("@effect/atom-react", () => ({
   RegistryContext: {},

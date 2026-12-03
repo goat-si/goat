@@ -577,13 +577,57 @@ fn open_blob_no_follow(dir: &Path, name: &str) -> Result<std::fs::File, AssetErr
     Ok(file)
 }
 
-/// An asset file opened symlink-safely with its size, normalized content type, and parsed range.
+/// An asset file opened symlink-safely with its size, normalized content type, strong ETag,
+/// and parsed range.
 struct OpenedAsset {
     file: std::fs::File,
     content_type: String,
+    etag: Option<String>,
     total: u64,
     range: Option<(u64, u64)>,
     enforce_workspace_cap: bool,
+}
+
+/// Strong ETag from an already-opened descriptor (v1 http.ts:268-271 @916b5ccc1b2): the open fd
+/// pins the inode, and size + inode + mtime/ctime identify the bytes so `If-Range` never splices
+/// two versions of a mutated file.
+fn strong_etag_from_metadata(meta: &std::fs::Metadata) -> Option<String> {
+    let size = meta.len();
+    let mtime = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(format!(
+            "\"{:x}-{:x}-{:x}-{:x}-{:x}-{:x}\"",
+            size,
+            meta.ino(),
+            mtime.as_secs(),
+            mtime.subsec_nanos(),
+            meta.ctime(),
+            meta.ctime_nsec()
+        ))
+    }
+    #[cfg(not(unix))]
+    {
+        Some(format!(
+            "\"{:x}-{:x}-{:x}\"",
+            size,
+            mtime.as_secs(),
+            mtime.subsec_nanos()
+        ))
+    }
+}
+
+/// v1 http.ts:279-284: `If-Range` joins bytes from two reads, so it requires an exact strong ETag
+/// match; dates, weak ETags, and stale ETags fall back to the full body (200 OK).
+fn if_range_matches(if_range: Option<&str>, etag: Option<&str>) -> bool {
+    match if_range {
+        None => true,
+        Some(raw) => match etag {
+            Some(tag) => raw.trim() == tag,
+            None => false,
+        },
+    }
 }
 
 const STREAM_CHUNK_SIZE: usize = 64 * 1024;
@@ -1019,7 +1063,12 @@ impl AssetService {
 
     /// Resolve a minted token and open the underlying file (symlink-safely) with parsed range
     /// metadata, reading zero payload bytes.
-    fn open_for_http(&self, token: &str, range: Option<&str>) -> Result<OpenedAsset, AssetError> {
+    fn open_for_http(
+        &self,
+        token: &str,
+        range: Option<&str>,
+        if_range: Option<&str>,
+    ) -> Result<OpenedAsset, AssetError> {
         let source = {
             let claims = self.claims.lock().expect("asset claims");
             let claim = claims.get(token).ok_or(AssetError::NotFound)?;
@@ -1054,12 +1103,20 @@ impl AssetService {
                 (file, "image/png".to_string(), false)
             }
         };
-        let total = file.metadata().map_err(|_| AssetError::NotFound)?.len();
-        match parse_range(range, total) {
+        let meta = file.metadata().map_err(|_| AssetError::NotFound)?;
+        let total = meta.len();
+        let etag = strong_etag_from_metadata(&meta);
+        let effective_range = if if_range_matches(if_range, etag.as_deref()) {
+            range
+        } else {
+            None
+        };
+        match parse_range(effective_range, total) {
             RangeAsk::Unsatisfiable => Err(AssetError::Unsatisfiable(total)),
             RangeAsk::Bytes(start, end) => Ok(OpenedAsset {
                 file,
                 content_type,
+                etag,
                 total,
                 range: Some((start, end)),
                 enforce_workspace_cap,
@@ -1071,6 +1128,7 @@ impl AssetService {
                 Ok(OpenedAsset {
                     file,
                     content_type,
+                    etag,
                     total,
                     range: None,
                     enforce_workspace_cap,
@@ -1085,7 +1143,7 @@ impl AssetService {
     /// paging); a request without a range gets the whole asset.
     pub fn serve_range(&self, token: &str, range: Option<&str>) -> Result<ServedAsset, AssetError> {
         use std::io::{Read, Seek, SeekFrom};
-        let opened = self.open_for_http(token, range)?;
+        let opened = self.open_for_http(token, range, None)?;
         let _slot = WorkspaceRead::take(&self.workspace_reads).ok_or(AssetError::Busy)?;
         let mut file = opened.file;
         let total = opened.total;
@@ -1176,7 +1234,7 @@ fn with_cors(mut response: axum::response::Response) -> axum::response::Response
     headers.insert("access-control-allow-origin", HeaderValue::from_static("*"));
     headers.insert(
         "access-control-expose-headers",
-        HeaderValue::from_static("content-range, accept-ranges, content-length"),
+        HeaderValue::from_static("content-range, accept-ranges, content-length, etag"),
     );
     response
 }
@@ -1198,6 +1256,7 @@ fn refusal(status: axum::http::StatusCode) -> axum::response::Response {
 fn stream_file_range(
     file: tokio::fs::File,
     length: u64,
+    expected_etag: Option<String>,
     #[cfg(test)] test_bytes_read: Arc<std::sync::atomic::AtomicU64>,
 ) -> axum::body::Body {
     use tokio::io::AsyncReadExt;
@@ -1208,19 +1267,33 @@ fn stream_file_range(
     let buf_len = STREAM_CHUNK_SIZE.min(length as usize).max(1);
     let limited = file.take(length);
     let stream = futures_util::stream::try_unfold(
-        (limited, vec![0u8; buf_len]),
-        move |(mut reader, mut buf)| {
+        (limited, vec![0u8; buf_len], expected_etag),
+        move |(mut reader, mut buf, expected_etag)| {
             #[cfg(test)]
             let counter = test_bytes_read.clone();
             async move {
                 let n = reader.read(&mut buf).await?;
                 if n == 0 {
+                    if reader.limit() > 0 {
+                        return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
+                    }
                     Ok::<_, std::io::Error>(None)
                 } else {
+                    // Re-check the open descriptor's strong ETag before emitting the final chunk
+                    // so an in-place modification mid-transfer aborts the stream before
+                    // Content-Length completes instead of letting clients commit mixed bytes.
+                    if reader.limit() == 0
+                        && let Some(expected) = expected_etag.as_deref()
+                    {
+                        let meta = reader.get_ref().metadata().await?;
+                        if strong_etag_from_metadata(&meta).as_deref() != Some(expected) {
+                            return Err(std::io::Error::other("asset modified during read"));
+                        }
+                    }
                     #[cfg(test)]
                     counter.fetch_add(n as u64, std::sync::atomic::Ordering::SeqCst);
                     let chunk = axum::body::Bytes::copy_from_slice(&buf[..n]);
-                    Ok(Some((chunk, (reader, buf))))
+                    Ok(Some((chunk, (reader, buf, expected_etag))))
                 }
             }
         },
@@ -1261,6 +1334,7 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
     fn build_asset_response(
         body: axum::body::Body,
         content_type: &str,
+        etag: Option<&str>,
         total: u64,
         partial: Option<(u64, u64)>,
     ) -> Response {
@@ -1282,6 +1356,13 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
         response
             .headers_mut()
             .insert("accept-ranges", HeaderValue::from_static("bytes"));
+        if let Some(tag) = etag
+            && let Ok(value) = HeaderValue::from_str(tag)
+        {
+            response
+                .headers_mut()
+                .insert(axum::http::header::ETAG, value);
+        }
         for (name, value) in response_headers(content_type) {
             if let Ok(value) = HeaderValue::from_str(&value) {
                 response
@@ -1303,7 +1384,7 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
         );
         headers.insert(
             "access-control-allow-headers",
-            HeaderValue::from_static("range"),
+            HeaderValue::from_static("range, if-range"),
         );
         headers.insert("access-control-max-age", HeaderValue::from_static("600"));
         response
@@ -1325,15 +1406,21 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
             .get(axum::http::header::RANGE)
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
-        let opened =
-            tokio::task::spawn_blocking(move || assets.open_for_http(&token, range.as_deref()))
-                .await;
+        let if_range = headers
+            .get(axum::http::header::IF_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let opened = tokio::task::spawn_blocking(move || {
+            assets.open_for_http(&token, range.as_deref(), if_range.as_deref())
+        })
+        .await;
         match opened {
             Ok(Ok(opened)) => {
                 drop(opened.file);
                 build_asset_response(
                     axum::body::Body::empty(),
                     &opened.content_type,
+                    opened.etag.as_deref(),
                     opened.total,
                     opened.range,
                 )
@@ -1354,11 +1441,16 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
             .get(axum::http::header::RANGE)
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
+        let if_range = headers
+            .get(axum::http::header::IF_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
         #[cfg(test)]
         let test_counter = assets.test_body_bytes_read.clone();
-        let opened =
-            tokio::task::spawn_blocking(move || assets.open_for_http(&token, range.as_deref()))
-                .await;
+        let opened = tokio::task::spawn_blocking(move || {
+            assets.open_for_http(&token, range.as_deref(), if_range.as_deref())
+        })
+        .await;
         match opened {
             Ok(Ok(opened)) => {
                 let (start, length) = match opened.range {
@@ -1372,10 +1464,17 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
                 let body = stream_file_range(
                     file,
                     length,
+                    opened.etag.clone(),
                     #[cfg(test)]
                     test_counter,
                 );
-                build_asset_response(body, &opened.content_type, opened.total, opened.range)
+                build_asset_response(
+                    body,
+                    &opened.content_type,
+                    opened.etag.as_deref(),
+                    opened.total,
+                    opened.range,
+                )
             }
             other => map_open_error(other),
         }
@@ -1997,11 +2096,48 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(r.status(), 206);
+        let ws_etag = r.headers()["etag"].to_str().unwrap().to_owned();
+        assert!(ws_etag.starts_with('"') && ws_etag.ends_with('"'));
         assert_eq!(
             r.bytes().await.unwrap().as_ref(),
             &ws_payload[131_072..=131_199]
         );
         assert_eq!(assets.test_body_bytes_read(), 128);
+
+        // 9b. If-Range matching strong ETag returns 206; weak ETag, date, or stale ETag after file mutation falls back to 200 OK full body.
+        let r = client
+            .get(&full_ws)
+            .header("range", "bytes=10-19")
+            .header("if-range", &ws_etag)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 206);
+        assert_eq!(r.bytes().await.unwrap().as_ref(), &ws_payload[10..=19]);
+
+        let r = client
+            .get(&full_ws)
+            .header("range", "bytes=10-19")
+            .header("if-range", format!("W/{ws_etag}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        assert_eq!(r.bytes().await.unwrap().len(), ws_payload.len());
+
+        // Replace workspace file with a different payload of different length -> stale ETag falls back to 200 OK with new bytes.
+        let ws_updated: Vec<u8> = vec![0xAB; 512];
+        std::fs::write(ws.path().join("clip.webm"), &ws_updated).unwrap();
+        let r = client
+            .get(&full_ws)
+            .header("range", "bytes=10-19")
+            .header("if-range", &ws_etag)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        assert_ne!(r.headers()["etag"].to_str().unwrap(), ws_etag);
+        assert_eq!(r.bytes().await.unwrap().as_ref(), ws_updated.as_slice());
 
         // 10. Symlinked blob is refused (404, never followed).
         #[cfg(unix)]
@@ -2084,5 +2220,53 @@ mod tests {
         assert_eq!(resp.bytes().await.unwrap().as_ref(), png64.as_slice());
 
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn stream_file_range_aborts_if_file_is_modified_in_place_before_final_chunk() {
+        use futures_util::StreamExt;
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mutable.mp4");
+        let total = STREAM_CHUNK_SIZE * 2;
+        std::fs::write(&path, vec![0x11u8; total]).unwrap();
+
+        let std_file = std::fs::File::open(&path).unwrap();
+        let initial_etag = strong_etag_from_metadata(&std_file.metadata().unwrap()).unwrap();
+        let mut stream = stream_file_range(
+            tokio::fs::File::from_std(std_file),
+            total as u64,
+            Some(initial_etag),
+            Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        )
+        .into_data_stream();
+
+        // First 64 KiB chunk streams immediately.
+        let first = stream
+            .next()
+            .await
+            .expect("first chunk")
+            .expect("first chunk ok");
+        assert_eq!(first.len(), STREAM_CHUNK_SIZE);
+
+        // Mutate the file in place (same inode) before the final chunk is emitted.
+        let mut writer = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        writer.write_all(&vec![0x22u8; total + 17]).unwrap();
+        writer.flush().unwrap();
+        drop(writer);
+
+        // Final chunk must fail with an I/O error instead of completing Content-Length with mixed bytes.
+        let mut saw_error = false;
+        while let Some(item) = stream.next().await {
+            if item.is_err() {
+                saw_error = true;
+                break;
+            }
+        }
+        assert!(
+            saw_error,
+            "expected stream_file_range to abort when underlying file changed in place mid-transfer"
+        );
     }
 }

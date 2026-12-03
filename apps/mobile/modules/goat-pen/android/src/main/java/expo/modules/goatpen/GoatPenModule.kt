@@ -15,6 +15,7 @@ import mobile.Mobile
 import org.json.JSONObject
 import penbridge.AccountRoom
 import penbridge.AccountRoomListener
+import penbridge.MediaProxy
 import penbridge.Op
 import penbridge.Pairing
 import penbridge.Penbridge
@@ -63,6 +64,7 @@ class GoatPenModule : Module() {
   private val opens = mutableMapOf<String, Op>()
   private val accountRooms = mutableMapOf<String, AccountRoom>()
   private val sleepIngresses = mutableMapOf<String, SleepIngress>()
+  private var mediaProxy: MediaProxy? = null
   private val readers = Executors.newCachedThreadPool()
   private val ioExecutor = Executors.newCachedThreadPool()
   private val batchScheduler = Executors.newSingleThreadScheduledExecutor()
@@ -82,7 +84,30 @@ class GoatPenModule : Module() {
     val pairings: List<Pairing>,
     val rooms: List<AccountRoom>,
     val ingresses: List<SleepIngress>,
+    val mediaProxy: MediaProxy?,
   )
+  private fun ensureMediaProxy(): MediaProxy {
+    synchronized(lock) {
+      check(!destroyed) { "module destroyed" }
+      mediaProxy?.let { return it }
+    }
+    val created = Penbridge.newMediaProxy()
+    val winner = synchronized(lock) {
+      if (destroyed) {
+        null
+      } else {
+        mediaProxy ?: created.also { mediaProxy = it }
+      }
+    }
+    if (winner == null) {
+      runCatching { created.close() }
+      error("module destroyed")
+    }
+    if (winner !== created) {
+      runCatching { created.close() }
+    }
+    return winner
+  }
   // penbridge.RefusedCode (4401) and penbridge.OverCapCode (4430) start the message of those open failures.
   private fun openCode(e: Exception) = when {
     e.message?.startsWith("ERR_PEN_REFUSED: ") == true -> "ERR_PEN_REFUSED"
@@ -259,7 +284,9 @@ class GoatPenModule : Module() {
           val headersJson = encodeHeaders(options["headers"])
           val sinkPath = normalizeFilePath(options["sinkPath"] as String)
           val maxBytes = (options["maxBytes"] as? Number)?.toLong() ?: 0L
-          val result = op.fetchToSink(target.id, target.node, target.service, method, path, headersJson, sinkPath, maxBytes, target.timeout)
+          val keepPartial = (options["keepPartial"] as? Boolean) ?: false
+          val appendOn206 = (options["appendOn206"] as? Boolean) ?: false
+          val result = op.fetchToSinkResume(target.id, target.node, target.service, method, path, headersJson, sinkPath, maxBytes, target.timeout, keepPartial, appendOn206)
           synchronized(lock) { if (opens[requestId] === op) opens.remove(requestId) }
           promise.resolve(mapOf(
             "status" to result.status(),
@@ -308,6 +335,24 @@ class GoatPenModule : Module() {
         }
         finally { synchronized(lock) { if (opens[requestId] === op) opens.remove(requestId) } }
       }
+    }
+
+    AsyncFunction("registerMediaProxyRoute") { options: Map<String, Any>, promise: Promise ->
+      ioExecutor.execute {
+        try {
+          val target = target(options)
+          val path = options["path"] as String
+          val proxy = ensureMediaProxy()
+          val url = proxy.registerRoute(target.id, target.node, target.service, path)
+          promise.resolve(url)
+        } catch (e: Exception) {
+          promise.reject(openCode(e), e.message, e)
+        }
+      }
+    }
+    AsyncFunction("unregisterMediaProxyRoute") { routeUrl: String ->
+      synchronized(lock) { mediaProxy }?.unregisterRoute(routeUrl)
+      Unit
     }
 
     // Account Room
@@ -574,11 +619,12 @@ class GoatPenModule : Module() {
         opens.values.forEach { it.cancel() }
         opens.clear()
         sendExecutors.clear()
-        val result = DestroyTargets(sockets.values.toList(), pairings.values.toList(), accountRooms.values.toList(), sleepIngresses.values.toList())
+        val result = DestroyTargets(sockets.values.toList(), pairings.values.toList(), accountRooms.values.toList(), sleepIngresses.values.toList(), mediaProxy)
         sockets.clear()
         pairings.clear()
         accountRooms.clear()
         sleepIngresses.clear()
+        mediaProxy = null
         result
       }
       runCatching {
@@ -596,6 +642,7 @@ class GoatPenModule : Module() {
         all.pairings.forEach { runCatching { it.close() } }
         all.rooms.forEach { runCatching { it.stop() } }
         all.ingresses.forEach { runCatching { it.stop() } }
+        all.mediaProxy?.let { runCatching { it.close() } }
       }
       readers.shutdown()
       ioExecutor.shutdown()

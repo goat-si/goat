@@ -91,6 +91,7 @@ public class GoatPenModule: Module {
   private var opens: [String: PenbridgeOp] = [:]
   private var accountRooms: [String: PenbridgeAccountRoom] = [:]
   private var sleepIngresses: [String: PenbridgeSleepIngress] = [:]
+  private var mediaProxy: PenbridgeMediaProxy?
   private var destroyed = false
 
   // Inbound frame coalescing state; only accessed on `batchQueue`.
@@ -125,6 +126,37 @@ public class GoatPenModule: Module {
     if let n = options[key] as? Int { return Int64(n) }
     if let n = options[key] as? NSNumber { return n.int64Value }
     throw failed("missing int64 option \(key)")
+  }
+
+  private func ensureMediaProxy() throws -> PenbridgeMediaProxy {
+    lock.lock()
+    if destroyed {
+      lock.unlock()
+      throw failed("module destroyed")
+    }
+    if let existing = mediaProxy {
+      lock.unlock()
+      return existing
+    }
+    lock.unlock()
+    var error: NSError?
+    guard let created = PenbridgeNewMediaProxy(&error) else {
+      throw error ?? failed("failed to start media proxy")
+    }
+    lock.lock()
+    if destroyed {
+      lock.unlock()
+      try? created.close()
+      throw failed("module destroyed")
+    }
+    if let existing = mediaProxy {
+      lock.unlock()
+      try? created.close()
+      return existing
+    }
+    mediaProxy = created
+    lock.unlock()
+    return created
   }
 
   private func node(_ options: [String: Any]) throws -> (MobileIdentity, MobileNode, String, Int) {
@@ -291,7 +323,9 @@ public class GoatPenModule: Module {
           let method = (options["method"] as? String) ?? "GET"
           let headersJSON = try encodeHeadersJSON(options["headers"])
           let maxBytes = (options["maxBytes"] as? NSNumber)?.int64Value ?? 0
-          let result = try op.fetch(toSink: identity, node: target, service: service, method: method, path: path, headersJSON: headersJSON, sinkPath: normalizeFilePath(rawSinkPath), maxBytes: maxBytes, timeoutMs: timeout)
+          let keepPartial = (options["keepPartial"] as? Bool) ?? false
+          let appendOn206 = (options["appendOn206"] as? Bool) ?? false
+          let result = try op.fetchToSinkResume(identity, node: target, service: service, method: method, path: path, headersJSON: headersJSON, sinkPath: normalizeFilePath(rawSinkPath), maxBytes: maxBytes, timeoutMs: timeout, keepPartial: keepPartial, appendOn206: appendOn206)
           self.lock.lock(); if self.opens[requestId] === op { self.opens.removeValue(forKey: requestId) }; self.lock.unlock()
           let response: [String: Any] = [
             "status": result.status(),
@@ -349,6 +383,29 @@ public class GoatPenModule: Module {
           promise.reject(code, message)
         }
       }
+    }
+
+    AsyncFunction("registerMediaProxyRoute") { (options: [String: Any], promise: Promise) in
+      self.ioQueue.async {
+        do {
+          let (identity, target, service, _) = try self.node(options)
+          guard let path = options["path"] as? String else { throw failed() }
+          let proxy = try self.ensureMediaProxy()
+          var error: NSError?
+          let url = proxy.registerRoute(identity, node: target, service: service, reqPath: path, error: &error)
+          if let error { throw error }
+          promise.resolve(url)
+        } catch {
+          let (code, message) = openFailure(error)
+          promise.reject(code, message)
+        }
+      }
+    }
+    AsyncFunction("unregisterMediaProxyRoute") { (routeUrl: String) in
+      self.lock.lock()
+      let proxy = self.mediaProxy
+      self.lock.unlock()
+      proxy?.unregisterRoute(routeUrl)
     }
 
     // Account Room
@@ -678,6 +735,7 @@ public class GoatPenModule: Module {
       let pairings = Array(self.pairings.values); self.pairings.removeAll()
       let rooms = Array(self.accountRooms.values); self.accountRooms.removeAll()
       let ingresses = Array(self.sleepIngresses.values); self.sleepIngresses.removeAll()
+      let proxy = self.mediaProxy; self.mediaProxy = nil
       self.lock.unlock()
       self.batchQueue.async {
         for work in self.flushWorkById.values { work.cancel() }
@@ -692,6 +750,7 @@ public class GoatPenModule: Module {
         for stream in pairings { try? stream.close() }
         for room in rooms { room.stop() }
         for ingress in ingresses { ingress.stop() }
+        try? proxy?.close()
       }
     }
   }

@@ -31,6 +31,8 @@ const mocks = vi.hoisted(() => {
     { _tag: "None" } as Option.Option<{ readonly target: unknown; readonly httpBaseUrl: string }>;
   const fetchToSink = vi.fn();
   const cancelOpen = vi.fn();
+  const isMediaProxyAvailable = vi.fn();
+  const registerMediaProxyRoute = vi.fn();
   const mintRefresh = vi.fn();
   const getItemAsync = vi.fn();
   const allowedRelays = vi.fn();
@@ -64,6 +66,8 @@ const mocks = vi.hoisted(() => {
     },
     fetchToSink,
     cancelOpen,
+    isMediaProxyAvailable,
+    registerMediaProxyRoute,
     mintRefresh,
     getItemAsync,
     allowedRelays,
@@ -81,6 +85,8 @@ vi.mock("@goat/mobile-pen-native", () => ({
   fetchToSink: mocks.fetchToSink,
   upload: vi.fn(),
   cancelOpen: mocks.cancelOpen,
+  isMediaProxyAvailable: mocks.isMediaProxyAvailable,
+  registerMediaProxyRoute: mocks.registerMediaProxyRoute,
 }));
 
 vi.mock("../../connection/penRelays", () => ({
@@ -362,6 +368,8 @@ beforeEach(() => {
   mocks.allowedRelays.mockReset().mockResolvedValue(["wss://relay.example"]);
   mocks.cancelOpen.mockReset().mockResolvedValue(undefined);
   mocks.fetchToSink.mockReset();
+  mocks.isMediaProxyAvailable.mockReset().mockReturnValue(false);
+  mocks.registerMediaProxyRoute.mockReset();
   mocks.mintRefresh.mockReset();
 
   mocks.mintByResource.set(JSON.stringify([environmentId, imageAttachmentResource]), {
@@ -872,5 +880,148 @@ describe("mobile thread media remount over Pen", () => {
     expect(wsUri).toMatch(/^file:\/\/\/cache\/goat-pen-media-cache\/.+\.png$/);
     expect(mocks.mintRefresh).toHaveBeenCalledTimes(1);
     expect(mocks.fetchToSink).toHaveBeenCalled();
+  });
+
+  it("renders visible images in the thread immediately even while two large Pen video downloads are pending", async () => {
+    const videoResource2 = {
+      _tag: "attachment" as const,
+      attachmentId: "att-vid-2",
+      fileName: "clip2.mp4",
+      mimeType: "video/mp4",
+    };
+    mocks.mintByResource.set(JSON.stringify([environmentId, videoResource2]), {
+      relativeUrl: "/api/assets/tok-vid-2/clip2.mp4",
+      expiresAt: Date.now() + 3_600_000,
+    });
+
+    const videoResolvers = new Map<string, () => void>();
+    mocks.fetchToSink.mockImplementation(async (opts: { sinkPath: string; path: string }) => {
+      if (opts.path.endsWith(".mp4")) {
+        await new Promise<void>((resolve) => {
+          videoResolvers.set(opts.path, () => {
+            mocks.files.set(opts.sinkPath, new Uint8Array([1, 2, 3, 4]));
+            resolve();
+          });
+        });
+        return { status: 200, headers: {}, contentType: "video/mp4", bytesWritten: 4 };
+      }
+      mocks.files.set(opts.sinkPath, new Uint8Array([9, 8, 7, 6]));
+      return { status: 200, headers: {}, contentType: "image/png", bytesWritten: 4 };
+    });
+
+    function VideosBeforeImageHarness() {
+      return (
+        <RegistryContext.Provider value={registry}>
+          <ThreadMediaVisibleContext value={true}>
+            <div>
+              <div data-testid="vid-1">
+                <ThreadMarkdownVideo
+                  source={{
+                    type: "media",
+                    name: "clip.mp4",
+                    mimeType: "video/mp4",
+                    environmentId,
+                    resource: videoAttachmentResource,
+                  }}
+                  environmentId={environmentId}
+                />
+              </div>
+              <div data-testid="vid-2">
+                <ThreadMarkdownVideo
+                  source={{
+                    type: "media",
+                    name: "clip2.mp4",
+                    mimeType: "video/mp4",
+                    environmentId,
+                    resource: videoResource2,
+                  }}
+                  environmentId={environmentId}
+                />
+              </div>
+              <div data-testid="fast-image">
+                <ThreadMarkdownImage
+                  environmentId={environmentId}
+                  resource={markdownImageResource}
+                  alt="Fast Image"
+                  onPressPreview={() => undefined}
+                />
+              </div>
+            </div>
+          </ThreadMediaVisibleContext>
+        </RegistryContext.Provider>
+      );
+    }
+
+    try {
+      await act(async () => root.render(<VideosBeforeImageHarness />));
+
+      // Image MUST render immediately while both videos are still unresolved.
+      await vi.waitFor(() => {
+        expect(
+          container.querySelector('[data-testid="fast-image"] img')?.getAttribute("data-rendered"),
+        ).toBe("true");
+      });
+      expect(videoResolvers.size).toBe(1);
+    } finally {
+      await act(async () => {
+        for (const resolve of videoResolvers.values()) resolve();
+        await Promise.resolve();
+      });
+      await vi.waitFor(() => {
+        for (const resolve of videoResolvers.values()) resolve();
+        expect(
+          container.querySelector('[data-testid="vid-2"] video')?.getAttribute("data-rendered"),
+        ).toBe("true");
+      });
+    }
+  });
+
+  it("streams Pen videos immediately via the loopback Range proxy URL when native proxy is available without full fetchToSink download", async () => {
+    mocks.isMediaProxyAvailable.mockReturnValue(true);
+    mocks.registerMediaProxyRoute.mockResolvedValueOnce(
+      "http://127.0.0.1:51234/m/cap-secret/route-vid-1/clip.mp4",
+    );
+
+    function StreamingVideoHarness() {
+      return (
+        <RegistryContext.Provider value={registry}>
+          <ThreadMediaVisibleContext value={true}>
+            <div data-testid="streaming-video">
+              <ThreadMarkdownVideo
+                source={{
+                  type: "media",
+                  name: "clip.mp4",
+                  mimeType: "video/mp4",
+                  environmentId,
+                  resource: videoAttachmentResource,
+                }}
+                environmentId={environmentId}
+              />
+            </div>
+          </ThreadMediaVisibleContext>
+        </RegistryContext.Provider>
+      );
+    }
+
+    await act(async () => root.render(<StreamingVideoHarness />));
+    await vi.waitFor(() => {
+      const video = container.querySelector('[data-testid="streaming-video"] video');
+      expect(video?.getAttribute("data-rendered")).toBe("true");
+      expect(video?.getAttribute("data-uri")).toBe(
+        "http://127.0.0.1:51234/m/cap-secret/route-vid-1/clip.mp4",
+      );
+    });
+    expect(mocks.fetchToSink).not.toHaveBeenCalled();
+
+    // Unmount and remount: renders immediately from the registered proxy URL without re-registering.
+    await act(async () => root.render(null));
+    await act(async () => root.render(<StreamingVideoHarness />));
+    const remounted = container.querySelector('[data-testid="streaming-video"] video');
+    expect(remounted?.getAttribute("data-rendered")).toBe("true");
+    expect(remounted?.getAttribute("data-uri")).toBe(
+      "http://127.0.0.1:51234/m/cap-secret/route-vid-1/clip.mp4",
+    );
+    expect(mocks.registerMediaProxyRoute).toHaveBeenCalledTimes(1);
+    expect(mocks.fetchToSink).not.toHaveBeenCalled();
   });
 });

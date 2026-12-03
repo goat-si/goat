@@ -1,7 +1,7 @@
 import type { SentImageHandoff } from "../../lib/sentImageHandoff";
 import type { EnvironmentId } from "@goat/contracts";
 import { Image as ExpoImage } from "expo-image";
-import { useMemo, useRef } from "react";
+import { useContext, useMemo, useRef } from "react";
 import { Pressable, View } from "react-native";
 import { useResolveClassNames } from "uniwind";
 
@@ -12,6 +12,7 @@ import { PresentationSource } from "../../components/ui/NativePresentation";
 import { assetImageSource } from "../../lib/assetImageSource";
 import { filePreviewSourceIdentifier } from "../../lib/filePreviewGallery";
 import { useAssetUrl, useRefreshAssetUrl } from "../../state/assets";
+import { ThreadMediaVisibleContext } from "./threadMediaVisibleContext";
 
 export function MessageAttachmentImage(props: {
   readonly environmentId: EnvironmentId;
@@ -38,7 +39,11 @@ export function MessageAttachmentImage(props: {
     environmentId: props.environmentId,
     resource,
   });
-  const uri = useAssetUrl(props.environmentId, resource);
+  const visible = useContext(ThreadMediaVisibleContext);
+  const uri = useAssetUrl(props.environmentId, resource, {
+    priority: visible ? "high" : "low",
+    mediaKind: "image",
+  });
   const refreshAssetUrl = useRefreshAssetUrl(props.environmentId, resource);
   const retriedImage = useRef(false);
   const imageStyle = useResolveClassNames(props.className);

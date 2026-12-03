@@ -12,7 +12,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/goat-si/goat/apps/pen/mobile"
@@ -21,6 +23,7 @@ import (
 const (
 	defaultHTTPTimeoutMs    = 30_000
 	maxHTTPTimeoutMs        = 120_000
+	maxHTTPTransferDuration = 30 * time.Minute
 	defaultMaxResponseBytes = 128 * 1024 * 1024
 	hardMaxResponseBytes    = 256 * 1024 * 1024
 	maxErrorResponseBytes   = 64 * 1024
@@ -160,13 +163,29 @@ func normalizeTimeoutMs(timeoutMs int) (int, error) {
 }
 
 // FetchToSink performs a streaming HTTP/1.1 GET or HEAD over a Pen service stream,
-// writing 2xx response bodies atomically to sinkPath.
+// writing 2xx response bodies atomically to sinkPath. timeoutMs is an idle-progress timeout
+// that resets whenever bytes arrive instead of cutting off slow active transfers.
 func (o *Op) FetchToSink(
 	id *mobile.Identity,
 	node *mobile.Node,
 	service, method, path, headersJSON, sinkPath string,
 	maxBytes int64,
 	timeoutMs int,
+) (*HTTPFetchResult, error) {
+	return o.FetchToSinkResume(id, node, service, method, path, headersJSON, sinkPath, maxBytes, timeoutMs, false, false)
+}
+
+// FetchToSinkResume performs a streaming HTTP/1.1 GET or HEAD over a Pen service stream with
+// idle-progress timeout and optional partial-file retention (`keepPartial`) and HTTP 206 append
+// (`appendOn206`) for Range-based resume.
+func (o *Op) FetchToSinkResume(
+	id *mobile.Identity,
+	node *mobile.Node,
+	service, method, path, headersJSON, sinkPath string,
+	maxBytes int64,
+	timeoutMs int,
+	keepPartial bool,
+	appendOn206 bool,
 ) (*HTTPFetchResult, error) {
 	if id == nil || node == nil {
 		return nil, errors.New("penbridge: identity and node are required")
@@ -197,18 +216,33 @@ func (o *Op) FetchToSink(
 		return nil, fmt.Errorf("penbridge: maxBytes must be 0..%d", hardMaxResponseBytes)
 	}
 
-	v, err := o.run(timeout, func() openResult {
+	idleTimeout := time.Duration(timeout) * time.Millisecond
+	v, err := o.runWithIdleTimeout(timeout, int(maxHTTPTransferDuration/time.Millisecond), func(touch func()) openResult {
 		stream, dialErr := mobile.Dial(id, node, service, timeout)
 		if dialErr != nil {
 			return openResult{err: classifyOpen(dialErr)}
 		}
+		touch()
 		conn := &streamIO{stream: stream}
 		if !o.attach(conn) {
 			return openResult{err: errors.New("cancelled")}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Millisecond)
+		ctx, cancel := context.WithTimeout(context.Background(), maxHTTPTransferDuration)
 		defer cancel()
-		res, fetchErr := fetchToSinkOverStream(ctx, conn, node.NodeID(), method, path, headersJSON, sinkPath, maxBytes)
+		res, fetchErr := fetchToSinkOverStreamCore(
+			ctx,
+			conn,
+			node.NodeID(),
+			method,
+			path,
+			headersJSON,
+			sinkPath,
+			maxBytes,
+			idleTimeout,
+			touch,
+			keepPartial,
+			appendOn206,
+		)
 		if fetchErr != nil {
 			return openResult{err: fetchErr}
 		}
@@ -373,11 +407,188 @@ func watchContextClose(ctx context.Context, closer io.Closer) func() {
 	return func() { close(done) }
 }
 
+type idleWatchdog struct {
+	activity chan struct{}
+	done     chan struct{}
+	timedOut atomic.Bool
+	onTouch  func()
+}
+
+func startIdleWatchdog(ctx context.Context, closer io.Closer, idleTimeout time.Duration, onTouch func()) *idleWatchdog {
+	w := &idleWatchdog{
+		activity: make(chan struct{}, 1),
+		done:     make(chan struct{}),
+		onTouch:  onTouch,
+	}
+	go func() {
+		var timer *time.Timer
+		var timerC <-chan time.Time
+		if idleTimeout > 0 {
+			timer = time.NewTimer(idleTimeout)
+			defer timer.Stop()
+			timerC = timer.C
+		}
+		for {
+			select {
+			case <-ctx.Done():
+				_ = closer.Close()
+				return
+			case <-w.done:
+				return
+			case <-w.activity:
+				if timer != nil {
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
+					timer.Reset(idleTimeout)
+				}
+			case <-timerC:
+				w.timedOut.Store(true)
+				_ = closer.Close()
+				return
+			}
+		}
+	}()
+	return w
+}
+
+func (w *idleWatchdog) Touch() {
+	if w.onTouch != nil {
+		w.onTouch()
+	}
+	select {
+	case w.activity <- struct{}{}:
+	default:
+	}
+}
+
+func (w *idleWatchdog) Stop() {
+	close(w.done)
+}
+
+func (w *idleWatchdog) TimedOut() bool {
+	return w.timedOut.Load()
+}
+
+type progressReader struct {
+	r     io.Reader
+	touch func()
+}
+
+func (p *progressReader) Read(buf []byte) (int, error) {
+	n, err := p.r.Read(buf)
+	if n > 0 && p.touch != nil {
+		p.touch()
+	}
+	return n, err
+}
+
+func isStrongETag(header string) bool {
+	trimmed := strings.TrimSpace(header)
+	if len(trimmed) < 2 || trimmed[0] != '"' || trimmed[len(trimmed)-1] != '"' {
+		return false
+	}
+	return !strings.ContainsAny(trimmed, "\r\n\x00")
+}
+
+func etagSidecarPath(sinkPath string) string {
+	return sinkPath + ".etag"
+}
+
+func writeETagSidecar(sinkPath, etag string) error {
+	dir := filepath.Dir(sinkPath)
+	tmp, err := os.CreateTemp(dir, ".pen-etag-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = tmp.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.WriteString(strings.TrimSpace(etag)); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, etagSidecarPath(sinkPath)); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+func readETagSidecar(sinkPath string) (string, bool) {
+	raw, err := os.ReadFile(etagSidecarPath(sinkPath))
+	if err != nil {
+		return "", false
+	}
+	trimmed := strings.TrimSpace(string(raw))
+	if !isStrongETag(trimmed) {
+		return "", false
+	}
+	return trimmed, true
+}
+
+func parseContentRangeStart(header string) (int64, bool) {
+	trimmed := strings.TrimSpace(header)
+	if len(trimmed) < 6 || !strings.EqualFold(trimmed[:6], "bytes ") {
+		return 0, false
+	}
+	rest := strings.TrimSpace(trimmed[6:])
+	slash := strings.IndexByte(rest, '/')
+	if slash <= 0 {
+		return 0, false
+	}
+	span := strings.TrimSpace(rest[:slash])
+	dash := strings.IndexByte(span, '-')
+	if dash <= 0 {
+		return 0, false
+	}
+	start, err := strconv.ParseInt(strings.TrimSpace(span[:dash]), 10, 64)
+	if err != nil || start < 0 {
+		return 0, false
+	}
+	return start, true
+}
+
 func fetchToSinkOverStream(
 	ctx context.Context,
 	stream io.ReadWriteCloser,
 	host, method, path, headersJSON, sinkPath string,
 	maxBytes int64,
+) (*HTTPFetchResult, error) {
+	return fetchToSinkOverStreamCore(ctx, stream, host, method, path, headersJSON, sinkPath, maxBytes, 0, nil, false, false)
+}
+
+func fetchToSinkOverStreamWithIdle(
+	ctx context.Context,
+	stream io.ReadWriteCloser,
+	host, method, path, headersJSON, sinkPath string,
+	maxBytes int64,
+	idleTimeout time.Duration,
+	keepPartial bool,
+	appendOn206 bool,
+) (*HTTPFetchResult, error) {
+	return fetchToSinkOverStreamCore(ctx, stream, host, method, path, headersJSON, sinkPath, maxBytes, idleTimeout, nil, keepPartial, appendOn206)
+}
+
+func fetchToSinkOverStreamCore(
+	ctx context.Context,
+	stream io.ReadWriteCloser,
+	host, method, path, headersJSON, sinkPath string,
+	maxBytes int64,
+	idleTimeout time.Duration,
+	onTouch func(),
+	keepPartial bool,
+	appendOn206 bool,
 ) (*HTTPFetchResult, error) {
 	defer stream.Close()
 	if method == "" {
@@ -405,8 +616,8 @@ func fetchToSinkOverStream(
 		return nil, fmt.Errorf("penbridge: maxBytes must be 0..%d", hardMaxResponseBytes)
 	}
 
-	stopWatch := watchContextClose(ctx, stream)
-	defer stopWatch()
+	watchdog := startIdleWatchdog(ctx, stream, idleTimeout, onTouch)
+	defer watchdog.Stop()
 
 	req := &http.Request{
 		Method:     method,
@@ -420,6 +631,9 @@ func fetchToSinkOverStream(
 		Close:      true,
 	}
 	if err := req.Write(stream); err != nil {
+		if watchdog.TimedOut() {
+			return nil, errors.New("penbridge: http fetch idle timeout")
+		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, fmt.Errorf("penbridge: http fetch cancelled: %w", ctxErr)
 		}
@@ -427,12 +641,16 @@ func fetchToSinkOverStream(
 	}
 	resp, err := http.ReadResponse(bufio.NewReader(stream), req)
 	if err != nil {
+		if watchdog.TimedOut() {
+			return nil, errors.New("penbridge: http fetch idle timeout")
+		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, fmt.Errorf("penbridge: http fetch cancelled: %w", ctxErr)
 		}
 		return nil, fmt.Errorf("penbridge: http fetch response: %w", err)
 	}
 	defer resp.Body.Close()
+	watchdog.Touch()
 
 	respHeadersJSON, err := encodeResponseHeaders(resp.Header)
 	if err != nil {
@@ -459,14 +677,17 @@ func fetchToSinkOverStream(
 		if limit < errLimit {
 			errLimit = limit
 		}
-		errBody, readErr := io.ReadAll(io.LimitReader(resp.Body, errLimit))
+		errBody, readErr := io.ReadAll(io.LimitReader(&progressReader{r: resp.Body, touch: watchdog.Touch}, errLimit))
 		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			if watchdog.TimedOut() {
+				return nil, errors.New("penbridge: http fetch idle timeout")
+			}
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return nil, fmt.Errorf("penbridge: http fetch cancelled: %w", ctxErr)
 			}
 			return nil, fmt.Errorf("penbridge: http fetch error body: %w", readErr)
 		}
-		if len(errBody) == 0 {
+		if len(errBody) == 0 || appendOn206 {
 			return &HTTPFetchResult{
 				status:       resp.StatusCode,
 				headersJSON:  respHeadersJSON,
@@ -512,6 +733,61 @@ func fetchToSinkOverStream(
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("penbridge: create sink directory: %w", err)
 	}
+
+	bodyReader := &progressReader{r: resp.Body, touch: watchdog.Touch}
+
+	if appendOn206 && resp.StatusCode == http.StatusPartialContent {
+		var existingSize int64
+		if info, statErr := os.Stat(sinkPath); statErr == nil {
+			existingSize = info.Size()
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return nil, fmt.Errorf("penbridge: stat resume sink: %w", statErr)
+		}
+		respETag := strings.TrimSpace(resp.Header.Get("ETag"))
+		savedETag, hasSavedETag := readETagSidecar(sinkPath)
+		if !hasSavedETag || !isStrongETag(respETag) || respETag != savedETag {
+			_ = os.Remove(sinkPath)
+			_ = os.Remove(etagSidecarPath(sinkPath))
+			return nil, errors.New("penbridge: resume validator mismatch")
+		}
+		rangeStart, ok := parseContentRangeStart(resp.Header.Get("Content-Range"))
+		if !ok || rangeStart != existingSize {
+			return nil, fmt.Errorf("penbridge: content-range offset mismatch (got %q, sink size %d)", resp.Header.Get("Content-Range"), existingSize)
+		}
+		remainingLimit := limit - existingSize
+		if remainingLimit < 0 {
+			return nil, fmt.Errorf("penbridge: response exceeds maxBytes limit (%d)", limit)
+		}
+		file, openErr := os.OpenFile(sinkPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if openErr != nil {
+			return nil, fmt.Errorf("penbridge: open resume sink file: %w", openErr)
+		}
+		written, copyErr := io.CopyN(file, bodyReader, remainingLimit+1)
+		closeErr := file.Close()
+		if copyErr != nil && !errors.Is(copyErr, io.EOF) {
+			if watchdog.TimedOut() {
+				return nil, errors.New("penbridge: http fetch idle timeout")
+			}
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, fmt.Errorf("penbridge: http fetch cancelled: %w", ctxErr)
+			}
+			return nil, fmt.Errorf("penbridge: http fetch body: %w", copyErr)
+		}
+		if written > remainingLimit {
+			_ = os.Truncate(sinkPath, existingSize)
+			return nil, fmt.Errorf("penbridge: response exceeds maxBytes limit (%d)", limit)
+		}
+		if closeErr != nil {
+			return nil, fmt.Errorf("penbridge: close resume sink file: %w", closeErr)
+		}
+		return &HTTPFetchResult{
+			status:       resp.StatusCode,
+			headersJSON:  respHeadersJSON,
+			contentType:  contentType,
+			bytesWritten: written,
+		}, nil
+	}
+
 	tmp, err := os.CreateTemp(dir, ".pen-fetch-*")
 	if err != nil {
 		return nil, fmt.Errorf("penbridge: create sink temp file: %w", err)
@@ -525,8 +801,26 @@ func fetchToSinkOverStream(
 		}
 	}()
 
-	written, copyErr := io.CopyN(tmp, resp.Body, limit+1)
+	written, copyErr := io.CopyN(tmp, bodyReader, limit+1)
 	if copyErr != nil && !errors.Is(copyErr, io.EOF) {
+		respETag := strings.TrimSpace(resp.Header.Get("ETag"))
+		if keepPartial && written > 0 && written <= limit && isStrongETag(respETag) {
+			if closeErr := tmp.Close(); closeErr == nil {
+				if renameErr := os.Rename(tmpPath, sinkPath); renameErr == nil {
+					cleanupTmp = false
+					if err := writeETagSidecar(sinkPath, respETag); err != nil {
+						_ = os.Remove(sinkPath)
+						_ = os.Remove(etagSidecarPath(sinkPath))
+					}
+				}
+			}
+		} else if keepPartial {
+			_ = os.Remove(sinkPath)
+			_ = os.Remove(etagSidecarPath(sinkPath))
+		}
+		if watchdog.TimedOut() {
+			return nil, errors.New("penbridge: http fetch idle timeout")
+		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, fmt.Errorf("penbridge: http fetch cancelled: %w", ctxErr)
 		}
@@ -541,6 +835,7 @@ func fetchToSinkOverStream(
 	if err := os.Rename(tmpPath, sinkPath); err != nil {
 		return nil, fmt.Errorf("penbridge: commit sink file: %w", err)
 	}
+	_ = os.Remove(etagSidecarPath(sinkPath))
 	cleanupTmp = false
 
 	return &HTTPFetchResult{

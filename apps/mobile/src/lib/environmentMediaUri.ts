@@ -8,11 +8,13 @@ import * as Option from "effect/Option";
 import { useEffect, useState } from "react";
 
 import {
+  classifyPenMediaKind,
   extractPenRequestPath,
   fetchPenAssetToCache,
   isPenHttpUrl,
   isPenTarget,
-  peekPenAssetCache,
+  peekPenMediaStreamUrl,
+  resolvePenMediaStreamUrl,
 } from "../connection/penHttpTunnel";
 import { appAtomRegistry } from "../state/atom-registry";
 import { environmentSession, usePreparedConnection } from "../state/session";
@@ -90,11 +92,20 @@ export function useEnvironmentMediaUri(
   useEffect(() => {
     if (penTarget === null) return;
     const controller = new AbortController();
-    void fetchPenAssetToCache({
-      target: penTarget,
-      relativeUrl: extractPenRequestPath(url),
-      signal: controller.signal,
-    })
+    const relativeUrl = extractPenRequestPath(url);
+    const load =
+      classifyPenMediaKind(relativeUrl) === "video"
+        ? resolvePenMediaStreamUrl({
+            target: penTarget,
+            relativeUrl,
+            signal: controller.signal,
+          })
+        : fetchPenAssetToCache({
+            target: penTarget,
+            relativeUrl,
+            signal: controller.signal,
+          });
+    void load
       .then((localUri) => {
         if (!controller.signal.aborted) {
           setPenState({ sourceUrl: url, nodeId: penTarget.nodeId, uri: localUri });
@@ -123,7 +134,7 @@ export function useEnvironmentMediaUri(
         ? { uri: penState.uri, reason: penState.reason }
         : { uri: penState.uri };
     }
-    const cachedUri = peekPenAssetCache(penTarget, url);
+    const cachedUri = peekPenMediaStreamUrl(penTarget, url);
     if (cachedUri !== null) {
       return { uri: cachedUri };
     }

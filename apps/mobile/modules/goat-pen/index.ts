@@ -33,6 +33,8 @@ export interface FetchToSinkOptions extends NodeOptions {
   headers?: Record<string, string>;
   sinkPath: string;
   maxBytes?: number;
+  keepPartial?: boolean;
+  appendOn206?: boolean;
 }
 export interface FetchToSinkResult {
   status: number;
@@ -53,6 +55,9 @@ export interface UploadResult {
   headers: Record<string, string>;
   contentType: string;
   body: string;
+}
+export interface MediaProxyRouteOptions extends NodeOptions {
+  path: string;
 }
 export interface SocketMessage { socketId: string; text: string }
 export interface SocketMessages { socketId: string; texts: ReadonlyArray<string> }
@@ -218,6 +223,8 @@ interface NativePen {
   closeSocket(id: string, code: number, reason: string): Promise<void>;
   fetchToSink(options: FetchToSinkOptions): Promise<FetchToSinkResult>;
   upload(options: UploadOptions): Promise<UploadResult>;
+  registerMediaProxyRoute?(options: MediaProxyRouteOptions): Promise<string>;
+  unregisterMediaProxyRoute?(routeUrl: string): Promise<void>;
   subscribeAccountRoom(options: SubscribeAccountRoomOptions): Promise<string>;
   publishAccountRoomPresence(roomId: string, nodeId: string, name: string, online: boolean, relay: string): Promise<void>;
   updateAccountRoomNetworkState(roomId: string, state: AccountRoomNetworkState): Promise<void>;
@@ -497,6 +504,8 @@ export function fetchToSink(options: FetchToSinkOptions): Promise<FetchToSinkRes
       ...options,
       method,
       ...(headers !== undefined ? { headers } : {}),
+      ...(options.keepPartial !== undefined ? { keepPartial: options.keepPartial } : {}),
+      ...(options.appendOn206 !== undefined ? { appendOn206: options.appendOn206 } : {}),
     }),
   );
 }
@@ -533,6 +542,26 @@ export function upload(options: UploadOptions): Promise<UploadResult> {
       ...(headers !== undefined ? { headers } : {}),
     }),
   );
+}
+
+export function isMediaProxyAvailable(): boolean {
+  return typeof native.registerMediaProxyRoute === "function";
+}
+
+export function registerMediaProxyRoute(options: MediaProxyRouteOptions): Promise<string> {
+  checkNode(options);
+  checkHttpPath(options.path);
+  if (typeof native.registerMediaProxyRoute !== "function") {
+    return Promise.reject(new Error("Native Pen media proxy is unavailable in this binary."));
+  }
+  return native.registerMediaProxyRoute(options);
+}
+
+export function unregisterMediaProxyRoute(routeUrl: string): Promise<void> {
+  if (typeof native.unregisterMediaProxyRoute !== "function") {
+    return Promise.resolve();
+  }
+  return native.unregisterMediaProxyRoute(routeUrl);
 }
 
 export function openSocket(options: SocketOptions) {

@@ -22,15 +22,20 @@ import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Hash from "effect/Hash";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { useCallback, useContext } from "react";
+import { useCallback, useContext, useEffect } from "react";
 
 import {
+  classifyPenMediaKind,
   extractPenRequestPath,
   fetchPenAssetToCache,
   isPenHttpUrl,
   isPenTarget,
-  peekPenAssetCache,
+  peekPenMediaStreamUrl,
   PenAssetHttpError,
+  promotePenAssetFetch,
+  resolvePenMediaStreamUrl,
+  type PenHttpPriority,
+  type PenMediaKind,
 } from "../connection/penHttpTunnel";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { projectFaviconDatabaseCache } from "../lib/projectFaviconDatabaseCache";
@@ -134,6 +139,8 @@ class PenAssetFileKey implements Equal.Equal {
     readonly relativeUrl: string,
     readonly sourceAtom: Atom.Atom<unknown> | null,
     readonly resourceKey: string | null,
+    readonly initialPriority: PenHttpPriority = "normal",
+    readonly mediaKind?: PenMediaKind,
   ) {}
   [Equal.symbol](that: unknown): boolean {
     return (
@@ -154,12 +161,24 @@ class PenAssetFileKey implements Equal.Equal {
 const penAssetFileAtom = Atom.family((key: PenAssetFileKey) =>
   Atom.make((get) =>
     Effect.tryPromise({
-      try: (signal) =>
-        fetchPenAssetToCache({
-          target: key.target,
-          relativeUrl: key.relativeUrl,
-          signal,
-        }),
+      try: (signal) => {
+        const isVideo =
+          key.mediaKind === "video" || classifyPenMediaKind(key.relativeUrl) === "video";
+        return isVideo
+          ? resolvePenMediaStreamUrl({
+              target: key.target,
+              relativeUrl: key.relativeUrl,
+              priority: key.initialPriority,
+              signal,
+            })
+          : fetchPenAssetToCache({
+              target: key.target,
+              relativeUrl: key.relativeUrl,
+              priority: key.initialPriority,
+              ...(key.mediaKind !== undefined ? { mediaKind: key.mediaKind } : {}),
+              signal,
+            });
+      },
       catch: (cause) => cause,
     }).pipe(
       Effect.tap(() =>
@@ -257,10 +276,18 @@ async function resolveRefreshedAssetUrl(
       });
     }
     try {
-      const localUri = await fetchPenAssetToCache({
-        target: connection.target,
-        relativeUrl,
-      });
+      const localUri =
+        classifyPenMediaKind(relativeUrl) === "video"
+          ? await resolvePenMediaStreamUrl({
+              target: connection.target,
+              relativeUrl,
+              priority: "high",
+            })
+          : await fetchPenAssetToCache({
+              target: connection.target,
+              relativeUrl,
+              priority: "high",
+            });
       if (options?.registry !== undefined && options.resourceKey !== undefined) {
         penAutoResignMapFor(options.registry).delete(options.resourceKey);
       }
@@ -273,6 +300,11 @@ async function resolveRefreshedAssetUrl(
   return state.url;
 }
 
+export interface AssetUrlLoadOptions {
+  readonly priority?: PenHttpPriority;
+  readonly mediaKind?: PenMediaKind;
+}
+
 /**
  * Pass `revision` for a host file whose bytes can change under the same path; each new
  * revision re-mints the URL so the image reloads.
@@ -281,6 +313,7 @@ export function useAssetUrlState(
   environmentId: EnvironmentId | null,
   resource: AssetResource | null,
   revision?: string | null,
+  options?: AssetUrlLoadOptions,
 ): AssetUrlState {
   const { fileEnvironment, blocked } = useAssetFileAccess(environmentId, resource);
   const preparedConnection = usePreparedConnection(environmentId);
@@ -311,6 +344,13 @@ export function useAssetUrlState(
   const penRelativeUrl = needsPenCache ? safePenRequestPath(derived.url) : null;
   const resourceKey =
     environmentId !== null && resource !== null ? penAssetResourceKey(environmentId, resource) : null;
+  const loadPriority = options?.priority ?? "normal";
+  const loadMediaKind = options?.mediaKind;
+  useEffect(() => {
+    if (penTarget !== null && penRelativeUrl !== null && loadPriority === "high") {
+      promotePenAssetFetch(penTarget, penRelativeUrl, "high");
+    }
+  }, [penTarget, penRelativeUrl, loadPriority]);
   const penAsset = useAtomValue(
     needsPenCache && penTarget !== null && penRelativeUrl !== null
       ? penAssetFileAtom(
@@ -319,6 +359,8 @@ export function useAssetUrlState(
             penRelativeUrl,
             assetQueryAtom === EMPTY_ASSET_URL_ATOM ? null : assetQueryAtom,
             resourceKey,
+            loadPriority,
+            loadMediaKind,
           ),
         )
       : EMPTY_PEN_ASSET_ATOM,
@@ -333,15 +375,16 @@ export function useAssetUrlState(
   if (penAsset._tag === "Failure") {
     return result.waiting ? { _tag: "Loading" } : { _tag: "Failure", reason: "failed" };
   }
-  const cachedUri = peekPenAssetCache(penTarget, penRelativeUrl);
+  const cachedUri = peekPenMediaStreamUrl(penTarget, penRelativeUrl);
   return cachedUri !== null ? { ...derived, url: cachedUri } : { _tag: "Loading" };
 }
 
 export function useAssetUrl(
   environmentId: EnvironmentId | null,
   resource: AssetResource | null,
+  options?: AssetUrlLoadOptions,
 ): string | null {
-  const state = useAssetUrlState(environmentId, resource);
+  const state = useAssetUrlState(environmentId, resource, undefined, options);
   return state._tag === "Success" ? state.url : null;
 }
 

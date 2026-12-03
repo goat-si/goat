@@ -28,6 +28,7 @@ import { useMediaActions } from "../../state/mediaActions";
 import type { MediaActionsSource } from "../../lib/mediaActionsSource";
 import { useAssetUrlState, useRefreshAssetUrl } from "../../state/assets";
 import { WorkspaceMutationIdContext } from "./workspaceMutationIdContext";
+import { ThreadMediaVisibleContext } from "./threadMediaVisibleContext";
 import { filePreviewSourceIdentifier } from "../../lib/filePreviewGallery";
 import { assetImageCacheKey } from "../../lib/assetImageSource";
 import { routedActionsSource, useEnvironmentMediaUri } from "../../lib/environmentMediaUri";
@@ -333,10 +334,12 @@ export function ThreadMarkdownImage(props: {
 }) {
   const withGallery = useFilePreviewGallery();
   const workspaceMutationId = useContext(WorkspaceMutationIdContext);
+  const visible = useContext(ThreadMediaVisibleContext);
   const assetUrl = useAssetUrlState(
     props.environmentId,
     props.resource,
     props.resource._tag === "media-file" ? workspaceMutationId : undefined,
+    { priority: visible ? "high" : "low", mediaKind: "image" },
   );
   const refreshAssetUrl = useRefreshAssetUrl(props.environmentId, props.resource);
   const resourceKey =

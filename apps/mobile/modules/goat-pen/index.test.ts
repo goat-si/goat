@@ -11,6 +11,8 @@ const mock = vi.hoisted(() => ({
   cancelOpen: vi.fn().mockResolvedValue(undefined),
   fetchToSink: vi.fn().mockResolvedValue({ status: 200, headers: { "content-type": "application/octet-stream" }, contentType: "application/octet-stream", bytesWritten: 42 }),
   upload: vi.fn().mockResolvedValue({ status: 200, headers: { "content-type": "application/json" }, contentType: "application/json", body: "{\"ok\":true}" }),
+  registerMediaProxyRoute: vi.fn().mockResolvedValue("http://127.0.0.1:43210/m/tok/rid/clip.mp4") as unknown as ((opts: unknown) => Promise<string>) | undefined,
+  unregisterMediaProxyRoute: vi.fn().mockResolvedValue(undefined) as unknown as ((url: string) => Promise<void>) | undefined,
   allowedRelays: vi.fn().mockResolvedValue(["wss://relay.example"]),
   subscribeAccountRoom: vi.fn().mockResolvedValue("room-1"),
   publishAccountRoomPresence: vi.fn().mockResolvedValue(undefined),
@@ -50,10 +52,17 @@ const mock = vi.hoisted(() => ({
   stopSleepIngress: vi.fn().mockResolvedValue(undefined),
   listeners: new Map<string, (event: unknown) => void>(),
 }));
-vi.mock("expo", () => ({ requireNativeModule: () => ({
-  ...mock,
-  addListener: (name: string, listener: (event: unknown) => void) => { mock.listeners.set(name, listener); return { remove() { mock.listeners.delete(name); } }; },
-}) }));
+vi.mock("expo", () => ({ requireNativeModule: () => {
+  const proxy = {
+    addListener: (name: string, listener: (event: unknown) => void) => { mock.listeners.set(name, listener); return { remove() { mock.listeners.delete(name); } }; },
+  };
+  return new Proxy(proxy, {
+    get(target, prop) {
+      if (prop in target) return (target as Record<PropertyKey, unknown>)[prop];
+      return (mock as Record<PropertyKey, unknown>)[prop];
+    },
+  });
+} }));
 import {
   BACKPRESSURE_CHUNK_BYTES,
   ERR_PEN_OVER_CAP,
@@ -83,6 +92,7 @@ import {
   getPenErrorCloseCode,
   getSocketBackpressure,
   isMachineSocketCapEnforced,
+  isMediaProxyAvailable,
   isPenOverCapError,
   isPenRefusedError,
   newIdentity,
@@ -98,6 +108,7 @@ import {
   postSealedSleepEnvelope,
   publishAccountRoomPresence,
   pullSleepIngressFromRelay,
+  registerMediaProxyRoute,
   registerPushDevice,
   releaseSleepIngressLease,
   restoreSleepIngress,
@@ -113,6 +124,7 @@ import {
   stopSleepIngress,
   sleepIngressAckVersion,
   subscribeAccountRoom,
+  unregisterMediaProxyRoute,
   unregisterPushDevice,
   updateAccountRoomNetworkState,
   upload,
@@ -716,5 +728,60 @@ describe("Pen native wrapper", () => {
 
     await stopSleepIngress(created.handleId);
     expect(mock.stopSleepIngress).toHaveBeenCalledWith(created.handleId);
+  });
+
+  it("validates media proxy route registration and degrades cleanly on older native binaries", async () => {
+    expect(isMediaProxyAvailable()).toBe(true);
+    const url = await registerMediaProxyRoute({
+      noiseKey: KEY32,
+      noisePub: KEY32,
+      requestId: "req-proxy-1",
+      nodeId: "n1",
+      relays: ["wss://relay.example"],
+      service: "goat2",
+      timeoutMs: 15000,
+      path: "/api/assets/tok/clip.mp4",
+    });
+    expect(url).toBe("http://127.0.0.1:43210/m/tok/rid/clip.mp4");
+    await unregisterMediaProxyRoute(url);
+    expect(mock.unregisterMediaProxyRoute).toHaveBeenCalledWith(url);
+
+    expect(() =>
+      registerMediaProxyRoute({
+        noiseKey: KEY32,
+        noisePub: KEY32,
+        requestId: "req-proxy-bad",
+        nodeId: "n1",
+        relays: ["wss://relay.example"],
+        service: "goat2",
+        timeoutMs: 15000,
+        path: "//evil.example/clip.mp4",
+      }),
+    ).toThrow(TypeError);
+
+    // Simulate older native binary lacking registerMediaProxyRoute / unregisterMediaProxyRoute.
+    const savedReg = mock.registerMediaProxyRoute;
+    const savedUnreg = mock.unregisterMediaProxyRoute;
+    mock.registerMediaProxyRoute = undefined;
+    mock.unregisterMediaProxyRoute = undefined;
+    try {
+      expect(isMediaProxyAvailable()).toBe(false);
+      await expect(
+        registerMediaProxyRoute({
+          noiseKey: KEY32,
+          noisePub: KEY32,
+          requestId: "req-proxy-old",
+          nodeId: "n1",
+          relays: ["wss://relay.example"],
+          service: "goat2",
+          timeoutMs: 15000,
+          path: "/api/assets/tok/clip.mp4",
+        }),
+      ).rejects.toThrow("unavailable");
+      await expect(unregisterMediaProxyRoute(url)).resolves.toBeUndefined();
+    } finally {
+      mock.registerMediaProxyRoute = savedReg;
+      mock.unregisterMediaProxyRoute = savedUnreg;
+    }
   });
 });

@@ -26,11 +26,19 @@ export const PullRequestMediaVisibleContext = createContext(true);
 
 export const PullRequestMediaContext = createContext<PullRequestMediaLocation | null>(null);
 
-export function usePullRequestMediaUrl(url: string) {
+export function usePullRequestMediaUrl(
+  url: string,
+  options?: { readonly visible?: boolean; readonly kind?: "image" | "video" | "unknown" },
+) {
   const context = useContext(PullRequestMediaContext);
   const source = useMemo(() => pullRequestMediaSource(url, context), [url, context]);
   const resource = "resource" in source ? (source.resource ?? null) : null;
-  const asset = useAssetUrlState(context?.environmentId ?? null, resource);
+  const asset = useAssetUrlState(context?.environmentId ?? null, resource, undefined, {
+    priority: options?.visible === false ? "low" : "high",
+    ...(options?.kind === "video" || options?.kind === "image"
+      ? { mediaKind: options.kind }
+      : {}),
+  });
   const refresh = useRefreshAssetUrl(context?.environmentId ?? null, resource);
   return {
     uri: asset._tag === "Success" ? asset.url : resource ? null : url,
@@ -47,8 +55,8 @@ export function PullRequestMedia(props: {
   readonly caption?: string;
   readonly compact?: boolean;
 }) {
-  const media = usePullRequestMediaUrl(props.url);
   const visible = useContext(PullRequestMediaVisibleContext);
+  const media = usePullRequestMediaUrl(props.url, { visible, kind: props.kind });
   const context = useContext(PullRequestMediaContext);
   const withGallery = useFilePreviewGallery();
   const [image, setImage] = useState<FilePreviewSource | null>(null);

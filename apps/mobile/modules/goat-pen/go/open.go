@@ -54,9 +54,28 @@ func (o *Op) run(timeoutMs int, dial func() openResult) (any, error) {
 	if timeoutMs <= 0 {
 		timeoutMs = 15000
 	}
+	return o.runWithIdleTimeout(timeoutMs, timeoutMs, func(func()) openResult {
+		return dial()
+	})
+}
+
+func (o *Op) runWithIdleTimeout(idleTimeoutMs int, maxTotalMs int, dial func(touch func()) openResult) (any, error) {
+	if idleTimeoutMs <= 0 {
+		idleTimeoutMs = 15000
+	}
+	if maxTotalMs < idleTimeoutMs {
+		maxTotalMs = idleTimeoutMs
+	}
 	result := make(chan openResult)
+	activity := make(chan struct{}, 1)
+	touch := func() {
+		select {
+		case activity <- struct{}{}:
+		default:
+		}
+	}
 	go func() {
-		r := dial()
+		r := dial(touch)
 		select {
 		case result <- r:
 		case <-o.stopped:
@@ -65,29 +84,52 @@ func (o *Op) run(timeoutMs int, dial func() openResult) (any, error) {
 			}
 		}
 	}()
-	timer := time.NewTimer(time.Duration(timeoutMs) * time.Millisecond)
-	defer timer.Stop()
-	select {
-	case r := <-result:
-		o.mu.Lock()
-		if o.reason != nil {
+	idleDur := time.Duration(idleTimeoutMs) * time.Millisecond
+	idleTimer := time.NewTimer(idleDur)
+	defer idleTimer.Stop()
+	maxTimer := time.NewTimer(time.Duration(maxTotalMs) * time.Millisecond)
+	defer maxTimer.Stop()
+	for {
+		select {
+		case r := <-result:
+			o.mu.Lock()
+			if o.reason != nil {
+				err := o.reason
+				o.mu.Unlock()
+				if r.close != nil {
+					r.close()
+				}
+				return nil, err
+			}
+			o.finished = true
+			o.active = nil
+			o.mu.Unlock()
+			return r.value, r.err
+		case <-activity:
+			if !idleTimer.Stop() {
+				select {
+				case <-idleTimer.C:
+				default:
+				}
+			}
+			idleTimer.Reset(idleDur)
+		case <-idleTimer.C:
+			o.stop(errors.New("penbridge: open idle timeout"))
+			o.mu.Lock()
 			err := o.reason
 			o.mu.Unlock()
-			if r.close != nil {
-				r.close()
-			}
+			return nil, err
+		case <-maxTimer.C:
+			o.stop(errors.New("penbridge: open timeout"))
+			o.mu.Lock()
+			err := o.reason
+			o.mu.Unlock()
+			return nil, err
+		case <-o.stopped:
+			o.mu.Lock()
+			err := o.reason
+			o.mu.Unlock()
 			return nil, err
 		}
-		o.finished = true
-		o.active = nil
-		o.mu.Unlock()
-		return r.value, r.err
-	case <-timer.C:
-		o.stop(errors.New("penbridge: open timeout"))
-	case <-o.stopped:
 	}
-	o.mu.Lock()
-	err := o.reason
-	o.mu.Unlock()
-	return nil, err
 }

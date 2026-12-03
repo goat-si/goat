@@ -9,6 +9,9 @@ const mocks = vi.hoisted(() => ({
   fetchToSink: vi.fn(),
   upload: vi.fn(),
   cancelOpen: vi.fn(),
+  isMediaProxyAvailable: vi.fn(),
+  registerMediaProxyRoute: vi.fn(),
+  unregisterMediaProxyRoute: vi.fn(),
   files: new Map<string, Uint8Array>(),
   deletedFiles: [] as string[],
   presentations: new Map<string, { readonly connection: { readonly phase: string } }>(),
@@ -24,6 +27,9 @@ vi.mock("@goat/mobile-pen-native", () => ({
   fetchToSink: mocks.fetchToSink,
   upload: mocks.upload,
   cancelOpen: mocks.cancelOpen,
+  isMediaProxyAvailable: mocks.isMediaProxyAvailable,
+  registerMediaProxyRoute: mocks.registerMediaProxyRoute,
+  unregisterMediaProxyRoute: mocks.unregisterMediaProxyRoute,
 }));
 
 vi.mock("./penRelays", () => ({
@@ -70,6 +76,20 @@ vi.mock("expo-file-system", () => {
     async bytes(): Promise<Uint8Array> {
       return mocks.files.get(this.uri) ?? new Uint8Array();
     }
+    write(content: Uint8Array | string): void {
+      const bytes = typeof content === "string" ? new TextEncoder().encode(content) : new Uint8Array(content);
+      mocks.files.set(this.uri, bytes);
+    }
+    async move(destination: File | Directory): Promise<void> {
+      const targetUri =
+        destination instanceof Directory
+          ? `${destination.uri}/${this.name}`
+          : destination.uri;
+      const data = mocks.files.get(this.uri);
+      if (data === undefined) throw new Error("Source file does not exist");
+      mocks.files.delete(this.uri);
+      mocks.files.set(targetUri, data);
+    }
     delete(): void {
       mocks.deletedFiles.push(this.uri);
       mocks.files.delete(this.uri);
@@ -110,8 +130,12 @@ import {
   isPenHttpUrl,
   isPenTarget,
   MAX_PEN_HTTP_CONCURRENCY,
+  MAX_PEN_HTTP_VIDEO_CONCURRENCY,
+  peekPenMediaStreamUrl,
   penAwareFetch,
+  promotePenAssetFetch,
   resetPenMediaCacheForTests,
+  resolvePenMediaStreamUrl,
   setPenHttpTunnelEnabled,
   setPenMediaCacheLimitsForTests,
   uploadPenBody,
@@ -138,6 +162,9 @@ beforeEach(() => {
   mocks.fetchToSink.mockReset();
   mocks.upload.mockReset();
   mocks.cancelOpen.mockReset().mockResolvedValue(undefined);
+  mocks.isMediaProxyAvailable.mockReset().mockReturnValue(false);
+  mocks.registerMediaProxyRoute.mockReset();
+  mocks.unregisterMediaProxyRoute.mockReset().mockResolvedValue(undefined);
   mocks.files.clear();
   mocks.deletedFiles.length = 0;
   mocks.presentations.clear();
@@ -612,5 +639,401 @@ describe("penHttpTunnel", () => {
     expect(mocks.files.has(orphanPartUri)).toBe(false);
     expect(mocks.deletedFiles).toContain(orphanPartUri);
     expect(mocks.files.has(validCachedUri)).toBe(true);
+  });
+
+  it("B1: reserves a fast slot so large in-flight videos never block images or previews", async () => {
+    expect(MAX_PEN_HTTP_VIDEO_CONCURRENCY).toBe(1);
+    const startedPaths: string[] = [];
+    const videoResolvers = new Map<string, () => void>();
+
+    mocks.fetchToSink.mockImplementation(async (opts: { path: string; sinkPath: string }) => {
+      startedPaths.push(opts.path);
+      if (opts.path.endsWith(".mp4")) {
+        await new Promise<void>((resolve) => {
+          videoResolvers.set(opts.path, () => {
+            mocks.files.set(opts.sinkPath, new Uint8Array(10));
+            resolve();
+          });
+        });
+        return { status: 200, headers: {}, contentType: "video/mp4", bytesWritten: 10 };
+      }
+      mocks.files.set(opts.sinkPath, new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
+      return { status: 200, headers: {}, contentType: "image/png", bytesWritten: 4 };
+    });
+
+    // Queue two large videos first; video lane cap (1) must hold v2 back so slot 2 stays open for images.
+    const v1 = fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/tok-v1/big1.mp4" });
+    const v2 = fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/tok-v2/big2.mp4" });
+    try {
+      await vi.waitFor(() => expect(startedPaths).toEqual(["/api/assets/tok-v1/big1.mp4"]));
+
+      // Image arrives while both videos are still unresolved -> must complete IMMEDIATELY!
+      const imageUri = await fetchPenAssetToCache({
+        target: penTarget,
+        relativeUrl: "/api/assets/tok-img/preview.png",
+      });
+      expect(imageUri).toMatch(/^file:\/\/\/cache\/goat-pen-media-cache\/[0-9a-f]+\.png$/);
+      expect(videoResolvers.has("/api/assets/tok-v2/big2.mp4")).toBe(false);
+
+      // Finish videos cleanly.
+      videoResolvers.get("/api/assets/tok-v1/big1.mp4")?.();
+      await v1;
+      await vi.waitFor(() => expect(videoResolvers.has("/api/assets/tok-v2/big2.mp4")).toBe(true));
+      videoResolvers.get("/api/assets/tok-v2/big2.mp4")?.();
+      await v2;
+    } finally {
+      for (const resolve of videoResolvers.values()) resolve();
+      await Promise.allSettled([v1, v2]);
+    }
+  });
+
+  it("B2: prioritizes visible (high-priority) media and supports dynamic promotion over offscreen media", async () => {
+    const startedPaths: string[] = [];
+    const resolvers: Array<() => void> = [];
+
+    mocks.fetchToSink.mockImplementation(async (opts: { path: string; sinkPath: string }) => {
+      startedPaths.push(opts.path);
+      await new Promise<void>((resolve) => {
+        resolvers.push(() => {
+          mocks.files.set(opts.sinkPath, new Uint8Array([1, 2, 3, 4]));
+          resolve();
+        });
+      });
+      return { status: 200, headers: {}, contentType: "image/png", bytesWritten: 4 };
+    });
+
+    // Occupy both HTTP tunnel slots.
+    const active1 = fetchPenToSink({ target: penTarget, path: "/api/assets/a1/1.png", sinkPath: "file:///cache/1.png" });
+    const active2 = fetchPenToSink({ target: penTarget, path: "/api/assets/a2/2.png", sinkPath: "file:///cache/2.png" });
+    let offscreen1!: Promise<string>;
+    let offscreen2!: Promise<string>;
+    let visible!: Promise<string>;
+    try {
+      await vi.waitFor(() => expect(startedPaths).toEqual(["/api/assets/a1/1.png", "/api/assets/a2/2.png"]));
+
+      // Queue two offscreen images, then a visible image, then promote offscreen2 as if scrolled into view.
+      offscreen1 = fetchPenAssetToCache({
+        target: penTarget,
+        relativeUrl: "/api/assets/off1/offscreen1.png",
+        priority: "low",
+      });
+      offscreen2 = fetchPenAssetToCache({
+        target: penTarget,
+        relativeUrl: "/api/assets/off2/offscreen2.png",
+        priority: "low",
+      });
+      visible = fetchPenAssetToCache({
+        target: penTarget,
+        relativeUrl: "/api/assets/vis/visible.png",
+        priority: "high",
+      });
+      // Wait for queued waiters to register before promoting offscreen2.
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      promotePenAssetFetch(penTarget, "/api/assets/off2/offscreen2.png", "high");
+
+      // Release slot 1 -> offscreen2 (promoted to high, earlier seq) or visible (high) starts before offscreen1 (low).
+      resolvers.shift()?.();
+      await vi.waitFor(() => expect(startedPaths).toHaveLength(3));
+      expect(startedPaths[2]).toBe("/api/assets/off2/offscreen2.png");
+
+      // Release slot 2 -> visible (high) starts next, still ahead of offscreen1 (low).
+      resolvers.shift()?.();
+      await vi.waitFor(() => expect(startedPaths).toHaveLength(4));
+      expect(startedPaths[3]).toBe("/api/assets/vis/visible.png");
+
+      // Release remaining -> offscreen1 starts last.
+      resolvers.shift()?.();
+      await vi.waitFor(() => expect(startedPaths).toHaveLength(5));
+      expect(startedPaths[4]).toBe("/api/assets/off1/offscreen1.png");
+    } finally {
+      while (resolvers.length > 0) {
+        resolvers.shift()?.();
+        await Promise.resolve();
+      }
+      await Promise.allSettled([active1, active2, offscreen1, offscreen2, visible]);
+    }
+  });
+
+  it("C1: keeps image and video caches separate so large videos never evict cached images", async () => {
+    setPenMediaCacheLimitsForTests({
+      maxEntries: 2,
+      maxBytes: 10,
+      video: { maxEntries: 2, maxBytes: 20 },
+    });
+
+    mocks.fetchToSink.mockImplementation(async (opts: { path: string; sinkPath: string }) => {
+      const isVideo = opts.path.endsWith(".mp4");
+      const size = isVideo ? 10 : 4;
+      mocks.files.set(opts.sinkPath, new Uint8Array(size));
+      return {
+        status: 200,
+        headers: {},
+        contentType: isVideo ? "video/mp4" : "image/png",
+        bytesWritten: size,
+      };
+    });
+
+    const imgA = await fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/t1/a.png" });
+    const imgB = await fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/t2/b.png" });
+    const vid1 = await fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/t3/v1.mp4" });
+    const vid2 = await fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/t4/v2.mp4" });
+    const vid3 = await fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/t5/v3.mp4" });
+
+    // Video cache evicted vid1 to stay within video limits, while BOTH images remain cached and untouched.
+    expect(mocks.files.has(vid1)).toBe(false);
+    expect(mocks.files.has(vid2)).toBe(true);
+    expect(mocks.files.has(vid3)).toBe(true);
+    expect(mocks.files.has(imgA)).toBe(true);
+    expect(mocks.files.has(imgB)).toBe(true);
+
+    // Re-fetching images hits disk cache with 0 network calls.
+    const callsBefore = mocks.fetchToSink.mock.calls.length;
+    expect(await fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/t1/a.png" })).toBe(imgA);
+    expect(await fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/t2/b.png" })).toBe(imgB);
+    expect(mocks.fetchToSink).toHaveBeenCalledTimes(callsBefore);
+  });
+
+  it("D3: resumes an interrupted partial download via HTTP Range 206 + strong ETag If-Range instead of restarting from byte 0", async () => {
+    const fullBytes = new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    const strongETag = '"vid-v1-strong"';
+    let attempt = 0;
+
+    mocks.fetchToSink.mockImplementation(
+      async (opts: { sinkPath: string; headers?: Record<string, string>; appendOn206?: boolean }) => {
+        attempt += 1;
+        if (attempt === 1) {
+          // Simulate native Go writing partial 4 bytes + strong ETag sidecar before relay drop.
+          mocks.files.set(opts.sinkPath, fullBytes.slice(0, 4));
+          mocks.files.set(`${opts.sinkPath}.etag`, new TextEncoder().encode(strongETag));
+          throw new Error("penbridge: http fetch body: unexpected EOF");
+        }
+        expect(opts.headers?.Range).toBe("bytes=4-");
+        expect(opts.headers?.["If-Range"]).toBe(strongETag);
+        if (opts.appendOn206) {
+          const prev = mocks.files.get(opts.sinkPath) ?? new Uint8Array();
+          const merged = new Uint8Array(prev.byteLength + 6);
+          merged.set(prev, 0);
+          merged.set(fullBytes.slice(4), prev.byteLength);
+          mocks.files.set(opts.sinkPath, merged);
+        } else {
+          mocks.files.set(opts.sinkPath, fullBytes.slice(4));
+        }
+        return {
+          status: 206,
+          headers: {
+            etag: strongETag,
+            "content-range": "bytes 4-9/10",
+            "content-length": "6",
+            "accept-ranges": "bytes",
+          },
+          contentType: "video/mp4",
+          bytesWritten: 6,
+        };
+      },
+    );
+
+    const uri = await fetchPenAssetToCache({
+      target: penTarget,
+      relativeUrl: "/api/assets/tok-resume/clip.mp4",
+    });
+    expect(attempt).toBe(2);
+    expect(uri).toMatch(/^file:\/\/\/cache\/goat-pen-media-cache\/videos\/[0-9a-f]+\.mp4$/);
+    expect(mocks.files.get(uri)).toEqual(fullBytes);
+  });
+
+  it("D4: recovers cleanly from HTTP 416 Range Not Satisfiable by resetting partial file and retrying from byte 0", async () => {
+    const fullBytes = new Uint8Array([10, 20, 30, 40]);
+    const strongETag = '"shrunk-v1"';
+    let attempt = 0;
+    mocks.fetchToSink.mockImplementation(
+      async (opts: { sinkPath: string; headers?: Record<string, string> }) => {
+        attempt += 1;
+        if (attempt === 1) {
+          mocks.files.set(opts.sinkPath, new Uint8Array([1, 2, 3, 4, 5, 6]));
+          mocks.files.set(`${opts.sinkPath}.etag`, new TextEncoder().encode(strongETag));
+          throw new Error("penbridge: http fetch idle timeout");
+        }
+        if (attempt === 2) {
+          expect(opts.headers?.Range).toBe("bytes=6-");
+          expect(opts.headers?.["If-Range"]).toBe(strongETag);
+          return {
+            status: 416,
+            headers: { "content-range": "bytes */4" },
+            contentType: "text/plain",
+            bytesWritten: 0,
+          };
+        }
+        expect(opts.headers?.Range).toBeUndefined();
+        expect(opts.headers?.["If-Range"]).toBeUndefined();
+        mocks.files.set(opts.sinkPath, fullBytes);
+        return {
+          status: 200,
+          headers: { "content-length": "4", etag: '"shrunk-v2"' },
+          contentType: "video/mp4",
+          bytesWritten: 4,
+        };
+      },
+    );
+
+    const uri = await fetchPenAssetToCache({
+      target: penTarget,
+      relativeUrl: "/api/assets/tok-416/shrunk.mp4",
+    });
+    expect(attempt).toBe(3);
+    expect(mocks.files.get(uri)).toEqual(fullBytes);
+  });
+
+  it("D5 (P1 validator safety): never splices bytes without a strong ETag or when the file mutates mid-download", async () => {
+    const v1Bytes = new Uint8Array([1, 1, 1, 1, 1, 1, 1, 1]);
+    const v2Bytes = new Uint8Array([2, 2, 2, 2, 2, 2, 2, 2]);
+    let attempt = 0;
+
+    // 1. File mutates mid-download: server ignores Range due to If-Range mismatch and returns 200 OK full v2.
+    mocks.fetchToSink.mockImplementation(
+      async (opts: { sinkPath: string; headers?: Record<string, string> }) => {
+        attempt += 1;
+        if (attempt === 1) {
+          mocks.files.set(opts.sinkPath, v1Bytes.slice(0, 4));
+          mocks.files.set(`${opts.sinkPath}.etag`, new TextEncoder().encode('"v1"'));
+          throw new Error("penbridge: http fetch body: unexpected EOF");
+        }
+        expect(opts.headers?.Range).toBe("bytes=4-");
+        expect(opts.headers?.["If-Range"]).toBe('"v1"');
+        mocks.files.set(opts.sinkPath, v2Bytes);
+        return {
+          status: 200,
+          headers: { etag: '"v2"', "content-length": "8" },
+          contentType: "video/mp4",
+          bytesWritten: 8,
+        };
+      },
+    );
+    const mutatedUri = await fetchPenAssetToCache({
+      target: penTarget,
+      relativeUrl: "/api/assets/tok-mutated/clip.mp4",
+    });
+    expect(attempt).toBe(2);
+    expect(mocks.files.get(mutatedUri)).toEqual(v2Bytes);
+
+    // 2. Partial file without a strong ETag validator is discarded (never sends bare Range).
+    let noEtagAttempts = 0;
+    mocks.fetchToSink.mockImplementation(
+      async (opts: { sinkPath: string; headers?: Record<string, string> }) => {
+        noEtagAttempts += 1;
+        if (noEtagAttempts === 1) {
+          mocks.files.set(opts.sinkPath, v1Bytes.slice(0, 4));
+          // Weak ETag sidecar (or absent) must NOT authorize resume.
+          mocks.files.set(`${opts.sinkPath}.etag`, new TextEncoder().encode('W/"weak"'));
+          throw new Error("penbridge: http fetch body: unexpected EOF");
+        }
+        expect(opts.headers?.Range).toBeUndefined();
+        expect(opts.headers?.["If-Range"]).toBeUndefined();
+        mocks.files.set(opts.sinkPath, v2Bytes);
+        return { status: 200, headers: { "content-length": "8" }, contentType: "video/mp4", bytesWritten: 8 };
+      },
+    );
+    await expect(
+      fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/tok-no-etag/clip.mp4" }),
+    ).rejects.toThrow("unexpected EOF");
+    const retryUri = await fetchPenAssetToCache({
+      target: penTarget,
+      relativeUrl: "/api/assets/tok-no-etag/clip.mp4",
+    });
+    expect(noEtagAttempts).toBe(2);
+    expect(mocks.files.get(retryUri)).toEqual(v2Bytes);
+  });
+
+  it("A1: resolves Pen videos to a loopback HTTP Range proxy URL immediately without full upfront download", async () => {
+    mocks.isMediaProxyAvailable.mockReturnValue(true);
+    mocks.registerMediaProxyRoute.mockResolvedValueOnce(
+      "http://127.0.0.1:49152/m/secret-token/route-1/clip.mp4",
+    );
+
+    const streamUrl = await resolvePenMediaStreamUrl({
+      target: penTarget,
+      relativeUrl: "/api/assets/tok-stream-1/clip.mp4",
+    });
+    expect(streamUrl).toBe("http://127.0.0.1:49152/m/secret-token/route-1/clip.mp4");
+    expect(mocks.fetchToSink).not.toHaveBeenCalled();
+    expect(peekPenMediaStreamUrl(penTarget, "/api/assets/tok-stream-1/clip.mp4")).toBe(streamUrl);
+
+    // Repeat call for the exact same token path reuses the registered proxy URL.
+    expect(
+      await resolvePenMediaStreamUrl({
+        target: penTarget,
+        relativeUrl: "/api/assets/tok-stream-1/clip.mp4",
+      }),
+    ).toBe(streamUrl);
+    expect(mocks.registerMediaProxyRoute).toHaveBeenCalledTimes(1);
+
+    // A re-minted token registers a fresh proxy route instead of reusing the expired token route.
+    mocks.registerMediaProxyRoute.mockResolvedValueOnce(
+      "http://127.0.0.1:49152/m/secret-token/route-2/clip.mp4",
+    );
+    const refreshedUrl = await resolvePenMediaStreamUrl({
+      target: penTarget,
+      relativeUrl: "/api/assets/tok-stream-2/clip.mp4",
+    });
+    expect(refreshedUrl).toBe("http://127.0.0.1:49152/m/secret-token/route-2/clip.mp4");
+    expect(mocks.registerMediaProxyRoute).toHaveBeenCalledTimes(2);
+    expect(mocks.fetchToSink).not.toHaveBeenCalled();
+  });
+
+  it("Compat: falls back cleanly when running on an older native binary without media proxy or appendOn206 support", async () => {
+    // 1. Old native binary without media proxy -> falls back to fetchPenAssetToCache without crashing.
+    mocks.isMediaProxyAvailable.mockReturnValue(false);
+    mocks.fetchToSink.mockImplementationOnce(async (opts: { sinkPath: string }) => {
+      mocks.files.set(opts.sinkPath, new Uint8Array([1, 2, 3, 4]));
+      return { status: 200, headers: {}, contentType: "video/mp4", bytesWritten: 4 };
+    });
+    const fallbackUri = await resolvePenMediaStreamUrl({
+      target: penTarget,
+      relativeUrl: "/api/assets/tok-old-bin/clip.mp4",
+    });
+    expect(fallbackUri).toMatch(/^file:\/\/\/cache\/goat-pen-media-cache\/videos\/[0-9a-f]+\.mp4$/);
+    expect(mocks.registerMediaProxyRoute).not.toHaveBeenCalled();
+
+    // 2. Old native binary that ignores appendOn206 and overwrites sinkPath with only the 206 tail:
+    // fetchPenAssetToCache detects size mismatch (6 !== 10), discards partial, and restarts cleanly from byte 0.
+    const fullBytes = new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    const strongETag = '"old-bin-v1"';
+    let attempt = 0;
+    mocks.fetchToSink.mockImplementation(
+      async (opts: { sinkPath: string; headers?: Record<string, string> }) => {
+        attempt += 1;
+        if (attempt === 1) {
+          mocks.files.set(opts.sinkPath, fullBytes.slice(0, 4));
+          mocks.files.set(`${opts.sinkPath}.etag`, new TextEncoder().encode(strongETag));
+          throw new Error("penbridge: http fetch body: unexpected EOF");
+        }
+        if (attempt === 2) {
+          expect(opts.headers?.Range).toBe("bytes=4-");
+          expect(opts.headers?.["If-Range"]).toBe(strongETag);
+          // Old native binary overwrites sinkPath with ONLY the 6 tail bytes (ignores appendOn206).
+          mocks.files.set(opts.sinkPath, fullBytes.slice(4));
+          return {
+            status: 206,
+            headers: { etag: strongETag, "content-range": "bytes 4-9/10", "content-length": "6" },
+            contentType: "video/mp4",
+            bytesWritten: 6,
+          };
+        }
+        expect(opts.headers?.Range).toBeUndefined();
+        mocks.files.set(opts.sinkPath, fullBytes);
+        return {
+          status: 200,
+          headers: { etag: strongETag, "content-length": "10" },
+          contentType: "video/mp4",
+          bytesWritten: 10,
+        };
+      },
+    );
+
+    const recoveredUri = await fetchPenAssetToCache({
+      target: penTarget,
+      relativeUrl: "/api/assets/tok-old-append/clip.mp4",
+    });
+    expect(attempt).toBe(3);
+    expect(mocks.files.get(recoveredUri)).toEqual(fullBytes);
   });
 });
