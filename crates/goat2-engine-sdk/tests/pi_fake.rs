@@ -1617,6 +1617,8 @@ async fn probe_catalog_lists_pi_commands_and_skills_for_the_machine_and_a_folder
     assert_eq!(
         probe
             .slash_commands
+            .as_ref()
+            .unwrap()
             .iter()
             .map(|c| c.name.as_str())
             .collect::<Vec<_>>(),
