@@ -5,6 +5,7 @@
 import { type EnvironmentId, OrchestrationProjectShell, type ProjectId, type ProviderInstanceId, type RepositoryIdentity, type ScopedProjectRef, type ScopedThreadRef, type ServerConfig, ThreadId } from "@goat/contracts";
 import * as Schema from "effect/Schema";
 import { findThreadCard, threadKey } from "../../../host/threadIdentity.ts";
+import { effectiveThreadCwd } from "../../../host/threadCwd.ts";
 import type { EnvironmentProject, EnvironmentThread, EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import { GOAT2_SCRATCH_ROOT, listedProjects, useListedProjects } from "../goat2/newThreadDraft";
 import { parseScopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
@@ -117,7 +118,7 @@ export function useProjects(): ReadonlyArray<EnvironmentProject> {
       ...decodePaletteProject({
         id,
         title: folder || "Thread",
-        workspaceRoot: card.engine.cwd || "/",
+        workspaceRoot: card.workspace?.root || effectiveThreadCwd(card) || "/",
         defaultModelSelection: null,
         scripts: [],
         createdAt: SYNTHETIC_REMOTE_PROJECT_EPOCH,
