@@ -5,7 +5,7 @@ import { COLORS, SHAPES } from "@goat2/bot-face";
 import type { BotFace as Face } from "@goat2/contracts-rs";
 import { V1BotFaceAt } from "@v1/surfaces";
 import * as P from "../paper/parts.tsx";
-import { plannedProps } from "../planned/Planned.tsx";
+import { hiddenProps } from "../planned/Planned.tsx";
 import { useClient } from "../host/HostProvider.tsx";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { DEFAULT_SELECTION, ModelChip, defaultSelection, selectionToSend, startableSelection, type Selection } from "../providers/ModelChip.tsx";
@@ -47,7 +47,7 @@ export function NewBotDialog({ onClose, onCreated, initial }: { onClose: () => v
       <P.NewBotBackdrop root={{ "data-backdrop": "", onClick: (e) => { if (e.target === e.currentTarget) onClose(); } }}>
         <P.NewBotDialog
           preview={<V1BotFaceAt shape={face.shape} color={face.color} main={false} size={120} place="header" state="idle" />}
-          shuffle={btn("Shuffle", shuffle)} upload={plannedProps("bot-settings")} close={btn("Close", onClose)}
+          shuffle={btn("Shuffle", shuffle)} upload={hiddenProps("bot-photo")} close={btn("Close", onClose)}
           nameInput={<input autoFocus aria-label="Name" value={name} onChange={(e) => setName(e.target.value)} style={input} />}
           purposeInput={<textarea aria-label="What it does" rows={2} value={purpose} onChange={(e) => setPurpose(e.target.value)} style={{ ...input, resize: "none" }} />}
           modelPicker={<ModelChip variant="field" selection={selection ?? DEFAULT_SELECTION} onChange={(next) => { setPickedSelection(next); setError(null); }} label={name.trim() || "New bot"} locked={null} />}

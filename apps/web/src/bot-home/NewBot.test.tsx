@@ -139,6 +139,25 @@ afterEach(() => {
 });
 
 describe("NewBotDialog multi-provider model picker", () => {
+  it("hides the unavailable photo upload from assistive technology and keyboard focus", () => {
+    const { port } = makePort(multiProviderEntries());
+    const { client } = makeClient();
+    const host = render(
+      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+        <ProvidersProvider port={port}>
+          <NewBotDialog onClose={vi.fn()} onCreated={vi.fn()} />
+        </ProvidersProvider>
+      </HostProvider>,
+    );
+
+    const upload = host.querySelector('[data-goat2-hidden-control="bot-photo"]');
+    expect(upload).not.toBeNull();
+    expect(upload?.getAttribute("aria-hidden")).toBe("true");
+    expect(upload?.getAttribute("tabindex")).toBe("-1");
+    expect(upload?.hasAttribute("data-planned")).toBe(false);
+    expect(upload?.hasAttribute("aria-disabled")).toBe(false);
+  });
+
   it("renders ModelChip with the default model and updates when providerEntries arrives after mount", () => {
     const entries = multiProviderEntries().map((e) =>
       e.instanceId === "codex"

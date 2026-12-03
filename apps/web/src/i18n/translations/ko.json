@@ -1,4 +1,10 @@
 {
+  "split.open": "스레드 분할",
+  "split.search": "스레드 검색",
+  "split.empty": "일치하는 스레드가 없습니다",
+  "split.close": "분할 스레드 닫기",
+  "split.full": "전체 스레드 열기",
+  "split.unavailable": "이 스레드를 사용할 수 없습니다.",
   "previewSessions.inControl": "일시 중지됨, 직접 제어 중",
   "previewSessions.title": "화면의 에이전트",
   "previewSessions.working": "작업 중",

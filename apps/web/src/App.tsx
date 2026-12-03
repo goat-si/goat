@@ -11,7 +11,7 @@ import { useComposerDock } from "./requests/useDock.tsx";
 import { botRows, workerThreads, type BotRowData } from "./host/store.ts";
 import { threadKey } from "./host/threadIdentity.ts";
 import type { ThreadCard, TurnItem } from "./host/wire.ts";
-import { plannedProps } from "./planned/Planned.tsx";
+import { hiddenProps, plannedProps } from "./planned/Planned.tsx";
 import { addToRail, moveRailItem, removeFromRail, resetRailPrefs, setRailItemShown, useUi, type UiStore } from "./ui-state/uiState.ts";
 import { useResponsiveSidebar } from "./ui-state/useNarrowViewport.ts";
 import { bindUiHistory } from "./ui-state/history.ts";
@@ -35,6 +35,8 @@ import { FaceGallery, type RenderFace } from "@goat2/bot-face";
 import { ThreadMode } from "./threads/ThreadMode.tsx";
 import { QueuedMessages } from "./threads/QueuedMessages.tsx";
 import { WorkerPanel } from "./bot-home/WorkerPanel.tsx";
+import { SplitThreadDialog } from "./bot-home/SplitThreadDialog.tsx";
+import { SplitThreadPane } from "./bot-home/SplitThreadPane.tsx";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
 import { collapseV1CapabilityContextForDraft, connectAppearanceHost, connectSnoozeSettings, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, openThreadPullRequestsList, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
 import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
@@ -196,6 +198,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const [railSearch, setRailSearch] = useState(false);
   const railMoreRef = useRef<HTMLDivElement>(null);
   const [newBot, setNewBot] = useState(scene === "2PU-1");
+  const [splitDialog, setSplitDialog] = useState(false);
   const [botDiffThreadId, setBotDiffThreadId] = useState<string | null>(null);
   const botDiffPanel = useThreadRightPanel(botDiffThreadId);
   const openPalette = useCallback(() => openCommandPalette(), []);
@@ -208,6 +211,13 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const responsiveRightPanel = useResponsiveSidebar(ui.panelOpen, toggleDesktopRightPanel);
   const toggleBotRightPanel = responsiveRightPanel.toggle;
   const closeRightPanelOverlay = responsiveRightPanel.closeOverlay;
+  const splitThreadId = ui.splitThreadId;
+  const splitPanelOpen = ui.panelOpen;
+  const openSplitOverlay = responsiveRightPanel.openOverlay;
+  // ratchet-allow react-effect-hooks -- restores/opens the narrow split overlay only when selection, openness or viewport changes.
+  useEffect(() => {
+    if (splitThreadId && splitPanelOpen) openSplitOverlay();
+  }, [splitThreadId, splitPanelOpen, openSplitOverlay]);
   const modeHasSidebar = ui.mode !== "inbox" && ui.mode !== "usage" && ui.mode !== "routines";
   useEffect(() => {
     if (ui.mode !== "bots") closeRightPanelOverlay();
@@ -300,7 +310,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   );
   const botTopBar = renderTopBar(
     bot ? <P.TopTitle face={<Face bot={bot} size={20} live />} name={bot.name} button={{}} /> : null,
-    <P.TopActions split={plannedProps("multiplexer")} share={plannedProps("share")} stamp={stamp}
+    <P.TopActions split={btn(webT("split.open"), () => setSplitDialog(true))} share={hiddenProps("share")} stamp={stamp}
       panel={btn(webT("nav.toggleRightPanel"), toggleBotRightPanel, { "aria-pressed": responsiveRightPanel.effectiveOpen, "data-active": responsiveRightPanel.effectiveOpen })} />,
   );
 
@@ -642,7 +652,9 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       )
     : null;
   const botRightPanelContent = bot && responsiveRightPanel.effectiveOpen
-    ? (ui.panelThreadId
+    ? (ui.splitThreadId
+        ? <SplitThreadPane threadId={ui.splitThreadId} cards={hostState.cards} onClose={() => { setUi({ splitThreadId: null, panelOpen: false }); responsiveRightPanel.closeOverlay(); }} onOpen={(id) => { responsiveRightPanel.closeOverlay(); setUi({ mode: "threads", threadId: id, splitThreadId: null, panelOpen: false }); }} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} />
+        : ui.panelThreadId
         ? <WorkerPanel threadId={ui.panelThreadId} onBack={() => setUi({ panelThreadId: null })} onOpen={() => { responsiveRightPanel.closeOverlay(); setUi((s) => ({ mode: "threads", threadId: s.panelThreadId, panelThreadId: null })); }} />
         : bot.threadId && botDiffThreadId === bot.threadId && botDiffPanel.open
           ? <V1Boundary style={{ display: "flex", flexDirection: "column", height: "100%" }}><button type="button" onClick={() => setBotDiffThreadId(null)}>Back to overview</button><V1ThreadRightPanel threadId={bot.threadId} cwd={bot.card?.engine.cwd ?? null} container={null} /></V1Boundary>
@@ -681,7 +693,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     </>
   ) : botRightPanelContent;
   const mainArea = bot
-    ? <P.Main chat={<BotChat key={bot.botId} bot={bot} onOpenTask={(id) => { setUi({ panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onShowTurnDiff={() => { setBotDiffThreadId(bot.threadId); setUi({ panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} />} panel={botRightPanel} />
+    ? <P.Main chat={<BotChat key={bot.botId} bot={bot} onOpenTask={(id) => { setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onShowTurnDiff={() => { setBotDiffThreadId(bot.threadId); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} />} panel={botRightPanel} />
     : <P.Main chat={<Disconnected />} panel={null} />;
 
   const projectsUnavailableRef = useRef(projectsUnavailable);
@@ -800,6 +812,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     screen = (
       <>
         <P.Frame top={botTopBar} rail={rail} sidebar={sidebar} main={mainArea} />
+        {splitDialog && <SplitThreadDialog cards={hostState.cards} currentThreadId={bot?.threadId ?? null} onClose={() => setSplitDialog(false)} onSelect={(id) => { setSplitDialog(false); setBotDiffThreadId(null); setUi({ splitThreadId: id, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); }} />}
         {newBot && <Suspense fallback={<RouteSuspenseFallback />}><NewBotDialog onClose={() => setNewBot(false)} onCreated={(botId) => { setNewBot(false); setUi({ mode: "bots", botId, panelThreadId: null }); }}
           initial={scene === "2PU-1" ? { name: "Reviewer", purpose: "Reviews every PR before merge and asks me when unsure.", face: { shape: "squircle", color: "goat", goat: true } } : undefined} /></Suspense>}
       </>
@@ -971,7 +984,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
   const [queueOpen, setQueueOpen] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [modelPickerNonce, setModelPickerNonce] = useState(0);
-  useEffect(() => subscribeModelPickerToggle(() => { setModelPickerNonce((n) => n + 1); return true; }), []);
+  useEffect(() => subscribeModelPickerToggle(() => { if (document.activeElement?.closest("[data-split-thread-pane]")) return false; setModelPickerNonce((n) => n + 1); return true; }), []);
   const timelinePrompts = useMemo(() => {
     if (!view) return [];
     const out: string[] = [];
