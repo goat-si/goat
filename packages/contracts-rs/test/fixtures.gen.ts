@@ -5600,7 +5600,8 @@ export const host_frame__providers = {
         ],
         "status": "ready",
         "version": "2.1.4"
-      }
+      },
+      "showInteractionModeToggle": false
     }
   ],
   "subId": "s",
@@ -5785,7 +5786,8 @@ export const host_frame__providers_handoff = {
         ],
         "status": "ready",
         "version": "2.1.4"
-      }
+      },
+      "showInteractionModeToggle": false
     }
   ],
   "subId": "s",
@@ -11972,7 +11974,8 @@ export const server_provider_entry__codex = {
     ],
     "status": "ready",
     "version": "2.1.4"
-  }
+  },
+  "showInteractionModeToggle": false
 } satisfies ServerProviderEntry;
 
 export const server_provider_entry__codex_configured = {
@@ -12157,7 +12160,8 @@ export const server_provider_entry__codex_configured = {
     ],
     "status": "ready",
     "version": "2.1.4"
-  }
+  },
+  "showInteractionModeToggle": false
 } satisfies ServerProviderEntry;
 
 export const server_provider_entry__codex_signing_in = {
@@ -12349,7 +12353,8 @@ export const server_provider_entry__codex_signing_in = {
     ],
     "status": "ready",
     "version": "2.1.4"
-  }
+  },
+  "showInteractionModeToggle": false
 } satisfies ServerProviderEntry;
 
 export const server_provider_entry__usage = {
@@ -12528,6 +12533,7 @@ export const server_provider_entry__usage = {
     "status": "ready",
     "version": "2.1.4"
   },
+  "showInteractionModeToggle": false,
   "usage": {
     "checkedAt": "2026-11-30T00:00:00Z",
     "providerInstanceId": "codex",

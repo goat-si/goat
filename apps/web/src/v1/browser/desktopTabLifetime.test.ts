@@ -134,6 +134,7 @@ describe("desktopTabLifetime", () => {
     lease.release();
   });
   beforeEach(() => {
+    vi.useFakeTimers();
     __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
     closeTab.mockClear();
     createTab.mockClear();
@@ -142,7 +143,8 @@ describe("desktopTabLifetime", () => {
     vi.stubGlobal("window", globalThis);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await vi.runAllTimersAsync();
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -228,5 +230,6 @@ describe("desktopTabLifetime", () => {
     resolveClose?.();
     await reacquired.ready;
     expect(createTab).toHaveBeenCalledTimes(2);
+    reacquired.release();
   });
 });

@@ -59,6 +59,7 @@ async fn resolved_and_missing_attachment_paths_reach_opencode() {
     handle
         .session
         .set_config(&TurnSettings {
+            interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
             run_id: None,
             model_selection: model_b.clone(),
             runtime_mode: RuntimeMode::FullAccess,
@@ -71,6 +72,7 @@ async fn resolved_and_missing_attachment_paths_reach_opencode() {
         handle
             .session
             .set_config(&TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: model_c,
                 runtime_mode: RuntimeMode::ApprovalRequired
@@ -98,6 +100,7 @@ async fn resolved_and_missing_attachment_paths_reach_opencode() {
                 ],
             }],
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: model_b.clone(),
                 runtime_mode: RuntimeMode::FullAccess,
@@ -136,6 +139,7 @@ async fn resolved_and_missing_attachment_paths_reach_opencode() {
                 attachments: vec![],
             }],
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: model_b,
                 runtime_mode: RuntimeMode::FullAccess,

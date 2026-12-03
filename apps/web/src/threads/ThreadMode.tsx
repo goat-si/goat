@@ -76,7 +76,7 @@ import { ComposerTasksBadge } from "../v1/seam/goat2/composer/ComposerTasksBadge
 import { forkOperation } from "@v1/surfaces";
 import { selectionForMachine, waitForRemoteThread } from "./newThreadRemote.ts";
 
-const PLAN_MODE_UI_ENABLED: boolean = false;
+const PLAN_MODE_UI_ENABLED: boolean = true;
 
 function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevision, onOpenThread, onOpenAgent }: {
   threadId: string; client: HostClient; selectedAgentKey: string | undefined;
@@ -1073,7 +1073,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     enabled: PLAN_MODE_UI_ENABLED,
     bot: card?.kind === "bot",
     remote: Boolean(card ? card.machine : newTarget.machine),
-    supported: providerEntries?.find((p) => p.instanceId === displayedSelection.instanceId)?.showInteractionModeToggle === true,
+    supported: providerEntries?.find((p) => p.instanceId === displayedSelection.instanceId)?.planMode?.supported === true,
   });
   const interactionMode = !planModeEnabled ? "default" : card
     ? (interactionPending?.threadId === card.id ? interactionPending.mode : effectiveCardMode)

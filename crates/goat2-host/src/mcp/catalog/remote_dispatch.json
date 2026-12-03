@@ -23,6 +23,7 @@
           "type": "string",
           "enum": ["approval-required", "auto-accept-edits", "auto", "full-access"]
         },
+        "interactionMode": { "type": "string", "enum": ["default", "plan"] },
         "workspaceStrategy": { "type": "object" },
         "message": { "type": "string" },
         "notifyOnCompletion": { "type": "boolean" },
@@ -94,6 +95,7 @@
           "type": "string",
           "enum": ["approval-required", "auto-accept-edits", "auto", "full-access"]
         },
+        "interactionMode": { "type": "string", "enum": ["inherit", "default", "plan"] },
         "role": {
           "type": "string",
           "enum": ["implementation", "research", "review", "design", "test", "general"]

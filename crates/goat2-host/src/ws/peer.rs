@@ -37,9 +37,13 @@ pub const MESH_MIN_PROTOCOL: u32 = 1;
 pub const MESH_CAP_REMOTE_DISPATCH: &str = "remote_dispatch/1";
 /// Peer accepts `callerThreadTitle` and `launchedBy` on `PeerRpcBody::LaunchThread`.
 pub const MESH_CAP_REMOTE_DISPATCH_LINEAGE: &str = "remote_dispatch.lineage/1";
+/// Peer enforces an explicit interaction mode when starting remote work.
+pub const MESH_CAP_REMOTE_DISPATCH_INTERACTION: &str = "remote_dispatch.interaction_mode/1";
 /// Peer accepts the sender runtime mode on remote thread sends.
 pub const MESH_CAP_REMOTE_SEND_MODE: &str = "remote_dispatch.send_mode/1";
 pub const MESH_CAP_UI_START_THREAD: &str = "ui_start_thread/1";
+/// Peer preserves interaction mode on person-origin remote starts.
+pub const MESH_CAP_UI_START_INTERACTION: &str = "ui_start_thread.interaction_mode/1";
 pub const MESH_CAP_UI_NEW_THREAD_OPTIONS: &str = "ui_new_thread_options/1";
 pub const MESH_CAP_UI_THREAD_CONTROL: &str = "ui_thread_control/1";
 pub const MESH_CAP_MEMORY_SYNC: &str = goat2_mesh::memory_sync::MESH_CAP_MEMORY_SYNC;
@@ -52,14 +56,16 @@ pub const MESH_CAP_SEARCH_THREADS: &str = "search_threads/1";
 pub const MESH_CAP_UI_THREAD_VIEW: &str = "ui_thread_view/1";
 /// Peer populates host-owned `ThreadCard.effectiveCwd` and refuses missing worktrees fail-closed.
 pub const MESH_CAP_EFFECTIVE_CWD: &str = "effective_cwd/1";
-pub const MESH_CAPABILITIES: [&str; 14] = [
+pub const MESH_CAPABILITIES: [&str; 16] = [
     "cards",
     "host_status",
     "usage",
     MESH_CAP_REMOTE_DISPATCH,
     MESH_CAP_REMOTE_DISPATCH_LINEAGE,
+    MESH_CAP_REMOTE_DISPATCH_INTERACTION,
     MESH_CAP_REMOTE_SEND_MODE,
     MESH_CAP_UI_START_THREAD,
+    MESH_CAP_UI_START_INTERACTION,
     MESH_CAP_UI_NEW_THREAD_OPTIONS,
     MESH_CAP_UI_THREAD_CONTROL,
     MESH_CAP_MEMORY_SYNC,

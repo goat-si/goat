@@ -801,6 +801,7 @@ async fn a_worker_the_bot_starts_gets_the_v1_worker_brief() {
         .thread_start(
             &me,
             goat2_host::api::ThreadStartMcpInput {
+                interaction_mode: None,
                 task: "Fix the failing tests in /tmp/repo".into(),
                 ..goat2_host::api::thread_start_input("")
             },
@@ -1070,6 +1071,7 @@ async fn fix_tests_acks_starts_a_briefed_worker_and_reports_the_result() {
         .thread_start(
             &me,
             goat2_host::api::ThreadStartMcpInput {
+                interaction_mode: None,
                 task: "Fix the failing tests in /tmp/repo".into(),
                 ..goat2_host::api::thread_start_input("")
             },
@@ -1172,6 +1174,7 @@ async fn a_worker_brief_declined_before_a_restart_is_sent_with_the_resend() {
         .thread_start(
             &me,
             goat2_host::api::ThreadStartMcpInput {
+                interaction_mode: None,
                 task: "Fix the failing tests in /tmp/repo".into(),
                 ..goat2_host::api::thread_start_input("")
             },
@@ -1237,6 +1240,7 @@ async fn the_tail_reaches_past_other_events_and_the_journal_lists_running_work()
         .thread_start(
             &me,
             goat2_host::api::ThreadStartMcpInput {
+                interaction_mode: None,
                 task: "Watch the deploy".into(),
                 ..goat2_host::api::thread_start_input("")
             },
@@ -1793,6 +1797,7 @@ async fn start_worker(t: &T, me: &Caller, task: &str) -> ThreadId {
         .thread_start(
             me,
             goat2_host::api::ThreadStartMcpInput {
+                interaction_mode: None,
                 task: task.into(),
                 ..goat2_host::api::thread_start_input("")
             },
@@ -1947,6 +1952,7 @@ async fn a_bot_lists_and_answers_its_workers_decision() {
         .thread_start(
             &me,
             goat2_host::api::ThreadStartMcpInput {
+                interaction_mode: None,
                 task: "Build the store".into(),
                 ..goat2_host::api::thread_start_input("")
             },

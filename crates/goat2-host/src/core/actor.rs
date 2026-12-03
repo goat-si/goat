@@ -57,6 +57,78 @@ fn is_trusted_context_input(q: &QueuedInput) -> bool {
         || matches!(q.created_by, Some(goat2_contracts::Actor::Agent))
 }
 
+pub(super) fn effective_card_plan(host: &Host, card: &ThreadCard) -> bool {
+    crate::core::is_plan_mode_card(card)
+        || (card.engine.interaction_mode.is_none()
+            && host
+                .inner
+                .providers
+                .instance_launch_args_is_plan_mode(&card.engine.provider_instance_id))
+}
+
+/// Fail closed for persisted or legacy Plan cards whose selected provider cannot enforce Plan.
+async fn unsupported_plan_reason(host: &Host, card: &ThreadCard) -> Option<String> {
+    if !effective_card_plan(host, card) {
+        return None;
+    }
+    let provider = &card.engine.provider_instance_id;
+    let support = host
+        .inner
+        .providers
+        .instance_plan_mode(host, provider, host.inner.opts.plan_mode_enabled)
+        .await;
+    // The probe can outlive a thread or provider configuration change. Never use
+    // the result to start work with the card that was read before that wait.
+    let Some(current) = host.inner.store.card(&card.id) else {
+        return Some("thread disappeared while checking Plan mode; retry the input".into());
+    };
+    if current.engine != card.engine || !effective_card_plan(host, &current) {
+        return Some(
+            "thread configuration changed while checking Plan mode; retry the input".into(),
+        );
+    }
+    let support_now = host
+        .inner
+        .providers
+        .instance_plan_mode_now(provider, host.inner.opts.plan_mode_enabled);
+    if support.supported && !support_now.supported {
+        return Some(
+            "provider configuration changed while checking Plan mode; retry the input".into(),
+        );
+    }
+    (!support.supported).then(|| {
+        format!(
+            "plan_mode_unsupported: Provider {provider} cannot enforce Plan mode: {}",
+            support
+                .reason
+                .as_deref()
+                .unwrap_or("Plan mode is unsupported")
+        )
+    })
+}
+
+/// Actor handlers must never wait for a provider process: commands may hold the global
+/// command lock while waiting for this mailbox. Probe elsewhere and fail closed here.
+fn unsupported_plan_reason_now(host: &Host, card: &ThreadCard) -> Option<String> {
+    if !effective_card_plan(host, card) {
+        return None;
+    }
+    let provider = &card.engine.provider_instance_id;
+    let support = host
+        .inner
+        .providers
+        .instance_plan_mode_now(provider, host.inner.opts.plan_mode_enabled);
+    (!support.supported).then(|| {
+        format!(
+            "plan_mode_unsupported: Provider {provider} cannot enforce Plan mode: {}",
+            support
+                .reason
+                .as_deref()
+                .unwrap_or("Plan mode is unsupported")
+        )
+    })
+}
+
 fn ensure_compact_output_writable(meta: &mut goat2_contracts::CompactToolOutput) {
     goat2_contracts::tool_output_meta::fit_compact_tool_output(meta);
 }
@@ -650,6 +722,12 @@ pub enum Msg {
         delivered_in_wait: bool,
     },
     Permit(RunPermit),
+    PlanPermit {
+        generation: u64,
+        permit: RunPermit,
+        engine: goat2_contracts::EngineConfig,
+        reason: Option<String>,
+    },
     Started {
         pgen: u64,
         /// The host's record of this start (`Host::admit_start`), settled when it is handled.
@@ -724,6 +802,7 @@ impl std::fmt::Debug for Msg {
             Msg::Forget => "forget",
             Msg::ChildResult { .. } => "child_result",
             Msg::Permit(_) => "permit",
+            Msg::PlanPermit { .. } => "plan_permit",
             Msg::Started { .. } => "started",
             Msg::Engine { .. } => "engine",
             Msg::Tick => "tick",
@@ -1098,6 +1177,8 @@ struct Actor {
     session: Option<Session>,
     /// The task waiting for this thread's run slot; aborting it withdraws the request.
     permit_wait: Option<tokio::task::AbortHandle>,
+    plan_probe_wait: Option<tokio::task::AbortHandle>,
+    permit_generation: u64,
     pgen: u64,
     held: bool,
     fork_holds: std::collections::HashSet<String>,
@@ -1226,6 +1307,8 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         phase: Phase::Idle,
         session: None,
         permit_wait: None,
+        plan_probe_wait: None,
+        permit_generation: 0,
         pgen: 0,
         held,
         fork_holds: std::collections::HashSet::new(),
@@ -1291,6 +1374,11 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
             // workspace hold go here, whatever path set the phase back (lane E P3).
             if matches!(actor.phase, Phase::Idle | Phase::WaitingPermit) {
                 actor.workspace_hold = None;
+            }
+            if !matches!(actor.phase, Phase::WaitingPermit)
+                && let Some(wait) = actor.plan_probe_wait.take()
+            {
+                wait.abort();
             }
             // A deleted thread's actor stays (refusing everything) until the host has deleted the
             // store thread and forgotten it, so no command can find a closed mailbox while the card
@@ -1658,6 +1746,15 @@ impl Actor {
                 Reason::ResendHeld,
                 "an earlier run waits for resend or drop",
             ));
+        }
+        let card = self
+            .host
+            .inner
+            .store
+            .card(&self.id)
+            .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
+        if let Some(reason) = unsupported_plan_reason_now(&self.host, &card) {
+            return Err(Refusal::passing(Reason::NotAllowed, reason));
         }
         self.check_tui_free().await
     }
@@ -2127,7 +2224,58 @@ impl Actor {
                 outcome,
                 delivered_in_wait,
             } => self.child_result(outcome, delivered_in_wait).await,
-            Msg::Permit(permit) => self.on_permit(permit).await,
+            Msg::Permit(permit) => {
+                if let Some(card) = self
+                    .host
+                    .inner
+                    .store
+                    .card(&self.id)
+                    .filter(|c| effective_card_plan(&self.host, c))
+                {
+                    let host = self.host.clone();
+                    let tx = self.tx.clone();
+                    let generation = self.permit_generation;
+                    let task = tokio::spawn(async move {
+                        let reason = unsupported_plan_reason(&host, &card).await;
+                        let _ = tx.send(Msg::PlanPermit {
+                            generation,
+                            permit,
+                            engine: card.engine,
+                            reason,
+                        });
+                    });
+                    self.plan_probe_wait = Some(task.abort_handle());
+                    self.host.track(&task);
+                } else {
+                    self.on_permit(permit).await;
+                }
+            }
+            Msg::PlanPermit {
+                generation,
+                permit,
+                engine,
+                reason,
+            } => {
+                if generation == self.permit_generation
+                    && matches!(self.phase, Phase::WaitingPermit)
+                {
+                    let current = self.host.inner.store.card(&self.id);
+                    let reason = reason.or_else(|| {
+                        (!current.as_ref().is_some_and(|card| {
+                            card.engine == engine && effective_card_plan(&self.host, card)
+                        }))
+                        .then(|| {
+                            "thread configuration changed while checking Plan mode; retry the input"
+                                .to_owned()
+                        })
+                    });
+                    if let Some(reason) = reason {
+                        self.fail_before_send(permit, &reason).await;
+                    } else {
+                        self.on_permit(permit).await;
+                    }
+                }
+            }
             Msg::Started {
                 pgen,
                 start,
@@ -2559,6 +2707,11 @@ impl Actor {
             .store
             .card(&self.id)
             .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
+        if input.from.is_human()
+            && let Some(reason) = unsupported_plan_reason_now(&self.host, &card)
+        {
+            return Err(Refusal::passing(Reason::NotAllowed, reason));
+        }
         let mut mode = crate::bot::input_mode(&self.host, &card, &input.from, input.mode)
             .unwrap_or_else(|| input_mode_for(card.follow_up_mode.clone()));
         // Native Codex compaction runs as its own turn (v1 Orchestrator.ts:4192-4202).
@@ -4142,6 +4295,7 @@ impl Actor {
         }
         let priority = priority_of(&head.source);
         self.phase = Phase::WaitingPermit;
+        self.permit_generation = self.permit_generation.wrapping_add(1);
         let mut rx = self.host.inner.sched.acquire_for(priority, self.id.clone());
         let tx = self.tx.clone();
         // Decided by the acquisition itself (a snapshot taken before it could race another
@@ -4207,6 +4361,10 @@ impl Actor {
             self.phase = Phase::Idle;
             return;
         };
+        if let Some(reason) = unsupported_plan_reason_now(&self.host, &card) {
+            self.fail_before_send(permit, &reason).await;
+            return;
+        }
         // The run holds its folder shared until it ends (lane E, claim ordering of the worktree
         // removal): a cleanup removing it holds it exclusively, and then the start waits, with
         // its inputs queued, and tries again shortly.
@@ -4559,9 +4717,25 @@ impl Actor {
                         spec.external_mcp_servers = resolved.servers;
                         approval_guards = resolved.approval_guards;
                     }
+                    let current = host.inner.store.card(&spec.thread_id);
+                    let refusal = if let Some(card) = current.as_ref() {
+                        if card.engine.provider_instance_id != spec.engine.provider_instance_id {
+                            Some("provider changed before engine start; retry the input".to_owned())
+                        } else {
+                            unsupported_plan_reason(&host, card).await
+                        }
+                    } else {
+                        None
+                    };
                     if host.is_shutting_down() {
                         approval_guards.clear();
                         Err("the host is shutting down".to_owned())
+                    } else if let Some(reason) = refusal {
+                        approval_guards.clear();
+                        Err(reason)
+                    } else if current.is_none() {
+                        approval_guards.clear();
+                        Err("thread disappeared before engine start".to_owned())
                     } else {
                         let started = factory.start(spec).await.map_err(|e| start_failure(&e));
                         if started.is_err() {
@@ -4952,6 +5126,14 @@ impl Actor {
         permit: RunPermit,
         engine_ref: Option<goat2_contracts::EngineRef>,
     ) {
+        let Some(card) = self.host.inner.store.card(&self.id) else {
+            self.phase = Phase::Idle;
+            return;
+        };
+        if let Some(reason) = unsupported_plan_reason_now(&self.host, &card) {
+            self.fail_before_send(permit, &reason).await;
+            return;
+        }
         let mut batch = self.batch_from(&self.pending());
         // A queued start's pick is consumed by this start, whatever happens to it.
         let selected = self.start_only.take().is_some();
@@ -4994,10 +5176,6 @@ impl Actor {
             self.continuations
                 .retain(|(id, _)| *id != batch[0].input_id);
         }
-        let Some(card) = self.host.inner.store.card(&self.id) else {
-            self.phase = Phase::Idle;
-            return;
-        };
         // Never write `run.started` or start an engine while a `revert_checkpoint` restore is
         // mutating this folder (R2 P1-1): wait with no timeout budget until the restore finishes.
         let checkpoint_cwd = crate::worktree::wiring::resolve_existing_thread_cwd(&card);
@@ -5063,6 +5241,11 @@ impl Actor {
             run_id: Some(run_id.clone()),
             model_selection: card.engine.model_selection.clone(),
             runtime_mode: card.engine.runtime_mode.clone(),
+            interaction_mode: if self.host.is_thread_in_plan_mode(&self.id) {
+                goat2_contracts::ProviderInteractionMode::Plan
+            } else {
+                goat2_contracts::ProviderInteractionMode::Default
+            },
         };
         // A native Codex compaction has no prompt payload. Keep a pending bot/worker brief for
         // the next regular turn instead of turning the command into ordinary model text.
@@ -5443,18 +5626,42 @@ impl Actor {
                 }
             }
         }
-        let result = match portable {
-            Err(reason) => TurnStartResult::Declined { reason },
-            // The fork history must reach the engine before it can be marked delivered. Native
-            // compaction carries no prompt, so do not send the history and command as model text
-            // or record the history as delivered without sending it.
-            Ok(Some(_)) if native_compact => TurnStartResult::Declined {
-                reason: "Send a regular message to deliver the fork history before compacting this thread.".into(),
-            },
-            Ok(_) => match &continuation {
-                Some(key) => session.start_continuation(key, inputs, &settings).await,
-                None => session.start_turn(inputs, &settings).await,
-            },
+        let current = self.host.inner.store.card(&self.id);
+        let refusal = if let Some(current) = current.as_ref() {
+            unsupported_plan_reason_now(&self.host, current).or_else(|| {
+                let current_plan = effective_card_plan(&self.host, current);
+                let sent_plan = matches!(
+                    settings.interaction_mode,
+                    goat2_contracts::ProviderInteractionMode::Plan
+                );
+                (current_plan != sent_plan
+                    || current.engine.provider_instance_id != card.engine.provider_instance_id
+                    || current.engine.runtime_mode != settings.runtime_mode)
+                    .then(|| {
+                        "thread configuration changed before turn start; retry the input".to_owned()
+                    })
+            })
+        } else {
+            None
+        };
+        let result = if let Some(reason) = refusal {
+            TurnStartResult::Declined { reason }
+        } else if current.is_none() {
+            TurnStartResult::Declined {
+                reason: "thread disappeared before turn start".to_owned(),
+            }
+        } else {
+            match portable {
+                Err(reason) => TurnStartResult::Declined { reason },
+                // A native compaction cannot deliver pending fork history.
+                Ok(Some(_)) if native_compact => TurnStartResult::Declined {
+                    reason: "Send a regular message to deliver the fork history before compacting this thread.".into(),
+                },
+                Ok(_) => match &continuation {
+                    Some(key) => session.start_continuation(key, inputs, &settings).await,
+                    None => session.start_turn(inputs, &settings).await,
+                },
+            }
         };
         // Declined, refused or unknown: the turn never ran for GOAT, so held calls are refused.
         // Accepted alone binds nothing: TurnStarted (or the turn's end) settles the gate.
@@ -8518,6 +8725,444 @@ mod fork_guard_tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    fn queued_plan_fixture(starts_run: bool) -> (tempfile::TempDir, Host, FakeEngine, ThreadId) {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let id = ThreadId::new("probe-pending-plan");
+        let fixture: ThreadCard = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        ))
+        .unwrap();
+        let mut engine = fixture.engine;
+        engine.provider_instance_id = "codex".into();
+        engine.model_selection.instance_id = "codex".into();
+        engine.interaction_mode = Some(goat2_contracts::ProviderInteractionMode::Plan);
+        engine.cwd = "/tmp".into();
+        store
+            .create(
+                &id,
+                goat2_contracts::ThreadCreated {
+                    kind: ThreadKind::User,
+                    title: "plan".into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine,
+                    follow_up_mode: FollowUpMode::Followup,
+                },
+            )
+            .unwrap();
+        store
+            .append(
+                &id,
+                vec![LogEvent::InputAccepted(InputAccepted {
+                    input_id: InputId::new("pending"),
+                    from: InputSource::User,
+                    mode: InputMode::Followup,
+                    text: "queued".into(),
+                    attachments: vec![],
+                    context_records: vec![],
+                    client_request_id: "pending".into(),
+                    created_by: None,
+                    sender_thread_id: None,
+                    creation_source: None,
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    starts_run,
+                })],
+            )
+            .unwrap();
+        let fake = FakeEngine::new(FakeScript::default());
+        fake.set_supports_plan_mode(true);
+        fake.set_probe(Ok(serde_json::from_value(serde_json::json!({
+            "installed":true,"version":"1","status":"ready",
+            "auth":{"status":"authenticated"},"models":[],"checkedAt":"2026-12-02T00:00:00Z"
+        }))
+        .unwrap()));
+        let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into());
+        opts.plan_mode_enabled = true;
+        let host = Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(fake.clone()),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        (dir, host, fake, id)
+    }
+
+    async fn wait_for_probe(fake: &FakeEngine) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.probes() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("probe started");
+    }
+
+    #[tokio::test]
+    async fn queued_start_probes_unknown_plan_support_before_admission() {
+        for supported in [true, false] {
+            let (_dir, host, fake, id) = queued_plan_fixture(false);
+            fake.set_supports_plan_mode(supported);
+            host.set_queue_held(&id, true);
+            host.start(&[]).await.unwrap();
+            let result = host.start_queued_input(&id, &InputId::new("pending")).await;
+            assert!(fake.probes() > 0, "unknown support must be probed");
+            if supported {
+                assert!(result.is_ok(), "supported Plan was refused: {result:?}");
+            } else {
+                let refusal = result.unwrap_err();
+                assert_eq!(refusal.code, Reason::NotAllowed);
+                assert!(refusal.message.contains("plan_mode_unsupported"));
+                assert!(!fake.calls().iter().any(|c| matches!(c, crate::engine::fake::FakeCall::Turn { thread_id, .. } if thread_id == &id)));
+            }
+            host.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn queued_start_rechecks_cancel_after_probe_without_blocking_actor() {
+        let (_dir, host, fake, id) = queued_plan_fixture(false);
+        host.set_queue_held(&id, true);
+        host.start(&[]).await.unwrap();
+        let stop = serde_json::json!({"type":"stop_thread","reqId":"r","clientRequestId":"stop","threadId":id});
+        host.command(serde_json::from_value(stop).unwrap())
+            .await
+            .unwrap();
+        let hold = fake.hold_probes();
+        let pending_host = host.clone();
+        let pending_id = id.clone();
+        let start = tokio::spawn(async move {
+            pending_host
+                .start_queued_input(&pending_id, &InputId::new("pending"))
+                .await
+        });
+        wait_for_probe(&fake).await;
+        let cancel = serde_json::json!({"type":"cancel_queued","reqId":"r","clientRequestId":"cancel","threadId":id,"inputId":"pending"});
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            host.command(serde_json::from_value(cancel).unwrap()),
+        )
+        .await
+        .expect("cancel progresses while probe is held")
+        .unwrap();
+        hold.release();
+        let refusal = tokio::time::timeout(Duration::from_secs(10), start)
+            .await
+            .expect("start completes")
+            .unwrap()
+            .unwrap_err();
+        // An empty queue no longer retains its persisted Stop hold.
+        assert_eq!(refusal.code, Reason::ThreadRunning);
+        assert!(!fake.calls().iter().any(|c| matches!(c, crate::engine::fake::FakeCall::Turn { thread_id, .. } if thread_id == &id)));
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn held_plan_probe_leaves_actor_and_command_lock_available() {
+        let (_dir, host, fake, id) = queued_plan_fixture(true);
+        let hold = fake.hold_probes();
+        host.start(&[]).await.unwrap();
+        wait_for_probe(&fake).await;
+        let stop = serde_json::json!({"type":"stop_thread","reqId":"r","clientRequestId":"stop-held","threadId":id});
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            host.command(serde_json::from_value(stop).unwrap()),
+        )
+        .await
+        .expect("actor-mediated stop progresses during probe")
+        .unwrap();
+        let other = serde_json::json!({"type":"start_thread","reqId":"r","clientRequestId":"other","kind":"user","modelSelection":{"instanceId":"codex","model":"m"}});
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            host.command(serde_json::from_value(other).unwrap()),
+        )
+        .await
+        .expect("unrelated command progresses during probe")
+        .unwrap();
+        hold.release();
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn plan_probe_revalidates_thread_configuration_before_start() {
+        let (_dir, host, fake, id) = queued_plan_fixture(true);
+        let hold = fake.hold_probes();
+        host.start(&[]).await.unwrap();
+        wait_for_probe(&fake).await;
+        let change = serde_json::json!({"type":"change_thread","reqId":"r","clientRequestId":"change-held","threadId":id,"interactionMode":"default"});
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            host.command(serde_json::from_value(change).unwrap()),
+        )
+        .await
+        .expect("configuration change progresses during probe")
+        .unwrap();
+        hold.release();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let lines = host.inner.store.read_after(&id, 0).unwrap();
+                if lines.iter().any(|line| matches!(&line.event, LogEvent::RunFinished(f) if f.reason.as_deref().is_some_and(|e| e.contains("configuration changed")))) { break; }
+                tokio::task::yield_now().await;
+            }
+        }).await.expect("stale probe result rejected");
+        assert!(!fake.calls().iter().any(|c| matches!(c, crate::engine::fake::FakeCall::Turn { thread_id, .. } if thread_id == &id)));
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn persisted_unsupported_plan_refuses_before_engine_and_default_recovers() {
+        use crate::engine::{EngineFactory, fake::FakeCall};
+        use goat2_contracts::{
+            ClientFrame, ProviderInteractionMode, ProviderProbeResult, RuntimeMode,
+        };
+        use std::collections::BTreeMap;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let store = Arc::new(store);
+        let fixture: ThreadCard = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        ))
+        .unwrap();
+        let mut ids = Vec::new();
+        for (name, provider, legacy) in [
+            ("cursor", "cursor", false),
+            ("codex", "codex", false),
+            ("legacy", "cursor", true),
+        ] {
+            let id = ThreadId::new(format!("persisted-plan-{name}"));
+            let mut engine = fixture.engine.clone();
+            engine.provider_instance_id = provider.into();
+            engine.model_selection.instance_id = provider.into();
+            engine.model_selection.options = legacy.then(|| {
+                vec![goat2_contracts::ProviderOptionSelection {
+                    id: "interactionMode".into(),
+                    value: goat2_contracts::ProviderOptionSelectionValue::Text("plan".into()),
+                }]
+            });
+            engine.interaction_mode = (!legacy).then_some(ProviderInteractionMode::Plan);
+            engine.cwd = "/tmp".into();
+            store
+                .create(
+                    &id,
+                    goat2_contracts::ThreadCreated {
+                        kind: ThreadKind::User,
+                        title: format!("stored {provider}"),
+                        project_id: None,
+                        bot_id: None,
+                        parent: None,
+                        launched_by: None,
+                        side_chat_of: None,
+                        forked_from: None,
+                        engine_ref: None,
+                        workspace: None,
+                        client_request_id: None,
+                        request_hash: None,
+                        engine,
+                        follow_up_mode: goat2_contracts::FollowUpMode::Followup,
+                    },
+                )
+                .unwrap();
+            ids.push(id);
+        }
+        store
+            .append(
+                &ids[2],
+                vec![LogEvent::InputAccepted(InputAccepted {
+                    input_id: InputId::new("persisted-queued"),
+                    from: InputSource::User,
+                    mode: InputMode::Followup,
+                    text: "queued before restart".into(),
+                    attachments: vec![],
+                    context_records: vec![],
+                    client_request_id: "persisted-queued".into(),
+                    created_by: None,
+                    sender_thread_id: None,
+                    creation_source: None,
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    starts_run: true,
+                })],
+            )
+            .unwrap();
+        store
+            .append(
+                &ids[1],
+                vec![LogEvent::InputAccepted(InputAccepted {
+                    input_id: InputId::new("persisted-codex-plan"),
+                    from: InputSource::User,
+                    mode: InputMode::Followup,
+                    text: "queued Codex Plan before restart".into(),
+                    attachments: vec![],
+                    context_records: vec![],
+                    client_request_id: "persisted-codex-plan".into(),
+                    created_by: None,
+                    sender_thread_id: None,
+                    creation_source: None,
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    starts_run: true,
+                })],
+            )
+            .unwrap();
+        drop(store);
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let store = Arc::new(store);
+        let probe: ProviderProbeResult = serde_json::from_value(serde_json::json!({
+            "installed":true, "version":"1", "status":"ready", "auth":{"status":"authenticated"},
+            "models":[], "checkedAt":"2026-12-02T00:00:00Z"
+        }))
+        .unwrap();
+        let cursor = FakeEngine::new(FakeScript::default());
+        cursor.set_probe(Ok(probe.clone()));
+        cursor.set_supports_plan_mode(true);
+        let codex = FakeEngine::new(FakeScript::default());
+        codex.set_probe(Ok(probe));
+        codex.set_supports_plan_mode(true);
+        let factories: BTreeMap<String, Arc<dyn EngineFactory>> = [
+            (
+                "cursor".into(),
+                Arc::new(cursor.clone()) as Arc<dyn EngineFactory>,
+            ),
+            (
+                "codex".into(),
+                Arc::new(codex.clone()) as Arc<dyn EngineFactory>,
+            ),
+        ]
+        .into();
+        let host = Host::open_with_factories(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            store.clone(),
+            factories,
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !codex.calls().iter().any(
+                |call| matches!(call, FakeCall::Turn { thread_id, input_ids, .. } if thread_id == &ids[1] && input_ids.iter().any(|id| id == "persisted-codex-plan")),
+            ) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("queued Codex Plan reaches the engine without a provider refresh");
+        let legacy_failure = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let lines = store.read_after(&ids[2], 0).unwrap();
+                if let Some(reason) = lines.iter().find_map(|line| match &line.event {
+                    LogEvent::RunFinished(run) if run.outcome == RunOutcome::Failed => {
+                        run.reason.clone()
+                    }
+                    _ => None,
+                }) {
+                    break reason;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("queued legacy Plan run is refused");
+        assert!(
+            legacy_failure.starts_with("plan_mode_unsupported:")
+                && legacy_failure.contains("cursor"),
+            "{legacy_failure}"
+        );
+        assert_eq!(store.card(&ids[2]).unwrap().engine.interaction_mode, None);
+        assert!(crate::core::is_plan_mode_card(
+            &store.card(&ids[2]).unwrap()
+        ));
+        assert!(
+            store
+                .fold(&ids[2])
+                .unwrap()
+                .open_requests
+                .iter()
+                .any(|request| request.kind == RequestKind::Resend)
+        );
+        assert!(!cursor.calls().iter().any(|call| matches!(call, FakeCall::Start { thread_id, .. } | FakeCall::Turn { thread_id, .. } if thread_id == &ids[2])));
+        let send = |id: ThreadId, key: &str| ClientFrame::SendInput {
+            machine: None,
+            context_records: None,
+            req_id: "r".into(),
+            client_request_id: key.into(),
+            thread_id: id,
+            text: "work".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        };
+        let refusal = host
+            .command(send(ids[0].clone(), "cursor-plan-input"))
+            .await
+            .unwrap_err();
+        assert_eq!(refusal.reason, "not_allowed");
+        assert_eq!(refusal.code, Reason::NotAllowed.code());
+        assert!(refusal.message.contains("cursor"), "{refusal:?}");
+        assert_eq!(
+            store.card(&ids[0]).unwrap().engine.interaction_mode,
+            Some(ProviderInteractionMode::Plan)
+        );
+        assert!(!cursor.calls().iter().any(|call| matches!(call, FakeCall::Start { thread_id, .. } | FakeCall::Turn { thread_id, .. } if thread_id == &ids[0])));
+        host.command(ClientFrame::ChangeThread {
+            req_id: "r".into(),
+            client_request_id: "cursor-default".into(),
+            thread_id: ids[0].clone(),
+            model_selection: None,
+            runtime_mode: Some(RuntimeMode::FullAccess),
+            interaction_mode: Some(ProviderInteractionMode::Default),
+            follow_up_mode: None,
+        })
+        .await
+        .unwrap();
+        host.command(send(ids[0].clone(), "cursor-default-input"))
+            .await
+            .unwrap();
+        host.command(send(ids[1].clone(), "codex-plan-input"))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let cursor_started = cursor.calls().iter().any(
+                    |call| matches!(call, FakeCall::Turn {thread_id,..} if thread_id == &ids[0]),
+                );
+                let codex_started = codex.calls().iter().any(
+                    |call| matches!(call, FakeCall::Turn {thread_id,..} if thread_id == &ids[1]),
+                );
+                if cursor_started && codex_started {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("Default cursor and supported Plan codex start");
+        assert_eq!(
+            store.card(&ids[0]).unwrap().engine.interaction_mode,
+            Some(ProviderInteractionMode::Default)
+        );
+        assert_eq!(
+            store.card(&ids[1]).unwrap().engine.interaction_mode,
+            Some(ProviderInteractionMode::Plan)
+        );
+        host.shutdown().await;
+    }
+
     #[tokio::test]
     async fn merge_back_input_persists_metadata_and_keeps_stop_hold() {
         let dir = tempfile::tempdir().unwrap();
@@ -9376,18 +10021,19 @@ mod switch_blocker_tests {
             auto_finish: false,
             ..FakeScript::default()
         });
+        codex.set_supports_plan_mode(true);
         codex.set_probe(Ok(probe("gpt-6.1-terra")));
-        let claude = FakeEngine::new(FakeScript::default());
-        claude.set_supports_plan_mode(true);
-        claude.set_probe(Ok(probe("claude-sonnet-4-6")));
+        let cursor = FakeEngine::new(FakeScript::default());
+        cursor.set_supports_plan_mode(true);
+        cursor.set_probe(Ok(probe("cursor-model")));
         let factories: BTreeMap<String, Arc<dyn EngineFactory>> = [
             (
                 "codex".to_owned(),
                 Arc::new(codex.clone()) as Arc<dyn EngineFactory>,
             ),
             (
-                "claudeAgent".to_owned(),
-                Arc::new(claude) as Arc<dyn EngineFactory>,
+                "cursor".to_owned(),
+                Arc::new(cursor) as Arc<dyn EngineFactory>,
             ),
         ]
         .into_iter()
@@ -9444,7 +10090,20 @@ mod switch_blocker_tests {
         .await
         .expect("codex turn active");
 
-        // Defer a switch to claudeAgent while codex is running.
+        // Enter Plan on the supported provider before deferring a switch.
+        host.command(ClientFrame::ChangeThread {
+            req_id: "r".into(),
+            client_request_id: "codex-plan-change".into(),
+            thread_id: tid.clone(),
+            model_selection: None,
+            runtime_mode: None,
+            interaction_mode: Some(goat2_contracts::ProviderInteractionMode::Plan),
+            follow_up_mode: None,
+        })
+        .await
+        .unwrap();
+
+        // Defer a switch to cursor while codex is running.
         host.command(ClientFrame::UpdateBot {
             req_id: "r".into(),
             client_request_id: "drop-ub-1".into(),
@@ -9453,8 +10112,8 @@ mod switch_blocker_tests {
             purpose: None,
             face: None,
             default_model_selection: Some(ModelSelection {
-                instance_id: ProviderInstanceId::new("claudeAgent"),
-                model: "claude-sonnet-4-6".into(),
+                instance_id: ProviderInstanceId::new("cursor"),
+                model: "cursor-model".into(),
                 options: None,
             }),
             instructions: None,
@@ -9463,32 +10122,34 @@ mod switch_blocker_tests {
         .await
         .unwrap();
 
-        host.command(ClientFrame::ChangeThread {
-            req_id: "r".into(),
-            client_request_id: "deferred-plan-change".into(),
-            thread_id: tid.clone(),
-            model_selection: Some(ModelSelection {
-                instance_id: ProviderInstanceId::new("claudeAgent"),
-                model: "claude-sonnet-4-6".into(),
-                options: None,
-            }),
-            runtime_mode: None,
-            interaction_mode: Some(goat2_contracts::ProviderInteractionMode::Plan),
-            follow_up_mode: None,
-        })
-        .await
-        .unwrap();
+        let refusal = host
+            .command(ClientFrame::ChangeThread {
+                req_id: "r".into(),
+                client_request_id: "deferred-plan-change".into(),
+                thread_id: tid.clone(),
+                model_selection: Some(ModelSelection {
+                    instance_id: ProviderInstanceId::new("cursor"),
+                    model: "cursor-model".into(),
+                    options: None,
+                }),
+                runtime_mode: None,
+                interaction_mode: Some(goat2_contracts::ProviderInteractionMode::Plan),
+                follow_up_mode: None,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(refusal.reason, "not_allowed");
         assert_eq!(
             host.store().card(&tid).unwrap().engine.interaction_mode,
             Some(goat2_contracts::ProviderInteractionMode::Plan)
         );
 
-        // Disable claudeAgent before the active turn finishes.
+        // Disable cursor before the active turn finishes.
         host.command(ClientFrame::SetProviderInstance {
             req_id: "r".into(),
-            client_request_id: "drop-disable-claude".into(),
-            instance_id: "claudeAgent".into(),
-            driver: "claudeAgent".into(),
+            client_request_id: "drop-disable-cursor".into(),
+            instance_id: "cursor".into(),
+            driver: "cursor".into(),
             acp_agent_id: None,
             enabled: false,
             display_name: None,
