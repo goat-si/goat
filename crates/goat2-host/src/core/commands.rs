@@ -7123,6 +7123,9 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
 
 #[async_trait]
 impl WsHost for Host {
+    fn reconcile_remote_card_holds(&self, links: &Arc<crate::pen_links::PenLinks>) {
+        self.inner.remote_dispatch.reconcile_card_holds(links);
+    }
     fn ui_token(&self) -> String {
         self.inner.opts.ui_token.clone()
     }

@@ -681,6 +681,21 @@ async fn session(
     });
     *mesh.current.lock().unwrap_or_else(|p| p.into_inner()) = pen_links.clone();
     let _current = ClearOnDrop(mesh.current.clone());
+    // Reconcile periodically as TOFU bindings can arrive after the first snapshot, and expire
+    // seven-day holds even on a host that stays running continuously.
+    let _card_holds = pen_links.as_ref().map(|links| {
+        host.reconcile_remote_card_holds(links);
+        let host = host.clone();
+        let links = links.clone();
+        AbortOnDrop(tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(60));
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                host.reconcile_remote_card_holds(&links);
+            }
+        }))
+    });
     // Replicated Raft control plane over Pen service `goat2-raft` (logical `goat2.raft`).
     // Degrades cleanly while recovering with bounded exponential backoff so `goat2` card links stay healthy.
     let active_cp = mesh

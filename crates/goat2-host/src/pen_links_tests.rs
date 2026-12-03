@@ -5,6 +5,20 @@ const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
 const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
 const T: &str = "2026-11-30T00:00:00Z";
 
+#[test]
+fn host_holds_fold_with_ui_and_survive_disconnect() {
+    let mut state = InterestState::default();
+    state.host_holds.insert("held".into());
+    state.set_interest(1, "held", MachineInterest::Focus);
+    state.set_interest(1, "other", MachineInterest::Visible);
+    assert_eq!(state.folded().get("held"), Some(&MachineInterest::Focus));
+    assert!(state.disconnect(1));
+    assert_eq!(state.folded().get("held"), Some(&MachineInterest::Visible));
+    assert!(!state.folded().contains_key("other"));
+    state.host_holds.remove("held");
+    assert!(state.folded().is_empty());
+}
+
 fn hello(device: &str) -> PeerHello {
     PeerHello {
         hello: MeshHello {

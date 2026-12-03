@@ -345,6 +345,8 @@ pub struct AttentionPage {
 /// What the WebSocket module needs from the host.
 #[async_trait]
 pub trait WsHost: Send + Sync + 'static {
+    /// Restore and expire origin-owned remote card subscriptions for this Pen session.
+    fn reconcile_remote_card_holds(&self, _links: &Arc<crate::pen_links::PenLinks>) {}
     /// The UI bearer token (`GOAT2_HOST_TOKEN` or generated).
     fn ui_token(&self) -> String;
     /// Read-only store access for replay and pages (call body reads in `spawn_blocking`).

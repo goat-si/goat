@@ -651,6 +651,8 @@ struct InterestState {
     by_conn: HashMap<u64, HashMap<String, MachineInterest>>,
     /// Per UI connection up to [MAX_OPENED_PER_CONN] most recently opened device ids (newest last).
     opened_by_conn: HashMap<u64, Vec<String>>,
+    /// Host-owned pins survive UI disconnects; each device is held idempotently.
+    host_holds: HashSet<String>,
 }
 
 fn interest_rank(level: &MachineInterest) -> u8 {
@@ -709,7 +711,7 @@ impl InterestState {
     }
 
     /// Fold all active UI connections by maximum level (`Focus > Visible > Summary`), including the
-    /// two most recently opened machines per connection at least at `Visible`.
+    /// two most recently opened machines per connection and host holds at least at `Visible`.
     fn folded(&self) -> BTreeMap<String, MachineInterest> {
         let mut out: BTreeMap<String, MachineInterest> = BTreeMap::new();
         for map in self.by_conn.values() {
@@ -731,6 +733,10 @@ impl InterestState {
                     out.insert(device.clone(), MachineInterest::Visible);
                 }
             }
+        }
+        for device in &self.host_holds {
+            out.entry(device.clone())
+                .or_insert(MachineInterest::Visible);
         }
         out
     }
@@ -1358,6 +1364,39 @@ impl PenLinks {
             .get(device_id)
             .cloned()
             .unwrap_or(MachineInterest::Summary)
+    }
+
+    /// Hold a machine's card link independently of any UI connection.
+    pub fn hold_machine(self: &Arc<Self>, device_id: &str) {
+        let changed = self
+            .interests
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .host_holds
+            .insert(device_id.to_owned());
+        if changed {
+            self.reconcile_links();
+            self.notify_change();
+        }
+    }
+
+    /// Release the host's hold; UI interests still apply.
+    pub fn release_machine(self: &Arc<Self>, device_id: &str) {
+        let changed = self
+            .interests
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .host_holds
+            .remove(device_id);
+        if changed {
+            self.reconcile_links();
+            self.notify_change();
+        }
+    }
+
+    /// Resolve a Pen node to its persisted device binding, including offline peers.
+    pub(crate) fn bound_device_for_node(&self, node_id: &str) -> Option<String> {
+        self.bindings.device_of(node_id)
     }
 
     /// Follow the mesh's members: a new member gets its probe task, one that left loses its link and alert (its binding

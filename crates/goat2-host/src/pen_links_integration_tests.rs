@@ -378,6 +378,146 @@ async fn ui_start_exact_binding_requires_member_and_no_identity_alert() {
     );
 }
 
+#[tokio::test]
+async fn remote_ui_start_holds_cards_and_restores_and_expires_hold() {
+    let fixture = setup_two_hosts().await;
+    fixture.local.start(&[]).await.unwrap();
+    fixture._remote.start(&[]).await.unwrap();
+    assert_eq!(
+        fixture.pen_links.interest_level(REMOTE_DEVICE_ID),
+        MachineInterest::Summary
+    );
+    let result = fixture
+        .local
+        .command(goat2_contracts::ClientFrame::StartThread {
+            attachments: None,
+            machine: Some(MachineRef {
+                node_id: REMOTE_DEVICE_ID.into(),
+                name: "Remote Box".into(),
+            }),
+            req_id: "request".into(),
+            client_request_id: "card-hold-test".into(),
+            kind: ThreadKind::User,
+            title: None,
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "test-model".into(),
+                options: None,
+            }),
+            runtime_mode: Some(RuntimeMode::FullAccess),
+            cwd: None,
+            text: Some("hello".into()),
+            mode: None,
+            workspace_strategy: None,
+            project_id: None,
+            context_records: None,
+            interaction_mode: None,
+        })
+        .await
+        .expect("remote UI start succeeds");
+    assert!(result.thread_id.is_some());
+    assert_eq!(
+        fixture.pen_links.interest_level(REMOTE_DEVICE_ID),
+        MachineInterest::Visible
+    );
+    fixture.pen_links.disconnect_ui(123);
+    assert_eq!(
+        fixture.pen_links.interest_level(REMOTE_DEVICE_ID),
+        MachineInterest::Visible
+    );
+
+    let path = fixture._local_dir.path().join("remote-dispatch/state.json");
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(
+        saved["remoteCardHolds"][REMOTE_DEVICE_ID]
+            .as_i64()
+            .is_some()
+    );
+    fixture.pen_links.release_machine(REMOTE_DEVICE_ID);
+    let reopened = crate::mcp::remote_dispatch::RemoteDispatchService::open(
+        Some(fixture._local_dir.path()),
+        None,
+    );
+    reopened.reconcile_card_holds(&fixture.pen_links);
+    assert_eq!(
+        fixture.pen_links.interest_level(REMOTE_DEVICE_ID),
+        MachineInterest::Visible
+    );
+
+    saved["remoteCardHolds"][REMOTE_DEVICE_ID] =
+        json!(chrono::Utc::now().timestamp() - 8 * 24 * 60 * 60);
+    std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let expired = crate::mcp::remote_dispatch::RemoteDispatchService::open(
+        Some(fixture._local_dir.path()),
+        None,
+    );
+    expired.reconcile_card_holds(&fixture.pen_links);
+    assert_eq!(
+        fixture.pen_links.interest_level(REMOTE_DEVICE_ID),
+        MachineInterest::Summary
+    );
+}
+
+#[tokio::test]
+async fn dispatched_ledger_restores_only_recent_bound_devices() {
+    let fixture = setup_two_hosts().await;
+    let directory = fixture._local_dir.path().join("remote-dispatch");
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("state.json");
+    let record = |created_at: String| crate::mcp::remote_dispatch::DispatchedThread {
+        correlation_id: "corr".into(),
+        origin_thread_id: "origin".into(),
+        remote_peer_node_id: REMOTE_PEN_NODE.into(),
+        remote_peer_name: "Remote Box".into(),
+        remote_thread_id: Some("remote".into()),
+        work_kind: crate::mcp::remote_dispatch::RemoteWorkKind::Task,
+        notify_on_completion: true,
+        report_delivery: crate::api::ReportDeliveryMode::Wake,
+        created_at,
+    };
+    let recent = record(chrono::Utc::now().to_rfc3339());
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&json!({"dispatched": {"corr": recent}})).unwrap(),
+    )
+    .unwrap();
+    let service = crate::mcp::remote_dispatch::RemoteDispatchService::open(
+        Some(fixture._local_dir.path()),
+        None,
+    );
+    service.reconcile_card_holds(&fixture.pen_links);
+    assert_eq!(
+        fixture.pen_links.interest_level(REMOTE_DEVICE_ID),
+        MachineInterest::Visible
+    );
+    let persisted: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(
+        persisted["remoteCardHolds"][REMOTE_DEVICE_ID]
+            .as_i64()
+            .is_some()
+    );
+
+    fixture.pen_links.release_machine(REMOTE_DEVICE_ID);
+    let old = record((chrono::Utc::now() - chrono::Duration::days(8)).to_rfc3339());
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&json!({"dispatched": {"corr": old}})).unwrap(),
+    )
+    .unwrap();
+    let service = crate::mcp::remote_dispatch::RemoteDispatchService::open(
+        Some(fixture._local_dir.path()),
+        None,
+    );
+    service.reconcile_card_holds(&fixture.pen_links);
+    assert_eq!(
+        fixture.pen_links.interest_level(REMOTE_DEVICE_ID),
+        MachineInterest::Summary
+    );
+}
+
 type UiSocket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
