@@ -1394,6 +1394,14 @@ version = "0.0.0"
 [[package]]
 name = "goat2-host-peer"
 version = "0.0.0"
+dependencies = [
+ "goat2-contracts",
+ "goat2-fleet",
+ "goat2-mesh",
+ "serde",
+ "serde_json",
+ "tokio",
+]
 
 [[package]]
 name = "goat2-host-projects"

@@ -1,7 +1,7 @@
 [package]
 name = "goat2-host-peer"
 version = "0.0.0"
-description = "GOAT 2 host: ws/peer.rs protocol types and constants, OverflowTrigger, PeerRpc*, PeerDialer. Planned (PART_HOT Wave 0b); empty until its lane moves the code."
+description = "GOAT 2 host peer protocol: ws/peer.rs protocol constants and wire types, Peer/PeerCapability/PeerRole, PeerIo and OverflowTrigger, moved out of goat2-host (PART_HOT Wave 0b)."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -13,3 +13,13 @@ workspace = true
 # Layer check (docs/structure/41_host_crates.md, scripts/check-layers.py).
 [package.metadata.goat2]
 layer = 1
+
+[dependencies]
+goat2-contracts.workspace = true
+goat2-fleet.workspace = true
+goat2-mesh.workspace = true
+serde.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -1,0 +1,403 @@
+//! The peer protocol of goat2-host's peer router (`goat2_host::ws::peer`, which re-exports this
+//! module): protocol version and capability constants, peer router paths and limits, the host
+//! status / usage / mux wire types, the Pen-proved caller ([Peer]), its capabilities and roles, and
+//! the delivered peer stream type ([PeerIo]). The router itself and the access gate stay in
+//! goat2-host (moved here unchanged by PART_HOT Wave 0b).
+
+use std::pin::Pin;
+
+use goat2_fleet::RelayTrafficCounters;
+use goat2_fleet::admission::DrainState;
+use tokio::io::{AsyncRead, AsyncWrite};
+
+/// The mesh protocol this host speaks on a peer stream, newest first (mesh_hello's protocolVersion,
+/// minProtocolVersion).
+pub const MESH_PROTOCOL: u32 = 1;
+pub const MESH_MIN_PROTOCOL: u32 = 1;
+
+/// What this host can serve a peer (an open set; a peer reads a missing flag as not supported).
+pub const MESH_CAP_REMOTE_DISPATCH: &str = "remote_dispatch/1";
+/// Peer accepts `callerThreadTitle` and `launchedBy` on `PeerRpcBody::LaunchThread`.
+pub const MESH_CAP_REMOTE_DISPATCH_LINEAGE: &str = "remote_dispatch.lineage/1";
+/// Peer accepts the sender runtime mode on remote thread sends.
+pub const MESH_CAP_REMOTE_SEND_MODE: &str = "remote_dispatch.send_mode/1";
+pub const MESH_CAP_UI_START_THREAD: &str = "ui_start_thread/1";
+pub const MESH_CAP_UI_NEW_THREAD_OPTIONS: &str = "ui_new_thread_options/1";
+pub const MESH_CAP_UI_LIST_REFS: &str = "ui_list_refs/1";
+pub const MESH_CAP_UI_THREAD_CONTROL: &str = "ui_thread_control/1";
+/// Peer accepts `mark_read` through [MESH_CAP_UI_THREAD_CONTROL] (a remote thread's read state lives on its machine).
+pub const MESH_CAP_UI_MARK_READ: &str = "ui_thread_control.mark_read/1";
+pub const MESH_CAP_MEMORY_SYNC: &str = goat2_mesh::memory_sync::MESH_CAP_MEMORY_SYNC;
+/// Capability advertised only when a live remote-update transport executor is configured.
+pub const MESH_CAP_REMOTE_UPDATE: &str = "remote_update/1";
+pub const MESH_CAP_MUX: &str = "mux/1";
+/// Peer serves local-only thread search queries on [PEER_SEARCH_PATH].
+pub const MESH_CAP_SEARCH_THREADS: &str = "search_threads/1";
+/// Peer serves this host's thread views without forwarding to another machine.
+pub const MESH_CAP_UI_THREAD_VIEW: &str = "ui_thread_view/1";
+/// Peer populates host-owned `ThreadCard.effectiveCwd` and refuses missing worktrees fail-closed.
+pub const MESH_CAP_EFFECTIVE_CWD: &str = "effective_cwd/1";
+/// Peer serves thread-scoped remote Files, terminal and Git/Version Control operations.
+pub const MESH_CAP_UI_REMOTE_PANELS: &str = "ui_remote_panels/1";
+pub const MESH_CAPABILITIES: [&str; 17] = [
+    "cards",
+    "host_status",
+    "usage",
+    MESH_CAP_REMOTE_DISPATCH,
+    MESH_CAP_REMOTE_DISPATCH_LINEAGE,
+    MESH_CAP_REMOTE_SEND_MODE,
+    MESH_CAP_UI_START_THREAD,
+    MESH_CAP_UI_NEW_THREAD_OPTIONS,
+    MESH_CAP_UI_LIST_REFS,
+    MESH_CAP_UI_THREAD_CONTROL,
+    MESH_CAP_UI_MARK_READ,
+    MESH_CAP_MEMORY_SYNC,
+    MESH_CAP_MUX,
+    MESH_CAP_SEARCH_THREADS,
+    MESH_CAP_UI_THREAD_VIEW,
+    MESH_CAP_EFFECTIVE_CWD,
+    MESH_CAP_UI_REMOTE_PANELS,
+];
+
+/// Card subscriptions one peer stream may hold (a linking host needs one; lane E P2 on 190566ffbf).
+pub const MAX_PEER_SUBSCRIPTIONS: usize = 4;
+
+/// Maximum concurrent in-flight peer RPC calls on one `/mesh/rpc` stream.
+pub const MAX_PEER_RPC_IN_FLIGHT: usize = 32;
+
+/// Maximum concurrent in-flight multiplexed requests on one `/mesh/mux` stream.
+pub const MAX_PEER_MUX_IN_FLIGHT: usize = 32;
+
+/// The peer router's card stream path; the UI listener has no such route (and the peer router has no `/ws`).
+pub const PEER_CARDS_PATH: &str = "/mesh/cards";
+/// The peer router's local-only thread stream path.
+pub const PEER_THREAD_PATH: &str = "/mesh/thread";
+/// The peer router's thread-scoped panel streaming path (terminals, workspace watches, PR leases).
+pub const PEER_PANEL_STREAM_PATH: &str = "/mesh/panel_stream";
+
+/// The peer router's live host status RPC path (Pen 2 authenticated members only; never on UI listener).
+pub const PEER_HOST_STATUS_PATH: &str = "/mesh/host_status";
+
+/// The peer router's usage ledger RPC path (Pen 2 authenticated members only; never on UI listener).
+pub const PEER_USAGE_PATH: &str = "/mesh/usage";
+
+/// Maximum time an explicit `/mesh/usage?refresh=true` request waits for a synchronous rescan
+/// before falling back to the cached snapshot (strictly under the 6 s peer dial timeout).
+pub const PEER_USAGE_REFRESH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// Build the `/mesh/usage` RPC path with optional explicit `refresh=true`.
+pub fn peer_usage_path(refresh: bool) -> &'static str {
+    if refresh {
+        "/mesh/usage?refresh=true"
+    } else {
+        PEER_USAGE_PATH
+    }
+}
+
+/// Usage ledger payload returned by a peer on [PEER_USAGE_PATH] right after `mesh_hello`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerHostUsage {
+    pub machine: goat2_contracts::MachineRef,
+    pub collected_at: String,
+    pub snapshot: goat2_contracts::UsageLedgerSnapshot,
+}
+
+/// The peer router's persistent multiplexed request/response path (Pen 2 authenticated members only; never on UI listener).
+pub const PEER_MUX_PATH: &str = "/mesh/mux";
+
+/// One multiplexed request sent over a persistent [PEER_MUX_PATH] stream.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerMuxRequest {
+    pub req_id: String,
+    pub op: PeerMuxOp,
+}
+
+/// Operation requested over a persistent [PEER_MUX_PATH] stream.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerMuxOp {
+    HostStatus,
+    Ping,
+}
+
+/// Multiplexed response returned over a persistent [PEER_MUX_PATH] stream.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerMuxResponse {
+    pub req_id: String,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<PeerHostStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Active thread counts reported by a host over Pen 2 peer status RPC.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerThreadCounts {
+    pub running: u32,
+    pub waiting: u32,
+    pub queued: u32,
+    pub subagents_running: u32,
+}
+
+/// Configured provider summary reported over Pen 2 peer status RPC.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerProviderSummary {
+    pub instance_id: String,
+    pub driver: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    pub enabled: bool,
+    pub status: goat2_contracts::ServerProviderState,
+    pub installed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<goat2_contracts::ProviderWireUsage>,
+}
+
+/// Serde adapter for `Option<DrainState>` (snake_case string on the wire).
+pub(crate) mod option_drain_state_serde {
+    use goat2_fleet::admission::DrainState;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S>(value: &Option<DrainState>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match value {
+            Some(state) => serializer.serialize_str(state.as_str()),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<DrainState>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = Option::<String>::deserialize(deserializer)?;
+        match raw {
+            None => Ok(None),
+            Some(s) => DrainState::parse(&s)
+                .map(Some)
+                .ok_or_else(|| serde::de::Error::custom(format!("unknown drain state: {s}"))),
+        }
+    }
+}
+
+/// Serde adapter for `Option<Box<RelayTrafficCounters>>` (camelCase JSON object on the wire).
+pub(crate) mod option_relay_telemetry_serde {
+    use goat2_fleet::RelayTrafficCounters;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct WireRelayTrafficCounters {
+        bytes_in: u64,
+        bytes_out: u64,
+        relayed_connections: u32,
+        direct_connections: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active_relay_url: Option<String>,
+    }
+
+    pub fn serialize<S>(
+        value: &Option<Box<RelayTrafficCounters>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match value {
+            Some(counters) => WireRelayTrafficCounters {
+                bytes_in: counters.bytes_in,
+                bytes_out: counters.bytes_out,
+                relayed_connections: counters.relayed_connections,
+                direct_connections: counters.direct_connections,
+                active_relay_url: counters.active_relay_url.clone(),
+            }
+            .serialize(serializer),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D>(
+        deserializer: D,
+    ) -> Result<Option<Box<RelayTrafficCounters>>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let wire = Option::<WireRelayTrafficCounters>::deserialize(deserializer)?;
+        Ok(wire.map(|counters| {
+            Box::new(RelayTrafficCounters {
+                bytes_in: counters.bytes_in,
+                bytes_out: counters.bytes_out,
+                relayed_connections: counters.relayed_connections,
+                direct_connections: counters.direct_connections,
+                active_relay_url: counters.active_relay_url,
+            })
+        }))
+    }
+}
+
+/// Live host status payload returned by a peer on [PEER_HOST_STATUS_PATH] right after `mesh_hello`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerHostStatus {
+    pub machine: goat2_contracts::MachineRef,
+    pub server_version: String,
+    pub platform: String,
+    pub arch: String,
+    pub collected_at: String,
+    pub protocol_version: u32,
+    pub min_protocol_version: u32,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressure: Option<goat2_contracts::HostPressure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk: Option<goat2_contracts::HostDiskPressure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admission: Option<goat2_contracts::HostAdmission>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample: Option<goat2_contracts::HostSample>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<goat2_contracts::FleetMachineWork>,
+    #[serde(default)]
+    pub threads: PeerThreadCounts,
+    #[serde(default)]
+    pub providers: Vec<PeerProviderSummary>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "option_relay_telemetry_serde"
+    )]
+    pub relay_telemetry: Option<Box<RelayTrafficCounters>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "option_drain_state_serde"
+    )]
+    pub drain_state: Option<DrainState>,
+}
+
+/// The peer router's authenticated remote-dispatch RPC path (Pen 2 streams only).
+pub const PEER_RPC_PATH: &str = "/mesh/rpc";
+
+/// The peer router's authenticated Pen 2 multi-device memory sync path (never on UI listener).
+pub const PEER_MEMORY_PATH: &str = "/mesh/memory";
+
+/// The peer router's authenticated Pen 2 remote-update dispatch path (never on UI listener).
+pub const PEER_REMOTE_UPDATE_PATH: &str = "/mesh/remote_update";
+
+/// The peer router's authenticated Pen 2 local-only thread search path (never on UI listener).
+pub const PEER_SEARCH_PATH: &str = "/mesh/search";
+
+/// A caller Pen proved: its node id and name (the host maps the node id to its device id, never replacing it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Peer {
+    pub node_id: String,
+    pub name: String,
+}
+
+/// What a peer may ask for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeerCapability {
+    ReadCards,
+    ReadHostStatus,
+    ReadUsage,
+    RemoteDispatch,
+    RemoteThreads,
+    MemorySync,
+    SearchThreads,
+    ControlRaft,
+    RemoteUpdate,
+    /// Full thread transcripts for another machine's UI (/mesh/thread).
+    ReadThreads,
+    /// Person-origin thread control (send/steer, stop, answer) relayed from another machine's UI.
+    ControlThreads,
+}
+
+/// Role assigned to a mesh peer for fail-closed capability checks in [PeerAccess::peer_may].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PeerRole {
+    /// Full mesh peer: cards, host status, usage, remote dispatch (when active), memory sync and control Raft.
+    #[default]
+    Peer,
+    /// Observer / consensus voter: cards, host status and the control Raft transport.
+    Voter,
+    /// Compute worker: cards, host status, and remote dispatch (when active); no memory sync.
+    Worker,
+    /// Phone client: fail-closed on the peer router for every capability.
+    Phone,
+}
+
+/// A delivered stream with the bytes the proof read past line 3 put back in front.
+pub type PeerIo = Pin<Box<dyn PeerStream>>;
+
+pub trait PeerStream: AsyncRead + AsyncWrite + Send {}
+impl<T: AsyncRead + AsyncWrite + Send> PeerStream for T {}
+
+struct Prefixed<S> {
+    rest: Vec<u8>,
+    at: usize,
+    inner: S,
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Prefixed<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        if self.at < self.rest.len() {
+            let n = (self.rest.len() - self.at).min(buf.remaining());
+            let at = self.at;
+            buf.put_slice(&self.rest[at..at + n]);
+            self.at += n;
+            return std::task::Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Prefixed<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        data: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, data)
+    }
+    fn poll_flush(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// A peer stream with the caller's first bytes (read with the proof) in front of it.
+pub fn peer_io<S: AsyncRead + AsyncWrite + Send + Unpin + 'static>(
+    rest: Vec<u8>,
+    stream: S,
+) -> PeerIo {
+    Box::pin(Prefixed {
+        rest,
+        at: 0,
+        inner: stream,
+    })
+}
+
+#[cfg(test)]
+#[path = "peer_tests.rs"]
+mod tests;

@@ -1238,7 +1238,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             ClientFrame::SubscribeCards { include_remote, sub_id, after } => {
                                 subs.remove(&sub_id);
                                 let host=app.host.clone(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let remote=(include_remote==Some(true)).then_some(app.options.first_remote_wait);
-                                if let Some(trigger) = app.host.overflow_trigger() { trigger.register(&tx); }
+                                if let Some(trigger) = app.host.overflow_trigger() { trigger.register(&tx.dropped); }
                                 let handle=tokio::spawn(async move { cards(host,tx,id,after,remote).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                             }
                             ClientFrame::SubscribeThread {
@@ -3340,39 +3340,8 @@ fn send_machine_reset(
     );
 }
 
-/// The test-only overflow trigger (R-D S10; lane D's mesh-30 phase 2 cannot make a browser stop reading a socket).
-/// Off unless the host's mesh test switch is on (a debug build with `GOAT2_MESH_TEST=1`); then every cards
-/// subscription registers its drop flag, and [trigger] marks each live one behind, as a full queue would: its frames
-/// drop until the client has read the queue down, then it catches up in place from its cursor (taking effect at the
-/// subscription's next card change).
-/// The test-only overflow trigger of one host (lane D's POST /debug/overflow, behind the mesh test switch): every
-/// live cards subscription of that host is marked behind, so it catches up in place from its client's cursor. Per
-/// host, never process-wide, so one host's trigger cannot reach another's subscriptions (two hosts in one test
-/// process raced each other this way).
-#[derive(Default)]
-pub struct OverflowTrigger {
-    subs: std::sync::Mutex<Vec<std::sync::Weak<AtomicBool>>>,
-}
-
-impl OverflowTrigger {
-    fn register(&self, tx: &Tx) {
-        if let Some(flag) = &tx.dropped {
-            let mut subs = self.subs.lock().unwrap_or_else(|p| p.into_inner());
-            subs.retain(|w| w.strong_count() > 0);
-            subs.push(Arc::downgrade(flag));
-        }
-    }
-
-    /// Mark every live cards subscription of this host behind; returns how many.
-    pub fn trigger(&self) -> usize {
-        let mut subs = self.subs.lock().unwrap_or_else(|p| p.into_inner());
-        subs.retain(|w| w.strong_count() > 0);
-        subs.iter()
-            .filter_map(std::sync::Weak::upgrade)
-            .map(|flag| flag.store(true, Ordering::SeqCst))
-            .count()
-    }
-}
+// The per-host test-only overflow trigger lives in goat2-host-peer (PART_HOT Wave 0b).
+pub use goat2_host_peer::overflow::OverflowTrigger;
 
 /// What a cards subscription has told its client, as far as a later answer needs it.
 struct CardsClient {
