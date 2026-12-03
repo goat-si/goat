@@ -288,7 +288,11 @@ export function createThreadOutboxDelivery(): {
         reportCommandFailure(queuedMessage, interactionResult, "settings-sync");
         setQueuedMessageWaitReason(
           queuedMessage.messageId,
-          interactionModeRefusalReason(interactionResult, queuedMessage.environmentId),
+          interactionModeRefusalReason(
+            interactionResult,
+            queuedMessage.environmentId,
+            settings.interactionMode,
+          ),
         );
         return false;
       }
