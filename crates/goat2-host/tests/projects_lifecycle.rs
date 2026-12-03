@@ -598,6 +598,25 @@ fn setup_script_host(
     timeout: Option<Duration>,
     fake_script: FakeScript,
 ) -> Host {
+    setup_script_host_with_engine(
+        root,
+        repo,
+        scripts,
+        threads,
+        timeout,
+        FakeEngine::new(fake_script),
+    )
+}
+
+#[cfg(unix)]
+fn setup_script_host_with_engine(
+    root: &Path,
+    repo: &Path,
+    scripts: Vec<ProjectScript>,
+    threads: Vec<(ThreadId, Option<PathBuf>, Option<ParentRef>, ThreadKind)>,
+    timeout: Option<Duration>,
+    fake: FakeEngine,
+) -> Host {
     std::fs::create_dir_all(repo).unwrap();
     let projects = Projects::open(ProjectsOptions::for_data_dir(root)).unwrap();
     projects
@@ -652,7 +671,7 @@ fn setup_script_host(
     Host::open(
         opts,
         Arc::new(store),
-        Arc::new(FakeEngine::new(fake_script)),
+        Arc::new(fake),
         StallRecorder::open(root).unwrap(),
     )
     .unwrap()
@@ -927,6 +946,7 @@ async fn run_as_check_records_exit_code_redacted_output_and_handles_shared_missi
     let wt_missing = root.join("wt-missing");
     std::fs::create_dir_all(&wt_ok).unwrap();
     std::fs::create_dir_all(&wt_fail).unwrap();
+    std::fs::create_dir_all(&wt_missing).unwrap();
 
     // Script outputs env & a synthetic secret, and exits 7 when in wt-fail.
     let cmd = "echo \"cwd=$PWD wt=${GOAT_WORKTREE_PATH:-NONE}\"; echo \"Authorization: Bearer ghp_1234567890abcdefghijklmnopqrstuvwx\"; case \"$PWD\" in *wt-fail) exit 7 ;; *) exit 0 ;; esac";
@@ -936,7 +956,11 @@ async fn run_as_check_records_exit_code_redacted_output_and_handles_shared_missi
     let t_shared = ThreadId::new("t-shared");
     let t_missing = ThreadId::new("t-missing");
 
-    let host = setup_script_host(
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..Default::default()
+    });
+    let host = setup_script_host_with_engine(
         root,
         &repo,
         vec![mk_script("check", cmd, None, Some(true), None)],
@@ -957,7 +981,7 @@ async fn run_as_check_records_exit_code_redacted_output_and_handles_shared_missi
             ),
         ],
         None,
-        FakeScript::default(),
+        fake.clone(),
     );
     host.start(&[]).await.unwrap();
 
@@ -976,6 +1000,18 @@ async fn run_as_check_records_exit_code_redacted_output_and_handles_shared_missi
         )
         .await
         .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.active_turn(tid).is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("fake engine should start the turn");
+        if *tid == &t_missing {
+            std::fs::remove_dir(&wt_missing).unwrap();
+        }
+        assert!(fake.finish_turn(tid, "done"));
+        wait_for_run_finished(&host, tid, Duration::from_secs(10)).await;
     }
 
     let r_ok = wait_for_run_finished(&host, &t_ok, Duration::from_secs(10)).await;
