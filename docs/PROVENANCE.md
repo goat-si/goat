@@ -1,5 +1,7 @@
 # Provenance
 
+`apps/web/src/v1/components/chat/TimelineUserMessageRow.tsx` adapts GOAT 1 `apps/web/src/components/chat/TimelineUserMessageRow.tsx` @ `916b5ccc1b2`: the GOAT 2 non-git copy-to-composer action uses the existing hover/focus message footer and localized icon tooltip; turn memory is rendered as timeline work instead of below each user message.
+
 ## DF2 fleet update target count (2026-12-03)
 
 GOAT 1 `apps/web/src/components/sidebar/SidebarUpdatePill.tsx:264-298` and `useUpdateEverything.ts:133-166,209-216,447-451` @ `916b5ccc1b2` group connected environments and show update details by tab. GOAT 2 adapts the sidebar badge to count distinct discovered targets with selectable updates after the first probe round settles; tab counts remain rows. SSH targets without an answering `goat2-host status` in the login's configured/default data directory are reported unavailable and supply no update rows. Routes and target merging remain unchanged.

@@ -20,6 +20,7 @@ import { ThreadFindTimelineContext } from "./ThreadFindProvider";
 import { MarkdownFindContext } from "./markdownFindContext";
 import { useChatCanvas } from "./ChatCanvasContext";
 import { WorkLogBlock } from "./WorkLog";
+import { UserMessageTurnMemory } from "./TurnMemoryDetails";
 import type { WorktreeSetupSnapshot } from "@goat/contracts";
 import { deriveTimelineMinimapItems } from "./timelineMinimapItems";
 import {
@@ -1470,7 +1471,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       {row.kind === "turn-fold" ? <TurnFoldTimelineRow key={row.id} row={row} /> : null}
       {row.kind === "attempt-fold" ? <AttemptFoldTimelineRow row={row} /> : null}
       {row.kind === "context-compaction" ? <ContextCompactionTimelineRow row={row} /> : null}
-      {row.kind === "message" && row.message.role === "user" ? <UserMessageRow row={row} /> : null}
+      {row.kind === "message" && row.message.role === "user" ? <><UserMessageRow row={row} />{row.showMemoryWork ? <UserMessageTurnMemory row={row} /> : null}</> : null}
       {isAssistantMessage || row.kind === "sent-message" ? (
         <AssistantTimelineRow row={row} />
       ) : null}
@@ -1517,6 +1518,7 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
         />
       </div>
       {loading ? <WorkHistorySkeleton /> : null}
+      {row.expanded && row.memoryUserRow ? <UserMessageTurnMemory row={row.memoryUserRow} /> : null}
     </div>
   );
 }

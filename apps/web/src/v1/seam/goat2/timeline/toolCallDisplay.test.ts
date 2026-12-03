@@ -43,6 +43,14 @@ const summaries = (r: ReturnType<typeof rows>) => r.flatMap((row) => (row.kind =
 const shape = (r: ReturnType<typeof rows>) => r.map((row) => row.kind);
 
 describe("GOAT 2 tool calls in v1's timeline (P3-R)", () => {
+  it("anchors turn memory to the expanded work fold", () => {
+    const result = rows(turn([codexRead(3, "c1", "a.ts")]));
+    const fold = result.find((row) => row.kind === "turn-fold");
+    expect(fold?.kind === "turn-fold" && fold.expanded).toBe(true);
+    expect(fold?.kind === "turn-fold" && fold.memoryUserRow?.message.text).toBe("look");
+    expect(result.find((row) => row.kind === "message" && row.message.role === "user" && row.showMemoryWork)).toBeUndefined();
+  });
+
   it("defaults to showAll", () => {
     expect(DEFAULT_CLIENT_SETTINGS.toolCallVisibility).toBe("showAll");
     const lines = turn([codexRead(3, "c1", "a.ts"), failedCommand]);
