@@ -191,23 +191,65 @@ test("D39a New worktree hero base matches created worktree base (default main vs
       hasFeatureLocalFile: existsSync(join(wt2, "feature-local-only.txt")),
     };
 
+    // Part 3: Draft without listed refs (unborn git repo with 0 commits): hero shows "From current branch" and Send emits baseRef="HEAD".
+    const unbornRepo = join(SCRATCH_ROOT, "D39a-unborn");
+    rmSync(unbornRepo, { recursive: true, force: true });
+    mkdirSync(unbornRepo, { recursive: true });
+    execFileSync("git", ["init", "-b", "main"], { cwd: unbornRepo, stdio: "ignore" });
+
+    await addProjectViaUi(page, unbornRepo);
+    await expect(toolbar).toBeVisible({ timeout: 10_000 });
+    const envBtn3 = toolbar
+      .locator("[data-composer-context-control]")
+      .filter({ hasText: /Local|New worktree/ })
+      .first();
+    if ((await envBtn3.innerText()).includes("Local")) {
+      await envBtn3.click();
+      await page.getByRole("menuitemradio", { name: "New worktree" }).click();
+    }
+    await page.waitForTimeout(800);
+    const branchCombo3 = toolbar.getByRole("combobox", { name: /^Branch:/ });
+    const heroNoRefsLabel = (await branchCombo3.innerText().catch(() => "")).trim();
+    const heroNoRefsAria = (await branchCombo3.getAttribute("aria-label").catch(() => "")) ?? "";
+    const framesBeforeNoRefs = startThreadFrames.length;
+    await sendComposerMessage(page, "D39A_NO_REFS_PROBE");
+    await expect.poll(() => startThreadFrames.length, { timeout: 10_000 }).toBeGreaterThan(framesBeforeNoRefs);
+    const noRefsStrategy = startThreadFrames[framesBeforeNoRefs]?.workspaceStrategy as
+      | { type?: string; baseRef?: string; startFromOrigin?: boolean }
+      | undefined;
+    diag.part3NoRefs = {
+      heroLabel: heroNoRefsLabel,
+      heroAria: heroNoRefsAria,
+      wireStrategy: noRefsStrategy ?? null,
+    };
+
     console.log(`D39A_DIAG=${JSON.stringify(diag)}`);
 
-    // Corrected D39a expectations (per GOAT 1 BranchToolbar.logic.ts:224):
+    // Corrected D39a expectations (per GOAT 1 BranchToolbar.logic.ts:224 & DF2 363f1671a4):
     // 1. Default New worktree hero shows "From main (remote)" AND matches the actual created worktree base (no lie!).
     expect(
       heroAfter1s,
       `Hero did not show default branch main before sending (showed "${heroAfter1s}" while host used "${ws1?.baseRef}")`,
     ).toMatch(/From main \(remote\)/i);
+    expect((startThreadFrames[0]?.workspaceStrategy as { baseRef?: string } | undefined)?.baseRef).toBe("main");
     expect(wt1Head, `Default worktree did not match main: ${JSON.stringify(diag.part1Default)}`).toBe(repo.mainSha);
 
     // 2. Picking feature-line explicitly shows feature-line and creates worktree from origin/feature-line.
     expect(heroPicked).toMatch(/feature-line/i);
+    expect((startThreadFrames[1]?.workspaceStrategy as { baseRef?: string } | undefined)?.baseRef).toBe("feature-line");
     expect(
       wt2Head,
       `Picked feature-line worktree did not match origin/feature-line: ${JSON.stringify(diag.part2PickedFeature)}`,
     ).toBe(repo.featureOriginSha);
     expect(existsSync(join(wt2, "feature-only-line.txt"))).toBe(true);
+
+    // 3. Draft without listed refs shows "current branch" and sends baseRef="HEAD".
+    expect(
+      `${heroNoRefsLabel} ${heroNoRefsAria}`,
+      `No-refs draft hero did not say current branch: ${JSON.stringify(diag.part3NoRefs)}`,
+    ).toMatch(/current branch/i);
+    expect(noRefsStrategy?.type).toBe("worktree");
+    expect(noRefsStrategy?.baseRef).toBe("HEAD");
   } catch (err) {
     console.log(`D39A_DIAG_ON_ERR=${JSON.stringify(diag)}`);
     await saveFailureArtifacts(page, host, "D39a", `${String(err)}\ndiag=${JSON.stringify(diag)}`);

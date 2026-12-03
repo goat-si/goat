@@ -579,6 +579,91 @@ test("D32 Codex plan mode toggle, /plan and /default, proposed plan card, new-th
     expect(execFileSync("git", ["status", "--short"], { cwd: project, encoding: "utf8" }).trim()).toBe(statusBeforeInherit);
     steps.inheritance = "PASS";
 
+    // Step 10 (CAPABILITY-PROBE FENCE / STALE-PROBE FIX @2c68cfcc):
+    // Start a brand-new cold host and IMMEDIATELY (within ms of host ready, BEFORE Codex capability probe answers)
+    // send start_thread with interactionMode="plan"; then restart and IMMEDIATELY send_input on that persisted Plan thread.
+    // Neither call may be rejected with plan_mode_unsupported while waiting for the provider probe, and neither may write.
+    let coldHost: ManagedHost | null = null;
+    try {
+      const probeProject = createGitProject("D32-probe-repo");
+      coldHost = await startRealHost("D32-probe");
+      const coldReadyAt = Date.now();
+      const coldWire = await openWireClient(coldHost);
+      let earlyThreadId: string | undefined;
+      try {
+        const earlySentMs = Date.now() - coldReadyAt;
+        const earlyStart = await coldWire.sendCommand({
+          type: "start_thread",
+          kind: "user",
+          title: "D32 Early Probe Plan",
+          cwd: probeProject,
+          modelSelection: { instanceId: "codex", model: "gpt-6.1-terra", options: [{ id: "reasoningEffort", value: "low" }] },
+          runtimeMode: "full-access",
+          interactionMode: "plan",
+          text: "Create a file named d32_early_probe.txt containing EARLY_PROBE. Do not ask clarifying questions; propose the plan directly.",
+        });
+        const earlyReplyMs = Date.now() - coldReadyAt;
+        observations.earlyProbeStart = { earlySentMs, earlyReplyMs, result: earlyStart };
+        expect(earlyStart.ok, `Early pre-probe Plan start_thread failed: ${JSON.stringify(earlyStart)}`).toBe(true);
+        earlyThreadId = earlyStart.value?.threadId;
+        expect(earlyThreadId).toBeTruthy();
+      } finally {
+        coldWire.close();
+      }
+      expect(readThreadCardMode(coldHost, earlyThreadId!)).toBe("plan");
+      await expect
+        .poll(
+          () => {
+            const p = join(coldHost!.dataDir, "threads", earlyThreadId!, "card.json");
+            if (!existsSync(p)) return false;
+            const c = JSON.parse(readFileSync(p, "utf8")).card as { status?: string; latestRunCompletedAt?: string | null };
+            return c.status === "idle" && Boolean(c.latestRunCompletedAt);
+          },
+          { timeout: 120_000 },
+        )
+        .toBe(true);
+      expect(existsSync(join(probeProject, "d32_early_probe.txt"))).toBe(false);
+
+      // Restart coldHost and immediately send_input before provider probe finishes on the restarted host.
+      await coldHost.restart();
+      const restartReadyAt = Date.now();
+      const restartWire = await openWireClient(coldHost);
+      const prevCompletedAt = (
+        JSON.parse(readFileSync(join(coldHost.dataDir, "threads", earlyThreadId!, "card.json"), "utf8")).card as {
+          latestRunCompletedAt?: string | null;
+        }
+      ).latestRunCompletedAt;
+      try {
+        const restartSentMs = Date.now() - restartReadyAt;
+        const earlyFollowup = await restartWire.sendCommand({
+          type: "send_input",
+          threadId: earlyThreadId,
+          text: "Create a file named d32_early_restart_probe.txt containing EARLY_RESTART. Do not ask clarifying questions; propose the plan directly.",
+          mode: "followup",
+        });
+        const restartReplyMs = Date.now() - restartReadyAt;
+        observations.earlyProbeRestartSend = { restartSentMs, restartReplyMs, result: earlyFollowup };
+        expect(earlyFollowup.ok, `Early post-restart Plan send_input failed: ${JSON.stringify(earlyFollowup)}`).toBe(true);
+      } finally {
+        restartWire.close();
+      }
+      await expect
+        .poll(
+          () => {
+            const p = join(coldHost!.dataDir, "threads", earlyThreadId!, "card.json");
+            if (!existsSync(p)) return false;
+            const c = JSON.parse(readFileSync(p, "utf8")).card as { status?: string; latestRunCompletedAt?: string | null };
+            return c.status === "idle" && Boolean(c.latestRunCompletedAt) && c.latestRunCompletedAt !== prevCompletedAt;
+          },
+          { timeout: 120_000 },
+        )
+        .toBe(true);
+      expect(existsSync(join(probeProject, "d32_early_restart_probe.txt"))).toBe(false);
+      steps.codexEarlyProbeFence = "PASS";
+    } finally {
+      await coldHost?.stop();
+    }
+
     console.log(`D32_STEPS=${JSON.stringify(steps)}`);
     console.log(`D32_OBSERVATIONS=${JSON.stringify(observations)}`);
   } catch (err) {
