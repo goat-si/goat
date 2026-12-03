@@ -168,7 +168,7 @@ const store = create<Goat2DraftStoreState>()((set, get) => ({
   getComposerDraft: (target) =>
     get().draftsByThreadKey[draftKey(target)] ?? (target === GOAT2_NEW_THREAD_DRAFT_ID ? EMPTY_NEW_THREAD_DRAFT : null),
   setLogicalProjectDraftThreadId: (logicalProjectKey, projectRef, draftId) => {
-    if (draftId === GOAT2_NEW_THREAD_DRAFT_ID) targetNewThread(projectRef, logicalProjectKey);
+    if (draftId === GOAT2_NEW_THREAD_DRAFT_ID) targetNewThread(projectRef, logicalProjectKey, true);
   },
   applyStickyState: () => {},
   setModelSelection: () => {},

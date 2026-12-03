@@ -3695,6 +3695,13 @@ GOAT 1 source pin: `aff016ec4486d50c56662e879ab93d4ad5d371b8`.
 |---|---|---|
 | `crates/goat2-host/src/cua/audit_log.rs`, `cua/{desk,engine}.rs` | `apps/server/src/maintenance/MaintenanceAudit.ts:51-82` | Adapted the serialized append-only JSONL writer precedent: create the state directory 0700, append the audit file 0600, serialize writers, write the complete record and sync it. The CUA action schema, attempted/terminal phases and fail-closed effect boundaries are new GOAT 2 behavior; v1 has no `computer-audit.jsonl` implementation to copy. |
 | `apps/web/src/v1/seam/goat2/timeline/screenCellThumbnails.tsx`, `apps/web/src/v1/seam/components/chat/ComputerUseHistorySection.tsx` | `apps/server/src/cua/ComputerUseCallApps.ts:157-162`, `apps/web/src/components/chat/ComputerUseHistorySection.tsx` | Adapted v1's explicit screen-run `cellId` association to the GOAT 2 log seam, restricted to inline host-authored result/error envelopes. Added conservative one-to-one legacy matching, latest-occurrence dedup and terminal-status history thumbnails; no v1 component or styling was copied. |
+
+## Remote new-thread choices (2026-12-03)
+
+| GOAT 2 | GOAT 1 (`origin/dev` @ `aff016ec4486d50c56662e879ab93d4ad5d371b8`) | Treatment |
+|---|---|---|
+| `crates/goat2-host/src/mcp/remote_dispatch.rs`, `crates/goat2-contracts/src/subscribe.rs` | `apps/server/src/sshRemote/SshRemoteDispatch.ts:1188-1215,1280-1324` | Adapted the remote model and repository choice preflight to the authenticated Pen peer and the existing GOAT 2 projects and provider feeds. The closed options RPC, capability advertisement and machine-scoped response are new GOAT 2 wire contracts. |
+| `apps/web/src/v1/seam/goat2/NewThreadMachinePicker.tsx`, `NewThreadToolbar.tsx`, `newThreadDraft.ts`, `NewThreadHero.tsx` | `apps/web/src/components/BranchToolbar.tsx:330`, `apps/web/src/lib/retargetDraftWorkspace.ts:70`, `apps/web/src/components/chat/DraftHeroHeadline.tsx:189` | Adapted machine and workspace selection and draft retargeting to GOAT 2's single draft and machine-scoped options. |
 # Remote thread controls (lane L1)
 
 - `apps/web/src/threads/ThreadMode.tsx` routes Stop through the selected thread's machine, adapting v1 `apps/web/src/components/ChatView.tsx:1928-1943` at `origin/dev` `aff016ec44`, where the interrupt command uses its environment. GOAT 2's mesh control RPC and machine-qualified outbox are new.

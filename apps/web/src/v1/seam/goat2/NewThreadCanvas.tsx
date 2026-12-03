@@ -57,7 +57,7 @@ export function NewThreadCanvas({ children }: { readonly children: ReactNode }) 
     <V1Boundary data-new-thread-canvas="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}>
       <ChatCanvas composerOverlayElement={null}>
         {children}
-        <ThreadDetailsPanel
+        {!draft.machine && <ThreadDetailsPanel
           anchor={newThreadDetailsAnchor}
           handle={NEW_THREAD_DETAILS_HANDLE}
           onPresentationChange={setNewThreadDetailsPresentation}
@@ -98,7 +98,7 @@ export function NewThreadCanvas({ children }: { readonly children: ReactNode }) 
           onAddProjectScript={actions.add}
           onUpdateProjectScript={actions.update}
           onDeleteProjectScript={actions.delete}
-        />
+        />}
       </ChatCanvas>
     </V1Boundary>
   );

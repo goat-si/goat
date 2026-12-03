@@ -266,6 +266,105 @@ fn start(target: &str, key: &str, text: &str) -> ClientFrame {
     }
 }
 
+fn options(target: &str) -> ClientFrame {
+    ClientFrame::GetMachineNewThreadOptions {
+        req_id: "request".into(),
+        client_request_id: format!("options-{target}"),
+        machine: MachineRef {
+            node_id: target.into(),
+            name: format!("Machine {target}"),
+        },
+    }
+}
+
+#[tokio::test]
+async fn remote_options_return_peer_projects_and_enabled_providers() {
+    let a = make_peer("peer-a", &["peer-b"], FakeScript::default()).await;
+    let b = make_peer("peer-b", &["peer-a"], FakeScript::default()).await;
+    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
+    dialer.register("peer-b", "peer-b", b.streams.clone());
+    a.host.set_peer_dialer(dialer);
+    assert!(
+        a.host
+            .command(options("peer-b"))
+            .await
+            .unwrap()
+            .machine_new_thread_options
+            .unwrap()
+            .projects
+            .is_empty()
+    );
+    let repo = b._dir.path().join("repo");
+    let plain = b._dir.path().join("plain");
+    std::fs::create_dir(&repo).unwrap();
+    std::fs::create_dir(&plain).unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .arg("init")
+            .arg("-q")
+            .arg(&repo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut ids = Vec::new();
+    for (title, path) in [("repo", &repo), ("plain", &plain)] {
+        let value = b
+            .host
+            .command(ClientFrame::CreateProject {
+                req_id: title.into(),
+                client_request_id: title.into(),
+                title: goat2_contracts::ProjectText::parse(title).unwrap(),
+                workspace_root: Some(
+                    goat2_contracts::ProjectText::parse(&path.to_string_lossy()).unwrap(),
+                ),
+                create_workspace_root_if_missing: None,
+                default_model_selection: None,
+                scripts: None,
+            })
+            .await
+            .unwrap();
+        ids.push(value.project_created.unwrap().project.id);
+    }
+    let result = a.host.command(options("peer-b")).await.expect("options");
+    let actual = result.machine_new_thread_options.expect("options value");
+    assert_eq!(
+        actual.projects,
+        b.host.watch_projects().unwrap().borrow().clone()
+    );
+    assert_eq!(actual.worktree_project_ids, vec![ids[0].clone()]);
+    let expected = b
+        .host
+        .watch_providers()
+        .borrow()
+        .clone()
+        .expect("providers loaded");
+    assert_eq!(
+        actual.providers,
+        expected
+            .into_iter()
+            .filter(|p| p.enabled)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn remote_options_refuse_unknown_device_and_older_peer() {
+    let a = make_peer("peer-a", &[], FakeScript::default()).await;
+    a.host
+        .set_peer_dialer(LoopbackMeshDialer::new("peer-a", "peer-a"));
+    let err = a.host.command(options("missing")).await.unwrap_err();
+    assert_eq!(err.reason, "not_available");
+    assert!(err.message.contains("Machine missing"));
+    let sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    a.host
+        .set_peer_dialer(Arc::new(LegacyDialer { sent: sent.clone() }));
+    let err = a.host.command(options("peer-b")).await.unwrap_err();
+    assert_eq!(err.reason, "not_available");
+    assert!(err.message.contains("Machine peer-b") && err.message.contains("older"));
+    assert!(!sent.load(std::sync::atomic::Ordering::SeqCst));
+}
+
 #[tokio::test]
 async fn retry_reuses_thread_and_rejects_changed_payload() {
     let a = make_peer("peer-a", &["peer-b"], FakeScript::default()).await;
