@@ -96,7 +96,7 @@ function maskRust(text: string, keepStrings = false): string {
 function rustProductionMask(text: string, keepStrings = false): string {
   const code = maskRust(text);
   const out = maskRust(text, keepStrings).split("");
-  const cfg = /#\s*\[\s*(?:cfg\s*\(\s*test\s*\)|(?:\w+::)*test)\s*\]\s*(?:(?:#\s*\[[^\]]*\]\s*)*)(?:(?:pub(?:\s*\([^)]*\))?\s+)?(?:async\s+)?(?:mod|fn)\s+\w+[^;{]*)([;{])/gu;
+  const cfg = /#\s*\[\s*(?:cfg\s*\(\s*(?:test|all\s*\([^()]*\btest\b[^()]*\))\s*\)|(?:\w+::)*test)\s*\]\s*(?:(?:#\s*\[[^\]]*\]\s*)*)(?:(?:pub(?:\s*\([^)]*\))?\s+)?(?:async\s+)?(?:mod|fn)\s+\w+[^;{]*)([;{])/gu;
   for (const m of code.matchAll(cfg)) {
     let end = (m.index ?? 0) + m[0].length;
     if (m[1] === "{") { let depth = 1; while (end < code.length && depth) { if (code[end] === "{") depth++; else if (code[end] === "}") depth--; end++; } if (depth) throw new Error("unterminated Rust test item"); }

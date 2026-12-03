@@ -682,18 +682,7 @@ impl PinnedFolder {
         let c = |s: &OsStr| CString::new(s.as_bytes()).map_err(nul);
         // posix_spawn runs the fchdir action before exec, so the program must not depend on the cwd, and a bare name is
         // looked up in the host's PATH here, as posix_spawnp would without reading the environment unlocked.
-        let resolved = if program.components().count() > 1 || program.is_absolute() {
-            std::path::absolute(program)?
-        } else {
-            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-                .map(|dir| dir.join(program))
-                .find(|path| {
-                    use std::os::unix::fs::PermissionsExt;
-                    std::fs::metadata(path)
-                        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-                })
-                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?
-        };
+        let resolved = resolve_git(program, std::env::var_os("PATH"))?;
         let path = c(resolved.as_os_str())?;
         let argv: Vec<CString> = std::iter::once(program.as_os_str())
             .chain(args.iter().copied())
@@ -801,6 +790,24 @@ impl PinnedFolder {
         let stderr = child.stderr.take().expect("stderr is piped");
         Ok((child, stderr))
     }
+}
+
+/// The absolute path posix_spawn runs for `program`: a path with a slash taken from the host's cwd, a bare name
+/// searched in `path_var` (the host's PATH) as posix_spawnp would, with relative or empty entries taken from the
+/// host's cwd too, since the spawn changes directory before it runs the program.
+#[cfg(unix)]
+fn resolve_git(program: &Path, path_var: Option<std::ffi::OsString>) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    if program.components().count() > 1 || program.is_absolute() {
+        return std::path::absolute(program);
+    }
+    std::env::split_paths(&path_var.unwrap_or_default())
+        .filter_map(|dir| std::path::absolute(dir.join(program)).ok())
+        .find(|path| {
+            std::fs::metadata(path)
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
 }
 
 /// git started by [PinnedFolder::spawn_git]: on Unix only its pid, which is also its group id. Nothing reaps it but
@@ -1768,8 +1775,9 @@ mod spawn_tests {
             echo 'fatal: stub failure' >&2\nexit 1\n";
         std::fs::write(&git, script).unwrap();
         std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // No deadline: the fake exits by itself (AGENTS.md rule for fake children and deadlines).
         let options = CloneOptions {
-            timeout: Some(Duration::from_secs(30)),
+            timeout: None,
             git: Some(git),
             on_progress: None,
         };
@@ -1806,5 +1814,32 @@ mod spawn_tests {
         .await
         .unwrap_err();
         assert_eq!(error.reason, ProjectCloneFailureReason::GitUnavailable);
+    }
+
+    /// A bare git found through a relative PATH entry is run by its absolute path, never relative to the pinned
+    /// folder posix_spawn changes into first.
+    #[test]
+    fn a_bare_git_on_a_relative_path_entry_resolves_from_the_host_cwd() {
+        let cwd = std::env::current_dir().unwrap();
+        let dir = tempfile::tempdir_in(&cwd).unwrap();
+        let git = dir.path().join("git");
+        std::fs::write(
+            &git,
+            "#!/bin/sh
+",
+        )
+        .unwrap();
+        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let relative = dir
+            .path()
+            .strip_prefix(&cwd)
+            .unwrap()
+            .as_os_str()
+            .to_owned();
+        let mut path_var = std::ffi::OsString::from("/nonexistent-dir:");
+        path_var.push(&relative);
+        assert_eq!(resolve_git(Path::new("git"), Some(path_var)).unwrap(), git);
+        let missing = resolve_git(Path::new("git"), Some("/nonexistent-dir".into()));
+        assert_eq!(missing.unwrap_err().kind(), std::io::ErrorKind::NotFound);
     }
 }

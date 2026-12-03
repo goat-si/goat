@@ -98,6 +98,16 @@ pub async fn capture_html_screenshot(
     // fork can abort the child: goat2_engine_api::process::lower_spawned_priority). So the pipes go
     // in as stdin and stdout, and /bin/sh moves them onto 3 and 4, puts /dev/null on 0 and 1 and
     // execs the browser (`$0`) in the same process.
+    // /bin/sh, not the spawn, would fail to run a missing browser: refuse it here as the spawn did.
+    let runnable = std::fs::metadata(executable).is_ok_and(|m| {
+        use std::os::unix::fs::PermissionsExt;
+        m.is_file() && m.permissions().mode() & 0o111 != 0
+    });
+    if !runnable {
+        return Err(BrowserCaptureError(
+            "the browser could not be started".into(),
+        ));
+    }
     let mut command = Command::new("/bin/sh");
     command
         .args(["-c", r#"exec "$0" "$@" 3<&0 4>&1 0</dev/null 1>/dev/null"#])
@@ -170,18 +180,9 @@ pub async fn capture_html_screenshot(
     });
     let mut cdp = Cdp::new(output, input, html);
     let result = capture_with_deadline(&mut cdp, width, appearance, Duration::from_secs(20)).await;
-    let status = match timeout(Duration::from_secs(2), child.wait()).await {
-        Ok(status) => status.ok(),
-        Err(_) => {
-            let _ = child.kill().await;
-            child.wait().await.ok()
-        }
-    };
-    // /bin/sh exits 126 or 127 when it cannot exec the browser (spawn failed before /bin/sh).
-    if result.is_err() && matches!(status.and_then(|s| s.code()), Some(126 | 127)) {
-        return Err(BrowserCaptureError(
-            "the browser could not be started".into(),
-        ));
+    if timeout(Duration::from_secs(2), child.wait()).await.is_err() {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
     }
     let mut stderr_task = stderr_task;
     let stderr = match timeout(Duration::from_millis(200), &mut stderr_task).await {
