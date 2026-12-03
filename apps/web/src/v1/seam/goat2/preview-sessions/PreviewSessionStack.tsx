@@ -51,8 +51,6 @@ export function PreviewSessionCards({ cards, stopped, onStop, onTakeOver, onResu
     if (!expanded) return;
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.isComposing) return;
-      event.preventDefault();
-      event.stopPropagation();
       setExpanded(null);
     };
     window.addEventListener("keydown", onEscape, true);
