@@ -1481,6 +1481,7 @@ name = "goat2-host-diagnostics"
 version = "0.0.0"
 dependencies = [
  "chrono",
+ "goat2-contracts",
  "goat2-host-kit",
  "goat2-secret-redaction",
  "libc",
@@ -1488,6 +1489,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "tokio",
  "tracing",
  "tracing-subscriber",
  "uuid",
@@ -1641,13 +1643,17 @@ name = "goat2-host-peer"
 version = "0.0.0"
 dependencies = [
  "async-trait",
+ "futures-util",
  "goat2-contracts",
  "goat2-fleet",
  "goat2-host-api",
+ "goat2-host-kit",
  "goat2-mesh",
  "serde",
  "serde_json",
+ "thiserror",
  "tokio",
+ "tokio-tungstenite 0.28.0",
 ]
 
 [[package]]

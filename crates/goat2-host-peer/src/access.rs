@@ -1,0 +1,332 @@
+//! The peer gate: [PeerAccess] decides fail-closed which mesh member may use which
+//! [PeerCapability], by membership, per-member [PeerRole], explicit revocation and the local host's
+//! [DrainState], and wakes open peer streams when any of that changes. Moved out of goat2-host's
+//! `ws/peer.rs` (PART_HOT Wave 2 W2-boot); goat2-host re-exports it at `goat2_host::ws::peer`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
+
+use goat2_fleet::admission::DrainState;
+use tokio::sync::watch;
+
+use crate::peer::{PeerCapability, PeerRole};
+
+/// The host's authoritative local cordon/drain state, as [PeerAccess] reads it once bound
+/// ([PeerAccess::bind_drain_registry]). goat2-host implements it for
+/// `control::machine::MachineDrainRegistry`; these are the three calls the gate makes.
+pub trait DrainSource: std::fmt::Debug + Send + Sync {
+    /// The current [DrainState] of `node_id` (failing closed to [DrainState::Cordoned] when the
+    /// backing store is corrupt).
+    fn state(&self, node_id: &str) -> DrainState;
+    /// Registers a callback run after every drain-state change; returns its listener id.
+    fn add_change_listener(&self, listener: Arc<dyn Fn() + Send + Sync>) -> u64;
+    /// Removes a listener added by [Self::add_change_listener].
+    fn remove_change_listener(&self, id: u64);
+}
+
+#[derive(Debug)]
+struct BoundDrainRegistry {
+    registry: Arc<dyn DrainSource>,
+    local_device_id: String,
+    listener_id: u64,
+}
+
+impl Drop for BoundDrainRegistry {
+    fn drop(&mut self) {
+        self.registry.remove_change_listener(self.listener_id);
+    }
+}
+
+#[derive(Debug, Default)]
+struct PeerPolicy {
+    roles: BTreeMap<String, PeerRole>,
+    revoked: BTreeSet<String>,
+    drain_state: DrainState,
+    drain_state_explicit: bool,
+    bound_drain: Option<BoundDrainRegistry>,
+}
+
+/// Central peer capability gate enforcing membership, per-member [PeerRole], explicit revocation,
+/// and local host [DrainState]. Notifies all subscribed peer streams immediately when policy or
+/// membership changes.
+pub struct PeerAccess {
+    self_id: String,
+    members: Arc<watch::Sender<BTreeSet<String>>>,
+    policy: Mutex<PeerPolicy>,
+}
+
+impl PeerAccess {
+    pub fn new(self_id: impl Into<String>) -> Arc<Self> {
+        Arc::new(PeerAccess {
+            self_id: self_id.into(),
+            members: Arc::new(watch::channel(BTreeSet::new()).0),
+            policy: Mutex::new(PeerPolicy::default()),
+        })
+    }
+
+    /// Bind this peer gate to the host's authoritative
+    /// [DrainSource] for `local_device_id`.
+    ///
+    /// Once bound, [Self::drain_state] and `/mesh/host_status` read local cordon/drain status
+    /// directly from `registry` (failing closed to [DrainState::Cordoned] if the registry store is
+    /// corrupt), and any state change in `registry` wakes status watchers immediately while keeping
+    /// open `/mesh/rpc` streams alive for running work (new placements are gated per-launch).
+    pub fn bind_drain_registry(&self, registry: Arc<dyn DrainSource>, local_device_id: String) {
+        let weak_members = Arc::downgrade(&self.members);
+        let listener_id = registry.add_change_listener(Arc::new(move || {
+            if let Some(members) = weak_members.upgrade() {
+                members.send_modify(|_| {});
+            }
+        }));
+        let previous = {
+            let mut policy = self.policy.lock().unwrap_or_else(|p| p.into_inner());
+            policy.bound_drain.replace(BoundDrainRegistry {
+                registry,
+                local_device_id,
+                listener_id,
+            })
+        };
+        drop(previous);
+        self.members.send_modify(|_| {});
+    }
+
+    /// This host's own node id (never a peer of itself).
+    pub fn self_id(&self) -> &str {
+        &self.self_id
+    }
+
+    /// A receiver woken on every membership or policy change, for an open peer stream to
+    /// re-check [Self::peer_may]. Read-only: only this gate's own methods change membership, and
+    /// they always wake subscribers.
+    pub fn subscribe_members(&self) -> watch::Receiver<BTreeSet<String>> {
+        self.members.subscribe()
+    }
+
+    /// The mesh's members now (from the Pen snapshot); open streams of a node that left close at once.
+    pub fn set_members(&self, members: BTreeSet<String>) {
+        self.members.send_if_modified(|m| {
+            let changed = *m != members;
+            *m = members;
+            changed
+        });
+    }
+
+    /// Nobody may read any more: every open stream closes (the service run that admitted them ended: this host left
+    /// its mesh or joined another, or the host stops).
+    pub fn close_all(&self) {
+        self.set_members(BTreeSet::new());
+    }
+
+    /// Assign an explicit [PeerRole] to `node_id` and wake all open peer streams immediately.
+    pub fn set_member_role(&self, node_id: impl Into<String>, role: PeerRole) {
+        let changed = {
+            let mut policy = self.policy.lock().unwrap_or_else(|p| p.into_inner());
+            policy.roles.insert(node_id.into(), role) != Some(role)
+        };
+        if changed {
+            self.members.send_modify(|_| {});
+        }
+    }
+
+    /// Replace the explicit role table and wake all open peer streams if anything changed.
+    pub fn set_member_roles(&self, roles: BTreeMap<String, PeerRole>) {
+        let changed = {
+            let mut policy = self.policy.lock().unwrap_or_else(|p| p.into_inner());
+            let diff = policy.roles != roles;
+            policy.roles = roles;
+            diff
+        };
+        if changed {
+            self.members.send_modify(|_| {});
+        }
+    }
+
+    /// Effective [PeerRole] of a current non-self mesh member (`None` for self or non-members).
+    pub fn member_role(&self, node_id: &str) -> Option<PeerRole> {
+        if node_id == self.self_id || !self.members.borrow().contains(node_id) {
+            return None;
+        }
+        let policy = self.policy.lock().unwrap_or_else(|p| p.into_inner());
+        Some(policy.roles.get(node_id).copied().unwrap_or(PeerRole::Peer))
+    }
+
+    /// Explicitly revoke `node_id`, failing closed for all capabilities and closing open streams.
+    pub fn revoke_member(&self, node_id: impl Into<String>) {
+        let changed = {
+            let mut policy = self.policy.lock().unwrap_or_else(|p| p.into_inner());
+            policy.revoked.insert(node_id.into())
+        };
+        if changed {
+            self.members.send_modify(|_| {});
+        }
+    }
+
+    /// Clear an explicit revocation for `node_id` and wake subscribers.
+    pub fn clear_revocation(&self, node_id: &str) {
+        let changed = {
+            let mut policy = self.policy.lock().unwrap_or_else(|p| p.into_inner());
+            policy.revoked.remove(node_id)
+        };
+        if changed {
+            self.members.send_modify(|_| {});
+        }
+    }
+
+    /// True if `node_id` is currently explicitly revoked.
+    pub fn is_revoked(&self, node_id: &str) -> bool {
+        self.policy
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .revoked
+            .contains(node_id)
+    }
+
+    /// Update the local host's fallback [DrainState] (used when unbound from a
+    /// [DrainSource]). Non-active states are advertised on
+    /// `/mesh/host_status` and block new placements in `handle_remote_launch` while keeping open
+    /// `/mesh/rpc` streams alive for running work and idempotent receipt replays.
+    pub fn set_drain_state(&self, state: DrainState) {
+        let changed = {
+            let mut policy = self.policy.lock().unwrap_or_else(|p| p.into_inner());
+            let diff = policy.drain_state != state || !policy.drain_state_explicit;
+            policy.drain_state = state;
+            policy.drain_state_explicit = true;
+            diff
+        };
+        if changed {
+            self.members.send_modify(|_| {});
+        }
+    }
+
+    /// Authoritative local [DrainState] for peer status reporting: `Some(...)` when bound to a
+    /// [DrainSource] or explicitly configured via
+    /// [Self::set_drain_state], and `None` when unbound and unset so an unbound gate never
+    /// fabricates `active` while a persisted `drain-state.json` may be cordoned or corrupt.
+    pub fn reported_drain_state(&self) -> Option<DrainState> {
+        let (bound, explicit, fallback) = {
+            let policy = self.policy.lock().unwrap_or_else(|p| p.into_inner());
+            let bound = policy
+                .bound_drain
+                .as_ref()
+                .map(|b| (b.registry.clone(), b.local_device_id.clone()));
+            (bound, policy.drain_state_explicit, policy.drain_state)
+        };
+        match bound {
+            Some((registry, device_id)) => Some(registry.state(&device_id)),
+            None if explicit => Some(fallback),
+            None => None,
+        }
+    }
+
+    /// Current local host [DrainState], reading from the bound
+    /// [DrainSource] as the single source of truth (failing
+    /// closed to [DrainState::Cordoned] when corrupt) and falling back to local policy state only
+    /// when unbound.
+    pub fn drain_state(&self) -> DrainState {
+        let (bound, fallback) = {
+            let policy = self.policy.lock().unwrap_or_else(|p| p.into_inner());
+            let bound = policy
+                .bound_drain
+                .as_ref()
+                .map(|b| (b.registry.clone(), b.local_device_id.clone()));
+            (bound, policy.drain_state)
+        };
+        match bound {
+            Some((registry, device_id)) => registry.state(&device_id),
+            None => fallback,
+        }
+    }
+
+    /// True if `node_id` is authorized for at least one [PeerCapability].
+    pub fn peer_has_any_capability(&self, node_id: &str) -> bool {
+        [
+            PeerCapability::ReadCards,
+            PeerCapability::ReadHostStatus,
+            PeerCapability::RemoteDispatch,
+            PeerCapability::MemorySync,
+        ]
+        .into_iter()
+        .any(|cap| self.peer_may(node_id, cap))
+    }
+
+    pub fn peer_may(&self, node_id: &str, capability: PeerCapability) -> bool {
+        if node_id == self.self_id || !self.members.borrow().contains(node_id) {
+            return false;
+        }
+        let role = {
+            let policy = self.policy.lock().unwrap_or_else(|p| p.into_inner());
+            if policy.revoked.contains(node_id) {
+                return false;
+            }
+            policy.roles.get(node_id).copied().unwrap_or(PeerRole::Peer)
+        };
+        // Note: cordon/drain state does NOT revoke stream-level `RemoteDispatch` so open `/mesh/rpc`
+        // streams keep serving in-flight `SendThread`/`ReadThread`/`StatusThread` and idempotent
+        // receipt replays. New placements are gated fail-closed in `handle_remote_launch`.
+        match (role, capability) {
+            (PeerRole::Phone, _) => false,
+            // Remote updates are the default full-peer role's only (fail closed for every narrower role).
+            (PeerRole::Peer, PeerCapability::RemoteUpdate) => true,
+            (PeerRole::Voter | PeerRole::Worker, PeerCapability::RemoteUpdate) => false,
+            // Witness-only consensus voters speak the control Raft transport; they read cards and host status only.
+            (
+                PeerRole::Voter,
+                PeerCapability::ReadCards
+                | PeerCapability::ReadHostStatus
+                | PeerCapability::ControlRaft,
+            ) => true,
+            (
+                PeerRole::Voter,
+                PeerCapability::ReadUsage
+                | PeerCapability::RemoteDispatch
+                | PeerCapability::RemoteThreads
+                | PeerCapability::MemorySync
+                | PeerCapability::SearchThreads
+                | PeerCapability::ReadThreads
+                | PeerCapability::ControlThreads,
+            ) => false,
+            (
+                PeerRole::Worker,
+                PeerCapability::ReadCards
+                | PeerCapability::ReadHostStatus
+                | PeerCapability::RemoteDispatch,
+            ) => true,
+            (
+                PeerRole::Worker,
+                PeerCapability::ReadUsage
+                | PeerCapability::MemorySync
+                | PeerCapability::RemoteThreads
+                | PeerCapability::SearchThreads
+                | PeerCapability::ControlRaft
+                | PeerCapability::ReadThreads
+                | PeerCapability::ControlThreads,
+            ) => false,
+            (
+                PeerRole::Peer,
+                PeerCapability::ReadCards
+                | PeerCapability::ReadHostStatus
+                | PeerCapability::ReadUsage
+                | PeerCapability::MemorySync
+                | PeerCapability::SearchThreads
+                | PeerCapability::ControlRaft
+                | PeerCapability::RemoteDispatch
+                | PeerCapability::RemoteThreads
+                | PeerCapability::ReadThreads
+                | PeerCapability::ControlThreads,
+            ) => true,
+        }
+    }
+
+    /// Resolves when `node_id` loses `capability` (leaves the mesh or the session ends).
+    pub async fn wait_revoked(&self, node_id: &str, capability: PeerCapability) {
+        let mut members = self.members.subscribe();
+        loop {
+            if !self.peer_may(node_id, capability) {
+                return;
+            }
+            if members.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+}

@@ -11,7 +11,7 @@ fn main() {
             std::process::exit(goat2_host::cli::EXIT_ERROR);
         }
     };
-    let output = rt.block_on(goat2_host::cli::run_from_env());
+    let output = rt.block_on(goat2_host::server::run_cli_from_env());
     if !output.stdout.is_empty() {
         println!("{}", output.stdout);
     }
