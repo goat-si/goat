@@ -24,12 +24,19 @@ export function uploadEmbed(upload: { name: string; path: string }): JSONContent
 }
 
 type UploadMeta =
-  | { readonly add: { readonly id: string; readonly pos: number; readonly label: string } }
+  | {
+      readonly add: {
+        readonly id: string;
+        readonly pos: number;
+        readonly label: string;
+        readonly cancelLabel: string;
+      };
+    }
   | { readonly remove: string };
 
 const uploadKey = new PluginKey<DecorationSet>("noteUploads");
 
-function placeholder(label: string, cancel: () => void): HTMLElement {
+function placeholder(label: string, cancelLabel: string, cancel: () => void): HTMLElement {
   const element = document.createElement("span");
   element.contentEditable = "false";
   element.className =
@@ -39,7 +46,7 @@ function placeholder(label: string, cancel: () => void): HTMLElement {
   element.append(text);
   const button = document.createElement("button");
   button.type = "button";
-  button.textContent = "Cancel";
+  button.textContent = cancelLabel;
   button.className = "font-medium text-foreground underline";
   // Keep the editor's selection; the click alone cancels.
   button.addEventListener("mousedown", (event) => event.preventDefault());
@@ -71,9 +78,12 @@ export function noteUploadPlugin(cancel: (id: string) => void) {
         }
         const meta = tr.getMeta(uploadKey) as UploadMeta | undefined;
         if (meta && "add" in meta) {
-          const { id, pos, label } = meta.add;
+          const { id, pos, label, cancelLabel } = meta.add;
           next = next.add(tr.doc, [
-            Decoration.widget(pos, () => placeholder(label, () => cancel(id)), { id, side: -1 }),
+            Decoration.widget(pos, () => placeholder(label, cancelLabel, () => cancel(id)), {
+              id,
+              side: -1,
+            }),
           ]);
         } else if (meta) {
           next = next.remove(next.find(undefined, undefined, (spec) => spec.id === meta.remove));
@@ -85,8 +95,13 @@ export function noteUploadPlugin(cancel: (id: string) => void) {
   });
 }
 
-export const addUploadPlaceholder = (tr: Transaction, id: string, pos: number, label: string) =>
-  tr.setMeta(uploadKey, { add: { id, pos, label } } satisfies UploadMeta);
+export const addUploadPlaceholder = (
+  tr: Transaction,
+  id: string,
+  pos: number,
+  label: string,
+  cancelLabel: string,
+) => tr.setMeta(uploadKey, { add: { id, pos, label, cancelLabel } } satisfies UploadMeta);
 
 export const removeUploadPlaceholder = (tr: Transaction, id: string) =>
   tr.setMeta(uploadKey, { remove: id } satisfies UploadMeta);

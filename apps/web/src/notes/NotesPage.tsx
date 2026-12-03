@@ -29,6 +29,7 @@ import { primaryServerKeybindingsAtom } from "../state/server";
 import { NoteLoader } from "./NoteDetail";
 import { NoteList } from "./NoteList";
 import {
+  NOTES_LIST_ID,
   focusNotesListToggle,
   NotesListToggle,
   useNotesListHidden,
@@ -163,8 +164,7 @@ function EnvironmentNotes(props: {
     // A list the person hid on a wide screen stays hidden; the toggle is the way back to it.
     if (collapsedOnWide && focusNotesListToggle()) return;
     const row = rowFor(path);
-    const listHidden =
-      document.querySelector<HTMLElement>("nav[aria-label=Notes]")?.offsetParent === null;
+    const listHidden = document.getElementById(NOTES_LIST_ID)?.offsetParent === null;
     if (listHidden) {
       returnTo.current = path;
       void navigate({ to: "/notes", search: {} });

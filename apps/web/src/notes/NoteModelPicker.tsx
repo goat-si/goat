@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ModelSelection, ProviderInstanceId } from "@goat/contracts";
 import { createModelSelection } from "@goat/shared/model";
@@ -14,6 +15,7 @@ export function NoteModelPicker(props: {
   disabled: boolean;
   onChange: (value: ModelSelection | undefined) => void;
 }) {
+  const gt = useGT();
   const settings = useEnvironmentSettings(props.environmentId);
   const providers = useAtomValue(providersIgnoringCheckedAtAtom(props.environmentId));
   const entries = deriveProviderInstanceEntries(providers).filter(isProviderInstancePickerReady);
@@ -27,10 +29,10 @@ export function NoteModelPicker(props: {
   }
   return (
     <div className="space-y-1.5 text-sm">
-      <p>Model</p>
+      <p>{gt("Model")}</p>
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-muted-foreground">
-          {props.value ? "Selected model" : "Hub default model"}
+          {props.value ? gt("Selected model") : gt("Hub default model")}
         </span>
         {entry && (
           <ProviderModelPicker
@@ -46,8 +48,8 @@ export function NoteModelPicker(props: {
             modelOptionsByInstance={options}
             onInstanceModelChange={select}
             disabled={props.disabled}
-            triggerAriaLabel="Model for note work"
-            {...(props.value ? {} : { triggerLabel: "Choose another model" })}
+            triggerAriaLabel={gt("Model for note work")}
+            {...(props.value ? {} : { triggerLabel: gt("Choose another model") })}
             isComposerOwned={false}
           />
         )}
@@ -58,7 +60,7 @@ export function NoteModelPicker(props: {
             disabled={props.disabled}
             onClick={() => props.onChange(undefined)}
           >
-            Use default
+            {gt("Use default")}
           </Button>
         )}
       </div>

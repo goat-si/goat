@@ -1,3 +1,6 @@
+import { GTProvider, getTranslationsSnapshot } from "gt-react";
+import { render } from "../../test/render";
+import { initializeI18n } from "../i18n/initializeI18n";
 import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
@@ -48,4 +51,27 @@ it("parses once per document load while toolbar edits serialize and rerender the
     container.remove();
     vi.unstubAllGlobals();
   }
+});
+
+it("keeps the draft while the editor and its formatting tools switch language", async () => {
+  initializeI18n(() => {});
+  const onChange = vi.fn();
+  async function editor(locale: string) {
+    return (
+      <GTProvider locale={locale} translations={await getTranslationsSnapshot(locale)}>
+        <NoteEditor body="My draft" editable onChange={onChange} />
+      </GTProvider>
+    );
+  }
+  await using screen = await render(await editor("en"));
+  const body = screen.getByRole("textbox", { name: "Note body" });
+  await expect.element(body).toHaveTextContent("My draft");
+  const nativeEditor = body.element();
+  onChange.mockClear();
+  await screen.rerender(await editor("zh"));
+  await expect.element(screen.getByRole("button", { name: "粗体" })).toBeVisible();
+  const translatedBody = screen.getByRole("textbox", { name: "笔记正文" });
+  await expect.element(translatedBody).toHaveTextContent("My draft");
+  expect(translatedBody.element()).toBe(nativeEditor);
+  expect(onChange).not.toHaveBeenCalled();
 });

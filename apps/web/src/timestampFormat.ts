@@ -332,6 +332,27 @@ export function formatRelativeTimeLabel(isoDate: string, nowMs: number = Date.no
   return relative.suffix ? `${relative.value} ${relative.suffix}` : relative.value;
 }
 
+const relativeTimeFormatterCache = new Map<string, Intl.RelativeTimeFormat>();
+
+export function formatLocalizedRelativeTimeLabel(
+  isoDate: string,
+  locale: string,
+  nowMs = Date.now(),
+) {
+  const elapsed = nowMs - Date.parse(isoDate);
+  if (!Number.isFinite(elapsed)) return "";
+  const minutes = Math.max(0, Math.floor(elapsed / 60_000));
+  let format = relativeTimeFormatterCache.get(locale);
+  if (!format) {
+    format = new Intl.RelativeTimeFormat(locale, { numeric: "auto", style: "short" });
+    relativeTimeFormatterCache.set(locale, format);
+  }
+  if (minutes === 0) return format.format(0, "second");
+  if (minutes < 60) return format.format(-minutes, "minute");
+  const hours = Math.floor(minutes / 60);
+  return hours < 24 ? format.format(-hours, "hour") : format.format(-Math.floor(hours / 24), "day");
+}
+
 export function formatElapsedDurationLabel(isoDate: string, nowMs: number = Date.now()): string {
   const date = parseTimestampDate(isoDate);
   if (!date) return "";

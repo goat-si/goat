@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ModelSelection } from "@goat/contracts";
 import { useState, useSyncExternalStore } from "react";
@@ -28,6 +29,7 @@ export function NoteStartWorkDialog(props: {
 }) {
   const canStart = useAtomValue(notesRpc.startWork.permissionAtom(props.environmentId));
   const startCommand = useNoteCommand(notesRpc.startWork);
+  const gt = useGT();
   const [node, setNode] = useState("hub");
   const [project, setProject] = useState("");
   const [workspace, setWorkspace] = useState("root");
@@ -92,18 +94,18 @@ export function NoteStartWorkDialog(props: {
     >
       <DialogPopup showCloseButton={!busy}>
         <DialogHeader>
-          <DialogTitle>Start work from this note</DialogTitle>
+          <DialogTitle>{gt("Start work from this note")}</DialogTitle>
           <DialogDescription>
-            The thread receives this note and reports its result back here.
+            {gt("The thread receives this note and reports its result back here.")}
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
           <NoteChoice
-            label="Node"
+            label={gt("Node")}
             value={node}
             disabled={busy || attempt !== null}
             options={[
-              { value: "hub", label: "This hub" },
+              { value: "hub", label: gt("This hub") },
               ...(targets?.hosts ?? []).map((host) => ({
                 value: `host:${host.host}`,
                 label: host.label,
@@ -115,14 +117,16 @@ export function NoteStartWorkDialog(props: {
             }}
           />
           <NoteChoice
-            label="Project"
+            label={gt("Project")}
             value={selectedProject}
             disabled={busy || attempt !== null || options.length === 0}
             options={options}
             onChange={setProject}
           />
           {targets && options.length === 0 && (
-            <p className="text-sm text-muted-foreground">No projects available on this node.</p>
+            <p className="text-sm text-muted-foreground">
+              {gt("No projects available on this node.")}
+            </p>
           )}
           <NoteModelPicker
             environmentId={props.environmentId}
@@ -131,19 +135,19 @@ export function NoteStartWorkDialog(props: {
             disabled={busy || attempt !== null}
           />
           <NoteChoice
-            label="Workspace"
+            label={gt("Workspace")}
             value={workspace}
             disabled={busy || attempt !== null}
             options={[
-              { value: "root", label: "Project folder" },
-              { value: "worktree", label: "New worktree" },
+              { value: "root", label: gt("Project folder") },
+              { value: "worktree", label: gt("New worktree") },
             ]}
             onChange={setWorkspace}
           />
           {workspace === "worktree" && (
             <>
               <label className="grid gap-1.5 text-sm">
-                Base ref
+                {gt("Base ref")}
                 <Input
                   value={baseRef}
                   disabled={busy || attempt !== null}
@@ -151,7 +155,7 @@ export function NoteStartWorkDialog(props: {
                 />
               </label>
               <label className="grid gap-1.5 text-sm">
-                Branch (optional)
+                {gt("Branch (optional)")}
                 <Input
                   value={branch}
                   disabled={busy || attempt !== null}
@@ -167,14 +171,15 @@ export function NoteStartWorkDialog(props: {
           )}
           {ambiguous && (
             <p role="alert" className="text-sm">
-              The launch outcome is unknown. Check the host’s threads before using Start again.
-              Retrying will not launch another thread automatically.
+              {gt(
+                "The launch outcome is unknown. Check the host’s threads before using Start again. Retrying will not launch another thread automatically.",
+              )}
             </p>
           )}
         </DialogPanel>
         <DialogFooter>
           <Button variant="outline" disabled={busy} onClick={props.onClose}>
-            Cancel
+            {gt("Cancel")}
           </Button>
           {error && !attempt && (
             <Button
@@ -184,12 +189,12 @@ export function NoteStartWorkDialog(props: {
                 projectsQuery.refresh();
               }}
             >
-              Reload targets
+              {gt("Reload targets")}
             </Button>
           )}
           {attempt && !busy && (
             <Button variant="outline" onClick={startAgain}>
-              Start again
+              {gt("Start again")}
             </Button>
           )}
           <Button
@@ -202,7 +207,7 @@ export function NoteStartWorkDialog(props: {
             }
             onClick={() => void start()}
           >
-            {busy ? "Starting…" : attempt ? "Retry same attempt" : "Start work"}
+            {busy ? gt("Starting…") : attempt ? gt("Retry same attempt") : gt("Start work")}
           </Button>
         </DialogFooter>
       </DialogPopup>

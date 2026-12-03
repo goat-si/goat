@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import { useAtomValue } from "@effect/atom-react";
 import type {
   EnvironmentId,
@@ -47,6 +48,7 @@ interface NotePaneProps {
 }
 
 export function NoteLoader(props: NotePaneProps & { path: string }) {
+  const gt = useGT();
   const query = useEnvironmentQuery(
     notesQueries.read({ environmentId: props.environmentId, input: { path: props.path } }),
   );
@@ -62,7 +64,7 @@ export function NoteLoader(props: NotePaneProps & { path: string }) {
         >
           {error}
           <Button size="sm" variant="outline" onClick={query.refresh}>
-            Reload
+            {gt("Reload")}
           </Button>
         </div>
       )}
@@ -73,7 +75,7 @@ export function NoteLoader(props: NotePaneProps & { path: string }) {
           role="status"
           className="mx-auto w-full max-w-3xl px-4 py-6 text-sm text-muted-foreground md:px-8"
         >
-          Loading note…
+          {gt("Loading note…")}
         </p>
       ) : null}
     </>
@@ -81,6 +83,7 @@ export function NoteLoader(props: NotePaneProps & { path: string }) {
 }
 
 function NoteDetail(props: NotePaneProps & { document: NoteDocument }) {
+  const gt = useGT();
   const write = useNoteCommand(notesRpc.write);
   const read = useNoteCommand(notesRpc.read);
   const update = useNoteCommand(notesRpc.update);
@@ -158,8 +161,8 @@ function NoteDetail(props: NotePaneProps & { document: NoteDocument }) {
       (dirty || state.saving) &&
       !window.confirm(
         state.saving
-          ? "A note is still saving. Leave this page?"
-          : "Discard unsaved changes to this note?",
+          ? gt("A note is still saving. Leave this page?")
+          : gt("Discard unsaved changes to this note?"),
       ),
     enableBeforeUnload: dirty || state.saving,
   });
@@ -185,7 +188,7 @@ function NoteDetail(props: NotePaneProps & { document: NoteDocument }) {
   const related = latest.related ?? [];
   const fileName = state.document.path.slice(state.document.path.lastIndexOf("/") + 1);
   return (
-    <article className="flex min-w-0 flex-1 flex-col" aria-label="Selected note">
+    <article className="flex min-w-0 flex-1 flex-col" aria-label={gt("Selected note")}>
       <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-x-2 gap-y-1 px-4 pt-3 pb-1 md:px-8 md:pt-5">
         <BackToNotes />
         <p className="min-w-0 truncate text-xs text-muted-foreground">
@@ -201,12 +204,12 @@ function NoteDetail(props: NotePaneProps & { document: NoteDocument }) {
         <div className="ms-auto flex items-center gap-1">
           <NoteChoice
             compact
-            label="Status"
+            label={gt("Status")}
             value={state.status}
             options={[
-              { value: "idea", label: "Idea" },
-              { value: "doing", label: "Doing" },
-              { value: "done", label: "Done" },
+              { value: "idea", label: gt("Idea") },
+              { value: "doing", label: gt("Doing") },
+              { value: "done", label: gt("Done") },
             ]}
             disabled={!canWrite || props.removed}
             onChange={(value) => session.edit(state.body, value as NoteStatus)}
@@ -218,7 +221,7 @@ function NoteDetail(props: NotePaneProps & { document: NoteDocument }) {
                   <Toggle
                     size="sm"
                     variant="ghost"
-                    aria-label="Pin note"
+                    aria-label={gt("Pin note")}
                     pressed={pinned}
                     disabled={props.removed}
                     onPressedChange={(next) => void runUpdate({ pinned: next })}
@@ -227,25 +230,29 @@ function NoteDetail(props: NotePaneProps & { document: NoteDocument }) {
               >
                 {pinned ? <PinOffIcon aria-hidden /> : <PinIcon aria-hidden />}
               </TooltipTrigger>
-              <TooltipPopup side="bottom">{pinned ? "Unpin" : "Pin to the top"}</TooltipPopup>
+              <TooltipPopup side="bottom">
+                {pinned ? gt("Unpin") : gt("Pin to the top")}
+              </TooltipPopup>
             </Tooltip>
           )}
           {canStart && (
             <Button size="xs" variant="outline" disabled={fileBusy} onClick={() => setStart(true)}>
               <PlayIcon aria-hidden />
-              Start work
+              {gt("Start work")}
             </Button>
           )}
           {(canMove || canDelete) && (
             <Menu>
               <MenuTrigger
-                render={<Button size="icon-sm" variant="ghost" aria-label="More note actions" />}
+                render={
+                  <Button size="icon-sm" variant="ghost" aria-label={gt("More note actions")} />
+                }
               >
                 <EllipsisIcon aria-hidden />
               </MenuTrigger>
               <MenuPopup align="end">
                 <MenuItem disabled={!canMove || fileBusy} onClick={() => setFileAction("move")}>
-                  Rename or move…
+                  {gt("Rename or move…")}
                 </MenuItem>
                 <MenuSeparator />
                 <MenuItem
@@ -253,7 +260,7 @@ function NoteDetail(props: NotePaneProps & { document: NoteDocument }) {
                   disabled={!canDelete || fileBusy}
                   onClick={() => setFileAction("delete")}
                 >
-                  Delete…
+                  {gt("Delete…")}
                 </MenuItem>
               </MenuPopup>
             </Menu>
@@ -263,11 +270,13 @@ function NoteDetail(props: NotePaneProps & { document: NoteDocument }) {
       <div className="mx-auto grid w-full max-w-3xl gap-2 px-4 md:px-8">
         {props.removed && (
           <p role="alert" className="text-sm text-destructive-foreground">
-            This note was removed. Your draft is still visible; copy it before leaving.
+            {gt("This note was removed. Your draft is still visible; copy it before leaving.")}
           </p>
         )}
         {!canWrite && (
-          <p className="text-sm text-muted-foreground">This connection has read-only access.</p>
+          <p className="text-sm text-muted-foreground">
+            {gt("This connection has read-only access.")}
+          </p>
         )}
         {state.refreshError && (
           <div role="alert" className="flex items-center gap-2 text-sm text-destructive-foreground">
@@ -277,7 +286,7 @@ function NoteDetail(props: NotePaneProps & { document: NoteDocument }) {
               variant="outline"
               onClick={() => void session.refresh(() => readCurrent(state.document.path))}
             >
-              Reload note
+              {gt("Reload note")}
             </Button>
           </div>
         )}
@@ -291,9 +300,9 @@ function NoteDetail(props: NotePaneProps & { document: NoteDocument }) {
             role="alert"
             className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/32 bg-warning/8 p-3 text-sm"
           >
-            <span>This note changed while you were editing. Compare before saving.</span>
+            <span>{gt("This note changed while you were editing. Compare before saving.")}</span>
             <Button size="sm" variant="outline" onClick={() => setCompare(true)}>
-              Compare changes
+              {gt("Compare changes")}
             </Button>
           </div>
         )}
@@ -313,10 +322,10 @@ function NoteDetail(props: NotePaneProps & { document: NoteDocument }) {
       />
       {(latest.threads.length > 0 || related.length > 0) && (
         <section
-          aria-label="Linked threads"
+          aria-label={gt("Linked threads")}
           className="mx-auto w-full max-w-3xl px-4 pt-4 pb-10 md:px-8"
         >
-          <h2 className="px-2 pb-1 text-xs font-medium text-muted-foreground">Threads</h2>
+          <h2 className="px-2 pb-1 text-xs font-medium text-muted-foreground">{gt("Threads")}</h2>
           <ul className="grid gap-px">
             {latest.threads.map((thread) => (
               <NoteLinkedThread
@@ -385,13 +394,14 @@ function NoteDetail(props: NotePaneProps & { document: NoteDocument }) {
 
 /** The list and the note share the screen below md; this is the way back to the list there. */
 function BackToNotes(props: { className?: string }) {
+  const gt = useGT();
   const navigate = useNavigate();
   return (
     <div className={cn("md:hidden", props.className)}>
       <Button
         size="icon-sm"
         variant="ghost"
-        aria-label="Back to notes"
+        aria-label={gt("Back to notes")}
         onClick={() => void navigate({ to: "/notes", search: {} })}
       >
         <ArrowLeftIcon aria-hidden />
@@ -406,24 +416,27 @@ function SaveState(props: {
   canWrite: boolean;
   onRetry: () => void;
 }) {
+  const gt = useGT();
   const { state } = props;
   if (!props.canWrite) return null;
   const [label, tone] = state.saving
-    ? ["Saving…", "text-muted-foreground"]
+    ? [gt("Saving…"), "text-muted-foreground"]
     : state.incoming
-      ? ["Changed elsewhere", "text-warning-foreground"]
+      ? [gt("Changed elsewhere"), "text-warning-foreground"]
       : state.error
-        ? ["Not saved", "text-destructive-foreground"]
+        ? [gt("Not saved"), "text-destructive-foreground"]
         : props.dirty
-          ? ["Unsaved", "text-muted-foreground"]
-          : ["Saved", "text-muted-foreground"];
+          ? [gt("Unsaved"), "text-muted-foreground"]
+          : [gt("Saved"), "text-muted-foreground"];
   return (
     <span role="status" className={cn("flex shrink-0 items-center gap-1 text-xs", tone)}>
-      {label === "Saved" && <CheckIcon aria-hidden className="size-3" />}
+      {!state.saving && !state.incoming && !state.error && !props.dirty && (
+        <CheckIcon aria-hidden className="size-3" />
+      )}
       {label}
       {state.error && !state.incoming && (
         <Button size="xs" variant="ghost" onClick={props.onRetry}>
-          Retry
+          {gt("Retry")}
         </Button>
       )}
     </span>

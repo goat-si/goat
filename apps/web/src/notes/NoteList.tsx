@@ -1,4 +1,4 @@
-import { useGT } from "gt-react";
+import { useGT, useLocale } from "gt-react";
 import type { NoteSummary } from "@goat/contracts";
 import { PinIcon, PlusIcon, SearchIcon } from "~/components/solar";
 import { useRef, type KeyboardEvent } from "react";
@@ -7,7 +7,7 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "../components/ui/i
 import { Kbd } from "../components/ui/kbd";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { cn } from "../lib/utils";
-import { formatRelativeTimeLabel } from "../timestampFormat";
+import { formatLocalizedRelativeTimeLabel } from "../timestampFormat";
 import { filterNotes, openablePath, orderNotes } from "./noteState";
 import { NOTES_LIST_ID } from "./notesListCollapse";
 
@@ -26,6 +26,7 @@ export function NoteList(props: {
   children?: React.ReactNode;
 }) {
   const gt = useGT();
+  const locale = useLocale();
   const listRef = useRef<HTMLUListElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const matches = filterNotes(props.notes, props.query);
@@ -81,7 +82,7 @@ export function NoteList(props: {
             dateTime={note.updatedAt}
             className="shrink-0 text-xs tabular-nums text-muted-foreground"
           >
-            {formatRelativeTimeLabel(note.updatedAt)}
+            {formatLocalizedRelativeTimeLabel(note.updatedAt, locale)}
           </time>
         </span>
         {note.preview ? (

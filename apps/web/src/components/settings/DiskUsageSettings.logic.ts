@@ -122,13 +122,4 @@ export const STORAGE_STATE_LABELS = {
   report_only: msg("Shown only"),
 } as const satisfies Record<StorageItem["state"], string>;
 
-export function storageRelativeTime(isoDate: string, locale: string, nowMs = Date.now()) {
-  const elapsed = nowMs - Date.parse(isoDate);
-  if (!Number.isFinite(elapsed)) return "";
-  const minutes = Math.max(0, Math.floor(elapsed / 60_000));
-  const format = new Intl.RelativeTimeFormat(locale, { numeric: "auto", style: "short" });
-  if (minutes === 0) return format.format(0, "second");
-  if (minutes < 60) return format.format(-minutes, "minute");
-  const hours = Math.floor(minutes / 60);
-  return hours < 24 ? format.format(-hours, "hour") : format.format(-Math.floor(hours / 24), "day");
-}
+export { formatLocalizedRelativeTimeLabel as storageRelativeTime } from "../../timestampFormat";

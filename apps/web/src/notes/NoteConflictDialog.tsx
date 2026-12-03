@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import { useMemo } from "react";
 import { Button } from "../components/ui/button";
 import {
@@ -20,6 +21,9 @@ export function NoteConflictDialog(props: {
   onTheirs: () => void;
   onMine: () => void;
 }) {
+  const gt = useGT();
+  const statusLabel = (status: NoteEditState["status"]) =>
+    status === "idea" ? gt("Idea") : status === "doing" ? gt("Doing") : gt("Done");
   const incoming = props.state.incoming;
   const open = props.open && incoming !== null;
   const theirs = incoming?.body ?? "";
@@ -41,19 +45,23 @@ export function NoteConflictDialog(props: {
     <Dialog open={open} onOpenChange={props.onOpenChange}>
       <DialogPopup>
         <DialogHeader>
-          <DialogTitle>This note changed</DialogTitle>
+          <DialogTitle>{gt("This note changed")}</DialogTitle>
           <DialogDescription>
-            Compare the current file with your draft. Keep mine saves against the current revision;
-            a further change will ask again.
+            {gt(
+              "Compare the current file with your draft. Keep mine saves against the current revision; a further change will ask again.",
+            )}
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
           <p className="text-sm">
-            On disk: {incoming?.status} · Your draft: {props.state.status}
+            {gt("On disk: {disk} · Your draft: {draft}", {
+              disk: incoming ? statusLabel(incoming.status) : "",
+              draft: statusLabel(props.state.status),
+            })}
           </p>
-          <p className="text-xs text-muted-foreground">− On disk · + Your draft</p>
+          <p className="text-xs text-muted-foreground">{gt("− On disk · + Your draft")}</p>
           <pre
-            aria-label="Note changes"
+            aria-label={gt("Note changes")}
             className="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border p-3 text-xs"
           >
             {comparison}
@@ -61,10 +69,10 @@ export function NoteConflictDialog(props: {
         </DialogPanel>
         <DialogFooter>
           <Button variant="outline" disabled={props.state.saving} onClick={props.onTheirs}>
-            Use theirs
+            {gt("Use theirs")}
           </Button>
           <Button disabled={!props.canWrite || props.state.saving} onClick={props.onMine}>
-            Keep mine
+            {gt("Keep mine")}
           </Button>
         </DialogFooter>
       </DialogPopup>
