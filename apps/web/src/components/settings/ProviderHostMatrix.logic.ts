@@ -1,3 +1,4 @@
+import { msg } from "gt-react";
 import type {
   ProviderHostRow,
   ProviderHostSyncDriver,
@@ -22,27 +23,31 @@ export function machineColumns(rows: ReadonlyArray<ProviderHostRow>) {
 function hostUnavailableReason(row: ProviderHostRow) {
   const labels = {
     ok: null,
-    update_runtime: "Update runtime",
-    not_ready: "Prepare host",
-    unreachable: "Unreachable",
+    update_runtime: msg("Update runtime"),
+    not_ready: msg("Prepare host"),
+    unreachable: msg("Unreachable"),
   };
   return labels[row.status];
 }
 
-export function providerCell(row: ProviderHostRow, driver: ProviderHostSyncDriver) {
+export function providerCell(
+  row: ProviderHostRow,
+  driver: ProviderHostSyncDriver,
+  translate: (label: string) => string = (label) => label,
+) {
   const unavailable = hostUnavailableReason(row);
-  if (unavailable) return { version: unavailable, auth: null, message: row.message };
+  if (unavailable) return { version: translate(unavailable), auth: null, message: row.message };
   const provider = row.providers.find((entry) => entry.driver === driver);
   return {
     version: provider?.installed
-      ? (provider.version ?? "Installed · version unknown")
-      : "Not installed",
+      ? (provider.version ?? translate(msg("Installed · version unknown")))
+      : translate(msg("Not installed")),
     auth:
       provider?.auth === "signed_in"
-        ? "Signed in"
+        ? msg("Signed in")
         : provider?.auth === "signed_out"
-          ? "Signed out"
-          : "Unknown",
+          ? msg("Signed out")
+          : msg("Unknown"),
     message: undefined,
   };
 }
@@ -50,21 +55,22 @@ export function providerCell(row: ProviderHostRow, driver: ProviderHostSyncDrive
 export function syncHostChoices(
   rows: ReadonlyArray<ProviderHostRow>,
   driver: ProviderHostSyncDriver,
+  translate: (label: string) => string = (label) => label,
 ) {
-  return rows.flatMap((row) =>
-    row.host === null
-      ? []
-      : [
-          {
-            host: row.host,
-            disabled: row.status !== "ok",
-            reason: [hostUnavailableReason(row), row.message].filter(Boolean).join(" · "),
-            missing: !row.providers.some(
-              (provider) => provider.driver === driver && provider.installed,
-            ),
-          },
-        ],
-  );
+  return rows.flatMap((row) => {
+    if (row.host === null) return [];
+    const reason = hostUnavailableReason(row);
+    return [
+      {
+        host: row.host,
+        disabled: row.status !== "ok",
+        reason: [reason && translate(reason), row.message].filter(Boolean).join(" · "),
+        missing: !row.providers.some(
+          (provider) => provider.driver === driver && provider.installed,
+        ),
+      },
+    ];
+  });
 }
 
 export function defaultSyncHosts(
@@ -94,17 +100,17 @@ export function matchableLocalVersion(
 }
 
 export const SYNC_PHASE_LABELS = {
-  queued: "Queued",
-  installing: "Installing",
-  installed: "Installed",
-  signing_in: "Signing in",
-  signed_in: "Signed in",
-  failed: "Failed",
-  cancelled: "Cancelled",
-  update_runtime: "Update runtime",
+  queued: msg("Queued"),
+  installing: msg("Installing"),
+  installed: msg("Installed"),
+  signing_in: msg("Signing in"),
+  signed_in: msg("Signed in"),
+  failed: msg("Failed"),
+  cancelled: msg("Cancelled"),
+  update_runtime: msg("Update runtime"),
 } as const satisfies Record<ProviderSyncHostPhase, string>;
 
-export function syncSummary(sync: Pick<ProviderSyncState, "hosts" | "login">) {
+export function syncSummaryCounts(sync: Pick<ProviderSyncState, "hosts" | "login">) {
   const succeeded = sync.hosts.filter(
     (host) => host.phase === "signed_in" || (!sync.login && host.phase === "installed"),
   ).length;
@@ -112,7 +118,7 @@ export function syncSummary(sync: Pick<ProviderSyncState, "hosts" | "login">) {
     (host) => host.phase === "failed" || host.phase === "update_runtime",
   ).length;
   const cancelled = sync.hosts.filter((host) => host.phase === "cancelled").length;
-  return `${succeeded} of ${sync.hosts.length} machines synced${failed ? ` · ${failed} need attention` : ""}${cancelled ? ` · ${cancelled} cancelled` : ""}.`;
+  return { succeeded, total: sync.hosts.length, failed, cancelled };
 }
 
 export function safeLoginUrl(value: string) {

@@ -1,3 +1,4 @@
+import { useGT, useMessages } from "gt-react";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ProviderHostSyncDriver } from "@goat/contracts";
 import { useState } from "react";
@@ -9,9 +10,11 @@ import { startProviderHostSync } from "./ProviderHostMatrix.commands";
 import { useProviderHostMatrix } from "./ProviderHostMatrix.data";
 import { machineColumns, providerCell, SYNC_PROVIDERS } from "./ProviderHostMatrix.logic";
 import { ProviderHostSyncDialog } from "./ProviderHostSyncDialog";
-import { searchableSetting } from "./settingsSearch";
+import { useTranslatedSearchableSetting } from "./useTranslatedSearchableSetting";
 
 function ProviderHostMatrixPanel({ environmentId }: { readonly environmentId: EnvironmentId }) {
+  const gt = useGT();
+  const m = useMessages();
   const matrix = useProviderHostMatrix(environmentId);
   const canSync = useAtomValue(startProviderHostSync.permissionAtom(environmentId));
   const [selection, setSelection] = useState<{
@@ -23,7 +26,9 @@ function ProviderHostMatrixPanel({ environmentId }: { readonly environmentId: En
   return (
     <>
       <div className="flex items-center justify-between gap-3 px-3 py-2.5 text-xs sm:px-4">
-        <p className="text-muted-foreground">Installed providers and sign-in on each machine.</p>
+        <p className="text-muted-foreground">
+          {gt("Installed providers and sign-in on each machine.")}
+        </p>
         <Button
           size="sm"
           variant="outline"
@@ -32,12 +37,12 @@ function ProviderHostMatrixPanel({ environmentId }: { readonly environmentId: En
             void matrix.refresh();
           }}
         >
-          Refresh
+          {gt("Refresh")}
         </Button>
       </div>
       {!canSync ? (
         <p className="px-3 py-2 text-xs text-muted-foreground sm:px-4">
-          Provider management permission is required to sync machines.
+          {gt("Provider management permission is required to sync machines.")}
         </p>
       ) : null}
       {matrix.error ? (
@@ -47,22 +52,22 @@ function ProviderHostMatrixPanel({ environmentId }: { readonly environmentId: En
       ) : null}
       {matrix.pending ? (
         <p role="status" className="px-3 py-2 text-xs text-muted-foreground sm:px-4">
-          Reading providers…
+          {gt("Reading providers…")}
         </p>
       ) : null}
       {matrix.data && columns.length === 0 ? (
         <p className="px-3 py-2 text-xs text-muted-foreground sm:px-4">
-          No machines reported provider status. Refresh to try again.
+          {gt("No machines reported provider status. Refresh to try again.")}
         </p>
       ) : null}
       {columns.length > 0 ? (
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <caption className="sr-only">Providers on your machines</caption>
+            <caption className="sr-only">{gt("Providers on your machines")}</caption>
             <thead>
               <tr className="border-b border-border/50">
                 <th scope="col" className="px-3 py-2.5 font-medium sm:px-4">
-                  Provider
+                  {gt("Provider")}
                 </th>
                 {columns.map((row) => (
                   <th
@@ -73,12 +78,12 @@ function ProviderHostMatrixPanel({ environmentId }: { readonly environmentId: En
                     {row.message ? (
                       <Tooltip>
                         <TooltipTrigger render={<span tabIndex={0} />}>
-                          {row.host ?? "This machine"}
+                          {row.host ?? gt("This machine")}
                         </TooltipTrigger>
                         <TooltipPopup>{row.message}</TooltipPopup>
                       </Tooltip>
                     ) : (
-                      (row.host ?? "This machine")
+                      (row.host ?? gt("This machine"))
                     )}
                   </th>
                 ))}
@@ -94,18 +99,20 @@ function ProviderHostMatrixPanel({ environmentId }: { readonly environmentId: En
                         size="sm"
                         variant="outline"
                         disabled={!canSync}
-                        aria-label={`Sync ${provider.displayName} to other hosts`}
+                        aria-label={gt("Sync {name} to other hosts", {
+                          name: provider.displayName,
+                        })}
                         onClick={() => {
                           setSelection(provider);
                           setOpen(true);
                         }}
                       >
-                        Sync…
+                        {gt("Sync…")}
                       </Button>
                     </div>
                   </th>
                   {columns.map((row) => {
-                    const cell = providerCell(row, provider.driver);
+                    const cell = providerCell(row, provider.driver, m);
                     return (
                       <td key={row.host ?? "local"} className="px-3 py-3 align-top">
                         <div className="space-y-1">
@@ -124,7 +131,7 @@ function ProviderHostMatrixPanel({ environmentId }: { readonly environmentId: En
                               size="sm"
                               variant={cell.auth === "Signed in" ? "success" : "secondary"}
                             >
-                              {cell.auth}
+                              {m(cell.auth)}
                             </Badge>
                           ) : null}
                         </div>
@@ -159,9 +166,15 @@ export function ProviderHostMatrixSection({
 }: {
   readonly environmentId: EnvironmentId;
 }) {
-  const { id, title } = searchableSetting("provider-host-matrix");
+  const gt = useGT();
+  const setting = useTranslatedSearchableSetting();
+  const { id, title } = setting("provider-host-matrix");
   return (
-    <FoldedSettingsSection id={id} title={title} summary="Install and sign in across machines">
+    <FoldedSettingsSection
+      id={id}
+      title={title}
+      summary={gt("Install and sign in across machines")}
+    >
       <ProviderHostMatrixPanel key={environmentId} environmentId={environmentId} />
     </FoldedSettingsSection>
   );

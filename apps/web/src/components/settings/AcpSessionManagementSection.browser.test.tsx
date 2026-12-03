@@ -1,3 +1,6 @@
+import { initializeI18n } from "../../i18n/initializeI18n";
+import "~/index.css";
+import { getTranslationsSnapshot, GTProvider } from "gt-react";
 import {
   EnvironmentId,
   ProjectId,
@@ -9,7 +12,7 @@ import {
 } from "@goat/contracts";
 import type { ComponentProps } from "react";
 import { expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../../test/render";
 
@@ -585,4 +588,42 @@ it("keeps logout pending across project replacement", async () => {
   await act(async () => finish());
   await expect.element(screen.getByText(session.title)).not.toBeInTheDocument();
   await expect.element(screen.getByRole("button", { name: "Log out", exact: true })).toBeEnabled();
+});
+
+it("switches the language of ACP management actions while retaining the native session", async () => {
+  using _locale = {
+    [Symbol.dispose]() {
+      initializeI18n(() => {});
+    },
+  };
+  setup();
+  await using screen = await render(<></>);
+  const labels = {
+    en: "Agent providers",
+    de: "Anbieter des Agenten",
+    es: "Proveedores del agente",
+    fr: "Fournisseurs de l’agent",
+    ja: "エージェントのプロバイダー",
+    ko: "에이전트 제공자",
+    "pt-BR": "Provedores do agente",
+    ru: "Провайдеры агента",
+    zh: "智能体提供方",
+  };
+  for (const [locale, label] of Object.entries(labels)) {
+    const translations = await getTranslationsSnapshot(locale);
+    await screen.rerender(
+      <GTProvider locale={locale} translations={translations}>
+        <AcpSessionManagementSection
+          environmentId={environmentId}
+          instanceId={instanceId}
+          provider={provider}
+          projects={[project]}
+          readOnly={false}
+        />
+      </GTProvider>,
+    );
+    await expect.element(page.getByText(label, { exact: true })).toBeVisible();
+    if (locale === "en") await userEvent.click(page.getByRole("button", { name: "List sessions" }));
+    await expect.element(page.getByText(session.title, { exact: true })).toBeVisible();
+  }
 });
