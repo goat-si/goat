@@ -262,7 +262,6 @@ test("D39a New worktree hero base matches created worktree base (default main vs
 test("D39b unapproved runOnWorktreeCreate script: refusal card, Start without setup, Cancel disk check, and approved script runs silently", async ({
   page,
 }) => {
-  test.skip(!process.env.GOAT2_ACC_RUN_D39B, "D39b runs on DF2 setup-script branch via GOAT2_ACC_RUN_D39B=1 until merged");
   let host: ManagedHost | null = null;
   const diag: Record<string, unknown> = {};
   const steps: Record<string, string> = {};
@@ -568,7 +567,6 @@ async function sendWireCommand(host: ManagedHost, body: Record<string, unknown>)
 test("D39b-binding-and-redaction stale refusal binding after script change and secret redaction on refusal card", async ({
   page,
 }) => {
-  test.skip(!process.env.GOAT2_ACC_RUN_D39B, "D39b runs on DF2 setup-script branch via GOAT2_ACC_RUN_D39B=1 until merged");
   let host: ManagedHost | null = null;
   const diag: Record<string, unknown> = {};
   const steps: Record<string, string> = {};
