@@ -140,9 +140,15 @@ test("D31 deleted managed worktree shows missing state and never reads or writes
     const changedCards = timeline.locator("[data-changed-files-card]");
     const changedCardCount = await changedCards.count();
     for (let i = 0; i < changedCardCount; i++) {
-      const expandBtn = changedCards.nth(i).getByRole("button", { name: /changed file/i });
-      if (await expandBtn.isVisible({ timeout: 500 }).catch(() => false)) {
-        await expandBtn.click().catch(() => {});
+      const card = changedCards.nth(i);
+      const toggle = card.locator("[data-changed-files-toggle]");
+      if (await toggle.isVisible({ timeout: 500 }).catch(() => false)) {
+        if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click().catch(() => {});
+      } else {
+        const expandBtn = card.getByRole("button", { name: /changed file/i });
+        if (await expandBtn.isVisible({ timeout: 500 }).catch(() => false)) {
+          await expandBtn.click().catch(() => {});
+        }
       }
     }
     const changedCardText = (await changedCards.allInnerTexts().catch(() => [])).join("\n");

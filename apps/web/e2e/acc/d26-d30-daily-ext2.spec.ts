@@ -43,7 +43,11 @@ async function changedFile(page: Page, answer: string, file: string) {
   const card = reply(page, answer).locator("[data-changed-files-card]");
   await expect(card).toBeVisible({ timeout: 20_000 });
   const fileRow = card.locator(`[data-changed-file-row="${file}"]`);
-  if (!(await fileRow.isVisible().catch(() => false))) await card.getByRole("button", { name: /changed file/i }).click();
+  if (!(await fileRow.isVisible().catch(() => false))) {
+    const toggle = card.locator("[data-changed-files-toggle]");
+    if (await toggle.isVisible().catch(() => false)) await toggle.click();
+    else await card.getByRole("button", { name: /changed file/i }).click();
+  }
   await expect(fileRow).toBeVisible();
 }
 

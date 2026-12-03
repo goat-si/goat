@@ -76,11 +76,46 @@ test("D2a: file-edit tool change shows Worked for and changed-files card under f
     const card = replyRow.locator("[data-changed-files-card]");
     await expect(card).toBeVisible({ timeout: 20_000 });
     await expect(card).toHaveCount(1);
-    const fileRow = card.locator('[data-changed-file-row="notes.txt"]');
-    if (!(await fileRow.isVisible().catch(() => false))) {
-      await card.getByRole("button", { name: /changed file/i }).click();
+    const toggle = card.locator("[data-changed-files-toggle]");
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(card.locator("[data-changed-file-row]")).toHaveCount(0);
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(card.locator('[data-changed-file-row="notes.txt"]')).toBeVisible({ timeout: 10_000 });
+
+    // Card must stay collapsed by default after a thread switch and after a reload.
+    const threadId = await page.locator("[data-timeline]").first().getAttribute("data-timeline");
+    expect(threadId).toBeTruthy();
+    await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
+    const rowAfterSwitch = page.locator(`[data-sidebar-row="goat2-local:${threadId}"][data-testid]`);
+    if (!(await rowAfterSwitch.isVisible().catch(() => false))) {
+      const settled = page.getByTestId("sidebar-settled-shelf-toggle");
+      if ((await settled.isVisible().catch(() => false)) && (await settled.getAttribute("aria-expanded")) !== "true") {
+        await settled.click();
+      }
     }
-    await expect(fileRow).toBeVisible({ timeout: 10_000 });
+    await expect(rowAfterSwitch).toBeVisible({ timeout: 15_000 });
+    await rowAfterSwitch.click();
+    const cardAfterSwitch = assistantReply(page, "ACC_D2A_DONE").locator("[data-changed-files-card]");
+    await expect(cardAfterSwitch).toBeVisible({ timeout: 15_000 });
+    await expect(cardAfterSwitch.locator("[data-changed-files-toggle]")).toHaveAttribute("aria-expanded", "false");
+    await expect(cardAfterSwitch.locator("[data-changed-file-row]")).toHaveCount(0);
+
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await openThreadsMode(page, host);
+    const rowAfterReload = page.locator(`[data-sidebar-row="goat2-local:${threadId}"][data-testid]`);
+    if (!(await rowAfterReload.isVisible().catch(() => false))) {
+      const settled = page.getByTestId("sidebar-settled-shelf-toggle");
+      if ((await settled.isVisible().catch(() => false)) && (await settled.getAttribute("aria-expanded")) !== "true") {
+        await settled.click();
+      }
+    }
+    await expect(rowAfterReload).toBeVisible({ timeout: 15_000 });
+    await rowAfterReload.click();
+    const cardAfterReload = assistantReply(page, "ACC_D2A_DONE").locator("[data-changed-files-card]");
+    await expect(cardAfterReload).toBeVisible({ timeout: 15_000 });
+    await expect(cardAfterReload.locator("[data-changed-files-toggle]")).toHaveAttribute("aria-expanded", "false");
+    await expect(cardAfterReload.locator("[data-changed-file-row]")).toHaveCount(0);
   } catch (err) {
     await saveFailureArtifacts(page, host, "D2a", String(err));
     throw err;
@@ -89,7 +124,7 @@ test("D2a: file-edit tool change shows Worked for and changed-files card under f
   }
 });
 
-test("D2b: shell-only file edit shows Worked for and changed-files card under final answer", async ({ page }) => {
+test("D2b: shell-only file edit shows Worked for and collapsed changed-files card; >20 files caps at 20 with show-all", async ({ page }) => {
   let host: ManagedHost | null = null;
   try {
     host = await startRealHost("D2b");
@@ -107,11 +142,27 @@ test("D2b: shell-only file edit shows Worked for and changed-files card under fi
     const card = replyRow.locator("[data-changed-files-card]");
     await expect(card).toBeVisible({ timeout: 20_000 });
     await expect(card).toHaveCount(1);
-    const fileRow = card.locator('[data-changed-file-row="notes.txt"]');
-    if (!(await fileRow.isVisible().catch(() => false))) {
-      await card.getByRole("button", { name: /changed file/i }).click();
-    }
-    await expect(fileRow).toBeVisible({ timeout: 10_000 });
+    const toggle = card.locator("[data-changed-files-toggle]");
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(card.locator("[data-changed-file-row]")).toHaveCount(0);
+    await toggle.click();
+    await expect(card.locator('[data-changed-file-row="notes.txt"]')).toBeVisible({ timeout: 10_000 });
+
+    // >20 changed files: collapsed by default, expanded shows 20 rows plus [data-changed-files-show-all].
+    await sendComposerMessage(
+      page,
+      "Using ONLY a shell command, create 22 files named cap_01.txt through cap_22.txt with one line each (for i in $(seq -w 1 22); do echo line_$i > cap_$i.txt; done), then reply ACC_D2B_CAP22_DONE.",
+    );
+    await expect(assistantReply(page, "ACC_D2B_CAP22_DONE")).toBeVisible({ timeout: 90_000 });
+    await waitForRunToFinish(page);
+    const capCard = assistantReply(page, "ACC_D2B_CAP22_DONE").locator("[data-changed-files-card]");
+    await expect(capCard).toBeVisible({ timeout: 20_000 });
+    const capToggle = capCard.locator("[data-changed-files-toggle]");
+    await expect(capToggle).toHaveAttribute("aria-expanded", "false");
+    await expect(capCard.locator("[data-changed-file-row]")).toHaveCount(0);
+    await capToggle.click();
+    await expect(capCard.locator("[data-changed-file-row]")).toHaveCount(20, { timeout: 10_000 });
+    await expect(capCard.locator("[data-changed-files-show-all]")).toBeVisible({ timeout: 10_000 });
   } catch (err) {
     await saveFailureArtifacts(page, host, "D2b", String(err));
     throw err;
