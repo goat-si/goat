@@ -20,8 +20,8 @@ use super::frames::{bounds_of, element_frames, same_rect, window_origin};
 use super::guards::inspect_tree_elements;
 use super::observations::{Mode, RenderInput, ScreenObservations};
 use super::observe_depth::{
-    numbers_in, strip_partial_note, structure_problem, tree_to_depth, tree_within,
-    with_child_counts,
+    numbers_in, public_structure_reason, strip_partial_note, structure_problem, tree_to_depth,
+    tree_within, with_child_counts,
 };
 use super::observe_read::{
     DesktopPages, DesktopReadReason, ObservedDraftInput, READ_BOUNDS, bare_role,
@@ -336,12 +336,14 @@ fn observe_within(
         .to_owned();
     let kept_entries = entries_of(&kept.state);
     if let Some(problem) = structure_problem(&tree, &listed_of(&kept_entries)) {
-        return Err(err(
+        let mut error = err(
             "unsupported",
             format!(
                 "Part of this read cannot be shown on its own: {problem}. Use observe({{after}}) or observe({{query}})."
             ),
-        ));
+        );
+        error.error.public_message = Some(public_structure_reason(problem));
+        return Err(error);
     }
     let Some(sub) = tree_within(&tree, index) else {
         return Err(err(
@@ -854,12 +856,14 @@ pub async fn run_observe(
             if let Some(problem) = problem {
                 reader.retired = true;
                 retire(bound, deps.observations);
-                return Err(err(
+                let mut error = err(
                     "unsupported",
                     format!(
                         "This window was read, but {problem}, so it cannot be shown by depth. Use observe(), observe({{after}}) or observe({{query}})."
                     ),
-                ));
+                );
+                error.error.public_message = Some(public_structure_reason(problem));
+                return Err(error);
             }
             let cut = tree_to_depth(&raw.tree, depth);
             tree_state.insert("tree_markdown".into(), json!(cut.text));

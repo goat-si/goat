@@ -560,7 +560,33 @@ pub fn tree_of(state: &Entry, elements: &[Entry], filtered: bool) -> String {
 /// read rebuilt from the element list, when no elements are given), labels paired, actions named.
 pub fn shown_tree(markdown: &str, elements: Option<&[Entry]>) -> String {
     let checked = match elements {
-        Some(elements) => unmark_unverified(markdown, &listed_of(elements)),
+        Some(elements) => {
+            let mut listed = listed_of(elements);
+            // Descriptions and action names are also written into the raw tree and can inject
+            // lines, but are deliberately not used to verify a number.
+            if elements.iter().any(|entry| {
+                entry
+                    .get("description")
+                    .into_iter()
+                    .chain(
+                        entry
+                            .get("actions")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten(),
+                    )
+                    .any(|v| {
+                        v.as_str()
+                            .is_some_and(|s| s.contains(['\n', '\r', '\u{2028}', '\u{2029}']))
+                    })
+            }) {
+                listed.retain(|entry| {
+                    entry.label.as_deref() != Some("")
+                        || !["AXRow", "AXCell", "AXOutlineRow"].contains(&entry.role.as_str())
+                });
+            }
+            unmark_unverified(markdown, &listed)
+        }
         None => markdown.to_owned(),
     };
     clean_action_text(&pair_tree_text(&checked))

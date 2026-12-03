@@ -62,6 +62,22 @@ pub fn structure_problem(tree: &str, listed: &[Listed]) -> Option<&'static str> 
     None
 }
 
+/// Only host-authored reasons cross the static app-error boundary.
+pub fn public_structure_reason(problem: &str) -> &'static str {
+    match problem {
+        "the read has no tree text" => {
+            "The read has no tree text, so its structure cannot be verified."
+        }
+        "some text in this window spans lines" => {
+            "Some text spans lines, so the tree structure cannot be verified safely."
+        }
+        "this read repeats element numbers" => {
+            "The read repeats element numbers, so the tree structure cannot be verified safely."
+        }
+        _ => "The read is a diff, so its full tree structure cannot be verified safely.",
+    }
+}
+
 /// Each raw line's nesting level: how many lines above it are its ancestors.
 fn levels(raw: &[&str]) -> Vec<usize> {
     let mut open: Vec<usize> = Vec::new();

@@ -209,12 +209,33 @@ fn verified_indexes(markdown: &str, entries: &[Listed]) -> HashSet<usize> {
         let start = marker.start + marker.head.len() - "- ".len();
         by_index.entry(index).or_default().push(start);
     }
+    let mut entry_counts = HashMap::new();
+    let multiline = entries.iter().any(|entry| {
+        [entry.label.as_deref(), entry.value.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|text| text.contains(['\n', '\r', '\u{2028}', '\u{2029}']))
+    });
+    for entry in entries {
+        *entry_counts.entry(entry.index).or_insert(0usize) += 1;
+    }
     let mut verified = HashSet::new();
     for entry in entries {
+        if entry_counts.get(&entry.index) != Some(&1)
+            || (multiline
+                && entry.label.as_deref() == Some("")
+                && NAMED_BY_TEXT.contains(&entry.role.as_str()))
+        {
+            continue;
+        }
         let Some(&[start]) = by_index.get(&entry.index).map(Vec::as_slice) else {
             continue;
         };
-        let shown: Vec<String> = match &entry.label {
+        let shown: Vec<String> = match entry
+            .label
+            .as_deref()
+            .filter(|label| !label.is_empty() || !NAMED_BY_TEXT.contains(&entry.role.as_str()))
+        {
             None => vec![String::new()],
             Some(label) => {
                 let mut shown = vec![format!(" \"{label}\"")];
@@ -234,6 +255,15 @@ fn verified_indexes(markdown: &str, entries: &[Listed]) -> HashSet<usize> {
             };
             // /^[ \r\n\u2028\u2029]?$/ on the one character after the head (none at the end).
             let next = after.chars().next();
+            if entry.label.as_deref() == Some("")
+                && words.is_empty()
+                && !(after.is_empty()
+                    || after.starts_with('\n')
+                    || after.starts_with('\r')
+                    || after.starts_with(" ["))
+            {
+                return false;
+            }
             next.is_none_or(|c| matches!(c, ' ' | '\r' | '\n' | '\u{2028}' | '\u{2029}'))
                 || words.starts_with(" [id=")
         });

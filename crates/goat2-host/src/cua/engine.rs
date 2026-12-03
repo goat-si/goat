@@ -833,7 +833,12 @@ pub fn app_error(error: &ScreenRunError) -> AppError {
         "app_error: {} | {} | {:?}",
         error.code, error.next_step, error.evidence
     );
-    AppError::new(error.code, message, effect).with_next_step(next_step)
+    if let Some(message) = error.public_message {
+        AppError::new(error.code, message, effect)
+            .with_next_step("Use observe(), observe({after}) or observe({query}) instead.")
+    } else {
+        AppError::new(error.code, message, effect).with_next_step(next_step)
+    }
 }
 
 fn not_sent(code: &'static str, message: &'static str, next_step: &'static str) -> AppError {

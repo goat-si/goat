@@ -15,6 +15,8 @@ pub struct ScreenRunError {
     /// A v1 ComputerUseRefusalReason literal.
     pub refused: Option<&'static str>,
     pub detail: Option<String>,
+    /// Host-defined, content-free explanation safe to return through the app boundary.
+    pub public_message: Option<&'static str>,
     pub app: Option<String>,
     pub holder_thread_id: Option<String>,
     /// What the driver said of the call, such as its effect and code.
@@ -30,6 +32,7 @@ pub fn fail(code: &'static str, next_step: impl Into<String>) -> ScreenRunError 
         safety: None,
         refused: None,
         detail: None,
+        public_message: None,
         app: None,
         holder_thread_id: None,
         evidence: Vec::new(),

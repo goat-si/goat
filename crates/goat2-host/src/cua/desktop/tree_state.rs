@@ -74,8 +74,25 @@ pub fn fast_shown_tree(markdown: &str, elements: Option<&[Entry]>, filtered: boo
             };
             let label = entry.get("label").and_then(Value::as_str);
             let value = entry.get("value").and_then(Value::as_str);
+            let unsafe_extra = entry
+                .get("description")
+                .into_iter()
+                .chain(
+                    entry
+                        .get("actions")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten(),
+                )
+                .any(|v| {
+                    v.as_str()
+                        .is_some_and(|s| s.contains(['\n', '\r', '\u{2028}', '\u{2029}']))
+                });
             if heads.contains_key(&index)
-                || format!("{}{}", label.unwrap_or(""), value.unwrap_or("")).contains(['\r', '\n'])
+                || unsafe_extra
+                || label == Some("")
+                || format!("{}{}", label.unwrap_or(""), value.unwrap_or(""))
+                    .contains(['\r', '\n', '\u{2028}', '\u{2029}'])
             {
                 return slow();
             }

@@ -112,6 +112,117 @@ fn args(v: Value) -> Map<String, Value> {
     v.as_object().cloned().unwrap_or_default()
 }
 
+#[tokio::test]
+async fn numbered_empty_label_row_keeps_its_verified_handle() {
+    let fake = Fake::new(vec![state(
+        7,
+        json!({
+            "tree_markdown": "- [0] AXWindow \"Untitled\"\n  - [1] AXRow\n    - AXStaticText \"Example\"",
+            "elements": [
+                {"element_index": 0, "element_token": "t0", "role": "AXWindow", "label": "Untitled"},
+                {"element_index": 1, "element_token": "t1", "role": "AXRow", "label": ""}
+            ]
+        }),
+    )]);
+    let mut observations = ScreenObservations::default();
+    let mut bound = BoundWindow::new(target(), 42, 7, "Synthetic".into());
+    let out = observe(
+        &fake,
+        &mut observations,
+        &mut bound,
+        &mut 1,
+        false,
+        json!({}),
+    )
+    .await
+    .unwrap();
+    assert!(
+        out.value["indexedText"]
+            .as_str()
+            .unwrap()
+            .contains("[1] AXRow"),
+        "{}",
+        out.value
+    );
+    assert!(
+        out.value["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["index"] == 1 && e["ref"].is_object())
+    );
+}
+
+#[test]
+fn row_numbers_require_unique_matching_entries_and_lines() {
+    use super::observe_read::shown_tree;
+    let row = json!({"element_index": 1, "element_token": "t1", "role": "AXRow", "label": ""})
+        .as_object()
+        .unwrap()
+        .clone();
+    let row_text = "- [1] AXRow\n  - AXStaticText \"Example\"";
+    assert!(shown_tree(row_text, Some(std::slice::from_ref(&row))).contains("[1] AXRow"));
+    assert!(!shown_tree(row_text, Some(&[row.clone(), row.clone()])).contains("[1]"));
+    assert!(
+        !shown_tree("- [1] AXRow\n- [1] AXRow", Some(std::slice::from_ref(&row))).contains("[1]")
+    );
+    assert!(!shown_tree("- [1] AXButton", Some(std::slice::from_ref(&row))).contains("[1]"));
+    let spoof = json!({"element_index": 2, "role": "AXStaticText", "label": "x\n- [1] AXRow"})
+        .as_object()
+        .unwrap()
+        .clone();
+    assert!(
+        !shown_tree("- [2] AXStaticText \"x\n- [1] AXRow\"", Some(&[row, spoof])).contains("[1]")
+    );
+}
+
+#[test]
+fn structural_refusal_messages_are_static_and_explain_each_reason() {
+    use super::observe_depth::public_structure_reason;
+    for (reason, expected) in [
+        ("the read has no tree text", "no tree text"),
+        ("some text in this window spans lines", "spans lines"),
+        (
+            "this read repeats element numbers",
+            "repeats element numbers",
+        ),
+        ("it came back as a diff", "diff"),
+    ] {
+        let mut error = crate::cua::screen_error::fail("unsupported", "private test content");
+        error.public_message = Some(public_structure_reason(reason));
+        let mapped = crate::cua::engine::app_error(&error);
+        assert!(mapped.message().contains(expected));
+        assert!(!mapped.message().contains("private"));
+        assert!(mapped.next_step().unwrap().contains("observe({query"));
+    }
+}
+
+#[tokio::test]
+async fn depth_refusal_reaches_app_error_with_specific_reason() {
+    let fake = Fake::new(vec![state(
+        7,
+        json!({"tree_markdown": "- [0] AXWindow \"Untitled\"\n  - [1] AXRow\n  - [1] AXRow"}),
+    )]);
+    let mut observations = ScreenObservations::default();
+    let mut bound = BoundWindow::new(target(), 42, 7, "Synthetic".into());
+    let error = observe(
+        &fake,
+        &mut observations,
+        &mut bound,
+        &mut 1,
+        false,
+        json!({"depth": 2}),
+    )
+    .await
+    .unwrap_err();
+    let mapped = crate::cua::engine::app_error(&error.error);
+    assert!(mapped.message().contains("numbers"), "{mapped:?}");
+    assert!(
+        mapped.next_step().unwrap().contains("observe({query"),
+        "{mapped:?}"
+    );
+}
+
 async fn observe(
     fake: &Fake,
     observations: &mut ScreenObservations,
