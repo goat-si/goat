@@ -65,7 +65,7 @@ import {
   TimelineWorkspaceContext,
   type TimelineConversationLinkContextValue,
 } from "./threadContext.ts";
-import { projectGoat2Lines, withStreaming, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
+import { projectGoat2Lines, qualifyHistoryId, withStreaming, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
 import { createForkHistoryProjection, qualifyForkDiffSummaries, resolveForkRun, useHistoryAddresses, useInheritedHistory } from "./forkHistoryProjection.ts";
 import { deriveTurnDiffSummaries, toTimelineTurnDiffSummaries } from "./turnDiffSummaries.ts";
 import { ScrollToEndButton } from "./TimelineOverlays.tsx";
@@ -89,6 +89,8 @@ import {
 import { ComputerUseApprovalReceipt, ComputerUseEscStopHistoryLine, type CuaLocale } from "../cua/index.ts";
 import type { ComputerUseHistoryEntry } from "./cuaReceipts.ts";
 import { findThreadCard } from "../../../../host/threadIdentity.ts";
+import { SetupRefusalContext } from "../worktree/setupRefusalContext.tsx";
+import { isKnownTurnItem } from "@goat2/contracts-rs";
 
 export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly onOpenThread: (threadId: string) => void;
@@ -115,6 +117,9 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly stopped?: boolean;
   /** P5-W: retry a failed workspace preparation (retry_thread; v1 retryWorkspacePreparation, useWorktreeSetup.ts:141-148). */
   readonly onRetryWorkspacePreparation?: ((runId: string) => void) | undefined;
+  readonly onSkipSetup?: ((runId: string) => Promise<void>) | null | undefined;
+  readonly onCancelSetup?: ((runId: string) => Promise<void>) | null | undefined;
+  readonly setupWorkspace?: { readonly worktreePath: string | null; readonly branch: string | null } | undefined;
   /** Runs a fenced shell code block in the thread's drawer terminal (v1 useChatTerminalActions.ts:308-315). */
   readonly onRunShellCommand?: ((command: string) => void) | undefined;
   /** Override turn diff opener (defaults to opening the right-panel Diff surface when cwd is present). */
@@ -174,6 +179,9 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     starting = false,
     stopped = false,
     onRetryWorkspacePreparation,
+    onSkipSetup,
+    onCancelSetup,
+    setupWorkspace,
     onRunShellCommand,
     onOpenTurnDiff: onOpenTurnDiffProp,
     onShowTurnDiff,
@@ -406,6 +414,19 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   const composed = historyProjection.combine(inheritedProjection, childProjection);
   useHistoryAddresses(client, threadId, composed);
   const projected = historyProjection.project(childProjected, composed, threadId);
+  const setupRefusal = (() => {
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i];
+      if (line?.type !== "item.completed" || !isKnownTurnItem(line.item) || line.item.type !== "workspace_preparation") continue;
+      const runId = line.item.runId ?? line.runId;
+      const details = line.item.setupScriptApproval;
+      const projectedRunId = runId && composed ? qualifyHistoryId(threadId, runId) : runId;
+      if (line.item.reason !== "setup_script" || !runId || !projectedRunId || !projected.retryablePreparationRunIds.has(projectedRunId) || !details || onSkipSetup === undefined) return null;
+      if (typeof details.name !== "string" || typeof details.command !== "string" || typeof details.digest !== "string") return null;
+      return { refusal: details, runId: projectedRunId, skip: onSkipSetup ? () => onSkipSetup(runId) : null, cancel: onCancelSetup ? () => onCancelSetup(runId) : null, ...setupWorkspace };
+    }
+    return null;
+  })();
   const historyScreenCellImages = historyProjection.images(composed, inherited, screenCellImages, threadId, lines);
   const historyToolDecorations = historyProjection.decorations(composed, inherited, toolRowDecorations, threadId);
   for (const bad of projected.undecodable) {
@@ -788,6 +809,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
         <TimelineIsGitRepoContext.Provider value={isGitRepoProp === false ? false : hostCheckpoints.loaded ? hostCheckpoints.isGitRepo : rollbackSurfaceEligible ? false : null}>
         <TimelineCopyToComposerContext.Provider value={isConfirmedNonGit ? applyMessageToComposer : null}>
         <TimelineProjectedItemsContext.Provider value={projectedItemsById}>
+        <SetupRefusalContext.Provider value={setupRefusal}>
         <TimelineConversationLinkContext.Provider value={conversationLinkContext}>
         <ScreenCellImagesContext value={historyScreenCellImages}>
         <ToolRowDecorationsContext value={historyToolDecorations}>
@@ -963,6 +985,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
         </ToolRowDecorationsContext>
         </ScreenCellImagesContext>
         </TimelineConversationLinkContext.Provider>
+        </SetupRefusalContext.Provider>
         </TimelineProjectedItemsContext.Provider>
         </TimelineCopyToComposerContext.Provider>
         </TimelineIsGitRepoContext.Provider>

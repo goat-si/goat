@@ -62,6 +62,9 @@ pub struct PrepareRequest {
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrepareExtras {
+    /// In-memory choice for one preparation attempt; never persisted across a restart.
+    #[serde(skip)]
+    pub skip_setup: bool,
     /// A fork's pinned snapshot of the source's uncommitted changes
     /// (`refs/goat/snapshots/fork-<uuid>`, P5-K), applied in the new worktree under the creation
     /// lock.
@@ -79,6 +82,7 @@ pub struct PreparationFailure {
     /// The worktree this attempt created before it failed (the setup script failed): kept on
     /// the card so a Retry continues in it instead of making another.
     pub created: Option<Box<CreatedCheckout>>,
+    pub setup_script_approval: Option<Box<goat2_contracts::SetupScriptApproval>>,
 }
 
 /// A worktree a preparation made: where it is and the branch checked out in it.
@@ -214,6 +218,7 @@ fn fail(
         reason,
         log: log.render(),
         created: None,
+        setup_script_approval: None,
     }
 }
 
@@ -285,6 +290,7 @@ async fn prepare_with_approval_inner(
             reason: PreparationFailureReason::InvalidInput,
             log: None,
             created: None,
+            setup_script_approval: None,
         });
     }
     if req.extras.carry_snapshot.is_some() && req.extras.carry_snapshot_oid.is_none() {
@@ -294,6 +300,7 @@ async fn prepare_with_approval_inner(
             reason: PreparationFailureReason::InvalidInput,
             log: None,
             created: None,
+            setup_script_approval: None,
         });
     }
     match &req.strategy {
@@ -449,6 +456,10 @@ async fn prepare_with_approval_inner(
                     return Ok(Prepared { workspace });
                 }
                 requested_branch = Some(resume.branch.clone());
+            }
+            if req.extras.skip_setup {
+                return Err(fail(&log, PreparationFailureReason::Add, true,
+                    "The failed setup worktree is no longer available on its recorded branch; retry without skipping.".into()));
             }
             // The branch of an earlier attempt exists by design: only a person's own branch goes
             // through the existing-branch check.
@@ -745,18 +756,54 @@ async fn run_setup(
     approval: &SetupScriptApproval,
     log: &Log,
 ) -> Result<(), PreparationFailure> {
+    if req.extras.skip_setup {
+        return Ok(());
+    }
     let data_dir = req.default_dir.parent().unwrap_or(&req.default_dir);
     let Some(script) = resolve_setup_script_for_project(data_dir, &req.project_root, worktree)
     else {
         return Ok(());
     };
-    let gate_err = |err| {
-        fail(
+    let gate_err = |mut err| {
+        // Script names are untrusted too: do not let an arbitrary name carry a command
+        // or credential into the error, log, or persisted approval item.
+        let safe_name = if script.name == "Setup" {
+            "Setup"
+        } else {
+            "***"
+        };
+        match &mut err {
+            super::setup_script::ScriptDigestError::Unapproved { script_name, .. }
+            | super::setup_script::ScriptDigestError::DigestMismatch { script_name, .. } => {
+                *script_name = safe_name.to_string();
+            }
+            _ => {}
+        }
+        let approval_digest = match &err {
+            super::setup_script::ScriptDigestError::Unapproved { digest, .. } => {
+                Some(digest.clone())
+            }
+            super::setup_script::ScriptDigestError::DigestMismatch { actual, .. } => {
+                Some(actual.clone())
+            }
+            _ => None,
+        };
+        let mut failure = fail(
             log,
             PreparationFailureReason::SetupScript,
-            false,
-            format!("Setup script refused by SHA-256 verification gate: {err}"),
-        )
+            approval_digest.is_some(),
+            super::redact::redact_preview(&format!(
+                "Setup script refused by SHA-256 verification gate: {err}"
+            )),
+        );
+        failure.setup_script_approval = approval_digest.map(|digest| {
+            Box::new(goat2_contracts::SetupScriptApproval {
+                name: safe_name.to_string(),
+                command: super::redact::setup_command_preview(&script.command).to_string(),
+                digest,
+            })
+        });
+        failure
     };
     let verified_digest = match approval {
         SetupScriptApproval::FromDataDir => {
@@ -810,14 +857,23 @@ async fn run_setup(
     if let Some(digest) = verified_digest {
         log.note(&format!(
             "Running verified setup script \"{}\" (sha256:{}): {}",
-            script.name,
+            if script.name == "Setup" {
+                "Setup"
+            } else {
+                "***"
+            },
             &digest[..12],
-            script.command
+            super::redact::setup_command_preview(&script.command)
         ));
     } else {
         log.note(&format!(
             "Running setup script \"{}\": {}",
-            script.name, script.command
+            if script.name == "Setup" {
+                "Setup"
+            } else {
+                "***"
+            },
+            super::redact::setup_command_preview(&script.command)
         ));
     }
     let lines = log.0.clone();

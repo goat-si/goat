@@ -745,9 +745,10 @@ impl std::fmt::Display for ScriptDigestError {
                 f,
                 "setup script \"{script_name}\" SHA-256 mismatch (expected {expected}, got {actual}; re-save the project's scripts in Project Settings to approve the updated digest)"
             ),
-            Self::StoreUnreadable { detail } => {
-                write!(f, "setup script digest verification failed: {detail}")
-            }
+            Self::StoreUnreadable { .. } => write!(
+                f,
+                "setup script digest verification failed; check the setup script, its referenced files, and the setup script approval store"
+            ),
         }
     }
 }

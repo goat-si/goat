@@ -1097,6 +1097,7 @@ export const retryWorkspacePreparation = Effect.fn("EnvironmentCommands.retryWor
       commandId: yield* allocateCommandId(input),
       threadId: input.threadId,
       runId: input.runId,
+      ...(input.skipSetup !== undefined ? { skipSetup: input.skipSetup } : {}),
     });
   },
 );

@@ -456,6 +456,16 @@ crate::open_enum! {
     }
 }
 
+/// Exact setup script offered for a person's approval after workspace preparation is refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SetupScriptApproval {
+    pub name: String,
+    pub command: String,
+    /// Lowercase SHA-256 of the effective script and its referenced files.
+    pub digest: String,
+}
+
 /// A finished item, as `item.completed` stores it and the chat renderer draws it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -2067,6 +2077,15 @@ pub enum TurnItemBody {
         #[ts(optional)]
         #[schemars(with = "PreparationFailureReason")]
         reason: Option<PreparationFailureReason>,
+        /// Present when the effective setup script requires a person's approval.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "SetupScriptApproval")]
+        setup_script_approval: Option<SetupScriptApproval>,
     },
     /// An item from a newer host, preserved as the same JSON value within GOAT 2's wire
     /// number rules (safe integers and f64 decimals); key order may change.

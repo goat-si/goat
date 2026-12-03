@@ -35,6 +35,7 @@ import type { RunId } from "./RunId.ts";
 import type { ScreenCellActionKind } from "./ScreenCellActionKind.ts";
 import type { ScreenCellImageRef } from "./ScreenCellImageRef.ts";
 import type { ScreenRunStatus } from "./ScreenRunStatus.ts";
+import type { SetupScriptApproval } from "./SetupScriptApproval.ts";
 import type { SubagentOrigin } from "./SubagentOrigin.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { TurnItemBodyUnknown } from "./TurnItemBodyUnknown.ts";
@@ -115,4 +116,8 @@ cellStatus: ScreenRunStatus, action: ScreenCellActionKind, engine?: BrowserEngin
 /**
  * False only for invalid input; a retry does not send a new message.
  */
-canRetry: boolean, log: string | null, reason?: PreparationFailureReason, } | TurnItemBodyUnknown);
+canRetry: boolean, log: string | null, reason?: PreparationFailureReason,
+/**
+ * Present when the effective setup script requires a person's approval.
+ */
+setupScriptApproval?: SetupScriptApproval, } | TurnItemBodyUnknown);

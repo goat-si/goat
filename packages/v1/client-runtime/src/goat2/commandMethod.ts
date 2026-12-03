@@ -344,7 +344,12 @@ function buildCommandBody(
         modelSelection: mapModelSelection(input.modelSelection),
       });
     case "prepared-run.retry":
-      return Effect.succeed<CommandBody>({ type: "retry_thread", threadId: input.threadId });
+      return Effect.succeed<CommandBody>({
+        type: "retry_thread",
+        threadId: input.threadId,
+        ...(input.skipSetup !== undefined ? { skipSetup: input.skipSetup } : {}),
+        ...(input.skipSetup === true ? { expectedRunId: input.runId } : {}),
+      });
     case "queue.resume":
       return Effect.succeed<CommandBody>({ type: "resume_queue", threadId: input.threadId });
     case "subagent.stop": {

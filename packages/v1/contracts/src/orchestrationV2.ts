@@ -1351,6 +1351,9 @@ export const OrchestrationV2ProviderFailure = Schema.Struct({
   log: Schema.optional(
     Schema.String.check(Schema.isMaxLength(ORCHESTRATION_V2_PROVIDER_FAILURE_LOG_MAX_CHARS)),
   ),
+  setupScriptApproval: Schema.optional(
+    Schema.Struct({ name: Schema.String, command: Schema.String, digest: Schema.String }),
+  ),
 });
 export type OrchestrationV2ProviderFailure = typeof OrchestrationV2ProviderFailure.Type;
 
@@ -3226,6 +3229,7 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     runId: RunId,
+    skipSetup: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal("subagent.stop"),

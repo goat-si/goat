@@ -3833,3 +3833,8 @@ The host queues a bare Codex compaction submitted as a steer and refuses promoti
 
 Desk ruling: provider commands must start at position zero, following `packages/shared/src/composerTrigger.ts:109-130` and `apps/web/src/components/chat/composerSlashCommandSearch.ts:16-24` at `916b5ccc1b2`; leading whitespace remains literal. The pinned v1 side-chat note (`apps/server/src/orchestration-v2/SideChatNote.ts:30-36`) itself uses `trimStart`, and its active-turn maintenance guard (`apps/server/src/orchestration-v2/Orchestrator.ts:4192-4200`) describes a separate turn. GOAT 2 applies the desk's stricter position rule consistently; Codex explicitly refuses `/compact` arguments because its native compaction RPC has no field for them.
 | `apps/web/src/v1/seam/goat2/preview-sessions/livePictureSource.ts` | `apps/web/src/components/preview/sessions/PreviewSessionThumbnail.tsx:225-236` @ `916b5ccc1b2` | Declares the visible-card frame subscription boundary for L3b; no host frame authority exists yet. |
+### DF2 setup-script refusal recovery
+
+| GOAT 2 adaptation | GOAT 1 reference | Reason |
+|---|---|---|
+| `apps/web/src/v1/components/chat/TimelineWorkEntryRow.tsx` | `apps/web/src/components/chat/TimelineWorkEntryRow.tsx:236` and `:285` @ `916b5ccc1b2` | Owner-requested skip-only recovery for a typed setup-script refusal, in the existing preparation failure row. |

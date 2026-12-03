@@ -12,6 +12,7 @@ import { useV1ProviderCommands } from "@v1/surfaces";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { hasCompactableConversation, trimComposerMessage } from "./compactAvailability.ts";
+import { setupSkipCommand } from "./setupRetry.ts";
 import { QueuedMessages } from "./QueuedMessages.tsx";
 import { RAIL_WIDTH, SharedTitlebarControls, TITLEBAR_CONTROLS_LEFT, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
@@ -713,7 +714,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           ? <NewThreadCanvas key="new"><ThreadColumn card={null} cards={snap.cards} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} /></NewThreadCanvas>
           : <V1StartedThreadCanvas key={threadKey(selected.id, selected.machine)} threadId={selected.id} card={selected} cards={snap.cards}
               agents={<V1AgentsDetailsSection threadId={selected.id} card={selected} cards={snap.cards} onOpenThread={open} />}>
-            <ThreadColumn card={selected} cards={snap.cards} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} hidden={nativePlace !== null} composerAreaRef={setComposerArea}
+            <ThreadColumn card={selected} cards={snap.cards} onStarted={open} onDeleteThread={() => deleteThread(selected.id)} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} hidden={nativePlace !== null} composerAreaRef={setComposerArea}
             {...(sideChatAvailable ? { onSideCommand: (prompt: string) => {
               // "/side <question>" asks in a new Side tab; plain "/side" goes to the last one (PRD part3/side-chat.md section 5).
               if (prompt === "") { sideChats.showSideChat(); return true; }
@@ -875,8 +876,9 @@ export async function executeReturnToBotAction(args: {
  * area until the first message. A main thread's column takes "/side" (onSideCommand: false keeps the draft, as while
  * another side chat is still starting) and shows a refused side chat start or close (notice).
  */
-export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings, sideChatOf, empty, onSideCommand, notice, hidden, composerAreaRef, splitPane }: {
+export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenComputerUseSettings, sideChatOf, empty, onSideCommand, notice, hidden, composerAreaRef, splitPane }: {
   card: ThreadCard | null; cards?: Readonly<Record<string, ThreadCard>>; onStarted: (id: string) => void; onOpenComputerUseSettings?: () => void; sideChatOf?: ThreadCard; empty?: ReactNode;
+  onDeleteThread?: () => void;
   onSideCommand?: (prompt: string) => boolean; notice?: { readonly text: string; readonly dismiss: () => void } | null;
   hidden?: boolean;
   splitPane?: boolean;
@@ -999,6 +1001,11 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     if (!card || retryingPreparation.current.has(runId)) return;
     retryingPreparation.current.add(runId);
     void run({ type: "retry_thread", threadId: card.id }).finally(() => retryingPreparation.current.delete(runId));
+  };
+  const skipSetup = async (expectedRunId: string) => {
+    if (!card || card.machine) throw new Error(webT("worktree.setupRefusal.unavailable"));
+    const retry = await run(setupSkipCommand(card.id, expectedRunId));
+    if (!retry.ok) throw new Error(retry.error?.message ?? webT("worktree.setupRefusal.failed"));
   };
   const modelChange = useThreadModelChange(card?.id ?? null, card?.engine.modelSelection);
   // Gap G9 / G16: once the thread has started, its provider is locked unless the host advertises `providerHandoff: true`
@@ -1501,7 +1508,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
             pending={pending}
             starting={!fenced && !prepFailed && (thread.starting.length > 0 || hasActiveOutbox)}
             // P5-W: a failed workspace preparation's Retry re-prepares the run without a new message (retry_thread).
-            onRetryWorkspacePreparation={retryPreparation} />
+            onRetryWorkspacePreparation={card.machine ? undefined : retryPreparation} onSkipSetup={card.machine ? null : skipSetup} onCancelSetup={!card.machine && onDeleteThread ? async () => onDeleteThread() : null} setupWorkspace={card.workspace ?? undefined} />
           </div>
         </V1Boundary>
       ) : card ? (

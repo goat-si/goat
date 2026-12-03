@@ -606,6 +606,39 @@ pub fn redact_log_text(text: &str) -> String {
     v1_pass(text, &mut Vec::new())
 }
 
+/// A bounded preview of untrusted setup script text, using the same fail-closed state as logs.
+pub fn redact_preview(text: &str) -> String {
+    let mut state = LineState::default();
+    let mut preview = String::new();
+    for (index, line) in text.split('\n').enumerate() {
+        if index != 0 {
+            preview.push('\n');
+        }
+        preview.push_str(&redact_log_line(line, &mut state));
+        if preview.len() > MAX_STRING {
+            preview.truncate(floor_boundary(&preview, MAX_STRING));
+            preview.push_str("…[cut]");
+            break;
+        }
+    }
+    preview
+}
+
+/// Shell syntax permits credentials in arbitrary positions, so only exact, known-safe
+/// commands may be copied into a persisted preview. Everything else stays opaque.
+pub fn setup_command_preview(command: &str) -> &str {
+    match command {
+        "pnpm install"
+        | "pnpm install --frozen-lockfile"
+        | "npm install"
+        | "npm ci"
+        | "yarn install"
+        | "yarn install --immutable"
+        | "cargo fetch" => command,
+        _ => "***",
+    }
+}
+
 /// What one line's redaction leaves for the next, so a log redacted line by line hides at least
 /// what v1's whole-text pass hides across lines: PEM blocks still open, and everything after a
 /// line that names an authorization or a cookie. v1 masks a folded `Authorization` / `Cookie`
@@ -881,6 +914,25 @@ fn v1_pass(text: &str, open_keys: &mut Vec<String>) -> String {
 #[cfg(test)]
 mod shared_ruleset_tests {
     use super::*;
+
+    #[test]
+    fn preview_keeps_safe_lines_and_hides_credentials_and_following_lines() {
+        assert_eq!(
+            redact_preview("echo start\necho done"),
+            "echo start\necho done"
+        );
+        let masked = redact_preview("echo start\nPGPASSWORD=synthetic-value psql\necho done");
+        assert!(masked == "echo start\n***\n***");
+        assert!(redact_preview(&"x".repeat(MAX_STRING + 1)).len() < MAX_STRING + 32);
+    }
+
+    #[test]
+    fn setup_command_preview_only_shows_exact_safe_commands() {
+        assert_eq!(setup_command_preview("pnpm install"), "pnpm install");
+        assert_eq!(setup_command_preview("npm ci"), "npm ci");
+        assert_eq!(setup_command_preview("pnpm install; echo arbitrary"), "***");
+        assert_eq!(setup_command_preview("pnpm install\necho arbitrary"), "***");
+    }
 
     #[test]
     fn shared_ruleset_patterns_redact_with_mask_and_are_idempotent() {

@@ -37,6 +37,7 @@ import {
 } from "react";
 import {
   Animated as NativeAnimated,
+  Alert,
   type ColorValue,
   Pressable,
   ScrollView,
@@ -53,9 +54,12 @@ import {
   type ToolActivityIcon,
 } from "@goat/contracts";
 import { useAtomValue } from "@effect/atom-react";
+import * as DateTime from "effect/DateTime";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { decodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
 import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useFormattingLocale } from "../../i18n/I18nProvider";
 import { toolActivityFaviconUrl } from "@goat/shared/favicon";
 import { isJavaScriptReplTool } from "@goat/shared/toolActivity";
 import {
@@ -783,6 +787,64 @@ function WorkspacePreparationRetryButton(props: {
   );
 }
 
+interface SetupScriptSkipProps {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly runId: RunId;
+  readonly approval: { readonly name: string; readonly command: string; readonly digest: string };
+}
+
+export function setupScriptSkipCopy(locale: string) {
+  return locale.toLowerCase().startsWith("ko")
+    ? { label: "설정 건너뛰고 계속", confirm: "설정 스크립트를 실행하지 않고 이 대화를 다시 시작할까요?", cancel: "취소", remote: "이 대화가 실행되는 호스트에서 설정을 건너뛰고 다시 시도하세요." }
+    : { label: "Continue without setup", confirm: "Retry this thread without running the setup script?", cancel: "Cancel", remote: "To continue without setup, retry on the host that owns this thread." };
+}
+
+function CurrentSetupScriptSkipButton(props: SetupScriptSkipProps & { readonly itemId: string }) {
+  const current = useAtomValue(
+    environmentThreadDetails.threadAtom(scopeThreadRef(props.environmentId, props.threadId)),
+    (thread) => {
+      const projection = thread?.projection;
+      if (!projection) return false;
+      const failures = projection.turnItems.filter((item) => item.type === "error");
+      const latest = failures.at(-1);
+      return latest?.id === props.itemId && !projection.runs.some((run) =>
+        DateTime.toEpochMillis(run.requestedAt) > DateTime.toEpochMillis(latest.updatedAt));
+    },
+  );
+  return current ? <SetupScriptSkipButton {...props} /> : null;
+}
+
+export function SetupScriptSkipButton(props: SetupScriptSkipProps) {
+  const retry = useAtomCommand(threadEnvironment.retryWorkspacePreparation, "skip setup");
+  const locale = useFormattingLocale();
+  const copy = setupScriptSkipCopy(locale);
+  const [busy, setBusy] = useState(false);
+  const remote = decodeRemoteMachineThreadId(props.threadId) !== null;
+  return (
+    <View className="ml-7 mt-2 gap-1">
+      <Text selectable className="text-sm text-foreground">{props.approval.name}</Text>
+      <Text selectable className="font-mono text-xs text-foreground">{props.approval.command}</Text>
+      <Text selectable className="font-mono text-xs text-foreground-muted">SHA-256: {props.approval.digest.slice(0, 12)}</Text>
+      {remote ? <Text className="text-sm text-foreground-muted">{copy.remote}</Text> : <Button label={copy.label} tone="secondary" disabled={busy} onPress={() => {
+        Alert.alert(
+          copy.label,
+          copy.confirm,
+          [
+            { text: copy.cancel, style: "cancel" },
+            { text: copy.label, onPress: () => {
+              setBusy(true);
+              void retry({ environmentId: props.environmentId, input: {
+                threadId: props.threadId, runId: props.runId, skipSetup: true,
+              } }).finally(() => setBusy(false));
+            } },
+          ],
+        );
+      }} />}
+    </View>
+  );
+}
+
 const ThreadWorkLogRow = function ThreadWorkLogRow(
   props: Omit<
     ThreadWorkLogProps,
@@ -887,6 +949,11 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
               threadId={failureItem.threadId}
               runId={failureItem.runId}
             />
+          ) : null}
+          {failureItem.failure.code === "setup_script" && failureItem.failure.retryable === true &&
+          failureItem.failure.setupScriptApproval && failureItem.runId !== null ? (
+            <CurrentSetupScriptSkipButton environmentId={props.environmentId} threadId={failureItem.threadId}
+              itemId={failureItem.id} runId={failureItem.runId} approval={failureItem.failure.setupScriptApproval} />
           ) : null}
         </View>
       </WorkLogPressable>

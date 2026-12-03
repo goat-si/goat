@@ -3202,6 +3202,24 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        /// Skip project setup for this retry only.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        skip_setup: Option<bool>,
+        /// Run ID of the observed setup refusal; required by the host when skipping.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "RunId")]
+        expected_run_id: Option<RunId>,
     },
     /// Thread actions are answered by command_result; their effects arrive as thread.changed.
     #[serde(deserialize_with = "closed_settle_thread")]
@@ -7221,9 +7239,11 @@ fn closed_delete_project<'de, D: serde::Deserializer<'de>>(
     Ok((req_id, client_request_id, input.project_id, input.force))
 }
 
-closed_frame!(closed_retry_thread, (String, String, ThreadId), {
-    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId
-}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
+closed_frame!(closed_retry_thread, (String, String, ThreadId, Option<bool>, Option<RunId>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] skip_setup: Option<bool>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] expected_run_id: Option<RunId>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.skip_setup, r.expected_run_id));
 closed_frame!(closed_forget_machine, (String, String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(deserialize_with = "crate::machine::read_id")] node_id: String

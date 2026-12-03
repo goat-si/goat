@@ -1,5 +1,5 @@
-import { RuntimeRequestId, type OrchestrationV2TurnItem } from "@goat/contracts";
-import type { ReactNode } from "react";
+import { RuntimeRequestId, RunId, ThreadId, type OrchestrationV2TurnItem } from "@goat/contracts";
+import { act, type ReactNode } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import {
   createNativeMemoryHarness,
@@ -48,10 +48,11 @@ vi.mock("./work-log-layout", () => {
     WorkLogPressable: Container,
   };
 });
-vi.mock("../../components/ui/Button", () => ({ Button: () => null }));
+const retrySetup = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("../../components/ui/Button", () => ({ Button: (props: { label: string; onPress: () => void }) => <button onClick={props.onPress}>{props.label}</button> }));
 vi.mock("../../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
 vi.mock("../../state/threads", () => ({ environmentThreadDetails: {}, threadEnvironment: {} }));
-vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => () => {} }));
+vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => retrySetup }));
 vi.mock("../cloud/dpop", async () => ({ layer: (await import("effect/Layer")).empty }));
 vi.mock("expo", () => ({
   requireNativeModule: () => ({}),
@@ -83,7 +84,53 @@ vi.mock("./QuestionAnswerHistory", () => ({ QuestionAnswerHistory: () => <span>A
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("./ThreadMarkdownImage", () => ({ ThreadMarkdownImage: () => null }));
 vi.mock("../../components/FilePreviewGallery", () => ({ FilePreviewGallery: () => null }));
-import { ThreadWorkLog } from "./thread-work-log";
+import { SetupScriptSkipButton, setupScriptSkipCopy, ThreadWorkLog } from "./thread-work-log";
+import * as i18n from "../../i18n/I18nProvider";
+
+it("shows the setup details and sends skip only after confirmation", async () => {
+  retrySetup.mockClear();
+  const h = createNativeMemoryHarness();
+  const view = renderNative(h, <SetupScriptSkipButton environmentId={nativeEnv} threadId={ThreadId.make("failed-thread")}
+    runId={RunId.make("prep-run")} approval={{ name: "Setup", command: "make setup", digest: "a".repeat(64) }} />);
+  try {
+    await view.render();
+    expect(view.container.textContent).toContain("Setup");
+    expect(view.container.textContent).toContain("make setup");
+    expect(view.container.textContent).toContain("aaaaaaaaaaaa");
+    await act(() => view.container.querySelector("button")!.click());
+    expect(retrySetup).not.toHaveBeenCalled();
+    expect(setupScriptSkipCopy("ko-KR")).toMatchObject({ label: "설정 건너뛰고 계속", cancel: "취소" });
+    await act(() => h.confirm());
+    expect(retrySetup).toHaveBeenCalledWith({ environmentId: nativeEnv, input: {
+      threadId: "failed-thread", runId: "prep-run", skipSetup: true,
+    } });
+  } finally {
+    await view.unmount();
+    h.dispose();
+  }
+});
+
+it.each([
+  ["en-US", "To continue without setup, retry on the host that owns this thread."],
+  ["ko-KR", "이 대화가 실행되는 호스트에서 설정을 건너뛰고 다시 시도하세요."],
+])("shows the owning host notice for a remote thread in %s", async (locale, notice) => {
+  retrySetup.mockClear();
+  const localeSpy = vi.spyOn(i18n, "useFormattingLocale").mockReturnValue(locale);
+  const h = createNativeMemoryHarness();
+  const view = renderNative(h, <SetupScriptSkipButton environmentId={nativeEnv} threadId={ThreadId.make("goat2-remote:peer:failed-thread")}
+    runId={RunId.make("prep-run")} approval={{ name: "Setup", command: "make setup", digest: "a".repeat(64) }} />);
+  try {
+    await view.render();
+    expect(view.container.textContent).toContain(notice);
+    expect(view.container.textContent).toContain("make setup");
+    expect(view.container.querySelector("button")).toBeNull();
+    expect(retrySetup).not.toHaveBeenCalled();
+  } finally {
+    await view.unmount();
+    h.dispose();
+    localeSpy.mockRestore();
+  }
+});
 
 it("shows a structured answer without repeating raw question JSON", async () => {
   const requestId = RuntimeRequestId.make("question");

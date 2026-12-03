@@ -218,6 +218,89 @@ fn turns(t: &T, id: &ThreadId) -> Vec<Vec<String>> {
 }
 
 #[tokio::test]
+async fn skip_setup_requires_the_latest_refusal_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let root = project(dir.path());
+    let t = open(&data).await;
+    let start: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "start_thread", "reqId": "start", "clientRequestId": "skip-start",
+        "kind": "user", "cwd": root, "text": "work",
+        "modelSelection": {"instanceId": "codex", "model": "test-model"},
+        "workspaceStrategy": {"type": "worktree", "baseRef": "main", "startFromOrigin": false}
+    }))
+    .unwrap();
+    let id = t.host.command(start).await.unwrap().thread_id.unwrap();
+    let refusals = || {
+        events(&t, &id)
+            .into_iter()
+            .filter_map(|e| match e {
+                LogEvent::ItemCompleted(i)
+                    if matches!(
+                        &i.item.body,
+                        TurnItemBody::WorkspacePreparation {
+                            setup_script_approval: Some(_),
+                            ..
+                        }
+                    ) =>
+                {
+                    Some(i.run_id.clone())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    eventually("first setup refusal", 60, || {
+        refusals().len() == 1 && preparation(&t, &id) == Some(WorktreePreparation::Failed)
+    })
+    .await;
+    let a = refusals()[0].clone();
+    let retry = |key: &str, skip, run| ClientFrame::RetryThread {
+        req_id: key.into(),
+        client_request_id: key.into(),
+        thread_id: id.clone(),
+        skip_setup: skip,
+        expected_run_id: run,
+    };
+    t.host
+        .command(retry("normal-retry", None, None))
+        .await
+        .unwrap();
+    eventually("second setup refusal", 60, || {
+        refusals().len() == 2 && preparation(&t, &id) == Some(WorktreePreparation::Failed)
+    })
+    .await;
+    let b = refusals()[1].clone();
+    assert_ne!(a, b);
+    let path = PathBuf::from(workspace(&t, &id).worktree_path.unwrap());
+    assert!(
+        t.host
+            .command(retry("missing", Some(true), None))
+            .await
+            .is_err()
+    );
+    assert!(
+        t.host
+            .command(retry("stale", Some(true), Some(a)))
+            .await
+            .is_err()
+    );
+    assert_eq!(preparation(&t, &id), Some(WorktreePreparation::Failed));
+    assert!(!path.join(".setup-done").exists());
+    t.host
+        .command(retry("current", Some(true), Some(b)))
+        .await
+        .unwrap();
+    eventually("skip starts the queued run", 60, || {
+        !turns(&t, &id).is_empty()
+    })
+    .await;
+    assert_eq!(preparation(&t, &id), Some(WorktreePreparation::Ready));
+    assert!(!path.join(".setup-done").exists());
+    t.host.shutdown().await;
+}
+
+#[tokio::test]
 async fn concurrent_duplicate_starts_prepare_one_real_worktree() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
@@ -481,6 +564,7 @@ async fn criterion_3_a_failed_preparation_waits_for_retry_and_runs_the_same_inpu
                     can_retry,
                     log,
                     reason,
+                    ..
                 } => Some((error.clone(), *can_retry, log.clone(), reason.clone())),
                 _ => None,
             },
@@ -516,6 +600,8 @@ async fn criterion_3_a_failed_preparation_waits_for_retry_and_runs_the_same_inpu
     std::fs::rename(&away, &remote).unwrap();
     t.host
         .command(ClientFrame::RetryThread {
+            skip_setup: None,
+            expected_run_id: None,
             req_id: "r-retry".into(),
             client_request_id: "retry-1".into(),
             thread_id: id.clone(),
@@ -538,6 +624,8 @@ async fn criterion_3_a_failed_preparation_waits_for_retry_and_runs_the_same_inpu
     let refused = t
         .host
         .command(ClientFrame::RetryThread {
+            skip_setup: None,
+            expected_run_id: None,
             req_id: "r-retry2".into(),
             client_request_id: "retry-2".into(),
             thread_id: id.clone(),
@@ -848,6 +936,8 @@ async fn retry_after_a_failed_setup_continues_in_the_same_worktree() {
     for (n, id) in [&generated, &named].into_iter().enumerate() {
         t.host
             .command(ClientFrame::RetryThread {
+                skip_setup: None,
+                expected_run_id: None,
                 req_id: format!("r-retry-{n}"),
                 client_request_id: format!("retry-{n}"),
                 thread_id: id.clone(),
@@ -951,6 +1041,8 @@ async fn retry_after_a_restart_prepares_with_the_options_the_launch_asked_for() 
     tokio::time::timeout(
         Duration::from_secs(30),
         t.host.command(ClientFrame::RetryThread {
+            skip_setup: None,
+            expected_run_id: None,
             req_id: "r-retry".into(),
             client_request_id: "retry-restart".into(),
             thread_id: id.clone(),
@@ -1550,6 +1642,8 @@ async fn a_launch_that_cannot_be_saved_fails_the_start_and_an_unreadable_one_fai
     std::fs::write(&file, "not json").unwrap();
     t.host
         .command(ClientFrame::RetryThread {
+            skip_setup: None,
+            expected_run_id: None,
             req_id: "r-retry".into(),
             client_request_id: "retry-corrupt".into(),
             thread_id: id.clone(),

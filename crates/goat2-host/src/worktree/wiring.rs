@@ -790,7 +790,9 @@ pub fn request(
     saved: Option<&StoredLaunch>,
 ) -> Result<PrepareRequest, PreparationFailure> {
     if let Some(saved) = saved {
+        let skip_setup = extras.skip_setup;
         extras = saved.extras.clone();
+        extras.skip_setup = skip_setup;
     }
     if extras.carry_snapshot.is_some() && extras.carry_snapshot_oid.is_none() {
         extras.carry_snapshot_oid = saved
@@ -804,6 +806,7 @@ pub fn request(
         reason: goat2_contracts::PreparationFailureReason::InvalidInput,
         log: None,
         created: None,
+        setup_script_approval: None,
     })?;
     // A worktree an earlier attempt made (on the card, or in the saved launch when the card
     // update did not land): a Retry continues there.
@@ -889,6 +892,7 @@ pub fn prepared_events(
                     can_retry: failure.can_retry,
                     log: failure.log,
                     reason: Some(failure.reason),
+                    setup_script_approval: failure.setup_script_approval.map(|details| *details),
                 },
             };
             let mut events = vec![LogEvent::ItemCompleted(Box::new(ItemCompleted {

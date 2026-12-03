@@ -48,6 +48,7 @@ export interface CancelQueuedRunInput extends ThreadCommandInput {
 
 export interface RetryWorkspacePreparationInput extends ThreadCommandInput {
   readonly runId: RunId;
+  readonly skipSetup?: boolean;
 }
 
 export interface EditQueuedRunInput extends ThreadCommandInput {

@@ -6041,8 +6041,16 @@ async fn execute_8(host: &Host, frame: Command, arrived: tokio::time::Instant) -
         Command::MarkRead { thread_id, seq, .. } => {
             crate::bot::commands::mark_read(host, &thread_id, seq).map_err(Refused::from)
         }
-        Command::RetryThread { thread_id, .. } => {
-            ask(host, &thread_id, Msg::RetryPreparation).await?;
+        Command::RetryThread {
+            thread_id,
+            skip_setup,
+            expected_run_id,
+            ..
+        } => {
+            ask(host, &thread_id, |reply| {
+                Msg::RetryPreparation(skip_setup.unwrap_or(false), expected_run_id, reply)
+            })
+            .await?;
             Ok(thread_value(&thread_id))
         }
         Command::CloneProject {

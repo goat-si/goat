@@ -196,6 +196,13 @@ describe("extended GOAT 2 command mappings", () => {
             commandId: cid("c-retry"),
             threadId: tid("t-2"),
             runId: rid("run-1"),
+            skipSetup: true,
+          });
+          yield* dispatchGoat2Command(wire, {
+            type: "prepared-run.retry",
+            commandId: cid("c-retry-ordinary"),
+            threadId: tid("t-ordinary"),
+            runId: rid("run-ordinary"),
           });
           yield* dispatchGoat2Command(wire, { type: "queue.resume", commandId: cid("c-res"), threadId: tid("t-2") });
           yield* dispatchGoat2Command(wire, {
@@ -281,7 +288,8 @@ describe("extended GOAT 2 command mappings", () => {
           threadId: "t-2",
           modelSelection: { instanceId: "claudeAgent", model: "sonnet" },
         }),
-        expect.objectContaining({ type: "retry_thread", threadId: "t-2" }),
+        expect.objectContaining({ type: "retry_thread", threadId: "t-2", skipSetup: true, expectedRunId: "run-1" }),
+        expect.objectContaining({ type: "retry_thread", threadId: "t-ordinary" }),
         expect.objectContaining({ type: "resume_queue", threadId: "t-2" }),
         expect.objectContaining({
           type: "stop_agents",
@@ -308,6 +316,8 @@ describe("extended GOAT 2 command mappings", () => {
         }),
       ]),
     );
+    const ordinaryRetry = sent.find((frame) => frame.type === "retry_thread" && frame.threadId === "t-ordinary");
+    expect(ordinaryRetry).not.toHaveProperty("expectedRunId");
   });
 
   it("fails closed on checkpoint.rollback when turn is not in threadRegistry and handles unknown visit seq and title+branch updates", async () => {

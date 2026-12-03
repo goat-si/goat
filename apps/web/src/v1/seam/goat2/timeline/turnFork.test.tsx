@@ -537,6 +537,44 @@ describe("Turn Fork (v2ItemSupport + onForkFromRun + TurnForkMenu + FakeHost)", 
     stop();
   });
 
+  it("shows only the child's setup refusal in forked history and submits its skip action", async () => {
+    const world = demoWorld();
+    const at = "2026-12-01T00:00:00Z";
+    const failed = (threadId: string) => makeLine(1, at, { type: "item.completed", runId: "prep", engineLocator: null, item: { ...makeItem(threadId, "prep", "failure", at, { type: "workspace_preparation", error: "approval needed", canRetry: true, reason: "setup_script", setupScriptApproval: { name: threadId, command: "make setup", digest: "a".repeat(64) } } as never), status: "failed" } });
+    const parent = makeCard("setup-parent");
+    const child = makeCard("setup-child", { forkedFrom: { threadId: parent.id, epoch: world.epoch, seq: 1, runId: null } });
+    const childLines = [failed(child.id)];
+    world.threads[parent.id] = { card: parent, lines: [failed(parent.id)] };
+    world.threads[child.id] = { card: child, lines: childLines };
+    const client = new HostClient(new FakeHost(world, { connect: "open" }), { outbox: memoryStorage(), cache: null, demo: null });
+    const skip = vi.fn().mockResolvedValue(undefined);
+    const cancel = vi.fn().mockResolvedValue(undefined);
+    await vi.waitFor(() => expect(client.getSnapshot().connection).toBe("open"));
+    const stop = client.watchThread(child.id);
+    await vi.waitFor(() => expect(client.getSnapshot().state.threads[child.id]?.inherited?.status).toBe("resolved"));
+    await act(async () => {
+      root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null }, children: createElement(V1I18n, { children: createElement(V1ThreadTimeline, { threadId: child.id, lines: childLines, streaming: {}, onOpenThread: vi.fn(), onSkipSetup: skip, onCancelSetup: cancel, setupWorkspace: { worktreePath: "/repo/worktree", branch: "feature/test" } }) }) }));
+    });
+    await act(async () => { for (const button of container.querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]')) button.click(); });
+    const cards = container.querySelectorAll('[data-setup-refusal]');
+    expect(cards).toHaveLength(1);
+    expect(cards[0]!.textContent).toContain("setup-child");
+    const button = [...cards[0]!.querySelectorAll("button")].find((b) => b.textContent === "Start without setup")!;
+    await act(async () => { button.click(); });
+    expect(skip).toHaveBeenCalledExactlyOnceWith("prep");
+    expect(cards[0]!.textContent).toContain("/repo/worktree");
+    expect(cards[0]!.textContent).toContain("feature/test");
+    const deleteButton = [...cards[0]!.querySelectorAll("button")].find((b) => b.textContent === "Delete thread")!;
+    await act(async () => { deleteButton.click(); });
+    expect(cancel).toHaveBeenCalledExactlyOnceWith("prep");
+    await act(async () => {
+      root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null }, children: createElement(V1I18n, { children: createElement(V1ThreadTimeline, { threadId: child.id, lines: childLines, streaming: {}, onOpenThread: vi.fn(), onSkipSetup: null }) }) }));
+    });
+    expect(container.querySelector('[data-setup-refusal]')?.textContent).toContain("Open this thread on its host machine");
+    expect([...container.querySelectorAll("button")].some((b) => b.textContent === "Start without setup")).toBe(false);
+    stop();
+  });
+
   it("keeps a child's changed-file action on the child's original run", async () => {
     const world = demoWorld();
     const at = "2026-12-01T00:00:00Z";

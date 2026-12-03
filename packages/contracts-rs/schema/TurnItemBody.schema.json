@@ -1193,6 +1193,27 @@
       ],
       "type": "object"
     },
+    "SetupScriptApproval": {
+      "description": "Exact setup script offered for a person's approval after workspace preparation is refused.",
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "digest": {
+          "description": "Lowercase SHA-256 of the effective script and its referenced files.",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "command",
+        "digest"
+      ],
+      "type": "object"
+    },
     "SubagentOrigin": {
       "anyOf": [
         {
@@ -2224,6 +2245,10 @@
         },
         "reason": {
           "$ref": "#/$defs/PreparationFailureReason"
+        },
+        "setupScriptApproval": {
+          "$ref": "#/$defs/SetupScriptApproval",
+          "description": "Present when the effective setup script requires a person's approval."
         },
         "type": {
           "const": "workspace_preparation",

@@ -447,6 +447,7 @@ pub(crate) async fn fork_thread(
             &crate::worktree::wiring::StoredLaunch {
                 strategy: strategy.clone(),
                 extras: crate::worktree::prepare::PrepareExtras {
+                    skip_setup: false,
                     carry_snapshot: snapshot.as_ref().map(|s| s.ref_name.clone()),
                     carry_snapshot_oid: snapshot_oid.clone(),
                 },

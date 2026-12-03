@@ -674,6 +674,7 @@ export type * from "./ServerProviderState.ts";
 export type * from "./ServerProviderWorkspaceSnapshot.ts";
 export type * from "./SessionCapabilities.ts";
 export type * from "./SettledOverride.ts";
+export type * from "./SetupScriptApproval.ts";
 export type * from "./SidecarBackpressurePolicy.ts";
 export type * from "./SidecarEventEnvelope.ts";
 export type * from "./SidecarHealthPayload.ts";

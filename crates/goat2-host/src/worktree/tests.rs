@@ -3778,7 +3778,7 @@ async fn carry_failure_removes_new_checkout_and_refuses_reused_checkout() {
         let launch_id = goat2_contracts::ThreadId::new(format!("materialize-{branch}"));
         super::wiring::save_launch(dir.path(), &launch_id, &super::wiring::StoredLaunch {
             strategy: serde_json::from_value(serde_json::json!({"type":"worktree", "baseRef":"main", "branch":branch, "startFromOrigin":false})).unwrap(),
-            extras: super::prepare::PrepareExtras { carry_snapshot: request.carry_snapshot.clone(), carry_snapshot_oid: request.carry_snapshot_oid.clone() },
+            extras: super::prepare::PrepareExtras { skip_setup: false, carry_snapshot: request.carry_snapshot.clone(), carry_snapshot_oid: request.carry_snapshot_oid.clone() },
             planned_branch: Some(branch.into()), created: None, fork_admission: None,
         }).unwrap();
         super::carry::fail_after_materialize(&path);
@@ -3868,7 +3868,7 @@ async fn carry_failure_is_retryable_and_releases_checkout() {
         worktrees_directory: String::new(),
         home: None,
         shell: super::setup_script::default_shell(),
-        extras: super::prepare::PrepareExtras { carry_snapshot: Some("refs/goat/snapshots/fork-missing".into()), carry_snapshot_oid: Some(sh(&root, &["rev-parse", "HEAD"])) },
+        extras: super::prepare::PrepareExtras { skip_setup: false, carry_snapshot: Some("refs/goat/snapshots/fork-missing".into()), carry_snapshot_oid: Some(sh(&root, &["rev-parse", "HEAD"])) },
         resume: None,
         planned_branch: None,
     };
@@ -3975,7 +3975,7 @@ async fn preparation_deletes_snapshot_only_after_created_is_recorded() {
         strategy: serde_json::from_value(serde_json::json!({"type":"worktree", "baseRef":"main", "branch":"recorded-carry", "startFromOrigin":false})).unwrap(),
         default_dir: dir.path().join("worktrees"), worktrees_directory: String::new(),
         home: None, shell: super::setup_script::default_shell(),
-        extras: super::prepare::PrepareExtras { carry_snapshot: Some(reference.clone()), carry_snapshot_oid: Some(oid.clone()) },
+        extras: super::prepare::PrepareExtras { skip_setup: false, carry_snapshot: Some(reference.clone()), carry_snapshot_oid: Some(oid.clone()) },
         resume: None, planned_branch: None,
     };
     let recorded = std::sync::atomic::AtomicBool::new(false);
@@ -4000,6 +4000,44 @@ async fn preparation_deletes_snapshot_only_after_created_is_recorded() {
     );
 }
 
+#[test]
+fn retry_skip_preserves_saved_fork_snapshot_options() {
+    let strategy: goat2_contracts::WorkspaceStrategy = serde_json::from_value(
+        serde_json::json!({"type":"worktree", "baseRef":"main", "branch":"fork"}),
+    )
+    .unwrap();
+    let saved = super::wiring::StoredLaunch {
+        strategy: strategy.clone(),
+        extras: super::prepare::PrepareExtras {
+            skip_setup: false,
+            carry_snapshot: Some("refs/goat/snapshots/fork-test".into()),
+            carry_snapshot_oid: Some("a".repeat(40)),
+        },
+        planned_branch: None,
+        created: None,
+        fork_admission: None,
+    };
+    let workspace = super::prepare::initial_workspace(Path::new("/project"), &strategy);
+    let opts = crate::core::HostOptions::new(PathBuf::from("/data"), 1, "t".into(), "/tmp".into());
+    let request = super::wiring::request(
+        &opts,
+        &workspace,
+        Some(strategy),
+        super::prepare::PrepareExtras {
+            skip_setup: true,
+            ..Default::default()
+        },
+        Some(&saved),
+    )
+    .unwrap();
+    assert!(request.extras.skip_setup);
+    assert_eq!(request.extras.carry_snapshot, saved.extras.carry_snapshot);
+    assert_eq!(
+        request.extras.carry_snapshot_oid,
+        saved.extras.carry_snapshot_oid
+    );
+}
+
 #[tokio::test]
 async fn carry_record_and_cleanup_failures_keep_launch_owned_snapshot_for_retry() {
     for kind in ["created-record", "cleanup"] {
@@ -4014,6 +4052,7 @@ async fn carry_record_and_cleanup_failures_keep_launch_owned_snapshot_for_retry(
         let reference = captured.into_published();
         let strategy: goat2_contracts::WorkspaceStrategy = serde_json::from_value(serde_json::json!({"type":"worktree", "baseRef":"main", "branch":"failure-retry", "startFromOrigin":false})).unwrap();
         let extras = super::prepare::PrepareExtras {
+            skip_setup: false,
             carry_snapshot: Some(reference.clone()),
             carry_snapshot_oid: Some(oid.clone()),
         };
@@ -4121,6 +4160,7 @@ async fn carried_checkout_retries_failed_setup_without_reusing_consumed_ref() {
     let reference = snapshot.into_published();
     let strategy: goat2_contracts::WorkspaceStrategy = serde_json::from_value(serde_json::json!({"type":"worktree","baseRef":"main","branch":"setup-retry-carry","startFromOrigin":false})).unwrap();
     let extras = super::prepare::PrepareExtras {
+        skip_setup: false,
         carry_snapshot: Some(reference.clone()),
         carry_snapshot_oid: Some(oid.clone()),
     };
@@ -4242,6 +4282,7 @@ async fn carried_checkout_recovers_stop_after_ref_deletion() {
     let reference = snapshot.into_published();
     let strategy: goat2_contracts::WorkspaceStrategy = serde_json::from_value(serde_json::json!({"type":"worktree","baseRef":"main","branch":"stop-after-delete","startFromOrigin":false})).unwrap();
     let extras = super::prepare::PrepareExtras {
+        skip_setup: false,
         carry_snapshot: Some(reference.clone()),
         carry_snapshot_oid: Some(oid),
     };
@@ -4359,6 +4400,8 @@ async fn carried_checkout_recovers_stop_after_ref_deletion() {
     let send = serde_json::from_value(serde_json::json!({"type":"send_input", "reqId":"r", "clientRequestId":"restart-input", "threadId":id, "text":"hello", "mode":"followup"})).unwrap();
     host.command(send).await.unwrap();
     host.command(goat2_contracts::ClientFrame::RetryThread {
+        skip_setup: None,
+        expected_run_id: None,
         req_id: "r-retry".into(),
         client_request_id: "restart-retry".into(),
         thread_id: id.clone(),
@@ -4402,6 +4445,7 @@ async fn resumed_checkout_refuses_replaced_snapshot_ref() {
     let reference = snapshot.into_published();
     let strategy: goat2_contracts::WorkspaceStrategy = serde_json::from_value(serde_json::json!({"type":"worktree","baseRef":"main","branch":"replacement-after-delete","startFromOrigin":false})).unwrap();
     let extras = super::prepare::PrepareExtras {
+        skip_setup: false,
         carry_snapshot: Some(reference.clone()),
         carry_snapshot_oid: Some(oid),
     };
@@ -4491,6 +4535,7 @@ async fn interrupted_unrecorded_carry_keeps_snapshot_and_refuses_adoption() {
     let launch = super::wiring::StoredLaunch {
         strategy: strategy.clone(),
         extras: super::prepare::PrepareExtras {
+            skip_setup: false,
             carry_snapshot: Some(reference.clone()),
             carry_snapshot_oid: Some(oid.clone()),
         },
@@ -5816,12 +5861,45 @@ mod worktree_safety_tests {
             default_err.reason,
             goat2_contracts::PreparationFailureReason::SetupScript
         );
-        assert!(!default_err.can_retry);
+        assert!(default_err.can_retry);
+        let details = default_err.setup_script_approval.as_ref().unwrap();
+        assert_eq!(details.name, "Setup");
+        assert_eq!(details.command, "***");
+        assert_eq!(details.digest.len(), 64);
         assert!(default_err.error.contains("Setup"), "{}", default_err.error);
         assert!(
             default_err.error.contains("sha256:"),
             "{}",
             default_err.error
+        );
+        assert!(!sentinel.exists());
+
+        let mut retry = mk_req("gate-default-missing");
+        retry.resume = default_err.created.as_deref().cloned();
+        assert!(
+            retry.resume.is_some(),
+            "failure must retain the new checkout"
+        );
+        retry.extras.skip_setup = true;
+        prepare(&Git::default(), &retry)
+            .await
+            .expect("skip permits this retry");
+        assert!(!sentinel.exists(), "skipped setup must not execute");
+        retry.extras.skip_setup = false;
+        let refused_again = prepare(&Git::default(), &retry).await.unwrap_err();
+        assert_eq!(
+            refused_again.reason,
+            goat2_contracts::PreparationFailureReason::SetupScript
+        );
+        assert!(!sentinel.exists());
+        let checkout = PathBuf::from(&retry.resume.as_ref().unwrap().path);
+        sh(&checkout, &["checkout", "-qb", "replacement-branch"]);
+        retry.extras.skip_setup = true;
+        let replaced = prepare(&Git::default(), &retry).await.unwrap_err();
+        assert!(
+            replaced.error.contains("recorded branch"),
+            "{}",
+            replaced.error
         );
         assert!(!sentinel.exists());
 
@@ -5838,7 +5916,7 @@ mod worktree_safety_tests {
             strict_err.reason,
             goat2_contracts::PreparationFailureReason::SetupScript
         );
-        assert!(!strict_err.can_retry);
+        assert!(strict_err.can_retry);
         assert!(strict_err.error.contains("Setup"), "{}", strict_err.error);
         assert!(strict_err.error.contains("sha256:"), "{}", strict_err.error);
         assert!(!sentinel.exists());
@@ -5856,7 +5934,7 @@ mod worktree_safety_tests {
             explicit_err.reason,
             goat2_contracts::PreparationFailureReason::SetupScript
         );
-        assert!(!explicit_err.can_retry);
+        assert!(explicit_err.can_retry);
         assert!(!sentinel.exists());
 
         // 3. Default FromDataDir fails closed once approved-setup-scripts.json is initialized.
@@ -5870,13 +5948,156 @@ mod worktree_safety_tests {
             init_err.reason,
             goat2_contracts::PreparationFailureReason::SetupScript
         );
-        assert!(!init_err.can_retry);
+        assert!(init_err.can_retry);
         assert!(init_err.error.contains("Setup"), "{}", init_err.error);
         assert!(init_err.error.contains("sha256:"), "{}", init_err.error);
         assert!(
             !sentinel.exists(),
             "unapproved setup script must never execute"
         );
+        let secret = "sk-abcdefghijklmnop";
+        let pg_secret = "synthetic-db-value-4821";
+        let secret_command = format!("echo {secret}\nPGPASSWORD={pg_secret} psql\necho after");
+        std::fs::write(
+            root.join("goat.json"),
+            serde_json::json!({"scripts":[{
+                "name":"Setup", "command":secret_command, "runOnWorktreeCreate":true, "async":false
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+        sh(&root, &["add", "goat.json"]);
+        sh(&root, &["commit", "-qm", "secret in setup"]);
+        let secret_err = prepare(&Git::default(), &mk_req("gate-secret"))
+            .await
+            .unwrap_err();
+        let body = goat2_contracts::TurnItemBody::WorkspacePreparation {
+            error: secret_err.error,
+            can_retry: secret_err.can_retry,
+            log: secret_err.log,
+            reason: Some(secret_err.reason),
+            setup_script_approval: secret_err.setup_script_approval.map(|details| *details),
+        };
+        let serialized = serde_json::to_string(&body).unwrap();
+        assert!(!serialized.contains(secret));
+        assert!(!serialized.contains(pg_secret));
+        assert!(serialized.contains("***"));
+
+        // These strings stand in for credentials in forms that log redaction cannot
+        // reliably recognize as shell syntax. Never include them in assertion output.
+        use crate::store::ThreadStore;
+        let (store, _) = crate::store::LaneAStore::open(&data_dir).unwrap();
+        let thread_id = goat2_contracts::ThreadId::new("preview-test");
+        let fixture: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        ))
+        .unwrap();
+        store
+            .create(
+                &thread_id,
+                goat2_contracts::ThreadCreated {
+                    kind: goat2_contracts::ThreadKind::User,
+                    title: "preview test".into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine: fixture.engine,
+                    follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                },
+            )
+            .unwrap();
+        let cases = [
+            (
+                "REDISCLI_AUTH=synthetic-redis-5829 redis-cli ping",
+                "synthetic-redis-5829",
+            ),
+            (
+                "MYSQL_PWD=synthetic-mysql-5829 mysql",
+                "synthetic-mysql-5829",
+            ),
+            ("redis-cli -a synthetic-cli-5829 ping", "synthetic-cli-5829"),
+            (
+                "PGPASS\\\nWORD=synthetic-split-5829 psql",
+                "synthetic-split-5829",
+            ),
+        ];
+        for (index, (command, canary)) in cases.iter().enumerate() {
+            std::fs::write(
+                root.join("goat.json"),
+                serde_json::json!({"scripts":[{
+                    "name":"Setup", "command":command, "runOnWorktreeCreate":true, "async":false
+                }]})
+                .to_string(),
+            )
+            .unwrap();
+            sh(&root, &["add", "goat.json"]);
+            sh(&root, &["commit", "-qm", "setup test"]);
+            let failure = prepare(&Git::default(), &mk_req(&format!("gate-redaction-{index}")))
+                .await
+                .unwrap_err();
+            assert!(failure.setup_script_approval.as_ref().unwrap().command == "***");
+            let events = crate::worktree::wiring::prepared_events(&thread_id, None, Err(failure));
+            let emitted = store.append(&thread_id, events).unwrap();
+            let stored = store.read_after(&thread_id, 0).unwrap();
+            for payload in [
+                serde_json::to_string(&emitted.lines).unwrap(),
+                serde_json::to_string(&stored).unwrap(),
+            ] {
+                assert!(!payload.contains(canary));
+                assert!(!payload.contains(command));
+                assert!(payload.contains("***"));
+            }
+        }
+
+        // A path extracted from the command is not necessarily recognizable as a secret.
+        let canary = "synthetic-path-value-5829";
+        let command = format!("sh ../{canary}/setup.sh");
+        std::fs::write(
+            root.join("goat.json"),
+            serde_json::json!({"scripts":[{
+                "name":"Setup", "command":command, "runOnWorktreeCreate":true, "async":false
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+        sh(&root, &["add", "goat.json"]);
+        sh(&root, &["commit", "-qm", "setup path test"]);
+        let failure = prepare(&Git::default(), &mk_req("gate-redaction-path"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            failure.reason,
+            goat2_contracts::PreparationFailureReason::SetupScript
+        );
+        assert!(!failure.can_retry);
+        assert!(failure.setup_script_approval.is_none());
+        assert!(
+            failure
+                .error
+                .contains("check the setup script, its referenced files")
+        );
+        assert!(!failure.error.contains(canary));
+        let preparation_log = failure.log.as_deref().unwrap();
+        assert!(preparation_log.contains("check the setup script, its referenced files"));
+        assert!(!preparation_log.contains(canary));
+        let events = crate::worktree::wiring::prepared_events(&thread_id, None, Err(failure));
+        let emitted = store.append(&thread_id, events).unwrap();
+        let stored = store.read_after(&thread_id, 0).unwrap();
+        for payload in [
+            serde_json::to_string(&emitted.lines).unwrap(),
+            serde_json::to_string(&stored).unwrap(),
+        ] {
+            assert!(!payload.contains(canary));
+            assert!(!payload.contains(&command));
+            assert!(payload.contains("check the setup script, its referenced files"));
+        }
     }
 
     #[tokio::test]
@@ -5993,7 +6214,7 @@ mod worktree_safety_tests {
             err.reason,
             goat2_contracts::PreparationFailureReason::SetupScript
         );
-        assert!(!err.can_retry);
+        assert!(err.can_retry);
         assert!(err.error.contains("SHA-256 mismatch"), "{}", err.error);
         assert!(!tampered_sentinel.exists());
     }
@@ -6137,7 +6358,7 @@ mod worktree_safety_tests {
             err.reason,
             goat2_contracts::PreparationFailureReason::SetupScript
         );
-        assert!(!err.can_retry);
+        assert!(err.can_retry);
         assert!(err.error.contains("SHA-256 mismatch"), "{}", err.error);
         assert!(
             !evil_marker.exists(),
@@ -6213,7 +6434,12 @@ mod worktree_safety_tests {
             goat2_contracts::PreparationFailureReason::SetupScript
         );
         assert!(!err.can_retry);
-        assert!(err.error.contains("invalid JSON"), "{}", err.error);
+        assert!(
+            err.error
+                .contains("setup script digest verification failed"),
+            "{}",
+            err.error
+        );
         assert!(!sentinel.exists());
     }
 
@@ -6978,7 +7204,7 @@ mod worktree_safety_tests {
             tampered_err.reason,
             goat2_contracts::PreparationFailureReason::SetupScript
         );
-        assert!(!tampered_err.can_retry);
+        assert!(tampered_err.can_retry);
         assert!(
             tampered_err.error.contains("SHA-256 mismatch"),
             "modified goat.json must fail closed: {}",

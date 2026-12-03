@@ -197,6 +197,12 @@ describe("projectTurnItem", () => {
       failure: { message: "git failed", code: "workspace_preparation", retryable: true },
     });
     expect(projectTurnItem({
+      ...baseItem("wp-setup"), type: "workspace_preparation", error: "Approval needed",
+      canRetry: true, log: null, reason: "setup_script",
+      setupScriptApproval: { name: "Setup", command: "make setup", digest: "a".repeat(64) },
+    })).toMatchObject({ type: "error", failure: { code: "setup_script", retryable: true,
+      setupScriptApproval: { name: "Setup", command: "make setup", digest: "a".repeat(64) } } });
+    expect(projectTurnItem({
       ...baseItem("unk-1"),
       type: "future_widget" as never,
     } as TurnItem)).toBeNull();

@@ -757,6 +757,9 @@ export declare const V1ThreadTimeline: ComponentType<{
   stopped?: boolean;
   /** P5-W: Retry on a failed workspace preparation (sends retry_thread). */
   onRetryWorkspacePreparation?: ((runId: string) => void) | undefined;
+  onSkipSetup?: ((runId: string) => Promise<void>) | null | undefined;
+  onCancelSetup?: ((runId: string) => Promise<void>) | null | undefined;
+  setupWorkspace?: { readonly worktreePath: string | null; readonly branch: string | null } | undefined;
   /** Runs a fenced shell code block in the thread's drawer terminal. */
   onRunShellCommand?: ((command: string) => void) | undefined;
   /** Override turn diff opener (defaults to opening the right-panel Diff surface when cwd is present). */

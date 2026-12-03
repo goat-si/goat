@@ -683,7 +683,7 @@ pub enum Msg {
     /// The running preparation made its worktree (before the setup script): record it.
     PreparationCreated(crate::worktree::prepare::CreatedCheckout),
     /// `retry_thread`: prepare a failed workspace again, without a new message.
-    RetryPreparation(Reply<()>),
+    RetryPreparation(bool, Option<RunId>, Reply<()>),
     IdleCheck(u64),
     /// [Host::restart_stale_sessions]: stop this thread's engine session if it is idle (no run,
     /// no start in flight) and runs a program that changed since it started, under the idle
@@ -729,7 +729,7 @@ impl std::fmt::Debug for Msg {
             Msg::Tick => "tick",
             Msg::Prepared(_) => "prepared",
             Msg::PreparationCreated(_) => "preparation_created",
-            Msg::RetryPreparation(_) => "retry_preparation",
+            Msg::RetryPreparation(_, _, _) => "retry_preparation",
             Msg::IdleCheck(_) => "idle_check",
             Msg::RestartIfStale(_) => "restart_if_stale",
             Msg::StopIdleForWorkspace(_, _) => "stop_idle_for_workspace",
@@ -2181,8 +2181,8 @@ impl Actor {
             }
             Msg::Prepared(result) => self.on_prepared(result),
             Msg::PreparationCreated(created) => self.on_preparation_created(&created),
-            Msg::RetryPreparation(reply) => {
-                let result = self.retry_preparation();
+            Msg::RetryPreparation(skip_setup, expected_run_id, reply) => {
+                let result = self.retry_preparation(skip_setup, expected_run_id);
                 let _ = reply.send(result);
             }
             Msg::IdleCheck(gen_) => {
@@ -3435,14 +3435,14 @@ impl Actor {
             .unwrap()
             .get(&self.id)
             .cloned();
-        let extras = self
-            .host
-            .inner
-            .workspace_extras
-            .lock()
-            .unwrap()
-            .get(&self.id)
-            .cloned();
+        let extras = {
+            let mut extras = self.host.inner.workspace_extras.lock().unwrap();
+            let current = extras.get(&self.id).cloned();
+            if let Some(entry) = extras.get_mut(&self.id) {
+                entry.skip_setup = false;
+            }
+            current
+        };
         let request = match &saved {
             Err(detail) => Err(crate::worktree::prepare::PreparationFailure {
                 error: format!("This thread's saved worktree launch cannot be read: {detail}"),
@@ -3450,6 +3450,7 @@ impl Actor {
                 reason: goat2_contracts::PreparationFailureReason::InvalidInput,
                 log: None,
                 created: None,
+                setup_script_approval: None,
             }),
             Ok(None) if self.host.inner.store.card(&self.id).is_some_and(|card| card.forked_from.is_some()) => {
                 Err(crate::worktree::prepare::PreparationFailure {
@@ -3458,6 +3459,7 @@ impl Actor {
                     reason: goat2_contracts::PreparationFailureReason::InvalidInput,
                     log: None,
                     created: None,
+                    setup_script_approval: None,
                 })
             }
             Ok(saved) => {
@@ -3466,9 +3468,8 @@ impl Actor {
                     &self.host.inner.opts,
                     workspace,
                     strategy.or_else(|| saved_ref.map(|s| s.strategy.clone())),
-                    saved_ref
-                        .map(|s| s.extras.clone())
-                        .or(extras)
+                    extras
+                        .or_else(|| saved_ref.map(|s| s.extras.clone()))
                         .unwrap_or_default(),
                     saved_ref,
                 );
@@ -3494,6 +3495,7 @@ impl Actor {
                             reason: goat2_contracts::PreparationFailureReason::Add,
                             log: None,
                             created: None,
+                            setup_script_approval: None,
                         }
                     }),
                     other => other,
@@ -3577,7 +3579,11 @@ impl Actor {
 
     /// v1 `thread.retry` (`entries/thread.ts:391`): only a failed workspace preparation is
     /// retried, without a new message; the queued inputs it held run once it is ready.
-    fn retry_preparation(&mut self) -> Result<(), Refusal> {
+    fn retry_preparation(
+        &mut self,
+        skip_setup: bool,
+        expected_run_id: Option<RunId>,
+    ) -> Result<(), Refusal> {
         let workspace = self
             .host
             .inner
@@ -3591,6 +3597,69 @@ impl Actor {
                     "Only a failed workspace preparation can be retried; send a new message instead.",
                 )
             })?;
+        if skip_setup {
+            let before = self
+                .host
+                .inner
+                .store
+                .last_seq(&self.id)
+                .unwrap_or(0)
+                .saturating_add(1);
+            let (lines, _) = self
+                .host
+                .inner
+                .store
+                .read_page(&self.id, before, 64)
+                .map_err(|_| {
+                    Refusal::new(
+                        Reason::NotAllowed,
+                        "Could not verify the setup refusal for this retry.",
+                    )
+                })?;
+            let latest =
+                lines
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find_map(|(index, line)| match &line.event {
+                        LogEvent::ItemCompleted(done) => match &done.item.body {
+                            TurnItemBody::WorkspacePreparation {
+                                reason,
+                                setup_script_approval,
+                                ..
+                            } => Some((index, reason, setup_script_approval, &done.run_id)),
+                            _ => None,
+                        },
+                        _ => None,
+                    });
+            if !matches!(
+                latest,
+                Some((
+                    _,
+                    Some(goat2_contracts::PreparationFailureReason::SetupScript),
+                    Some(_),
+                    run_id
+                )) if Some(run_id) == expected_run_id.as_ref()
+            ) || workspace.worktree_path.is_none()
+                || workspace.branch.is_none()
+                || !workspace.managed
+                || !latest.is_some_and(|(index, _, _, _)| {
+                    let mut changes =
+                        lines[index + 1..]
+                            .iter()
+                            .filter_map(|line| match &line.event {
+                                LogEvent::ThreadChanged(change) => change.workspace.as_ref(),
+                                _ => None,
+                            });
+                    changes.next() == Some(&Some(workspace.clone())) && changes.next().is_none()
+                })
+            {
+                return Err(Refusal::new(
+                    Reason::NotAllowed,
+                    "Skip is only available for the failed setup script's worktree.",
+                ));
+            }
+        }
         let mut workspace = workspace;
         workspace.preparation = Some(goat2_contracts::WorktreePreparation::Preparing);
         // After a restart the launch comes from its saved file (every option as asked), else
@@ -3634,6 +3703,14 @@ impl Actor {
                     .insert(self.id.clone(), strategy);
             }
         }
+        self.host
+            .inner
+            .workspace_extras
+            .lock()
+            .unwrap()
+            .entry(self.id.clone())
+            .or_default()
+            .skip_setup = skip_setup;
         self.append(vec![crate::worktree::wiring::workspace_changed(workspace)]);
         self.maybe_start();
         Ok(())
@@ -3673,6 +3750,7 @@ impl Actor {
                 reason: goat2_contracts::PreparationFailureReason::Add,
                 log: None,
                 created: None,
+                setup_script_approval: None,
             }),
         );
         self.append(events);

@@ -92,6 +92,9 @@ export function projectWorkspacePreparationItem(
     code,
     retryable: Boolean(item.canRetry),
     ...(typeof item.log === "string" ? { log: item.log.slice(0, 6000) } : {}),
+    ...(item.setupScriptApproval !== undefined
+      ? { setupScriptApproval: item.setupScriptApproval }
+      : {}),
   };
   return {
     ...base,

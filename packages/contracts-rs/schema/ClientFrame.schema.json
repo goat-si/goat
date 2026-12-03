@@ -7333,10 +7333,18 @@
           "minLength": 1,
           "type": "string"
         },
+        "expectedRunId": {
+          "$ref": "#/$defs/RunId",
+          "description": "Run ID of the observed setup refusal; required by the host when skipping."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "skipSetup": {
+          "description": "Skip project setup for this retry only.",
+          "type": "boolean"
         },
         "threadId": {
           "$ref": "#/$defs/ThreadId"

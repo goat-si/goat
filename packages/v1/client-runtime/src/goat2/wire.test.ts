@@ -143,6 +143,21 @@ describe("phone wire", () => {
     })));
     expect(result).toEqual([expect.objectContaining({ type: "project_clones", clones: [] })]);
   });
+  it("delivers setup approval refusals through thread events", async () => {
+    expect(HOST_TYPES.has("thread_event")).toBe(true);
+    const item = { type: "workspace_preparation", error: "approval required", canRetry: true, log: null,
+      reason: "setup_script", setupScriptApproval: { name: "Setup", command: "make setup", digest: "a".repeat(64) } };
+    const result = await run(scoped((h, w) => Effect.gen(function*() {
+      yield* w.hello;
+      const fiber = yield* Effect.forkChild(Stream.runCollect(w.subscribe({ type: "subscribe_thread", threadId: "t", after: null }).pipe(Stream.take(1))));
+      yield* Effect.yieldNow;
+      const sub = h.sent.find(x => x.type === "subscribe_thread");
+      if (!sub || !("subId" in sub)) throw new Error("missing subscribe_thread");
+      h.push({ type: "thread_event", subId: sub.subId, line: { event: { type: "item.completed", item } } });
+      return Array.from(yield* Fiber.join(fiber));
+    })));
+    expect(result[0]).toMatchObject({ type: "thread_event", line: { event: { item } } });
+  });
   it("rejects oversized and malformed input and oversized output", async () => {
     for (const input of ["not json", "[]", "x".repeat(8 * 1024 * 1024 + 1)]) {
       const e = await run(scoped((h, w) => Effect.gen(function*() { yield* w.hello; h.raw(input); return yield* Effect.flip(w.closed); })));

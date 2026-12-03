@@ -1,5 +1,6 @@
 import { ToolRowDecorationsContext } from "../../goat2/timeline/toolRowDecorations";
 import { screenRunPresentation } from "../../goat2/timeline/screenCellRow";
+import { SetupRefusalContext, SetupRefusalPrompt } from "../../seam/goat2/worktree/setupRefusalContext";
 import { WorkLogDetails, WorkLogRow } from "./WorkLog";
 import { ScreenCellThumbnails } from "./ScreenCellThumbnails";
 import {
@@ -235,6 +236,7 @@ export function ViewedImagesTimelineRow({
 function WorkEntryLogRow(props: WorkEntryRowProps) {
   const { workEntry, workspaceRoot, displayLabel } = props;
   const ctx = use(TimelineRowCtx);
+  const setupRefusal = use(SetupRefusalContext);
   const screenMeta = use(ToolRowDecorationsContext).get(workEntry.projectedItem?.item.id ?? "")?.screenRun;
   const screenPresentation = screenMeta ? screenRunPresentation(screenMeta) : undefined;
   const { threadRef, onImageExpand, timestampFormat } = ctx;
@@ -291,6 +293,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       failureItem.failure.code === ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE
         ? failureItem.runId
         : null;
+    const approval = retryRunId !== null && setupRefusal?.runId === retryRunId ? setupRefusal : null;
     return (
       <WorkLogRow
         data-v2-item-type="error"
@@ -331,7 +334,8 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
             </pre>
           </details>
         ) : null}
-        {retryRunId !== null && onRetryWorkspacePreparation ? (
+        {approval ? <SetupRefusalPrompt key={`${approval.runId}:${approval.refusal.digest}`} actions={approval} /> : null}
+        {retryRunId !== null && !approval && onRetryWorkspacePreparation ? (
           <div className="ms-7 pb-1">
             <Button
               type="button"

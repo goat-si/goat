@@ -4543,6 +4543,7 @@ mod shutdown_tests {
             &StoredLaunch {
                 strategy,
                 extras: crate::worktree::prepare::PrepareExtras {
+                    skip_setup: false,
                     carry_snapshot: Some(reference.clone()),
                     carry_snapshot_oid: Some(oid.clone()),
                 },
