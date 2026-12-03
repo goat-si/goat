@@ -10,7 +10,7 @@ import type { TimestampFormat } from "@goat/contracts/settings";
 import { scopeProjectRef } from "@goat/client-runtime/environment";
 import { threadRuntimeCanArchive, type EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import type { HostClient } from "../../../../host/client.ts";
-import { remoteActionDetail } from "../../../../host/remoteAction.ts";
+import { remoteActionCaption, remoteActionDetail } from "../../../../host/remoteAction.ts";
 import type { Goat2SidebarCard as ThreadCard } from "./cardShell.ts";
 import { cardSnoozed } from "../../../../host/cardSnooze.ts";
 import { threadKey } from "../../../../host/threadIdentity.ts";
@@ -44,12 +44,22 @@ const REMOTE_ACTIONS = new Set<string>([
 ]);
 const isRemoteAction = (id: string) => REMOTE_ACTIONS.has(id) || id.startsWith("snooze:") || id.startsWith("auto-settle:");
 
-function disableRemoteActions(items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>, machine: { readonly name: string }): ContextMenuItem<ThreadActionMenuId>[] {
-  return items.map((item) => ({
-    ...item,
-    ...(isRemoteAction(item.id) ? { disabled: true, detail: remoteActionDetail(item.label, machine) } : {}),
-    ...(item.children ? { children: disableRemoteActions(item.children, machine) } : {}),
-  }));
+function disableRemoteActions(items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>, machine: NonNullable<ThreadCard["machine"]>): ContextMenuItem<ThreadActionMenuId>[] {
+  return items.map((item) => {
+    return {
+      ...(isRemoteAction(item.id) ? { ...item, disabled: true, detail: remoteActionDetail(item.id, machine) } : { ...item }),
+      ...(item.children ? { children: disableRemoteActions(item.children, machine) } : {}),
+    };
+  });
+}
+
+function hideRemoteDetails(items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>): ContextMenuItem<ThreadActionMenuId>[] {
+  return items.map((item) => {
+    const copy = { ...item };
+    if (isRemoteAction(item.id)) delete copy.detail;
+    if (item.children) copy.children = hideRemoteDetails(item.children);
+    return copy;
+  });
 }
 
 /** v1 menu items without a live GOAT 2 handler yet (all sidebar thread actions are now wired). */
@@ -428,7 +438,10 @@ export function openSidebarThreadMenu(input: {
     fork,
   });
   const id = card.id;
-  void showContextMenuFallback(items, position).then((picked) => {
+  void showContextMenuFallback(card.machine ? hideRemoteDetails(items) : items, position, undefined, card.machine ? {
+    caption: remoteActionCaption(card.machine),
+    disabledExplanation: (item) => isRemoteAction(item.id) ? remoteActionDetail(item.id, card.machine!) : undefined,
+  } : undefined).then((picked) => {
     if (picked === null) return;
     runThreadMenuPick(picked, card, snoozePresets, new Date(), {
       fork: (mode) => {

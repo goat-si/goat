@@ -49,4 +49,4 @@ packages/client-runtime/src/state/terminalSession.test.ts
 apps/web/src/components/ui/panel-tab-close-button.tsx
 apps/web/src/lib/previewFocus.ts
 apps/web/src/panelAnimations.ts
-apps/web/src/contextMenuFallback.ts
+adapted:apps/web/src/contextMenuFallback.ts b7e88e8a011c9b344510c23607d27c69d0b52d75a6bf3a472e9677d54587b2e6

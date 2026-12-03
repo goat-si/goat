@@ -3780,3 +3780,10 @@ The real-host Playwright fixture replays the repository’s recorded `crates/goa
 - `apps/web/src/v1/seam/state/projectClones.ts` adapts `apps/web/src/state/projectClones.ts:16-49 @ 916b5ccc1b2` to the host clone feed; `apps/web/src/v1/seam/state/sourceControl.ts` adapts `packages/client-runtime/src/state/sourceControl.ts:37-76 @ 916b5ccc1b2` to host clone commands and in-session retry inputs.
 
 Thread-scoped workspace files adapt v1 `components/files/FileBrowserPanel.tsx`, `FilePreviewPanel.tsx`, `projectFilesQueryState.ts`, `useFileSaveCoordinator.ts`, `useFileTreeActions.ts`, and `components/chat/ProposedPlanCard.tsx` @ `916b5ccc1b2`: thread identity is carried through file queries, edit sessions and saves; project-level calls stay unscoped.
+
+### DF2 verdict 96 remote action accessibility
+
+| GOAT 2 adaptation | GOAT 1 reference | Reason |
+|---|---|---|
+| `apps/web/src/v1/contextMenuFallback.ts` | `apps/web/src/contextMenuFallback.ts:129` and `:134` @ `916b5ccc1b2` | Keep unavailable remote actions in keyboard navigation with explanations and a shared caption; v1 only excludes native disabled buttons. |
+| `apps/web/src/v1/seam/goat2/sidebar/threadMenu.ts`, `seam/state/threadTerminals.ts` | — | GOAT 2 remote-machine adaptation: preserve translated action details for the command palette while the sidebar menu displays its shared caption; translate terminal refusal through the existing remote-surface catalog. |

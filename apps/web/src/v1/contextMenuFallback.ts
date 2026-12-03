@@ -78,6 +78,7 @@ export function showContextMenuFallback<T extends string>(
   items: readonly ContextMenuItem<T>[],
   position?: { x: number; y: number },
   source?: ContextMenuSource,
+  options?: { readonly caption?: string; readonly disabledExplanation?: (item: ContextMenuItem<T>) => string | undefined },
 ): Promise<T | null> {
   dismissContextMenu();
   return new Promise<T | null>((resolve) => {
@@ -90,6 +91,11 @@ export function showContextMenuFallback<T extends string>(
     const submenuTriggerStack: Array<HTMLButtonElement | undefined> = [];
     let isDisposed = false;
     let canDismissFromPointer = false;
+    const announcement = document.createElement("div");
+    announcement.setAttribute("role", "status");
+    announcement.setAttribute("aria-live", "polite");
+    announcement.style.cssText = "position:fixed;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);";
+    document.body.appendChild(announcement);
 
     const dismiss = (restoreFocus = true) => cleanup(null, restoreFocus);
 
@@ -111,6 +117,7 @@ export function showContextMenuFallback<T extends string>(
       for (const menu of menuStack) {
         menu.remove();
       }
+      announcement.remove();
       if (shouldRestoreFocus && previouslyFocusedElement?.isConnected) {
         previouslyFocusedElement.focus({ preventScroll: true });
       }
@@ -131,9 +138,7 @@ export function showContextMenuFallback<T extends string>(
       );
       if (level < 0) return;
       const menu = menuStack[level]!;
-      const buttons = [...menu.querySelectorAll<HTMLButtonElement>("button")].filter(
-        (button) => !button.disabled,
-      );
+      const buttons = [...menu.querySelectorAll<HTMLButtonElement>("button")];
       const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
       let target: HTMLButtonElement | undefined;
       switch (event.key) {
@@ -230,8 +235,6 @@ export function showContextMenuFallback<T extends string>(
       menu.style.top = `${preferredTop}px`;
       menu.dataset.level = String(level);
       menu.dataset.contextMenu = "true";
-      menu.setAttribute("role", "menu");
-      menu.setAttribute("aria-label", parentTrigger?.textContent ?? "Context menu");
       menu.tabIndex = -1;
 
       const inner = document.createElement("div");
@@ -239,6 +242,9 @@ export function showContextMenuFallback<T extends string>(
         "max-h-[calc(100vh-0.5rem)] min-w-0 max-w-sm overflow-y-auto overflow-x-hidden p-1";
       inner.style.cssText =
         "max-height:calc(100vh - 0.5rem);min-width:0;max-width:24rem;overflow-x:hidden;overflow-y:auto;padding:0.25rem;";
+      inner.setAttribute("role", "menu");
+      inner.setAttribute("aria-label", parentTrigger?.textContent ?? "Context menu");
+      if (level === 0 && options?.caption) inner.setAttribute("aria-describedby", "context-menu-caption");
 
       for (const item of entries) {
         if (item.separatorBefore === true && inner.children.length > 0) {
@@ -266,14 +272,13 @@ export function showContextMenuFallback<T extends string>(
         const button = document.createElement("button");
         button.type = "button";
         const isDisabled = item.disabled === true;
-        button.disabled = isDisabled;
         button.tabIndex = -1;
         button.setAttribute("role", "menuitem");
         button.setAttribute("aria-disabled", String(isDisabled));
         const rowBase =
           "flex w-full cursor-default select-none items-center gap-2 rounded-sm px-2 py-1 text-left outline-none transition-colors sm:min-h-7 sm:text-sm min-h-8 text-base";
         button.className = isDisabled
-          ? `${rowBase} pointer-events-none cursor-not-allowed text-muted-foreground opacity-64`
+          ? `${rowBase} text-muted-foreground`
           : isLeafDestructive
             ? `${rowBase} text-destructive-foreground hover:bg-destructive/10 hover:text-destructive-foreground`
             : `${rowBase} text-foreground hover:bg-accent hover:text-accent-foreground`;
@@ -284,8 +289,17 @@ export function showContextMenuFallback<T extends string>(
         }
         if (isDisabled) {
           button.style.color = "var(--contrast-muted-foreground)";
-          button.style.opacity = "0.64";
-          button.style.pointerEvents = "none";
+          button.addEventListener("focus", () => { button.style.outline = "2px solid var(--ring)"; button.style.outlineOffset = "-2px"; });
+          button.addEventListener("blur", () => { button.style.outline = "none"; });
+          button.addEventListener("mouseenter", () => { button.focus({ preventScroll: true }); });
+          button.addEventListener("click", () => {
+            const explanation = options?.disabledExplanation?.(item);
+            if (explanation) {
+              announcement.textContent = "";
+              // Replacing the text on a later frame permits repeated announcements.
+              requestAnimationFrame(() => { if (!isDisposed) announcement.textContent = explanation; });
+            }
+          });
         }
 
         if (typeof item.checked === "boolean") {
@@ -415,6 +429,13 @@ export function showContextMenuFallback<T extends string>(
       }
 
       menu.appendChild(inner);
+      if (level === 0 && options?.caption) {
+        const caption = document.createElement("div");
+        caption.id = "context-menu-caption";
+        caption.style.cssText = "border-top:1px solid var(--contrast-border);margin:0.25rem 0.5rem 0;padding:0.5rem 0 0.25rem;color:var(--contrast-muted-foreground);font-size:0.75rem;line-height:1rem;";
+        caption.textContent = options.caption;
+        menu.appendChild(caption);
+      }
 
       menu.addEventListener("mouseenter", () => {
         closeMenusFromLevel(level + 1);
@@ -461,7 +482,7 @@ export function showContextMenuFallback<T extends string>(
         previouslyFocusedElement?.matches(":focus-visible") &&
         !previouslyFocusedElement.matches('input, textarea, select, [contenteditable="true"]'));
     const firstAction = keyboardOpened
-      ? menuStack[0]?.querySelector<HTMLButtonElement>("button:not(:disabled)")
+      ? menuStack[0]?.querySelector<HTMLButtonElement>("button")
       : null;
     (firstAction ?? menuStack[0])?.focus({ preventScroll: true });
     document.addEventListener("focusin", onFocusIn);

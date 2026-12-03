@@ -16,6 +16,7 @@ import { findThreadCard } from "../../../host/threadIdentity";
 // exited on its own in the drawer layout or a tab stays readable there, as in v1.
 import { useLayoutEffect, useSyncExternalStore } from "react";
 import { resolveTerminalSessionLabel } from "@goat/shared/terminalLabels";
+import { t } from "../../../i18n";
 import type { HostClient } from "../../../host/client.ts";
 import type { CommandResult, TerminalSummary } from "../../../host/wire.ts";
 import { initialTerminalGrid, retainTerminalWatch, setTerminalMetadata, terminalCommandValue } from "./terminal";
@@ -258,7 +259,7 @@ export class ThreadTerminals {
     }
     if (!this.state.summaries || this.listing || this.opening || this.client.getSnapshot().connection !== "open") return null;
     const machine = findThreadCard(this.client.getSnapshot().state.cards, this.threadId)?.machine;
-    if (machine) { this.setError(place, `Terminal on ${machine.name.trim() || machine.nodeId} isn't available yet · Local threads only for now`); return null; }
+    if (machine) { this.setError(place, t("remote.surface.terminal", { machine: machine.name.trim() || machine.nodeId })); return null; }
     this.opening = true;
     this.update({ opening: true });
     this.setError(place, null);

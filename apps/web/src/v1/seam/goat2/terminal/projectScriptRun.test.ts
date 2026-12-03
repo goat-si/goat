@@ -4,6 +4,7 @@ import type { ProjectScript } from "@goat/contracts";
 import { compileResolvedKeybindingRule } from "@goat/shared/keybindings";
 import type { Project } from "@goat2/contracts-rs";
 import { describe, expect, it } from "vitest";
+import { setWebLocaleForTest } from "../../../../i18n";
 import { HostClient } from "../../../../host/client.ts";
 import { memoryStorage } from "../../../../host/outbox.ts";
 import type { ConnectionState, Transport } from "../../../../host/transport.ts";
@@ -67,6 +68,18 @@ describe("threadProjectScriptsOf", () => {
 });
 
 describe("runProjectScriptInDrawer", () => {
+  it("returns the localized remote terminal notice without opening a terminal", async () => {
+    const machine = { name: " ", nodeId: "remote-node" };
+    const client = { getSnapshot: () => ({ state: { cards: { remote: { id: "remote", machine } } } }) } as unknown as HostClient;
+    try {
+      setWebLocaleForTest("en");
+      expect(await runProjectScriptInDrawer({ client, threadId: "remote", cwd: "/w/web", script: dev })).toBe("Terminal on remote-node is not available yet, Local threads only for now");
+      setWebLocaleForTest("ko");
+      expect(await runProjectScriptInDrawer({ client, threadId: "remote", cwd: "/w/web", script: dev })).toBe("remote-node의 터미널은 아직 사용할 수 없습니다 · 현재는 로컬 스레드만 지원합니다");
+    } finally {
+      setWebLocaleForTest(null);
+    }
+  });
   it("opens one new drawer terminal in the thread's folder at v1's script grid and types the command with v1's leading space", async () => {
     const { client, sent, reply, remove } = host();
     const threadId = "t-run";

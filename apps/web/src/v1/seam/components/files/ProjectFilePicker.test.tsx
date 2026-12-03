@@ -140,7 +140,7 @@ describe("ProjectFilePicker", () => {
     renderPicker(makeFakeHostClient(search));
     await act(async () => { vi.advanceTimersByTime(500); });
     expect(search).not.toHaveBeenCalled();
-    expect(container.textContent).toContain("File search on mac-studio isn't available yet · Local threads only for now");
+    expect(container.textContent).toContain("File search on mac-studio is not available yet, Local threads only for now");
   });
 
   it("loads initial files immediately and sends debounced workspace_search_entries on typing", async () => {

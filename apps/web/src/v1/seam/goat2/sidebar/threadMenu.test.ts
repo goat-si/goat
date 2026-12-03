@@ -1,3 +1,5 @@
+import { remoteActionDetail } from "../../../../host/remoteAction";
+import { setWebLocaleForTest } from "../../../../i18n";
 import { afterEach, describe, expect, it } from "vitest";
 import { DEFAULT_CLIENT_SETTINGS, type ContextMenuItem } from "@goat/contracts";
 import { resolveSnoozePresets } from "@goat/client-runtime/state/thread-settled";
@@ -81,7 +83,7 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
       const item = byId(items, id);
       expect(item, id).toBeDefined();
       expect(item?.disabled, id).toBe(true);
-      expect(item?.detail).toBe(`${item?.label} on Remote Mac isn't available yet · Local threads only for now`);
+      expect(item?.detail, id).toBe(remoteActionDetail(id, remote.machine!));
     }
     for (const item of byId(items, "snooze")!.children!) expect(item.disabled).toBe(true);
     for (const id of ["find", "mark-unread", "filter-by-project", "copy", "copy-path", "copy-branch", "copy-thread", "copy-thread-id"]) live(items, id);
@@ -93,6 +95,16 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
     expect(invoked).toEqual([]);
     runThreadMenuPick("mark-unread", remote, snoozePresets, NOW, actions);
     expect(invoked).toEqual(["markUnread"]);
+  });
+
+  it("returns translated explanations for remote palette actions", () => {
+    setWebLocaleForTest("ko");
+    try {
+      const items = threadMenuItems(card({ machine: { nodeId: "remote", name: "Remote Mac" } }), NOW).items;
+      expect(byId(items, "pin")?.detail).toBe("Remote Mac의 스레드는 아직 고정할 수 없습니다.");
+    } finally {
+      setWebLocaleForTest(null);
+    }
   });
 
   it("enables Mark unread on idle threads, hides it while running, and keeps snooze presets + Custom… live", () => {

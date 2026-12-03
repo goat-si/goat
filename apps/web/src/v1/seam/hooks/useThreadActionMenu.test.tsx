@@ -151,9 +151,10 @@ describe("useThreadActionMenu Command Palette actions & remote thread support", 
     expect(ids).toContain("pin");
     expect(ids).toContain("rename");
     expect(ids).toContain("archive");
-    for (const item of menu!.items.filter((entry) => ["pin", "settle", "snooze", "rename", "regenerate-title", "auto-settle", "archive", "delete"].includes(entry.id))) {
+    const details: Record<string, string> = { pin: "Can't pin threads on Mac Studio yet.", settle: "Can't mark threads done on Mac Studio yet.", snooze: "Can't snooze threads on Mac Studio yet.", rename: "Can't rename threads on Mac Studio yet.", "regenerate-title": "Can't regenerate thread titles on Mac Studio yet.", "auto-settle": "Can't change auto-settle behavior on Mac Studio yet.", archive: "Can't archive threads on Mac Studio yet.", delete: "Can't delete threads on Mac Studio yet." };
+    for (const item of menu!.items.filter((entry) => entry.id in details)) {
       expect(item.disabled, item.id).toBe(true);
-      expect(item.detail).toBe(`${item.label} on Mac Studio isn't available yet · Local threads only for now`);
+      expect(item.detail, item.id).toBe(details[item.id]);
     }
     expect(menu!.items.find((item) => item.id === "mark-unread")?.disabled).not.toBe(true);
 

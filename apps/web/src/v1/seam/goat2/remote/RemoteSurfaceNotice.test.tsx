@@ -21,13 +21,26 @@ import { V1FilesSurface } from "../files/V1FilesSurface";
 import { V1GitActionsControl } from "../forge/V1GitActionsControl";
 import { __resetNewThreadDraftForTests, targetNewThreadMachine } from "../newThreadDraft";
 import { useComposerTriggerSources } from "../composer/useComposerTriggerSources";
+import { setWebLocaleForTest } from "../../../../i18n";
+import { RemoteSurfaceNotice, remoteSurfaceMessage } from "./RemoteSurfaceNotice";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const machine = { nodeId: "remote-node", name: "mac-studio" };
 const base = Object.values(demoWorld().threads)[0]!.card;
 const card = { ...base, id: "remote-thread", machine, engine: { ...base.engine, cwd: "/repo" } };
 const cards = { [threadKey(card.id, machine)]: card };
-afterEach(() => __resetNewThreadDraftForTests());
+afterEach(() => { __resetNewThreadDraftForTests(); setWebLocaleForTest(null); });
+
+it("updates the surface notice when the language changes", () => {
+  const box = document.createElement("div");
+  const root = createRoot(box);
+  act(() => { setWebLocaleForTest("en"); root.render(<RemoteSurfaceNotice surface="Files" machine={machine} />); });
+  expect(box.textContent).toBe("Files on mac-studio is not available yet, Local threads only for now");
+  act(() => setWebLocaleForTest("ko"));
+  expect(box.textContent).toBe("mac-studio의 파일은 아직 사용할 수 없습니다 · 현재는 로컬 스레드만 지원합니다");
+  expect(remoteSurfaceMessage("Version control", { name: " ", nodeId: "remote-node" })).toContain("remote-node의 버전 관리");
+  act(() => root.unmount());
+});
 
 it("does not mount local file or Git implementations for a remote card", async () => {
   const box = document.createElement("div");
@@ -41,8 +54,8 @@ it("does not mount local file or Git implementations for a remote card", async (
     <V1FilesSurface cwd="/repo" surfaceId="files" threadRef={scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(card.id))} />
     <V1GitActionsControl threadId={card.id} gitCwd="/repo" displayMode="panel" />
   </HostProvider>));
-  expect(box.textContent).toContain("Files on mac-studio isn't available yet · Local threads only for now");
-  expect(box.textContent).toContain("Version control on mac-studio isn't available yet · Local threads only for now");
+  expect(box.textContent).toContain("Files on mac-studio is not available yet, Local threads only for now");
+  expect(box.textContent).toContain("Version control on mac-studio is not available yet, Local threads only for now");
   expect(read).not.toHaveBeenCalled();
   expect(write).not.toHaveBeenCalled();
   expect(gitStatus).not.toHaveBeenCalled();
@@ -62,7 +75,7 @@ it("does not search local files in the remote composer's @file picker", async ()
   await act(async () => { root.render(createElement(Harness)); await new Promise((resolve) => setTimeout(resolve, 120)); });
   expect(search).not.toHaveBeenCalled();
   expect(result.items).toEqual([]);
-  expect(result.emptyMessage).toBe("File search on mac-studio isn't available yet · Local threads only for now");
+  expect(result.emptyMessage).toBe("File search on mac-studio is not available yet, Local threads only for now");
   act(() => root.unmount());
 });
 
@@ -73,7 +86,7 @@ it("blocks Git reads for a remote new-thread draft", async () => {
   const client = { subscribe: () => () => {}, getSnapshot: () => ({ state: { cards: {} } }), setDocumentHidden: () => {}, gitStatus } as unknown as HostClient;
   targetNewThreadMachine(machine);
   await act(async () => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1GitActionsControl draftId="goat2-new-thread" gitCwd="/repo" displayMode="panel" /></HostProvider>));
-  expect(box.textContent).toContain("Version control on mac-studio isn't available yet");
+  expect(box.textContent).toContain("Version control on mac-studio is not available yet");
   expect(gitStatus).not.toHaveBeenCalled();
   act(() => root.unmount());
 });
@@ -93,10 +106,10 @@ it("opens a remote terminal notice without starting a terminal or offering local
     root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1ThreadProjectScripts threadId={thread.card.id} cwd={thread.card.engine.cwd} /><V1ThreadTerminal threadId={thread.card.id} cwd={thread.card.engine.cwd} /></HostProvider>);
     useTerminalUiStateStore.getState().setTerminalOpen(ref, true);
   });
-  expect(box.textContent).toContain("Terminal on mac-studio isn't available yet · Local threads only for now");
+  expect(box.textContent).toContain("Terminal on mac-studio is not available yet, Local threads only for now");
   expect(box.querySelectorAll("[data-project-scripts] button")).toHaveLength(0);
-  expect(await runProjectScriptInDrawer({ client, threadId: thread.card.id, cwd: thread.card.engine.cwd, script: { name: "Local script", command: "echo local" } })).toContain("Terminal on mac-studio isn't available yet");
-  expect(await openThreadTuiInDrawer(client, thread.card.id)).toContain("Terminal on mac-studio isn't available yet");
+  expect(await runProjectScriptInDrawer({ client, threadId: thread.card.id, cwd: thread.card.engine.cwd, script: { name: "Local script", command: "echo local" } })).toContain("Terminal on mac-studio is not available yet");
+  expect(await openThreadTuiInDrawer(client, thread.card.id)).toContain("Terminal on mac-studio is not available yet");
   expect(fake.received.filter((frame) => frame.type === "terminal_open" || frame.type === "terminal_open_tui" || frame.type === "terminal_list")).toEqual([]);
   act(() => root.unmount());
   useTerminalUiStateStore.getState().removeTerminalUiState(ref);
