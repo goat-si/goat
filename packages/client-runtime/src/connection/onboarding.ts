@@ -363,7 +363,12 @@ const registerSshConnection = Effect.fn(
       ...(input.pen === undefined ? {} : { unlessSameAddress: true }),
     });
   }).pipe(Effect.uninterruptible);
-  return registration.target.environmentId;
+  const { environmentId } = registration.target;
+  yield* registry.setCompatibility(environmentId, null);
+  yield* registry
+    .setEnabled(environmentId, true)
+    .pipe(Effect.catchTags({ EnvironmentNotRegisteredError: () => Effect.void }));
+  return environmentId;
 });
 
 /** @public */

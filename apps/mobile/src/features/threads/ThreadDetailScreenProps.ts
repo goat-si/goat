@@ -44,7 +44,6 @@ export interface ThreadDetailScreenProps {
   readonly cloudState: CloudTaskState;
   readonly cloudRun?: CloudRunCard | null;
   readonly onRetryCloudRun?: (() => void) | null;
-  readonly header?: React.ReactNode;
   readonly draftMode?: {
     readonly content: (
       headerInset: number,
@@ -63,6 +62,7 @@ export interface ThreadDetailScreenProps {
   /** Use this for detail reads; it stays null until queued creation reaches the server. */
   readonly selectedThreadDetailRef: ScopedThreadRef | null;
   readonly contentPresentation: ThreadContentPresentation;
+  readonly syncStatusLabel?: string | null;
   readonly screenTone: StatusTone;
   readonly connectionError: string | null;
   readonly environmentLabel: string | null;

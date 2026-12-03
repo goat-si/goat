@@ -4,6 +4,7 @@ import { Button } from "../../components/ui/Button";
 import { AppText as Text } from "../../components/ui/AppText";
 
 export interface ThreadFeedHistoryControls {
+  readonly cursor?: string | null;
   readonly hasMoreHistory: boolean;
   readonly loading: boolean;
   readonly error: string | null;

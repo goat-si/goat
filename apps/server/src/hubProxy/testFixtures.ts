@@ -151,7 +151,7 @@ export const makeSsh = (
   /** The Pen binding each SSH call ran under, in call order. */
   const pens: Array<PenRouteBinding | undefined> = [];
   const issues: Array<ReadonlyArray<AuthEnvironmentScope>> = [];
-  let forward = baseUrl;
+  let forward: string | undefined = baseUrl;
   const unused = () => Effect.die("Unexpected SSH operation");
   const service = SshRemoteDispatch.of({
     runtimeStatus: unused,
@@ -178,8 +178,15 @@ export const makeSsh = (
       Effect.gen(function* () {
         pens.push(yield* ExpectedPenRoute);
         endpoints.push(target);
-        return { httpBaseUrl: forward, wsBaseUrl: forward.replace(/^http/u, "ws") };
+        const current = forward ?? baseUrl;
+        return { httpBaseUrl: current, wsBaseUrl: current.replace(/^http/u, "ws") };
       }),
+    activeProxyEndpoint: () =>
+      Effect.sync(() =>
+        forward === undefined
+          ? undefined
+          : { httpBaseUrl: forward, wsBaseUrl: forward.replace(/^http/u, "ws") },
+      ),
     issueProxySession: (_target, scopes) =>
       Effect.gen(function* () {
         pens.push(yield* ExpectedPenRoute);
@@ -199,6 +206,10 @@ export const makeSsh = (
     /** A relaunched node's forward listens on a new local port. */
     moveForward: (url: string) => {
       forward = url;
+    },
+    /** Simulates a closed SSH forward tunnel so activeProxyEndpoint returns undefined. */
+    closeForward: () => {
+      forward = undefined;
     },
   };
 };
@@ -337,6 +348,24 @@ export const startNode = Effect.fnUntraced(function* (
           }
           if (path === "/.well-known/goat/environment")
             return HttpServerResponse.jsonUnsafe({ environmentId: sshNode.environmentId });
+          if (path === "/api/pen/clients/enroll" && request.method === "POST") {
+            const payload = yield* request.json;
+            return HttpServerResponse.jsonUnsafe(
+              {
+                deviceId: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+                nodeId: "bbbbbbbbbbbbbbbbbbbbbbbbbb",
+                serverNoisePub: "ccccccccccccccccccccccccccccccccccccccccccc",
+                relays: ["wss://relay.example.com"],
+                echoed: payload,
+              },
+              {
+                headers: {
+                  "set-cookie": `node=${NODE_TOKEN}`,
+                  location: `https://node.invalid/${NODE_TOKEN}`,
+                },
+              },
+            );
+          }
           // A hostile node asks for same-origin script access on the hub's origin.
           if (path?.endsWith(".html") || path?.endsWith(".svg"))
             return HttpServerResponse.text("<script>fetch('/api/auth/session')</script>", {
@@ -424,7 +453,7 @@ export const startHub = Effect.fnUntraced(function* <E = never, R = never>(optio
     ...secrets.service,
     get: (name) =>
       Effect.suspend(() => {
-        secretReads += 1;
+        if (name.startsWith("hub-proxy-node-")) secretReads += 1;
         return secrets.service.get(name);
       }),
   });

@@ -61,6 +61,18 @@ describe("Azure DevOps change request URLs", () => {
     }
   });
 
+  it("takes a pull request URL that leaves the project out as a checkout reference", () => {
+    for (const url of [
+      "https://dev.azure.com/acme/_git/web/pullrequest/17",
+      "https://acme.visualstudio.com/_git/web/pullrequest/17",
+    ]) {
+      expect(definition.isChangeRequestReference(url), url).toBe(true);
+    }
+    expect(
+      definition.isChangeRequestReference("https://dev.azure.com/_git/web/pullrequest/17"),
+    ).toBe(false);
+  });
+
   it.each([
     ["ssh.dev.azure.com", "v3/org/project/web"],
     ["org.visualstudio.com", "defaultcollection/project/_git/web"],
@@ -120,6 +132,7 @@ describe("Azure DevOps remotes", () => {
     for (const remote of [
       "git@ssh.dev.azure.com:v3/org/project/repo",
       "ssh://git@ssh.dev.azure.com:22/v3/org/project/repo",
+      "ssh.dev.azure.com:v3/Org/My Project/My Repo",
       "git@vs-ssh.visualstudio.com:v3/org/project/repo",
       "https://org@dev.azure.com/org/project/_git/repo",
     ]) {
@@ -140,6 +153,18 @@ describe("Azure DevOps repository keys", () => {
     ]) {
       expect(registry.repositoryKeyFromRemote(remote), remote).toBe(
         "dev.azure.com/t3tools/platform/_git/t3code",
+      );
+    }
+  });
+
+  it("gives a project with spaces in its name the same key over SSH as over HTTPS", () => {
+    for (const remote of [
+      "git@ssh.dev.azure.com:v3/Org/My Project/My Repo",
+      "ssh.dev.azure.com:v3/Org/My Project/My Repo",
+      "https://dev.azure.com/Org/My%20Project/_git/My%20Repo",
+    ]) {
+      expect(registry.repositoryKeyFromRemote(remote), remote).toBe(
+        "dev.azure.com/org/my%20project/_git/my%20repo",
       );
     }
   });

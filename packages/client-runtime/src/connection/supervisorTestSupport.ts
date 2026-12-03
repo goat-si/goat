@@ -1,5 +1,6 @@
 import { EnvironmentId, type ServerConfig, type ServerConfigStreamEvent } from "@goat/contracts";
 import * as Deferred from "effect/Deferred";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -75,6 +76,8 @@ export const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (op
   readonly initialConfig?: (attempt: number) => Effect.Effect<ServerConfig, ConnectionAttemptError>;
   readonly configEvents?: Stream.Stream<ServerConfigStreamEvent>;
   readonly inboundFrames?: Effect.Effect<number>;
+  readonly awaitingReply?: Effect.Effect<boolean>;
+  readonly pingInterval?: Duration.Input;
   readonly openProbeSocket?: ConnectionDriver.EnvironmentConnectionLease["openProbeSocket"];
   readonly checkHost?: (prepared: PreparedConnection) => Effect.Effect<ConnectionDriver.RouteCheck>;
   readonly checkRoute?: (route: ConnectionRoute) => Effect.Effect<ConnectionDriver.RouteCheck>;
@@ -146,6 +149,8 @@ export const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (op
         ready: options?.ready?.(attempt) ?? Effect.void,
         probe: options?.probe?.(attempt) ?? Effect.void,
         inboundFrames: options?.inboundFrames ?? Effect.succeed(0),
+        ...(options?.awaitingReply === undefined ? {} : { awaitingReply: options.awaitingReply }),
+        ...(options?.pingInterval === undefined ? {} : { pingInterval: options.pingInterval }),
         closed: Deferred.await(closed),
       } satisfies RpcSession.RpcSession),
       () => Ref.update(releaseCount, (count) => count + 1),

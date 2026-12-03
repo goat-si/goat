@@ -3,6 +3,7 @@ import { resolvePathLinkTarget, splitFilePathPosition } from "@goat/shared/fileL
 import {
   isAbsolutePath,
   isNetworkPath,
+  isWindowsAbsolutePath,
   normalizeProjectPathForComparison,
 } from "@goat/shared/path";
 import { useContext } from "react";
@@ -12,15 +13,27 @@ import { projectEnvironment } from "../state/projects";
 import { useEnvironmentQuery } from "../state/query";
 import { FileMetadataThreadContext } from "./FileMetadataThreadProvider";
 
+function joinPosixPath(base: string, next: string): string {
+  return `${base.replace(/\/+$/, "")}/${next.replace(/^\/+/, "")}`;
+}
+
 export function getFileMetadataQueryAtom(
   environmentId: EnvironmentId,
   path: string,
   cwd?: string,
   threadRef?: ScopedThreadRef | null,
+  literal = false,
 ) {
-  const hostPath = splitFilePathPosition(path).path;
+  const hostPath = literal ? path : splitFilePathPosition(path).path;
   const targetPath = normalizeProjectPathForComparison(
-    hostPath.startsWith("~/") || !cwd ? hostPath : resolvePathLinkTarget(hostPath, cwd),
+    hostPath.startsWith("~/") || !cwd
+      ? hostPath
+      : // A POSIX name may end in `:<digits>`; Windows names cannot contain `:`.
+        literal && !isWindowsAbsolutePath(cwd)
+        ? isAbsolutePath(hostPath)
+          ? hostPath
+          : joinPosixPath(cwd, hostPath.replace(/^(?:\.\/)+/, ""))
+        : resolvePathLinkTarget(hostPath, cwd),
   );
   const absolute = isAbsolutePath(targetPath) || targetPath.startsWith("~/");
   return (
@@ -46,6 +59,8 @@ export function useFileMetadata(
   const canRead = useEnvironmentScope(environmentId ?? null, AuthFilesystemReadScope);
   const threadRef = useContext(FileMetadataThreadContext);
   return useEnvironmentQuery(
-    environmentId && canRead ? getFileMetadataQueryAtom(environmentId, path, cwd, threadRef) : null,
+    environmentId && canRead
+      ? getFileMetadataQueryAtom(environmentId, path, cwd, threadRef, true)
+      : null,
   ).data;
 }

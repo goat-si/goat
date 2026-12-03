@@ -1,3 +1,4 @@
+import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as FileSystem from "effect/FileSystem";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -12,6 +13,7 @@ import { DEFAULT_SIGNAL_EXPORT } from "@goat/shared/observability";
 import * as OtelEnvironment from "@goat/shared/otelEnvironment";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as TestClock from "effect/testing/TestClock";
 import { HttpServer } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as NetAddress from "effect/net/NetAddress";
@@ -36,7 +38,7 @@ import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ProjectService from "./project/ProjectService.ts";
 import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
 import { layerMemoryDefaultStarted } from "./server.ts";
-import { ServerActivation } from "./serverActivation.ts";
+import { ServerActivation, SignalServerCommandReady } from "./serverActivation.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as CodexDetachedAppServerLive from "./provider/CodexDetachedAppServerLive.ts";
@@ -62,6 +64,7 @@ it.effect.each([
         const initialized = yield* Deferred.make<void>();
         let initializationCount = 0;
         const activation = yield* Deferred.make<void>();
+        const commandReadySignal = yield* Deferred.make<void>();
         const prepared = yield* Deferred.make<void>();
         const commitTrial = yield* Deferred.make<void>();
         const statusCalled = yield* Deferred.make<string>();
@@ -165,6 +168,9 @@ it.effect.each([
           Layer.mock(ServerLifecycleEvents.ServerLifecycleEvents)({
             publish: (event) => Effect.succeed({ ...event, sequence: 1 }),
           }),
+          Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+            shouldRunHostWork: Effect.succeed(true),
+          }),
           Layer.mock(ServerSettings.ServerSettingsService)({
             start: Deferred.succeed(settingsHeld, undefined).pipe(
               Effect.andThen(Deferred.await(releaseSettings)),
@@ -218,7 +224,7 @@ it.effect.each([
             ),
           }),
           Layer.mock(GitVcsDriver.GitVcsDriver)({
-            statusDetails: (root) =>
+            statusDetailsRemote: (root) =>
               Deferred.succeed(statusCalled, root).pipe(
                 Effect.andThen(Effect.never),
                 Effect.onInterrupt(() => Deferred.succeed(statusInterrupted, undefined)),
@@ -259,6 +265,7 @@ it.effect.each([
           // Acquisition completes while settings.start is held; command readiness
           // follows settings.start in the real runtime and is checked after release.
           expect(initializationCount).toBe(0);
+          expect(yield* Deferred.isDone(commandReadySignal)).toBe(false);
           yield* Deferred.succeed(releaseSettings, undefined);
 
           // A reverted, awaited pull reaches statusDetails instead of prepareTrial.
@@ -270,9 +277,11 @@ it.effect.each([
 
           yield* Deferred.succeed(commitTrial, undefined);
           yield* Deferred.await(activation);
+          yield* TestClock.adjust("10 seconds");
           expect(yield* Deferred.await(statusCalled)).toBe(cwd);
           // statusDetails can never finish; readiness must not depend on it.
           yield* startup.awaitCommandReady;
+          yield* Deferred.await(commandReadySignal);
           if (!fails) yield* Deferred.await(initialized);
           expect(initializationCount).toBe(fails ? 0 : 1);
         }).pipe(
@@ -283,6 +292,10 @@ it.effect.each([
             }).pipe(Layer.provide(dependencies)),
           ),
           Effect.provideService(ServerActivation, Deferred.await(activation)),
+          Effect.provideService(
+            SignalServerCommandReady,
+            Deferred.succeed(commandReadySignal, undefined).pipe(Effect.asVoid),
+          ),
         );
         expect(yield* Deferred.isDone(statusInterrupted)).toBe(true);
       }),

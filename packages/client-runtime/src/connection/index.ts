@@ -8,6 +8,7 @@ export {
   type EnvironmentConnectionLease,
 } from "./driver.ts";
 export * from "./errors.ts";
+export { setFocusedEstablishmentEnvironment } from "./establishmentGate.ts";
 export * from "./pullRequestRoutingPermissions.ts";
 export * from "./hostFreeze.ts";
 export * as Connection from "./layer.ts";
@@ -42,3 +43,4 @@ export * from "./hubProxyDiscovery.ts";
 export * as PenDiscovery from "./penDiscovery.ts";
 export type { PenMemberState, PenMemberStatus } from "./penDiscovery.ts";
 export * as PenMembership from "./penMembership.ts";
+export * from "./penTransport.ts";

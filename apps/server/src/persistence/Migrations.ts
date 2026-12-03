@@ -200,6 +200,16 @@ import Migration0184 from "./Migrations/184_RemoteDispatchEnvironment.ts";
 import Migration0185 from "./Migrations/185_TurnMemoryReceipts.ts";
 import Migration0186 from "./Migrations/186_ConversationMemoryPolicy.ts";
 import Migration0187 from "./Migrations/187_ConversationMemoryExcludedMessages.ts";
+import Migration0188 from "./Migrations/188_ProviderTurnAttemptIndex.ts";
+import Migration0189 from "./Migrations/189_BackgroundRecoveryIndexes.ts";
+import Migration0190 from "./Migrations/190_TurnStartReadIndexes.ts";
+import Migration0191 from "./Migrations/191_ThreadItemCounts.ts";
+import Migration0192 from "./Migrations/192_WorktreePathKeyIndex.ts";
+import Migration0193 from "./Migrations/193_DeferredSlashCommandIndex.ts";
+import Migration0194 from "./Migrations/194_SupersededRunAttemptIndex.ts";
+import Migration0195 from "./Migrations/195_ThreadHistoryArchiveWatermarks.ts";
+import Migration0196 from "./Migrations/196_McpThreadPageIndexes.ts";
+import Migration0197 from "./Migrations/197_ActiveShellIndexIndexes.ts";
 import Migration0131 from "./Migrations/131_NotificationCursorRepair.ts";
 import Migration0133 from "./Migrations/133_McpEvalJournal.ts";
 import Migration0134 from "./Migrations/134_DecisionRoutes.ts";
@@ -393,6 +403,16 @@ export const migrationEntries = [
   [185, "TurnMemoryReceipts", Migration0185],
   [186, "ConversationMemoryPolicy", Migration0186],
   [187, "ConversationMemoryExcludedMessages", Migration0187],
+  [188, "ProviderTurnAttemptIndex", Migration0188],
+  [189, "BackgroundRecoveryIndexes", Migration0189],
+  [190, "TurnStartReadIndexes", Migration0190],
+  [191, "ThreadItemCounts", Migration0191],
+  [192, "WorktreePathKeyIndex", Migration0192],
+  [193, "DeferredSlashCommandIndex", Migration0193],
+  [194, "SupersededRunAttemptIndex", Migration0194],
+  [195, "ThreadHistoryArchiveWatermarks", Migration0195],
+  [196, "McpThreadPageIndexes", Migration0196],
+  [197, "ActiveShellIndexIndexes", Migration0197],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

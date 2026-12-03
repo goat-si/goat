@@ -44,7 +44,11 @@ function setup() {
   mocks.reachable = Atom.make(false);
   mocks.connectedSession = Atom.make(1);
   let view!: ReturnType<typeof useDirectoryEntries>;
-  const calls: Array<{ path: string; resolve: (entries: readonly ProjectEntry[]) => void }> = [];
+  const calls: Array<{
+    path: string;
+    resolve: (entries: readonly ProjectEntry[]) => void;
+    reject: (error: Error) => void;
+  }> = [];
   let activeQueries = 0;
   let peakQueries = 0;
   function HookProbe() {
@@ -58,16 +62,21 @@ function setup() {
   async function settle(index: number, entries: readonly ProjectEntry[] = []) {
     await act(async () => calls[index]!.resolve(entries));
   }
+  const fail = (index: number, error: Error) => act(async () => calls[index]!.reject(error));
 
   listEntries.mockReset().mockImplementation((request) => {
     activeQueries++;
     peakQueries = Math.max(peakQueries, activeQueries);
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       calls.push({
         path: request.input.directoryPath,
         resolve: (entries) => {
           activeQueries--;
           resolve({ entries });
+        },
+        reject: (error) => {
+          activeQueries--;
+          reject(error);
         },
       });
     });
@@ -79,6 +88,7 @@ function setup() {
       </RegistryContext.Provider>
     ),
     settle,
+    fail,
     calls,
     get view() {
       return view;
@@ -144,7 +154,7 @@ it("shares the follow-up promise and does not resolve callers before the final l
   expect(completed).toBe(true);
 });
 
-it("does not refresh a removed directory in a queued follow-up sweep", async () => {
+it("refreshes only the root on refresh and skips removed folders until revalidated", async () => {
   const state = setup();
   // The hook probe does not navigate.
   await using _screen = await render(<state.Probe />, { router: false });
@@ -152,12 +162,8 @@ it("does not refresh a removed directory in a queued follow-up sweep", async () 
   await act(async () => void state.view.load("removed"));
   await state.settle(1);
   await act(async () => state.view.refresh());
-  expect(state.calls.slice(2).map((call) => call.path)).toEqual(["", "removed"]);
-  await act(async () => state.view.refresh());
-  await state.settle(2);
-  await state.settle(3);
-  expect(state.calls.slice(4).map((call) => call.path)).toEqual([""]);
-  await state.settle(4);
+  expect(state.calls.slice(2).map((call) => call.path)).toEqual([""]);
+  await state.settle(2, []);
   expect(state.view.isPending).toBe(false);
 });
 
@@ -179,11 +185,15 @@ it("retains the four-query concurrency bound across directories and refreshes", 
   expect(state.activeQueries).toBe(0);
   const refreshStart = state.calls.length;
   state.resetPeakQueries();
-  await act(async () => state.view.refresh());
+  const refreshOnScreen = () => {
+    state.view.refresh();
+    for (const folder of folders) state.view.revalidate(folder.path);
+  };
+  await act(async () => refreshOnScreen());
   expect(state.peakQueries).toBe(4);
   expect(state.activeQueries).toBe(4);
   await act(async () => {
-    for (let index = 0; index < 20; index++) state.view.refresh();
+    for (let index = 0; index < 20; index++) refreshOnScreen();
   });
   for (let index = refreshStart; index < state.calls.length; index++) {
     await state.settle(index, state.calls[index]!.path === "" ? folders : []);
@@ -194,6 +204,70 @@ it("retains the four-query concurrency bound across directories and refreshes", 
   for (const path of ["", ...folders.map((folder) => folder.path)]) {
     expect(state.calls.filter((call) => call.path === path).length).toBeLessThanOrEqual(3);
   }
+  expect(state.view.isPending).toBe(false);
+});
+
+it("refreshes the root, and another folder only once one of its rows is on screen", async () => {
+  const state = setup();
+  // The hook probe does not navigate.
+  await using _screen = await render(<state.Probe />, { router: false });
+  const folders = ["src", "src/ui", "docs"].map((path) => ({ path, kind: "directory" as const }));
+  const listing = (path: string) =>
+    folders.filter((folder) => folder.path.slice(0, folder.path.lastIndexOf("/") + 1) === path);
+  await state.settle(0, listing(""));
+  await act(async () => {
+    for (const folder of folders) void state.view.load(folder.path);
+  });
+  await state.settle(1, listing("src/"));
+  await state.settle(2);
+  await state.settle(3);
+
+  await act(async () => {
+    state.view.refresh();
+    state.view.refresh();
+  });
+  expect(state.calls.slice(4).map((call) => call.path)).toEqual([""]);
+  await act(async () => {
+    state.view.revalidate("src/ui");
+    state.view.revalidate("src/ui");
+  });
+  expect(state.calls.slice(4).map((call) => call.path)).toEqual(["", "src/ui", "src"]);
+  await state.settle(4, listing(""));
+  await state.settle(5);
+  await state.settle(6, listing("src/"));
+  await state.settle(7, listing(""));
+  expect(state.calls).toHaveLength(8); // The second refresh reads the root once more; `docs` is never read.
+  expect(state.view.entries.map((entry) => entry.path)).toEqual(["src", "src/ui", "docs"]);
+  expect(state.view.isPending).toBe(false);
+});
+
+it("retries failed folders on refresh even when collapsed or off screen", async () => {
+  const state = setup();
+  // The hook probe does not navigate.
+  await using _screen = await render(<state.Probe />, { router: false });
+  const dir = (path: string): ProjectEntry => ({ path, kind: "directory" });
+  const listings: Record<string, readonly ProjectEntry[]> = {
+    "": [dir("parent"), dir("docs")],
+    parent: [dir("parent/locked")],
+    "parent/locked": [{ path: "parent/locked/ok.txt", kind: "file" }],
+  };
+  await state.settle(0, listings[""]);
+  await act(async () => {
+    for (const path of ["parent", "docs", "parent/locked"]) void state.view.load(path);
+  });
+  await state.settle(1, listings.parent);
+  await state.settle(2);
+  await state.fail(3, new Error("Permission denied"));
+  expect(state.view.error).toBe("Permission denied");
+
+  const retryStart = state.calls.length;
+  await act(async () => state.view.refresh());
+  for (let i = retryStart; i < state.calls.length; i++)
+    await state.settle(i, listings[state.calls[i]!.path]);
+  const retried = state.calls.slice(retryStart).map((call) => call.path);
+  expect(retried.sort()).toEqual(["", "parent", "parent/locked"]);
+  expect(state.view.error).toBeNull();
+  expect(state.view.entries.map((entry) => entry.path)).toContain("parent/locked/ok.txt");
   expect(state.view.isPending).toBe(false);
 });
 

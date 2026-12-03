@@ -35,6 +35,7 @@ export interface Recording {
   readonly session: CDPSession;
   readonly startedAt: string;
   readonly frames: ReturnType<typeof makeRecordingFrames>;
+  screencastParams: Promise<void>;
 }
 
 export interface ServerTab {
@@ -91,6 +92,7 @@ export interface ServerTab {
   desktopViewportChanges: number;
   /** Settles at the desktop page's next main-frame resize. */
   desktopResize: PromiseWithResolvers<void>;
+  desktopResizeUndrawn: boolean;
   loading: boolean;
   readonly titleWatcher: ReturnType<typeof makeBrowserTitleWatcher>;
   lastReport: PreviewReportStatusInput | undefined;

@@ -125,7 +125,9 @@ const resolveScopes = createRuntimeCommand(connectionAtomRuntime, {
         continue;
       }
       const credential = yield* credentials.get(credentialConnectionId(sourceId));
-      if (Option.isSome(credential)) secrets.add(credential.value.token);
+      if (Option.isSome(credential) && credential.value._tag === "BearerConnectionCredential") {
+        secrets.add(credential.value.token);
+      }
     }
     if (
       registry.get(environmentCatalog.catalogValueAtom).entries.get(input.id) !== entry ||

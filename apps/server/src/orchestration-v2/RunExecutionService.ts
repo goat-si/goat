@@ -100,6 +100,7 @@ import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@goat/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@goat/provider-core/server/ProviderAdapter";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
+import * as StreamingCheckpointCoordinator from "./StreamingCheckpointCoordinator.ts";
 import type { ProjectionStoreV2Error } from "./ProjectionStore.ts";
 import {
   knownProviderFailureMessage,
@@ -113,7 +114,6 @@ import {
   terminalTerminationCause,
   terminalRunNoticeEvents,
 } from "./runTerminationCause.ts";
-export { makeInterruptResultTurnItem } from "./runTerminationCause.ts";
 import { makeCloudResultEvents } from "./CloudResultEvents.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
@@ -549,6 +549,9 @@ export const layer: Layer.Layer<
                     providerInstanceId: input.run.providerInstanceId,
                     occurredAt: completedAt,
                     payload: makeProviderFailureTurnItem({
+                      ...(input.terminal.failureItemId === undefined
+                        ? {}
+                        : { id: input.terminal.failureItemId }),
                       driver: input.terminal.driver,
                       threadId: input.run.threadId,
                       runId: input.run.id,
@@ -1432,6 +1435,14 @@ export const layer: Layer.Layer<
           yield* trackChildLifecycle(event, deliveredEvent !== null);
           yield* idleWake.schedule(filterAssistantEvent.nextIdleFlushAt());
         });
+        const streamingCheckpoints = yield* serverSettings.getSettings.pipe(
+          Effect.map((settings) => settings.streamingCheckpoints),
+          Effect.mapError((cause) => new RunExecutionIngestError({ runId: input.run.id, cause })),
+        );
+        const checkpointFailure = yield* Deferred.make<
+          void,
+          ProviderEventIngestor.ProviderEventPublishError
+        >();
         const providerEventFiber = yield* eventSink
           .consumeProviderEvents(
             eventSubscription.events.pipe(
@@ -1468,9 +1479,26 @@ export const layer: Layer.Layer<
               if (yield* agentTurnsSettled) yield* endPreview;
               return yield* shouldStopProviderEventIngestion;
             }),
-            Ref.get(rootTerminalSeen).pipe(Effect.map((seen) => !seen)),
+            Ref.get(rootTerminalSeen).pipe(Effect.map((seen) => !seen && !streamingCheckpoints)),
           )
           .pipe(
+            Effect.provideService(
+              StreamingCheckpointCoordinator.StreamingCheckpointOwner,
+              streamingCheckpoints ? checkpointFailure : undefined,
+            ),
+            Effect.raceFirst(Deferred.await(checkpointFailure)),
+            Effect.andThen(
+              streamingCheckpoints
+                ? providerEventIngestor.flushCheckpoints(checkpointFailure)
+                : Effect.void,
+            ),
+            Effect.onError(() =>
+              streamingCheckpoints
+                ? providerEventIngestor
+                    .flushCheckpoints(checkpointFailure)
+                    .pipe(Effect.ignoreCause({ log: true }))
+                : Effect.void,
+            ),
             Effect.ensuring(idleWake.close),
             Effect.mapError((cause) => new RunExecutionIngestError({ runId: input.run.id, cause })),
             Effect.flatMap(() =>

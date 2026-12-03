@@ -1,6 +1,12 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { EnvironmentId, ProviderInstanceId, ThreadId, TurnItemId } from "@goat/contracts";
+import {
+  EnvironmentId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ThreadId,
+  TurnItemId,
+} from "@goat/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -15,6 +21,7 @@ import * as McpHttpServer from "./McpHttpServer.ts";
 import { McpInvocationContext, type McpInvocationScope } from "./McpInvocationContext.ts";
 import * as McpToolAccessTestkit from "./McpToolAccess.testkit.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
+import { MCP_COMPACT_RESPONSE_MAX_BYTES, MCP_RESPONSE_MAX_BYTES } from "./mcpResponseCap.ts";
 import { ComputerUseToolkit } from "./toolkits/computerUse/tools.ts";
 
 const invocation: McpInvocationScope = {
@@ -52,7 +59,7 @@ const layer = McpHttpServer.toolkitRegistration(
     goat_computer_use_update: McpToolAccess.writesWithCapability(({ enabled }) =>
       Effect.succeed({ enabled }),
     ),
-    goat_computer_use_request: McpToolAccess.reads(() =>
+    goat_computer_use_request: McpToolAccess.reads(({ purpose }) =>
       Effect.succeed({
         kind: "needs_human" as const,
         handoff: {
@@ -64,7 +71,10 @@ const layer = McpHttpServer.toolkitRegistration(
           targetPath: "computer_use.grant",
         },
         next: { after: "approval" as const, call: "goat_computer_use_request" as const },
-        message: "A person must approve this in a GOAT app.",
+        message:
+          purpose === "oversized"
+            ? "x".repeat(100_000)
+            : "A person must approve this in a GOAT app.",
       }),
     ),
   }),
@@ -115,5 +125,54 @@ it.layer(layer)("MCP tool results", (it) => {
         },
       });
     }),
+  );
+
+  it.effect.each([
+    ["codex", MCP_RESPONSE_MAX_BYTES],
+    ["antigravity", MCP_COMPACT_RESPONSE_MAX_BYTES],
+  ] as const)("an oversized result reaches a %s thread cut to its byte cap", ([driver, cap]) =>
+    Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const result = yield* server
+        .callTool({
+          name: "goat_computer_use_request",
+          arguments: { purpose: "oversized", apps: ["notepad.exe"], minutes: 5 },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext, {
+            ...invocation,
+            thread: { ...invocation.thread!, providerDriver: ProviderDriverKind.make(driver) },
+          }),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+      const text = result.content[0]?.type === "text" ? result.content[0].text : "";
+      assert.isAtMost(Buffer.byteLength(text), cap);
+      assert.deepInclude(result.structuredContent as object, { truncated: true, maxBytes: cap });
+    }),
+  );
+
+  it.effect(
+    "leaves oversized responses intact for non-thread callers such as server-to-server host RPCs",
+    () =>
+      Effect.gen(function* () {
+        const server = yield* McpServer.McpServer;
+        const result = yield* server
+          .callTool({
+            name: "goat_computer_use_request",
+            arguments: { purpose: "oversized", apps: ["notepad.exe"], minutes: 5 },
+          })
+          .pipe(
+            Effect.provideService(McpInvocationContext, {
+              ...invocation,
+              thread: undefined,
+            }),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
+        assert.isFalse(result.isError ?? false);
+        assert.deepInclude(result.structuredContent as object, {
+          kind: "needs_human",
+          message: "x".repeat(100_000),
+        });
+      }),
   );
 });

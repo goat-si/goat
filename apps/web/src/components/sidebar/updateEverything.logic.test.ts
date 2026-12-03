@@ -9,6 +9,7 @@ import {
   describeOpenCodexUpdate,
   runWhenIdle,
   selectedRows,
+  shouldStageServerBeforeUpdate,
   updateButtonLabel,
   type UpdateEverythingMachine,
 } from "./updateEverything.logic";
@@ -44,6 +45,20 @@ function machine(
     canMaintain: true,
     updateState: { status: "idle" },
     ...overrides,
+  };
+}
+
+// A desktop-mode server the desktop app cannot control, such as a WSL backend or an older app.
+function withoutDesktopControl(base: UpdateEverythingMachine): UpdateEverythingMachine {
+  return {
+    ...base,
+    serverConfig: {
+      ...base.serverConfig!,
+      environment: {
+        ...base.serverConfig!.environment,
+        capabilities: { repositoryIdentity: true, serverSelfUpdate: "desktop-managed" },
+      },
+    },
   };
 }
 
@@ -99,6 +114,7 @@ describe("collectServerUpdateTargets", () => {
         machine("current", "0.0.50", "boot-service"),
         machine("current-offline", "0.0.50", "boot-service", { connected: false }),
         machine("manual", "0.0.40", undefined),
+        withoutDesktopControl(machine("wsl-backend", "0.0.40", "desktop-managed")),
       ],
       "0.0.50",
     );
@@ -114,6 +130,7 @@ describe("collectServerUpdateTargets", () => {
       ["no-scope", "no permission"],
       ["busy", "already updating"],
       ["manual", "needs a manual update"],
+      ["wsl-backend", "update GOAT on that machine"],
     ]);
   });
 });
@@ -381,5 +398,50 @@ describe("runWhenIdle", () => {
     });
     expect(result).toBeNull();
     expect(attempted).toBe(false);
+  });
+});
+
+describe("shouldStageServerBeforeUpdate", () => {
+  it("stages boot-service servers waiting on providers or running threads unless already pre-staged", () => {
+    expect(
+      shouldStageServerBeforeUpdate({
+        selfUpdate: "boot-service",
+        waitingBeforeActivation: true,
+        serverUpdateStaging: true,
+        alreadyPreStaged: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldStageServerBeforeUpdate({
+        selfUpdate: "boot-service",
+        waitingBeforeActivation: true,
+        serverUpdateStaging: true,
+        alreadyPreStaged: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldStageServerBeforeUpdate({
+        selfUpdate: "boot-service",
+        waitingBeforeActivation: false,
+        serverUpdateStaging: true,
+        alreadyPreStaged: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldStageServerBeforeUpdate({
+        selfUpdate: "desktop-managed",
+        waitingBeforeActivation: true,
+        serverUpdateStaging: true,
+        alreadyPreStaged: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldStageServerBeforeUpdate({
+        selfUpdate: "boot-service",
+        waitingBeforeActivation: true,
+        serverUpdateStaging: false,
+        alreadyPreStaged: false,
+      }),
+    ).toBe(false);
   });
 });

@@ -745,7 +745,7 @@ describe("RelayClient", () => {
         ),
       );
 
-    it.effect.skipIf(windowsHost)("skips a PATH binary older than the minimum version", () => {
+    it.effect.skipIf(windowsHost)("skips binaries older than the minimum version", () => {
       const versions: Record<string, string> = {};
       return run(
         (baseDir) =>
@@ -754,8 +754,11 @@ describe("RelayClient", () => {
             const newPath = `${baseDir}/new/cloudflared`;
             yield* writeExecutable(oldPath);
             yield* writeExecutable(newPath);
-            versions[oldPath] = "2023.8.2";
-            versions[newPath] = RelayClient.CLOUDFLARED_MIN_VERSION;
+            const managed = managedPathFor(baseDir, "2026.10.0");
+            yield* writeExecutable(managed);
+            versions[managed] = "2026.10.0";
+            versions[oldPath] = "2026.10.2";
+            versions[newPath] = "2026.10.3";
             const manager = yield* RelayClient.makeCloudflaredRelayClient({ baseDir });
             const env = { PATH: `${baseDir}/old:${baseDir}/new` };
             expect(
@@ -777,6 +780,34 @@ describe("RelayClient", () => {
       );
     });
 
+    it.effect.skipIf(windowsHost)(
+      "preserves trailing whitespace and quotes in POSIX PATH entries",
+      () =>
+        run((baseDir) =>
+          Effect.gen(function* () {
+            const manager = yield* RelayClient.makeCloudflaredRelayClient({ baseDir });
+            for (const dirName of ["path entry ", 'quoted"']) {
+              const dir = `${baseDir}/${dirName}`;
+              const bin = `${dir}/cloudflared`;
+              yield* writeExecutable(bin);
+              const env = { PATH: dir };
+              const resolved = yield* manager.resolve.pipe(
+                Effect.provideService(
+                  ConfigProvider.ConfigProvider,
+                  ConfigProvider.fromEnv({ env }),
+                ),
+                Effect.provideService(HostProcess.Environment, env),
+              );
+              expect(resolved).toEqual({
+                status: "available",
+                executablePath: bin,
+                source: "path",
+                version: RelayClient.CLOUDFLARED_VERSION,
+              });
+            }
+          }),
+        ),
+    );
     it.effect.skipIf(windowsHost)("reports an outdated override as missing", () => {
       const versions: Record<string, string> = {};
       return run(
@@ -784,7 +815,7 @@ describe("RelayClient", () => {
           Effect.gen(function* () {
             const overridePath = `${baseDir}/override/cloudflared`;
             yield* writeExecutable(overridePath);
-            versions[overridePath] = "2025.6.0";
+            versions[overridePath] = "2026.10.2";
             const manager = yield* RelayClient.makeCloudflaredRelayClient({ baseDir });
             const env = { PATH: "", GOAT_CLOUDFLARED_PATH: overridePath };
             const withEnv = Effect.provideService(
@@ -802,14 +833,14 @@ describe("RelayClient", () => {
       );
     });
 
-    it.effect("keeps an explicit 2025.6.1 override instead of installing the managed pin", () => {
+    it.effect("keeps an explicit 2026.10.3 override instead of installing the managed pin", () => {
       const versions: Record<string, string> = {};
       return run(
         (baseDir) =>
           Effect.gen(function* () {
             const overridePath = `${baseDir}/override/cloudflared`;
             yield* writeExecutable(overridePath);
-            versions[overridePath] = "2025.6.1";
+            versions[overridePath] = "2026.10.3";
             const manager = yield* RelayClient.makeCloudflaredRelayClient({ baseDir }).pipe(
               Effect.provideService(HostProcess.Platform, windowsHost ? "win32" : "linux"),
             );
@@ -821,7 +852,7 @@ describe("RelayClient", () => {
               status: "available",
               executablePath: overridePath,
               source: "override",
-              version: "2025.6.1",
+              version: "2026.10.3",
             };
             expect(yield* manager.resolve.pipe(withEnv)).toEqual(expected);
             expect(yield* manager.install.pipe(withEnv)).toEqual(expected);
@@ -843,14 +874,20 @@ describe("RelayClient", () => {
               const newer = managedPathFor(baseDir, "2026.1.0");
               const pinned = managedPathFor(baseDir, RelayClient.CLOUDFLARED_VERSION);
               const newerServer = managedPathFor(baseDir, "2099.1.0");
+              const olderBackupFile = `${baseDir}/tools/cloudflared/backup-of-2025.8.0.txt`;
+              const newerBackupFile = `${baseDir}/tools/cloudflared/backup-of-2026.10.2.txt`;
+              const nonDirectoryVersion = `${baseDir}/tools/cloudflared/2026.10.3`;
               versions[newerServer] = "2099.1.0";
               yield* writeExecutable(newerServer);
-              versions[pathBinary] = "2026.9.3";
+              versions[pathBinary] = "2026.10.3";
               versions[older] = "2025.9.0";
-              versions[newer] = "2026.1.0";
+              versions[newer] = "2026.10.3";
               yield* writeExecutable(pathBinary);
               yield* writeExecutable(older);
               yield* writeExecutable(newer);
+              yield* fileSystem.writeFileString(olderBackupFile, "keep-older");
+              yield* fileSystem.writeFileString(newerBackupFile, "keep-newer");
+              yield* fileSystem.writeFileString(nonDirectoryVersion, "not-a-release-dir");
               const manager = yield* RelayClient.makeCloudflaredRelayClient({ baseDir });
               const resolveWith = manager.resolve.pipe(
                 Effect.provideService(
@@ -860,7 +897,7 @@ describe("RelayClient", () => {
                 Effect.provideService(HostProcess.Environment, { PATH: `${baseDir}/bin` }),
               );
 
-              expect(yield* resolveWith).toMatchObject({ source: "managed", version: "2026.1.0" });
+              expect(yield* resolveWith).toMatchObject({ source: "managed", version: "2026.10.3" });
 
               yield* writeExecutable(pinned);
               expect(yield* resolveWith).toMatchObject({
@@ -872,14 +909,21 @@ describe("RelayClient", () => {
               yield* manager.pruneManagedVersions;
               expect(
                 (yield* fileSystem.readDirectory(`${baseDir}/tools/cloudflared`)).sort(),
-              ).toEqual(["2026.1.0", RelayClient.CLOUDFLARED_VERSION, "2099.1.0"]);
+              ).toEqual([
+                "2026.1.0",
+                "2026.10.3",
+                RelayClient.CLOUDFLARED_VERSION,
+                "2099.1.0",
+                "backup-of-2025.8.0.txt",
+                "backup-of-2026.10.2.txt",
+              ]);
 
               yield* fileSystem.remove(pinned);
-              expect(yield* resolveWith).toMatchObject({ source: "managed", version: "2026.1.0" });
+              expect(yield* resolveWith).toMatchObject({ source: "managed", version: "2026.10.3" });
               yield* fileSystem.remove(`${baseDir}/tools/cloudflared/2026.1.0`, {
                 recursive: true,
               });
-              expect(yield* resolveWith).toMatchObject({ source: "path", version: "2026.9.3" });
+              expect(yield* resolveWith).toMatchObject({ source: "path", version: "2026.10.3" });
             }),
           { versions },
         );
@@ -894,7 +938,7 @@ describe("RelayClient", () => {
           (baseDir) =>
             Effect.gen(function* () {
               const pinned = managedPathFor(baseDir, RelayClient.CLOUDFLARED_VERSION);
-              versions[pinned] = "2026.9.3";
+              versions[pinned] = "2026.10.3";
               yield* writeExecutable(pinned);
               const manager = yield* RelayClient.makeCloudflaredRelayClient({ baseDir });
               const resolved = yield* manager.resolve;
@@ -902,7 +946,7 @@ describe("RelayClient", () => {
                 status: "available",
                 executablePath: pinned,
                 source: "managed",
-                version: "2026.9.3",
+                version: "2026.10.3",
               });
               expect(
                 resolved.status === "available" && RelayClient.isPinnedManagedRelayClient(resolved),

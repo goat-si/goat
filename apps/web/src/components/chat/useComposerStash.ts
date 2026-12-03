@@ -30,6 +30,7 @@ import { collapseExpandedComposerCursor } from "../../composer-logic";
 import { collectComposerPromptInlineTokens } from "../../composer-editor-mentions";
 import { formatInlineContextReference } from "~/lib/composerContextReferences";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
+import { isContextMenuOpen } from "../../contextMenuFallback";
 import { pendingDraftWork } from "./pendingDraftWork";
 import { countPreparingComposerImages } from "./preparingComposerImages";
 import {
@@ -87,6 +88,7 @@ export function useComposerStash(input: {
   readonly attachmentTargetKey: string;
   readonly isComposerDraftTargetOpen: (targetKey: string) => boolean;
   readonly composerEditorRef: RefObject<ComposerPromptEditorHandle | null>;
+  readonly composerFormRef?: RefObject<HTMLElement | null>;
   readonly isRevertingCheckpoint: () => boolean;
   readonly pendingThreadImportsRef: RefObject<Map<string, number>>;
   readonly setComposerCursor: Dispatch<SetStateAction<number>>;
@@ -118,6 +120,7 @@ export function useComposerStash(input: {
     attachmentTargetKey,
     isComposerDraftTargetOpen,
     composerEditorRef,
+    composerFormRef,
     isRevertingCheckpoint,
     pendingThreadImportsRef,
     setComposerCursor,
@@ -556,7 +559,7 @@ export function useComposerStash(input: {
       // crash or closed tab mid-encode still leaves the prompt recoverable,
       // while clearing before the async image work means edits typed during
       // encoding are not wiped.
-      const { evicted, written, durable } = stashEntryToQueue({
+      const { full, written, durable } = stashEntryToQueue({
         id: entryId,
         createdAt: new Date().toISOString(),
         prompt,
@@ -568,9 +571,21 @@ export function useComposerStash(input: {
         ...(stashedRecords.length > 0 ? { records: stashedRecords } : {}),
       });
 
-      // If it was rejected (quota) the store has already rolled itself back,
-      // so leave the composer untouched rather than making it the second
-      // casualty of a reload.
+      // A full or rejected write kept nothing, so leave the composer untouched.
+      if (full) {
+        toastManager.add({
+          type: "warning",
+          title: m(msg("Stash is full")),
+          description: m(
+            msg(
+              "The stash holds {max} prompts. Restore or delete one to make room; the composer was left as-is.",
+              { max: MAX_STASH_ENTRIES },
+            ),
+          ),
+          data: { hideCopyButton: true },
+        });
+        return;
+      }
       if (!written) {
         toastManager.add({
           type: "error",
@@ -611,22 +626,6 @@ export function useComposerStash(input: {
       setComposerTrigger(null);
       pulseStashBadge();
 
-      if (evicted) {
-        for (const file of evicted.files ?? []) {
-          releasePersistedAttachmentUpload({
-            id: file.id,
-            environmentId: file.environmentId,
-            attachmentId: file.attachmentId,
-          });
-        }
-        toastManager.add({
-          type: "warning",
-          title: "Oldest stashed prompt discarded",
-          description: `The stash holds ${MAX_STASH_ENTRIES} prompts; the oldest was removed to make room.`,
-          data: { hideCopyButton: true },
-        });
-      }
-
       const encoded = await encodeImagesForStash(images);
       const kept = encoded.attachments;
       const { attached, durable: imagesDurable } = finalizeStashEntryImages(entryId, encoded);
@@ -663,12 +662,16 @@ export function useComposerStash(input: {
 
   // Read at event time, so the scope registers once per mounted composer instead of
   // re-registering (and reshuffling capture-scope priority) whenever a guard flips.
+  const backgroundThread = use(BackgroundThreadContext);
   const handleStashShortcut = useStableCallback((event: KeyboardEvent) => {
     // Always claim the shortcut so the browser save dialog never opens,
     // even when the composer is in a state that can't stash.
     event.preventDefault();
     event.stopPropagation();
+    if (event.repeat) return;
     if (isCommandPaletteOpen() || isRevertingCheckpoint()) return;
+    if (isContextMenuOpen() || document.querySelector(OPEN_MODAL_DIALOG_SELECTOR) !== null) return;
+    if (!backgroundThread && document.querySelector(OPEN_SHEET_SELECTOR) !== null) return;
     if (pendingUserInputs.length > 0) {
       setIsStashMenuOpen((open) => !open);
       return;
@@ -678,7 +681,6 @@ export function useComposerStash(input: {
   });
   // Capture phase while the composer is mounted, so Mod+S never reaches the browser's save
   // dialog even when a focused widget (the model picker search) stops the key.
-  const backgroundThread = use(BackgroundThreadContext);
   const readShortcutContext = useStableCallback(() => ({
     terminalOpen: Boolean(
       selectThreadTerminalUiState(
@@ -691,9 +693,16 @@ export function useComposerStash(input: {
     if (backgroundThread) return;
     return registerCommands(
       { "composer.stash": handleStashShortcut },
-      { capture: true, context: readShortcutContext },
+      {
+        capture: true,
+        context: readShortcutContext,
+        // A side chat's composer takes the keys pressed in its pane; the main one takes the rest.
+        when: (event) =>
+          isInSideChatSurface(event.target) ===
+          isInSideChatSurface(composerFormRef?.current ?? null),
+      },
     );
-  }, [backgroundThread, handleStashShortcut, readShortcutContext]);
+  }, [backgroundThread, composerFormRef, handleStashShortcut, readShortcutContext]);
 
   return {
     stashQueue,
@@ -704,4 +713,12 @@ export function useComposerStash(input: {
     deleteStashEntryStable,
     toggleStashMenuStable,
   };
+}
+
+const OPEN_MODAL_DIALOG_SELECTOR =
+  ':is([data-slot="dialog-popup"], [data-slot="alert-dialog-popup"], [data-slot="command-dialog-popup"], [data-slot="sidebar"][data-mobile="true"]):is([data-open],[data-ending-style])';
+const OPEN_SHEET_SELECTOR = '[data-slot="sheet-popup"]:is([data-open],[data-ending-style])';
+
+function isInSideChatSurface(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest("[data-side-chat-surface]") !== null;
 }

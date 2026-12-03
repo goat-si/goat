@@ -28,6 +28,41 @@ it("keeps tagged record schemas and optional discriminators as unions", () => {
   });
 });
 
+it("drops enums Gemini rejects: empty, non-string or holding an empty string", () => {
+  const tool = Tool.dynamic("example", {
+    description: "Example",
+    parameters: {
+      type: "object",
+      properties: {
+        level: { type: "integer", enum: [1, 2] },
+        blank: { type: "string", enum: ["", "named"] },
+        none: { enum: [] },
+        mode: { type: "string", enum: ["fast", "slow"] },
+        target: {
+          anyOf: [
+            {
+              type: "object",
+              properties: { kind: { type: "string", enum: [""] } },
+              required: ["kind"],
+            },
+            {
+              type: "object",
+              properties: { kind: { type: "string", enum: ["url"] } },
+              required: ["kind"],
+            },
+          ],
+        },
+      },
+    },
+  });
+  const properties = advertisedJsonSchema(tool).properties as Record<string, unknown>;
+  expect(properties.level).toEqual({ type: "integer" });
+  expect(properties.blank).toEqual({ type: "string" });
+  expect(properties.none).toEqual({});
+  expect(properties.mode).toEqual({ type: "string", enum: ["fast", "slow"] });
+  expect(JSON.stringify(properties.target)).not.toContain('"enum":[""');
+});
+
 it("keeps validation limits, record values and JSON-shaped literal data intact", () => {
   const literal = { type: "integer", maximum: Number.MAX_SAFE_INTEGER, additionalProperties: true };
   const tool = Tool.dynamic("example", {

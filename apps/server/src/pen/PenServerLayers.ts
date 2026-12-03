@@ -1,8 +1,10 @@
 import * as Layer from "effect/Layer";
 
 import * as PenEnablement from "./PenEnablement.ts";
+import { layerPenPhoneRoutes, layerPenRouteGate, layerPenSessionRoute } from "./PenHttp.ts";
 import * as PenMembership from "./PenMembershipLayers.ts";
-import { layerPenRouteGate, layerPenSessionRoute } from "./PenHttp.ts";
+import * as PenMembershipWatch from "./PenMembershipWatch.ts";
+import * as PenPhoneRuntime from "./PenPhoneRuntime.ts";
 import * as PenRegistrar from "./PenRegistrar.ts";
 import * as PenRuntime from "./PenRuntime.ts";
 import * as PenSessions from "./PenSessions.ts";
@@ -19,5 +21,15 @@ export const layer = Layer.mergeAll(layerPenRouteGate, layerPenSessionRoute, Pen
 
 export { layerMainHttpServer, MainHttpServer } from "./PenRuntime.ts";
 
-/** What Pen adds to a server: the target above, and the membership followers beside it. */
-export const layerWithMembership = Layer.merge(layer, PenMembership.layer);
+/** Shared singleton layer for Pen v1.3 phone client runtime, memoized with PenMembershipWatch. */
+export const layerPhoneRuntime = PenPhoneRuntime.layer.pipe(
+  Layer.provide(PenMembershipWatch.layer),
+  Layer.provide(PenRegistrar.layer),
+);
+
+/** What Pen adds to a server: the target above, the membership followers, and the phone runtime. */
+export const layerWithMembership = Layer.mergeAll(
+  layer,
+  PenMembership.layer,
+  layerPenPhoneRoutes.pipe(Layer.provide(layerPhoneRuntime)),
+);

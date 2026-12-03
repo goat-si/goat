@@ -85,17 +85,22 @@ export const cleanCheckpointRefs = Effect.fn("StorageCleanup.cleanCheckpointRefs
   }
   for (const { cwd, prefixes } of repositories.values()) {
     yield* Effect.gen(function* () {
+      // Small sets of deleted scopes need not enumerate active threads' refs.
+      // For large sets, retain the single broad query rather than spawning
+      // multiple Git processes or building an unbounded command line.
+      const patterns =
+        prefixes.size <= 64
+          ? [...prefixes].map((prefix) => prefix.slice(0, -1))
+          : [
+              GOAT_CHECKPOINT_REFS_PREFIX,
+              LEGACY_CHECKPOINT_REFS_PREFIX,
+              GOAT_ORCHESTRATION_CHECKPOINT_REFS_PREFIX,
+              LEGACY_ORCHESTRATION_CHECKPOINT_REFS_PREFIX,
+            ];
       const result = yield* git.execute({
         operation: "StorageCleanup.listCheckpointRefs",
         cwd,
-        args: [
-          "for-each-ref",
-          "--format=%(refname)%00%(objectname)",
-          GOAT_CHECKPOINT_REFS_PREFIX,
-          LEGACY_CHECKPOINT_REFS_PREFIX,
-          GOAT_ORCHESTRATION_CHECKPOINT_REFS_PREFIX,
-          LEGACY_ORCHESTRATION_CHECKPOINT_REFS_PREFIX,
-        ],
+        args: ["for-each-ref", "--format=%(refname)%00%(objectname)", ...patterns],
         maxOutputBytes: 16 * 1024 * 1024,
       });
       if (result.stdoutTruncated || result.stderrTruncated) return;

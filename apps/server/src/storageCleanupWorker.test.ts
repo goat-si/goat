@@ -1,5 +1,10 @@
 import { it } from "@effect/vitest";
 import { ServerSettingsError, type StorageCleanupReport } from "@goat/contracts";
+import {
+  backgroundReads,
+  failFastReaderAdmission,
+  makeReaderAdmission,
+} from "@goat/shared/readerAdmission";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -18,6 +23,38 @@ const report = (trigger: "automatic" | "manual"): StorageCleanupReport => ({
   bytesFreed: 0,
   omittedCount: 0,
 });
+
+it.effect(
+  "automatic cleanup uses background admission while manual cleanup remains interactive",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const gate = yield* makeReaderAdmission({
+          limit: 2,
+          backgroundLimit: 1,
+          timeout: null,
+          backgroundTimeout: null,
+          honorFailFast: true,
+          agingMs: 5000,
+        });
+        const held = yield* backgroundReads(gate.acquire());
+        const observations: string[] = [];
+        const worker = yield* makeStorageCleanupWorker((trigger) =>
+          Effect.gen(function* () {
+            const result = yield* Effect.result(failFastReaderAdmission(gate.acquire()));
+            observations.push(`${trigger}:${result._tag}`);
+            if (result._tag === "Success") yield* gate.release(result.success);
+            return report(trigger);
+          }),
+        );
+        yield* worker.requestSweep;
+        yield* worker.drain;
+        yield* worker.runNow;
+        yield* gate.release(held);
+        expect(observations).toEqual(["automatic:Failure", "manual:Success"]);
+      }),
+    ),
+);
 
 it.effect("settles manual callers when constructing a sweep defects and accepts later work", () =>
   Effect.scoped(

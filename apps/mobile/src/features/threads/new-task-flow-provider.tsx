@@ -21,7 +21,7 @@ import { threadContextsOutsideEnvironment } from "@goat/shared/composerContextRe
 import { useThreadContextHosts } from "../../lib/useThreadContextHosts";
 import * as Arr from "effect/Array";
 import { pipe } from "effect/Function";
-import { useProjects, useServerConfigs, useThreadShells } from "../../state/entities";
+import { useProjects, useQuietThreadShells, useServerConfigs } from "../../state/entities";
 import type { TurnCommandMetadata } from "../../lib/commandMetadata";
 import type { DraftComposerAttachment } from "../../lib/composerImages";
 import {
@@ -95,7 +95,11 @@ import {
   resolveNewTaskBranchWorktreePath,
   resolveNewTaskDraftWorkspace,
 } from "./new-task-context-presentation";
-import { isSameRepository, resolveEnvironmentProjectMatch } from "./new-task-project-selection";
+import {
+  isSameRepository,
+  resolveEnvironmentProjectMatch,
+  workspaceFolderName,
+} from "./new-task-project-selection";
 import { useNewTaskRouteFlow } from "./use-new-task-route-flow";
 import { useNewTaskProjectDefaults } from "./use-new-task-project-defaults";
 import { findQueuedPendingTask, pendingTaskDraftKey } from "./new-task-pending-task";
@@ -116,23 +120,26 @@ export function NewTaskFlowProvider(
     routePendingTaskId?: string;
   }>,
 ) {
+  const isActive = props.active !== false;
   const projects = useProjects();
-  const threads = useThreadShells();
+  const threads = useQuietThreadShells(isActive);
   const { savedConnectionsById } = useSavedRemoteConnections();
   const groupingSettings = useMobileProjectGroupingSettings();
   const { enabled: legacyPlanModeEnabled, loaded: planModePreferenceLoaded } =
     useLegacyPlanModeState();
 
-  const projectScopes = sortHomeProjectScopes({
-    scopes: buildHomeProjectScopes({
-      projects,
-      environmentId: null,
-      projectGroupingMode: groupingSettings.sidebarProjectGroupingMode,
-    }),
-    threads,
-    pendingTasks: [],
-    projectSortOrder: "updated_at",
-  });
+  const projectScopes = isActive
+    ? sortHomeProjectScopes({
+        scopes: buildHomeProjectScopes({
+          projects,
+          environmentId: null,
+          projectGroupingMode: groupingSettings.sidebarProjectGroupingMode,
+        }),
+        threads,
+        pendingTasks: [],
+        projectSortOrder: "updated_at",
+      })
+    : [];
 
   const routeFlow = useNewTaskRouteFlow(props, projects);
   const { flowKey, state: flowState, read: readFlow, update: updateFlow } = routeFlow;
@@ -221,9 +228,11 @@ export function NewTaskFlowProvider(
             ? (projectsForEnvironment[0] ?? null)
             : null));
 
-  const verifiedThreadHosts = useThreadContextHosts(selectedProject?.environmentId ?? null);
+  const verifiedThreadHosts = useThreadContextHosts(
+    isActive ? (selectedProject?.environmentId ?? null) : null,
+  );
   const storedStickyModelSelection = useStickyComposerModelSelection();
-  const projectDefaults = useNewTaskProjectDefaults(selectedProject);
+  const projectDefaults = useNewTaskProjectDefaults(isActive ? selectedProject : null);
   const isScratchDraft = projectDefaults.isScratch;
   const serverConfigs = useServerConfigs();
   const { connectedEnvironments } = useRemoteConnectionStatus();
@@ -291,16 +300,16 @@ export function NewTaskFlowProvider(
   const currentCheckoutBranchName = projectGitStatus.data?.refName ?? null;
   // The unfiltered ref list also provides repository capability while offline.
   const projectBranches = useBranches({
-    environmentId: selectedProject?.environmentId ?? null,
-    cwd: selectedProject?.workspaceRoot || null,
+    environmentId: isActive ? (selectedProject?.environmentId ?? null) : null,
+    cwd: isActive ? selectedProject?.workspaceRoot || null : null,
   });
   const knownIsGitRepo = projectGitStatus.data?.isRepo ?? projectBranches.data?.isRepo ?? null;
   const isGitRepo = knownIsGitRepo ?? true;
   const { projectSettings, defaultWorkspaceMode, defaultWorkspaceModeSettled } = projectDefaults;
   const canChooseWorkspace = !isScratchDraft;
   const branchState = usePaginatedBranches({
-    environmentId: selectedProject?.environmentId ?? null,
-    cwd: selectedProject?.workspaceRoot || null,
+    environmentId: isActive ? (selectedProject?.environmentId ?? null) : null,
+    cwd: isActive ? selectedProject?.workspaceRoot || null : null,
   });
   const branchesLoading = branchState.isPending && branchState.data === null;
   const allBranchRefs = branchState.refs;
@@ -837,8 +846,9 @@ export function NewTaskFlowProvider(
   const selectedRepositoryKey = selectedProject?.repositoryIdentity
     ? repositoryGroupingKeyOf(selectedProject.repositoryIdentity)
     : null;
-  // Use || null: placeholder workspaceRoot can be empty, and an empty basename rejects real hosts.
-  const selectedWorkspaceBasename = selectedProject?.workspaceRoot.split("/").at(-1) || null;
+  const selectedWorkspaceBasename = selectedProject
+    ? workspaceFolderName(selectedProject.workspaceRoot)
+    : null;
   const selectedProjectTitle = selectedProject?.title ?? null;
   const environments = (() => {
     if (isScratchDraft) {
@@ -863,7 +873,8 @@ export function NewTaskFlowProvider(
         return projectKey === selectedRepositoryKey;
       }
       return (
-        project.workspaceRoot.split("/").at(-1) === selectedWorkspaceBasename ||
+        (selectedWorkspaceBasename !== null &&
+          workspaceFolderName(project.workspaceRoot) === selectedWorkspaceBasename) ||
         (selectedProjectTitle !== null && project.title === selectedProjectTitle)
       );
     };

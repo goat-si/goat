@@ -39,6 +39,7 @@ import * as ContextHandoffService from "./ContextHandoffService.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
+import * as LiveOverlayFeed from "./LiveOverlayFeed.ts";
 import * as EventStore from "./EventStore.ts";
 import * as IdAllocator from "@goat/provider-core/server/IdAllocator";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
@@ -110,7 +111,10 @@ export const layerStores = Layer.mergeAll(
   TurnItemPositionStore.layer,
 );
 
-export const layerEventSink = EventSink.layerFromStores.pipe(Layer.provide(layerStores));
+export const layerEventSink = EventSink.layerFromStores.pipe(
+  Layer.provide(layerStores),
+  Layer.provide(LiveOverlayFeed.layer),
+);
 const layerEventSinkProvided = layerEventSink;
 const layerProjectionMaintenanceProvided = ProjectionMaintenance.layer.pipe(
   Layer.provide(layerStores),
@@ -135,6 +139,7 @@ const layerProviderEventIngestorProvided = ProviderEventIngestor.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
       layerEventSinkProvided,
+      LiveOverlayFeed.layer,
       IdAllocator.layer,
       ProjectionStore.layer,
       ThreadCommandExecutor.layer,
@@ -444,6 +449,7 @@ const layerMcpAppRequestsProvided = McpAppRequests.layer.pipe(
 );
 
 export const layer = Layer.mergeAll(
+  LiveOverlayFeed.layer,
   layerCommandOutputHubProvided,
   layerOrchestratorProvided,
   // Exported (same memoized reference the event sink and thread management build from) so

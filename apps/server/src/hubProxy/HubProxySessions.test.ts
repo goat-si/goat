@@ -1,14 +1,27 @@
 import { expect, it } from "@effect/vitest";
-import { HUB_PROXY_NODE_SCOPE_CEILING, type AuthEnvironmentScope } from "@goat/contracts";
+import {
+  EnvironmentId,
+  HUB_PROXY_NODE_SCOPE_CEILING,
+  HubNodeId,
+  HubNodesError,
+  type AuthEnvironmentScope,
+  type HubNode,
+} from "@goat/contracts";
+import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
+import { HubNodes } from "../hubNodes/HubNodes.ts";
+import * as HubProxyNodes from "./HubProxyNodes.ts";
 import { enrollmentSecretName } from "./HubProxySessions.ts";
 import {
   makeNodes,
@@ -354,5 +367,246 @@ it.effect(
       expect(yield* sessions.limit("node-1", scopes)).toEqual([]);
       expect(ssh.endpoints).toEqual([]);
       expect(ssh.issues).toEqual([]);
+    }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "trackRelay reuses an open broader session instead of issuing a narrower SSH session",
+  () =>
+    Effect.gen(function* () {
+      const node = yield* startNode();
+      const nodes = yield* makeNodes();
+      const ssh = makeSsh(node.baseUrl, { uniqueTokens: true });
+      const sessions = yield* makeSessions(nodes.service, ssh.service, makeSecrets().service);
+      yield* nodes.subscribed;
+      const broader = ["orchestration:read", "orchestration:operate"] as const;
+      yield* sessions.open("node-1", broader);
+      expect(ssh.issues).toHaveLength(1);
+      const scope = yield* Scope.make();
+      yield* sessions.trackRelay("node-1").pipe(Effect.provideService(Scope.Scope, scope));
+      expect(yield* Queue.take(node.shellRequests)).toBe(1);
+      expect(ssh.issues).toHaveLength(1);
+      yield* Scope.close(scope, Exit.void);
+    }).pipe(Effect.scoped),
+);
+
+it.effect("trackRelay defers the initial refresh when a fresh snapshot is already cached", () =>
+  Effect.gen(function* () {
+    const node = yield* startNode();
+    const nodes = yield* makeNodes();
+    const ssh = makeSsh(node.baseUrl, { uniqueTokens: true });
+    const sessions = yield* makeSessions(nodes.service, ssh.service, makeSecrets().service);
+    yield* nodes.subscribed;
+    const opened = yield* sessions.open("node-1", readScopes);
+    yield* sessions.recordSnapshot(
+      "node-1",
+      JSON.stringify({ snapshotSequence: 9 }),
+      opened.generation,
+    );
+    const scope = yield* Scope.make();
+    yield* sessions.trackRelay("node-1").pipe(Effect.provideService(Scope.Scope, scope));
+    yield* TestClock.adjust("59 seconds");
+    expect(yield* Queue.size(node.shellRequests)).toBe(0);
+    yield* TestClock.adjust("1 second");
+    expect(yield* Queue.take(node.shellRequests)).toBe(1);
+    yield* Scope.close(scope, Exit.void);
+  }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "peekForScopes returns SSH session only while activeProxyEndpoint matches cached httpBaseUrl",
+  () =>
+    Effect.gen(function* () {
+      const nodes = yield* makeNodes();
+      const ssh = makeSsh("http://127.0.0.1:41001/");
+      const sessions = yield* makeSessions(nodes.service, ssh.service, makeSecrets().service);
+      yield* nodes.subscribed;
+
+      const opened = yield* sessions.open("node-1", readScopes);
+      expect(opened.httpBaseUrl).toBe("http://127.0.0.1:41001/");
+
+      // Matching live forward hits the lock-free fast path without calling proxyEndpoint again.
+      const hit = yield* sessions.peekForScopes("node-1", readScopes);
+      expect(Option.isSome(hit)).toBe(true);
+      expect(ssh.endpoints).toHaveLength(1);
+
+      // Moving the forward port invalidates the fast path immediately so tokens never hit a reassigned port.
+      ssh.moveForward("http://127.0.0.1:41002/");
+      expect(Option.isNone(yield* sessions.peekForScopes("node-1", readScopes))).toBe(true);
+
+      // Closing the tunnel also disables the fast path.
+      ssh.moveForward("http://127.0.0.1:41001/");
+      expect(Option.isSome(yield* sessions.peekForScopes("node-1", readScopes))).toBe(true);
+      ssh.closeForward();
+      expect(Option.isNone(yield* sessions.peekForScopes("node-1", readScopes))).toBe(true);
+    }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "recordSnapshot marks validJson true only for JSON objects with a numeric snapshotSequence",
+  () =>
+    Effect.gen(function* () {
+      const nodes = yield* makeNodes();
+      const ssh = makeSsh("http://127.0.0.1:41001/");
+      const sessions = yield* makeSessions(nodes.service, ssh.service, makeSecrets().service);
+      yield* nodes.subscribed;
+
+      const opened = yield* sessions.open("node-1", readScopes);
+      for (const bad of ["123", "null", "[]", "{}", '{"snapshotSequence":"1"}', "not-json"]) {
+        yield* sessions.recordSnapshot("node-1", bad, opened.generation);
+        const snap = Option.getOrThrow(yield* sessions.snapshot("node-1"));
+        expect(snap.validJson).toBe(false);
+      }
+
+      yield* sessions.recordSnapshot(
+        "node-1",
+        JSON.stringify({ snapshotSequence: 42, projects: [] }),
+        opened.generation,
+      );
+      const good = Option.getOrThrow(yield* sessions.snapshot("node-1"));
+      expect(good.validJson).toBe(true);
+    }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "peek returns SSH session only while activeProxyEndpoint matches cached httpBaseUrl",
+  () =>
+    Effect.gen(function* () {
+      const nodes = yield* makeNodes();
+      const ssh = makeSsh("http://127.0.0.1:41001/");
+      const sessions = yield* makeSessions(nodes.service, ssh.service, makeSecrets().service);
+      yield* nodes.subscribed;
+
+      const opened = yield* sessions.open("node-1", readScopes);
+      expect(opened.httpBaseUrl).toBe("http://127.0.0.1:41001/");
+
+      // Matching live forward returns the cached session.
+      const hit = yield* sessions.peek("node-1", "orchestration:read");
+      expect(Option.getOrNull(hit)?.token).toBe(opened.token);
+
+      // Moving the forward port invalidates peek immediately.
+      ssh.moveForward("http://127.0.0.1:41002/");
+      expect(Option.isNone(yield* sessions.peek("node-1", "orchestration:read"))).toBe(true);
+
+      // Restoring the matching port re-enables peek; closing the tunnel invalidates it again.
+      ssh.moveForward("http://127.0.0.1:41001/");
+      expect(Option.isSome(yield* sessions.peek("node-1", "orchestration:read"))).toBe(true);
+      ssh.closeForward();
+      expect(Option.isNone(yield* sessions.peek("node-1", "orchestration:read"))).toBe(true);
+    }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "HubProxyNodes steady-state cache stays hot without expiring and clears immediately on readFailures or changes stream failure",
+  () =>
+    Effect.gen(function* () {
+      const hubEnvironmentId = EnvironmentId.make("hub-env");
+      const nodeRecord: HubNode = {
+        nodeId: HubNodeId.make("node-1"),
+        environmentId: EnvironmentId.make("env-1"),
+        label: "Node 1",
+        kind: "ssh",
+        status: "online",
+        lastSeenAt: null,
+        addedBy: null,
+        routes: [],
+      };
+      let liveNode: HubNode | undefined = nodeRecord;
+      let getCalls = 0;
+      const firstSnapshotDelivered = yield* Deferred.make<void>();
+      const readFailureProcessed = yield* Deferred.make<void>();
+      const snapshotQueue = yield* Queue.unbounded<ReadonlyArray<HubNode>>();
+      const readFailureQueue = yield* Queue.unbounded<void>();
+      yield* Queue.offer(snapshotQueue, [nodeRecord]);
+
+      let readFailurePulls = 0;
+      const mockHubNodes = HubNodes.of({
+        snapshot: Effect.succeed({
+          hubEnvironmentId,
+          nodes: liveNode ? [liveNode] : [],
+          notices: [],
+        }),
+        changes: Stream.fromQueue(snapshotQueue).pipe(
+          Stream.map((nodes) => ({ hubEnvironmentId, nodes, notices: [] })),
+          Stream.tap(() => Deferred.succeed(firstSnapshotDelivered, undefined).pipe(Effect.asVoid)),
+        ),
+        readFailures: Stream.fromEffect(
+          Queue.take(readFailureQueue).pipe(
+            Effect.tap(() => {
+              readFailurePulls += 1;
+              return readFailurePulls === 2
+                ? Deferred.succeed(readFailureProcessed, undefined).pipe(Effect.asVoid)
+                : Effect.void;
+            }),
+          ),
+        ).pipe(Stream.forever),
+        get: (id) =>
+          Effect.sync(() => {
+            getCalls += 1;
+            return liveNode && liveNode.nodeId === id ? Option.some(liveNode) : Option.none();
+          }),
+        add: () => Effect.die("unused"),
+        remove: () => Effect.die("unused"),
+        check: () => Effect.die("unused"),
+        importProfiles: () => Effect.die("unused"),
+        dismissNotice: () => Effect.die("unused"),
+        disposableRoute: () => Effect.die("unused"),
+        reconcilePen: () => Effect.die("unused"),
+      });
+
+      const built = yield* Layer.build(
+        HubProxyNodes.layerFromHubNodes.pipe(Layer.provide(Layer.succeed(HubNodes, mockHubNodes))),
+      );
+      const proxyNodes = Context.get(built, HubProxyNodes.HubProxyNodes);
+      yield* Deferred.await(firstSnapshotDelivered);
+
+      // Warm cache stays hot indefinitely while HubNodes.changes is healthy.
+      expect(Option.isSome(yield* proxyNodes.get("node-1"))).toBe(true);
+      yield* TestClock.adjust("10 minutes");
+      expect(Option.isSome(yield* proxyNodes.get("node-1"))).toBe(true);
+      expect(getCalls).toBe(0);
+
+      // A cache miss falls back to HubNodes.get so a newly added node never gets a false 404.
+      const addedNode: HubNode = {
+        ...nodeRecord,
+        nodeId: HubNodeId.make("node-2"),
+        label: "Node 2",
+      };
+      liveNode = addedNode;
+      expect(Option.isSome(yield* proxyNodes.get("node-2"))).toBe(true);
+      expect(getCalls).toBe(1);
+      liveNode = nodeRecord;
+
+      // A silent refresh failure published on readFailures clears the cache immediately.
+      // Offering a second sentinel ensures the consumer finished running clearCache for the first.
+      liveNode = undefined;
+      yield* Queue.offer(readFailureQueue, undefined);
+      yield* Queue.offer(readFailureQueue, undefined);
+      yield* Deferred.await(readFailureProcessed);
+      expect(Option.isNone(yield* proxyNodes.get("node-1"))).toBe(true);
+      expect(getCalls).toBe(2);
+
+      // Ending or failing changes stream clears cache immediately.
+      const streamFailed = yield* Deferred.make<void>();
+      const failingHubNodes = HubNodes.of({
+        ...mockHubNodes,
+        changes: Stream.concat(
+          Stream.make({ hubEnvironmentId, nodes: [nodeRecord], notices: [] }),
+          Stream.fromEffect(Deferred.succeed(streamFailed, undefined)).pipe(
+            Stream.flatMap(() =>
+              Stream.fail(new HubNodesError({ reason: "storage_failed", detail: "stream failed" })),
+            ),
+          ),
+        ),
+      });
+      const failingBuilt = yield* Layer.build(
+        HubProxyNodes.layerFromHubNodes.pipe(
+          Layer.provide(Layer.succeed(HubNodes, failingHubNodes)),
+        ),
+      );
+      const failingProxyNodes = Context.get(failingBuilt, HubProxyNodes.HubProxyNodes);
+      yield* Deferred.await(streamFailed);
+      expect(Option.isNone(yield* failingProxyNodes.get("node-1"))).toBe(true);
+      expect(getCalls).toBe(3);
     }).pipe(Effect.scoped),
 );

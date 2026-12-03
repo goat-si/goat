@@ -174,9 +174,10 @@ export const makeCursorTextGeneration = Effect.fn("makeCursorTextGeneration")(fu
       );
       const agentOptions = {
         apiKey,
-        mode: "plan",
+        mode: "agent",
+        tools: [],
         model: selectedModel,
-        ...(isMemory ? { tools: [], disallowedTools: ["mcp", "task"], mcpServers: {} } : {}),
+        ...(isMemory ? { disallowedTools: ["mcp", "task"], mcpServers: {} } : {}),
         local: {
           cwd,
           store,

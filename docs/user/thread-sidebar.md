@@ -13,6 +13,8 @@ Its workspace starts from the project's configured default, which falls back to
 **Local**. Starting a new thread also resets an empty draft's workspace selection.
 A draft with text or attachments stays saved with its selection. To continue in
 an existing worktree, use **New thread in this worktree** from the branch toolbar.
+While the sidebar is filtered to one project, the sidebar's **New thread** button
+starts the thread in that project instead of asking which project to use.
 
 On mobile, when you pick a project that is on more than one machine, the thread
 starts on a connected one if any is connected. **Settings → Thread behavior → Use last
@@ -286,7 +288,7 @@ machine's history budget. History over budget offers **Compact**, which runs tha
 history cleanup now; on databases created before online space reclamation, the file shrinks
 after `goat doctor` runs there. Hover a machine to see its history and memory against their
 budgets and how many idle threads are archived; an archived thread comes back when you open it.
-A memory store over its 100 MiB budget links to **Settings → Memory**. GOAT servers left
+A memory store over its 256 MiB budget links to **Settings → Memory**. GOAT servers left
 behind by test runs, whose launcher exited and whose home is deleted or temporary, appear as one
 item with **Clean up**; it stops only those processes, never a server with a real home. When
 there are more than three alerts, **+N more** opens the rest with their actions.
@@ -369,8 +371,9 @@ Work in progress, pending questions or approvals, and background work the agent
 is waiting on prevent automatic settlement. An open pull request does not prevent inactivity
 settlement unless you turn on **Keep threads with a PR** in **Settings → General**,
 but an old closed or merged pull request does not settle work you
-resumed after it closed. Only your own messages count as resuming. A turn that
-finished background work or a pull request watch starts on its own does not.
+resumed after it closed. Your own messages count as resuming, and so does a
+message an agent sends with `goat_thread_send` or `goat thread send`. A turn that finished
+background work or a pull request watch starts on its own does not.
 
 To keep one thread out of the settled shelf no matter how long it sits idle, open its menu,
 choose **Auto-settle behavior**, and pick **Never**. The current option is checked. Pick

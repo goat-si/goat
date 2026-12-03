@@ -1,3 +1,4 @@
+import * as HistoryFiles from "./composerDraftContextHistoryRegistry";
 import { mergeReferencedComposerContext } from "./mergeReferencedComposerContext";
 import {
   caretAfterInsertion,
@@ -101,7 +102,7 @@ export type { ComposerDraftInsertion } from "./composerDraftInsertion";
 const COMPOSER_DRAFTS_SCHEMA_VERSION = 1;
 const COMPOSER_DRAFTS_DIRECTORY = "composer-drafts";
 const COMPOSER_DRAFTS_FILE = "drafts.json";
-const PERSIST_DEBOUNCE_MS = 200;
+const PERSIST_DEBOUNCE_MS = 500;
 
 export const composerContextImportsAtom = Atom.make<Record<string, boolean>>({}).pipe(
   Atom.keepAlive,
@@ -197,6 +198,7 @@ export function createComposerDraftContextHistory() {
     string,
     { attachment: FileBackedComposerAttachment; release: () => void }
   >();
+  HistoryFiles.registerHistoryFiles(files);
   return {
     restore(text: string, draft: ComposerDraft) {
       for (const attachment of draft.attachments) {
@@ -240,6 +242,7 @@ export function createComposerDraftContextHistory() {
     dispose() {
       for (const file of files.values()) file.release();
       files.clear();
+      HistoryFiles.unregisterHistoryFiles(files);
     },
   };
 }
@@ -803,10 +806,13 @@ export function findLocalComposerClipboardAttachment(
     const attachment = draft.attachments.find((entry) => entry.id === id);
     if (attachment) return attachment;
   }
-  return queuedMessages
-    .filter((message) => message.environmentId === environmentId)
-    .flatMap((message) => message.attachments)
-    .find((attachment) => attachment.id === id);
+  return (
+    queuedMessages
+      .filter((message) => message.environmentId === environmentId)
+      .flatMap((message) => message.attachments)
+      .find((attachment) => attachment.id === id) ??
+    HistoryFiles.findHistoryAttachment<DraftComposerAttachment>(environmentId, id)
+  );
 }
 
 function isComposerAttachmentFileReferenced(fileUri: string): boolean {
@@ -1466,10 +1472,11 @@ export function subscribeComposerDraftModelReconciliation(input: {
     (refs) => new Set(refs.map(scopedThreadKey)),
   );
   const matchesAtom = Atom.make((get) => {
-    const threadKeys = get(threadKeysAtom);
     const matches: Array<readonly [string, ComposerDraft]> = [];
+    let threadKeys: ReadonlySet<string> | undefined;
     for (const [key, draft] of Object.entries(get(draftsAtom))) {
       if (!draft.modelSelection || isNewTaskDraftKey(key) || isQueuedEditDraftKey(key)) continue;
+      threadKeys ??= get(threadKeysAtom);
       const ref = parseScopedThreadKey(key);
       if (!ref || !threadKeys.has(key)) continue;
       const thread = get(input.threadShellAtom(ref));
@@ -1480,15 +1487,9 @@ export function subscribeComposerDraftModelReconciliation(input: {
         AsyncResult.value(get(input.shellStateAtom(ref.environmentId))),
       );
       if (shell?.status !== "live") continue;
-      const authoritativeThread = Option.getOrNull(shell.snapshot)?.threads.find(
-        (candidate) => candidate.id === ref.threadId,
-      );
-      if (
-        authoritativeThread &&
-        draftModelPickMatchesThread(draft.modelSelection, authoritativeThread.modelSelection)
-      ) {
+      const auth = Option.getOrNull(shell.snapshot)?.threads.find((c) => c.id === ref.threadId);
+      if (auth && draftModelPickMatchesThread(draft.modelSelection, auth.modelSelection))
         matches.push([key, draft]);
-      }
     }
     return matches;
   });

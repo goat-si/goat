@@ -12,15 +12,21 @@ interface GoatWebSocketNativeModule {
   sendBinary(id: number, base64: string): void;
   close(id: number, code: number, reason: string): void;
   addListener(
-    eventName: "onOpen" | "onMessage" | "onClose" | "onError",
+    eventName: "onOpen" | "onMessage" | "onMessages" | "onClose" | "onError",
     listener: (payload: NativeEventPayload) => void,
   ): { remove(): void };
+}
+
+interface NativeMessageFrame {
+  readonly data?: string;
+  readonly binary?: boolean;
 }
 
 interface NativeEventPayload {
   readonly id: number;
   readonly data?: string;
   readonly binary?: boolean;
+  readonly frames?: ReadonlyArray<NativeMessageFrame>;
   readonly code?: number;
   readonly reason?: string;
   readonly message?: string;
@@ -50,6 +56,14 @@ function listen(native: GoatWebSocketNativeModule) {
   native.addListener("onMessage", (payload) =>
     activeSockets.get(payload.id)?.handleMessage(payload.data ?? "", payload.binary === true),
   );
+  native.addListener("onMessages", (payload) => {
+    const socket = activeSockets.get(payload.id);
+    if (!socket || !Array.isArray(payload.frames)) return;
+    for (const frame of payload.frames) {
+      if (socket.readyState === CLOSED) break;
+      socket.handleMessage(frame.data ?? "", frame.binary === true);
+    }
+  });
   native.addListener("onClose", (payload) =>
     activeSockets.get(payload.id)?.handleClose(payload.code ?? 1006, payload.reason ?? ""),
   );
@@ -165,13 +179,37 @@ class GoatWebSocket implements Socket.WebSocketLike {
 
 const native = requireOptionalNativeModule<GoatWebSocketNativeModule>("GoatWebSocket");
 
+function createGoatWebSocket(
+  url: string,
+  options?: Socket.WebSocketConstructorOptions,
+): Socket.WebSocketLike {
+  if (native === null) {
+    return new WebSocket(url) as unknown as Socket.WebSocketLike;
+  }
+  if (options !== undefined && typeof options !== "string" && !Array.isArray(options)) {
+    if (options.headers !== undefined) {
+      throw new TypeError("WebSocket client handshake headers are not supported on iOS");
+    }
+    const protocols = options.protocols;
+    return new GoatWebSocket(
+      native,
+      url,
+      protocols === undefined ? [] : Array.isArray(protocols) ? [...protocols] : [protocols],
+    );
+  }
+  return new GoatWebSocket(native, url, options === undefined ? [] : [options].flat());
+}
+
+/**
+ * Exposed for `makePenTransportRegistry` so non-Pen (Tailscale/LAN) WebSockets on iOS keep
+ * `URLSessionWebSocketTask` and `permessage-deflate` instead of falling back to SocketRocket.
+ */
+export const mobileBaseWebSocketConstructor:
+  | ((url: string, options?: Socket.WebSocketConstructorOptions) => Socket.WebSocketLike)
+  | undefined = native === null ? undefined : createGoatWebSocket;
+
 /** A binary built before the module shipped keeps React Native's WebSocket. */
 export const layerWebSocketConstructor: Layer.Layer<Socket.WebSocketConstructor> =
   native === null
     ? Socket.layerWebSocketConstructorGlobal
-    : Layer.succeed(Socket.WebSocketConstructor)((url, options) => {
-        if (options !== undefined && typeof options !== "string" && !Array.isArray(options)) {
-          throw new TypeError("WebSocket client options are not supported on iOS");
-        }
-        return new GoatWebSocket(native, url, options === undefined ? [] : [options].flat());
-      });
+    : Layer.succeed(Socket.WebSocketConstructor)(createGoatWebSocket);

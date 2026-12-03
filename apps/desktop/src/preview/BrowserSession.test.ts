@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import * as HostProcess from "@goat/shared/HostProcess";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Deferred from "effect/Deferred";
@@ -36,8 +37,17 @@ const { appListeners } = vi.hoisted(() => ({
   appListeners: new Map<string, (...args: unknown[]) => void>(),
 }));
 
+const electronApp = vi.hoisted(() => ({ userAgentFallback: "" }));
+const defaultSession = vi.hoisted(() => ({ setUserAgent: vi.fn() }));
+
 vi.mock("electron", () => ({
   app: {
+    get userAgentFallback() {
+      return electronApp.userAgentFallback;
+    },
+    set userAgentFallback(value: string) {
+      electronApp.userAgentFallback = value;
+    },
     on: (eventName: string, listener: (...args: unknown[]) => void) => {
       appListeners.set(eventName, listener);
     },
@@ -47,7 +57,12 @@ vi.mock("electron", () => ({
   },
   BrowserWindow: { fromWebContents },
   session: {
+    defaultSession,
     fromPartition,
+  },
+  systemPreferences: {
+    getMediaAccessStatus: vi.fn(() => "granted"),
+    askForMediaAccess: vi.fn(() => Promise.resolve(true)),
   },
 }));
 
@@ -216,15 +231,19 @@ describe("BrowserSession", () => {
     }).pipe(Effect.provide(layer)),
   );
 
-  it.effect("keeps the native User-Agent except for the Electron token sent to Teams", () =>
+  it.effect("presents preview sessions and their workers as Chrome, not Electron", () =>
     Effect.gen(function* () {
       const nativeUserAgent =
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) GOAT/1.0 Chrome/146.0 Electron/41.5.0 Safari/537.36";
-      const teamsUserAgent =
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) GOAT/1.0 Chrome/146.0 Safari/537.36";
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) GOAT/1.0 Chrome/146.0.7680.216 Electron/41.5.0 Safari/537.36";
+      const chromeUserAgent = BrowserSession.chromeUserAgent(
+        nativeUserAgent,
+        process.versions.chrome ?? "",
+      );
+      electronApp.userAgentFallback = nativeUserAgent;
+      defaultSession.setUserAgent.mockReset();
       fromPartition.mockReset();
       fromPartition.mockImplementation((partition: string) => {
-        let userAgent = nativeUserAgent;
+        const userAgent = electronApp.userAgentFallback;
         const browserSession = {
           clearCache: vi.fn(() => Promise.resolve()),
           clearStorageData: vi.fn(() => Promise.resolve()),
@@ -233,9 +252,7 @@ describe("BrowserSession", () => {
           getUserAgent: vi.fn(() => userAgent),
           setPermissionRequestHandler: vi.fn(),
           setPermissionCheckHandler: vi.fn(),
-          setUserAgent: vi.fn((next: string) => {
-            userAgent = next;
-          }),
+          setUserAgent: vi.fn(),
           webRequest: { onBeforeSendHeaders: vi.fn() },
         };
         sessions.set(partition, browserSession);
@@ -243,37 +260,96 @@ describe("BrowserSession", () => {
       });
 
       const browserSessions = yield* BrowserSession.BrowserSession;
+      yield* browserSessions.getSession("scope-a");
+      yield* browserSessions.getSession("scope-b", false);
+
+      assert.strictEqual(electronApp.userAgentFallback, chromeUserAgent);
+      assert.deepStrictEqual(defaultSession.setUserAgent.mock.calls, [[nativeUserAgent]]);
+      for (const browserSession of sessions.values()) {
+        assert.strictEqual(browserSession.getUserAgent(), chromeUserAgent);
+        assert.strictEqual(browserSession.setUserAgent.mock.calls.length, 0);
+        const [, listener] = browserSession.webRequest.onBeforeSendHeaders.mock.calls[0] ?? [];
+        let response: unknown;
+        listener(
+          {
+            url: "https://teams.microsoft.com/v2/",
+            resourceType: "xhr",
+            requestHeaders: { "User-Agent": chromeUserAgent },
+          },
+          (next: unknown) => {
+            response = next;
+          },
+        );
+        assert.deepStrictEqual(response, {});
+      }
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it("drops only the app and Electron tokens, as Chrome's reduced User-Agent", () => {
+    for (const [native, chrome] of [
+      [
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) GOAT(Dev)/0.0 Chrome/152.0.7977.169 Electron/44.10.1 Safari/537.36",
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36",
+      ],
+      [
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) GOATNightly/0.1.8-nightly.20261104.4179 Chrome/152.0.7977.169 Electron/44.10.1 Safari/537.36",
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36",
+      ],
+    ] as const) {
+      assert.strictEqual(BrowserSession.chromeUserAgent(native, "152.0.7977.169"), chrome);
+      assert.strictEqual(BrowserSession.chromeUserAgent(chrome, "152.0.7977.169"), chrome);
+    }
+  });
+
+  it.effect("adds the renderer's client hints to secure navigations, which Electron omits", () =>
+    Effect.gen(function* () {
+      const browserSessions = yield* BrowserSession.BrowserSession;
       const partition = yield* browserSessions.getPartition("scope-a");
       yield* browserSessions.getSession("scope-a");
-
-      const browserSession = sessions.get(partition);
-      assert.isDefined(browserSession);
-      assert.strictEqual(browserSession.getUserAgent(), nativeUserAgent);
-
-      // Teams redirects Electron to an error page before sign-in; every other host sees the native one.
-      const calls = browserSession.webRequest.onBeforeSendHeaders.mock.calls;
-      assert.strictEqual(calls.length, 1);
-      const [filter, listener] = calls[0] ?? [];
-      assert.deepStrictEqual(filter, {
-        urls: ["https://teams.cloud.microsoft/*", "https://teams.microsoft.com/*"],
-      });
-      const send = (requestHeaders: Record<string, string>) => {
+      const [, listener] =
+        sessions.get(partition)?.webRequest.onBeforeSendHeaders.mock.calls[0] ?? [];
+      const send = (url: string, resourceType: string, requestHeaders: Record<string, string>) => {
         let response: { requestHeaders?: Record<string, string> } | undefined;
-        listener({ requestHeaders }, (next: typeof response) => {
+        listener({ url, resourceType, requestHeaders }, (next: typeof response) => {
           response = next;
         });
         return response;
       };
-      for (const key of ["User-Agent", "user-agent"]) {
-        const requestHeaders = { [key]: nativeUserAgent, Accept: "*/*" };
-        assert.deepStrictEqual(send(requestHeaders), {
-          requestHeaders: { [key]: teamsUserAgent, Accept: "*/*" },
+      const hints = BrowserSession.lowEntropyClientHints(
+        process.versions.chrome ?? "",
+        yield* HostProcess.Platform,
+      );
+
+      for (const [url, resourceType] of [
+        ["https://example.com/login", "mainFrame"],
+        ["http://localhost:3000/", "subFrame"],
+        ["http://127.0.0.1:3000/", "mainFrame"],
+      ] as const) {
+        assert.deepStrictEqual(send(url, resourceType, { Accept: "text/html" }), {
+          requestHeaders: { Accept: "text/html", ...hints },
         });
-        assert.strictEqual(requestHeaders[key], nativeUserAgent);
       }
-      assert.deepStrictEqual(send({ Accept: "*/*" }), {});
+      // Chromium sends no hints to insecure origins, and subresources already carry the renderer's own.
+      assert.deepStrictEqual(send("http://example.com/", "mainFrame", {}), {});
+      assert.deepStrictEqual(send("https://example.com/api", "xhr", {}), {});
+      assert.deepStrictEqual(
+        send("https://example.com/", "mainFrame", { "Sec-CH-UA": '"Chromium";v="1"' }),
+        {},
+      );
     }).pipe(Effect.provide(layer)),
   );
+
+  it("builds the client hints Electron 44's renderer sends", () => {
+    assert.deepStrictEqual(BrowserSession.lowEntropyClientHints("152.0.7977.169", "linux"), {
+      "sec-ch-ua": '"Not?A_Brand";v="24", "Chromium";v="152"',
+      "sec-ch-ua-mobile": "?0",
+      "sec-ch-ua-platform": '"Linux"',
+    });
+    assert.strictEqual(
+      BrowserSession.lowEntropyClientHints("152.0.7977.169", "darwin")["sec-ch-ua-platform"],
+      '"macOS"',
+    );
+  });
 
   it.effect("grants preview permissions through both the request and check handlers", () =>
     Effect.gen(function* () {
@@ -435,6 +511,27 @@ describe("BrowserSession", () => {
         storages: ["cookies", "localstorage", "indexdb", "serviceworkers", "cachestorage"],
       });
       assert.strictEqual(vi.mocked(other.clearStorageData).mock.calls.length, 0);
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("cuts a long certificate name without splitting an emoji", () =>
+    Effect.gen(function* () {
+      const browserSessions = yield* BrowserSession.BrowserSession;
+      const partition = yield* browserSessions.getPartition("scope-a");
+      yield* browserSessions.getSession("scope-a");
+      const browserSession = sessions.get(partition);
+
+      showMessageBox.mockReset();
+      showMessageBox.mockReturnValue(1);
+      const longName = `${"a".repeat(119)}\u{1F600} dev certificate`;
+      const prompt = certificateError(browserSession, {
+        url: "https://localhost:18443/",
+        certificate: { ...selfSignedCertificate, subjectName: longName },
+      });
+      assert.isFalse(yield* prompt.trusted);
+      const detail = showMessageBox.mock.calls[0]?.[0].detail ?? "";
+      const issuedTo = detail.split("\n").find((line) => line.startsWith("Issued to: "));
+      assert.strictEqual(issuedTo, `Issued to: ${"a".repeat(119)}…`);
     }).pipe(Effect.provide(layer)),
   );
 

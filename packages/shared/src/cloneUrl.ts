@@ -46,6 +46,8 @@ export function cloneUrlForProtocol(url: string, protocol: CloneProtocol): strin
   if (!parsed) return null;
   if (parsed.protocol === protocol) return url.trim();
   if (parsed.customPort) return null;
+  // SCP treats a raw URL query or fragment as part of the host or repository path.
+  if (parsed.protocol === "https" && /[?#]/.test(url)) return null;
   // Azure's transports use different hosts and put the repository marker in
   // different positions; changing only the scheme produces an invalid clone URL.
   if (parsed.protocol === "ssh" && parsed.host.toLowerCase() === "ssh.dev.azure.com") {
@@ -67,7 +69,7 @@ export function cloneUrlForProtocol(url: string, protocol: CloneProtocol): strin
     if (protocol === "ssh") return `git@${host}:${decodeURIComponent(parsed.path)}`;
     const path = parsed.scp
       ? parsed.path.split("/").map(encodeURIComponent).join("/")
-      : parsed.path;
+      : parsed.path.replaceAll("#", "%23").replaceAll("?", "%3F");
     return `https://${host}/${path}`;
   } catch {
     return null;
@@ -86,7 +88,9 @@ export function cloneUrlRepositoryPath(url: string): string | null {
   if (isWindowsDrivePath(url.trim())) return null;
   const parsed = parseCloneUrl(url);
   if (!parsed) return null;
-  let pathSegments = (parsed.path.split(/[?#]/)[0] ?? "").split("/").filter(Boolean);
+  let pathSegments = (parsed.path.split(parsed.scp ? "?" : /[?#]/, 1)[0] ?? "")
+    .split("/")
+    .filter(Boolean);
   if (!parsed.scp) {
     try {
       pathSegments = pathSegments.map(decodeURIComponent);

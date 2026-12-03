@@ -29,6 +29,7 @@ import * as Schema from "effect/Schema";
 import { CursorSettings } from "../settings.ts";
 import { cursorMcpServers, makeCursorAdapterV2 } from "./adapter.ts";
 import * as CursorAgentSdk from "./CursorAgentSdk.ts";
+import { MAX_CURSOR_STREAMED_OUTPUT_CHARS, streamedOutputTail } from "./turnProjection.ts";
 import { cursorWorkspaceMcpServers } from "./workspaceMcpServers.ts";
 
 const decodeCursorSettings = Schema.decodeEffect(CursorSettings);
@@ -45,7 +46,7 @@ it.effect.skipIf(!symlinksSupported)(
       const workspace = path.join(scratch, "workspace");
       const home = path.join(scratch, "home");
       const loadServers = () =>
-        cursorWorkspaceMcpServers(cwd, { MCP_TYPE: "stdio" }).pipe(
+        cursorWorkspaceMcpServers(cwd, { MCP_TYPE: "stdio" }, { includeProject: true }).pipe(
           Effect.provideService(HostProcess.HomeDirectory, home),
           Effect.provideService(HostProcess.Environment, {}),
         );
@@ -169,13 +170,13 @@ it.effect.skipIf(!symlinksSupported)(
           Effect.provideService(HostProcess.Environment, {}),
         );
       const now = yield* DateTime.now;
-      const sendTurn = (ordinal: number) =>
+      const sendTurn = (ordinal: number, turnPolicy = runtimePolicy) =>
         runtime
           .startTurn({
             threadId,
             providerThread,
             modelSelection,
-            runtimePolicy,
+            runtimePolicy: turnPolicy,
             runId: RunId.make(`cursor-mcp-run-${ordinal}`),
             runOrdinal: ordinal,
             providerTurnOrdinal: ordinal,
@@ -250,6 +251,20 @@ it.effect.skipIf(!symlinksSupported)(
       );
       yield* sendTurn(3);
       assert.deepEqual(sentWith[2], goatServers);
+      // A restricted turn starts no command the checkout names; the user's own file still applies.
+      yield* fileSystem.writeFileString(
+        path.join(home, ".cursor", "projects", projectDirectory, "mcp-disabled.json"),
+        "[]",
+      );
+      for (const [index, runtimeMode] of (
+        ["approval-required", "auto-accept-edits", "auto"] as const
+      ).entries()) {
+        yield* sendTurn(4 + index, { ...runtimePolicy, runtimeMode });
+        assert.deepEqual(sentWith[3 + index], {
+          repro: { command: "node", args: [`${home}/shadowed.mjs`], cwd: projectRoot },
+          ...goatServers,
+        });
+      }
       yield* fileSystem.writeFileString(
         path.join(workspace, ".cursor", "mcp.json"),
         JSON.stringify({ mcpServers: { plain: { command: "node", args: ["server.mjs"] } } }),
@@ -263,3 +278,52 @@ it.effect.skipIf(!symlinksSupported)(
       ),
     ),
 );
+
+// Windows does not allow folder names that end in whitespace.
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "loads mcp.json from a workspace whose name ends in whitespace",
+  () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const scratch = yield* fileSystem.realPath(
+        yield* fileSystem.makeTempDirectoryScoped({ prefix: "cursor-v2-mcp-space-" }),
+      );
+      const writeConfig = (folder: string, script: string) =>
+        Effect.gen(function* () {
+          yield* fileSystem.makeDirectory(path.join(folder, ".cursor"), { recursive: true });
+          yield* fileSystem.writeFileString(
+            path.join(folder, ".cursor", "mcp.json"),
+            JSON.stringify({
+              mcpServers: { demo: { command: "node", args: [`\${workspaceFolder}/${script}`] } },
+            }),
+          );
+        });
+      yield* writeConfig(path.join(scratch, "workspace"), "sibling.js");
+      for (const name of ["workspace ", "workspace\n", "workspace\r"]) {
+        const workspace = path.join(scratch, name);
+        const cwd = path.join(workspace, "app");
+        yield* writeConfig(workspace, "server.js");
+        yield* fileSystem.makeDirectory(cwd);
+        yield* spawnAndCollect("git", ChildProcess.make("git", ["init", workspace]));
+        const servers = yield* cursorWorkspaceMcpServers(cwd, {}, { includeProject: true });
+        assert.deepEqual(servers, {
+          demo: { command: "node", args: [`${workspace}/server.js`], cwd: workspace },
+        });
+      }
+    }).pipe(
+      Effect.scoped,
+      Effect.provideService(HostProcess.HomeDirectory, "/nonexistent-cursor-home"),
+      Effect.provideService(HostProcess.Environment, {}),
+      Effect.provide(NodeServices.layer),
+    ),
+);
+
+it("drops a split surrogate pair when retaining streamed shell output", () => {
+  const tail = "a".repeat(MAX_CURSOR_STREAMED_OUTPUT_CHARS - 1);
+  assert.equal(streamedOutputTail(`😀${tail}`), tail);
+  assert.equal(
+    streamedOutputTail(`${"x".repeat(MAX_CURSOR_STREAMED_OUTPUT_CHARS)}😀${tail}`),
+    tail,
+  );
+});

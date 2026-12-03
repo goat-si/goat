@@ -3,8 +3,10 @@ import {
   type AssistantMessagePhase,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ExecutionNode,
+  type OrchestrationV2PlanArtifact,
   type OrchestrationV2TurnItem,
   type OrchestrationV2ProviderThread,
+  type PlanId,
   type ProviderTurnId,
   type NodeId,
   type RunId,
@@ -23,14 +25,16 @@ export function buildCodexAssistantArtifacts(
     providerThread: OrchestrationV2ProviderThread;
     providerTurnId: ProviderTurnId;
     messagePhases: ReadonlyMap<string, AssistantMessagePhase>;
+    asyncMessageIds: ReadonlySet<string>;
   },
-  item: { id: string; text: string },
+  item: { id: string; text: string; interrupted?: boolean },
   completed: boolean,
   ordinal: number,
   startedAt: DateTime.Utc,
   updatedAt: DateTime.Utc,
 ) {
   const completedAt = completed ? updatedAt : null;
+  const status = item.interrupted ? "interrupted" : completed ? "completed" : "running";
   const nodeId = idAllocator.derive.nodeFromProviderItem({
     driver: CODEX_PROVIDER,
     nativeItemId: item.id,
@@ -50,7 +54,7 @@ export function buildCodexAssistantArtifacts(
     parentNodeId: context.itemParentNodeId,
     rootNodeId: context.rootNodeId,
     kind: "assistant_message",
-    status: completed ? "completed" : "running",
+    status,
     countsForRun: false,
     providerThreadId: context.providerThread.id,
     providerTurnId: context.providerTurnId,
@@ -84,16 +88,104 @@ export function buildCodexAssistantArtifacts(
     nativeItemRef: { driver: CODEX_PROVIDER, nativeId: item.id, strength: "strong" },
     parentItemId: null,
     ordinal,
-    status: completed ? "completed" : "running",
+    status,
     title: null,
     startedAt,
     completedAt,
     updatedAt,
     type: "assistant_message",
     ...(context.messagePhases.has(item.id) ? { phase: context.messagePhases.get(item.id) } : {}),
+    ...(context.asyncMessageIds.has(item.id) ? { delivery: "async" as const } : {}),
     messageId,
     text: item.text,
     streaming: !completed,
   } satisfies OrchestrationV2TurnItem;
   return { node, message, turnItem };
+}
+
+export function buildCodexProposedPlanArtifacts(
+  idAllocator: IdAllocator.IdAllocatorV2["Service"],
+  input: {
+    readonly context: {
+      readonly projectionThreadId: ThreadId;
+      readonly projectionRunId: RunId | null;
+      readonly itemParentNodeId: NodeId;
+      readonly rootNodeId: NodeId;
+      readonly providerThread: OrchestrationV2ProviderThread;
+      readonly providerTurnId: ProviderTurnId;
+    };
+    readonly nativeItemId: string;
+    readonly planId: PlanId;
+    readonly ordinal: number;
+    readonly startedAt: DateTime.Utc;
+    readonly updatedAt: DateTime.Utc;
+    readonly status: OrchestrationV2PlanArtifact["status"];
+    readonly markdown: string;
+    readonly completed?: boolean;
+    readonly interrupted?: boolean;
+  },
+) {
+  const ended = input.completed === true || input.interrupted === true;
+  const lifecycle = input.interrupted === true ? "interrupted" : ended ? "completed" : "running";
+  const completedAt = ended ? input.updatedAt : null;
+  const nodeId = idAllocator.derive.nodeFromProviderItem({
+    driver: CODEX_PROVIDER,
+    nativeItemId: input.nativeItemId,
+  });
+  const turnItemId = idAllocator.derive.turnItemFromProviderItem({
+    driver: CODEX_PROVIDER,
+    nativeItemId: input.nativeItemId,
+  });
+  const nativeItemRef = {
+    driver: CODEX_PROVIDER,
+    nativeId: input.nativeItemId,
+    strength: "strong" as const,
+  };
+  const plan: OrchestrationV2PlanArtifact = {
+    id: input.planId,
+    threadId: input.context.projectionThreadId,
+    runId: input.context.projectionRunId,
+    nodeId,
+    kind: "proposed_plan",
+    status: input.status,
+    markdown: input.markdown,
+  };
+  const node: OrchestrationV2ExecutionNode = {
+    id: nodeId,
+    threadId: input.context.projectionThreadId,
+    runId: input.context.projectionRunId,
+    parentNodeId: input.context.itemParentNodeId,
+    rootNodeId: input.context.rootNodeId,
+    kind: "plan",
+    status: lifecycle,
+    countsForRun: false,
+    providerThreadId: input.context.providerThread.id,
+    providerTurnId: input.context.providerTurnId,
+    nativeItemRef,
+    runtimeRequestId: null,
+    checkpointScopeId: null,
+    startedAt: input.startedAt,
+    completedAt,
+  };
+  const turnItem: OrchestrationV2TurnItem = {
+    id: turnItemId,
+    threadId: input.context.projectionThreadId,
+    runId: input.context.projectionRunId,
+    nodeId,
+    providerThreadId: input.context.providerThread.id,
+    providerTurnId: input.context.providerTurnId,
+    nativeItemRef,
+    parentItemId: null,
+    ordinal: input.ordinal,
+    status: lifecycle,
+    title: null,
+    startedAt: input.startedAt,
+    completedAt,
+    updatedAt: input.updatedAt,
+    type: "proposed_plan",
+    planId: input.planId,
+    markdown: input.markdown,
+    streaming: !ended,
+  };
+  return { node, plan, turnItem };
 }

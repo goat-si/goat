@@ -71,7 +71,7 @@ import { isLocalEnvironmentDisabled } from "../localEnvironment";
 import { randomUUID } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { acknowledgeRpcRequest, trackRpcRequestSent } from "../rpc/requestLatencyState";
-import { desktopWakeups } from "./desktopWakeups";
+import { desktopWakeups, documentVisibilityWakeups } from "./desktopWakeups";
 import {
   issuePenBearer,
   penMembersGateway,
@@ -80,6 +80,7 @@ import {
 } from "./platformPen";
 import {
   desktopLocalConnectionId,
+  readDesktopPrimaryBootstrap,
   readDesktopSecondaryBootstrapsResult,
   type DesktopSecondaryBootstrapsRead,
 } from "./desktopLocal";
@@ -172,39 +173,30 @@ const networkPathChanges = networkPathChangesFrom(() =>
 
 // Without a desktop bridge that reports sleep (a browser tab, an older
 // desktop build), visibility, network type, and credentials are the only wakeups.
-const desktopShellWakeups = Stream.suspend(() => {
+// With a desktop bridge, route focus and visibilitychange through desktopWakeups
+// so Space switches share the 30s probe throttle instead of emitting application-active.
+const visibilityOrDesktopWakeups = Stream.suspend(() => {
   const onSystemWake =
     typeof window === "undefined" ? undefined : window.desktopBridge?.onSystemWake;
-  return onSystemWake === undefined
-    ? Stream.empty
-    : desktopWakeups({ onSystemWake, window, nowMs: () => Date.now() });
+  if (onSystemWake !== undefined) {
+    return desktopWakeups({
+      onSystemWake,
+      window,
+      ...(typeof document === "undefined" ? {} : { document }),
+      nowMs: () => Date.now(),
+    });
+  }
+  return typeof document === "undefined" ? Stream.empty : documentVisibilityWakeups(document);
 });
 
 const layerWakeups = Wakeups.layer({
   changes: Stream.mergeAll(
     [
-      Stream.callback<"application-active">((queue) =>
-        Effect.acquireRelease(
-          Effect.sync(() => {
-            const listener = () => {
-              if (document.visibilityState === "visible") {
-                Queue.offerUnsafe(queue, "application-active");
-              }
-            };
-            document.addEventListener("visibilitychange", listener);
-            return listener;
-          }),
-          (listener) =>
-            Effect.sync(() => {
-              document.removeEventListener("visibilitychange", listener);
-            }),
-        ).pipe(Effect.asVoid),
-      ),
+      visibilityOrDesktopWakeups,
       managedRelayAccountChanges(appAtomRegistry).pipe(
         Stream.map(() => "credentials-changed" as const),
       ),
       networkPathChanges,
-      desktopShellWakeups,
     ],
     { concurrency: "unbounded" },
   ),
@@ -680,11 +672,9 @@ export function desktopOwnsSshHostConfig(
 ) {
   if (bridge === undefined || primaryHttpBaseUrl === null) return false;
   try {
-    const primary = bridge
-      .getLocalEnvironmentBootstraps()
-      .find((entry) => entry.id === PRIMARY_LOCAL_ENVIRONMENT_ID);
+    const primary = readDesktopPrimaryBootstrap(bridge);
     return (
-      primary !== undefined &&
+      primary !== null &&
       !primary.runningDistro &&
       typeof primary.bootstrapToken === "string" &&
       primary.bootstrapToken.length > 0 &&

@@ -1,4 +1,9 @@
-import type { ThreadStructure, ThreadStructureRuntime } from "@goat/client-runtime/state/shell";
+import type {
+  ThreadRunSummary,
+  ThreadRuntimeSummary,
+  ThreadStructure,
+  ThreadStructureRuntime,
+} from "@goat/client-runtime/state/shell";
 import { resolveThreadWorkingStartedAt } from "@goat/client-runtime/state/models";
 import {
   type AssetResource,
@@ -34,9 +39,14 @@ import type {
   ThreadPendingApproval,
   ThreadPendingUserInput,
 } from "@goat/client-runtime/state/thread-requests";
-import type { ThreadRunSummary, ThreadRuntimeSummary } from "@goat/client-runtime/state/shell";
 import { threadRuntimeHasInterruptibleRun } from "@goat/client-runtime/state/thread-execution";
 import { hideTimelineItem } from "./sessionTimelineVisibility";
+import {
+  isStreamingMessageTextUpdate,
+  isStreamingTurnItemTextUpdate,
+  reuseTimelineEntries,
+  sameProjectedItemPayload,
+} from "./sessionTimelineReuse";
 
 import {
   isImageAttachment,
@@ -47,10 +57,10 @@ import {
   type TurnDiffSummary,
 } from "./types";
 import * as DateTime from "effect/DateTime";
-import * as Equal from "effect/Equal";
 import { shallow } from "zustand/vanilla/shallow";
 
 export { deriveRevertTurnCountByUserMessageId, findRevertCheckpoint } from "./sessionRevert";
+export { isStreamingMessageTextUpdate, isStreamingTurnItemTextUpdate, sameProjectedItemPayload };
 export { formatDuration } from "@goat/shared/orchestrationTiming";
 export {
   workEntryDisplayIndicatesToolFailure,
@@ -738,209 +748,14 @@ export function createMessageAttachmentPreviewProjector() {
   };
 }
 
-export function isStreamingMessageTextUpdate(previous: ChatMessage, next: ChatMessage): boolean {
-  if (
-    previous.role !== "assistant" ||
-    next.role !== "assistant" ||
-    !previous.streaming ||
-    !next.streaming
-  ) {
-    return false;
-  }
-  const { text: _previousText, updatedAt: _previousUpdatedAt, ...previousMetadata } = previous;
-  const { text: _nextText, updatedAt: _nextUpdatedAt, ...nextMetadata } = next;
-  return shallow(previousMetadata, nextMetadata);
-}
-
-function streamedTextMetadata(item: OrchestrationV2TurnItem) {
-  if (item.type === "proposed_plan" && item.streaming) {
-    const { markdown: _markdown, updatedAt: _updatedAt, ...metadata } = item;
-    return metadata;
-  }
-  if ((item.type === "assistant_message" || item.type === "reasoning") && item.streaming) {
-    const { text: _text, updatedAt: _updatedAt, ...metadata } = item;
-    return metadata;
-  }
-  return null;
-}
-
-export function isStreamingTurnItemTextUpdate(
-  previous: OrchestrationV2ProjectedTurnItem,
-  next: OrchestrationV2ProjectedTurnItem,
-): boolean {
-  const { item: previousItem, ...previousSource } = previous;
-  const { item: nextItem, ...nextSource } = next;
-  const previousMetadata = streamedTextMetadata(previousItem);
-  const nextMetadata = streamedTextMetadata(nextItem);
-  if (
-    previousMetadata === null ||
-    nextMetadata === null ||
-    !shallow(previousSource, nextSource) ||
-    projectedItemCreatedAt(previous) !== projectedItemCreatedAt(next)
-  ) {
-    return false;
-  }
-  // Wire decoding recreates timestamps and attachments; compare only the changed item's metadata.
-  return Equal.equals(previousMetadata, nextMetadata);
-}
-
-/**
- * A changed tool or work item maps to exactly one entry with the item's id.
- * Messages and question answers take part in cross-entry dedupe, and anchored
- * messages are placed by createdAt, so those changes rebuild.
- */
-function canRederiveInPlace(
-  input: TimelineEntriesInput,
-  previousItem: OrchestrationV2ProjectedTurnItem,
-  item: OrchestrationV2ProjectedTurnItem,
-): boolean {
-  return (
-    item.item.id === previousItem.item.id &&
-    item.item.type === previousItem.item.type &&
-    item.item.type !== "user_message" &&
-    item.item.type !== "assistant_message" &&
-    item.item.type !== "user_input_request" &&
-    // An app call projects two entries; in-place reuse replaces one.
-    (previousItem.item.type !== "dynamic_tool" ||
-      mcpAppFromToolItem(previousItem.item) === undefined) &&
-    ((input.anchoredMessages?.length ?? 0) === 0 ||
-      projectedItemCreatedAt(item) === projectedItemCreatedAt(previousItem))
-  );
-}
-
-/** Entries read only each plan's status; streaming plans rebuild artifacts with every delta. */
-function samePlanStatuses(
-  next: TimelineEntriesInput["plans"],
-  previous: TimelineEntriesInput["plans"],
-): boolean {
-  if (next === previous) return true;
-  if (next === undefined || previous === undefined || next.length !== previous.length) return false;
-  return next.every((plan, index) => {
-    const before = previous[index];
-    return (
-      before !== undefined &&
-      plan.id === before.id &&
-      plan.kind === before.kind &&
-      plan.status === before.status
-    );
-  });
-}
-
-function reuseTimelineEntries(
-  input: TimelineEntriesInput,
-  previous: TimelineEntriesProjection,
-): TimelineEntry[] | null {
-  const before = previous.input;
-  if (
-    input.visibleTurnItems.length < before.visibleTurnItems.length ||
-    !shallow(input.optimisticMessages, before.optimisticMessages) ||
-    !shallow(input.anchoredMessages, before.anchoredMessages) ||
-    !shallow(input.attachmentUrlById, before.attachmentUrlById) ||
-    !shallow(input.attempts, before.attempts) ||
-    !shallow(input.nodes, before.nodes) ||
-    !samePlanStatuses(input.plans, before.plans)
-  ) {
-    return null;
-  }
-  const appended = input.visibleTurnItems.length > before.visibleTurnItems.length;
-  // Keep full projection until committed items interleave and deduplicate anchored/optimistic messages.
-  if (
-    appended &&
-    (input.optimisticMessages.length > 0 || (input.anchoredMessages?.length ?? 0) > 0)
-  ) {
-    return null;
-  }
-  // Answer rows can replace a message already present in the retained prefix.
-  if (
-    appended &&
-    input.visibleTurnItems
-      .slice(before.visibleTurnItems.length)
-      .some(
-        ({ item }) =>
-          (item.type === "user_input_request" && item.questionAnswer !== undefined) ||
-          (item.type === "user_message" && item.messageId.startsWith("async-answer:")),
-      )
-  )
-    return null;
-  const replacements = new Map<
-    OrchestrationV2ProjectedTurnItem,
-    OrchestrationV2ProjectedTurnItem
-  >();
-  const changedItems: OrchestrationV2ProjectedTurnItem[] = [];
-  for (let index = 0; index < before.visibleTurnItems.length; index += 1) {
-    const previousItem = before.visibleTurnItems[index]!;
-    const item = input.visibleTurnItems[index]!;
-    if (item === previousItem) continue;
-    // Reasoning and plan text re-derive below; only assistant text patches the message.
-    if (
-      item.item.type === "assistant_message" &&
-      isStreamingTurnItemTextUpdate(previousItem, item)
-    ) {
-      replacements.set(previousItem, item);
-      continue;
-    }
-    if (!canRederiveInPlace(input, previousItem, item)) return null;
-    changedItems.push(item);
-  }
-  // One batch keeps the attempt/node/plan lookups to a single build.
-  const rederived =
-    changedItems.length === 0
-      ? []
-      : deriveTimelineEntriesFromVisibleTurnItems({
-          ...input,
-          visibleTurnItems: changedItems,
-          optimisticMessages: [],
-          anchoredMessages: [],
-        });
-  if (
-    rederived.length !== changedItems.length ||
-    rederived.some((entry, index) => entry.id !== changedItems[index]!.item.id)
-  ) {
-    return null;
-  }
-  const rederivedEntries = new Map(rederived.map((entry) => [entry.id, entry]));
-  if (replacements.size === 0 && rederivedEntries.size === 0 && !appended) {
-    return previous.entries;
-  }
-  let rederivedCount = 0;
-  const entries = previous.entries.map((entry): TimelineEntry => {
-    const rederivedEntry = rederivedEntries.get(entry.id);
-    if (rederivedEntry !== undefined) {
-      rederivedCount += 1;
-      return rederivedEntry;
-    }
-    const row =
-      entry.kind === "message" && entry.projectedItem !== undefined
-        ? replacements.get(entry.projectedItem)
-        : undefined;
-    if (entry.kind !== "message" || row?.item.type !== "assistant_message") return entry;
-    return {
-      ...entry,
-      projectedItem: row,
-      message: {
-        ...entry.message,
-        text: row.item.text,
-        updatedAt: DateTime.formatIso(row.item.updatedAt),
-      },
-    };
-  });
-  if (rederivedCount !== rederivedEntries.size) return null;
-  if (appended) {
-    entries.push(
-      ...deriveTimelineEntriesFromVisibleTurnItems({
-        ...input,
-        visibleTurnItems: input.visibleTurnItems.slice(before.visibleTurnItems.length),
-      }),
-    );
-  }
-  return entries;
-}
-
 export function deriveTimelineEntriesFromVisibleTurnItemsWithState(
   input: TimelineEntriesInput,
   previous: TimelineEntriesProjection | null = null,
 ): TimelineEntriesProjection {
-  const reused = previous === null ? null : reuseTimelineEntries(input, previous);
+  const reused =
+    previous === null
+      ? null
+      : reuseTimelineEntries(input, previous, deriveTimelineEntriesFromVisibleTurnItems);
   if (reused !== null) return { input, entries: reused };
   const entries = deriveTimelineEntriesFromVisibleTurnItems(input);
   if (previous === null || !shallow(input.attachmentUrlById, previous.input.attachmentUrlById)) {
@@ -956,8 +771,16 @@ export function deriveTimelineEntriesFromVisibleTurnItemsWithState(
     entries: entries.map((entry) => {
       if (entry.kind !== "message" || entry.projectedItem === undefined) return entry;
       const before = previousMessages.get(entry.id);
-      if (before?.projectedItem !== entry.projectedItem) return entry;
-      return before.attempt === entry.attempt ? before : { ...entry, message: before.message };
+      if (
+        before === undefined ||
+        !sameProjectedItemPayload(before.projectedItem, entry.projectedItem)
+      ) {
+        return entry;
+      }
+      if (before.projectedItem === entry.projectedItem && before.attempt === entry.attempt) {
+        return before;
+      }
+      return { ...entry, message: before.message };
     }),
   };
 }

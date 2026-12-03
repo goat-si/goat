@@ -48,8 +48,10 @@ const makeHarness = Effect.fn(function* (options: {
   readonly opening?: Deferred.Deferred<void>;
   readonly shell?: string | null;
   readonly stopOnSettle?: boolean;
+  readonly trigger?: "setup" | "settle";
 }) {
   const listeners = new Set<(event: TerminalEvent) => Effect.Effect<void>>();
+  const closed: Array<string | undefined> = [];
   const writes = yield* Queue.unbounded<string>();
   const opens = yield* Queue.unbounded<TerminalOpenInput>();
   const outputLines = yield* Queue.unbounded<string>();
@@ -73,6 +75,10 @@ const makeHarness = Effect.fn(function* (options: {
         return () => listeners.delete(listener);
       }),
     write: (input) => Queue.offer(writes, input.data).pipe(Effect.asVoid),
+    close: (input) =>
+      Effect.sync(() => {
+        closed.push(input.terminalId);
+      }),
     closeIdle: () => Effect.void,
     closeOnSettle: () => Effect.void,
   });
@@ -90,6 +96,7 @@ const makeHarness = Effect.fn(function* (options: {
   const start = runner
     .runForThread({
       threadId,
+      ...(options.trigger ? { trigger: options.trigger } : {}),
       worktreePath: "/repo/.t3/worktrees/feature",
       observeCompletion: { onOutputLine: (line) => Queue.offer(outputLines, line) },
       project: {
@@ -97,11 +104,12 @@ const makeHarness = Effect.fn(function* (options: {
         workspaceRoot: "/repo",
         scripts: [
           {
-            id: "setup",
-            name: "Setup",
+            id: options.trigger === "settle" ? "settle" : "setup",
+            name: options.trigger === "settle" ? "Settle" : "Setup",
             command: options.command ?? "vp i",
             icon: "configure",
-            runOnWorktreeCreate: true,
+            runOnWorktreeCreate: options.trigger !== "settle",
+            runOnSettle: options.trigger === "settle",
             stopOnSettle: options.stopOnSettle ?? false,
           },
         ],
@@ -110,7 +118,7 @@ const makeHarness = Effect.fn(function* (options: {
     .pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
   const emit = (terminalEvent: TerminalEvent) =>
     Effect.forEach([...listeners], (listener) => listener(terminalEvent), { discard: true });
-  return { start, listeners, writes, opens, outputLines, emit };
+  return { start, listeners, writes, opens, closed, outputLines, emit };
 });
 
 const setup = Effect.fn(function* (
@@ -119,6 +127,7 @@ const setup = Effect.fn(function* (
     readonly history?: string;
     readonly shell?: string | null;
     readonly stopOnSettle?: boolean;
+    readonly trigger?: "setup" | "settle";
   } = {},
 ) {
   const harness = yield* makeHarness(options);
@@ -129,6 +138,22 @@ const setup = Effect.fn(function* (
 });
 
 describe("ProjectSetupScriptRunner", () => {
+  it.effect("closes a successful settle shell even while its prompt is still busy", () =>
+    Effect.gen(function* () {
+      const { result, completion, writes, emit, closed } = yield* setup({ trigger: "settle" });
+      if (result.status !== "started") return yield* Effect.die("settle did not start");
+      const settleEvent = { ...event, terminalId: result.terminalId };
+      yield* emit({ ...settleEvent, type: "output", data: "% \x1b[?2004h" });
+      const sentinel = (yield* Queue.take(writes)).match(/__GOAT_SETUP_DONE___[a-f0-9]+:/)?.[0];
+      // No prompt follows: the prompt hook is still running when the wait for it ends.
+      yield* emit({ ...settleEvent, type: "output", data: `\r\n${sentinel}0\r\n` });
+      const done = yield* completion.pipe(Effect.forkChild({ startImmediately: true }));
+      yield* TestClock.adjust("1 second");
+      expect(yield* Fiber.join(done)).toMatchObject({ exitCode: 0 });
+      expect(closed).toEqual([result.terminalId]);
+    }),
+  );
+
   it.effect("passes the action's settlement opt-in to its terminal", () =>
     Effect.gen(function* () {
       const { opens } = yield* setup({ stopOnSettle: true });
@@ -215,13 +240,15 @@ describe("ProjectSetupScriptRunner", () => {
         yield* emit({ ...event, type: "output", data: "\x1b[?2004h" });
         const submitted = yield* Queue.take(writes);
         expect(submitted.endsWith("\r")).toBe(true);
-        expect(submitted).not.toContain("\n");
-        for (const line of submitted.slice(0, -1).split("\r")) {
+        expect(submitted.startsWith(" \x1b[200~")).toBe(true);
+        expect(submitted.endsWith("\x1b[201~\r")).toBe(true);
+        const shellInput = submitted.replace("\x1b[200~", "").replace("\x1b[201~", "");
+        for (const line of shellInput.slice(0, -1).split("\n")) {
           expect(Buffer.byteLength(line)).toBeLessThan(1024);
         }
         const output = NodeChildProcess.execFileSync(
           "/bin/sh",
-          ["-c", submitted.replaceAll("\r", "\n")],
+          ["-c", shellInput.replaceAll("\r", "\n")],
           {
             encoding: "utf8",
           },
@@ -246,12 +273,59 @@ describe("ProjectSetupScriptRunner", () => {
     }),
   );
 
-  it.effect("types into a quiet shell that has no line editor", () =>
+  it.effect("keeps emoji whole when capping a long output line or partial-line buffer", () =>
     Effect.gen(function* () {
-      const { writes } = yield* setup();
-      yield* TestClock.adjust("3 seconds");
-      expect(yield* Queue.take(writes)).toContain("vp i");
+      const { outputLines, emit } = yield* setup();
+      yield* emit({ ...event, type: "output", data: `x${"🙂".repeat(250)}\r\n` });
+      yield* emit({ ...event, type: "output", data: `${"🙂".repeat(2_100)}x` });
+      yield* emit({ ...event, type: "output", data: "\r\n" });
+      expect(yield* Queue.takeAll(outputLines)).toEqual([`x${"🙂".repeat(199)}`, "🙂".repeat(200)]);
     }),
+  );
+
+  it.effect("types into a quiet shell that has no line editor and completes at its prompt", () =>
+    Effect.gen(function* () {
+      const { writes, emit, completion } = yield* setup({
+        command: "printf '%s\\n' 'setup-ready'\n".repeat(120),
+      });
+      yield* TestClock.adjust("3 seconds");
+      const submitted = yield* Queue.take(writes);
+      expect(submitted).toContain("setup-ready");
+      expect(submitted).not.toContain("\x1b[200~");
+
+      // A program the script ran left bracketed paste off; this shell's prompt never turns it on.
+      const sentinel = submitted.match(/__GOAT_SETUP_DONE___[a-f0-9]+:/)?.[0];
+      yield* emit({
+        ...event,
+        type: "output",
+        data: `\x1b[?2004h\x1b[?2004l\r\n${sentinel}0\r\n$ `,
+      });
+      const done = yield* completion.pipe(Effect.forkChild({ startImmediately: true }));
+      yield* TestClock.adjust("999 millis");
+      expect(done.pollUnsafe()).toBeDefined();
+    }),
+  );
+
+  it.effect.each([
+    ["zsh", "\r\x1b[0m\x1b[27m\x1b[24m\x1b[J% \x1b[K", "\x1b[?1h\x1b=\x1b[?2004h"],
+    ["bash", "\x1b[?2004h", "$ "],
+    ["bash with a colored prompt", "\x1b[?2004h\x1b[0", "m$ "],
+    ["bash with a window title", "\x1b[?2004h\x1b]0;~", "\x07$ "],
+  ] as const)(
+    "waits for a split %s prompt redraw before resolving completion",
+    ([, firstWrite, lastWrite]) =>
+      Effect.gen(function* () {
+        const { writes, emit, completion } = yield* setup();
+        yield* emit({ ...event, type: "output", data: `${firstWrite}${lastWrite}` });
+        const sentinel = (yield* Queue.take(writes)).match(/__GOAT_SETUP_DONE___[a-f0-9]+:/)?.[0];
+        yield* emit({ ...event, type: "output", data: `\x1b[?2004l\r\n\r\n${sentinel}0\r\n` });
+        yield* emit({ ...event, type: "output", data: firstWrite });
+        const done = yield* completion.pipe(Effect.forkChild({ startImmediately: true }));
+        yield* TestClock.adjust("500 millis");
+        expect(done.pollUnsafe()).toBeUndefined();
+        yield* emit({ ...event, type: "output", data: lastWrite });
+        expect(yield* Fiber.join(done)).toMatchObject({ exitCode: 0 });
+      }),
   );
 
   it.effect("ignores line editor state restored from an earlier shell", () =>

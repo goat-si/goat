@@ -43,6 +43,7 @@ vi.mock("~/state/review", () => ({
   reviewEnvironment: {
     diffPreview: ({ input }: { input: { baseRef?: string } }) =>
       state.previews.get(input.baseRef ?? null)!,
+    diffFilePatch: () => Atom.make(AsyncResult.success({ diff: "" })),
     diffFileContents: {},
   },
 }));
@@ -243,6 +244,37 @@ it("does not claim there are no changes when an incomplete preview fails", async
     .not.toBeInTheDocument();
 });
 
+it("explains a branch diff whose only changes are hidden test files", async () => {
+  using context = setup("origin/orphan");
+  using _hideTestFiles = {
+    [Symbol.dispose]() {
+      window.localStorage.removeItem("goat.diffHideTestFiles");
+    },
+  };
+  const path = "math.test.ts";
+  const metadata = preview();
+  const source = {
+    ...metadata.sources[0]!,
+    patchesDeferred: true,
+    files: [{ path, previousPath: null, additions: 1, deletions: 0 }],
+  };
+  state.previews.set("main", Atom.make(AsyncResult.success({ ...metadata, sources: [source] })));
+  useDiffPanelStore.getState().selectBranchBaseRef(context.threadRef, "main");
+  await using screen = await render(
+    <RegistryContext.Provider value={context.registry}>
+      <div style={{ height: 600, display: "flex", flexDirection: "column" }}>
+        <DiffPanel composerDraftTarget={context.threadRef} workspaceMutationId={null} visible />
+      </div>
+    </RegistryContext.Provider>,
+  );
+  await expect.element(screen.getByText(path, { exact: true })).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Hide test files", exact: true }));
+  await expect.element(screen.getByText(path, { exact: true })).not.toBeInTheDocument();
+  await expect.element(screen.getByText("1 test file hidden", { exact: true })).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Show test files", exact: true }));
+  await expect.element(screen.getByText(path, { exact: true })).toBeVisible();
+});
+
 const TURN_PATCH =
   "diff --git a/first.txt b/first.txt\n--- a/first.txt\n+++ b/first.txt\n@@ -0,0 +1 @@\n+visible\n";
 const SIZE_LIMIT_NOTICE = "This preview exceeds the size limit. Changes shown are incomplete.";
@@ -323,4 +355,63 @@ it("keeps an open diff search while expanding and collapsing files", async () =>
   await userEvent.click(screen.getByRole("button", { name: "Collapse all files" }));
   await userEvent.click(screen.getByRole("button", { name: "Expand all files" }));
   await vi.waitFor(() => expect(search()?.value).toBe("visible"));
+});
+
+it("filters base-ref dropdown rows against the search query", async () => {
+  using context = setup("origin/orphan");
+  useDiffPanelStore.getState().selectBranchBaseRef(context.threadRef, "main");
+  await using screen = await render(
+    <RegistryContext.Provider value={context.registry}>
+      <DiffPanel composerDraftTarget={context.threadRef} workspaceMutationId={null} visible />
+    </RegistryContext.Provider>,
+  );
+  await userEvent.click(screen.getByRole("combobox", { name: /Change comparison target/ }));
+  const searchInput = page.getByPlaceholder("Search refs...");
+  const automaticOption = page.getByRole("option", { name: "Automatic", exact: true });
+  const mainOption = page.getByRole("option", { name: "main", exact: true });
+  const remoteOption = page.getByRole("option", { name: /origin\/orphan/ });
+
+  await expect.element(automaticOption).toBeVisible();
+  await expect.element(mainOption).toBeVisible();
+  await expect.element(remoteOption).toBeVisible();
+
+  await userEvent.fill(searchInput, "zzz-no-match");
+  await expect.element(page.getByText("No matching refs.", { exact: true })).toBeVisible();
+  await expect.element(automaticOption).not.toBeInTheDocument();
+  await expect.element(mainOption).not.toBeInTheDocument();
+  await expect.element(remoteOption).not.toBeInTheDocument();
+
+  await userEvent.fill(searchInput, "main");
+  await expect.element(mainOption).toBeVisible();
+  await expect.element(automaticOption).not.toBeInTheDocument();
+  await expect.element(remoteOption).not.toBeInTheDocument();
+
+  await userEvent.clear(searchInput);
+  await expect.element(automaticOption).toBeVisible();
+  await expect.element(mainOption).toBeVisible();
+  await expect.element(remoteOption).toBeVisible();
+});
+
+it("selects the first matching base ref on Enter after searching", async () => {
+  using context = setup("origin/orphan");
+  useDiffPanelStore.getState().selectBranchBaseRef(context.threadRef, "main");
+  await using screen = await render(
+    <RegistryContext.Provider value={context.registry}>
+      <DiffPanel composerDraftTarget={context.threadRef} workspaceMutationId={null} visible />
+    </RegistryContext.Provider>,
+  );
+  await userEvent.click(screen.getByRole("combobox", { name: /Change comparison target/ }));
+  const searchInput = page.getByPlaceholder("Search refs...");
+  await userEvent.type(searchInput, "orphan");
+  await expect.element(page.getByRole("option", { name: /origin\/orphan/ })).toBeVisible();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(searchInput).not.toBeInTheDocument();
+  const key = scopedThreadKey(context.threadRef);
+  await vi.waitFor(() => {
+    expect(useDiffPanelStore.getState().byThreadKey[key]).toEqual({
+      kind: "branch",
+      baseRef: "origin/orphan",
+    });
+    expect(useDiffPanelStore.getState().branchBaseRefByThreadKey[key]).toBe("origin/orphan");
+  });
 });

@@ -24,6 +24,7 @@ import {
   selectHistoryPageFromCursor,
   selectDeferredWorkPage,
   selectRecentTimelineWindow,
+  THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT,
   THREAD_HISTORY_PAGE_POLICY,
 } from "./threadHistoryPaging.ts";
 import { makeRow, makeTurnStart, NOW, THREAD } from "./threadHistoryPaging.testkit.ts";
@@ -200,74 +201,62 @@ function pendingDecisionFixture() {
 }
 
 describe("threadHistoryPaging", () => {
-  it("defers completed work above 150 items and keeps conversation and persistent rows", () => {
-    const work = Array.from({ length: 151 }, (_, index) => {
-      const row = makeRow(index);
+  it("defers completed work above inline work item limit and keeps conversation and persistent rows", () => {
+    const limit = THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT;
+    const work = Array.from({ length: limit + 1 }, (_, i) => {
+      const row = makeRow(i);
       return { ...row, item: { ...row.item, runId: RUN, runStatus: "completed" } };
     });
-    expect(deferWorkHistoryRows(work.slice(0, 150))).toHaveLength(150);
+    const withItem = (id: string, patch: Record<string, unknown>) => ({
+      ...work[0]!,
+      sourceItemId: TurnItemId.make(id),
+      item: { ...work[0]!.item, ...patch },
+    });
+    expect(deferWorkHistoryRows(work.slice(0, limit))).toHaveLength(limit);
     const deferredWork = deferWorkHistoryRows(work)[0]!.item.deferredWork!;
-    expect(deferredWork.itemCount).toBe(151);
-    expect(decodeThreadHistoryCursor(deferredWork.cursor).p).toBe(151);
+    expect(deferredWork.itemCount).toBe(limit + 1);
+    expect(decodeThreadHistoryCursor(deferredWork.cursor).p).toBe(limit + 1);
     const superseded = work.map((row) => ({
       ...row,
       item: { ...row.item, runStatus: "running", attemptId: "old", attemptStatus: "superseded" },
     }));
-    const active = work.map((row, index) => ({
+    const active = work.map((row, i) => ({
       ...row,
-      sourceItemId: TurnItemId.make(`active-${index}`),
+      sourceItemId: TurnItemId.make(`active-${i}`),
       position: row.position + work.length,
       item: { ...row.item, runStatus: "running", attemptId: "active", attemptStatus: "running" },
     }));
     const attempts = deferWorkHistoryRows([...superseded, ...active]);
-    expect(attempts[0]?.item.deferredWork?.itemCount).toBe(151);
+    expect(attempts[0]?.item.deferredWork?.itemCount).toBe(limit + 1);
     expect(attempts.slice(1)).toEqual(active);
-    const compaction = {
-      ...work[0]!,
-      sourceItemId: TurnItemId.make("compaction"),
-      item: {
-        ...work[0]!.item,
-        type: "compaction" as const,
-      },
-    };
-    const persistent = {
-      ...work[0]!,
-      sourceItemId: TurnItemId.make("render"),
-      item: {
-        ...work[0]!.item,
-        type: "dynamic_tool" as const,
-        persistentOutput: true,
-      },
-    };
+    const splitAt = Math.floor(limit / 2);
     const deferred = deferWorkHistoryRows([
-      ...work.slice(0, 30),
-      compaction,
-      persistent,
-      ...work.slice(30),
+      ...work.slice(0, splitAt),
+      withItem("compaction", { type: "compaction" as const }),
+      withItem("render", { type: "dynamic_tool" as const, persistentOutput: true }),
+      ...work.slice(splitAt),
     ]);
     expect(deferred.map((row) => row.sourceItemId)).toEqual(["item-0", "compaction", "render"]);
-    expect(deferred[0]?.item.deferredWork?.itemCount).toBe(151);
+    expect(deferred[0]?.item.deferredWork?.itemCount).toBe(limit + 1);
     for (const runStatus of ["running", "failed", "interrupted", "cancelled"]) {
       expect(
         deferWorkHistoryRows(work.map((row) => ({ ...row, item: { ...row.item, runStatus } }))),
-      ).toHaveLength(151);
+      ).toHaveLength(limit + 1);
     }
-    const interrupted = {
-      ...compaction,
-      item: { ...compaction.item, type: "run_interrupt_result" as const },
-    };
-    expect(deferWorkHistoryRows([...work, interrupted])).toHaveLength(152);
-    const failed = {
-      ...compaction,
-      item: {
-        ...compaction.item,
-        type: "error" as const,
-        status: "failed" as const,
-        nodeId: "root-node",
-        parentItemId: null,
-      },
-    };
-    expect(deferWorkHistoryRows([...work, failed])).toHaveLength(152);
+    expect(
+      deferWorkHistoryRows([...work, withItem("compaction", { type: "run_interrupt_result" })]),
+    ).toHaveLength(limit + 2);
+    expect(
+      deferWorkHistoryRows([
+        ...work,
+        withItem("compaction", {
+          type: "error",
+          status: "failed",
+          nodeId: "root-node",
+          parentItemId: null,
+        }),
+      ]),
+    ).toHaveLength(limit + 2);
   });
 
   it("keeps a human turn whole up to the turn row budget and pages a longer one from inside", () => {
@@ -289,8 +278,11 @@ describe("threadHistoryPaging", () => {
       return items;
     };
 
-    const whole = selectRecentTimelineWindow({ items: humanTurn(180), snapshotSequence: 1 });
-    expect(whole.items).toHaveLength(180);
+    const whole = selectRecentTimelineWindow({
+      items: humanTurn(THREAD_HISTORY_PAGE_POLICY.maxTurnItems),
+      snapshotSequence: 1,
+    });
+    expect(whole.items).toHaveLength(THREAD_HISTORY_PAGE_POLICY.maxTurnItems);
     expect(whole.hasMoreHistory).toBe(false);
 
     const items = humanTurn(THREAD_HISTORY_PAGE_POLICY.maxTurnItems + 100);
@@ -312,11 +304,12 @@ describe("threadHistoryPaging", () => {
     }
     expect(loaded.map((row) => row.sourceItemId)).toEqual(items.map((row) => row.sourceItemId));
 
+    const chunk = "x".repeat(Math.floor(THREAD_HISTORY_PAGE_POLICY.maxEncodedBytes / 8));
     const large = items
       .slice(0, 12)
       .map((row) =>
         row.item.type === "command_execution"
-          ? { ...row, item: { ...row.item, output: "x".repeat(200_000) } }
+          ? { ...row, item: { ...row.item, output: chunk } }
           : row,
       );
     const bounded = buildBoundedThreadProjection({
@@ -348,7 +341,12 @@ describe("threadHistoryPaging", () => {
       };
       return [prompt, makeRow(turn * 2 + 1)];
     }).flat();
-    const policy = { ...THREAD_HISTORY_PAGE_POLICY, maxItems: 1_000, maxEncodedBytes: 10_000_000 };
+    const policy = {
+      ...THREAD_HISTORY_PAGE_POLICY,
+      maxItems: 1_000,
+      maxTurnItems: 1_000,
+      maxEncodedBytes: 10_000_000,
+    };
     const first = selectRecentTimelineWindow({ items, snapshotSequence: 1, policy });
     expect(first.items).toHaveLength(300);
     expect(first.items[0]?.sourceItemId).toBe("item-22");
@@ -612,11 +610,12 @@ describe("threadHistoryPaging", () => {
       snapshotSequence: 3,
     });
     expect(middle.items.map((row) => row.sourceItemId)).toEqual(["item-0", "item-10"]);
-    const work = Array.from({ length: 80 }, (_, index) => {
-      const row = makeRow(index);
-      return { ...row, item: { ...row.item, runId: RUN, ordinal: index + 100 } };
-    });
-    const tail = work[75]!;
+    const pageSize = THREAD_HISTORY_PAGE_POLICY.maxItems;
+    const work = Array.from({ length: pageSize + 5 }, (_, i) => ({
+      ...makeRow(i),
+      item: { ...makeRow(i).item, runId: RUN, ordinal: i + 100 },
+    }));
+    const tail = work[pageSize]!;
     const deferred = selectDeferredWorkPage({
       items: work.filter((row) => row !== tail).map((row, position) => ({ ...row, position })),
       cursor: encodeThreadHistoryCursor({
@@ -629,8 +628,8 @@ describe("threadHistoryPaging", () => {
       throughEntryId: work[0]!.sourceItemId,
       snapshotSequence: 3,
     });
-    expect(deferred.items.map((row) => row.sourceItemId)).toEqual(
-      work.slice(0, 75).map((row) => row.sourceItemId),
+    expect(deferred.items.map((r) => r.sourceItemId)).toEqual(
+      work.slice(0, pageSize).map((r) => r.sourceItemId),
     );
     expect(deferred.nextCursor).toBeNull();
   });

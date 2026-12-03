@@ -92,6 +92,8 @@ export const CUA_DRIVER_EXCLUDED_TOOLS = {
   clipboard_read:
     "returns whatever the person last copied, such as passwords, from outside the admitted apps",
   clipboard_write: "replaces the person's clipboard and can load local files into it",
+  set_agent_cursor_badge:
+    "GOAT draws its own on-screen agent cursor with one fixed look; agents do not configure the driver's cursor badge",
   browser_prepare:
     "browser tools need per-origin grants a launch-time manifest cannot know, and logged-in profiles are never granted; agents drive browsers as ordinary apps or use GOAT's browser",
   browser_motion_policy: "browser tools need per-origin grants",

@@ -17,7 +17,7 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Environment from "../environment/ServerEnvironment.ts";
 import * as RuntimeIdentity from "../runtimeIdentity.ts";
-import { forkParked } from "../serverActivation.ts";
+import { forkParked, ServerActivation } from "../serverActivation.ts";
 import * as Settings from "../serverSettings.ts";
 import * as Generation from "../textGeneration/TextGeneration.ts";
 import * as Events from "../orchestration-v2/EventSink.ts";
@@ -75,6 +75,7 @@ export const MEMORY_CONTINUATION_SCAN_INTERVAL_MS = 900_000;
 const continuationPageSize = 100;
 /** Outbox rows one retention statement examines; the pass yields to the event loop between pages. */
 const MEMORY_RETENTION_PAGE_ROWS = 64;
+const LINEAGE_PAGE_ROWS = 32;
 const isWorkerError = Schema.is(MemoryWorkerError);
 const isHeld = Schema.is(Hold.MemoryGenerationHeld);
 const workerError = (cause: unknown) =>
@@ -933,16 +934,15 @@ const make = Effect.gen(function* () {
       }
       yield* sweepStage("maintenance", maintenance.cycle(environmentId));
       if (now >= retentionDueAt) {
-        // One pass walks the whole outbox in fixed pages. On a store from before retention the
-        // first pass is the one-time compaction; later passes find little to delete.
-        let after: number | null = 0;
-        while (after !== null) {
-          const page: { readonly nextRowId: number | null } = yield* sweepStage(
-            "maintenance",
+        // One pass walks outbox and deleted-thread lineage in fixed pages, yielding between pages.
+        for (const prune of [
+          (after: number) =>
             store.pruneSettledSummaryWork(environmentId, after, MEMORY_RETENTION_PAGE_ROWS),
-          );
-          after = page.nextRowId;
-          yield* Effect.yieldNow;
+          (after: number) =>
+            store.pruneDeletedThreadLineages(environmentId, after, LINEAGE_PAGE_ROWS),
+        ]) {
+          for (let after: number | null = 0; after !== null; yield* Effect.yieldNow)
+            after = (yield* sweepStage("maintenance", prune(after))).nextRowId;
         }
         retentionDueAt = now + Maintenance.MEMORY_STORAGE_SAMPLE_INTERVAL_MS;
       }
@@ -970,6 +970,7 @@ const make = Effect.gen(function* () {
       Ref.set(started, false).pipe(Effect.andThen(Ref.set(queue, undefined))),
     );
     const watermark = yield* store.readThreadHookWatermark();
+    const activation = yield* ServerActivation;
     yield* forkParked(
       Effect.gen(function* () {
         yield* Stream.runForEach(yield* store.subscribeWake, () => wake).pipe(Effect.forkScoped);
@@ -979,6 +980,7 @@ const make = Effect.gen(function* () {
           Effect.ignore,
           Effect.forkScoped,
         );
+        if (activation !== undefined) yield* Effect.sleep("10 seconds");
         yield* wake;
         yield* wake.pipe(Effect.repeat(Schedule.spaced("5 seconds")), Effect.forkScoped);
       }),

@@ -954,6 +954,7 @@ export const layerPruneWorker = Layer.effectDiscard(
         Effect.catch((cause) => Effect.logWarning("Failed to prune settled effects", { cause })),
         Effect.repeat(Schedule.spaced(Duration.hours(1))),
       ),
+      { settleDelay: true },
     );
   }),
 );

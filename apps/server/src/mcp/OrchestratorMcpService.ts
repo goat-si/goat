@@ -1,3 +1,6 @@
+import { isReaderAdmissionOverload } from "@goat/shared/nodeSqliteClient";
+import { waitingTaskId } from "./waitingTaskId.ts";
+import { missingDelegatedTask } from "./missingDelegatedTask.ts";
 import { DelegatedTaskCancellation } from "../orchestration-v2/goat/DelegatedTaskCancellation.ts";
 import { taskPrompt, threadTitle } from "./goat/ThreadCreationText.ts";
 import * as FleetSync from "../goatclaw/FleetSync.ts";
@@ -65,6 +68,7 @@ import {
   taskRunResult,
   pageIncludesTerminalTaskResult,
 } from "./delegatedTaskResult.ts";
+import { MCP_RESPONSE_MAX_BYTES, responseCapForDriver } from "./mcpResponseCap.ts";
 import { timelineItemsWithinBudget } from "./threadReadItems.ts";
 import * as Stream from "effect/Stream";
 import * as CloudSource from "../orchestration-v2/CloudTaskSourceService.ts";
@@ -120,13 +124,13 @@ import type {
 } from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { delegatedTaskRevision } from "../orchestration-v2/DelegatedTaskRevision.ts";
-import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { delegatedWorktreeBase } from "./DelegatedWorktreeBase.ts";
 import { scheduledTaskReads } from "./scheduledTaskReads.ts";
 import { resolveScheduledTaskBaseRef } from "./ScheduledTaskBaseRef.ts";
 import {
@@ -150,6 +154,7 @@ import { makeContinueReviewTask } from "./reviewContinuation.ts";
 import { makeRemoteTaskTargets } from "./goat/RemoteTaskTargets.ts";
 import { runStop, STOP_TURN_ITEM_TYPES, statusFromShell, threadRun } from "./threadStatus.ts";
 import * as View from "./threadListView.ts";
+import { listThreadPage } from "./threadListPage.ts";
 import { isLiveCallerShell, threadNotFound } from "./threadLookupFailure.ts";
 import { goatCallText } from "@goat/contracts/agentSurface/callText";
 import type { OrchestratorMcpServiceShape } from "./OrchestratorMcpServiceShape.ts";
@@ -941,6 +946,12 @@ const make = Effect.gen(function* () {
             Effect.mapError(threadManagementFailure),
             Effect.map((records) => runStop(runId, records.turnItems)),
           );
+  const taskNotFound = (scope: McpThreadInvocationScope, taskId: NodeId) =>
+    loadThreadRecords(scope.thread.threadId, ["subagents"], { omitSettledSubagents: true }).pipe(
+      Effect.flatMap(({ subagents }) =>
+        Effect.fail(missingDelegatedTask(scope.thread.threadId, taskId, subagents)),
+      ),
+    );
   // goat#2338: ownership of a remote task is decided in forceCancelTask, the rest by its host.
   const forceCancelRemoteTask = Effect.fn("OrchestratorMcpService.forceCancelRemoteTask")(
     function* (
@@ -974,6 +985,8 @@ const make = Effect.gen(function* () {
     const { subagents } = yield* threadManagement
       .getThreadRecords(scope.thread.threadId, ["subagents"], { subagentIds: [taskId] })
       .pipe(Effect.mapError(threadManagementFailure));
+    if (!subagents.some((task) => task.id === taskId && task.origin === "app_owned"))
+      return yield* taskNotFound(scope, taskId);
     const remote = subagents.find(
       (task) => task.id === taskId && task.origin === "app_owned" && task.promotedAt === undefined,
     )?.remote;
@@ -1035,10 +1048,7 @@ const make = Effect.gen(function* () {
         candidate.threadId === scope.thread.threadId,
     );
     if (task === undefined) {
-      return yield* failure(
-        "task_not_found",
-        `Delegated task ${taskId} does not belong to thread ${scope.thread.threadId}.`,
-      );
+      return yield* taskNotFound(scope, taskId);
     }
     // Review rounds read the task this one continues; nothing else needs other tasks.
     const taskProjectionIds =
@@ -1798,6 +1808,7 @@ const make = Effect.gen(function* () {
               };
       const upsertInput: ScheduledTaskUpsertInput = {
         id: existing.id,
+        requireExisting: true,
         title: input.title ?? existing.title,
         prompt: input.prompt ?? existing.prompt,
         enabled: input.enabled ?? existing.enabled,
@@ -2330,7 +2341,12 @@ const make = Effect.gen(function* () {
                 ),
               );
           }
-          workspaceStrategy = { type: "worktree", baseRef: base.commitSha, startFromOrigin: false };
+          workspaceStrategy = yield* delegatedWorktreeBase(
+            gitDriver,
+            project.workspaceRoot,
+            parent.thread.branch,
+            base.commitSha,
+          );
         }
         // ThreadManagementService.dispatch is the chokepoint for this command
         // type's own enablement check, using the same command id and its
@@ -2469,8 +2485,6 @@ const make = Effect.gen(function* () {
       const scope = yield* requireThreadScope(callerScope, "task_status");
       const status = yield* readTask(scope, taskId, false, true);
       if (status.host === undefined || status.childThreadId === null) return status;
-      // Only explicit status reads enrich persisted SSH results. Launches,
-      // event-driven waits and cancellation must not wait for optional host I/O.
       const cloudTask = yield* readRemoteCloudTask(scope, status.host, status.childThreadId).pipe(
         Effect.catch(() => Effect.succeed(undefined)),
         Effect.timeoutOption("5 seconds"),
@@ -2609,7 +2623,6 @@ const make = Effect.gen(function* () {
       const parentProjection = yield* threadManagement
         .getThreadRecords(scope.thread.threadId, ["subagents"], { subagentIds: [input.taskId] })
         .pipe(Effect.mapError(threadManagementFailure));
-      // The user promoted the child to a top-level thread: it is no longer this task's to stop.
       if (
         parentProjection.subagents.some(
           (task) => task.id === input.taskId && task.promotedAt !== undefined,
@@ -3140,47 +3153,51 @@ const make = Effect.gen(function* () {
       if (!input.allProjects && input.projectId !== undefined)
         yield* requireProject(input.projectId);
       const listFailure = (error: unknown) =>
-        failure("orchestration_error", `Unable to list threads: ${errorMessage(error)}`);
+        isReaderAdmissionOverload(error)
+          ? failure("capacity_exceeded", "Thread list is busy. Try again shortly.")
+          : failure("orchestration_error", `Unable to list threads: ${errorMessage(error)}`);
       const edges = yield* threadManagement.listLaunchEdges().pipe(Effect.mapError(listFailure));
-      const projectThreads = View.hasLineageFilter(lineage)
-        ? (yield* readShells(
-            edges.flatMap((edge) =>
-              (projectId === undefined || edge.projectId === projectId) &&
-              View.matchesLineage(edge, lineage)
-                ? [edge.id]
-                : [],
-            ),
-          )).filter((thread) => input.includeSubagents !== false || View.listedByDefault(thread))
-        : yield* threadManagement
-            .listProjectThreads({ projectId, includeSubagents: input.includeSubagents !== false })
-            .pipe(Effect.mapError(listFailure));
-      const nowMs = yield* Clock.currentTimeMillis;
-      // An empty list is no filter: clients that fill every optional field send `[]`.
-      const statuses =
-        input.statuses === undefined || input.statuses.length === 0
-          ? null
-          : new Set(input.statuses);
-      const titleContains = input.titleContains?.toLocaleLowerCase();
-      const filtered = projectThreads
-        .filter((thread) => statuses === null || statuses.has(View.listedThreadStatus(thread)))
-        .filter(
-          (thread) =>
-            input.settled === undefined || View.threadSettlement(thread).settled === input.settled,
-        )
-        .filter(
-          (thread) => input.snoozed === undefined || isSnoozed(thread, nowMs) === input.snoozed,
-        )
-        .filter(
-          (thread) =>
-            titleContains === undefined || thread.title.toLocaleLowerCase().includes(titleContains),
-        );
       const cursor = input.cursor ?? 0;
       const limit = input.limit ?? DEFAULT_THREAD_LIST_LIMIT;
-      const page = filtered.slice(cursor, cursor + limit);
-      const nextCursor = cursor + page.length < filtered.length ? cursor + page.length : null;
+      const lineageIds = View.hasLineageFilter(lineage)
+        ? edges.flatMap((edge) =>
+            (projectId === undefined || edge.projectId === projectId) &&
+            View.matchesLineage(edge, lineage)
+              ? [edge.id]
+              : [],
+          )
+        : undefined;
+      const nowMs = yield* Clock.currentTimeMillis;
+      const { threads: page, total } = yield* listThreadPage(
+        threadManagement,
+        input,
+        {
+          projectId,
+          includeSubagents: input.includeSubagents !== false,
+          settled: input.settled,
+          threadIds: lineageIds,
+          offset: cursor,
+          limit,
+        },
+        nowMs,
+      ).pipe(
+        Effect.mapError((cause) =>
+          isReaderAdmissionOverload(cause)
+            ? listFailure(cause)
+            : lineageIds === undefined
+              ? listFailure(
+                  new ThreadManagementService.ThreadManagementProjectThreadsListError({
+                    ...(projectId === undefined ? {} : { projectId }),
+                    cause,
+                  }),
+                )
+              : threadManagementFailure(cause),
+        ),
+      );
+      const nextCursor = cursor + page.length < total ? cursor + page.length : null;
       // Fold states need only the shells of what is folded under this page.
       const graph = launchGraph(edges);
-      const shells = new Map(projectThreads.map((thread) => [thread.id, thread] as const));
+      const shells = new Map(page.map((thread) => [thread.id, thread] as const));
       const folded = [...graph.reach(page.map((thread) => thread.id))];
       for (const thread of yield* readShells(folded.filter((id) => !shells.has(id))))
         shells.set(thread.id, thread);
@@ -3199,7 +3216,7 @@ const make = Effect.gen(function* () {
           ),
         ),
         nextCursor,
-        total: filtered.length,
+        total,
       } satisfies OrchestratorMcpThreadListResult;
     }),
     readThread: Effect.fn("OrchestratorMcpService.readThread")(function* (scope, input) {
@@ -3283,6 +3300,10 @@ const make = Effect.gen(function* () {
               .toSorted((left, right) => right.ordinal - left.ordinal)
               .slice(0, input.runLimit ?? (summary ? 1 : DEFAULT_THREAD_RUN_LIMIT))
       ).map(threadRun);
+      const responseCap = responseCapForDriver(scope.thread?.providerDriver);
+      // Reserve headroom for outer fields (`result`, `replicaStatus`, `stop`) when caller cap is tight.
+      const pageMaxBytes =
+        responseCap < MCP_RESPONSE_MAX_BYTES ? Math.max(1_024, responseCap - 512) : undefined;
       const { items, start } = timelineItemsWithinBudget(
         { thread, recentRuns, nextPosition: null, hasMore: false, earlierPosition: null },
         timeline.items.map((row) => ({
@@ -3293,6 +3314,7 @@ const make = Effect.gen(function* () {
           ...(input.itemId === undefined ? {} : { textOffset: input.textOffset ?? 0 }),
         })),
         newestFirst,
+        pageMaxBytes,
       );
       const page = timeline.items.slice(start, start + items.length);
       const returnedRunIds = new Set(
@@ -3315,6 +3337,27 @@ const make = Effect.gen(function* () {
             );
       // A read past the end of an item's text shows the agent nothing to acknowledge.
       const readPastEnd = (input.textOffset ?? 0) > 0 && items.every((item) => !item.text);
+      const cloudTask = cloudTaskForRun(
+        target.providerThreads ?? [],
+        target.runs.find((run) => run.id === (shell.activeRunId ?? shell.latestRunId)),
+      );
+      const summaryDigest = summary ? yield* readSummary(shell, target, timeline.totalItems) : null;
+      const stop = yield* readRunStop(shell.id, shell.activeRunId ?? shell.latestRunId);
+      const readResult = {
+        ...(stop === undefined ? {} : { stop }),
+        ...(cloudTask === undefined ? {} : { cloudTask }),
+        thread,
+        recentRuns,
+        ...(summaryDigest === null ? {} : { summaryDigest }),
+        ...(input.tail === undefined ? {} : { tailStartPosition: page[0]?.position ?? null }),
+        items,
+        nextPosition: items.at(-1)?.position ?? null,
+        // A summary returns no items, so there is nothing to page through.
+        hasMore:
+          !summary && (timeline.hasMore || (!newestFirst && items.length < timeline.items.length)),
+        earlierPosition:
+          !summary && (timeline.hasEarlier || start > 0) ? (items[0]?.position ?? null) : null,
+      } satisfies OrchestratorMcpThreadReadResult;
       if (parent !== undefined && scope.thread !== undefined && tasks.length > 0 && !readPastEnd) {
         for (const task of tasks) {
           const transfer = taskResultTransfer(parent.thread.id, target, task);
@@ -3362,27 +3405,7 @@ const make = Effect.gen(function* () {
           }
         }
       }
-      const cloudTask = cloudTaskForRun(
-        target.providerThreads ?? [],
-        target.runs.find((run) => run.id === (shell.activeRunId ?? shell.latestRunId)),
-      );
-      const summaryDigest = summary ? yield* readSummary(shell, target, timeline.totalItems) : null;
-      const stop = yield* readRunStop(shell.id, shell.activeRunId ?? shell.latestRunId);
-      return {
-        ...(stop === undefined ? {} : { stop }),
-        ...(cloudTask === undefined ? {} : { cloudTask }),
-        thread,
-        recentRuns,
-        ...(summaryDigest === null ? {} : { summaryDigest }),
-        ...(input.tail === undefined ? {} : { tailStartPosition: page[0]?.position ?? null }),
-        items,
-        nextPosition: items.at(-1)?.position ?? null,
-        // A summary returns no items, so there is nothing to page through.
-        hasMore:
-          !summary && (timeline.hasMore || (!newestFirst && items.length < timeline.items.length)),
-        earlierPosition:
-          !summary && (timeline.hasEarlier || start > 0) ? (items[0]?.position ?? null) : null,
-      } satisfies OrchestratorMcpThreadReadResult;
+      return readResult;
     }),
     acknowledgeChildRead: Effect.fn("OrchestratorMcpService.acknowledgeChildRead")(
       function* (scope, input, observed) {
@@ -3512,7 +3535,7 @@ const make = Effect.gen(function* () {
         })
         .pipe(Effect.mapError(threadManagementFailure));
       const status = result.run === null ? "idle" : runOutcome(result.run);
-      const taskId = result.run?.delegatedTaskId;
+      const taskId = waitingTaskId(result.run, target.thread);
       const ownedTask =
         result.timedOut &&
         status !== "waiting" &&
@@ -3524,16 +3547,19 @@ const make = Effect.gen(function* () {
             task.origin === "app_owned" &&
             task.threadId === parent.thread.id &&
             task.childThreadId === input.threadId &&
-            task.completionDelivery?.state !== "disposed",
+            task.completionDelivery?.state !== "disposed" &&
+            (result.run?.delegatedTaskId !== undefined || task.result === null),
         ) === true;
-      // A child waiting on a question or approval needs an answer, not a wake.
       const childRequests = ownedTask
         ? (yield* threadManagement
             .getThreadRecords(input.threadId, ["runtimeRequests"])
             .pipe(Effect.mapError(threadManagementFailure))).runtimeRequests
         : [];
       const wakesCaller =
-        ownedTask && !childRequests.some((request) => request.status === "pending");
+        ownedTask &&
+        !childRequests.some(
+          (request) => request.status === "pending" && request.responseCapability.type === "live",
+        );
       return {
         threadId: input.threadId,
         runId: result.run?.id ?? null,

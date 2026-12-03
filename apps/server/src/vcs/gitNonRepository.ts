@@ -22,3 +22,12 @@ export function isNonRepositoryGitStderr(stderr: string): boolean {
     normalized.includes("gitfile does not point to a valid repository")
   );
 }
+
+export function isUnresolvableBranchBaseRef(stderr: string, refName: string): boolean {
+  return (
+    isNonRepositoryGitStderr(stderr) ||
+    refName === "HEAD" ||
+    refName === "@" ||
+    refName.startsWith("refs/")
+  );
+}

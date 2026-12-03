@@ -25,6 +25,7 @@ import {
 } from "../connection/model.ts";
 import { HubProxyConnectionProfile } from "../connection/catalog.ts";
 import { HubProxyAuthSource } from "../connection/hubProxyAuthSource.ts";
+import { EnvironmentRegistry } from "../connection/registry.ts";
 import { EnvironmentSupervisor } from "../connection/supervisor.ts";
 import * as Persistence from "../platform/persistence.ts";
 import type { RpcSession } from "../rpc/session.ts";
@@ -35,7 +36,7 @@ import {
   offlineSnapshotCapturedAt,
 } from "./shell.ts";
 import { ShellSnapshotLoader } from "./shellSnapshotHttp.ts";
-import { hydrateHubProxySnapshot } from "./hubProxySnapshot.ts";
+import { hydrateHubProxySnapshot, watchHubProxySnapshot } from "./hubProxySnapshot.ts";
 import { v2ShellSnapshot } from "./orchestrationV2TestFixtures.ts";
 
 const target = new HubProxyConnectionTarget({
@@ -219,17 +220,104 @@ describe("hub shell hydration", () => {
       }).pipe(Effect.scoped),
   );
 
-  it.effect("rejects an older hub sequence without changing a newer local cache or metadata", () =>
-    Effect.gen(function* () {
-      const h = yield* makeHarness(10);
-      expect(yield* h.shell.hydrateFromHub(snapshot(9), capturedAt)).toBe(false);
-      expect(
-        Option.getOrThrow((yield* SubscriptionRef.get(h.shell)).snapshot).snapshotSequence,
-      ).toBe(10);
-      expect(yield* Ref.get(h.saved)).toEqual([]);
-      expect(yield* Ref.get(h.meta)).toEqual([]);
-      expect(yield* h.shell.hydrateFromHub(snapshot(10), capturedAt)).toBe(true);
-    }).pipe(Effect.scoped),
+  it.effect(
+    "rejects older or equal hub sequences without changing local cache or metadata, and accepts strictly newer ones",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness(10);
+        expect(yield* h.shell.hydrateFromHub(snapshot(9), capturedAt)).toBe(false);
+        expect(yield* h.shell.hydrateFromHub(snapshot(10), capturedAt)).toBe(false);
+        expect(
+          Option.getOrThrow((yield* SubscriptionRef.get(h.shell)).snapshot).snapshotSequence,
+        ).toBe(10);
+        expect(yield* Ref.get(h.saved)).toEqual([]);
+        expect(yield* Ref.get(h.meta)).toEqual([]);
+        expect(yield* h.shell.hydrateFromHub(snapshot(11), capturedAt)).toBe(true);
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "watchHubProxySnapshot does not restart snapshot fetches across connecting stage changes",
+    () =>
+      Effect.gen(function* () {
+        const requests = yield* Ref.make(0);
+        const firstHydrated = yield* Deferred.make<void>();
+        const secondHydrated = yield* Deferred.make<void>();
+        const nodeState = yield* SubscriptionRef.make<SupervisorConnectionState>({
+          ...AVAILABLE_CONNECTION_STATE,
+          phase: "connecting",
+          stage: "preparing",
+        });
+        const hubState = yield* SubscriptionRef.make<SupervisorConnectionState>({
+          ...AVAILABLE_CONNECTION_STATE,
+          phase: "connected",
+        });
+        const supervisor = EnvironmentSupervisor.of({
+          target,
+          state: nodeState,
+          session: yield* SubscriptionRef.make<Option.Option<RpcSession>>(Option.none()),
+          prepared: yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(Option.none()),
+          connect: Effect.void,
+          disconnect: Effect.void,
+          retryNow: Effect.void,
+        });
+        const entries = yield* SubscriptionRef.make(
+          new Map([
+            [target.environmentId, { target, profile: Option.some(profile), enabled: true }],
+          ]),
+        );
+        const registry = EnvironmentRegistry.of({
+          entries,
+          state: () => SubscriptionRef.get(hubState),
+          stateChanges: () => SubscriptionRef.changes(hubState),
+        } as unknown as EnvironmentRegistry["Service"]);
+        const client = HttpClient.make((request) =>
+          Effect.gen(function* () {
+            yield* Ref.update(requests, (n) => n + 1);
+            const json = yield* encodeHubSnapshot({
+              nodeId: "node",
+              capturedAt,
+              shell: snapshot(5),
+            }).pipe(Effect.orDie);
+            return HttpClientResponse.fromWeb(request, Response.json(json));
+          }),
+        );
+        const work = yield* watchHubProxySnapshot(() =>
+          Ref.get(requests).pipe(
+            Effect.flatMap((count) =>
+              Deferred.succeed(count === 1 ? firstHydrated : secondHydrated, undefined),
+            ),
+            Effect.as(true),
+          ),
+        ).pipe(
+          Effect.provideService(EnvironmentSupervisor, supervisor),
+          Effect.provideService(EnvironmentRegistry, registry),
+          Effect.provideService(HubProxyAuthSource, {
+            resolve: () => Effect.succeed({ httpBaseUrl: "https://hub.test", authorization: null }),
+          }),
+          Effect.provideService(HttpClient.HttpClient, client),
+          Effect.forkScoped,
+        );
+        yield* Deferred.await(firstHydrated);
+        yield* SubscriptionRef.set(nodeState, {
+          ...AVAILABLE_CONNECTION_STATE,
+          phase: "connecting" as const,
+          stage: "opening" as const,
+        });
+        yield* SubscriptionRef.set(nodeState, {
+          ...AVAILABLE_CONNECTION_STATE,
+          phase: "connecting" as const,
+          stage: "synchronizing" as const,
+        });
+        // A real phase change proves the earlier stage changes were already observed and skipped.
+        yield* SubscriptionRef.set(nodeState, {
+          ...AVAILABLE_CONNECTION_STATE,
+          phase: "backoff" as const,
+        });
+        yield* Deferred.await(secondHydrated);
+        expect(yield* Ref.get(requests)).toBe(2);
+        yield* Fiber.interrupt(work);
+      }).pipe(Effect.scoped),
   );
 
   it("exposes age only for metadata belonging to the displayed sequence", () => {

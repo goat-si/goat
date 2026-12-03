@@ -129,6 +129,7 @@ export const makeTestRelay = Effect.fnUntraced(function* (
   const shellReads: ThreadId[] = [];
   const catchUp = { shellSnapshotReads: 0 };
   const threads = ThreadManagementService.ThreadManagementService.of({
+    listMcpThreadPage: () => Effect.die("unused listMcpThreadPage"),
     getLaunchedPendingQuestions: () => Effect.die("Unused launched question query"),
     assertReviewTaskSendAllowed: unused,
     getThreadNewestRun: unused,
@@ -160,6 +161,7 @@ export const makeTestRelay = Effect.fnUntraced(function* (
     listAppOwnedChildThreadIds: unused,
     countThreads: unused,
     listLaunchEdges: unused,
+    listActiveShellIndex: unused,
     listOlderSettledThreads: unused,
     readShellSnapshot: unused,
     ensureLegacyTranscript: unused,
@@ -225,9 +227,13 @@ export const makeTestRelay = Effect.fnUntraced(function* (
         authorization: new Headers(init?.headers).get("authorization"),
         state: payload.state,
       });
-      return Promise.resolve(
-        options.respond?.(publications.length) ?? Response.json({ ok: true, deliveries: [] }),
-      );
+      try {
+        return Promise.resolve(
+          options.respond?.(publications.length) ?? Response.json({ ok: true, deliveries: [] }),
+        );
+      } catch (error) {
+        return Promise.reject(error);
+      }
     },
     { preconnect: () => {} },
   );

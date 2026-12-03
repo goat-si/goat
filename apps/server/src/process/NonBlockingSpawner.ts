@@ -59,7 +59,17 @@ const check = (directory: string, path: string, mode: number) =>
           releaseCheck(directory);
           resume(Effect.succeed(error));
         };
-        void NodeFSP.access(path, mode).then(() => finish(), finish);
+        void NodeFSP.access(path, mode)
+          .then(async () => {
+            // X_OK passes on a searchable directory, which Linux execve refuses with EACCES.
+            if (mode === NodeFS.constants.X_OK && (await NodeFSP.stat(path)).isDirectory()) {
+              return Object.assign(new Error(`access '${path}'`), {
+                code: "EACCES",
+              }) as NodeJS.ErrnoException;
+            }
+            return undefined;
+          })
+          .then(finish, finish);
       };
       if (startedAt === undefined && active.size < CHECK_LIMIT) return start();
       if (
@@ -128,8 +138,8 @@ const cwdFailure = (cwd: string, cause: NodeJS.ErrnoException) =>
 
 /**
  * Fails as a native spawn does when the command is missing or not executable: callers read
- * that error to tell a CLI that is not installed from one that failed. execvp reports EACCES
- * when a candidate exists but cannot be run, and ENOENT otherwise.
+ * that error to tell a CLI that is not installed from one that failed. When PATH is exhausted,
+ * execvp reports EACCES if any candidate was denied, or the last lookup error otherwise.
  */
 const findExecutable = Effect.fnUntraced(function* (
   command: ChildProcess.StandardCommand,
@@ -143,18 +153,25 @@ const findExecutable = Effect.fnUntraced(function* (
     : (childPath(command.options) ?? DEFAULT_PATH)
         .split(":")
         .map((entry) => `${fromCwd(entry || ".")}/${command.command}`);
-  let denied = false;
+  let failure: "ENOENT" | "EACCES" | "ENOTDIR" = "ENOENT";
   for (const candidate of candidates) {
     const error = yield* check(
       candidate.slice(0, candidate.lastIndexOf("/")) || "/",
       candidate,
       NodeFS.constants.X_OK,
     );
+    const code = error?.code;
     // Any other errno is left for `env` to report through its exit code.
-    if (error === undefined || (error.code !== "ENOENT" && error.code !== "EACCES")) return;
-    denied ||= error.code === "EACCES";
+    if (code !== "ENOENT" && code !== "EACCES" && code !== "ENOTDIR") return;
+    if (failure !== "EACCES") failure = code;
   }
-  return yield* spawnFailure(command, denied ? "EACCES" : "ENOENT");
+  if (failure === "ENOTDIR") {
+    // Node throws synchronously here, and callers recognize ENOTDIR on the defect itself.
+    return yield* Effect.die(
+      Object.assign(new Error("spawn ENOTDIR"), { errno: -20, code: "ENOTDIR", syscall: "spawn" }),
+    );
+  }
+  return yield* spawnFailure(command, failure);
 });
 
 const make = Effect.gen(function* () {
@@ -167,7 +184,14 @@ const make = Effect.gen(function* () {
   const prepareStandard = Effect.fnUntraced(function* (input: ChildProcess.StandardCommand) {
     const { cwd: givenCwd, shell, ...options } = input.options;
     // Effect rejects a shell command with arguments, and a NUL, itself.
-    if ((shell && input.args.length > 0) || input.command.includes("\0")) return input;
+    if (
+      (shell && input.args.length > 0) ||
+      [input.command, ...input.args].some((arg) =>
+        (Redacted.isRedacted(arg) ? Redacted.value(arg) : arg).includes("\0"),
+      )
+    ) {
+      return input;
+    }
     // Node's shell mode on Unix, spelled out so the trampoline can run it.
     const command = shell
       ? ChildProcess.make(typeof shell === "string" ? shell : "/bin/sh", ["-c", input.command])

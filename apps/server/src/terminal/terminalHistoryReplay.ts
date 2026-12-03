@@ -83,8 +83,22 @@ function shouldStripDcsSequence(content: string): boolean {
   return /^[01]?[$+][qr]/.test(content);
 }
 
+const LONE_SHORT_RGB_SETTER =
+  /^\d+;rgb:(?![\da-f]{4}\/[\da-f]{4}\/[\da-f]{4}$)[\da-f]{1,4}\/[\da-f]{1,4}\/[\da-f]{1,4}$/i;
+
 function shouldStripOscSequence(content: string): boolean {
-  return /^(10|11|12);(?:\?|rgb:)/.test(content);
+  return /^(10|11|12);(?:\?|rgb:)/.test(content) && !LONE_SHORT_RGB_SETTER.test(content);
+}
+
+function isOscPaletteQuery(content: string): boolean {
+  if (!/^[\0-\x1f]*4/.test(content) || !content.includes("?")) return false;
+  const [code, ...pairs] = content
+    .replace(/[\0-\x1f]+/g, "")
+    .split(";")
+    .filter((field) => field !== "");
+  return (
+    code === "4" && pairs.length > 1 && pairs.every((field, at) => at % 2 === 0 || field === "?")
+  );
 }
 
 function stripStringTerminator(value: string): string {
@@ -206,6 +220,16 @@ export const MAX_PENDING_HISTORY_ESCAPE_SEQUENCE_LENGTH = 4 * 1024;
 // Held while the rest of a sequence past the cap is swallowed: this marker, the sequence's kind,
 // and at most one code unit split across chunks. A held unfinished sequence always starts with ESC.
 const SWALLOWING = "swallowing:";
+
+export function unfinishedSequenceReplay(pending: string): string {
+  if (pending.startsWith(SWALLOWING)) {
+    const kind = pending.charAt(SWALLOWING.length);
+    const tail = pending.slice(SWALLOWING.length + 1);
+    return "\u001b" + (kind === "E" ? "" : kind) + tail;
+  }
+  if (pending.length <= 4_096) return pending;
+  return pending.slice(0, 2) + carriedUnit(pending);
+}
 
 function swallowedKind(sequence: string): string {
   const introducer = sequence.charAt(1);
@@ -401,6 +425,15 @@ function sanitizeChunk(
         const content = stripStringTerminator(
           prefix.slice(2) + input.slice(contentStart, c1?.index ?? end),
         );
+        if (
+          nextCodePoint === 0x5d &&
+          isOscPaletteQuery(content) &&
+          /[\x07\x18\x1a]$|\x1b\\$/.test(input.slice(index, end))
+        ) {
+          append("\u001b\\");
+          index = end;
+          continue;
+        }
         const strip =
           (nextCodePoint === 0x5d && shouldStripOscSequence(content)) ||
           (nextCodePoint === 0x50 && shouldStripDcsSequence(content));

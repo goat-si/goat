@@ -86,8 +86,12 @@ function fixture() {
     },
   } as unknown as DesktopBridge;
   const document = () => decode(raw);
-  const credential = () =>
-    document().credentials.find((value) => value.connectionId === connectionId)?.credential;
+  const credential = () => {
+    const found = document().credentials.find(
+      (value) => value.connectionId === connectionId,
+    )?.credential;
+    return found?._tag === "BearerConnectionCredential" ? found : undefined;
+  };
   const register = Effect.gen(function* () {
     const registration = yield* ConnectionOnboarding.prepareSshRegistration({ target }).pipe(
       Effect.provideService(ClientCapabilities.SshEnvironmentGateway, {

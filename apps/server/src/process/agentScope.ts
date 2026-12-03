@@ -46,9 +46,9 @@ const GiB = 1024 ** 3;
  * working. Small machines still give agents at least half of RAM before
  * throttling and three quarters before a kill.
  */
-function agentSliceMemoryLimits(totalBytes: number) {
+function agentSliceMemoryLimits(totalBytes: number, hasSwap: boolean) {
   return {
-    high: Math.max(totalBytes - 6 * GiB, Math.floor(totalBytes / 2)),
+    high: hasSwap ? Math.max(totalBytes - 6 * GiB, Math.floor(totalBytes / 2)) : "infinity",
     max: Math.max(totalBytes - 4 * GiB, Math.floor(totalBytes * 0.75)),
   };
 }
@@ -126,6 +126,11 @@ export const make = Effect.gen(function* () {
       Effect.provideService(Path.Path, path),
       Effect.provideService(HostProcess.Platform, platform),
     );
+
+  // Termux and similar hosts have no /bin/sh, only an `sh` on PATH.
+  const shell = (yield* fileSystem.exists("/bin/sh").pipe(Effect.orElseSucceed(() => false)))
+    ? "/bin/sh"
+    : ((yield* resolve("sh", hostEnvironment)) ?? "/bin/sh");
 
   const run = (command: string, args: ReadonlyArray<string>) =>
     runner.run({ command, args, timeout: "5 seconds" }).pipe(Effect.option);
@@ -211,19 +216,25 @@ export const make = Effect.gen(function* () {
         return false;
       });
       let appliedTotal: number | undefined;
+      let appliedSwap: boolean | undefined;
       const limitsLock = yield* Semaphore.make(1);
       const applyMemoryLimits = limitsLock.withPermits(1)(
         Effect.gen(function* () {
           const total = NodeOS.totalmem();
-          const limits = agentSliceMemoryLimits(total);
+          const hasSwap = yield* fileSystem.readFileString("/proc/meminfo").pipe(
+            Effect.map((text) => /^SwapTotal:\s*0 kB$/m.exec(text) === null),
+            Effect.orElseSucceed(() => true),
+          );
+          const limits = agentSliceMemoryLimits(total, hasSwap);
           if (
-            appliedTotal !== total &&
+            (appliedTotal !== total || appliedSwap !== hasSwap) &&
             (yield* setProperties(AGENT_SLICE, [
               `MemoryHigh=${limits.high}`,
               `MemoryMax=${limits.max}`,
             ]))
           ) {
             appliedTotal = total;
+            appliedSwap = hasSwap;
           }
           return limits;
         }),
@@ -436,7 +447,7 @@ export const make = Effect.gen(function* () {
       const resolved = yield* resolve(command, env ?? hostEnvironment);
       if (resolved === null) return { command, args };
       const scope = yield* systemd;
-      if (scope === undefined) return agentScopeCommand({ command: resolved, args });
+      if (scope === undefined) return agentScopeCommand({ command: resolved, args, shell });
       yield* scope.applyMemoryLimits;
       const unit = `goat-${name}-${NodeCrypto.randomUUID().slice(0, 8)}.scope`;
       // A continuing shared scope cannot attribute a tool's OOM to one thread.
@@ -460,7 +471,15 @@ export const make = Effect.gen(function* () {
           ...(owned ? [] : ["--collect"]),
         ],
       };
-      return { ...agentScopeCommand({ command: resolved, args, scope: systemdScope }), unit };
+      // systemd-run does not search the caller's cwd, so anchor a relative path to it. Keep ".."
+      // as spelled: collapsing it would skip a symlinked parent directory.
+      const executable = path.isAbsolute(resolved)
+        ? resolved
+        : `${process.cwd()}${path.sep}${resolved}`;
+      return {
+        ...agentScopeCommand({ command: executable, args, scope: systemdScope, shell }),
+        unit,
+      };
     }),
     oomKilled,
     stop,

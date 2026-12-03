@@ -4,7 +4,7 @@ import { installPermissionUpdateNotice } from "./features/connection/permissionU
 import * as Linking from "expo-linking";
 import * as SplashScreen from "expo-splash-screen";
 import { requireNativeModule } from "expo";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Platform, StatusBar } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
@@ -15,17 +15,15 @@ import {
   getStateFromPath,
 } from "@react-navigation/native";
 
-import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { useAtomValue } from "@effect/atom-react";
 import { ProjectChipIconRasterizer } from "./native/ProjectChipIconImages";
 import { ThreadArrangementHost } from "./features/threads/ThreadArrangementSheet";
 import * as Dialog from "./components/ui/Dialog";
-import { CloudAuthProvider, installCloudAccountService } from "./features/cloud/CloudAuthProvider";
+import { installCloudAccountService } from "./features/cloud/CloudAuthProvider";
 import { prepareNativeShowcaseCapture } from "./features/showcase/nativeShowcaseScene";
 import { IncomingShareProvider } from "./features/sharing/IncomingShareProvider";
-import {
-  AppearancePreferencesProvider,
-  useAppearancePreferences,
-} from "./features/settings/appearance/AppearancePreferencesProvider";
+import { useAppearancePreferences } from "./features/settings/appearance/AppearancePreferencesProvider";
+import { AppProviders } from "./AppProviders";
 import { RootStack } from "./Stack";
 import { appAtomRegistry } from "./state/atom-registry";
 import { installKeptSummaryPersistence } from "./features/goat-bot/keptPerComputerStore";
@@ -130,9 +128,9 @@ disposeOnFoundationReplace(typeof module === "undefined" ? undefined : module.ho
 
 // Cached shells are local reads that end in a fraction of this time; the limit keeps a failed
 // read, or a list that does not lay out, from holding the splash screen.
-const SPLASH_WAIT_MS = 1_500;
+const SPLASH_WAIT_MS = 350;
 
-function SplashScreenCoordinator() {
+function SplashScreenCoordinatorActive({ onHidden }: { readonly onHidden: () => void }) {
   const { isReady } = useAppearancePreferences();
   const shellCachesRead = useAtomValue(shellCachesReadAtom);
   const homeRowsPending = useLaunchSplashHomeRowsPending();
@@ -158,9 +156,17 @@ function SplashScreenCoordinator() {
     hidden.current = true;
     settleLaunchSplashHomeRows();
     void SplashScreen.hide();
-  }, [isReady, shellCachesRead, homeRowsPending, waitEnded]);
+    onHidden();
+  }, [isReady, shellCachesRead, homeRowsPending, waitEnded, onHidden]);
 
   return null;
+}
+
+function SplashScreenCoordinator() {
+  const [done, setDone] = useState(false);
+  const handleHidden = useCallback(() => setDone(true), []);
+  // Unmount once the splash hides so shellCachesReadAtom drops its per-environment shell subscriptions.
+  return done ? null : <SplashScreenCoordinatorActive onHidden={handleHidden} />;
 }
 
 export default function App() {
@@ -169,7 +175,7 @@ export default function App() {
     () =>
       subscribeComposerDraftModelReconciliation({
         registry: appAtomRegistry,
-        threadShellAtom: environmentThreadShells.threadShellAtom,
+        threadShellAtom: environmentThreadShells.quietThreadShellAtom,
         threadRefsAtom: environmentThreadShells.threadRefsAtom,
         shellStateAtom: environmentShell.stateAtom,
         pendingThreadIdsAtom: threadEnvironment.pendingThreadIdsAtom,
@@ -178,14 +184,20 @@ export default function App() {
   );
 
   return (
-    <RegistryContext.Provider value={appAtomRegistry}>
-      <CloudAuthProvider>
-        <AppearancePreferencesProvider>
-          <AppContent />
-        </AppearancePreferencesProvider>
-      </CloudAuthProvider>
-    </RegistryContext.Provider>
+    <AppProviders>
+      <AppContent />
+    </AppProviders>
   );
+}
+
+function DeferredSubscriptionUsageCoordinator() {
+  const [mounted, setMounted] = useState(false);
+  // oxlint-disable-next-line goat/react-effect-budget -- defer widget quota sync past first paint so Frame 0 stays unblocked
+  useEffect(() => {
+    const timer = setTimeout(() => setMounted(true), 250);
+    return () => clearTimeout(timer);
+  }, []);
+  return mounted ? <SubscriptionUsageCoordinator /> : null;
 }
 
 function AppContent() {
@@ -203,7 +215,7 @@ function AppContent() {
   return (
     <>
       <SplashScreenCoordinator />
-      <SubscriptionUsageCoordinator />
+      <DeferredSubscriptionUsageCoordinator />
       <GestureHandlerRootView className="flex-1">
         <KeyboardProvider statusBarTranslucent>
           <SafeAreaProvider>

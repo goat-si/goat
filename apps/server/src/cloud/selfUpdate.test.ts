@@ -32,6 +32,7 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as RuntimeAdmission from "../runtimeAdmission.ts";
 import * as ServerSelfUpdate from "./selfUpdate.ts";
 import * as ServiceLauncherClient from "./serviceLauncherClient.ts";
+import * as SshRuntimeAutoUpdate from "./sshRuntimeAutoUpdate.ts";
 import { SERVICE_LAUNCHER_PROTOCOL } from "./serviceProtocol.ts";
 
 const encodeUpdateError = Schema.encodeSync(ServerSelfUpdateError);
@@ -51,6 +52,7 @@ interface HarnessOptions {
   readonly httpClient?: HttpClient.HttpClient;
   readonly requestUpdate?: ServiceLauncherClient.ServiceLauncherClient["Service"]["requestUpdate"];
   readonly desktopAppUpdate?: DesktopAppUpdate.DesktopAppUpdate["Service"];
+  readonly sshRuntime?: SshRuntimeAutoUpdate.SshRuntimeAutoUpdate["Service"];
 }
 
 const FAKE_LAUNCHER_PID = 4242;
@@ -202,6 +204,9 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
     Effect.provideService(HostProcess.Platform, "linux"),
     Effect.provideService(HostProcess.Architecture, "x64"),
     Effect.provide(ServerConfig.layer({ ...config, mode: options.mode ?? "web" })),
+    options.sshRuntime === undefined
+      ? (effect) => effect
+      : Effect.provideService(SshRuntimeAutoUpdate.SshRuntimeAutoUpdate, options.sshRuntime),
   );
   return {
     selfUpdate,
@@ -434,6 +439,91 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server self upda
       }),
   );
 
+  it.effect(
+    "stages an owned SSH-managed runtime via SshRuntimeAutoUpdate.prepare and coalesces concurrent same-version prepares",
+    () =>
+      Effect.gen(function* () {
+        const entered = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const preparedVersions: string[] = [];
+        const h = yield* makeHarness({
+          managed: false,
+          sshRuntime: SshRuntimeAutoUpdate.SshRuntimeAutoUpdate.of({
+            supported: true,
+            owned: Effect.succeed(true),
+            replacedInto: Effect.undefined,
+            isUpdating: Effect.succeed(false),
+            failedTarget: Effect.undefined,
+            prepare: (targetVersion) =>
+              Effect.sync(() => {
+                preparedVersions.push(targetVersion);
+              }).pipe(
+                Effect.andThen(Deferred.succeed(entered, undefined)),
+                Effect.andThen(Deferred.await(release)),
+              ),
+            activate: () => Effect.die("unexpected activate"),
+            clearPending: Effect.void,
+            admitDrain: () => Effect.succeed(true),
+          }),
+        });
+
+        const first = yield* Effect.forkChild(
+          h.selfUpdate.update({ targetVersion: "1.1.0", stageOnly: true }),
+          { startImmediately: true },
+        );
+        yield* Deferred.await(entered);
+        expect(yield* h.selfUpdate.isUpdating).toBe(true);
+
+        const second = yield* Effect.forkChild(
+          h.selfUpdate.update({ targetVersion: "1.1.0", stageOnly: true }),
+          { startImmediately: true },
+        );
+        expect(
+          (yield* h.selfUpdate
+            .update({ targetVersion: "1.2.0", stageOnly: true })
+            .pipe(Effect.flip)).reason,
+        ).toContain("already in progress");
+
+        yield* Deferred.succeed(release, undefined);
+        expect(yield* Fiber.join(first)).toEqual({ targetVersion: "1.1.0", method: "respawn" });
+        expect(yield* Fiber.join(second)).toEqual({ targetVersion: "1.1.0", method: "respawn" });
+        expect(preparedVersions).toEqual(["1.1.0"]);
+        expect(yield* h.selfUpdate.isUpdating).toBe(false);
+      }),
+  );
+
+  it.effect.each([
+    { label: "unsupported", supported: false, owned: true, version: "1.1.0" },
+    { label: "not owned", supported: true, owned: false, version: "1.1.0" },
+    { label: "non-exact version", supported: true, owned: true, version: "latest" },
+  ])("refuses stage-only on an SSH runtime when $label", ({ supported, owned, version }) =>
+    Effect.gen(function* () {
+      let called = false;
+      const h = yield* makeHarness({
+        managed: false,
+        sshRuntime: SshRuntimeAutoUpdate.SshRuntimeAutoUpdate.of({
+          supported,
+          owned: Effect.succeed(owned),
+          replacedInto: Effect.undefined,
+          isUpdating: Effect.succeed(false),
+          failedTarget: Effect.undefined,
+          prepare: () =>
+            Effect.sync(() => {
+              called = true;
+            }),
+          activate: () => Effect.die("unexpected activate"),
+          clearPending: Effect.void,
+          admitDrain: () => Effect.succeed(true),
+        }),
+      });
+      const error = yield* h.selfUpdate
+        .update({ targetVersion: version, stageOnly: true })
+        .pipe(Effect.flip);
+      expect(error.reason).toContain("Background preparation requires a launcher-managed server");
+      expect(called).toBe(false);
+    }),
+  );
+
   it.effect("refuses stage-only for a desktop-managed back end without preparing the app", () =>
     Effect.gen(function* () {
       const h = yield* makeHarness({ mode: "desktop" });
@@ -481,7 +571,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server self upda
       expect(
         (yield* h.selfUpdate.update({ targetVersion: "1.1.0" }).pipe(Effect.flip)).reason,
       ).toContain("already in progress");
-      expect((yield* h.selfUpdate.prepare("1.1.0").pipe(Effect.flip)).reason).toContain(
+      expect((yield* h.selfUpdate.prepare("1.1.1").pipe(Effect.flip)).reason).toContain(
         "already in progress",
       );
       yield* Deferred.succeed(release, undefined);

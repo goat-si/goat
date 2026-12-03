@@ -24,8 +24,11 @@ import type * as DateTime from "effect/DateTime";
 import type * as Deferred from "effect/Deferred";
 import type * as Effect from "effect/Effect";
 import type * as Fiber from "effect/Fiber";
+import type * as Semaphore from "effect/Semaphore";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import type { AcpToolCallState } from "./runtimeModel.ts";
+import type { PromptOutcomeCheck } from "./retiredPromptOutcome.ts";
+import type { AcpSubagentTranscriptEntry } from "./subagentTranscript.ts";
 
 export interface ActiveTextSegment {
   readonly nativeItemId: string;
@@ -36,6 +39,16 @@ export interface ActiveTextSegment {
   emitted: boolean;
   // Text changed since the last emission; a delayed flush is scheduled.
   dirty: boolean;
+  finalAnswer?: boolean;
+}
+
+export function recordClosingAssistantSegment(
+  closing: Array<ActiveTextSegment>,
+  segment: ActiveTextSegment,
+): void {
+  const reopened = closing.findIndex((closed) => closed.nativeItemId === segment.nativeItemId);
+  if (reopened !== -1) closing.splice(reopened, 1);
+  closing.push(segment);
 }
 
 export interface ActiveTextStream {
@@ -66,6 +79,8 @@ export interface ActiveAcpTurn {
   consumedPromptMessageId?: string;
   readonly user: ActiveTextStream;
   readonly assistant: ActiveTextStream;
+  /** Assistant segments closed since the last tool call: the replies that end the turn. */
+  readonly closingAssistantSegments: Array<ActiveTextSegment>;
   backgroundReportMessage?: { messageId: string | null; text: string } | undefined;
   readonly reasoning: ActiveTextStream;
   providerRetry?:
@@ -127,10 +142,15 @@ export interface ActiveAcpTurn {
   outcomeResumed: boolean;
   promptUsage: EffectAcpSchema.Usage | undefined;
   backgroundFinalizeGeneration: number;
+  heldPromptIdleGeneration: number;
   replyOpen: boolean;
   lastProgressAt: number;
   inactivityWatchdog: Fiber.Fiber<void> | undefined;
-  readonly promptDispatched: Deferred.Deferred<void>;
+  inactivityOutcomeCheck: PromptOutcomeCheck | undefined;
+  /** The outcome check of the turn's first prompt, which later prompt-steers build on. */
+  turnOutcomeCheck: PromptOutcomeCheck | undefined;
+  /** Opens on the first dispatch of the current unsettled prompt or its replacement. */
+  promptDispatched: Deferred.Deferred<void, never>;
   confirmMemory?: Effect.Effect<void>;
   /** Frees the runtime for the next prompt while the agent still holds this one's response. */
   foregroundIdle: Deferred.Deferred<void>;
@@ -146,6 +166,7 @@ export type AcpRuntimeTeardownState =
 
 export interface ActiveAcpSubagent {
   task: OrchestrationV2Subagent;
+  readonly rootSessionId: string;
   readonly childThreadId: ThreadId;
   readonly childRootNodeId: OrchestrationV2ExecutionNode["id"];
   readonly turnItemId: OrchestrationV2TurnItem["id"];
@@ -165,6 +186,15 @@ export interface ActiveAcpSubagent {
   // ACP has no interrupted tool status; keep forced interruption across late updates.
   readonly interruptedToolIds: Set<string>;
   readonly toolSessionIds: Map<string, string>;
+  readonly transcriptEntryFingerprints: Map<string, string>;
+  readonly transcriptStartedAt: Map<string, DateTime.Utc>;
+  readonly transcriptOpenEntries: Map<string, AcpSubagentTranscriptEntry>;
+  readonly lastTranscriptEntryKinds: Map<string, AcpSubagentTranscriptEntry["kind"]>;
+  readonly transcriptDrainPermit: Semaphore.Semaphore;
+  transcriptFollowerStop: Deferred.Deferred<void> | undefined;
+  transcriptFollowerStarted: boolean;
+  transcriptTrailingDrainStop: Deferred.Deferred<void> | undefined;
+  transcriptTrailingDrainStarted: boolean;
 }
 
 export interface AcpNativeChildSession {

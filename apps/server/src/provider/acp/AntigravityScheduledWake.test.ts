@@ -6,8 +6,8 @@ import {
 } from "./AntigravityProtocol.ts";
 
 it.each([
-  { title: "Run schedule", kind: "other", input: {}, expected: true },
-  { title: "Running schedule", kind: "other", input: {}, expected: true },
+  { title: "Run schedule", kind: "other", input: {}, expected: false },
+  { title: "Running schedule", kind: "other", input: {}, expected: false },
   { title: "Run list_dir", kind: "other", input: {}, expected: false },
   { title: "run", kind: "execute", input: {}, expected: true },
   { title: "run", kind: "execute", input: { IsDaemon: true }, expected: false },

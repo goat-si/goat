@@ -323,9 +323,14 @@ function ProjectScriptEditorForm({
   const captureKeybinding = (event: KeyboardEvent<HTMLInputElement>) => {
     if (!readEnvironmentScope(environmentId, editScope)) return;
     if (!readEnvironmentScope(environmentId, AuthSettingsWriteScope)) return;
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Tab") return;
+    const hasModifier = event.shiftKey || event.altKey || event.ctrlKey || event.metaKey;
+    // Leave bare Escape unhandled so it keeps dismissing the dialog.
+    if (event.key === "Escape" && !hasModifier) return;
     event.preventDefault();
-    if (event.key === "Backspace" || event.key === "Delete") {
+    event.stopPropagation();
+    if ((event.key === "Backspace" || event.key === "Delete") && !hasModifier) {
       setKeybinding("");
       return;
     }
@@ -488,6 +493,7 @@ function ProjectScriptEditorForm({
             <div className="space-y-1.5">
               <Label htmlFor="script-keybinding">{gt("Keybinding")}</Label>
               <Input
+                data-keybinding-capture=""
                 disabled={!canWriteSettings}
                 id="script-keybinding"
                 placeholder={gt("Press shortcut")}
@@ -506,6 +512,7 @@ function ProjectScriptEditorForm({
               <Label htmlFor="script-command">{gt("Command")}</Label>
               <Textarea
                 id="script-command"
+                data-script-command-input
                 placeholder="bun test"
                 value={command}
                 onChange={(event) => setCommand(event.target.value)}

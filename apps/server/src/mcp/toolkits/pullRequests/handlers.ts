@@ -23,7 +23,10 @@ import {
   type ResolvedTarget,
 } from "../../../pullRequest/pullRequestTarget.ts";
 import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequestReviewGuideService.ts";
-import { pullRequestSyncKey } from "../../../pullRequest/pullRequestSyncKey.ts";
+import {
+  ownPullRequestRepositories,
+  pullRequestSyncKey,
+} from "../../../pullRequest/pullRequestSyncKey.ts";
 import { sourceControlDefinitions } from "../../../sourceControl/sourceControlDefinitions.ts";
 import {
   normalizeThreadPullRequestKey,
@@ -99,7 +102,13 @@ export function listThreadPullRequests(
 ): ListThreadPullRequestsResult {
   const chains = resolveThreadPullRequestChains(thread.pullRequests ?? []);
   const after = visibleThreadPullRequests(thread.pullRequests ?? [])
-    .filter((link) => states === undefined || states.includes(link.snapshot?.state ?? "open"))
+    // An empty list is no filter: clients that fill every optional field send `[]`.
+    .filter(
+      (link) =>
+        states === undefined ||
+        states.length === 0 ||
+        states.includes(link.snapshot?.state ?? "open"),
+    )
     .map((link) => ({ link, position: pullRequestListPosition(link) }))
     .filter(({ position }) => cursor === undefined || position > cursor)
     .toSorted((left, right) => (left.position < right.position ? -1 : 1));
@@ -143,12 +152,11 @@ function projectForPullRequest(
       { projectId: project.id, host: target.host, repository: target.repository, number: 1 },
       project.repositoryIdentity ?? undefined,
     );
-    const projectKey = repositoryKeyOf(project);
     return (
       own !== null &&
-      projectKey !== null &&
-      own.host === projectKey.host &&
-      own.repository === projectKey.repository
+      ownPullRequestRepositories(project.repositoryIdentity).some(
+        ({ key }) => own.host === key.host && own.repository === key.repository,
+      )
     );
   };
   if (preferred !== undefined && matches(preferred)) return preferred;
@@ -203,10 +211,9 @@ const make = Effect.gen(function* () {
     thread: OrchestrationV2ThreadShell,
     Failure: typeof PullRequestLinkFailedError | typeof PullRequestUnlinkFailedError,
   ) =>
-    projects.getShell(thread.projectId).pipe(
-      Effect.map(Option.getOrUndefined),
-      Effect.mapError((cause) => new Failure({ cause })),
-    );
+    pullRequests
+      .addressedProject(thread.projectId)
+      .pipe(Effect.mapError((cause) => new Failure({ cause })));
 
   const dispatchFailure =
     (Failure: typeof PullRequestLinkFailedError | typeof PullRequestUnlinkFailedError) =>
@@ -226,6 +233,14 @@ const make = Effect.gen(function* () {
     const threadId = input.threadId ?? scope.thread?.threadId;
     if (threadId === undefined) return yield* new PullRequestThreadRequiredError();
     return yield* watches.setWatching({ threadId, target: input, watching }).pipe(
+      Effect.map((result) =>
+        result.checksState === "passing"
+          ? {
+              ...result,
+              next: "Checks already pass on this head, so no wake will come for them. Act on that now; the watch still wakes you on later changes.",
+            }
+          : result,
+      ),
       Effect.catchTags({
         PullRequestWatchThreadNotFoundError: (error) =>
           threadNotFound(engine, scope, error.threadId, error.message),
@@ -247,7 +262,12 @@ const make = Effect.gen(function* () {
     const known = yield* projects
       .listShells()
       .pipe(Effect.mapError((cause) => new PullRequestListFailedError({ cause })));
-    const callerProject = known.find((project) => project.id === callerThread?.projectId);
+    const callerProject =
+      callerThread === undefined
+        ? undefined
+        : yield* pullRequests
+            .addressedProject(callerThread.projectId)
+            .pipe(Effect.mapError((cause) => new PullRequestListFailedError({ cause })));
     // A pull request named by repository builds its URL through the project that holds it, which
     // need not be the caller's. Without a host, that is the one project whose remote matches.
     // Whether host names the project's repository host, under any spelling the normalizer folds
@@ -296,7 +316,12 @@ const make = Effect.gen(function* () {
       const [key] = keys.values();
       if (first === undefined || key === undefined) return { input, project: callerProject };
       const holder =
-        callerProject !== undefined && holders.includes(callerProject) ? callerProject : first;
+        callerProject !== undefined && holders.some((holder) => holder.id === callerProject.id)
+          ? callerProject
+          : yield* pullRequests.addressedProject(first.id).pipe(
+              Effect.mapError((cause) => new PullRequestListFailedError({ cause })),
+              Effect.map((project) => project ?? first),
+            );
       // The holder's own host and full path, so a short Azure DevOps name builds its
       // org/project/_git URL.
       return { input: { ...input, host: key.host, repository: key.repository }, project: holder };

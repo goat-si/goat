@@ -57,7 +57,7 @@ import {
 } from "@goat/client-runtime/providerSkills";
 import { useAtomRefresh } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigation } from "@react-navigation/native";
 
 import type { ComposerEditorSelection } from "../../components/ComposerEditor";
@@ -70,7 +70,7 @@ import {
   useThreadSearch,
 } from "../../state/queries";
 import type { ComposerCommandItem } from "./ComposerCommandPopover";
-import { matchesSlashSkillQuery } from "./composerSlashSkillSearch";
+import { scoreSlashSkillQuery } from "./composerSlashSkillSearch";
 import { useComposerCapabilityContext } from "./useComposerCapabilityContext";
 import { buildComposerModelItems } from "./composerModelMentions";
 import { formatComposerModelMention } from "@goat/client-runtime/composer-model-mentions";
@@ -278,7 +278,7 @@ export function useComposerCommandMenu({
   /** The composer's thread, with the draft's unsent settings such as plan mode applied. */
   readonly thread?:
     | (Pick<EnvironmentThreadShell, "id" | "projectId" | "pullRequests" | "interactionMode"> &
-        Partial<Pick<EnvironmentThreadShell, "sideChatOf" | "lineage">>)
+        Partial<Pick<EnvironmentThreadShell, "sideChatOf" | "lineage" | "source">>)
     | null;
   readonly projectCwd: string | null;
   readonly pullRequestProjectId?: ProjectId | null;
@@ -347,25 +347,6 @@ export function useComposerCommandMenu({
       projectId: thread?.projectId,
     },
   );
-  const selectedProviderInstanceId = selectedProviderStatus?.instanceId;
-  const refreshWorkspaceSnapshot = useAtomRefresh(
-    environmentId && projectCwd && selectedProviderInstanceId
-      ? providerWorkspaceSnapshotRefresh({
-          environmentId,
-          instanceId: selectedProviderInstanceId,
-          cwd: projectCwd,
-        })
-      : idleWorkspaceSnapshotRefreshAtom,
-  );
-  // Every draft change rechecks a stale snapshot, including drafts written by
-  // another surface (a prompt link) that never move the editor selection.
-  useEffect(() => {
-    refreshWorkspaceSnapshot();
-  }, [
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Draft changes are the recheck signal.
-    draftMessage,
-    refreshWorkspaceSnapshot,
-  ]);
   const onSelectionChange = (nextSelection: ComposerEditorSelection) => {
     setSelection(nextSelection);
   };
@@ -376,7 +357,28 @@ export function useComposerCommandMenu({
     }
     return detectComposerTrigger(draftMessage, selection.end);
   })();
+  const selectedProviderInstanceId = selectedProviderStatus?.instanceId;
+  const refreshWorkspaceSnapshot = useAtomRefresh(
+    environmentId && projectCwd && selectedProviderInstanceId
+      ? providerWorkspaceSnapshotRefresh({
+          environmentId,
+          instanceId: selectedProviderInstanceId,
+          cwd: projectCwd,
+        })
+      : idleWorkspaceSnapshotRefreshAtom,
+  );
+  // Recheck the workspace snapshot on mount / target change and when a command trigger opens,
+  // avoiding a refresh on every ordinary draft keystroke.
+  const lastRefreshedSnapshotRef = useRef<typeof refreshWorkspaceSnapshot | null>(null);
+  const triggerKind = trigger?.kind ?? null;
+  useEffect(() => {
+    const targetChanged = lastRefreshedSnapshotRef.current !== refreshWorkspaceSnapshot;
+    lastRefreshedSnapshotRef.current = refreshWorkspaceSnapshot;
+    if (!targetChanged && triggerKind === null) return;
+    refreshWorkspaceSnapshot();
+  }, [refreshWorkspaceSnapshot, triggerKind]);
   const currentShell = threadShells.find((shell) => shell.id === currentThreadId);
+  const currentThreadSource = thread?.source ?? currentShell?.source;
   const verifiedThreadHosts = useThreadContextHosts(environmentId);
   const capabilityContext = useComposerCapabilityContext({
     environmentId,
@@ -384,7 +386,7 @@ export function useComposerCommandMenu({
     turn: {
       interactionMode: thread?.interactionMode ?? "default",
       providerDrivers: selectedProviderStatus === null ? [] : [selectedProviderStatus.driver],
-      mayRunUnattended: composerThreadMayRunUnattended(currentThreadId, currentShell?.source),
+      mayRunUnattended: composerThreadMayRunUnattended(currentThreadId, currentThreadSource),
     },
   });
   // The host's running apps for `@Finder` entries, asked for only while the @ list is open.
@@ -470,8 +472,12 @@ export function useComposerCommandMenu({
       });
 
       const skillItems = visibleSkills
-        .filter((skill) => matchesSlashSkillQuery(skill, q))
-        .map((skill) => ({
+        .flatMap((skill) => {
+          const score = scoreSlashSkillQuery(skill, q);
+          return score === null ? [] : [{ skill, score }];
+        })
+        .sort((left, right) => left.score - right.score)
+        .map(({ skill }) => ({
           id: `skill:${skill.name}`,
           type: "skill" as const,
           skill,
@@ -581,7 +587,7 @@ export function useComposerCommandMenu({
         ...matchComposerAppItems(trigger.query, capabilityContext, computerUseApps ?? []),
         ...threadItems,
         ...pathSearch.entries.map((entry) => {
-          const parts = entry.path.split("/");
+          const parts = entry.path.normalize("NFC").split("/");
           return {
             id: `path:${entry.path}`,
             type: "path" as const,

@@ -3,7 +3,11 @@ import type { InteractionUpdate, SDKUserMessage, ToolCall } from "@cursor/sdk";
 import * as HostProcess from "@goat/shared/HostProcess";
 import { cursorToolFailed } from "./toolPresentation.ts";
 import { makeTaskTextSnapshots } from "./taskTextSnapshots.ts";
-import { makeCursorTurnProjection, MAX_CURSOR_STREAMED_OUTPUT_CHARS } from "./turnProjection.ts";
+import {
+  makeCursorTurnProjection,
+  MAX_CURSOR_STREAMED_OUTPUT_CHARS,
+  streamedOutputTail,
+} from "./turnProjection.ts";
 import { makeCursorTaskProjection, makeTaskProjectionState } from "./taskProjection.ts";
 import {
   isOrchestrationV2WorkActive,
@@ -38,6 +42,7 @@ import * as McpProviderSessions from "@goat/provider-core/server/McpProviderSess
 import * as McpProviderSession from "@goat/provider-core/server/mcpSession";
 import { CursorTransportFailure } from "./transportFailure.ts";
 import {
+  cursorLoadsProjectConfig,
   cursorMcpServers,
   cursorSubagentsDisabled,
   makeCursorAgentOptions,
@@ -872,9 +877,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               shell.streamedOutput += chunk;
               // Trimming on every chunk would flatten and copy the whole tail each time.
               if (shell.streamedOutput.length > 2 * MAX_CURSOR_STREAMED_OUTPUT_CHARS) {
-                shell.streamedOutput = shell.streamedOutput.slice(
-                  -MAX_CURSOR_STREAMED_OUTPUT_CHARS,
-                );
+                shell.streamedOutput = streamedOutputTail(shell.streamedOutput);
               }
               yield* outputGate.offer(
                 events,
@@ -1072,10 +1075,15 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
           yield* Deferred.succeed(input.context.completed, undefined);
         });
 
-        const resolveWorkspaceMcpServers = (cwd: string | null) =>
-          cwd === null
+        const resolveWorkspaceMcpServers = (
+          runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+        ) => {
+          const { cwd } = runtimePolicy;
+          return cwd === null
             ? Effect.succeed({})
-            : cursorWorkspaceMcpServers(cwd, env).pipe(
+            : cursorWorkspaceMcpServers(cwd, env, {
+                includeProject: cursorLoadsProjectConfig(runtimePolicy, platform),
+              }).pipe(
                 Effect.provideService(FileSystem.FileSystem, fileSystem),
                 Effect.provideService(Path.Path, path),
                 Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
@@ -1087,6 +1095,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                   }).pipe(Effect.as({})),
                 ),
               );
+        };
 
         const openAgent = Effect.fnUntraced(function* (
           openInput: CursorAgentSdk.CursorAgentOpenTarget & {
@@ -1321,9 +1330,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             const mcpSession = yield* mcpSessions.read(turnInput.threadId);
             // A send-time set replaces the create-time set, so the workspace servers go only here and are
             // read again each turn from mcp.json and mcp-disabled.json; both merge with settingSources.
-            const workspaceMcpServers = yield* resolveWorkspaceMcpServers(
-              turnInput.runtimePolicy.cwd,
-            );
+            const workspaceMcpServers = yield* resolveWorkspaceMcpServers(turnInput.runtimePolicy);
             const mcpServers = { ...workspaceMcpServers, ...cursorMcpServers(mcpSession) };
             // Keep the correction owed by this turn across native active-run recovery.
             const memoryClaim = { claimed: memoryToolClaims.has(agent.nativeThreadId) };

@@ -213,3 +213,141 @@ it.effect("a held network status lookup cannot stall disconnect or offline handl
     expect(lookups).toBe(1);
   }),
 );
+
+it.effect(
+  "interrupts an in-flight replacement check immediately when the live probe answers over the wire",
+  () =>
+    Effect.gen(function* () {
+      const frames = yield* Ref.make(0);
+      const replacementStarted = yield* Deferred.make<void>();
+      const replacementInterrupted = yield* Deferred.make<void>();
+      const releaseLiveProbe = yield* Deferred.make<void>();
+      const h = yield* connected({
+        inboundFrames: Ref.get(frames),
+        probe: () =>
+          Deferred.await(releaseLiveProbe).pipe(Effect.andThen(Ref.update(frames, (n) => n + 1))),
+        openProbeSocket: Deferred.succeed(replacementStarted, undefined).pipe(
+          Effect.andThen(Effect.never),
+          Effect.onInterrupt(() => Deferred.succeed(replacementInterrupted, undefined)),
+        ),
+      });
+      yield* h.wake("application-active-long");
+      yield* Deferred.await(replacementStarted);
+      yield* Deferred.succeed(releaseLiveProbe, undefined);
+      yield* Deferred.await(replacementInterrupted);
+      expect(yield* Ref.get(h.sessionCount)).toBe(1);
+    }),
+);
+
+it.effect(
+  "aborts the replacement probe socket without sleeping when an inbound frame arrives during checkReplacement",
+  () =>
+    Effect.gen(function* () {
+      const frames = yield* Ref.make(0);
+      const probeStarted = yield* Deferred.make<void>();
+      const releaseProbe = yield* Deferred.make<void>();
+      const socketClosed = yield* Deferred.make<void>();
+      const h = yield* connected({
+        inboundFrames: Ref.get(frames),
+        probe: () => Effect.never,
+        openProbeSocket: Effect.acquireRelease(
+          Effect.succeed({
+            probe: Deferred.succeed(probeStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(releaseProbe)),
+            ),
+            drainIo: Effect.void,
+          }),
+          () => Deferred.succeed(socketClosed, undefined).pipe(Effect.asVoid),
+        ),
+      });
+      yield* h.wake("network-changed");
+      yield* Deferred.await(probeStarted);
+      yield* Ref.update(frames, (n) => n + 1);
+      yield* Deferred.succeed(releaseProbe, undefined);
+      // Closes immediately without waiting for the 5-second quiet window.
+      yield* Deferred.await(socketClosed);
+      expect(yield* Ref.get(h.sessionCount)).toBe(1);
+    }),
+);
+
+it.effect(
+  "triggers probe and replaces a silent socket when a request goes unanswered, while leaving idle sockets unprobed",
+  () =>
+    Effect.gen(function* () {
+      const awaiting = yield* Ref.make(false);
+      const probes = yield* Ref.make(0);
+      const probeSocketOpens = yield* Ref.make(0);
+      const h = yield* connected({
+        awaitingReply: Ref.get(awaiting),
+        probe: () => Ref.update(probes, (n) => n + 1).pipe(Effect.andThen(Effect.never)),
+        openProbeSocket: Ref.update(probeSocketOpens, (n) => n + 1).pipe(Effect.andThen(opened())),
+      });
+
+      // Idle socket (awaitingReply === false) must never be probed or replaced.
+      yield* TestClock.adjust("20 seconds");
+      expect(yield* Ref.get(probes)).toBe(0);
+      expect(yield* Ref.get(probeSocketOpens)).toBe(0);
+      expect(yield* Ref.get(h.sessionCount)).toBe(1);
+
+      // Once a request is awaiting a reply with zero inbound frames across two 3500ms ticks,
+      // RequestUnanswered fires, probing and replacing the silent socket.
+      yield* Ref.set(awaiting, true);
+      yield* TestClock.adjust("3500 millis");
+      expect(yield* Ref.get(probes)).toBe(0);
+      yield* TestClock.adjust("3500 millis");
+      expect(yield* Ref.get(probes)).toBe(1);
+      expect(yield* Ref.get(probeSocketOpens)).toBe(1);
+
+      // Replacement finishes after the 1500ms quiet window while old socket stays silent.
+      yield* TestClock.adjust("1500 millis");
+      expect(yield* Ref.get(h.sessionCount)).toBe(2);
+      expect(yield* Ref.get(h.releaseCount)).toBe(1);
+    }),
+);
+
+it.effect(
+  "keeps the socket when inbound frames arrive between unanswered-request check ticks",
+  () =>
+    Effect.gen(function* () {
+      const frames = yield* Ref.make(0);
+      const probes = yield* Ref.make(0);
+      const h = yield* connected({
+        awaitingReply: Effect.succeed(true),
+        inboundFrames: Ref.get(frames),
+        probe: () => Ref.update(probes, (n) => n + 1),
+        openProbeSocket: opened(),
+      });
+
+      yield* TestClock.adjust("3500 millis");
+      expect(yield* Ref.get(probes)).toBe(0);
+      yield* Ref.update(frames, (n) => n + 1);
+      yield* TestClock.adjust("3500 millis");
+      expect(yield* Ref.get(probes)).toBe(0);
+      expect(yield* Ref.get(h.sessionCount)).toBe(1);
+    }),
+);
+
+it.effect(
+  "scales the unanswered-request watchdog to a longer mobile pingInterval so slow RPCs do not trigger false probes",
+  () =>
+    Effect.gen(function* () {
+      const probes = yield* Ref.make(0);
+      const probeSocketOpens = yield* Ref.make(0);
+      yield* connected({
+        awaitingReply: Effect.succeed(true),
+        pingInterval: "10 seconds",
+        probe: () => Ref.update(probes, (n) => n + 1).pipe(Effect.andThen(Effect.never)),
+        openProbeSocket: Ref.update(probeSocketOpens, (n) => n + 1).pipe(Effect.andThen(opened())),
+      });
+
+      // With a 10s pingInterval, 7s (two 3.5s desktop ticks) must NOT trigger a premature probe.
+      yield* TestClock.adjust("7 seconds");
+      expect(yield* Ref.get(probes)).toBe(0);
+      expect(yield* Ref.get(probeSocketOpens)).toBe(0);
+
+      // After two scaled 7s ticks (14s > 10s ping cadence) with zero frames, the silent socket is probed.
+      yield* TestClock.adjust("7 seconds");
+      expect(yield* Ref.get(probes)).toBe(1);
+      expect(yield* Ref.get(probeSocketOpens)).toBe(1);
+    }),
+);

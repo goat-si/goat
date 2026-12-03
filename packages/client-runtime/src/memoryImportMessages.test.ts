@@ -157,7 +157,7 @@ describe("memoryImportIssueReason", () => {
           capacity: refused(M.MEMORY_STORE_BUDGET_BYTES).capacity!,
         }),
       ),
-    ).toMatch(/^Memory storage limit reached: 100\.0 MiB of 100\.0 MiB used\. Automatic cleanup/);
+    ).toMatch(/^Memory storage limit reached: 256\.0 MiB of 256\.0 MiB used\. Automatic cleanup/);
   });
 });
 

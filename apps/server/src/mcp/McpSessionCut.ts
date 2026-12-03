@@ -9,6 +9,7 @@ import * as Option from "effect/Option";
 import { McpSchema } from "effect/ai";
 
 import { McpInvocationContext } from "./McpInvocationContext.ts";
+import { cappedResponseRegistration } from "./mcpResponseCap.ts";
 import { tracedToolRegistration } from "./toolSpans.ts";
 
 /** Set inside a guarded call, so a nested call does not race the same session end again. */
@@ -29,7 +30,10 @@ const cutResult = new McpSchema.CallToolResult({
 
 type ToolResult = McpSchema.CallToolResult | McpSchema.InputRequired;
 
-/** tracedToolRegistration plus the session cut; McpHttpServer applies it to every tool last. */
+/**
+ * tracedToolRegistration plus the response byte cap and the session cut; McpHttpServer applies it
+ * to every tool last.
+ */
 export const guardedToolRegistration = <
   P,
   E,
@@ -41,7 +45,9 @@ export const guardedToolRegistration = <
 >(
   registration: Registration,
 ): Registration => {
-  const traced = tracedToolRegistration<P, ToolResult, E, R, Registration>(registration);
+  const traced = tracedToolRegistration<P, ToolResult, E, R, Registration>(
+    cappedResponseRegistration<P, E, R, Registration>(registration),
+  );
   return {
     ...traced,
     // The traced handle already opens this call's span.

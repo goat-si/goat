@@ -26,6 +26,9 @@ export function desktopSystemWakeup(event: DesktopSystemWakeEvent): DesktopWakeu
 export interface DesktopWakeupSources {
   readonly onSystemWake: NonNullable<DesktopBridge["onSystemWake"]>;
   readonly window: Pick<EventTarget, "addEventListener" | "removeEventListener">;
+  readonly document?: Pick<EventTarget, "addEventListener" | "removeEventListener"> & {
+    readonly visibilityState: DocumentVisibilityState;
+  };
   readonly nowMs: () => number;
 }
 
@@ -48,6 +51,11 @@ export function desktopWakeups(sources: DesktopWakeupSources): Stream.Stream<Des
         const onFocus = () => {
           if (sources.nowMs() - lastWakeupAtMs >= FOCUS_PROBE_MIN_INTERVAL_MS) {
             emit("application-active-probe");
+          }
+        };
+        const onVisibilityChange = () => {
+          if (sources.document?.visibilityState === "visible") {
+            onFocus();
           }
         };
         const onOnline = () => emit("network-changed");
@@ -81,13 +89,43 @@ export function desktopWakeups(sources: DesktopWakeupSources): Stream.Stream<Des
         });
         sources.window.addEventListener("focus", onFocus);
         sources.window.addEventListener("online", onOnline);
+        sources.document?.addEventListener("visibilitychange", onVisibilityChange);
         return () => {
           unsubscribe();
           sources.window.removeEventListener("focus", onFocus);
           sources.window.removeEventListener("online", onOnline);
+          sources.document?.removeEventListener("visibilitychange", onVisibilityChange);
         };
       }),
       (cleanup) => Effect.sync(cleanup),
+    ).pipe(Effect.asVoid),
+  );
+}
+
+/**
+ * Browser fallback when no desktop sleep bridge is available: emits `"application-active"`
+ * whenever the document becomes visible.
+ */
+export function documentVisibilityWakeups(
+  doc: Pick<EventTarget, "addEventListener" | "removeEventListener"> & {
+    readonly visibilityState: DocumentVisibilityState;
+  },
+): Stream.Stream<"application-active"> {
+  return Stream.callback<"application-active">((queue) =>
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        const listener = () => {
+          if (doc.visibilityState === "visible") {
+            Queue.offerUnsafe(queue, "application-active");
+          }
+        };
+        doc.addEventListener("visibilitychange", listener);
+        return listener;
+      }),
+      (listener) =>
+        Effect.sync(() => {
+          doc.removeEventListener("visibilitychange", listener);
+        }),
     ).pipe(Effect.asVoid),
   );
 }

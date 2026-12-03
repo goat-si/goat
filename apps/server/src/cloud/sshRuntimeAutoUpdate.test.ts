@@ -89,14 +89,19 @@ const makeHarness = Effect.fn("test.ssh_runtime_auto_update.harness")(function* 
   };
   const launchStarted = yield* Deferred.make<void>();
   const launchGate = yield* Deferred.make<void>();
+  const installStarted = yield* Deferred.make<void>();
+  const installGate = yield* Deferred.make<void>();
   let holdLaunch = false;
+  let holdInstall = false;
   const host = SshRuntimeAutoUpdate.SshRuntimeHost.of({
     run: (input) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
         if (isShellCommand(input.command)) {
           const version = /GOAT_ARCHIVE_VERSION='([^']+)'/.exec(input.stdin ?? "")?.[1] ?? "";
           state.installCommands.push(input.command);
           state.installs.push(input.stdin ?? "");
+          yield* Deferred.succeed(installStarted, undefined);
+          if (holdInstall) yield* Deferred.await(installGate);
           if (state.installCode !== 0) return { code: state.installCode, stdout: "", stderr: "" };
           files.set(NodePath.join(versionDir(version), ".install-complete"), `${version}\n`);
           files.set(
@@ -207,13 +212,40 @@ const makeHarness = Effect.fn("test.ssh_runtime_auto_update.harness")(function* 
     home,
     launchStarted,
     launchGate,
+    installStarted,
+    installGate,
     holdLaunch: () => {
       holdLaunch = true;
+    },
+    holdInstall: () => {
+      holdInstall = true;
     },
   };
 });
 
 it.layer(NodeServices.layer)("SSH runtime auto-update", (it) => {
+  it.effect(
+    "coalesces concurrent prepares for the same version and rejects a conflicting version",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness({ ownVersion: "1.0.0" });
+        h.holdInstall();
+        const first = yield* h.runtime
+          .prepare(target)
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.await(h.installStarted);
+        const second = yield* h.runtime
+          .prepare(target)
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        const conflict = yield* h.runtime.prepare("1.2.0").pipe(Effect.flip);
+        expect(conflict.reason).toContain("already in progress");
+        yield* Deferred.succeed(h.installGate, undefined);
+        yield* Fiber.join(first);
+        yield* Fiber.join(second);
+        expect(h.state.installs).toHaveLength(1);
+        expect(h.state.preflights).toHaveLength(1);
+      }),
+  );
   it.effect("persists the replacement marker before launch and recognizes its own version", () =>
     Effect.gen(function* () {
       const h = yield* makeHarness({ ownVersion: "1.0.0" });

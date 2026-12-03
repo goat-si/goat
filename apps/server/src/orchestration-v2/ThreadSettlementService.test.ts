@@ -1,3 +1,4 @@
+import { settlementMissingWorktreeTests } from "./ThreadSettlementService.missing-worktree-test-cases.ts";
 import { SourceControlProviderKind } from "@goat/contracts";
 import { assert, describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
@@ -41,6 +42,8 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import { makeSettlementTestJournal } from "./ThreadSettlementService.testJournal.ts";
+import { settlementActivationTests } from "./ThreadSettlementService.activation-test-cases.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadSettlementService from "./ThreadSettlementService.ts";
 import { SkipThreadArchiveRestore } from "./ThreadArchiveGate.ts";
@@ -336,7 +339,7 @@ describe("resolveAutoSettlementAt", () => {
   it("settles on merge after agent-started runs, but not after the user writes again", () => {
     const woken = shell({
       latestUserMessageAt: at(-30 * 60 * 1_000),
-      latestUserAuthoredMessageAt: at(-2 * 60 * 60 * 1_000),
+      latestResumingMessageAt: at(-2 * 60 * 60 * 1_000),
       latestRunRequestedAt: at(-30 * 60 * 1_000),
       latestRunCompletedAt: at(-29 * 60 * 1_000),
     });
@@ -351,7 +354,7 @@ describe("resolveAutoSettlementAt", () => {
     expect(
       ThreadSettlementService.resolveAutoSettlementAt({
         ...input,
-        thread: { ...woken, latestUserAuthoredMessageAt: at(-30 * 60 * 1_000) },
+        thread: { ...woken, latestResumingMessageAt: at(-30 * 60 * 1_000) },
       }),
     ).toBeNull();
   });
@@ -549,6 +552,7 @@ export const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (
   const summaryRecovery = yield* Ref.make<ReadonlyArray<boolean | undefined>>([]);
   const invalidatedCwds = yield* Ref.make<ReadonlyArray<string>>([]);
   const domainEvents = yield* PubSub.unbounded<OrchestrationV2DomainEvent>();
+  const journal = makeSettlementTestJournal(domainEvents);
   const closedIdle = yield* Queue.unbounded<{ readonly threadId: string }>();
   const scriptRuns =
     yield* Queue.unbounded<ProjectSetupScriptRunner.ProjectSetupScriptRunnerInput>();
@@ -640,6 +644,7 @@ export const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (
           ),
         ),
       getThreadWorktreePaths: () => Effect.succeed([]),
+      getThreadIdsSharingWorktree: () => Effect.succeed([]),
       getThread: (threadId) =>
         Effect.gen(function* () {
           if (!(yield* SkipThreadArchiveRestore))
@@ -664,6 +669,7 @@ export const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (
             : yield* Effect.die(new Error(`Unexpected thread read: ${threadId}`));
         }),
     }),
+    journal.layer,
     Layer.mock(Orchestrator.OrchestratorV2)({
       streamDomainEvents: Stream.fromPubSub(domainEvents),
       dispatch,
@@ -723,6 +729,7 @@ export const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (
     invalidatedCwds,
     closedIdle,
     scriptRuns,
+    commitEvent: journal.commit,
     publishEvent: (event: OrchestrationV2DomainEvent) => PubSub.publish(domainEvents, event),
     updateSettings,
     publishRefresh: PubSub.publish(pullRequestRefreshes, 1),
@@ -1434,63 +1441,9 @@ describe("ThreadSettlementServiceV2 terminals", () => {
   settlementAdmissionTests({ makeHarness, makeThread, makeSnapshot, startHarness });
   settlementShellHintTests({ makeHarness, makeThread, makeSnapshot, startHarness });
 
-  it.effect("keeps the terminals of a thread re-engaged before the event ran", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const settled = appThread("reengaged-thread", "settled");
-        const reengaged = appThread("reengaged-thread", "active");
-        const marker = appThread("marker-thread", "settled");
-        const fixture = yield* makeHarness({
-          snapshot: makeSnapshot([]),
-          currentThreads: [reengaged, marker],
-        });
+  settlementActivationTests({ makeHarness, makeSnapshot, startHarness });
 
-        yield* Effect.gen(function* () {
-          const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
-          yield* startHarness(service, fixture.activation, fixture.snapshotReads);
-          yield* fixture.publishEvent(settledEvent(settled));
-          yield* fixture.publishEvent(settledEvent(marker));
-          assert.deepStrictEqual(yield* Queue.take(fixture.closedIdle), { threadId: marker.id });
-        }).pipe(Effect.provide(fixture.layer));
-      }),
-    ),
-  );
-
-  it.effect("runs an explicit settle script in its worktree while automation is held", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const shared = appThread("shared-checkout-thread", "settled");
-        const missing = appThread("removed-worktree-thread", "settled", "/worktrees/removed");
-        const worktree = appThread("worktree-thread", "settled", "/worktrees/thread");
-        const hold = yield* AutomationHold.makeInMemory({
-          reason: "channel-copy",
-          heldAt: "2026-10-25T00:00:00.000Z",
-        });
-        const fixture = yield* makeHarness({
-          snapshot: makeSnapshot([]),
-          currentThreads: [shared, missing, worktree],
-          existingWorktreePaths: ["/worktrees/thread"],
-        });
-
-        yield* Effect.gen(function* () {
-          const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
-          yield* service.start();
-          yield* Deferred.succeed(fixture.activation, undefined);
-          yield* TestClock.adjust(0);
-          yield* fixture.publishEvent(settledEvent(shared));
-          yield* fixture.publishEvent(settledEvent(missing));
-          yield* fixture.publishEvent(settledEvent(worktree));
-          const run = yield* Queue.take(fixture.scriptRuns);
-          assert.strictEqual(run.threadId, worktree.id);
-          assert.strictEqual(run.worktreePath, "/worktrees/thread");
-          assert.strictEqual(run.trigger, "settle");
-        }).pipe(
-          Effect.provide(fixture.layer),
-          Effect.provideService(AutomationHold.AutomationHold, hold),
-        );
-      }),
-    ),
-  );
+  settlementMissingWorktreeTests({ makeHarness, makeSnapshot });
 
   it.effect("skips the settle script for a thread re-engaged while its shells close", () =>
     Effect.scoped(

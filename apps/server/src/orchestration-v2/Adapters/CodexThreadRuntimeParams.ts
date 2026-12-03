@@ -31,6 +31,7 @@ export function codexThreadRuntimeParams(input: {
   readonly stdioEnvironment?: Readonly<Record<string, string>>;
   readonly modelSelection?: { readonly model: string };
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
+  readonly reasoningEffort?: string | undefined;
   /** From `initialize`; unknown omits the subagent keys older Codex rejects. */
   readonly codexVersion?: string | undefined;
   /** The user's Codex config already defines `cua-driver`; theirs wins unless overridden. */
@@ -65,6 +66,9 @@ export function codexThreadRuntimeParams(input: {
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
     config: {
       ...CODEX_THREAD_CONFIG,
+      ...(input.reasoningEffort === undefined
+        ? {}
+        : { model_reasoning_effort: input.reasoningEffort }),
       ...(isGoatBotSessionThreadId(input.threadId ?? mcpSession?.threadId ?? "")
         ? // The owner's hooks would steer a bot turn into running their own tools. Only this
           // Codex session drops them: threads it launches, Claude sessions and text already in a

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import {
   serializeCodeBlockToMarkdown,
   serializeRenderedMarkdownFragment,
+  serializeTableElementToCsv,
   serializeTableElementToHtml,
   serializeTableElementToMarkdown,
 } from "./markdown-clipboard";
@@ -357,6 +358,26 @@ describe("serializeRenderedMarkdownFragment", () => {
     );
     expect(serializeRenderedMarkdownFragment(asNode(new FakeElement("DIV").append(list)))).toBe(
       "0. A\n5. B\n6. C\n0. D",
+    );
+  });
+
+  it("keeps both items when copying a list that starts at the nine-digit marker limit", () => {
+    const list = new FakeElement("OL", [], { start: "999999999" }).append(
+      new FakeElement("LI").append(new FakeText("first")),
+      new FakeElement("LI").append(new FakeText("second")),
+    );
+    expect(serializeRenderedMarkdownFragment(asNode(new FakeElement("DIV").append(list)))).toBe(
+      "999999999. first\n999999999. second",
+    );
+  });
+
+  it("keeps the shown numbers when copying items past the nine-digit marker limit", () => {
+    const list = new FakeElement("OL", [], { start: "1000000000" }).append(
+      new FakeElement("LI").append(new FakeText("second")),
+      new FakeElement("LI").append(new FakeText("third")),
+    );
+    expect(serializeRenderedMarkdownFragment(asNode(new FakeElement("DIV").append(list)))).toBe(
+      "1000000000. second\n1000000001. third",
     );
   });
 
@@ -726,5 +747,53 @@ describe("copying a table as HTML", () => {
 
   it("returns an empty string for a table without cells", () => {
     expect(html(new FakeElement("TABLE").append(new FakeElement("TBODY").append(row())))).toBe("");
+  });
+});
+
+describe("copying a table as CSV", () => {
+  const row = (...cells: FakeElement[]) => new FakeElement("TR").append(...cells);
+  const td = (...children: Array<FakeElement | FakeText>) =>
+    new FakeElement("TD").append(...children);
+
+  beforeEach(() => {
+    vi.stubGlobal("Node", { TEXT_NODE, ELEMENT_NODE });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("separates line breaks and block edges, and leaves out hidden elements", () => {
+    const table = new FakeElement("TABLE").append(
+      new FakeElement("THEAD").append(
+        row(
+          new FakeElement("TH").append(new FakeText("Col A")),
+          new FakeElement("TH").append(new FakeText("Col B")),
+        ),
+      ),
+      new FakeElement("TBODY").append(
+        row(
+          td(new FakeText("line 1"), new FakeElement("BR"), new FakeText("line 2")),
+          td(
+            new FakeElement("P").append(new FakeText("para 1")),
+            new FakeElement("P").append(new FakeText("para 2")),
+          ),
+        ),
+        row(
+          td(
+            new FakeElement("SPAN", ["sr-only"]).append(new FakeText("hidden")),
+            new FakeText("visible"),
+          ),
+          td(
+            new FakeElement("SPAN", [], { "aria-hidden": "true" }).append(new FakeText("icon")),
+            new FakeText("a, b"),
+          ),
+        ),
+      ),
+    );
+
+    expect(serializeTableElementToCsv(table as unknown as Element)).toBe(
+      'Col A,Col B\nline 1 line 2,para 1 para 2\nvisible,"a, b"',
+    );
   });
 });

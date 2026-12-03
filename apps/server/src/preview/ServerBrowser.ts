@@ -1,4 +1,11 @@
+import {
+  RECORDING_SCREENCAST,
+  runWithScreencastsPaused,
+  setRecordingScreencast,
+  settleScreencasts,
+} from "./ServerBrowserScreencast.ts";
 import { makeServerBrowserControls } from "./ServerBrowserControls.ts";
+import { makeClickPopupTracker } from "./serverBrowserClickPopup.ts";
 import { BROWSER_TITLE_LIMIT, makeBrowserTitleWatcher } from "./browserTitleWatcher.ts";
 import { makeSaveDownload } from "./saveBrowserDownload.ts";
 import { stopUnresponsiveScript } from "./stopUnresponsiveScript.ts";
@@ -137,7 +144,7 @@ import { makeContextPreparer, startBrowserWatchers } from "./popupWatchers.ts";
 import { closePopupOnAbort, inspectPopup, type AdoptedPage } from "./popupAdmission.ts";
 import { closeUnadoptedPopup } from "./popupAdmission.ts";
 import { pageRead } from "./pageRead.ts";
-import { attachNetworkTracker } from "./networkTracker.ts";
+import * as Network from "./networkTracker.ts";
 import { FENCED_ALLOWED_OPERATIONS, READ_OPERATIONS } from "./readOperations.ts";
 import { inPageFetch, resolveFetchUrl } from "./inPageFetch.ts";
 import { publishFetchedBody } from "./browserArtifacts.ts";
@@ -163,7 +170,6 @@ import { checkOpenBlocked, makeBlockedTabFence, type BlockedTabRun } from "./blo
 
 const decodeLogsInput = Schema.decodeUnknownSync(PreviewAutomationLogsInput);
 const SERVER_HOST_CLIENT_ID = SERVER_BROWSER_AUTOMATION_CLIENT_ID;
-const RECORDING_SCREENCAST = { format: "jpeg", quality: 90, everyNthFrame: 1 } as const;
 const RENDER_SCALE = 2;
 // Native Chromium ACKs gate capture; Electron relay ACKs gate only this viewer's delivery slot.
 const SCREENCAST_ACK_PACE_MS = 100;
@@ -337,6 +343,7 @@ const make = Effect.gen(function* () {
   const sessionChanges = yield* PubSub.sliding<void>(1);
   const closedPendingTabs = new Set<string>();
   const adoptedPages = new Map<string, AdoptedPage>();
+  const clickPopups = makeClickPopupTracker();
   const popupNavigation = new PopupNavigationRequests(
     (context) => {
       const runs = new Map<string, BlockedTabRun>();
@@ -675,7 +682,7 @@ const make = Effect.gen(function* () {
       const page = adopted?.page ?? desktop?.page ?? (await context.newPage());
       if (!adopted && !desktop) opened.push(() => page.close());
       openSignal?.throwIfAborted();
-      attachNetworkTracker(page);
+      Network.attachNetworkTracker(page);
       const cdp = await context.newCDPSession(page);
       openSignal?.throwIfAborted();
       await installPdfDocumentNavigation(cdp, openSignal);
@@ -750,6 +757,7 @@ const make = Effect.gen(function* () {
         desktopViewportStale: true,
         desktopViewportChanges: 0,
         desktopResize: Promise.withResolvers<void>(),
+        desktopResizeUndrawn: false,
         loading: false,
         loadError: undefined,
         titleWatcher: makeBrowserTitleWatcher(cdp, () => {
@@ -799,17 +807,15 @@ const make = Effect.gen(function* () {
         openSignal?.throwIfAborted();
         await cdp.send("Page.enable");
       }
-      const isMainNavigation = (request: { isNavigationRequest(): boolean; frame(): unknown }) =>
-        request.isNavigationRequest() && request.frame() === page.mainFrame();
-      const navigationGenerations = new WeakMap<object, number>();
+      const generations = new WeakMap<object, number>();
       page.on("request", (request) => {
         if (request.isNavigationRequest()) {
           for (let hop: typeof request | null = request; hop; hop = hop.redirectedFrom())
             observeNavigation(hop.url());
         }
-        if (!isMainNavigation(request)) return;
+        if (!Network.trackNavigation(page, request, generations, tab, settleAborted)) return;
         const stoppedFirst = Stop.stoppedFirstRequest(tab, request.url());
-        navigationGenerations.set(request, ++tab.navigationGeneration);
+        generations.set(request, ++tab.navigationGeneration);
         tab.documentGeneration++;
         tab.titleWatcher.stop();
         clearAbortedNavigation(tab);
@@ -861,9 +867,9 @@ const make = Effect.gen(function* () {
       page.on("requestfailed", (request) => {
         const errorText = request.failure()?.errorText ?? "";
 
-        if (!isMainNavigation(request)) return;
+        if (!Network.isMainNavigation(page, request) || Network.isAppLinkRequest(request)) return;
         // Newer navigations own status; untracked initial popup requests yield to any tracked navigation.
-        const generation = navigationGenerations.get(request) ?? 0;
+        const generation = generations.get(request) ?? 0;
         if (generation !== tab.navigationGeneration) return;
         // An aborted navigation is usually a download; its `download` event settles the status.
         if (errorText.includes("ERR_ABORTED")) {
@@ -877,7 +883,7 @@ const make = Effect.gen(function* () {
             timer: setTimeout(() => {
               if (tab.abortedNavigation?.generation !== navigationGeneration) return;
               tab.abortedNavigation = null;
-              if (!tab.closing) settleAbortedNavigation(tab, navigationGeneration, url, undefined);
+              if (!tab.closing) settleAborted(tab, navigationGeneration, url, undefined);
             }, ServerBrowserLimits.ABORTED_NAVIGATION_DOWNLOAD_WAIT_MS),
           };
           return;
@@ -896,8 +902,7 @@ const make = Effect.gen(function* () {
       page.on("download", (download) => void journalDownload(tab, download, saveDownload));
       openSignal?.throwIfAborted();
       updateFileChooserInterception(tab);
-      // Popups become tabs and keep `window.opener`, so sign-in popups can report back.
-      page.on("popup", (p) => void adoptPopup(tab, p).catch(popupCloseFailure(p)));
+      page.on("popup", (p) => clickPopups.observe(tab, adoptPopup(tab, p), popupCloseFailure(p)));
       void startBrowserWatchers(tab, () => Date.now(), adopted?.signal)
         .finally(() => adopted?.release())
         .catch(constVoid);
@@ -961,7 +966,7 @@ const make = Effect.gen(function* () {
     else void reportLoaded(tab);
   });
 
-  const settleAbortedNavigation = (
+  const settleAborted = (
     tab: ServerTab,
     generation: number,
     url: string,
@@ -986,7 +991,7 @@ const make = Effect.gen(function* () {
   const saveDownload = makeSaveDownload({
     directory: config.browserArtifactsDir,
     clearAbortedNavigation,
-    settleAbortedNavigation,
+    settleAbortedNavigation: settleAborted,
     reportFailure: (cause) =>
       runFork(Effect.logWarning("server preview download failed", { cause })),
   });
@@ -1003,7 +1008,7 @@ const make = Effect.gen(function* () {
 
   const prepareContext = makeContextPreparer();
 
-  const adoptPopup = async (opener: ServerTab, popup: Page) => {
+  const adoptPopup = async (opener: ServerTab, popup: Page): Promise<string | undefined> => {
     const { agentId, visits, refused, signal, releaseOrigin, close } = await inspectPopup(
       opener,
       popup,
@@ -1012,14 +1017,14 @@ const make = Effect.gen(function* () {
       (id) => capacity.atLimit(id),
       () => Date.now(),
     );
-    if (refused) return;
+    if (refused) return undefined;
     const release = closePopupOnAbort(signal, releaseOrigin, close, popupCloseFailure(popup));
-    if (signal?.aborted) return release();
+    if (signal?.aborted) return (release(), undefined);
     const url = popup.url();
     const controller = [...opener.viewers].find(
       (viewer) => viewer.id === opener.control.controller,
     );
-    await runPromise(
+    return runPromise(
       openTab({
         threadId: opener.threadId,
         ...(/^https?:/i.test(url) ? { url } : {}),
@@ -1041,10 +1046,12 @@ const make = Effect.gen(function* () {
     ).then(
       (snapshot) => {
         if (agentId === null) controller?.push({ _tag: "popup", tabId: snapshot.tabId });
+        return snapshot.tabId;
       },
       async () => {
         release();
         await close().catch(popupCloseFailure(popup));
+        return undefined;
       },
     );
   };
@@ -1393,6 +1400,7 @@ const make = Effect.gen(function* () {
           session: opened,
           startedAt: new Date().toISOString(),
           frames,
+          screencastParams: Promise.resolve(),
         };
         tab.recording = recording;
         return recording;
@@ -1418,33 +1426,7 @@ const make = Effect.gen(function* () {
     deadlineMs?: number,
     timeout?: () => Error,
   ): Promise<A> =>
-    withCaptureLock(
-      tab,
-      async () => {
-        tab.capturing += 1;
-        const recording = tab.recording;
-        try {
-          await Promise.all([
-            ...[...tab.viewers].map((viewer) => viewer.pause()),
-            recording?.session.send("Page.stopScreencast").catch(constVoid),
-          ]);
-          return await capture();
-        } finally {
-          tab.capturing -= 1;
-
-          await Promise.all([
-            ...[...tab.viewers].map((viewer) => viewer.resume()),
-            recording && tab.recording === recording
-              ? recording.session
-                  .send("Page.startScreencast", RECORDING_SCREENCAST)
-                  .catch(constVoid)
-              : undefined,
-          ]);
-        }
-      },
-      deadlineMs,
-      timeout,
-    );
+    withCaptureLock(tab, () => runWithScreencastsPaused(tab, capture), deadlineMs, timeout);
   const stopRecording = (tab: ServerTab) =>
     withCaptureLockHeld(tab, async (hold) => {
       const recording = tab.recording;
@@ -1455,9 +1437,13 @@ const make = Effect.gen(function* () {
         );
       }
       try {
-        await recording.session.send("Page.stopScreencast").catch(constVoid);
+        if (!(await settleScreencasts([setRecordingScreencast(tab, recording, true)]))) {
+          throw new ServerBrowserPage.ServerBrowserOperationError(
+            "PreviewAutomationExecutionError",
+            "The recording's screencast stop timed out; the recording was discarded.",
+          );
+        }
         await recording.frames.finish();
-        await recording.session.detach().catch(constVoid);
         // A failed or unanswered last frame leaves the recording without it.
         if (!tab.closing && !tab.dialog) {
           const capture = captureFinalRecordingFrame(
@@ -1480,8 +1466,11 @@ const make = Effect.gen(function* () {
         );
         return await saveRecording(recording.encoder, stopped, config.attachmentsDir, tab.tabId);
       } finally {
-        await recording.encoder.close().catch(constVoid);
         tab.recording = null;
+        await settleScreencasts([
+          recording.session.detach().catch(constVoid),
+          recording.encoder.close().catch(constVoid),
+        ]);
       }
     });
 
@@ -1976,6 +1965,7 @@ const make = Effect.gen(function* () {
             deadline: deadlineMs,
           },
           actionGate(destination),
+          (targetUrl) => blockedTabs.assertTab(tab, request.runId, targetUrl),
         );
       }
       case "scrollCollect":
@@ -1993,19 +1983,14 @@ const make = Effect.gen(function* () {
         const targetLabel = secretFill.historySafe(tab, request.threadId)
           ? await browserHistoryTarget(tab.page, clickInput, gate.channel)
           : undefined;
-        const { effect, evidence, pressesCompleted, pressed, checked } = await recordAction(
-          tab,
-          "click",
-          () => ServerBrowserPage.click(tab.page, clickInput, pointerFor(tab), gate),
-          targetLabel === undefined ? {} : { targetLabel: tab.diagnostics.mask(targetLabel) },
+        return clickPopups.trackClick(tab, tabs, deadlineMs, signal, () =>
+          recordAction(
+            tab,
+            "click",
+            () => ServerBrowserPage.click(tab.page, clickInput, pointerFor(tab), gate),
+            targetLabel === undefined ? {} : { targetLabel: tab.diagnostics.mask(targetLabel) },
+          ),
         );
-        return {
-          effect,
-          evidence,
-          url: tab.page.url(),
-          ...(pressesCompleted === undefined ? {} : { pressesCompleted }),
-          ...(pressed === undefined ? {} : { pressed, checked }),
-        };
       }
       case "hover":
         return recordAction(tab, "hover", () =>
@@ -2544,7 +2529,8 @@ const make = Effect.gen(function* () {
   });
 
   yield* manager.registerBeforeClose(makeBeforePreviewClose(tabs, pendingTabs, closedPendingTabs));
-  yield* manager.events.pipe(Stream.runForEach(mirrorManagerEvent), Effect.forkScoped);
+  const managerEvents = Stream.fromSubscription(yield* manager.subscribeEvents);
+  yield* managerEvents.pipe(Stream.runForEach(mirrorManagerEvent), Effect.forkScoped);
   if (
     !PreviewBrowserHost.sandboxDisabled(yield* HostProcess.Environment) &&
     (yield* PreviewBrowserHost.sandboxBlocked)

@@ -14,8 +14,14 @@ const failureOf = (
   outcome:
     | OrchestrationV2ProviderFailure
     | { readonly failure: OrchestrationV2ProviderFailure }
+    | "completed"
     | undefined,
-) => (outcome !== undefined && "failure" in outcome ? outcome.failure : outcome);
+) =>
+  outcome === "completed"
+    ? assert.fail("expected no completed outcome")
+    : outcome !== undefined && "failure" in outcome
+      ? outcome.failure
+      : outcome;
 
 const USER_INPUT = 14;
 const PLANNER_RESPONSE = 15;
@@ -48,6 +54,13 @@ const STATUS_NOT_FOUND_ERROR = Buffer.concat([
   Buffer.from([0x12, 0x37]),
   Buffer.from(
     'NOT_FOUND (code 404): Requested entity was not found.\u001a\u0080\u0001HTTP 404 Not Found\n\n{"error":{"code":404,"message":"Requested entity was not found.","status":"NOT_FOUND"}}',
+  ),
+]);
+// Antigravity 1.5 states the quota reset only as a Go duration in its message.
+const STATUS_QUOTA_ERROR = Buffer.concat([
+  Buffer.from([0x12, 0x6e]),
+  Buffer.from(
+    "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4m42s.",
   ),
 ]);
 // The model's reply quoting the agent's quota notice is an ordinary planner response.
@@ -109,6 +122,13 @@ describe("watchAntigravityPromptOutcome", () => {
           retryable: true,
           resetAt: "1970-01-01T01:00:00.000Z",
         },
+      );
+      assert.deepInclude(
+        yield* turn([
+          [USER_INPUT, input],
+          [ERROR_MESSAGE, STATUS_QUOTA_ERROR],
+        ]),
+        { class: "usage_limit", resetAt: "1970-01-01T00:04:42.000Z" },
       );
       // The earlier error step is outside this turn.
       assert.isUndefined(
@@ -173,8 +193,73 @@ describe("watchAntigravityPromptOutcome", () => {
         [USER_INPUT, input],
         [ERROR_MESSAGE, STATUS_NOT_FOUND_ERROR],
       ]);
-      assert.isFalse(unknownModel !== undefined && "resumeWith" in unknownModel);
+      assert.isFalse(
+        unknownModel !== undefined &&
+          typeof unknownModel === "object" &&
+          "resumeWith" in unknownModel,
+      );
       assert.equal(failureOf(unknownModel)?.retryable, false);
+      // A prompt-steer reads its own final step, but the model answering earlier in the turn counts.
+      const steered = (
+        beforeSteer: ReadonlyArray<readonly [number, Uint8Array]>,
+        afterSteer: ReadonlyArray<readonly [number, Uint8Array]>,
+      ) =>
+        Effect.gen(function* () {
+          const turnStart = yield* watchAntigravityPromptOutcome(profileDirectory, sessionId);
+          appendSteps(beforeSteer);
+          const check = yield* watchAntigravityPromptOutcome(
+            profileDirectory,
+            sessionId,
+            turnStart,
+          );
+          appendSteps(afterSteer);
+          return yield* check({ stopReason: "end_turn" });
+        });
+      assert.deepEqual(
+        yield* steered(
+          [
+            [USER_INPUT, input],
+            [PLANNER_RESPONSE, reply],
+          ],
+          [
+            [USER_INPUT, input],
+            [ERROR_MESSAGE, NOT_FOUND_ERROR],
+          ],
+        ),
+        {
+          failure: {
+            class: "provider_error",
+            message: "Requested entity was not found.",
+            code: "NOT_FOUND",
+            retryable: true,
+          },
+          resumeWith: "continue",
+        },
+      );
+      assert.equal(
+        failureOf(
+          yield* steered(
+            [[USER_INPUT, input]],
+            [
+              [USER_INPUT, input],
+              [ERROR_MESSAGE, NOT_FOUND_ERROR],
+            ],
+          ),
+        )?.retryable,
+        false,
+      );
+      const errorBeforeSteer = [
+        [USER_INPUT, input],
+        [PLANNER_RESPONSE, reply],
+        [ERROR_MESSAGE, NOT_FOUND_ERROR],
+      ] as const;
+      assert.isUndefined(
+        yield* steered(errorBeforeSteer, [
+          [USER_INPUT, input],
+          [PLANNER_RESPONSE, reply],
+        ]),
+      );
+      assert.isUndefined(yield* steered(errorBeforeSteer, []));
       for (const error of [
         "messages.0.content.1.thinking.signature: Field required",
         "messages.0.content.1: Invalid `signature` in `thinking` block",
@@ -307,5 +392,100 @@ describe("watchAntigravityPromptOutcome", () => {
         retryable: true,
       });
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.effect(
+    "proves a finished idle reply only for a DONE terminal PLANNER_RESPONSE without tool calls",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profileDirectory = yield* fs.makeTempDirectoryScoped();
+        const sessionId = "ac6f68d7-5da6-40e7-8aa8-de849851c57a";
+        const conversations = path.join(profileDirectory, "antigravity-acp", "conversations");
+        yield* fs.makeDirectory(conversations, { recursive: true });
+        const encodeField = (field: number, value: Uint8Array) => {
+          const tag = (field << 3) | 2;
+          const varint = (n: number) => {
+            const out: number[] = [];
+            let v = n;
+            while (v >= 0x80) {
+              out.push((v & 0x7f) | 0x80);
+              v >>>= 7;
+            }
+            out.push(v);
+            return Buffer.from(out);
+          };
+          return Buffer.concat([varint(tag), varint(value.length), value]);
+        };
+        const plannerPayload = (input: {
+          readonly reply: string;
+          readonly toolCalls?: ReadonlyArray<string>;
+        }) => {
+          const inner = Buffer.concat([
+            encodeField(1, Buffer.from(input.reply)),
+            ...(input.toolCalls ?? []).map((name, i) =>
+              encodeField(
+                7,
+                Buffer.concat([
+                  encodeField(1, Buffer.from(`call_${i}`)),
+                  encodeField(2, Buffer.from(name)),
+                ]),
+              ),
+            ),
+          ]);
+          return encodeField(20, inner);
+        };
+        let nextIndex = 0;
+        const appendStep = (type: number, status: number, payload: Uint8Array, format = 0) => {
+          const database = new NodeSqlite.DatabaseSync(path.join(conversations, `${sessionId}.db`));
+          try {
+            database.exec(
+              "CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_format INTEGER, step_payload BLOB)",
+            );
+            database
+              .prepare(
+                "INSERT INTO steps (idx, step_type, status, step_format, step_payload) VALUES (?, ?, ?, ?, ?)",
+              )
+              .run(nextIndex++, type, status, format, payload);
+          } finally {
+            database.close();
+          }
+        };
+
+        // Stale terminal planner step before prompt must never satisfy idleReply.
+        appendStep(PLANNER_RESPONSE, 3, plannerPayload({ reply: "Earlier turn." }));
+        const checkBefore = yield* watchAntigravityPromptOutcome(profileDirectory, sessionId);
+        assert.isUndefined(yield* checkBefore({ stopReason: "end_turn" }, { idleReply: true }));
+
+        // Mid-turn tool-calling PLANNER_RESPONSE (DONE) must NOT satisfy idleReply or retired.
+        appendStep(USER_INPUT, 3, Buffer.from("Run checks."));
+        appendStep(
+          PLANNER_RESPONSE,
+          3,
+          plannerPayload({ reply: "", toolCalls: ["schedule", "goat_call"] }),
+        );
+        assert.isUndefined(yield* checkBefore({ stopReason: "end_turn" }, { idleReply: true }));
+        assert.isUndefined(yield* checkBefore({ stopReason: "end_turn" }, { retired: true }));
+
+        // Still-streaming PLANNER_RESPONSE (RUNNING = 2) must NOT satisfy idleReply.
+        appendStep(PLANNER_RESPONSE, 2, plannerPayload({ reply: "Still streaming..." }));
+        assert.isUndefined(yield* checkBefore({ stopReason: "end_turn" }, { idleReply: true }));
+
+        // Large (>16 KiB) DONE terminal PLANNER_RESPONSE with 0 tool_calls MUST satisfy idleReply.
+        appendStep(PLANNER_RESPONSE, 3, plannerPayload({ reply: "Done. ".repeat(4_000) }));
+        assert.equal(
+          yield* checkBefore({ stopReason: "end_turn" }, { idleReply: true }),
+          "completed",
+        );
+
+        // Error step after prompt must never return completed for idleReply.
+        const checkError = yield* watchAntigravityPromptOutcome(profileDirectory, sessionId);
+        appendStep(ERROR_MESSAGE, 3, QUOTA_ERROR);
+        assert.notEqual(
+          yield* checkError({ stopReason: "end_turn" }, { idleReply: true }),
+          "completed",
+        );
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 });

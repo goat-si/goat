@@ -14,6 +14,7 @@ import {
   type ThreadPullRequestStack,
 } from "@goat/contracts";
 import { makeDrainableWorker } from "@goat/shared/DrainableWorker";
+import * as NodeSqliteClient from "@goat/shared/nodeSqliteClient";
 import {
   threadPullRequestKeyOf,
   normalizeThreadPullRequestKey,
@@ -38,16 +39,19 @@ import * as GitManager from "../git/GitManager.ts";
 import { PullRequestProviderError } from "@goat/source-control-core/server/PullRequestProvider";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { forkParked } from "../serverActivation.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import { runResumableReactor } from "../backgroundSupervision.ts";
 import { makeKeyedCursorReactor } from "./keyedCursorReactor.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { forEachPullRequestProjectionPage } from "./pullRequestProjectionPages.ts";
 import { isTerminalRunStatus } from "./ThreadManagementService.ts";
 import {
   isFinalPullRequestSnapshot,
   isPullRequestSyncUnsettled as isUnsettled,
 } from "./pullRequestSyncFinal.ts";
+import { replaceCarriedText, shellCode, shellScript } from "./pullRequestSyncShell.ts";
 
 const isPullRequestUnavailable = Schema.is(PullRequestUnavailableError);
 const isPullRequestOperationError = Schema.is(PullRequestOperationError);
@@ -98,66 +102,25 @@ const PUSH_COMMAND = new RegExp(
   "u",
 );
 
-// Codex runs each command as `/bin/zsh -lc <script>`, quoting the script in pieces such as
-// `"a "'`b`'" c"`.
-const SHELL_WRAPPER = /^\s*(?:\S*\/)?(?:ba|z|da|k)?sh\s+-l?c\s+(?=["'])([\s\S]*)$/u;
-const SHELL_WORD_PIECE = /"((?:\\[\s\S]|[^"\\])*)"|'([^']*)'|\\([\s\S])|(\S)/gu;
-// Heredoc bodies, quoted strings and comments are text a command carries, not commands it runs.
-const HEREDOC_BODY =
-  /<<-?[ \t]*(['"]?)(\w+)\1[^\n]*\n(?:(?:[\s\S]*?\n)?[ \t]*\2[ \t]*(?=\n|$)|[\s\S]*$)/gu;
-const QUOTED_OR_COMMENT = /'[^']*'|"(?:\\[\s\S]|[^"\\])*"|(?<=^|[\s;&|(])#[^\n]*/gmu;
 const COMMAND_SEPARATOR = /&&|\|\||[;|\n]/u;
+const COMMAND_SEPARATORS = new RegExp(COMMAND_SEPARATOR, "gu");
 // Commands that print other change requests' URLs, so output beside them proves nothing.
 const LISTS_CHANGE_REQUESTS =
   /\b(?:gh\s+(?:pr\s+(?:list|status)|search\s+prs|api)|glab\s+(?:mr\s+list|api))\b/u;
 const URL_LINE = /^[ \t]*(https?:\/\/\S+)[ \t]*$/gmu;
 
-/** The script a shell input runs, unwrapped from Codex's `sh -lc`. */
-function shellScript(input: string): string {
-  const [, wrapped] = SHELL_WRAPPER.exec(input) ?? [];
-  return wrapped === undefined
-    ? input
-    : Array.from(
-        wrapped.matchAll(SHELL_WORD_PIECE),
-        ([, double, single, escaped, bare]) =>
-          double?.replace(/\\(["\\$`])/gu, "$1") ?? single ?? escaped ?? bare,
-      ).join("");
-}
-
-/** A script split at command separators that sit outside quotes. */
+/** A script split at the command separators in its code, leaving carried text intact. */
 function shellSegments(script: string): ReadonlyArray<string> {
+  const masked = replaceCarriedText(script, ({ start, end }) => "_".repeat(end - start));
   const segments: Array<string> = [];
-  let current = "";
-  let quote: string | null = null;
-  for (let index = 0; index < script.length; index++) {
-    const char = script[index] ?? "";
-    if (quote !== null) {
-      current += char;
-      if (char === "\\" && quote === '"') current += script[++index] ?? "";
-      else if (char === quote) quote = null;
-      continue;
-    }
-    if (char === "'" || char === '"') quote = char;
-    if (char === "\\") {
-      current += char + (script[++index] ?? "");
-      continue;
-    }
-    const pair = script.slice(index, index + 2);
-    if (pair === "&&" || pair === "||" || char === ";" || char === "|" || char === "\n") {
-      segments.push(current);
-      current = "";
-      if (pair === "&&" || pair === "||") index++;
-      continue;
-    }
-    current += char;
+  let start = 0;
+  for (const separator of masked.matchAll(COMMAND_SEPARATORS)) {
+    segments.push(script.slice(start, separator.index));
+    start = separator.index + separator[0].length;
   }
-  segments.push(current);
+  segments.push(script.slice(start));
   return segments;
 }
-
-/** The commands a script runs, without the text it carries. */
-const shellCode = (script: string) =>
-  script.replace(HEREDOC_BODY, "<<").replace(QUOTED_OR_COMMENT, "''");
 
 const isPushCommand = (input: string) => PUSH_COMMAND.test(shellCode(shellScript(input)));
 
@@ -442,21 +405,22 @@ export const make = Effect.gen(function* () {
       Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.logWarning(message, fields);
 
   const sweep = Effect.fn("PullRequestSyncReactor.sweep")(function* (scope: "all" | "requested") {
-    const threads = yield* projections.getThreadsWithPullRequests();
     const now = yield* DateTime.now;
     const nowMs = DateTime.toEpochMillis(now);
     const nowIso = DateTime.formatIso(now);
 
     const groups = new Map<string, Array<LinkEntry>>();
-    for (const thread of threads) {
-      for (const link of visibleThreadPullRequests(thread.pullRequests ?? [])) {
-        // Reads depend on the project's checkout and credentials, including their failures.
-        const key = `${thread.projectId}\0${threadPullRequestKeyOf(link)}`;
-        const entries = groups.get(key) ?? [];
-        entries.push({ thread, link });
-        groups.set(key, entries);
+    yield* forEachPullRequestProjectionPage(projections, (threads) => {
+      for (const thread of threads) {
+        for (const link of visibleThreadPullRequests(thread.pullRequests ?? [])) {
+          // Reads depend on the project's checkout and credentials, including their failures.
+          const key = `${thread.projectId}\0${threadPullRequestKeyOf(link)}`;
+          const entries = groups.get(key) ?? [];
+          entries.push({ thread, link });
+          groups.set(key, entries);
+        }
       }
-    }
+    });
 
     // A host-level refresh reaches every project, each retaining its own pending retry.
     for (const [key, entries] of groups) {
@@ -743,8 +707,12 @@ export const make = Effect.gen(function* () {
   const worker = yield* makeDrainableWorker((scope: "all" | "requested") =>
     Effect.suspend(() => {
       if (scope === "requested") requestedSweepQueued = false;
-      return pullRequests.withSharedProjectReads(sweep(scope));
-    }).pipe(Effect.catchCause(logSkipped("pull request sync sweep failed", {}))),
+      const run = pullRequests.withSharedProjectReads(sweep(scope));
+      return scope === "all" ? NodeSqliteClient.backgroundReads(run) : run;
+    }).pipe(
+      Effect.provideService(VcsProcess.Background, true),
+      Effect.catchCause(logSkipped("pull request sync sweep failed", {})),
+    ),
   );
 
   // Threads that ran a close command this run, with the commands already read for.
@@ -897,6 +865,7 @@ export const make = Effect.gen(function* () {
   const start: PullRequestSyncReactor["Service"]["start"] = Effect.fn(
     "PullRequestSyncReactor.start",
   )(function* () {
+    const cursor = yield* sink.latestSequence().pipe(Effect.orDie);
     const stateChanges = Stream.merge(
       yield* pullRequests.subscribeStateChanges,
       yield* git.subscribePullRequestStateChanges,
@@ -908,7 +877,6 @@ export const make = Effect.gen(function* () {
     );
     yield* forkParked(
       Effect.gen(function* () {
-        const cursor = yield* sink.latestSequence();
         const reactions = yield* makeKeyedCursorReactor({
           name: "PullRequestSyncReactor.replayDeferredUpdates",
           replay: (threadId: ThreadId, _source: null, range) =>
@@ -941,6 +909,7 @@ export const make = Effect.gen(function* () {
         yield* worker.enqueue("all");
         yield* worker.drain;
       }).pipe(Effect.repeat(Schedule.spaced("1 minute")), Effect.asVoid),
+      { settleDelay: true },
     );
   });
 

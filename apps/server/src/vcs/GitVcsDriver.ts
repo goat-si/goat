@@ -121,6 +121,7 @@ export interface GitLocalStatusOptions {
 
 export interface GitRemoteStatusDetails {
   isRepo: boolean;
+  hasPrimaryRemote: boolean;
   defaultBranch: string | null;
   isDefaultBranch: boolean;
   branch: string | null;
@@ -357,6 +358,8 @@ export interface GitSetBranchUpstreamInput {
 
 export interface GitRemoteStatusOptions {
   readonly refreshUpstream?: boolean;
+  /** False skips the base-branch lookup and reports `aheadOfDefaultCount` as 0. */
+  readonly includeAheadOfDefault?: boolean;
 }
 
 export class GitWorkspaceSnapshotError extends Schema.TaggedError<GitWorkspaceSnapshotError>()(
@@ -649,7 +652,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       16_384,
     );
     if (stdout === null) return null;
-    const lines = stdout.replace(/\r?\n$/u, "").split(/\r?\n/u);
+    const lines = stdout.replace(/\n$/, "").split("\n");
     if (lines[0]?.trim() !== "true") return null;
     // A newline inside a path breaks the line framing; ask for each path on its own.
     const rootPath = lines[1];
@@ -665,16 +668,16 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       ]).pipe(Effect.orElseSucceed(() => null));
       return {
         kind: "git" as const,
-        rootPath: root.stdout.trim(),
-        metadataPath: gitCommonDir?.stdout.trim() || null,
+        rootPath: root.stdout.replace(/\n$/, ""),
+        metadataPath: gitCommonDir?.stdout.replace(/\n$/, "") || null,
         freshness: yield* nowFreshness(),
       };
     }
 
     return {
       kind: "git" as const,
-      rootPath: rootPath.trim(),
-      metadataPath: metadataPath.trim() || null,
+      rootPath,
+      metadataPath: metadataPath || null,
       freshness: yield* nowFreshness(),
     };
   });
@@ -775,7 +778,10 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     }
 
     const ignoredPaths = new Set<string>();
-    const chunks = chunkPathsForGitCheckIgnore(relativePaths);
+    // ./ avoids leading : pathspec magic; check-ignore rejects --literal-pathspecs.
+    const chunks = chunkPathsForGitCheckIgnore(
+      relativePaths.map((relativePath) => `./${relativePath}`),
+    );
 
     for (const chunk of chunks) {
       const result = yield* gitCommand(
@@ -803,7 +809,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       }
 
       for (const ignoredPath of splitNullSeparatedGitStdoutPaths(result)) {
-        ignoredPaths.add(ignoredPath);
+        ignoredPaths.add(ignoredPath.slice(2));
       }
     }
 
@@ -981,12 +987,12 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             cwd: input.cwd,
             args: ["rev-parse", "--path-format=absolute", "--git-path", "index"],
           });
-          const { mtime } = yield* fileSystem.stat(indexPath.stdout.trim());
+          const { mtime } = yield* fileSystem.stat(indexPath.stdout.replace(/\n$/, ""));
           if (Option.isNone(mtime)) return false;
           // Stay below the source timestamp even if Date rounded up, preserving Git's racy check.
           const indexTime = Math.floor((mtime.value.getTime() - 1) / 1000);
           if (indexTime <= 0) return false;
-          yield* fileSystem.copyFile(indexPath.stdout.trim(), tempIndexPath);
+          yield* fileSystem.copyFile(indexPath.stdout.replace(/\n$/, ""), tempIndexPath);
           // Retain stat data only where the copied index already matches HEAD.
           yield* execute({
             operation,
@@ -1267,7 +1273,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         }
       }
 
-      const stageFiles = (exclusions: ReadonlyArray<string>) =>
+      const stageFiles = (exclusions: ReadonlyArray<string>, ignoreErrors = false) =>
         execute({
           operation,
           cwd: input.cwd,
@@ -1277,6 +1283,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             ...privateDurableWrite,
             ...stageConfig,
             "add",
+            ...(ignoreErrors ? ["--ignore-errors"] : []),
             ...(sparseCheckout ? ["--sparse"] : []),
             workspaceIgnored ? "-u" : "-A",
             "--",
@@ -1284,7 +1291,12 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             ...exclusions,
           ],
           env: commitEnv,
-        });
+        }).pipe(
+          Effect.catchIf(
+            (error) => ignoreErrors && error._tag === "VcsProcessExitError" && error.exitCode === 1,
+            () => Effect.void,
+          ),
+        );
       yield* input.strict
         ? stageFiles([])
         : stageFiles([]).pipe(
@@ -1337,9 +1349,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                       exclusions.push(`:(exclude,literal)${entry}`);
                     }
                   }
-                  if (exclusions.length === 0) return yield* error;
                   omittedContents = true;
-                  return yield* stageFiles(exclusions);
+                  return yield* stageFiles(exclusions, true);
                 }).pipe(
                   // One budget covers discovery, queued Git admission, probes, and the staging retry.
                   Effect.timeoutOrElse({

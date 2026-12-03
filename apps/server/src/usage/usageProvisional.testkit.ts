@@ -206,6 +206,25 @@ export function registerProvisionalTests(
           }),
         ),
       );
+
+      // Re-reading provisionally after a scan reuses cached scan-reader results when settings & window match,
+      // and still updates cleanly when settings change.
+      yield* Effect.gen(function* () {
+        const service = yield* UsageService.make;
+        const initial = yield* service.readSummary(WINDOW);
+        const fastProvisional = yield* service.readSummary({ ...WINDOW, provisional: true });
+        assert.deepStrictEqual(fastProvisional.buckets, initial.buckets);
+        assert.isTrue(fastProvisional.sources.some((source) => source.refreshing === true));
+      }).pipe(
+        Effect.provide(
+          layerService({
+            prefix: "usage-service-provisional-fast-path-test",
+            home,
+            settings,
+            environment: ownOmoDir(home),
+          }),
+        ),
+      );
     }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
   );
 }

@@ -62,6 +62,7 @@ import * as IdAllocator from "@goat/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@goat/provider-core/server/ProviderAdapter";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
+import * as StreamingCheckpointCoordinator from "./StreamingCheckpointCoordinator.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
@@ -210,7 +211,11 @@ it.effect("passes the thread's MCP app context to the provider under a safe key"
 
     const input = yield* Deferred.await(started);
     assert.deepEqual(input.appContext, [
-      { key: "mcp_app_turn-item_provider_codex_native-item_call-1", text: "2 overdue" },
+      {
+        key: "mcp_app_turn-item_provider_codex_native-item_call-1",
+        text: "2 overdue",
+        updatedAt: "2026-11-23T14:02:17.000Z",
+      },
     ]);
   }).pipe(
     Effect.provide(
@@ -227,6 +232,7 @@ it.effect("passes the thread's MCP app context to the provider under a safe key"
                     server: "my tools>",
                     tool: "list",
                     text: "2 overdue",
+                    updatedAt: "2026-11-23T14:02:17.000Z",
                   },
                 ]),
             }),
@@ -2106,6 +2112,63 @@ it.effect(
     }),
 );
 
+it.effect("fails the originating run when an asynchronous checkpoint fails", () =>
+  Effect.gen(function* () {
+    const started = yield* Deferred.make<void>();
+    const stopped = yield* Deferred.make<void>();
+    const now = yield* DateTime.now;
+    const { finalEvents } = yield* captureRootRunTermination({
+      key: "stream-checkpoint-failure",
+      streamingCheckpoints: true,
+      initialProviderTurnId: null,
+      shouldFinalizeRun: () => Effect.succeed(true),
+      startTurn: () =>
+        Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(stopped))),
+      interruptTurn: () => Deferred.succeed(stopped, undefined).pipe(Effect.asVoid),
+      events: (ids) =>
+        Stream.unwrap(
+          Deferred.await(started).pipe(
+            Effect.as(
+              Stream.make({
+                type: "provider_turn.updated" as const,
+                driver,
+                providerTurn: {
+                  id: ids.rootProviderTurnId,
+                  providerThreadId: ids.providerThreadId,
+                  nodeId: ids.rootNodeId,
+                  runAttemptId: ids.attemptId,
+                  nativeTurnRef: null,
+                  ordinal: 1,
+                  status: "running" as const,
+                  startedAt: now,
+                  completedAt: null,
+                },
+              }).pipe(Stream.concat(Stream.never)),
+            ),
+          ),
+        ),
+      ingestNormalized: (input) =>
+        Effect.gen(function* () {
+          const owner = yield* StreamingCheckpointCoordinator.StreamingCheckpointOwner;
+          if (owner !== undefined)
+            yield* Deferred.fail(
+              owner,
+              new ProviderEventIngestor.ProviderEventPublishError({
+                providerSessionId: input.providerSessionId,
+                eventCount: 1,
+              }),
+            );
+          return [];
+        }),
+    });
+    assert.isTrue(
+      finalEvents.some(
+        (event) => event.type === "run.updated" && event.payload.status === "failed",
+      ),
+    );
+  }),
+);
+
 it.effect("omits interrupt results and subagent cascade for a superseded attempt", () =>
   Effect.gen(function* () {
     const { written, observed } = yield* captureRootRunTermination({
@@ -3102,6 +3165,7 @@ it.effect.each(["completed", "failed"] as const)(
 );
 
 export function captureRootRunTermination(input: {
+  readonly streamingCheckpoints?: boolean;
   readonly key: string;
   readonly oomKilled?: boolean;
   readonly shouldFinalizeRun: () => Effect.Effect<boolean, ProjectionStore.ProjectionStoreV2Error>;
@@ -3256,8 +3320,9 @@ export function captureRootRunTermination(input: {
               store(request.event).pipe(
                 Effect.andThen(input.ingestNormalized?.(request) ?? Effect.succeed([])),
               ),
+            flushCheckpoints: () => Effect.void,
           }),
-          ServerSettings.layerTest(),
+          ServerSettings.layerTest({ streamingCheckpoints: input.streamingCheckpoints ?? false }),
           Layer.succeed(RunFinalizationService.RunFinalizationObserver, {
             refresh: () => Effect.void,
             refreshAfterTurn: () =>
