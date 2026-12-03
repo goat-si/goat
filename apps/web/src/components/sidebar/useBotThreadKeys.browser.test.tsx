@@ -37,6 +37,9 @@ function row(id: string, via?: "thread_launch" | "delegate_task"): Thread {
 }
 
 const THREADS = [
+  // Cold start: cached member execution exists before the room directory loads.
+  row("room-acde0123-4567-489a-bcde-0123456789ab"),
+  row("room-planning"),
   row("goat-bot-session:conversation"),
   row("bot-observation", "delegate_task"),
   row("bot-coding", "thread_launch"),
@@ -120,8 +123,13 @@ function withoutStoredChoice() {
 }
 
 // A channel worker is GOAT Bot's own work, so it leaves the list with the bot's threads.
-const HIDDEN = ["bot-coding"];
-const SHOWN = ["bot-observation", "channel-worker:work", "goat-bot-session:conversation"];
+const HIDDEN = ["bot-coding", "room-planning"];
+const SHOWN = [
+  "bot-observation",
+  "channel-worker:work",
+  "goat-bot-session:conversation",
+  "room-planning",
+];
 
 async function expectRows(ids: ReadonlyArray<string>) {
   await vi.waitFor(() =>

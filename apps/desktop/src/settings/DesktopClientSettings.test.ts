@@ -113,6 +113,29 @@ const withClientSettings = <A, E, R>(
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)), Effect.scoped);
 
 describe("DesktopClientSettings", () => {
+  it.effect("restores room pin order and removals across fresh desktop settings services", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "goat-room-pins-" });
+      const pins = [
+        JSON.stringify(["local", "project", "second"]),
+        JSON.stringify(["local", "project", null]),
+      ];
+      const write = (superRoomPins: readonly string[]) =>
+        Effect.gen(function* () {
+          const service = yield* DesktopClientSettings.DesktopClientSettings;
+          yield* service.set({ ...DEFAULT_CLIENT_SETTINGS, superRoomPins });
+        }).pipe(Effect.provide(layer(baseDir)));
+      const read = Effect.gen(function* () {
+        const service = yield* DesktopClientSettings.DesktopClientSettings;
+        return Option.getOrThrow(yield* service.get).superRoomPins;
+      });
+      yield* write(pins);
+      assert.deepEqual(yield* read.pipe(Effect.provide(layer(baseDir))), pins);
+      yield* write([]);
+      assert.deepEqual(yield* read.pipe(Effect.provide(layer(baseDir))), []);
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
   it.effect(
     "publishes committed preferences only after rename and serializes concurrent writers",
     () =>

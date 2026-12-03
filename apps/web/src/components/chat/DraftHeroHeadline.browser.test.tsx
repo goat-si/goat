@@ -1,3 +1,4 @@
+import "~/index.css";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeProjectRef } from "@goat/client-runtime/environment";
 import { ProjectId } from "@goat/contracts";
@@ -74,6 +75,21 @@ it("the new-thread project picker follows the manual sidebar project order", asy
   await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
   const trigger = document.querySelector<HTMLElement>("[data-draft-project-trigger]");
   if (!trigger) throw new Error("The draft project picker did not render.");
+  const room = page.getByRole("button", { name: "New group chat" });
+  const originalWidth = window.innerWidth,
+    originalHeight = window.innerHeight;
+  try {
+    for (const width of [1100, 760]) {
+      await page.viewport(width, 760);
+      await expect.element(room).toBeVisible();
+      const projectBox = trigger.getBoundingClientRect();
+      const roomBox = room.element().getBoundingClientRect();
+      expect(trigger.closest("h1")).not.toBeNull();
+      expect(roomBox.top).toBeGreaterThanOrEqual(projectBox.bottom);
+    }
+  } finally {
+    await page.viewport(originalWidth, originalHeight);
+  }
   await userEvent.click(page.elementLocator(trigger));
   await expect.element(page.getByRole("option", { name: "beta" })).toBeVisible();
 

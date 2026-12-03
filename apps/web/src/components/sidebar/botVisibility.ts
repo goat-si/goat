@@ -1,5 +1,10 @@
 import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
-import { type EnvironmentId, isSideChatThread, type ThreadId } from "@goat/contracts";
+import {
+  type EnvironmentId,
+  isRoomMemberThreadId,
+  isSideChatThread,
+  type ThreadId,
+} from "@goat/contracts";
 
 import type { SidebarThreadSummary } from "../../types";
 import { isInSidebarProjectScope, type SidebarProjectScopeInput } from "./projectScope";
@@ -13,7 +18,10 @@ export function withoutBotThreads<T extends Keyed>(
   threads: readonly T[],
   hidden: ReadonlySet<string>,
 ): readonly T[] {
-  return hidden.size === 0 ? threads : threads.filter((thread) => !hidden.has(keyOf(thread)));
+  const visible = threads.filter(
+    (thread) => !isRoomMemberThreadId(thread.id) && !hidden.has(keyOf(thread)),
+  );
+  return visible.length === threads.length ? threads : visible;
 }
 
 /**
@@ -34,6 +42,7 @@ export function withBotSearchCandidates<
   const listedKeys = new Set(listed.map(keyOf));
   const extra = threads.filter(
     (thread) =>
+      !isRoomMemberThreadId(thread.id) &&
       observation.has(keyOf(thread)) &&
       !listedKeys.has(keyOf(thread)) &&
       thread.deletedAt == null &&

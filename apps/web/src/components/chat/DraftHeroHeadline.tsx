@@ -414,6 +414,7 @@ export function DraftHeroHeadline({
       )}
       {activeProjectRef && !globalAgent && (
         <ProjectSuperRoom
+          key={scopedProjectKey(activeProjectRef)}
           environmentId={activeProjectRef.environmentId}
           projectId={activeProjectRef.projectId}
         />

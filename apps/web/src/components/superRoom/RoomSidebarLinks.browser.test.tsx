@@ -4,10 +4,14 @@ import chinese from "../../i18n/translations/zh.json";
 import { page, userEvent } from "vite-plus/test/browser";
 import { expect, it, vi } from "vite-plus/test";
 import { RegistryContext } from "@effect/atom-react";
-import { type AuthSessionState, EnvironmentId } from "@goat/contracts";
+import { DEFAULT_CLIENT_SETTINGS, type AuthSessionState, EnvironmentId } from "@goat/contracts";
 import { Atom, AsyncResult } from "effect/reactivity";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { act, render } from "../../../test/render";
+import {
+  __resetClientSettingsPersistenceForTests,
+  ensureClientSettingsHydrated,
+} from "../../hooks/useSettings";
 import { RoomSidebarLinks } from "./RoomSidebarLinks";
 
 const { read, change, download } = vi.hoisted(() => ({
@@ -50,9 +54,17 @@ vi.mock(import("@goat/client-runtime/state/session"), async (load) => {
     }),
   };
 });
-const fixture = vi.hoisted(() => ({ archived: false }));
+const fixture = vi.hoisted(() => ({ archived: false, extraTitles: [] as string[] }));
 vi.mock("./roomDirectory", () => ({
   useSuperRooms: () => [
+    ...fixture.extraTitles.map((title, i) => ({
+      environmentId: "remote",
+      projectId: "docs",
+      roomId: "sample-" + i,
+      title,
+      archived: i === fixture.extraTitles.length - 1,
+      memberThreadIds: [],
+    })),
     { environmentId: "local", projectId: "scratch", memberThreadIds: ["c", "o", "d", "m"] },
     {
       environmentId: "remote",
@@ -144,8 +156,24 @@ it("renames and exports the selected room including older pages", async () => {
   };
   change.mockResolvedValue({ _tag: "Success" });
   await menu("Rename Super room");
-  await screen.getByRole("textbox").fill("Architecture");
-  await screen.getByRole("button", { name: "Save" }).click();
+  const input = screen.getByRole("textbox");
+  await expect.element(screen.getByRole("button", { name: "Save" })).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
+  await input.fill("架构");
+  input.element().dispatchEvent(
+    new KeyboardEvent("keydown", {
+      key: "Enter",
+      isComposing: true,
+      bubbles: true,
+    }),
+  );
+  expect(change).not.toHaveBeenCalled();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(input).not.toBeInTheDocument();
+  expect(change).not.toHaveBeenCalled();
+  await menu("Rename Super room");
+  await input.fill("Architecture");
+  await userEvent.keyboard("{Enter}");
   const target = { projectId: "docs", roomId: "room-b" };
   expect(change).toHaveBeenCalledWith({
     environmentId: "remote",
@@ -190,6 +218,41 @@ it("keeps the pinned room first after reopening the sidebar", async () => {
   expect(screen.getByRole("link").elements()[0]).toBe(docs.element());
   await toggle("Unpin");
   await vi.waitFor(() => expect(screen.getByRole("link").elements()[1]).toBe(docs.element()));
+});
+
+it("migrates a legacy pin and restores a saved unpin with a fresh settings store", async () => {
+  const key = JSON.stringify(["remote", "docs", "room-b"]);
+  const legacy = "goat.superRoom.pinned";
+  localStorage.setItem(legacy, JSON.stringify([key]));
+  try {
+    // Start with a profile that predates file-backed room pins.
+    const { ensureLocalApi } = await import("../../localApi");
+    const persistence = ensureLocalApi().persistence;
+    const { superRoomPins: _previous, ...settings } =
+      (await persistence.getClientSettings()) ?? DEFAULT_CLIENT_SETTINGS;
+    await persistence.setClientSettings(settings);
+    __resetClientSettingsPersistenceForTests();
+    {
+      await using screen = await render(<RoomSidebarLinks />);
+      const docs = screen.getByRole("link", { name: "Super room · Docs" });
+      await vi.waitFor(async () =>
+        expect((await persistence.getClientSettings())?.superRoomPins).toEqual([key]),
+      );
+      expect(screen.getByRole("link").elements()[0]).toBe(docs.element());
+      await docs.click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Unpin" }).click();
+      await vi.waitFor(async () =>
+        expect((await persistence.getClientSettings())?.superRoomPins).toEqual([]),
+      );
+    }
+    __resetClientSettingsPersistenceForTests();
+    await ensureClientSettingsHydrated();
+    await using screen = await render(<RoomSidebarLinks />);
+    const docs = screen.getByRole("link", { name: "Super room · Docs" });
+    expect(screen.getByRole("link").elements()[1]).toBe(docs.element());
+  } finally {
+    localStorage.removeItem(legacy);
+  }
 });
 
 it("can restore a room from the archive section", async () => {
@@ -247,5 +310,36 @@ it("renders localized menu items in the active theme", async () => {
     expect(backgrounds[1]).not.toEqual(backgrounds[0]);
   } finally {
     root.className = classes;
+  }
+});
+
+it("separates pinned and neighboring rooms and reserves space for the pin in a narrow sidebar", async () => {
+  const longTitle = "Super 群聊 · 跨平台客户端发布前回归与交付验收";
+  fixture.extraTitles = ["设计讨论", longTitle, "Interface review", "客户端联调", "已完成的验收"];
+  try {
+    await using screen = await render(
+      <div style={{ width: 224 }} className="bg-sidebar text-sidebar-foreground">
+        <GTProvider locale="zh" translations={{ zh: chinese }}>
+          <RoomSidebarLinks />
+        </GTProvider>
+      </div>,
+    );
+    const pinned = screen.getByRole("link", { name: longTitle });
+    const neighbor = screen.getByRole("link", { name: "设计讨论" });
+    await pinned.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "置顶", exact: true }).click();
+    await neighbor.hover();
+    const first = pinned.element();
+    const second = neighbor.element();
+    expect(screen.getByRole("link").elements()[0]).toBe(first);
+    const text = first.querySelector("span")!;
+    expect(text.scrollWidth).toBeGreaterThan(text.clientWidth);
+    const icon = first.querySelector("svg:last-child")!;
+    expect(icon.getBoundingClientRect().left).toBeGreaterThan(text.getBoundingClientRect().right);
+    expect(
+      second.getBoundingClientRect().top - first.getBoundingClientRect().bottom,
+    ).toBeGreaterThanOrEqual(4);
+  } finally {
+    fixture.extraTitles = [];
   }
 });

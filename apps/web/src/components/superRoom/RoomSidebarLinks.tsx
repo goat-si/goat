@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AuthOrchestrationOperateScope } from "@goat/contracts";
 import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
 import { useEnvironmentsWithScope } from "../../state/session";
@@ -7,7 +7,8 @@ import { toastManager } from "../ui/toast";
 import { readRoom, changeRoom } from "./roomCommands";
 import * as Schema from "effect/Schema";
 import type { ReactNode } from "react";
-import { useLocalStorage } from "../../hooks/useLocalStorage";
+import { readLocalStorageValue } from "../../hooks/useLocalStorage";
+import { updateClientSettingsWith, useClientSettings } from "../../hooks/useSettings";
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import { randomUUID } from "../../lib/utils";
 import { downloadRoom, roomMarkdown } from "./exportRoom";
@@ -46,7 +47,18 @@ export function RoomSidebarLinks({
   const [editing, setEditing] = useState<{ key: string; value: string } | null>(null);
   const projects = useProjects();
   const navigate = useNavigate();
-  const [pins, setPins] = useLocalStorage("goat.superRoom.pinned", noPins, pinnedSchema);
+  const savedPins = useClientSettings((settings) => settings.superRoomPins);
+  const [legacyPins] = useState(() =>
+    readLocalStorageValue("goat.superRoom.pinned", noPins, pinnedSchema),
+  );
+  const pins = savedPins ?? legacyPins;
+  // Import once. An explicitly empty list means the user has unpinned every room.
+  useEffect(() => {
+    if (savedPins === undefined && legacyPins.length)
+      void updateClientSettingsWith((current) =>
+        current.superRoomPins === undefined ? { ...current, superRoomPins: legacyPins } : current,
+      );
+  }, [legacyPins, savedPins]);
   const order = new Map(pins.map((key, index) => [key, index]));
   const archivedRows: ReactNode[] = [];
   const activeRows: ReactNode[] = [];
@@ -70,21 +82,7 @@ export function RoomSidebarLinks({
     if (!name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())) continue;
     if (editing?.key === key) {
       rows.push(
-        <form
-          key={key}
-          className="mx-1 px-2 py-1"
-          onSubmit={async (e) => {
-            e.preventDefault();
-            const value = editing.value.trim();
-            if (!value) return;
-            const result = await change({
-              environmentId,
-              input: { ...target, change: { kind: "rename", title: value } },
-            });
-            if (result._tag === "Success")
-              setEditing((current) => (current?.key === key ? null : current));
-          }}
-        >
+        <div key={key} className="mx-1 px-2 py-1">
           <input
             aria-label={gt("Rename {name}", { name })}
             autoFocus
@@ -92,21 +90,27 @@ export function RoomSidebarLinks({
             value={editing.value}
             onFocus={(e) => e.currentTarget.select()}
             onChange={(e) => setEditing({ key, value: e.target.value })}
-            onKeyDown={(e) => {
+            onKeyDown={async (e) => {
+              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
               if (e.key === "Escape") {
                 e.preventDefault();
                 setEditing(null);
+                return;
               }
+              if (e.key !== "Enter" || e.repeat) return;
+              e.preventDefault();
+              const value = editing.value.trim();
+              if (!value) return;
+              const result = await change({
+                environmentId,
+                input: { ...target, change: { kind: "rename", title: value } },
+              });
+              if (result._tag === "Success")
+                setEditing((current) => (current?.key === key ? null : current));
             }}
             className="w-full rounded-md border border-input bg-background px-2 py-1 text-sm"
           />
-          <div className="mt-1 flex justify-end gap-3 text-xs">
-            <button type="button" onClick={() => setEditing(null)}>
-              {gt("Cancel")}
-            </button>
-            <button disabled={!editing.value.trim()}>{gt("Save")}</button>
-          </div>
-        </form>,
+        </div>,
       );
       continue;
     }
@@ -147,11 +151,16 @@ export function RoomSidebarLinks({
             activeOptions={{ exact: true, includeSearch: true }}
             to="/super-room/$roomEnvironmentId/$projectId"
             params={{ roomEnvironmentId: environmentId, projectId }}
-            activeProps={{ "aria-current": "page", className: "bg-sidebar-row-hover" }}
+            activeProps={{
+              "aria-current": "page",
+              className: "bg-sidebar-row-selected font-semibold",
+            }}
             className="mx-1 flex select-none min-h-9 items-center gap-2 rounded-md px-2 text-sm font-medium hover:bg-sidebar-row-hover"
           >
             <MessagesSquareIcon className="size-4 shrink-0" aria-hidden="true" />
-            <span className="truncate">{name}</span>
+            <span className="min-w-0 truncate" title={name}>
+              {name}
+            </span>
             {pinned && !archived && (
               <PinIcon
                 aria-hidden="true"
@@ -174,12 +183,17 @@ export function RoomSidebarLinks({
                     id: "pin",
                     label: pinned ? gt("Unpin") : gt("Pin"),
                     icon: <PinIcon />,
-                    onSelect: () =>
-                      setPins((current) =>
-                        current.includes(key)
-                          ? current.filter((k) => k !== key)
-                          : [key, ...current],
-                      ),
+                    onSelect: () => {
+                      void updateClientSettingsWith((current) => {
+                        const list = current.superRoomPins ?? legacyPins;
+                        return {
+                          ...current,
+                          superRoomPins: pinned
+                            ? list.filter((k) => k !== key)
+                            : [key, ...list.filter((k) => k !== key)],
+                        };
+                      });
+                    },
                   },
                 ]
               : []),
@@ -243,17 +257,18 @@ export function RoomSidebarLinks({
       />,
     );
   }
+  if (!activeRows.length && !archivedRows.length) return null;
   return (
-    <>
+    <div className="mb-2 flex min-w-0 flex-col gap-1">
       {activeRows}
       {archivedRows.length > 0 && (
         <details className="mx-1">
           <summary className="cursor-pointer rounded px-2 py-1 text-xs text-muted-foreground">
             {gt("Archived group chats")} ({archivedRows.length})
           </summary>
-          {archivedRows}
+          <div className="mt-1 flex min-w-0 flex-col gap-1">{archivedRows}</div>
         </details>
       )}
-    </>
+    </div>
   );
 }
