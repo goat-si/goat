@@ -105,13 +105,14 @@ fn base_shell_policy() -> SandboxPolicy {
 
 /// The host (goat2-host `sandbox.rs`) hands the policy over without a pre_exec hook: an inherited
 /// copy at whatever number F_DUPFD gives (>= 3), named by `--policy-fd`, and the launcher reads it
-/// there (closing extra descriptors is covered by `closes_extra_inherited_file_descriptors`).
+/// there from offset 0 even when another holder of that copy moved the shared offset (closing extra
+/// descriptors is covered by `closes_extra_inherited_file_descriptors`).
 #[test]
 fn policy_on_an_inherited_descriptor_of_any_number() {
     let payload = serde_json::to_vec(&base_shell_policy()).unwrap();
     let mut policy_file = tempfile::tempfile().expect("create policy tempfile");
     policy_file.write_all(&payload).expect("write policy bytes");
-    policy_file.rewind().expect("rewind policy tempfile");
+    // The offset stays at the end, as if a stray holder had read the file.
     // SAFETY: F_DUPFD makes a new descriptor (>= 10 here, so never 3) owned by this test.
     let fd = unsafe { libc::fcntl(policy_file.as_raw_fd(), libc::F_DUPFD, 10) };
     assert!(fd >= 10, "{}", std::io::Error::last_os_error());

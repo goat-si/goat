@@ -246,16 +246,36 @@ pub fn read_policy_from_fd(fd: i32) -> Result<SandboxPolicy, SandboxError> {
     let owned = unsafe { OwnedFd::from_raw_fd(fd) };
     let file = File::from(owned);
 
-    let mut buf = Vec::new();
-    let mut limited = file.take((MAX_POLICY_BYTES + 1) as u64);
-    limited
-        .read_to_end(&mut buf)
-        .map_err(|source| SandboxError::Io {
-            stage: "read_policy_fd",
-            source,
-        })?;
+    // Read at explicit offsets from 0 where the descriptor allows it: another process holding the
+    // same open file (goat2-host passes a read-only copy by number) cannot move this read's offset.
+    // A pipe or socket cannot seek (ESPIPE) and is read from where it is.
+    let mut buf = vec![0u8; MAX_POLICY_BYTES + 1];
+    let mut len = 0;
+    let mut positioned = true;
+    while len < buf.len() {
+        let read = if positioned {
+            std::os::unix::fs::FileExt::read_at(&file, &mut buf[len..], len as u64)
+        } else {
+            (&file).read(&mut buf[len..])
+        };
+        match read {
+            Ok(0) => break,
+            Ok(n) => len += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) if positioned && len == 0 && e.raw_os_error() == Some(libc::ESPIPE) => {
+                positioned = false;
+            }
+            Err(source) => {
+                return Err(SandboxError::Io {
+                    stage: "read_policy_fd",
+                    source,
+                });
+            }
+        }
+    }
+    buf.truncate(len);
     // Close the policy descriptor immediately before validation/further setup.
-    drop(limited);
+    drop(file);
 
     SandboxPolicy::from_json_slice(&buf)
 }

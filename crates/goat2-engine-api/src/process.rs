@@ -226,6 +226,85 @@ pub fn inheritable_copy(fd: std::os::fd::BorrowedFd<'_>) -> std::io::Result<std:
     Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(copy) })
 }
 
+/// A file holding `payload`, with no name on disk and positioned at 0, whose contents nobody can
+/// change: for handing data to a child with [inheritable_copy], where a host child started on
+/// another thread may inherit the copy too. Linux: a memfd sealed against writes, resizing and
+/// further seals, so even reopening it through `/proc/<pid>/fd` cannot write. Elsewhere: a private
+/// temp file reopened read-only and then unlinked (macOS has no such reopen; `/dev/fd/<n>` only
+/// duplicates the read-only handle). Readers should read at explicit offsets: the offset itself is
+/// shared with every copy.
+#[cfg(unix)]
+pub fn sealed_payload_file(payload: &[u8]) -> std::io::Result<std::fs::File> {
+    use std::io::{Seek, Write};
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::FromRawFd;
+        // SAFETY: memfd_create returns a new descriptor (or -1) that only this function owns.
+        let fd = unsafe {
+            libc::memfd_create(
+                c"goat2-payload".as_ptr(),
+                libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
+            )
+        };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: `fd` is fresh and owned here.
+        let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+        file.write_all(payload)?;
+        let seals =
+            libc::F_SEAL_WRITE | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
+        // SAFETY: adds seals to the memfd owned above.
+        if unsafe {
+            libc::fcntl(
+                std::os::fd::AsRawFd::as_raw_fd(&file),
+                libc::F_ADD_SEALS,
+                seals,
+            )
+        } < 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        file.rewind()?;
+        Ok(file)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            ".goat2-payload-{}-{nanos}-{next}",
+            std::process::id()
+        ));
+        let open = |write: bool| {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(write)
+                .create_new(write)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .open(&path)
+        };
+        let mut writer = open(true)?;
+        let reader = writer.write_all(payload).and_then(|()| {
+            let reader = open(false)?;
+            let id = |f: &std::fs::File| f.metadata().map(|m| (m.dev(), m.ino()));
+            if id(&reader)? != id(&writer)? {
+                return Err(std::io::Error::other("the payload file was replaced"));
+            }
+            Ok(reader)
+        });
+        let _ = std::fs::remove_file(&path);
+        let mut reader = reader?;
+        reader.rewind()?;
+        Ok(reader)
+    }
+}
+
 #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
 unsafe fn errno_location() -> *mut libc::c_int {
     unsafe { libc::__errno_location() }
@@ -265,6 +344,30 @@ mod tests {
         guard.kill();
         guard.kill_now();
         assert_eq!(guard.pgid, None);
+    }
+
+    /// A holder of the handed-over file (or of an inheritable copy) reads the payload but cannot
+    /// write, resize, or (Linux) reopen it writable through /proc.
+    #[cfg(unix)]
+    #[test]
+    fn sealed_payload_file_reads_back_and_refuses_changes() {
+        use std::io::{Read, Write};
+        use std::os::fd::{AsFd, AsRawFd};
+        let file = sealed_payload_file(b"{\"policy\":1}").unwrap();
+        let mut copy = std::fs::File::from(inheritable_copy(file.as_fd()).unwrap());
+        assert!(copy.as_raw_fd() >= 3);
+        assert!(copy.write(b"x").is_err());
+        assert!(copy.set_len(0).is_err());
+        #[cfg(target_os = "linux")]
+        if let Ok(mut reopened) = std::fs::OpenOptions::new()
+            .write(true)
+            .open(format!("/proc/self/fd/{}", copy.as_raw_fd()))
+        {
+            assert!(reopened.write(b"x").is_err());
+        }
+        let mut text = String::new();
+        copy.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "{\"policy\":1}");
     }
 
     #[test]

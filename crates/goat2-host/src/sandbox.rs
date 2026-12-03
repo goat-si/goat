@@ -631,34 +631,15 @@ impl<C> PreparedSandboxedCommand<C> {
 
 #[cfg(unix)]
 fn create_unlinked_policy_file(payload: &[u8]) -> Result<std::fs::File, HostSandboxError> {
-    use std::io::{Seek, SeekFrom, Write};
-    use std::os::unix::fs::OpenOptionsExt;
-
     if payload.len() > MAX_POLICY_BYTES {
         return Err(HostSandboxError::Policy(SandboxError::PolicyTooLarge {
             limit: MAX_POLICY_BYTES,
             actual: payload.len(),
         }));
     }
-
-    let tmp_dir = std::env::temp_dir();
-    let file_name = format!(
-        ".goat2-sandbox-policy-{}.json",
-        uuid::Uuid::new_v4().simple()
-    );
-    let path = tmp_dir.join(file_name);
-    let mut file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&path)?;
-    // Unlink immediately so the descriptor stays anonymous and leaves no file on disk.
-    let _ = std::fs::remove_file(&path);
-    file.write_all(payload)?;
-    file.seek(SeekFrom::Start(0))?;
-    Ok(file)
+    // Sealed (Linux memfd) or read-only (elsewhere), so a host child that inherits the copy passed
+    // to the launcher (see below) can read the policy but never change it.
+    Ok(goat2_engine_api::process::sealed_payload_file(payload)?)
 }
 
 /// Prepare a sandboxed [`std::process::Command`] executing `program` with `args` under `policy`.
@@ -687,9 +668,10 @@ where
         let payload = serde_json::to_vec(policy)
             .map_err(|err| HostSandboxError::SerializePolicy(err.to_string()))?;
         // Passed by its own number, no pre_exec dup2 onto 3 (std would fork on macOS). A host child
-        // started meanwhile on another thread also inherits this copy: it is an unsandboxed process
-        // of the same user, so it gains nothing, and goat2-sandbox-exec closes every descriptor >= 3
-        // but its own policy before running a program, so no sandboxed program ever holds one.
+        // started meanwhile on another thread also inherits this copy until the caller drops it
+        // after the spawn. It cannot be changed and the launcher reads it at offset 0, so that child
+        // can read this policy but not alter it or the launcher's read; goat2-sandbox-exec closes every
+        // other descriptor >= 3 before running a program, so no sandboxed program holds one.
         let policy_file = std::fs::File::from(goat2_engine_api::process::inheritable_copy(
             create_unlinked_policy_file(&payload)?.as_fd(),
         )?);
