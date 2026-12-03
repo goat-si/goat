@@ -3770,3 +3770,5 @@ GOAT 1 `916b5ccc1b2` `packages/client-runtime/src/state/threadCheckpoints.ts:52-
 The real-host Playwright fixture replays the repository’s recorded `crates/goat2-engine-codex/tests/fixtures/codex-0.167.0/basic.json` app-server frames and writes a binary file at turn start; it exercises the real GOAT 2 checkpoint and card path.
 
 Codex compaction: `crates/goat2-engine-codex/src/engine.rs` ports `compactThread` from GOAT 1 `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts:7114-7155` at `aff016ec4486d50c56662e879ab93d4ad5d371b8`, using `thread/compact/start` and associating the reported native turn with the GOAT run. GOAT 2 bounds the wait for that turn and ends the session on an unknown outcome. The host keeps bot briefs pending; a fork with undelivered portable history must receive a regular message first.
+
+Codex advertises only `/compact` until GOAT 2 implements the native `/goal` and `/feedback` execution paths. The host splits collect-mode batches around a bare Codex compaction so it reaches the same follow-up path used by the footer.

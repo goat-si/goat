@@ -115,6 +115,15 @@ fn main() {
                 {
                     std::fs::write(path, b"ready\n")
                         .unwrap_or_else(|e| fail(2, &format!("write ready marker: {e}")));
+                    if let Some(release) = std::env::var_os("GOAT2_FAKE_CODEX_RELEASE_PATH") {
+                        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                        while !std::path::Path::new(&release).exists() {
+                            if std::time::Instant::now() >= until {
+                                fail(2, "release marker timed out");
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                    }
                 }
                 if frame.get("method").is_some()
                     && let (Some(recorded), Some(live)) = (frame.get("id"), actual.get("id"))

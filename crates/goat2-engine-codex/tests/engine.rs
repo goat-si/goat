@@ -346,6 +346,87 @@ async fn compact_stop_interrupts_its_owned_native_turn() {
     finish(h).await;
 }
 
+#[tokio::test]
+async fn compact_stop_before_native_turn_id_interrupts_once_it_arrives() {
+    let scratch = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join(".cache/goat2/scratch/pc-compact");
+    std::fs::create_dir_all(&scratch).unwrap();
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let dir = Scratch(scratch.join(format!(
+            "{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        )));
+    std::fs::create_dir(&dir.0).unwrap();
+    let ready = dir.0.join("ready");
+    let release = dir.0.join("release");
+    let (mut entries, thread) = compact_prefix();
+    entries.push(emit(json!({"id":3,"result":{}})));
+    entries.push(compact_started(&thread));
+    entries.push(expect(json!({"id":4,"method":"turn/interrupt","params":{"threadId":thread,"turnId":"compact-turn"}})));
+    entries.push(emit(json!({"id":4,"result":{}})));
+    entries.push(turn_completed(&thread, "compact-turn", "interrupted"));
+    let mut h = start(
+        &synthetic("compact-stop-before-id", entries),
+        RuntimeMode::ApprovalRequired,
+        None,
+        |o| {
+            o.stop_grace = Duration::from_secs(10);
+            o.env_set.push((
+                "GOAT2_FAKE_CODEX_READY_METHOD".into(),
+                "thread/compact/start".into(),
+            ));
+            o.env_set.push((
+                "GOAT2_FAKE_CODEX_READY_PATH".into(),
+                ready.clone().into_os_string(),
+            ));
+            o.env_set.push((
+                "GOAT2_FAKE_CODEX_RELEASE_PATH".into(),
+                release.clone().into_os_string(),
+            ));
+        },
+    )
+    .await;
+    let settings = settings(RuntimeMode::ApprovalRequired);
+    let (result, stopped) = tokio::join!(
+        h.session
+            .start_turn(input("compact-input", "/compact"), &settings),
+        async {
+            let limit = tokio::time::Instant::now() + Duration::from_secs(10);
+            while !ready.exists() {
+                assert!(
+                    tokio::time::Instant::now() < limit,
+                    "fake did not receive compaction request"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let result = h.session.interrupt("not-yet-known").await;
+            std::fs::write(&release, b"release\n").unwrap();
+            result
+        }
+    );
+    stopped.unwrap();
+    assert_eq!(accepted(result), "compact-turn");
+    let events = until(&mut h, is_finished).await;
+    assert!(matches!(
+        events.last(),
+        Some(EngineEvent::TurnFinished {
+            outcome: TurnOutcome::Interrupted,
+            ..
+        })
+    ));
+    assert!(turn_started_events(&events).is_empty());
+    finish(h).await;
+}
+
 // ---- recorded sessions ----
 
 #[tokio::test]

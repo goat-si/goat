@@ -1575,7 +1575,26 @@ impl Actor {
                 .filter(|q| q.input_id == *only)
                 .cloned()
                 .collect(),
-            None => super::queue_policy::take_batch(pending),
+            None => {
+                let batch = super::queue_policy::take_batch(pending);
+                let codex = self
+                    .host
+                    .inner
+                    .store
+                    .card(&self.id)
+                    .and_then(|card| {
+                        self.host
+                            .inner
+                            .providers
+                            .instance(card.engine.provider_instance_id.as_str())
+                    })
+                    .is_some_and(|instance| instance.driver == "codex");
+                if codex {
+                    super::queue_policy::split_codex_controls(batch)
+                } else {
+                    batch
+                }
+            }
         }
     }
 

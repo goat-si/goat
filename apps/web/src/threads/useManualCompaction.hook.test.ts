@@ -74,6 +74,13 @@ afterEach(() => {
 });
 
 describe("useManualCompaction timing", () => {
+  it("sends the footer action through the normal followup input path", () => {
+    const hook = renderHook();
+    hook.compact();
+    expect(host.sendMessage).toHaveBeenCalledOnce();
+    expect(host.sendMessage).toHaveBeenCalledWith({ threadId: "thread-a" }, "/compact", "followup");
+  });
+
   it("reports a start timeout after fifteen seconds", () => {
     const hook = renderHook();
     hook.compact();
