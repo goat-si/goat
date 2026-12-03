@@ -406,11 +406,17 @@ pub struct ForgeHost {
 
 impl ForgeHost {
     /// Open the host forge coordinator. Performs zero network I/O and spawns no helper process.
+    ///
+    /// When `config` is `None` (production default), falls back to the `GOAT2_FORGE_HELPER_*`
+    /// environment variables if set. When `config` is `Some(cfg)`, respects `cfg.service` and
+    /// `cfg.helper` explicitly without consulting ambient `GOAT2_FORGE_HELPER_*` env vars so
+    /// isolated test hosts never inherit a running GOAT 2 app's bundled forge helper.
     pub fn open(
         data_dir: PathBuf,
         config: Option<ForgeHostConfig>,
         secret_reader: Option<Arc<dyn ReferenceReader>>,
     ) -> Arc<Self> {
+        let allow_env_helper = config.is_none();
         let cfg = config.unwrap_or_default();
         let credentials = CredentialStore::open(data_dir.join("forge-credentials")).ok();
         let (service, helper) = match (cfg.service, cfg.helper) {
@@ -419,7 +425,7 @@ impl ForgeHost {
                 Some(ForgeService::with_credentials(helper.clone())),
                 Some(helper),
             ),
-            (None, None) => match default_helper_config() {
+            (None, None) if allow_env_helper => match default_helper_config() {
                 Some(helper_cfg) => {
                     let helper = Arc::new(HelperBackend::new(helper_cfg));
                     let service = ForgeService::with_credentials(helper.clone());
@@ -427,6 +433,7 @@ impl ForgeHost {
                 }
                 None => (None, None),
             },
+            (None, None) => (None, None),
         };
         let pr_driver = cfg
             .pr_driver
@@ -1976,5 +1983,14 @@ mod host_config_tests {
             None,
         );
         assert!(host_explicit.serves_forge());
+
+        // 5. Explicit `Some(ForgeHostConfig::default())` stays unconfigured even if ambient
+        // `GOAT2_FORGE_HELPER_*` vars are present in the enclosing GOAT 2 environment.
+        let host_default = ForgeHost::open(
+            dir.path().to_path_buf(),
+            Some(ForgeHostConfig::default()),
+            None,
+        );
+        assert!(!host_default.serves_forge());
     }
 }

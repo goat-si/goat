@@ -274,19 +274,18 @@ fn text<'a>(request: &'a Value, field: &str) -> Option<&'a str> {
     request.get(field).and_then(Value::as_str)
 }
 
-/// GOAT's own MCP endpoint and thread identity stay out of agent commands (v1 :259-271; GOAT 2
-/// removes the whole host identity, as for the agent itself, [Launch::without_host_identity]).
+/// GOAT's own MCP endpoint, thread identity, and host runtime wiring stay out of agent commands
+/// (v1 :259-271; GOAT 2 removes the whole host identity, as for the agent itself,
+/// [Launch::without_host_identity]).
 fn is_host_identity(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     upper.starts_with("GOAT_")
         || upper.starts_with("T3CODE_")
         || upper.starts_with("T3_ACP_MCP_")
+        || goat2_engine_api::process::is_host_runtime_env_key(&upper)
         || matches!(
             upper.as_str(),
-            "GOAT2_HOST_TOKEN"
-                | "GOAT2_PASSKEY_BRIDGE_TOKEN"
-                | "GOAT2_PASSKEY_BRIDGE_SOCKET"
-                | "GOAT2_PASSKEY_HELPER"
+            "ELECTRON_RUN_AS_NODE"
                 | "CODEX_THREAD_ID"
                 | "CODEX_SESSION_ID"
                 | "CODEX_TOOL_CALL_ID"
@@ -785,6 +784,13 @@ mod tests {
             "GOAT2_PASSKEY_BRIDGE_TOKEN",
             "GOAT2_PASSKEY_BRIDGE_SOCKET",
             "GOAT2_PASSKEY_HELPER",
+            "GOAT2_DATA_DIR",
+            "GOAT2_HOST_PORT",
+            "GOAT2_HOST_OWNER",
+            "GOAT2_APP_OWNER_ID",
+            "GOAT2_ENGINE_HELPER_ENTRY",
+            "GOAT2_FORGE_HELPER_ENTRY",
+            "ELECTRON_RUN_AS_NODE",
             "T3CODE_THREAD_ID",
         ] {
             assert!(is_host_identity(name), "{name}");

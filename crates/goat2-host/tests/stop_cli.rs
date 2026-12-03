@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 #[test]
 fn stop_ends_the_recorded_server_and_waits_for_its_process() {
     let dir = tempfile::tempdir().unwrap();
-    let mut serve = Command::new(env!("CARGO_BIN_EXE_goat2-host"))
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_goat2-host"));
+    goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
+    let mut serve = cmd
         .args(["serve", "--port", "0", "--data-dir"])
         .arg(dir.path())
         .env("GOAT2_ENGINE", "fake")

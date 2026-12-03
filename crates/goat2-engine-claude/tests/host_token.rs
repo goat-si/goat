@@ -19,6 +19,10 @@ async fn the_host_token_never_reaches_claude() {
         std::env::set_var("GOAT2_PASSKEY_BRIDGE_TOKEN", "passkey-secret");
         std::env::set_var("GOAT2_PASSKEY_BRIDGE_SOCKET", "/tmp/passkey.sock");
         std::env::set_var("GOAT2_PASSKEY_HELPER", "/tmp/passkey-helper");
+        std::env::set_var("GOAT2_DATA_DIR", "/tmp/live-goat2-data");
+        std::env::set_var("GOAT2_APP_OWNER_ID", "live-owner-id");
+        std::env::set_var("GOAT2_FORGE_HELPER_ENTRY", "/app/forge-helper.js");
+        std::env::set_var("ELECTRON_RUN_AS_NODE", "1");
         std::env::set_var("GOAT_THREAD_ID", "t1");
     }
 
@@ -30,16 +34,23 @@ async fn the_host_token_never_reaches_claude() {
     handle.session.shutdown().await;
     let start = &run.starts()[0];
     assert!(start["env"]["GOAT2_HOST_TOKEN"].is_null(), "{start}");
+    assert!(start["env"]["GOAT2_DATA_DIR"].is_null(), "{start}");
+    assert!(start["env"]["GOAT2_APP_OWNER_ID"].is_null(), "{start}");
+    assert!(
+        start["env"]["GOAT2_FORGE_HELPER_ENTRY"].is_null(),
+        "{start}"
+    );
+    assert!(start["env"]["ELECTRON_RUN_AS_NODE"].is_null(), "{start}");
     assert!(start["env"]["GOAT_THREAD_ID"].is_null(), "{start}");
 
-    // A probe: a stand-in CLI reports signed in only when none of the host/passkey variables reached it.
+    // A probe: a stand-in CLI reports signed in only when none of the host/passkey/runtime variables reached it.
     let dir = run.dir.join("probe-bin");
     std::fs::create_dir_all(&dir).unwrap();
     let cli = dir.join("claude");
     std::fs::write(
         &cli,
         "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.332 (Claude Code)'; exit 0; fi\n\
-         if [ -z \"$GOAT2_HOST_TOKEN$GOAT2_PASSKEY_BRIDGE_TOKEN$GOAT2_PASSKEY_BRIDGE_SOCKET$GOAT2_PASSKEY_HELPER$GOAT_THREAD_ID\" ]; then echo '{\"loggedIn\": true}'; \
+         if [ -z \"$GOAT2_HOST_TOKEN$GOAT2_PASSKEY_BRIDGE_TOKEN$GOAT2_PASSKEY_BRIDGE_SOCKET$GOAT2_PASSKEY_HELPER$GOAT2_DATA_DIR$GOAT2_APP_OWNER_ID$GOAT2_FORGE_HELPER_ENTRY$ELECTRON_RUN_AS_NODE$GOAT_THREAD_ID\" ]; then echo '{\"loggedIn\": true}'; \
          else echo '{\"loggedIn\": false}'; fi\n",
     )
     .unwrap();

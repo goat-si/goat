@@ -1652,6 +1652,9 @@ pub async fn run_setup_script_with_options(
     }
     let started = Instant::now();
     let mut cmd = Command::new(shell);
+    // Keep this host's own runtime wiring (data dir, port, owner id, helpers, tokens) out of
+    // project setup scripts before applying the script's own GOAT_PROJECT_ROOT/GOAT_SCRATCH env.
+    goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
     cmd.arg("-l")
         .arg("-c")
         .arg(&script.command)

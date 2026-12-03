@@ -177,6 +177,13 @@ fn argv_follows_the_sdk_order_and_options() {
         "NODE_OPTIONS",
         "ELECTRON_RUN_AS_NODE",
         "CODEX_THREAD_ID",
+        "GOAT2_HOST_TOKEN",
+        "GOAT2_DATA_DIR",
+        "GOAT2_HOST_PORT",
+        "GOAT2_HOST_OWNER",
+        "GOAT2_APP_OWNER_ID",
+        "GOAT2_ENGINE_HELPER_ENTRY",
+        "GOAT2_FORGE_HELPER_ENTRY",
     ] {
         assert!(launch.env_remove.iter().any(|n| n == removed), "{removed}");
     }

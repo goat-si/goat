@@ -23,12 +23,16 @@ fn service_install_is_enabled_without_opt_in() {
 
 #[test]
 fn service_config_errors_do_not_echo_environment_values() {
+    let dir = tempfile::tempdir().unwrap();
     for (setting, other) in [
         ("GOAT2_ENGINE", "GOAT2_HOST_OWNER"),
         ("GOAT2_HOST_OWNER", "GOAT2_ENGINE"),
     ] {
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_goat2-host"))
-            .arg("serve")
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_goat2-host"));
+        goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
+        let output = cmd
+            .args(["serve", "--data-dir"])
+            .arg(dir.path())
             .env(setting, "private-canary-value")
             .env(
                 other,
@@ -39,7 +43,6 @@ fn service_config_errors_do_not_echo_environment_values() {
                 },
             )
             .env("GOAT2_HOST_PORT", "0")
-            .env_remove("GOAT2_SERVICE_UNIT")
             .output()
             .unwrap();
         assert!(!output.status.success());

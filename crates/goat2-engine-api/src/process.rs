@@ -3,6 +3,53 @@
 /// Default byte cap kept by [StderrTail] (64 KiB).
 pub const DEFAULT_STDERR_TAIL_BYTES: usize = 64 * 1024;
 
+/// GOAT 2 host-runtime environment variables that bind a process to a running GOAT 2 host/app
+/// instance (UI/passkey tokens, data directory, port, owner identity, bundled helpers, CUA
+/// driver/helper paths). Child agents, terminals, setup scripts, and isolated test hosts must
+/// never inherit these from an enclosing GOAT 2 session.
+pub const HOST_RUNTIME_ENV_KEYS: &[&str] = &[
+    "GOAT2_HOST_TOKEN",
+    "GOAT2_PASSKEY_BRIDGE_TOKEN",
+    "GOAT2_PASSKEY_BRIDGE_SOCKET",
+    "GOAT2_PASSKEY_HELPER",
+    "GOAT2_DATA_DIR",
+    "GOAT2_HOST_PORT",
+    "GOAT2_HOST_OWNER",
+    "GOAT2_APP_OWNER_ID",
+    "GOAT2_SERVICE_UNIT",
+    "GOAT2_SHELL_ENV",
+    "GOAT2_ENGINE_HELPER_ENTRY",
+    "GOAT2_ENGINE_HELPER_NODE",
+    "GOAT2_ENGINE_HELPER_RUN_AS_NODE",
+    "GOAT2_FORGE_HELPER_ENTRY",
+    "GOAT2_FORGE_HELPER_NODE",
+    "GOAT2_FORGE_HELPER_RUN_AS_NODE",
+    "GOAT2_CUA_HELPER",
+    "GOAT2_CUA_DRIVER",
+];
+
+/// Returns `true` when `name` matches one of [HOST_RUNTIME_ENV_KEYS] (ASCII case-insensitive).
+pub fn is_host_runtime_env_key(name: &str) -> bool {
+    HOST_RUNTIME_ENV_KEYS
+        .iter()
+        .any(|key| key.eq_ignore_ascii_case(name))
+}
+
+/// Removes [HOST_RUNTIME_ENV_KEYS] and `ELECTRON_RUN_AS_NODE` from `command` (including any
+/// case-variant keys currently present in this process's environment).
+pub fn scrub_host_runtime_env(command: &mut std::process::Command) {
+    for key in HOST_RUNTIME_ENV_KEYS {
+        command.env_remove(key);
+    }
+    command.env_remove("ELECTRON_RUN_AS_NODE");
+    for (name, _) in std::env::vars_os() {
+        let text = name.to_string_lossy();
+        if is_host_runtime_env_key(&text) || text.eq_ignore_ascii_case("ELECTRON_RUN_AS_NODE") {
+            command.env_remove(&name);
+        }
+    }
+}
+
 /// Bounded byte tail of a child process's stderr (front-trimmed on overflow).
 ///
 /// Once the front has been cut, [StderrTail::text] starts from the first whole line so a cut
@@ -156,5 +203,61 @@ mod tests {
         guard.kill();
         guard.kill_now();
         assert_eq!(guard.pgid, None);
+    }
+
+    #[test]
+    fn host_runtime_env_keys_match_case_insensitively_and_leave_test_harness_vars() {
+        for key in [
+            "GOAT2_HOST_TOKEN",
+            "GOAT2_DATA_DIR",
+            "goat2_data_dir",
+            "GOAT2_HOST_PORT",
+            "GOAT2_HOST_OWNER",
+            "GOAT2_APP_OWNER_ID",
+            "GOAT2_ENGINE_HELPER_ENTRY",
+            "GOAT2_FORGE_HELPER_ENTRY",
+            "GOAT2_FORGE_HELPER_NODE",
+            "GOAT2_FORGE_HELPER_RUN_AS_NODE",
+            "GOAT2_CUA_HELPER",
+            "GOAT2_CUA_DRIVER",
+        ] {
+            assert!(is_host_runtime_env_key(key), "{key} must be recognized");
+        }
+        for allowed in [
+            "PATH",
+            "HOME",
+            "GOAT2_PARITY_FAKE_DIR",
+            "GOAT2_FAKE_CODEX_TRANSCRIPT",
+            "GOAT2_ACP_PROCESS_TEST_SETTING",
+        ] {
+            assert!(
+                !is_host_runtime_env_key(allowed),
+                "{allowed} must not be classified as host runtime"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scrub_host_runtime_env_strips_inherited_goat2_host_vars_from_child() {
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.arg("-c").arg(
+            "printf '[%s][%s][%s][%s][%s][%s][%s]' \
+             \"${GOAT2_DATA_DIR:-}\" \"${GOAT2_HOST_PORT:-}\" \"${GOAT2_HOST_OWNER:-}\" \
+             \"${GOAT2_APP_OWNER_ID:-}\" \"${GOAT2_ENGINE_HELPER_ENTRY:-}\" \
+             \"${GOAT2_FORGE_HELPER_ENTRY:-}\" \"${ELECTRON_RUN_AS_NODE:-}\"",
+        );
+        // Simulate an enclosing GOAT 2 session before scrubbing.
+        cmd.env("GOAT2_DATA_DIR", "/tmp/live-goat2")
+            .env("GOAT2_HOST_PORT", "3874")
+            .env("GOAT2_HOST_OWNER", "app")
+            .env("GOAT2_APP_OWNER_ID", "live-owner")
+            .env("GOAT2_ENGINE_HELPER_ENTRY", "/app/engine.js")
+            .env("GOAT2_FORGE_HELPER_ENTRY", "/app/forge.js")
+            .env("ELECTRON_RUN_AS_NODE", "1");
+        scrub_host_runtime_env(&mut cmd);
+        let out = cmd.output().expect("spawn sh");
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "[][][][][][][]");
     }
 }

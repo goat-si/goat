@@ -35,6 +35,23 @@
 {
 set -uo pipefail
 G() { git -c user.name=JUN -c user.email=jun@lidgeai.com "$@"; }   # author/committer JUN on every machine
+# Self-hosting safety: scrub ambient GOAT 2 host/agent runtime vars before running gate build/test
+# commands so tests never inherit the running GOAT 2 app's data dir, port, owner id, or helpers.
+# Preserves GOAT2_MERGE_* and disk-preflight threshold variables. Never prints variable values.
+scrub_self_hosting_env() {
+  local name
+  while IFS= read -r name; do
+    case "$name" in
+      GOAT2_MERGE_*|GOAT2_MIN_FREE_GB|GOAT2_WARN_FREE_GB) ;;
+      GOAT2_*|GOAT_*|T3CODE_*|T3_ACP_MCP_*|ELECTRON_RUN_AS_NODE) unset "$name" ;;
+    esac
+  done < <(compgen -e)
+}
+if [ -n "${GOAT2_MERGE_SELF_HOST_ENV_CHECK:-}" ]; then
+  # Test hook: print only surviving GOAT*/T3*/ELECTRON_RUN_AS_NODE variable names (never values).
+  ( scrub_self_hosting_env; compgen -e | grep -E '^(GOAT2_|GOAT_|T3CODE_|T3_ACP_MCP_|ELECTRON_RUN_AS_NODE)' | sort || true )
+  exit 0
+fi
 FULL=${GOAT2_MERGE_FULL:-}
 ARGS=()
 for a in "$@"; do case "$a" in --full-tests) FULL=1 ;; *) ARGS+=("$a") ;; esac; done
@@ -124,6 +141,8 @@ print(("+" if unowned else "") + " ".join(sorted(hit)))
 }
 gates() {
   [ -n "$SKIP" ] && { echo "(gates skipped: GOAT2_MERGE_SKIP_GATES)"; markers; return; }
+  (
+  scrub_self_hosting_env
   local scope mode crates pkgs=() changed
   changed=$(git diff --name-only "${BASE:-HEAD~1}" HEAD)
   scope=$(rust_scope) || return 1
@@ -156,6 +175,7 @@ gates() {
   fi
   pnpm check:ratchets || return 1
   pen_gate && goat_pen_gate && mobile_gate && markers
+  )
 }
 lock() {
   until mkdir "$L" 2>/dev/null; do sleep 3; done; echo "$ME" > "$L/owner"
@@ -247,12 +267,12 @@ if [ -n "$FAST" ] && [ -z "$SKIP" ]; then
   # The fast path pushed onto a newer goat2 than the gate installed for: refresh node_modules first, or a
   # file: package (apps/mobile/modules/*, copied by pnpm) changed by the commits in between reads as stale
   # and the typecheck goes falsely red (lane C, cfd4cba0d6c after M-A's 641a9e2364a). Fast with the store.
-  if ! pnpm install --frozen-lockfile > "$POSTLOG.install.log" 2>&1; then
+  if ! ( scrub_self_hosting_env; pnpm install --frozen-lockfile ) > "$POSTLOG.install.log" 2>&1; then
     post_red "$POSTLOG.install.log" -m 20 -i 'err'; POST_RED=1
   # tee keeps the live output; pipefail (set at the top) makes the pipeline fail when the check does.
-  elif [ "${post_scope%% *}" != NONE ] && ! cargo check --workspace --all-targets 2>&1 | tee "$POSTLOG.cargo.log"; then
+  elif [ "${post_scope%% *}" != NONE ] && ! ( scrub_self_hosting_env; cargo check --workspace --all-targets ) 2>&1 | tee "$POSTLOG.cargo.log"; then
     post_red "$POSTLOG.cargo.log" -m 20 -A 8 '^error'; POST_RED=1
-  elif ! pnpm -r typecheck 2>&1 | tee "$POSTLOG.typecheck.log"; then
+  elif ! ( scrub_self_hosting_env; pnpm -r typecheck ) 2>&1 | tee "$POSTLOG.typecheck.log"; then
     post_red "$POSTLOG.typecheck.log" -m 40 'error TS'; POST_RED=1
   fi
   if [ -n "$POST_RED" ]; then

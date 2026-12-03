@@ -57,8 +57,12 @@ struct Fake {
     exit_instead: bool,
 }
 
-const LOGGED_ENV: [&str; 11] = [
+const LOGGED_ENV: [&str; 15] = [
     "GOAT2_HOST_TOKEN",
+    "GOAT2_DATA_DIR",
+    "GOAT2_APP_OWNER_ID",
+    "GOAT2_FORGE_HELPER_ENTRY",
+    "ELECTRON_RUN_AS_NODE",
     "CLAUDE_CODE_ENTRYPOINT",
     "CLAUDE_CONFIG_DIR",
     "MCP_CONNECTION_NONBLOCKING",

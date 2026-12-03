@@ -743,21 +743,20 @@ pub fn instance_environment<'a>(
     env
 }
 
-/// Host identity a provider child must not inherit (as
+/// Host identity and runtime wiring a provider child must not inherit (as
 /// [crate::process::Launch::without_host_identity]).
 pub fn is_host_identity(name: &str) -> bool {
-    name.starts_with("GOAT_")
-        || name.starts_with("T3CODE_")
+    let upper = name.to_ascii_uppercase();
+    upper.starts_with("GOAT_")
+        || upper.starts_with("T3CODE_")
+        || goat2_engine_api::process::is_host_runtime_env_key(&upper)
         || matches!(
-            name,
-            "CODEX_THREAD_ID"
+            upper.as_str(),
+            "ELECTRON_RUN_AS_NODE"
+                | "CODEX_THREAD_ID"
                 | "CODEX_SESSION_ID"
                 | "CODEX_TOOL_CALL_ID"
                 | "CODEX_INTERNAL_ORIGINATOR_OVERRIDE"
-                | "GOAT2_HOST_TOKEN"
-                | "GOAT2_PASSKEY_BRIDGE_TOKEN"
-                | "GOAT2_PASSKEY_BRIDGE_SOCKET"
-                | "GOAT2_PASSKEY_HELPER"
         )
 }
 
@@ -981,6 +980,12 @@ mod tests {
             "GOAT2_PASSKEY_BRIDGE_TOKEN",
             "GOAT2_PASSKEY_BRIDGE_SOCKET",
             "GOAT2_PASSKEY_HELPER",
+            "GOAT2_DATA_DIR",
+            "goat2_data_dir",
+            "GOAT2_HOST_PORT",
+            "GOAT2_APP_OWNER_ID",
+            "GOAT2_FORGE_HELPER_ENTRY",
+            "ELECTRON_RUN_AS_NODE",
         ] {
             assert!(
                 is_host_identity(name),
@@ -988,6 +993,6 @@ mod tests {
             );
         }
         assert!(!is_host_identity("PATH"));
-        assert!(!is_host_identity("GOAT2_DATA_DIR"));
+        assert!(!is_host_identity("GOAT2_ACP_CUSTOM_SETTING"));
     }
 }

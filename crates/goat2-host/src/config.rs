@@ -324,6 +324,23 @@ mod tests {
 
     #[test]
     fn serve_is_a_service_that_ignores_stdin_and_the_bare_command_is_app_owned() {
+        if std::env::var_os("GOAT2_HOST_OWNER").is_some()
+            && std::env::var_os("GOAT2_TEST_CONFIG_CLEAN_CHILD").is_none()
+        {
+            let mut cmd = std::process::Command::new(crate::test_self_exe());
+            goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
+            let status = cmd
+                .args([
+                    "--exact",
+                    "config::tests::serve_is_a_service_that_ignores_stdin_and_the_bare_command_is_app_owned",
+                    "--test-threads=1",
+                ])
+                .env("GOAT2_TEST_CONFIG_CLEAN_CHILD", "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
         use super::{Command, HostOwner};
         let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let Command::Run { cfg: serve, wait } =
@@ -332,15 +349,14 @@ mod tests {
             panic!("serve runs the server");
         };
         assert!(wait);
-        if std::env::var_os("GOAT2_HOST_OWNER").is_none() {
-            assert_eq!(serve.owner, HostOwner::Service);
-        }
+        assert_eq!(serve.owner, HostOwner::Service);
         assert!(!serve.exit_on_stdin_close);
         let Command::Run { cfg: app, wait } =
             Command::from_env_and_args(args(&["--port", "0"])).unwrap()
         else {
             panic!("bare runs the server");
         };
+        assert_eq!(app.owner, HostOwner::App);
         assert!(app.exit_on_stdin_close);
         assert!(!wait);
         assert!(matches!(

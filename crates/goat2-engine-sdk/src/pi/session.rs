@@ -1358,7 +1358,10 @@ impl EngineFactory for PiFactory {
         // included, and sets its own).
         launch.env_set.retain(|(k, _)| {
             let name = k.to_string_lossy();
-            !name.starts_with("GOAT_") && !name.starts_with("T3CODE_")
+            !name.starts_with("GOAT_")
+                && !name.starts_with("T3CODE_")
+                && !goat2_engine_api::process::is_host_runtime_env_key(&name)
+                && !name.eq_ignore_ascii_case("ELECTRON_RUN_AS_NODE")
         });
         let cache_dir = match &self.cache_dir {
             Some(path) => path.clone(),

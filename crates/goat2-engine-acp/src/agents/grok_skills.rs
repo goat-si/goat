@@ -143,6 +143,7 @@ pub async fn discover_skills(program: &Path, context: &PromptContext) -> Option<
     if !context.cwd.is_empty() {
         command.current_dir(&context.cwd);
     }
+    goat2_engine_api::process::scrub_host_runtime_env(command.as_std_mut());
     for (name, _) in std::env::vars_os() {
         let text = name.to_string_lossy();
         if identity.env_remove.contains(&name)

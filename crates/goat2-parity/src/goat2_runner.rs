@@ -911,6 +911,47 @@ pub mod drive {
         format!("{:016x}{:08x}", h.finish(), std::process::id())
     }
 
+    /// Removes inherited GOAT 2 host-runtime and Electron Node-mode variables from a spawned
+    /// test `goat2-host` so self-hosted runs inside GOAT 2 never inherit the live host's data
+    /// directory, owner id, port, or bundled helper paths.
+    pub fn scrub_inherited_host_env(command: &mut Command) {
+        const KEYS: &[&str] = &[
+            "GOAT2_HOST_TOKEN",
+            "GOAT2_PASSKEY_BRIDGE_TOKEN",
+            "GOAT2_PASSKEY_BRIDGE_SOCKET",
+            "GOAT2_PASSKEY_HELPER",
+            "GOAT2_DATA_DIR",
+            "GOAT2_HOST_PORT",
+            "GOAT2_HOST_OWNER",
+            "GOAT2_APP_OWNER_ID",
+            "GOAT2_SERVICE_UNIT",
+            "GOAT2_SHELL_ENV",
+            "GOAT2_ENGINE_HELPER_ENTRY",
+            "GOAT2_ENGINE_HELPER_NODE",
+            "GOAT2_ENGINE_HELPER_RUN_AS_NODE",
+            "GOAT2_FORGE_HELPER_ENTRY",
+            "GOAT2_FORGE_HELPER_NODE",
+            "GOAT2_FORGE_HELPER_RUN_AS_NODE",
+            "GOAT2_CUA_HELPER",
+            "GOAT2_CUA_DRIVER",
+            "ELECTRON_RUN_AS_NODE",
+        ];
+        for key in KEYS {
+            command.env_remove(key);
+        }
+        for (name, _) in std::env::vars_os() {
+            let text = name.to_string_lossy();
+            let upper = text.to_ascii_uppercase();
+            if upper.starts_with("GOAT_")
+                || upper.starts_with("T3CODE_")
+                || upper.starts_with("T3_ACP_MCP_")
+                || KEYS.contains(&upper.as_str())
+            {
+                command.env_remove(&name);
+            }
+        }
+    }
+
     /// The environment that keeps a parity host away from this machine's terminal core: the
     /// core socket and its state dir are in the run's folder, and the `hc` program that would
     /// start a core is the run's sentinel (crates/goat2-host/src/terminal/paths.rs). No core
@@ -1018,6 +1059,7 @@ pub mod drive {
             .open(base.join("host.stderr"))
             .map_err(|e| e.to_string())?;
         let mut command = Command::new(&host_bin);
+        scrub_inherited_host_env(&mut command);
         command
             .env("GOAT2_DATA_DIR", base.join("data"))
             .env("GOAT2_HOST_PORT", "0")

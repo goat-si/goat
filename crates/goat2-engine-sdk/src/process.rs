@@ -75,7 +75,7 @@ impl Launch {
         }
     }
 
-    /// The host's own agent identity must not leak into a Codex child.
+    /// The host's own agent identity and runtime wiring must not leak into an SDK child.
     pub fn without_host_identity(mut self) -> Self {
         self.env_remove_prefixes
             .extend(["GOAT_".to_string(), "T3CODE_".to_string()]);
@@ -85,13 +85,14 @@ impl Launch {
                 "CODEX_SESSION_ID",
                 "CODEX_TOOL_CALL_ID",
                 "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
-                // The GOAT 2 host's UI bearer token and passkey bridge credentials: agent commands
-                // must never see them.
-                "GOAT2_HOST_TOKEN",
-                "GOAT2_PASSKEY_BRIDGE_TOKEN",
-                "GOAT2_PASSKEY_BRIDGE_SOCKET",
-                "GOAT2_PASSKEY_HELPER",
+                "ELECTRON_RUN_AS_NODE",
             ]
+            .into_iter()
+            .chain(
+                goat2_engine_api::process::HOST_RUNTIME_ENV_KEYS
+                    .iter()
+                    .copied(),
+            )
             .map(OsString::from),
         );
         self
@@ -267,11 +268,18 @@ impl ChildProcess {
         }
         for (name, _) in std::env::vars_os() {
             let text = name.to_string_lossy();
-            if launch
+            let prefix_match = launch
                 .env_remove_prefixes
                 .iter()
-                .any(|prefix| text.starts_with(prefix.as_str()))
-            {
+                .any(|prefix| text.starts_with(prefix.as_str()));
+            let host_runtime_ci_match = (goat2_engine_api::process::is_host_runtime_env_key(&text)
+                || text.eq_ignore_ascii_case("ELECTRON_RUN_AS_NODE"))
+                && launch.env_remove.iter().any(|removed| {
+                    removed
+                        .to_str()
+                        .is_some_and(|key| key.eq_ignore_ascii_case(&text))
+                });
+            if prefix_match || host_runtime_ci_match {
                 command.env_remove(&name);
             }
         }
@@ -850,5 +858,44 @@ mod spawn_safety_tests {
         let got = unsafe { libc::getpriority(libc::PRIO_PROCESS, child.pid() as libc::id_t) };
         child.terminate_group().await;
         assert_eq!(got, expected);
+    }
+
+    #[tokio::test]
+    async fn without_host_identity_scrubs_host_runtime_env_vars() {
+        use tokio::io::AsyncBufReadExt;
+
+        if std::env::var_os("GOAT2_SDK_SCRUB_TEST_CHILD").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "process::spawn_safety_tests::without_host_identity_scrubs_host_runtime_env_vars",
+                    "--test-threads=1",
+                ])
+                .env("GOAT2_SDK_SCRUB_TEST_CHILD", "1")
+                .env("GOAT2_DATA_DIR", "/tmp/live-goat2-data")
+                .env("GOAT2_HOST_PORT", "3874")
+                .env("GOAT2_HOST_OWNER", "app")
+                .env("GOAT2_APP_OWNER_ID", "live-owner-id")
+                .env("GOAT2_ENGINE_HELPER_ENTRY", "/app/engine-helper.js")
+                .env("GOAT2_FORGE_HELPER_ENTRY", "/app/forge-helper.js")
+                .env("ELECTRON_RUN_AS_NODE", "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let launch = Launch::new("/bin/sh")
+            .arg("-c")
+            .arg("echo \"[$GOAT2_DATA_DIR][$GOAT2_HOST_PORT][$GOAT2_HOST_OWNER][$GOAT2_APP_OWNER_ID][$GOAT2_ENGINE_HELPER_ENTRY][$GOAT2_FORGE_HELPER_ENTRY][$ELECTRON_RUN_AS_NODE]\"")
+            .without_host_identity();
+        let mut child = ChildProcess::spawn(&launch).unwrap();
+        let stdout = child.take_stdout().unwrap();
+        let mut line = String::new();
+        tokio::io::BufReader::new(stdout)
+            .read_line(&mut line)
+            .await
+            .unwrap();
+        assert_eq!(line.trim_end(), "[][][][][][][]");
+        child.shutdown().await;
     }
 }

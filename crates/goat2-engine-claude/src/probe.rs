@@ -70,12 +70,13 @@ pub(crate) fn probe_args(managed_mcp_config: bool) -> Vec<&'static str> {
 }
 
 /// The environment changes every CLI command the driver runs gets, as a session's launch does:
-/// host session variables, GOAT's own identity and the host's UI token are removed, then the
-/// instance environment is set.
+/// host session variables, GOAT's own identity, host runtime wiring, and the host's UI token are
+/// removed, then the instance environment is set.
 pub(crate) fn cli_env(options: &LaunchOptions) -> (Vec<std::ffi::OsString>, Vec<(String, String)>) {
     let mut removed: Vec<std::ffi::OsString> = crate::launch::REMOVED_ENV
         .iter()
         .chain(crate::launch::REMOVED_HOST_IDENTITY.iter())
+        .chain(goat2_engine_api::process::HOST_RUNTIME_ENV_KEYS.iter())
         .map(std::ffi::OsString::from)
         .collect();
     for (name, _) in std::env::vars_os() {
@@ -83,6 +84,8 @@ pub(crate) fn cli_env(options: &LaunchOptions) -> (Vec<std::ffi::OsString>, Vec<
         if crate::launch::REMOVED_ENV_PREFIXES
             .iter()
             .any(|prefix| text.starts_with(prefix))
+            || goat2_engine_api::process::is_host_runtime_env_key(&text)
+            || text.eq_ignore_ascii_case("ELECTRON_RUN_AS_NODE")
         {
             removed.push(name);
         }
@@ -99,6 +102,7 @@ pub(crate) async fn run(options: &LaunchOptions, args: &[&str]) -> Result<(bool,
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    goat2_engine_api::process::scrub_host_runtime_env(command.as_std_mut());
     let (removed, set) = cli_env(options);
     for name in removed {
         command.env_remove(name);
@@ -690,6 +694,7 @@ async fn probe_control_initialize_and_usage(
         .kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
+    goat2_engine_api::process::scrub_host_runtime_env(command.as_std_mut());
     let (removed, set) = cli_env(options);
     for name in removed {
         command.env_remove(name);

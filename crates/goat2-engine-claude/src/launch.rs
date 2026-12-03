@@ -243,17 +243,11 @@ pub(crate) const REMOVED_ENV: [&str; 15] = [
 
 /// GOAT's own agent identity must not leak into the Claude child (same rule as the Codex driver).
 pub(crate) const REMOVED_ENV_PREFIXES: [&str; 2] = ["GOAT_", "T3CODE_"];
-pub(crate) const REMOVED_HOST_IDENTITY: [&str; 8] = [
+pub(crate) const REMOVED_HOST_IDENTITY: [&str; 4] = [
     "CODEX_THREAD_ID",
     "CODEX_SESSION_ID",
     "CODEX_TOOL_CALL_ID",
     "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
-    // The GOAT 2 host's UI bearer token and passkey bridge credentials: agent commands must never
-    // see them (as in the Codex driver's process.rs).
-    "GOAT2_HOST_TOKEN",
-    "GOAT2_PASSKEY_BRIDGE_TOKEN",
-    "GOAT2_PASSKEY_BRIDGE_SOCKET",
-    "GOAT2_PASSKEY_HELPER",
 ];
 
 /// Strictly read-only GOAT MCP tools pre-approved via `--allowedTools` on launch.
@@ -531,6 +525,7 @@ pub fn build_launch(
     launch.env_remove = REMOVED_ENV
         .iter()
         .chain(REMOVED_HOST_IDENTITY.iter())
+        .chain(goat2_engine_api::process::HOST_RUNTIME_ENV_KEYS.iter())
         .map(OsString::from)
         .collect();
     launch.env_remove_prefixes = REMOVED_ENV_PREFIXES.map(String::from).to_vec();
@@ -827,19 +822,26 @@ fn grouped_integer(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod host_identity_tests {
-    use super::*;
+    use super::REMOVED_HOST_IDENTITY;
 
     #[test]
-    fn removed_host_identity_includes_passkey_bridge_env() {
+    fn removed_host_identity_includes_passkey_bridge_and_host_runtime_env() {
+        assert!(REMOVED_HOST_IDENTITY.contains(&"CODEX_THREAD_ID"));
         for name in [
             "GOAT2_HOST_TOKEN",
             "GOAT2_PASSKEY_BRIDGE_TOKEN",
             "GOAT2_PASSKEY_BRIDGE_SOCKET",
             "GOAT2_PASSKEY_HELPER",
+            "GOAT2_DATA_DIR",
+            "GOAT2_HOST_PORT",
+            "GOAT2_HOST_OWNER",
+            "GOAT2_APP_OWNER_ID",
+            "GOAT2_ENGINE_HELPER_ENTRY",
+            "GOAT2_FORGE_HELPER_ENTRY",
         ] {
             assert!(
-                REMOVED_HOST_IDENTITY.contains(&name),
-                "expected {name} in REMOVED_HOST_IDENTITY"
+                goat2_engine_api::process::HOST_RUNTIME_ENV_KEYS.contains(&name),
+                "expected {name} in HOST_RUNTIME_ENV_KEYS"
             );
         }
     }

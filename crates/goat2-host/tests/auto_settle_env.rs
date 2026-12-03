@@ -42,6 +42,7 @@ async fn start(dir: &std::path::Path) -> goat2_host::server::Running {
 
 fn serve(dir: &std::path::Path, quiet: &str) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_goat2-host"));
+    goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
     cmd.args(["serve", "--port", "0", "--data-dir"])
         .arg(dir)
         .env("GOAT2_ENGINE", "fake")

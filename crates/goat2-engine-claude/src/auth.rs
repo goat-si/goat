@@ -548,6 +548,7 @@ mod pty {
             }
             let mut command = Command::new(&launch.binary);
             command.args(args);
+            goat2_engine_api::process::scrub_host_runtime_env(&mut command);
             let (removed, set) = crate::probe::cli_env(launch);
             for name in removed {
                 command.env_remove(name);

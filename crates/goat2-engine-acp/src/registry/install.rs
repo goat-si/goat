@@ -323,6 +323,7 @@ pub(crate) async fn run_command(
                     .envs(env.iter().filter(|(name, _)| !identity(name)));
             }
             None => {
+                goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
                 for (name, _) in std::env::vars_os() {
                     if name.to_str().is_some_and(identity) {
                         cmd.env_remove(name);

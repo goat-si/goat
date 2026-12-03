@@ -8,11 +8,12 @@
 # its own computer use helper (si.goat.goat2.nightly.computer-use), Developer ID signing required. The channel is
 # stamped into build-info.json, so the app needs no environment variable (apps/desktop/src/app/desktopChannel.ts).
 #
-# Usage: scripts/build-dev-app.sh [--channel dev|nightly] [--no-install] [--no-open] [--with-tests | --skip-tests] [--sign-identity <id> | --ad-hoc]
+# Usage: scripts/build-dev-app.sh [--channel dev|nightly] [--no-install] [--no-open] [--allow-self-replace] [--with-tests | --skip-tests] [--sign-identity <id> | --ad-hoc]
 #   --channel     dev (default) or nightly; both apps install and run side by side
 #   (default)     build origin/goat2 and install it here
 #   --no-install  build the checkout this script lives in, into build/goat2-<channel>/ (lane testing)
 #   --no-open     do not relaunch the app after installing (it is relaunched only if it was running)
+#   --allow-self-replace  override the self-hosting guard when replacing the app that encloses this shell
 #   --with-tests  also run the full test gate before building: pnpm -r typecheck, cargo test --workspace --locked
 #                 and the macOS real-FSEvents test (opt-in since owner 2026-12-01, 3-tier smart verification)
 #   --skip-tests  the default; accepted so callers can say it explicitly
@@ -43,6 +44,7 @@ CHANNEL="dev"
 INSTALL_DIR="/Applications"
 INSTALL=1
 OPEN=1
+ALLOW_SELF_REPLACE=0
 RUN_TESTS=0
 BUILD_SHA=""
 OUT_TAG_ARG=""
@@ -56,6 +58,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --no-install) INSTALL=0 ;;
     --no-open) OPEN=0 ;;
+    --allow-self-replace) ALLOW_SELF_REPLACE=1 ;;
     --with-tests) RUN_TESTS=1 ;;
     --skip-tests) RUN_TESTS=0 ;;
     --ad-hoc) SIGN_IDENTITY_ARG="-" ;;
@@ -301,9 +304,104 @@ cu_helper_check() {
     || { echo "the embedded computer use helper is '$id' cdhash '$cdhash' driver '$driver' (expected $CU_HELPER_ID, $want_cdhash, cua-driver $want_driver) or does not verify: not installing" >&2; return 1; }
 }
 
+# Self-hosting safety: scrub ambient GOAT 2 host/agent runtime vars inside test subshells so
+# --with-tests never inherits a running GOAT 2 app's data dir, port, owner id, or bundled helpers.
+scrub_test_env() {
+  local name
+  while IFS= read -r name; do
+    case "$name" in
+      GOAT2_*|GOAT_*|T3CODE_*|T3_ACP_MCP_*|ELECTRON_RUN_AS_NODE) unset "$name" ;;
+    esac
+  done < <(compgen -e)
+}
+
+# Self-hosting safety: refuse to quit/delete/replace the app bundle that is currently running this
+# script (via macOS TCC responsible process or ancestor executable path). Replacing the enclosing
+# app kills this shell mid-install and can leave /Applications/<APP_NAME>.app deleted or partial.
+# Installing another channel side-by-side (e.g. Dev while running inside Nightly) is allowed.
+check_not_replacing_self() {
+  [[ $ALLOW_SELF_REPLACE == 1 ]] && return 0
+  local target="$INSTALL_DIR/$APP_NAME.app"
+  local detected=""
+  if [[ -n "${GOAT2_SELF_INSTALL_CHECK_ONLY:-}" && ( -n "${GOAT2_SELF_INSTALL_MOCK_BUNDLE_ID:-}" || -n "${GOAT2_SELF_INSTALL_MOCK_APP:-}" ) ]]; then
+    if [[ "${GOAT2_SELF_INSTALL_MOCK_BUNDLE_ID:-}" == "$BUNDLE_ID" || "${GOAT2_SELF_INSTALL_MOCK_APP:-}" == "$target" ]]; then
+      detected="${GOAT2_SELF_INSTALL_MOCK_BUNDLE_ID:-${GOAT2_SELF_INSTALL_MOCK_APP:-}}"
+    fi
+  else
+    detected="$(python3 - "$BUNDLE_ID" "$target" <<'PY' 2>/dev/null || true
+import ctypes, os, pathlib, plistlib, subprocess, sys
+
+want_bundle, want_app = sys.argv[1], os.path.realpath(sys.argv[2])
+lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+lib.responsibility_get_pid_responsible_for_pid.argtypes = [ctypes.c_int]
+lib.responsibility_get_pid_responsible_for_pid.restype = ctypes.c_int
+lib.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+lib.proc_pidpath.restype = ctypes.c_int
+
+def pid_exe(pid: int) -> str:
+    if pid <= 1:
+        return ""
+    buf = ctypes.create_string_buffer(4096)
+    n = lib.proc_pidpath(pid, buf, len(buf))
+    return buf.value.decode("utf-8", "replace") if n > 0 else ""
+
+def enclosing_app(exe: str):
+    if not exe:
+        return "", ""
+    p = pathlib.Path(exe)
+    for parent in [p, *p.parents]:
+        if parent.suffix == ".app":
+            plist = parent / "Contents" / "Info.plist"
+            bid = ""
+            if plist.is_file():
+                try:
+                    with plist.open("rb") as f:
+                        bid = str(plistlib.load(f).get("CFBundleIdentifier", ""))
+                except Exception:
+                    pass
+            return os.path.realpath(str(parent)), bid
+    return "", ""
+
+pids = []
+rpid = lib.responsibility_get_pid_responsible_for_pid(os.getpid())
+if rpid > 1:
+    pids.append(rpid)
+cur = os.getpid()
+for _ in range(32):
+    if cur <= 1:
+        break
+    pids.append(cur)
+    out = subprocess.run(["ps", "-o", "ppid=", "-p", str(cur)], capture_output=True, text=True)
+    try:
+        nxt = int(out.stdout.strip())
+    except ValueError:
+        break
+    if nxt <= 1 or nxt == cur:
+        break
+    cur = nxt
+
+seen = set()
+for pid in pids:
+    if pid in seen:
+        continue
+    seen.add(pid)
+    app_path, bid = enclosing_app(pid_exe(pid))
+    if bid == want_bundle or (app_path and app_path == want_app):
+        print(bid or app_path)
+        sys.exit(0)
+PY
+)"
+  fi
+  if [[ -n "$detected" ]]; then
+    echo "REFUSED: scripts/build-dev-app.sh is running inside $APP_NAME ($detected); quitting and replacing it would terminate this session mid-install. Run with --no-install, install from outside $APP_NAME, or pass --allow-self-replace only from a detached process." >&2
+    exit 1
+  fi
+}
+
 install_app() {
   local src="$1" stamp="$2"
   local target="$INSTALL_DIR/$APP_NAME.app"
+  check_not_replacing_self
   # pgrep -f takes a regex; escape the parentheses and dots in the app path.
   local target_re
   target_re="$(printf '%s' "$target/Contents/MacOS/" | sed 's/[][\.*^$()+?{}|]/\\&/g')"
@@ -371,6 +469,19 @@ LOCK_EOF
     || echo "warning: could not prune ~/.cache/goat2/devbuild/target on $BUILD_HOST (the install itself succeeded)" >&2
 }
 
+if [[ -n "${GOAT2_SELF_INSTALL_CHECK_ONLY:-}" ]]; then
+  # Test hook for the self-replace refusal and --with-tests env scrubber: no lock, build, or install.
+  if [[ "${GOAT2_SELF_INSTALL_CHECK_ONLY}" == "env" ]]; then
+    ( scrub_test_env; compgen -e | grep -E '^(GOAT2_|GOAT_|T3CODE_|T3_ACP_MCP_|ELECTRON_RUN_AS_NODE)' | sort || true )
+    exit 0
+  fi
+  if [[ $INSTALL == 1 ]]; then
+    check_not_replacing_self
+  fi
+  echo "self-install check ok: channel=$CHANNEL install=$INSTALL"
+  exit 0
+fi
+
 if [[ -n "${GOAT2_DEVBUILD_CHECK_ONLY:-}" ]]; then
   # Test hook for the build-folder guard: no lock, fetch, checkout, clean, build or install.
   INVOKED_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -381,6 +492,7 @@ if [[ -n "${GOAT2_DEVBUILD_CHECK_ONLY:-}" ]]; then
 fi
 
 if [[ $INSTALL == 1 ]]; then
+  check_not_replacing_self
   INVOKED_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
   # Held for the whole run (build, copy, install): one Dev build at a time on this Mac.
   if ! take_lock "$BUILD_LOCK" OWN_BUILD_LOCK; then
@@ -500,35 +612,38 @@ if [[ ! -d "$ELECTRON_PKG/dist/Electron.app" ]]; then
 fi
 
 if [[ $RUN_TESTS == 1 ]]; then
-  echo "==> checks: pnpm -r typecheck"
-  if ! pnpm -r typecheck; then
-    echo "typecheck failed on $BRANCH $COMMIT: not building $APP_NAME" >&2
-    exit 1
-  fi
-  echo "==> checks: cargo test --workspace --locked"
-  # Four test threads per binary (owner 2026-11-30): mac-studio also runs other lanes' gates, and slot-wait
-  # tests timed out under that load with the default one thread per core. Fewer threads, never skipped tests.
-  if ! RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}" cargo test --workspace --locked; then
-    echo "cargo test failed on $BRANCH $COMMIT: not building $APP_NAME" >&2
-    exit 1
-  fi
+  (
+    scrub_test_env
+    echo "==> checks: pnpm -r typecheck"
+    if ! pnpm -r typecheck; then
+      echo "typecheck failed on $BRANCH $COMMIT: not building $APP_NAME" >&2
+      exit 1
+    fi
+    echo "==> checks: cargo test --workspace --locked"
+    # Four test threads per binary (owner 2026-11-30): mac-studio also runs other lanes' gates, and slot-wait
+    # tests timed out under that load with the default one thread per core. Fewer threads, never skipped tests.
+    if ! RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}" cargo test --workspace --locked; then
+      echo "cargo test failed on $BRANCH $COMMIT: not building $APP_NAME" >&2
+      exit 1
+    fi
 
-  # macOS real-watcher check (owner 2026-11-30): the real-FSEvents append test is #[ignore] on macOS by
-  # default (FSEvents timing is machine-dependent), so the Dev gate runs it explicitly on its build Mac and a
-  # real FSEvents regression still blocks the install. --include-ignored runs it ignored or not, and exactly
-  # one test must pass, so a renamed or missing test fails here instead of passing with nothing run.
-  FSEVENTS_TEST="files::tests::an_append_to_a_file_in_an_open_folder_is_reported_and_a_read_is_not"
-  echo "==> checks: macOS real FSEvents ($FSEVENTS_TEST)"
-  FSEVENTS_OUT="$(cargo test --locked -p goat2-host --lib "$FSEVENTS_TEST" -- --exact --include-ignored 2>&1)" || {
-    printf '%s\n' "$FSEVENTS_OUT" | tail -n 30 >&2
-    echo "the macOS real-FSEvents test failed on $BRANCH $COMMIT: not building $APP_NAME" >&2
-    exit 1
-  }
-  grep -q 'test result: ok. 1 passed' <<<"$FSEVENTS_OUT" || {
-    printf '%s\n' "$FSEVENTS_OUT" | tail -n 10 >&2
-    echo "the macOS real-FSEvents test did not run exactly once ($FSEVENTS_TEST renamed?): not building $APP_NAME" >&2
-    exit 1
-  }
+    # macOS real-watcher check (owner 2026-11-30): the real-FSEvents append test is #[ignore] on macOS by
+    # default (FSEvents timing is machine-dependent), so the Dev gate runs it explicitly on its build Mac and a
+    # real FSEvents regression still blocks the install. --include-ignored runs it ignored or not, and exactly
+    # one test must pass, so a renamed or missing test fails here instead of passing with nothing run.
+    FSEVENTS_TEST="files::tests::an_append_to_a_file_in_an_open_folder_is_reported_and_a_read_is_not"
+    echo "==> checks: macOS real FSEvents ($FSEVENTS_TEST)"
+    FSEVENTS_OUT="$(cargo test --locked -p goat2-host --lib "$FSEVENTS_TEST" -- --exact --include-ignored 2>&1)" || {
+      printf '%s\n' "$FSEVENTS_OUT" | tail -n 30 >&2
+      echo "the macOS real-FSEvents test failed on $BRANCH $COMMIT: not building $APP_NAME" >&2
+      exit 1
+    }
+    grep -q 'test result: ok. 1 passed' <<<"$FSEVENTS_OUT" || {
+      printf '%s\n' "$FSEVENTS_OUT" | tail -n 10 >&2
+      echo "the macOS real-FSEvents test did not run exactly once ($FSEVENTS_TEST renamed?): not building $APP_NAME" >&2
+      exit 1
+    }
+  ) || exit 1
 else
   echo "==> checks: test suites skipped (fast Dev build; --with-tests runs typecheck, cargo test --workspace and FSEvents)"
 fi

@@ -75,7 +75,7 @@ impl Launch {
         }
     }
 
-    /// The host's own agent identity must not leak into a Codex child.
+    /// The host's own agent identity and runtime wiring must not leak into a Claude child.
     pub fn without_host_identity(mut self) -> Self {
         self.env_remove_prefixes
             .extend(["GOAT_".to_string(), "T3CODE_".to_string()]);
@@ -85,7 +85,14 @@ impl Launch {
                 "CODEX_SESSION_ID",
                 "CODEX_TOOL_CALL_ID",
                 "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
+                "ELECTRON_RUN_AS_NODE",
             ]
+            .into_iter()
+            .chain(
+                goat2_engine_api::process::HOST_RUNTIME_ENV_KEYS
+                    .iter()
+                    .copied(),
+            )
             .map(OsString::from),
         );
         self
@@ -259,11 +266,18 @@ impl ChildProcess {
         }
         for (name, _) in std::env::vars_os() {
             let text = name.to_string_lossy();
-            if launch
+            let prefix_match = launch
                 .env_remove_prefixes
                 .iter()
-                .any(|prefix| text.starts_with(prefix.as_str()))
-            {
+                .any(|prefix| text.starts_with(prefix.as_str()));
+            let host_runtime_ci_match = (goat2_engine_api::process::is_host_runtime_env_key(&text)
+                || text.eq_ignore_ascii_case("ELECTRON_RUN_AS_NODE"))
+                && launch.env_remove.iter().any(|removed| {
+                    removed
+                        .to_str()
+                        .is_some_and(|key| key.eq_ignore_ascii_case(&text))
+                });
+            if prefix_match || host_runtime_ci_match {
                 command.env_remove(&name);
             }
         }

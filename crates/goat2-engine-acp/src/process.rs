@@ -91,7 +91,7 @@ impl Launch {
         }
     }
 
-    /// The host's own agent identity must not leak into an agent child.
+    /// The host's own agent identity and runtime wiring must not leak into an agent child.
     pub fn without_host_identity(mut self) -> Self {
         self.env_remove_prefixes
             .extend(["GOAT_".to_string(), "T3CODE_".to_string()]);
@@ -101,13 +101,14 @@ impl Launch {
                 "CODEX_SESSION_ID",
                 "CODEX_TOOL_CALL_ID",
                 "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
-                // The GOAT 2 host's UI bearer token and passkey bridge credentials: agent commands
-                // must never see them (lane B, goat2-engine-codex/src/process.rs:65; v1 has no such token).
-                "GOAT2_HOST_TOKEN",
-                "GOAT2_PASSKEY_BRIDGE_TOKEN",
-                "GOAT2_PASSKEY_BRIDGE_SOCKET",
-                "GOAT2_PASSKEY_HELPER",
+                "ELECTRON_RUN_AS_NODE",
             ]
+            .into_iter()
+            .chain(
+                goat2_engine_api::process::HOST_RUNTIME_ENV_KEYS
+                    .iter()
+                    .copied(),
+            )
             .map(OsString::from),
         );
         self
@@ -145,10 +146,13 @@ impl Launch {
                     .env_remove_prefixes
                     .iter()
                     .any(|prefix| name.starts_with(prefix.as_str()))
-                    || self
-                        .env_remove
-                        .iter()
-                        .any(|r| r.as_os_str() == name.as_str());
+                    || self.env_remove.iter().any(|r| {
+                        r.as_os_str() == name.as_str()
+                            || ((goat2_engine_api::process::is_host_runtime_env_key(&name)
+                                || name.eq_ignore_ascii_case("ELECTRON_RUN_AS_NODE"))
+                                && r.to_str()
+                                    .is_some_and(|key| key.eq_ignore_ascii_case(&name)))
+                    });
                 if !removed {
                     vars.push((name, value));
                 }
@@ -440,11 +444,19 @@ impl ChildProcess {
         } else {
             for (name, _) in std::env::vars_os() {
                 let text = name.to_string_lossy();
-                if launch
+                let prefix_match = launch
                     .env_remove_prefixes
                     .iter()
-                    .any(|prefix| text.starts_with(prefix.as_str()))
-                {
+                    .any(|prefix| text.starts_with(prefix.as_str()));
+                let host_runtime_ci_match =
+                    (goat2_engine_api::process::is_host_runtime_env_key(&text)
+                        || text.eq_ignore_ascii_case("ELECTRON_RUN_AS_NODE"))
+                        && launch.env_remove.iter().any(|removed| {
+                            removed
+                                .to_str()
+                                .is_some_and(|key| key.eq_ignore_ascii_case(&text))
+                        });
+                if prefix_match || host_runtime_ci_match {
                     command.env_remove(&name);
                 }
             }
@@ -1076,17 +1088,32 @@ mod tests {
     /// UI bearer token is GOAT2_, which the GOAT_ prefix rule does not catch (round 7 part 2.1).
     #[tokio::test]
     async fn the_host_ui_token_is_not_inherited_but_other_host_settings_are() {
-        // SAFETY: test-only environment mutation before spawning; no other test reads these.
-        unsafe {
-            std::env::set_var("GOAT2_HOST_TOKEN", "ui-secret");
-            std::env::set_var("GOAT2_PASSKEY_BRIDGE_TOKEN", "passkey-secret");
-            std::env::set_var("GOAT2_PASSKEY_BRIDGE_SOCKET", "/tmp/passkey.sock");
-            std::env::set_var("GOAT2_PASSKEY_HELPER", "/tmp/passkey-helper");
-            std::env::set_var("GOAT2_ACP_PROCESS_TEST_SETTING", "/tmp/parity");
+        if std::env::var_os("GOAT2_ACP_SCRUB_TEST_CHILD").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "process::tests::the_host_ui_token_is_not_inherited_but_other_host_settings_are",
+                    "--test-threads=1",
+                ])
+                .env("GOAT2_ACP_SCRUB_TEST_CHILD", "1")
+                .env("GOAT2_HOST_TOKEN", "ui-secret")
+                .env("GOAT2_PASSKEY_BRIDGE_TOKEN", "passkey-secret")
+                .env("GOAT2_PASSKEY_BRIDGE_SOCKET", "/tmp/passkey.sock")
+                .env("GOAT2_PASSKEY_HELPER", "/tmp/passkey-helper")
+                .env("GOAT2_DATA_DIR", "/tmp/live-goat2-data")
+                .env("GOAT2_HOST_PORT", "3874")
+                .env("GOAT2_APP_OWNER_ID", "live-owner-id")
+                .env("GOAT2_FORGE_HELPER_ENTRY", "/app/forge-helper.js")
+                .env("ELECTRON_RUN_AS_NODE", "1")
+                .env("GOAT2_ACP_PROCESS_TEST_SETTING", "/tmp/parity")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
         }
         let launch = Launch::new("/bin/sh")
             .arg("-c")
-            .arg("echo \"[$GOAT2_HOST_TOKEN][$GOAT2_PASSKEY_BRIDGE_TOKEN][$GOAT2_PASSKEY_BRIDGE_SOCKET][$GOAT2_PASSKEY_HELPER][$GOAT2_ACP_PROCESS_TEST_SETTING]\"")
+            .arg("echo \"[$GOAT2_HOST_TOKEN][$GOAT2_PASSKEY_BRIDGE_TOKEN][$GOAT2_PASSKEY_BRIDGE_SOCKET][$GOAT2_PASSKEY_HELPER][$GOAT2_DATA_DIR][$GOAT2_HOST_PORT][$GOAT2_APP_OWNER_ID][$GOAT2_FORGE_HELPER_ENTRY][$ELECTRON_RUN_AS_NODE][$GOAT2_ACP_PROCESS_TEST_SETTING]\"")
             .without_host_identity();
         let mut child = ChildProcess::spawn(&launch).unwrap();
         let stdout = child.take_stdout().unwrap();
@@ -1095,7 +1122,7 @@ mod tests {
             .read_line(&mut line)
             .await
             .unwrap();
-        assert_eq!(line.trim_end(), "[][][][][/tmp/parity]");
+        assert_eq!(line.trim_end(), "[][][][][][][][][][/tmp/parity]");
         child.shutdown().await;
     }
 
