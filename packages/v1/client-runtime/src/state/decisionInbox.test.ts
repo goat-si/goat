@@ -43,6 +43,23 @@ const nonconnectedPhases: ReadonlyArray<EnvironmentConnectionPhase | null> = [
 ];
 
 describe("decision inbox", () => {
+  it("counts each open ask on a remote waiting card", () => {
+    const h = harness();
+    const remote = ref(a, "goat2-remote:peer-1:thread");
+    h.registry.set(h.shells, [shell(remote, {
+      pendingRuntimeRequest: null,
+      remoteMachine: { nodeId: "peer-1", name: "Mac Studio" },
+      remoteNeedsYou: true,
+      remoteOpenAsks: 3,
+    })]);
+    h.registry.set(h.feeds(a), { items: [] });
+    h.set(remote, [request("r-1", "2026-10-13T01:00:00Z"), request("r-2", "2026-10-13T01:01:00Z"), request("r-3", "2026-10-13T01:02:00Z")]);
+    const stop = h.registry.mount(h.inbox.itemsAtom);
+    try {
+      expect(h.registry.get(h.inbox.summaryAtom)).toMatchObject({ count: 3, total: 3, refs: [remote] });
+      expect(h.registry.get(h.inbox.itemsAtom).items).toHaveLength(3);
+    } finally { stop(); h.registry.dispose(); }
+  });
   it("discovers a remote waiting card even when the paired host's inbox is loaded and empty", () => {
     const h = harness();
     const remote = ref(a, "goat2-remote:peer-1:thread");

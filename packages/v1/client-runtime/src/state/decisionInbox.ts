@@ -439,8 +439,8 @@ export function createDecisionInboxAtoms(input: {
     }
     let count = 0;
     let total = 0;
-    // A remote hint is per thread, not an authoritative request count. Opening the Inbox reads
-    // the thread and displays its actual requests, including load errors.
+    // Card counts are hints; opening the Inbox reads the actual requests, including load errors.
+    // Older peers only supply a per-thread hint.
     for (const thread of remoteHints) {
       const machine = thread.source.remoteMachine;
       if (machine === undefined) continue;
@@ -449,8 +449,9 @@ export function createDecisionInboxAtoms(input: {
       const ref = { environmentId: thread.environmentId, threadId: thread.id };
       if (unique.has(threadKey(ref))) continue;
       unique.set(threadKey(ref), ref);
-      count += 1;
-      total += 1;
+      const openAsks = thread.source.remoteOpenAsks ?? 1;
+      count += openAsks;
+      total += openAsks;
     }
     for (const environmentId of connected) {
       const feed = feedsByEnvironment.get(environmentId) ?? null;
