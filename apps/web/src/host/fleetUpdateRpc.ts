@@ -18,6 +18,7 @@ export interface FleetAppOrServerUpdateItem {
   readonly id: string;
   readonly kind: "app" | "server";
   readonly hostId: string;
+  readonly targetId?: string;
   readonly hostName: string;
   readonly hostSubtitle?: string;
   readonly transport?: "local" | "ssh" | "pen";
@@ -44,6 +45,7 @@ export type FleetRuntimeUpdateStatus = "update_available" | "up_to_date" | "erro
 export interface FleetRuntimeUpdateItem {
   readonly id: string;
   readonly hostId: string;
+  readonly targetId?: string;
   readonly hostName: string;
   readonly hostSubtitle?: string;
   readonly isHome?: boolean;
@@ -215,6 +217,9 @@ function parseAppOrServerItem(value: unknown): FleetAppOrServerUpdateItem | null
   if (!id || !hostId) return null;
   const hostName = nonEmptyString(value["hostName"]) ?? nonEmptyString(value["machineLabel"]) ?? hostId;
   const kind = value["kind"] === "app" || value["kind"] === "desktop_app" ? "app" : "server";
+  const suffix = kind === "app" ? ":desktop" : ":server";
+  const targetId = typeof value["updateAvailable"] === "boolean" && id.endsWith(suffix)
+    ? id.slice(0, -suffix.length) : undefined;
   const hostSubtitle = nonEmptyString(value["hostSubtitle"]);
   const transport = parseTransport(value["transport"]);
   const sshHost = nonEmptyString(value["sshHost"]);
@@ -232,6 +237,7 @@ function parseAppOrServerItem(value: unknown): FleetAppOrServerUpdateItem | null
     id,
     kind,
     hostId,
+    ...(targetId ? { targetId } : {}),
     hostName,
     ...(hostSubtitle !== undefined ? { hostSubtitle } : {}),
     ...(transport !== undefined ? { transport } : {}),
@@ -251,6 +257,9 @@ function parseRuntimeItem(value: unknown): FleetRuntimeUpdateItem | null {
   const hostId = nonEmptyString(value["hostId"]) ?? nonEmptyString(value["host"]);
   const runtime = nonEmptyString(value["runtime"]);
   if (!id || !hostId || !runtime) return null;
+  const suffix = `:${runtime}`;
+  const targetId = typeof value["updateAvailable"] === "boolean" && id.endsWith(suffix)
+    ? id.slice(0, -suffix.length) : undefined;
   const hostName = nonEmptyString(value["hostName"]) ?? nonEmptyString(value["machineLabel"]) ?? hostId;
   const hostSubtitle = nonEmptyString(value["hostSubtitle"]);
   const isHome = typeof value["isHome"] === "boolean" ? value["isHome"] : value["openCodexRole"] === "home";
@@ -266,6 +275,7 @@ function parseRuntimeItem(value: unknown): FleetRuntimeUpdateItem | null {
   return {
     id,
     hostId,
+    ...(targetId ? { targetId } : {}),
     hostName,
     ...(hostSubtitle !== undefined ? { hostSubtitle } : {}),
     ...(isHome !== undefined ? { isHome } : {}),

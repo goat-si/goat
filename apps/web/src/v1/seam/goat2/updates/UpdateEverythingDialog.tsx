@@ -22,6 +22,7 @@ import { cn } from "../../../lib/utils";
 import { AppServerRow, RuntimeRow } from "./UpdateEverythingRows.tsx";
 import {
   countFleetUpdateTabs,
+  countFleetUpdateMachines,
   countSelectedActionable,
   mergeFleetUpdateCheckSelection,
   orderSelectedTargetsForApply,
@@ -105,7 +106,9 @@ export function UpdateEverythingDialog({
   onSnapshotChangeRef.current = onSnapshotChange;
 
   const publishSnapshot = (nextCheck: FleetUpdateCheckResult, nextProgress: RowProgressMap) => {
-    onSnapshotChangeRef.current?.(nextCheck, countFleetUpdateTabs(nextCheck, nextProgress));
+    const total = countFleetUpdateMachines(nextCheck, nextProgress);
+    if (total === null) return;
+    onSnapshotChangeRef.current?.(nextCheck, { ...countFleetUpdateTabs(nextCheck, nextProgress), total });
   };
 
   const runCheck = async (opts?: { readonly force?: boolean; readonly silent?: boolean; readonly hosts?: ReadonlyArray<string> }) => {

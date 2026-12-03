@@ -228,6 +228,22 @@ afterEach(() => {
 });
 
 describe("UpdateEverythingDialog", () => {
+  it("publishes only settled machine counts while retaining tab row counts", async () => {
+    vi.useFakeTimers();
+    const onSnapshotChange = vi.fn();
+    const app = makeApp();
+    const runtime = makeRuntime({ hostId: "local", hostName: "MacBook Pro" });
+    const { transport } = await mountOpenDialog(makeCheck({ checkingMore: true, appAndServers: [app] }), {
+      checkingMorePollMs: 50, onSnapshotChange,
+    });
+    expect(onSnapshotChange).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60); });
+    act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), makeCheck({ appAndServers: [app], runtimes: [runtime] })); });
+    await flushMicrotasks();
+    expect(onSnapshotChange).toHaveBeenLastCalledWith(expect.anything(), { appAndServers: 1, runtimes: 1, total: 1 });
+    expect(getTab("app_and_servers").querySelector("[data-fleet-tab-count]")?.textContent).toBe("1");
+    expect(getTab("runtimes").querySelector("[data-fleet-tab-count]")?.textContent).toBe("1");
+  });
   it("sends a closed host apply frame and displays the host's apply results", async () => {
     const { transport } = await mountOpenDialog(makeFullSnapshot({ appAndServers: [makeApp(), makeServer()] }));
     const dialog = getDialog();
@@ -846,6 +862,52 @@ describe("UpdateEverythingDialog", () => {
 });
 
 describe("ProviderUpdatesAction trigger variants", () => {
+  it("renders confirmed targets after a timeout and adds a recovered target", async () => {
+    vi.useFakeTimers();
+    const { transport, container } = mountWithHost(<ProviderUpdatesAction variant="sidebar" />);
+    const local = { id: "local:server", host: "local", machineLabel: "Local", platform: "linux", isLocal: true, kind: "host_server", currentVersion: "1", availableVersion: "2", updateAvailable: true, selectable: true };
+    const remote = { ...local, id: "ssh:remote:server", host: "remote", machineLabel: "Remote", isLocal: false };
+    const trigger = () => container.querySelector<HTMLButtonElement>('[data-fleet-update-trigger="sidebar"]');
+    act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), { checkedAt: "", checkingMore: true, appAndServers: [local], runtimes: [] }); });
+    await flushMicrotasks();
+    expect(trigger()?.textContent).toBe("Check updates");
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), { checkedAt: "", checkingMore: false, appAndServers: [local], runtimes: [], timedOutHosts: ["remote"], errors: [{ host: "remote", error: "timeout" }] }); });
+    await flushMicrotasks();
+    expect(trigger()?.textContent).toContain("Update 1");
+    await act(async () => { trigger()?.click(); await Promise.resolve(); });
+    act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), { checkedAt: "", checkingMore: false, appAndServers: [local, remote], runtimes: [] }); });
+    await flushMicrotasks();
+    expect(trigger()?.textContent).toContain("Update 2");
+    act(() => { document.querySelector<HTMLButtonElement>("[data-fleet-update-close]")?.click(); });
+    await flushMicrotasks();
+    const duplicateAddress = { ...remote, id: "peer:remote:server" };
+    const runtime = { id: "ssh:remote:codex", host: "remote", machineLabel: "Remote", runtime: "codex", kind: "provider_cli", openCodexRole: null, currentVersion: "1", availableVersion: "2", updateAvailable: true, selectable: true };
+    act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), { checkedAt: "", checkingMore: false, appAndServers: [local, remote, duplicateAddress], runtimes: [runtime] }); });
+    await flushMicrotasks();
+    expect(trigger()?.textContent).toContain("Update 3");
+  });
+  it("waits for the initial fleet round and counts distinct actionable machines", async () => {
+    vi.useFakeTimers();
+    const { transport, container } = mountWithHost(<ProviderUpdatesAction variant="sidebar" />);
+    const partial = makeCheck({ checkingMore: true, appAndServers: [makeApp()] });
+    act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), partial); });
+    await flushMicrotasks();
+    const trigger = () => container.querySelector<HTMLButtonElement>('[data-fleet-update-trigger="sidebar"]');
+    expect(trigger()?.textContent).toContain("Check updates");
+    expect(trigger()?.textContent).not.toMatch(/\d/);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    expect(transport.framesOf("fleet_update_check")).toHaveLength(2);
+    const settled = makeCheck({
+      appAndServers: [makeApp(), makeServer(), makePrepare()],
+      runtimes: [makeRuntime({ hostId: "local" })],
+    });
+    act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), settled); });
+    await flushMicrotasks();
+    expect(trigger()?.textContent).toContain("Update 2");
+  });
+
   it("fails closed across all entry points before confirmation and when unsupported, then renders on ok check", async () => {
     for (const variant of ["button", "machines", "settingsRow", "sidebar"] as const) {
       const gated = mountWithHost(<ProviderUpdatesAction variant={variant} />);
@@ -872,7 +934,7 @@ describe("ProviderUpdatesAction trigger variants", () => {
       { variant: "button" as const, snapshot: makeCheck(), text: "Check updates" },
       { variant: "machines" as const, snapshot: makeCheck(), text: "Updates" },
       { variant: "settingsRow" as const, snapshot: makeCheck(), text: "Check updates" },
-      { variant: "sidebar" as const, snapshot: makeFullSnapshot(), text: "Update 6" },
+      { variant: "sidebar" as const, snapshot: makeFullSnapshot(), text: "Update 3" },
     ];
     for (const entry of cases) {
       const mounted = mountWithHost(<ProviderUpdatesAction variant={entry.variant} />);
@@ -904,9 +966,61 @@ describe("ProviderUpdatesAction trigger variants", () => {
 
     const pill = container.querySelector<HTMLButtonElement>('[data-fleet-update-trigger="sidebar"]');
     expect(pill).not.toBeNull();
-    expect(pill?.textContent).toContain("Update 6");
+    expect(pill?.textContent).toContain("Update 3");
 
     await act(async () => { pill?.click(); await Promise.resolve(); });
     expect(document.querySelector("[data-fleet-update-dialog]")).not.toBeNull();
+  });
+
+  it("retains the settled count through partial and failed refreshes, and stops on refusal", async () => {
+    vi.useFakeTimers();
+    const { transport, container } = mountWithHost(<ProviderUpdatesAction variant="sidebar" />);
+    act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), makeCheck({ appAndServers: [makeApp()] })); });
+    await flushMicrotasks();
+    const trigger = () => container.querySelector<HTMLButtonElement>('[data-fleet-update-trigger="sidebar"]');
+    expect(trigger()?.textContent).toContain("Update 1");
+    await act(async () => { trigger()?.click(); await Promise.resolve(); });
+    act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), makeCheck({ checkingMore: true })); });
+    await flushMicrotasks();
+    expect(trigger()?.textContent).toContain("Update 1");
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), makeCheck({ appAndServers: [makeApp()], timedOutHosts: ["remote"] })); });
+    await flushMicrotasks();
+    expect(trigger()?.textContent).toContain("Update 1");
+    act(() => { document.querySelector<HTMLButtonElement>("[data-fleet-update-close]")?.click(); });
+    await flushMicrotasks();
+    expect(transport.framesOf("fleet_update_check")).toHaveLength(4);
+    act(() => { transport.replyError(transport.lastReqId("fleet_update_check"), { code: "not_available", reason: "unsupported", message: "Not supported.", retryable: false }); });
+    await flushMicrotasks();
+    expect(trigger()).toBeNull();
+    const requests = transport.framesOf("fleet_update_check").length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(transport.framesOf("fleet_update_check")).toHaveLength(requests);
+  });
+
+  it("cancels partial-round polling on unmount", async () => {
+    vi.useFakeTimers();
+    const { transport } = mountWithHost(<ProviderUpdatesAction variant="sidebar" />);
+    act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), makeCheck({ checkingMore: true })); });
+    await flushMicrotasks();
+    resetMountedRoots();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(transport.framesOf("fleet_update_check")).toHaveLength(1);
+  });
+
+  it("keeps the first incomplete round neutral after a host error or failed poll", async () => {
+    vi.useFakeTimers();
+    const { transport, container } = mountWithHost(<ProviderUpdatesAction variant="sidebar" />);
+    act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), makeCheck({ checkingMore: true, appAndServers: [makeApp()] })); });
+    await flushMicrotasks();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), makeCheck({ checkingMore: true, errors: [{ host: "remote", error: "unreachable" }] })); });
+    await flushMicrotasks();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    act(() => { transport.replyError(transport.lastReqId("fleet_update_check"), { code: "internal", reason: "failed", message: "Failed", retryable: true }); });
+    await flushMicrotasks();
+    expect(container.querySelector('[data-fleet-update-trigger="sidebar"]')?.textContent).toBe("Check updates");
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(transport.framesOf("fleet_update_check")).toHaveLength(3);
   });
 });

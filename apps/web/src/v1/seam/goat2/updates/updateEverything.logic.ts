@@ -278,6 +278,27 @@ export function countFleetUpdateTabs(
   };
 }
 
+// Wait for the round to settle; failed targets do not invalidate completed results.
+// Tab counts remain row counts.
+export function countFleetUpdateMachines(
+  check: FleetUpdateCheckResult | null,
+  rowProgress: RowProgressMap,
+): number | null {
+  if (!check || check.checkingMore) return null;
+  const hosts = new Set<string>();
+  for (const item of check.appAndServers) {
+    if (isSelectableAppServerItem(item, rowProgress[item.id])) {
+      hosts.add(item.targetId ?? item.hostId);
+    }
+  }
+  for (const item of check.runtimes) {
+    if (isSelectableRuntimeItem(item, rowProgress[item.id])) {
+      hosts.add(item.targetId ?? item.hostId);
+    }
+  }
+  return hosts.size;
+}
+
 export function countSelectedActionable(
   check: FleetUpdateCheckResult | null,
   selectedIds: ReadonlySet<string>,

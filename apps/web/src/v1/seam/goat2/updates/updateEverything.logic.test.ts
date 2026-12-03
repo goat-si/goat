@@ -15,6 +15,7 @@ import type { ConnectionState, Transport } from "../../../../host/transport.ts";
 import type { ClientFrame, HostFrame } from "../../../../host/wire.ts";
 import {
   countFleetUpdateTabs,
+  countFleetUpdateMachines,
   countSelectedActionable,
   formatMachineDisplayName,
   formatVersionDelta,
@@ -295,6 +296,25 @@ describe("mergeFleetUpdateCheckSelection", () => {
 });
 
 describe("tab counts, actionable counts, and default active tab", () => {
+  it("counts distinct actionable machines without changing tab row counts", () => {
+    const app = appServer({ id: "app:local", kind: "app", hostId: "local", hostName: "Local" });
+    const runtime = runtimeItem({ id: "runtime:local", hostId: "local", hostName: "Local", runtime: "codex", runtimeLabel: "Codex" });
+    const check = makeCheck([app], [runtime]);
+    expect(countFleetUpdateMachines(check, {})).toBe(1);
+    expect(countFleetUpdateTabs(check, {})).toEqual({ appAndServers: 1, runtimes: 1, total: 2 });
+    expect(countFleetUpdateMachines(check, { "app:local": { status: "succeeded" } })).toBe(1);
+  });
+
+  it("keeps a partial check neutral and counts a late duplicate only once when settled", () => {
+    const app = appServer({ id: "app:local", kind: "app", hostId: "local", hostName: "Local" });
+    const runtime = runtimeItem({ id: "runtime:local", hostId: "local", hostName: "Local", runtime: "codex", runtimeLabel: "Codex" });
+    expect(countFleetUpdateMachines(makeCheck([app], [], true), {})).toBeNull();
+    expect(countFleetUpdateMachines(makeCheck([app], [runtime], true), {})).toBeNull();
+    expect(countFleetUpdateMachines(makeCheck([app], [runtime]), {})).toBe(1);
+    expect(countFleetUpdateMachines({ ...makeCheck([app], [runtime]), timedOutHosts: ["remote"] }, {})).toBe(1);
+    expect(countFleetUpdateMachines({ ...makeCheck([app], [runtime]), errors: [{ host: "remote", error: "unreachable" }] }, {})).toBe(1);
+  });
+
   it("computes counts and resolves default active tab across progress states", () => {
     expect(countFleetUpdateTabs(null, {})).toEqual({ appAndServers: 0, runtimes: 0, total: 0 });
     expect(countSelectedActionable(null, new Set(["app:local"]), {})).toBe(0);
