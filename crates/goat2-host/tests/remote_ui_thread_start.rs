@@ -273,7 +273,8 @@ async fn remote_ui_plan_is_preserved_and_unsupported_provider_is_refused() {
     let b = make_peer("peer-b", &["peer-a"], FakeScript::default()).await;
     b._fake.set_supports_plan_mode(true);
     b._fake.set_probe(Ok(ProviderProbeResult {
-        slash_commands: vec![],
+        slash_commands: None,
+        skills: None,
         installed: true,
         version: Some("1.0.0".into()),
         installed_version: None,
@@ -302,6 +303,7 @@ async fn remote_ui_plan_is_preserved_and_unsupported_provider_is_refused() {
             client_request_id: "probe-plan-ui".into(),
             instance_id: None,
             refresh_models: Some(true),
+            cwd: None,
         })
         .await
         .unwrap();

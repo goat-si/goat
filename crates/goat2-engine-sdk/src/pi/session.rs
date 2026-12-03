@@ -1301,6 +1301,9 @@ fn is_plan_mode_option_id(id: &str) -> bool {
 }
 
 fn is_plan_engine_config(engine: &goat2_contracts::EngineConfig) -> bool {
+    if let Some(mode) = &engine.interaction_mode {
+        return !matches!(mode, goat2_contracts::ProviderInteractionMode::Default);
+    }
     if matches!(&engine.runtime_mode, RuntimeMode::Unknown(m) if mode_key_is_plan(m)) {
         return true;
     }
@@ -3801,6 +3804,9 @@ mod dialog_lifecycle_tests {
             RuntimeMode::Unknown("plan".into()),
             None
         )));
+        let mut explicit_default = base(RuntimeMode::Unknown("plan".into()), None);
+        explicit_default.interaction_mode = Some(goat2_contracts::ProviderInteractionMode::Default);
+        assert!(!is_plan_engine_config(&explicit_default));
         assert!(is_plan_engine_config(&base(
             RuntimeMode::Unknown("session/planMode".into()),
             None
@@ -3826,6 +3832,13 @@ mod dialog_lifecycle_tests {
             assert!(
                 is_plan_engine_config(&cfg),
                 "expected plan for option {key}"
+            );
+            let mut explicit_default = cfg.clone();
+            explicit_default.interaction_mode =
+                Some(goat2_contracts::ProviderInteractionMode::Default);
+            assert!(
+                !is_plan_engine_config(&explicit_default),
+                "explicit Default must override option {key}"
             );
 
             let non_plan = base(

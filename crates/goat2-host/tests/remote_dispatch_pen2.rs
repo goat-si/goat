@@ -3510,7 +3510,8 @@ async fn remote_plan_is_enforced_on_capable_peer() {
     let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], instant_script()).await;
     peer_b.fake.set_supports_plan_mode(true);
     peer_b.fake.set_probe(Ok(ProviderProbeResult {
-        slash_commands: vec![],
+        slash_commands: None,
+        skills: None,
         installed: true,
         version: Some("1.0.0".into()),
         installed_version: None,

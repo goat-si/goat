@@ -3786,10 +3786,7 @@ impl McpHost for Host {
     }
 
     async fn is_plan_mode(&self, caller: &Caller) -> bool {
-        self.inner
-            .store
-            .card(&caller.thread_id)
-            .is_some_and(|card| crate::core::is_plan_mode_card(&card))
+        self.is_thread_in_plan_mode(&caller.thread_id)
     }
 
     async fn caller_in_plan_mode(&self, caller: &Caller) -> bool {

@@ -2077,3 +2077,139 @@ return out;
 
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn legacy_launch_args_plan_reaches_code_cell_and_cua_checks() {
+    use goat2_contracts::ThreadId;
+    use goat2_host::api::McpHost;
+    use goat2_host::cua::{desk::HostDesk, engine::CuaAppEngine};
+    use goat2_host::screen::app_port::{AppCallCtx, AppEngine, AppLimits, AppMethod};
+
+    let _helper = goat2_host::screen::test_support::ensure_helper();
+    let dir = private_tempdir();
+    let thread_id = ThreadId::new("legacy-runtime");
+    let thread_dir = dir.path().join("threads").join(thread_id.as_str());
+    std::fs::create_dir_all(&thread_dir).unwrap();
+    // The old log has no interactionMode. Its runtime must not itself imply Plan.
+    let log = include_str!("fixtures/legacy_plan_runtime.jsonl").replace(
+        "\"runtimeMode\":\"plan\"",
+        "\"runtimeMode\":\"full-access\"",
+    );
+    std::fs::write(thread_dir.join("goat.jsonl"), log).unwrap();
+    std::fs::write(
+        dir.path().join("provider-instances.json"),
+        r#"[{"instanceId":"codex","driver":"codex","enabled":true,"config":{"launchArgs":"--permission-mode plan"}}]"#,
+    )
+    .unwrap();
+
+    let engine = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    engine.set_supports_plan_mode(true);
+    engine.set_probe(Ok(serde_json::from_value(json!({
+        "installed": true, "version": "1.0.0", "status": "ready",
+        "auth": {"status": "authenticated", "type": "chatgpt"},
+        "models": [], "checkedAt": "2026-11-29T00:00:00Z"
+    }))
+    .unwrap()));
+    let running = start_test_host(dir.path(), engine.clone()).await;
+    let card = running.host.store().card(&thread_id).unwrap();
+    assert!(card.engine.interaction_mode.is_none());
+    running
+        .host
+        .command(
+            serde_json::from_value(json!({
+                "type": "send_input", "reqId": "legacy-send",
+                "clientRequestId": "legacy-send", "threadId": thread_id,
+                "text": "inspect", "mode": "followup"
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let token = wait_for_mcp_token(&engine, &thread_id).await;
+    let grant = McpHost::grant(&running.host, &token).expect("active MCP grant");
+    let caller = McpHost::caller(&running.host, &grant)
+        .await
+        .expect("active MCP caller");
+    assert!(
+        McpHost::is_plan_mode(&running.host, &caller).await,
+        "legacy launch arguments must reach the Plan check used by screen code cells"
+    );
+    assert!(
+        running
+            .host
+            .store()
+            .card(&thread_id)
+            .unwrap()
+            .engine
+            .interaction_mode
+            .is_none()
+    );
+    assert!(engine.emit(
+        &thread_id,
+        EngineEvent::NativeCodeModeDetected {
+            has_native_code_mode: false,
+            source: "codex_config_read".into(),
+        }
+    ));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let client = reqwest::Client::new();
+    let cell = mcp_tool_call_envelope(&client, &running.ready.mcp_url, &token, 1, "goat_run", json!({
+        "code": "try { await goat.call('memory.remember', {scope:'user', text:'blocked', clientRequestId:'legacy-plan-write'}); return {ok:true}; } catch (e) { return {ok:false, reason:e.reason}; }"
+    })).await;
+    assert_eq!(cell["status"], "ok", "{cell}");
+    assert_eq!(cell["value"]["status"], "completed", "{cell}");
+    assert_eq!(cell["value"]["value"]["ok"], false, "{cell}");
+    assert_eq!(
+        cell["value"]["value"]["reason"], "plan_mode_read_only",
+        "{cell}"
+    );
+
+    let run_id = running
+        .host
+        .store()
+        .read_after(&thread_id, 0)
+        .unwrap()
+        .iter()
+        .find_map(|line| match &line.event {
+            LogEvent::RunStarted(start) => Some(start.run_id.clone()),
+            _ => None,
+        })
+        .expect("active run recorded");
+    let desk = Arc::new(HostDesk::default());
+    desk.attach(&running.host);
+    let cua = CuaAppEngine::new(None, None, desk);
+    let error = cua
+        .call(
+            AppCallCtx {
+                binding_hints: Default::default(),
+                thread: thread_id.clone(),
+                run_id,
+                turn_id: "turn-1".into(),
+                cell_id: "cell-1".into(),
+                call_id: 1,
+                binding: None,
+                target_ref: None,
+                limits: AppLimits::default(),
+                deadline: tokio::time::Instant::now() + Duration::from_secs(5),
+            },
+            AppMethod::LaunchApp,
+            json!({"bundle_id":"com.apple.calculator"}),
+        )
+        .await
+        .expect_err("legacy launch-argument Plan must refuse CUA");
+    assert_eq!(error.code(), "plan_mode_read_only");
+    assert!(
+        !running
+            .host
+            .store()
+            .read_after(&thread_id, 0)
+            .unwrap()
+            .iter()
+            .any(|line| matches!(line.event, LogEvent::RequestOpened(_)))
+    );
+    running.shutdown().await;
+}

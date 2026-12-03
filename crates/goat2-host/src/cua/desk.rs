@@ -887,20 +887,19 @@ impl ApprovalDesk for HostDesk {
 
     async fn plan_mode(&self, thread: &ThreadId) -> bool {
         self.host()
-            .and_then(|host| host.store().card(thread))
-            .is_some_and(|card| crate::core::is_plan_mode_card(&card))
+            .is_some_and(|host| host.is_thread_in_plan_mode(thread))
     }
 
     async fn full_access(&self, thread: &ThreadId) -> bool {
-        self.host()
-            .and_then(|host| host.store().card(thread))
-            .is_some_and(|card| {
-                !crate::core::is_plan_mode_card(&card)
-                    && card.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess
-                    && card.kind == ThreadKind::User
-                    && card.parent.is_none()
-                    && card.bot_id.is_none()
-            })
+        self.host().is_some_and(|host| {
+            !host.is_thread_in_plan_mode(thread)
+                && host.store().card(thread).is_some_and(|card| {
+                    card.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess
+                        && card.kind == ThreadKind::User
+                        && card.parent.is_none()
+                        && card.bot_id.is_none()
+                })
+        })
     }
 
     async fn ask(&self, thread: &ThreadId, run: &RunId, app: &str) -> Result<(), ()> {
