@@ -155,7 +155,8 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     expect(onStatusChange).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: true, error: "status refused", pending: false }));
     await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent === "Retry")?.click(); });
     await flush();
-    expect(read).toHaveBeenCalledTimes(2);
+    expect(read.mock.calls.filter(([input]) => input.includePr === false)).toHaveLength(2);
+    expect(read.mock.calls.filter(([input]) => input.includePr === true)).toHaveLength(1);
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(onStatusChange).toHaveBeenLastCalledWith(expect.objectContaining({ status: expect.objectContaining({ isRepo: true }), error: null, pending: false }));
   });
@@ -180,9 +181,11 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
     stateCb?.("open");
     await act(async () => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1Boundary><V1GitActionsControl threadId="t1" gitCwd="/missing-status" displayMode="panel" /></V1Boundary></HostProvider>));
-    const sub = sent.find((frame) => frame.type === "subscribe_host_status");
-    expect(sub?.type).toBe("subscribe_host_status");
-    if (sub?.type === "subscribe_host_status") await act(async () => { frameCb?.({ type: "host_status", subId: sub.subId, forge: true } as HostFrame); });
+    const subs = sent.filter((frame) => frame.type === "subscribe_host_status");
+    expect(subs.length).toBeGreaterThan(0);
+    for (const sub of subs) {
+      if (sub.type === "subscribe_host_status") await act(async () => { frameCb?.({ type: "host_status", subId: sub.subId, forge: true } as HostFrame); });
+    }
     const request = sent.find((frame) => frame.type === "git_status");
     expect(request?.type).toBe("git_status");
     if (request?.type === "git_status") await act(async () => { frameCb?.({ type: "command_result", reqId: request.reqId, ok: true, value: {} } as HostFrame); });
@@ -272,10 +275,12 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     setGoat2FilesClient(client);
 
     let insertions = 10;
-    let statusCalls = 0;
+    let localCalls = 0;
+    let prCalls = 0;
     installForgePort(
-      makePort(async () => {
-        statusCalls += 1;
+      makePort(async (input) => {
+        if (input.includePr) prCalls += 1;
+        else localCalls += 1;
         return baseGitStatus(insertions, 1);
       }),
     );
@@ -299,19 +304,21 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
       root.render(renderWithMutation("1:run-1"));
     });
     await flush();
-    expect(statusCalls).toBe(1);
+    expect(localCalls).toBe(1);
+    expect(prCalls).toBe(1);
     expect(container.querySelector("[data-changes-action]")?.textContent).toContain("+10");
 
-    // 1. workspaceMutationId bump refreshes git_status
+    // 1. workspaceMutationId bump refreshes local git_status without re-running PR lookup on unchanged branch
     insertions = 25;
     await act(async () => {
       root.render(renderWithMutation("2:run-1"));
     });
     await flush();
-    expect(statusCalls).toBe(2);
+    expect(localCalls).toBe(2);
+    expect(prCalls).toBe(1);
     expect(container.querySelector("[data-changes-action]")?.textContent).toContain("+25");
 
-    // 2. writeWorkspaceFile success refreshes git_status
+    // 2. writeWorkspaceFile success refreshes local git_status
     insertions = 42;
     const writePromise = writeWorkspaceFile({ cwd, relativePath: "README.md", contents: "updated" });
     const writeFrame = sent.find((f) => f.type === "workspace_write_file");
@@ -334,10 +341,11 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
       await writePromise;
     });
     await flush();
-    expect(statusCalls).toBe(3);
+    expect(localCalls).toBe(3);
+    expect(prCalls).toBe(1);
     expect(container.querySelector("[data-changes-action]")?.textContent).toContain("+42");
 
-    // 3. debounced workspace_changed refreshes git_status once for a burst
+    // 3. debounced workspace_changed refreshes local git_status once for a burst
     insertions = 77;
     const wsSub = sent.find((f) => f.type === "subscribe_workspace");
     expect(wsSub).toBeDefined();
@@ -349,7 +357,8 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
       });
     }
     await flush();
-    expect(statusCalls).toBe(4);
+    expect(localCalls).toBe(4);
+    expect(prCalls).toBe(1);
     expect(container.querySelector("[data-changes-action]")?.textContent).toContain("+77");
   });
 
@@ -392,11 +401,12 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
         </HostProvider>,
       );
     });
-    const sub = sent.find((frame) => frame.type === "subscribe_host_status");
-    if (sub?.type === "subscribe_host_status") {
-      await act(async () => {
-        frameCb?.({ type: "host_status", subId: sub.subId, forge: true } as HostFrame);
-      });
+    for (const sub of sent.filter((frame) => frame.type === "subscribe_host_status")) {
+      if (sub.type === "subscribe_host_status") {
+        await act(async () => {
+          frameCb?.({ type: "host_status", subId: sub.subId, forge: true } as HostFrame);
+        });
+      }
     }
     const firstReq = sent.find((frame) => frame.type === "git_status");
     expect(firstReq?.type).toBe("git_status");
@@ -429,7 +439,9 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(container.querySelector("[data-changes-action]")?.textContent).toContain("+12");
     expect(container.querySelector("[data-changes-action]")?.textContent).toContain("-3");
-    expect(sent.filter((frame) => frame.type === "git_status")).toHaveLength(1);
+    const statusFrames = sent.filter((frame) => frame.type === "git_status");
+    expect(statusFrames.filter((frame) => frame.includePr === false)).toHaveLength(1);
+    expect(statusFrames.filter((frame) => frame.includePr === true)).toHaveLength(1);
     expect(onStatusChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ status: expect.objectContaining({ isRepo: true }), error: null, pending: false }),
     );
@@ -473,11 +485,12 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
         </HostProvider>,
       );
     });
-    const sub = sent.find((frame) => frame.type === "subscribe_host_status");
-    if (sub?.type === "subscribe_host_status") {
-      await act(async () => {
-        frameCb?.({ type: "host_status", subId: sub.subId, forge: true } as HostFrame);
-      });
+    for (const sub of sent.filter((frame) => frame.type === "subscribe_host_status")) {
+      if (sub.type === "subscribe_host_status") {
+        await act(async () => {
+          frameCb?.({ type: "host_status", subId: sub.subId, forge: true } as HostFrame);
+        });
+      }
     }
 
     const failLatestWithHostTimeout = async () => {
@@ -531,6 +544,229 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     await flush();
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(container.querySelector("[data-changes-action]")?.textContent).toContain("+5");
+    client.close();
+  });
+
+  it("renders local actions and Changes immediately while PR lookup is delayed 20s, showing loading in PR row only", async () => {
+    vi.useFakeTimers();
+    const sent: ClientFrame[] = [];
+    let frameCb: ((frame: HostFrame) => void) | null = null;
+    let stateCb: ((state: ConnectionState) => void) | null = null;
+    const transport: Transport = {
+      state: "closed",
+      send(frame) {
+        sent.push(frame);
+      },
+      onFrame(cb) {
+        frameCb = cb;
+        return () => {};
+      },
+      onState(cb) {
+        stateCb = cb;
+        return () => {};
+      },
+      close() {},
+    };
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    stateCb?.("open");
+
+    const onStatusChange = vi.fn();
+    await act(async () => {
+      root.render(
+        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+          <V1Boundary>
+            <V1GitActionsControl
+              draftId="goat2-new-thread"
+              activeThreadRef={{ threadId: "goat2-new-thread" }}
+              gitCwd="/delayed-gh-repo"
+              displayMode="panel"
+              onStatusChange={onStatusChange}
+            />
+          </V1Boundary>
+        </HostProvider>,
+      );
+    });
+    for (const sub of sent.filter((frame) => frame.type === "subscribe_host_status")) {
+      if (sub.type === "subscribe_host_status") {
+        await act(async () => {
+          frameCb?.({ type: "host_status", subId: sub.subId, forge: true } as HostFrame);
+        });
+      }
+    }
+
+    // Step 1: local git_status(includePr: false) is sent first and answers immediately.
+    const localReq = sent.find((frame) => frame.type === "git_status");
+    expect(localReq).toMatchObject({ type: "git_status", cwd: "/delayed-gh-repo", includePr: false });
+    if (localReq?.type === "git_status") {
+      await act(async () => {
+        frameCb?.({
+          type: "command_result",
+          reqId: localReq.reqId,
+          ok: true,
+          value: { gitStatus: baseGitStatus(14, 3) },
+        } as HostFrame);
+      });
+    }
+    await flush();
+
+    // Local actions and Changes counts render immediately; PR row shows its own loading state.
+    expect(container.querySelector("[data-git-status-loading]")).toBeNull();
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.querySelector("[data-changes-action]")?.textContent).toContain("+14");
+    expect(container.querySelector("[data-changes-action]")?.textContent).toContain("-3");
+    expect(container.textContent).toContain("Commit, push & PR");
+    expect(container.querySelector("[data-git-pr-loading]")?.textContent).toContain("Loading pull request");
+    expect(onStatusChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ status: expect.objectContaining({ refName: "goat2_live_parity" }), pending: false, error: null }),
+    );
+
+    // Step 2: separate PR lookup git_status(includePr: true) is held for 20s; local UI stays intact.
+    const prReq = sent.find((frame) => frame.type === "git_status" && frame.includePr === true);
+    expect(prReq).toMatchObject({ type: "git_status", cwd: "/delayed-gh-repo", includePr: true });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000);
+    });
+    expect(container.querySelector("[data-changes-action]")?.textContent).toContain("+14");
+    expect(container.querySelector("[data-git-pr-loading]")?.textContent).toContain("Loading pull request");
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+
+    // Step 3: PR lookup resolves with an open PR; loading row clears and quick action updates.
+    const pr = {
+      host: "github.com",
+      repository: "goat-si/goat",
+      number: 7712,
+      url: "https://github.com/goat-si/goat/pull/7712",
+      state: "open" as const,
+      title: "Local-first git status",
+      headBranch: "goat2_live_parity",
+      baseBranch: "goat2",
+      isDraft: false,
+      updatedAt: "2026-12-03T01:00:00Z",
+      syncedAt: "2026-12-03T01:00:00Z",
+    };
+    if (prReq?.type === "git_status") {
+      await act(async () => {
+        frameCb?.({
+          type: "command_result",
+          reqId: prReq.reqId,
+          ok: true,
+          value: { gitStatus: { ...baseGitStatus(14, 3), pr } },
+        } as HostFrame);
+      });
+    }
+    await flush();
+    expect(container.querySelector("[data-git-pr-loading]")).toBeNull();
+    expect(container.querySelector("[data-git-pr-row]")?.textContent).toContain("#7712: Local-first git status");
+    expect(container.textContent).toContain("Commit & push");
+    expect(onStatusChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ status: expect.objectContaining({ pr: expect.objectContaining({ number: 7712 }) }) }),
+    );
+    client.close();
+  });
+
+  it("retries PR lookup quietly and keeps local section intact when PR lookup fails permanently", async () => {
+    vi.useFakeTimers();
+    const sent: ClientFrame[] = [];
+    let frameCb: ((frame: HostFrame) => void) | null = null;
+    let stateCb: ((state: ConnectionState) => void) | null = null;
+    const transport: Transport = {
+      state: "closed",
+      send(frame) {
+        sent.push(frame);
+      },
+      onFrame(cb) {
+        frameCb = cb;
+        return () => {};
+      },
+      onState(cb) {
+        stateCb = cb;
+        return () => {};
+      },
+      close() {},
+    };
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    stateCb?.("open");
+
+    await act(async () => {
+      root.render(
+        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+          <V1Boundary>
+            <V1GitActionsControl
+              draftId="goat2-new-thread"
+              activeThreadRef={{ threadId: "goat2-new-thread" }}
+              gitCwd="/failing-gh-repo"
+              displayMode="panel"
+            />
+          </V1Boundary>
+        </HostProvider>,
+      );
+    });
+    for (const sub of sent.filter((frame) => frame.type === "subscribe_host_status")) {
+      if (sub.type === "subscribe_host_status") {
+        await act(async () => {
+          frameCb?.({ type: "host_status", subId: sub.subId, forge: true } as HostFrame);
+        });
+      }
+    }
+
+    const localReq = sent.find((frame) => frame.type === "git_status" && frame.includePr === false);
+    expect(localReq).toBeDefined();
+    if (localReq?.type === "git_status") {
+      await act(async () => {
+        frameCb?.({
+          type: "command_result",
+          reqId: localReq.reqId,
+          ok: true,
+          value: { gitStatus: baseGitStatus(7, 1) },
+        } as HostFrame);
+      });
+    }
+    await flush();
+
+    // Fail PR lookup across initial attempt + every quiet backoff retry with retryable rate_limited/timeout errors.
+    for (const delay of GIT_STATUS_RETRY_DELAYS_MS) {
+      const prReq = sent.findLast((frame) => frame.type === "git_status" && frame.includePr === true);
+      expect(prReq?.type).toBe("git_status");
+      if (prReq?.type === "git_status") {
+        await act(async () => {
+          frameCb?.({
+            type: "command_result",
+            reqId: prReq.reqId,
+            ok: false,
+            error: { code: "rate_limited", reason: "rate_limited", message: "API rate limit exceeded", retryable: true },
+          } as HostFrame);
+        });
+      }
+      await flush();
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      expect(container.querySelector("[data-git-pr-loading]")).not.toBeNull();
+      expect(container.querySelector("[data-changes-action]")?.textContent).toContain("+7");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(delay);
+      });
+    }
+    // Final PR retry fails -> PR loading clears, zero error alert, local section stays 100% intact.
+    const finalPrReq = sent.findLast((frame) => frame.type === "git_status" && frame.includePr === true);
+    if (finalPrReq?.type === "git_status") {
+      await act(async () => {
+        frameCb?.({
+          type: "command_result",
+          reqId: finalPrReq.reqId,
+          ok: false,
+          error: { code: "unavailable", reason: "gh_not_logged_in", message: "gh not logged in", retryable: false },
+        } as HostFrame);
+      });
+    }
+    await flush();
+
+    expect(sent.filter((frame) => frame.type === "git_status" && frame.includePr === false)).toHaveLength(1);
+    expect(sent.filter((frame) => frame.type === "git_status" && frame.includePr === true)).toHaveLength(
+      1 + GIT_STATUS_RETRY_DELAYS_MS.length,
+    );
+    expect(container.querySelector("[data-git-pr-loading]")).toBeNull();
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.querySelector("[data-changes-action]")?.textContent).toContain("+7");
+    expect(container.querySelector("[data-changes-action]")?.textContent).toContain("-1");
     client.close();
   });
 });

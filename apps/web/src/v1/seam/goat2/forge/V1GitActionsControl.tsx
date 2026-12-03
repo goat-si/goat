@@ -6,19 +6,12 @@ import { RemoteSurfaceNotice, useRemoteThreadMachine } from "../remote/RemoteSur
 // Strictly gated on host forge capability (`host_status.forge === true`, PART1.md rule 6).
 import { useEffect, useRef, useState } from "react";
 import { GOAT2_NEW_THREAD_DRAFT_ID, useNewThreadDraft } from "../newThreadDraft";
-import { formatDiffCount } from "@goat/client-runtime/diff-count";
 import type {
   GitStackedAction,
   GitStatusResult,
   PullRequestSummary,
 } from "@goat2/contracts-rs";
-import {
-  ChevronDownIcon,
-  CloudUploadIcon,
-  FileDiffIcon,
-  GitCommitIcon,
-  GitPullRequestArrowIcon,
-} from "../../../components/solar";
+import { ChevronDownIcon } from "../../../components/solar";
 import { ThreadDetailsControl } from "../../../components/chat/ThreadDetailsControl";
 import {
   THREAD_DETAILS_PANEL_CHEVRON_CLASS,
@@ -48,7 +41,16 @@ import { toastManager } from "../../../components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { cn } from "../../../lib/utils";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { useQuietThreadShell } from "../../state/entities";
 import { V1Boundary } from "../../V1Boundary";
+import {
+  ActionIcon,
+  ChangesAction,
+  GitBranchPrRow,
+  isBranchToolbarShowingPr,
+  QuickActionIcon,
+  toScopedThreadRef,
+} from "./V1GitActionControlsParts.tsx";
 import {
   isRetryableForgeReadError,
   notifyWorkspaceMutation,
@@ -62,10 +64,8 @@ import {
   COMMIT_DIALOG_TITLE,
   type DefaultBranchConfirmableAction,
   getGitMenuActionDisabledReason,
-  type GitActionIconName,
   type GitActionMenuItem,
   type GitDialogAction,
-  type GitQuickAction,
   requiresDefaultBranchConfirmation,
   resolveDefaultBranchActionDialogCopy,
   resolveFeatureBranchUnavailableReason,
@@ -109,105 +109,6 @@ interface PendingDefaultBranchAction {
   readonly prBody?: string;
 }
 
-function ActionIcon({ icon, className }: { readonly icon: GitActionIconName; readonly className?: string | undefined }) {
-  const cls = cn("size-3.5 shrink-0", className);
-  if (icon === "push") return <CloudUploadIcon aria-hidden className={cls} />;
-  if (icon === "pr") return <GitPullRequestArrowIcon aria-hidden className={cls} />;
-  return <GitCommitIcon aria-hidden className={cls} />;
-}
-
-function QuickActionIcon({
-  quickAction,
-  isRunning,
-  className,
-}: {
-  readonly quickAction: GitQuickAction;
-  readonly isRunning: boolean;
-  readonly className?: string | undefined;
-}) {
-  const cls = cn("size-3.5 shrink-0", className);
-  if (isRunning) return <Spinner aria-hidden className={cls} />;
-  if (quickAction.action === "push" || quickAction.action === "commit_push") {
-    return <CloudUploadIcon aria-hidden className={cls} />;
-  }
-  if (quickAction.action === "create_pr" || quickAction.action === "commit_push_pr") {
-    return <GitPullRequestArrowIcon aria-hidden className={cls} />;
-  }
-  return <GitCommitIcon aria-hidden className={cls} />;
-}
-
-function ChangesAction({
-  insertions,
-  deletions,
-  isPanel,
-  onOpenChanges,
-}: {
-  readonly insertions: number;
-  readonly deletions: number;
-  readonly isPanel: boolean;
-  readonly onOpenChanges?: (() => void) | undefined;
-}) {
-  const plusLabel = `+${formatDiffCount(insertions)}`;
-  const minusLabel = `-${formatDiffCount(deletions)}`;
-  if (isPanel) {
-    return (
-      <ThreadDetailsControl
-        type="button"
-        variant="ghost"
-        size="sm"
-        part="row"
-        panel
-        data-changes-action=""
-        disabled={!onOpenChanges}
-        onClick={onOpenChanges}
-      >
-        <FileDiffIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
-        <span className={cn("flex-1 text-left", THREAD_DETAILS_PANEL_LABEL_CLASS)}>
-          Changes (Uncommitted)
-        </span>
-        <span className="flex items-center gap-1.5 font-mono text-xs tabular-nums">
-          <span className={insertions ? "text-diff-addition-foreground" : "text-muted-foreground"}>
-            {plusLabel}
-          </span>
-          <span className={deletions ? "text-diff-deletion-foreground" : "text-muted-foreground"}>
-            {minusLabel}
-          </span>
-        </span>
-      </ThreadDetailsControl>
-    );
-  }
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <ThreadDetailsControl
-            type="button"
-            variant="outline"
-            size="xs"
-            panel={false}
-            data-toolbar-control=""
-            data-changes-action=""
-            aria-label={`Open changes (${plusLabel} ${minusLabel})`}
-            disabled={!onOpenChanges}
-            onClick={onOpenChanges}
-          />
-        }
-      >
-        <FileDiffIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-        <span className="flex items-center gap-1 font-mono text-xs tabular-nums">
-          <span className={insertions ? "text-diff-addition-foreground" : "text-muted-foreground"}>
-            {plusLabel}
-          </span>
-          <span className={deletions ? "text-diff-deletion-foreground" : "text-muted-foreground"}>
-            {minusLabel}
-          </span>
-        </span>
-      </TooltipTrigger>
-      <TooltipPopup side="bottom">Changes (Uncommitted)</TooltipPopup>
-    </Tooltip>
-  );
-}
-
 export function V1GitActionsControl(props: V1GitActionsControlProps) {
   const machine = useRemoteThreadMachine(props.draftId ? null : props.threadId ?? props.activeThreadRef?.threadId ?? null);
   const draft = useNewThreadDraft();
@@ -232,6 +133,7 @@ function LocalGitActionsControl({
   const { port, enabled, version } = useForgePort(client);
   const workspaceMutationRevision = useWorkspaceMutationRevision(client, gitCwd);
   const draftWorkspace = useNewThreadDraft().workspace;
+  const serverThread = useQuietThreadShell(toScopedThreadRef(draftId, activeThreadRef));
   const draftWriteBlocked = draftId === GOAT2_NEW_THREAD_DRAFT_ID && draftWorkspace.envMode === "worktree" && !draftWorkspace.worktreePath;
   const draftWriteReason = "Start the worktree thread before changing Git.";
   const resolvedThreadId = draftId ? null : threadId ?? activeThreadRef?.threadId ?? null;
@@ -244,6 +146,10 @@ function LocalGitActionsControl({
     readonly status: GitStatusResult | null;
     readonly error: string | null;
   }>({ scope: currentScope, status: null, error: null });
+  const [prLoadingState, setPrLoadingState] = useState<{
+    readonly scope: string;
+    readonly loading: boolean;
+  }>({ scope: currentScope, loading: false });
   const [isBusy, setIsBusy] = useState(false);
   const [activeDialog, setActiveDialog] = useState<GitDialogAction | null>(null);
   const [commitMessage, setCommitMessage] = useState("");
@@ -255,17 +161,21 @@ function LocalGitActionsControl({
   const [pendingDefaultBranch, setPendingDefaultBranch] = useState<PendingDefaultBranchAction | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
   const scopeRef = useRef(currentScope);
+  const prCheckedKeyRef = useRef<string | null>(null);
   const scopeMatches = statusEntry.scope === currentScope;
   const gitStatus = scopeMatches ? statusEntry.status : null;
   const statusError = scopeMatches ? statusEntry.error : null;
+  const prLoading = prLoadingState.scope === currentScope && prLoadingState.loading;
   const visibleDialog = scopeMatches ? activeDialog : null;
   const visiblePendingDefaultBranch = scopeMatches ? pendingDefaultBranch : null;
 
-  // ratchet-allow react-effect-hooks -- resets cross-scope git state and loads live git_status from host forge port only while capability is enabled
+  // ratchet-allow react-effect-hooks -- resets cross-scope git state and loads local git_status first, then PR lookup separately, while capability is enabled
   useEffect(() => {
     if (scopeRef.current !== currentScope) {
       scopeRef.current = currentScope;
+      prCheckedKeyRef.current = null;
       setStatusEntry({ scope: currentScope, status: null, error: null });
+      setPrLoadingState({ scope: currentScope, loading: false });
       setActiveDialog(null);
       setCommitMessage("");
       setPrTitle("");
@@ -276,27 +186,98 @@ function LocalGitActionsControl({
       setPendingDefaultBranch(null);
     }
     if (!enabled || !gitCwd) {
+      prCheckedKeyRef.current = null;
       setStatusEntry({ scope: currentScope, status: null, error: null });
+      setPrLoadingState({ scope: currentScope, loading: false });
       return;
     }
     let cancelled = false;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let prRetryTimer: ReturnType<typeof setTimeout> | null = null;
     const clearRetryTimer = () => {
       if (retryTimer !== null) {
         clearTimeout(retryTimer);
         retryTimer = null;
       }
     };
-    const requestInput = {
-      cwd: gitCwd, ...(resolvedThreadId ? { threadId: resolvedThreadId } : {}), includePr: true,
+    const clearPrRetryTimer = () => {
+      if (prRetryTimer !== null) {
+        clearTimeout(prRetryTimer);
+        prRetryTimer = null;
+      }
     };
-    const loadStatus = (attempt: number) => {
+    const baseInput = {
+      cwd: gitCwd,
+      ...(resolvedThreadId ? { threadId: resolvedThreadId } : {}),
+    };
+    const loadPrLookup = (branch: string, prKey: string, prAttempt: number) => {
       void port
-        .getGitStatus(requestInput)
+        .getGitStatus({ ...baseInput, includePr: true })
+        .then((nextWithPr) => {
+          if (cancelled) return;
+          clearPrRetryTimer();
+          prCheckedKeyRef.current = prKey;
+          setPrLoadingState({ scope: currentScope, loading: false });
+          setStatusEntry((prev) => {
+            if (prev.scope !== currentScope || prev.status === null) return prev;
+            if (prev.status.refName !== branch) return prev;
+            return {
+              scope: currentScope,
+              status: { ...prev.status, pr: nextWithPr.pr },
+              error: prev.error,
+            };
+          });
+        })
+        .catch((error: unknown) => {
+          if (cancelled) return;
+          if (isRetryableForgeReadError(error) && prAttempt < GIT_STATUS_RETRY_DELAYS_MS.length) {
+            const delayMs = GIT_STATUS_RETRY_DELAYS_MS[prAttempt] ?? 6_000;
+            clearPrRetryTimer();
+            prRetryTimer = setTimeout(() => {
+              prRetryTimer = null;
+              if (!cancelled) loadPrLookup(branch, prKey, prAttempt + 1);
+            }, delayMs);
+            return;
+          }
+          // PR lookup failure (no network, gh unauthenticated, rate limit) never blanks or delays local status.
+          prCheckedKeyRef.current = prKey;
+          setPrLoadingState({ scope: currentScope, loading: false });
+        });
+    };
+    const loadLocalStatus = (attempt: number) => {
+      void port
+        .getGitStatus({ ...baseInput, includePr: false })
         .then((next) => {
           if (cancelled) return;
           clearRetryTimer();
-          setStatusEntry({ scope: currentScope, status: next, error: null });
+          setStatusEntry((prev) => {
+            const preservedPr =
+              next.pr ??
+              (prev.scope === currentScope && prev.status?.refName === next.refName
+                ? prev.status.pr
+                : null);
+            return {
+              scope: currentScope,
+              status: preservedPr === next.pr ? next : { ...next, pr: preservedPr },
+              error: null,
+            };
+          });
+          const shouldLookupPr =
+            next.isRepo &&
+            next.refName !== null &&
+            (next.hasUpstream || resolvedThreadId !== null) &&
+            next.pr === null;
+          if (!shouldLookupPr || next.refName === null) {
+            setPrLoadingState({ scope: currentScope, loading: false });
+            return;
+          }
+          const prKey = `${currentScope}\u0000${next.refName}\u0000${next.hasUpstream ? "1" : "0"}\u0000${reloadTick}\u0000${version}`;
+          if (prCheckedKeyRef.current === prKey) {
+            setPrLoadingState({ scope: currentScope, loading: false });
+            return;
+          }
+          setPrLoadingState({ scope: currentScope, loading: true });
+          loadPrLookup(next.refName, prKey, 0);
         })
         .catch((error: unknown) => {
           if (cancelled) return;
@@ -305,10 +286,11 @@ function LocalGitActionsControl({
             clearRetryTimer();
             retryTimer = setTimeout(() => {
               retryTimer = null;
-              if (!cancelled) loadStatus(attempt + 1);
+              if (!cancelled) loadLocalStatus(attempt + 1);
             }, delayMs);
             return;
           }
+          setPrLoadingState({ scope: currentScope, loading: false });
           setStatusEntry((prev) => ({
             scope: currentScope,
             status: prev.scope === currentScope ? prev.status : null,
@@ -316,10 +298,11 @@ function LocalGitActionsControl({
           }));
         });
     };
-    loadStatus(0);
+    loadLocalStatus(0);
     return () => {
       cancelled = true;
       clearRetryTimer();
+      clearPrRetryTimer();
     };
   }, [
     enabled,
@@ -696,6 +679,20 @@ function LocalGitActionsControl({
           deletions={gitStatus.workingTree.deletions}
           isPanel={isPanel}
           onOpenChanges={onOpenChanges}
+        />
+      ) : null}
+
+      {isPanel && !compact && gitStatus !== null && gitStatus.isRepo ? (
+        <GitBranchPrRow
+          pr={gitStatus.pr}
+          prLoading={prLoading}
+          branchToolbarShowsPr={isBranchToolbarShowingPr({
+            draftId,
+            draftBranch: draftWorkspace.branch,
+            refName: gitStatus.refName,
+            serverThread,
+          })}
+          onOpenPullRequest={onOpenPullRequest}
         />
       ) : null}
 

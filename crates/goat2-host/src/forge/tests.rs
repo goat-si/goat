@@ -2832,3 +2832,313 @@ async fn thread_pull_request_does_not_auto_link_prs_from_unrelated_branch() {
     );
     assert_eq!(forge.linked_thread_prs(&tid).len(), 1);
 }
+
+#[tokio::test]
+async fn git_status_local_never_blocks_on_slow_pr_driver_and_coalesces_concurrent_pr_reads() {
+    use super::git_actions::{CreatePrInput, ForgePrDriver, GitActionError};
+    use super::host::{ForgeHost, ForgeHostConfig};
+    use goat2_contracts::ThreadId;
+
+    struct DelayedPrDriver {
+        calls: AtomicUsize,
+        started: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+        pr: PullRequestSummary,
+    }
+
+    #[async_trait]
+    impl ForgePrDriver for DelayedPrDriver {
+        async fn check_ready(&self, _cwd: &std::path::Path) -> Result<(), GitActionError> {
+            Ok(())
+        }
+        async fn find_open_pr(
+            &self,
+            cwd: &std::path::Path,
+            head_branch: &str,
+        ) -> Result<Option<PullRequestSummary>, GitActionError> {
+            Ok(self
+                .find_open_prs(cwd, head_branch)
+                .await?
+                .into_iter()
+                .next())
+        }
+        async fn find_open_prs(
+            &self,
+            _cwd: &std::path::Path,
+            _head_branch: &str,
+        ) -> Result<Vec<PullRequestSummary>, GitActionError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.started.notify_waiters();
+            self.release.notified().await;
+            Ok(vec![self.pr.clone()])
+        }
+        async fn create_pr(
+            &self,
+            _cwd: &std::path::Path,
+            _input: CreatePrInput,
+        ) -> Result<PullRequestSummary, GitActionError> {
+            Err(GitActionError::Unavailable("not used".into()))
+        }
+    }
+
+    let (_dir, _bare, work) = init_test_repo_with_origin();
+    let data = tempfile::tempdir().unwrap();
+    run_git_sync(&work, &["checkout", "-b", "feat/local-first"]);
+    std::fs::write(work.join("demo.txt"), "line1\nline2\n").unwrap();
+    run_git_sync(&work, &["add", "demo.txt"]);
+    run_git_sync(&work, &["commit", "-m", "demo"]);
+    run_git_sync(&work, &["push", "-u", "origin", "feat/local-first"]);
+    // Create an uncommitted local edit so Changes counts are non-zero.
+    std::fs::write(work.join("demo.txt"), "line1\nline2\nline3\n").unwrap();
+
+    let driver = Arc::new(DelayedPrDriver {
+        calls: AtomicUsize::new(0),
+        started: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+        pr: make_pr_summary(42, "feat/local-first", PullRequestState::Open, "Delayed PR"),
+    });
+    let forge = ForgeHost::open(
+        data.path().to_path_buf(),
+        Some(ForgeHostConfig {
+            pr_driver: Some(driver.clone()),
+            ..Default::default()
+        }),
+        None,
+    );
+
+    // Start two concurrent PR-inclusive reads (simulating BranchToolbar + GitActionsControl).
+    let tid = ThreadId::new("th-coalesce");
+    let started = driver.started.notified();
+    let f1 = forge.clone();
+    let w1 = work.clone();
+    let t1 = tokio::spawn(async move { f1.git_status(&w1, None, true).await });
+    started.await;
+    let f2 = forge.clone();
+    let w2 = work.clone();
+    let tid_c = tid.clone();
+    let t2 = tokio::spawn(async move { f2.git_status(&w2, Some(&tid_c), true).await });
+
+    // While PR lookup is blocked, a local-only read (include_pr: false) completes immediately.
+    let local = tokio::time::timeout(
+        Duration::from_secs(5),
+        forge.git_status(&work, Some(&tid), false),
+    )
+    .await
+    .expect("local git_status must not wait on blocked PR lookup")
+    .unwrap();
+    assert_eq!(local.ref_name.as_deref(), Some("feat/local-first"));
+    assert_eq!(local.working_tree.insertions, 1);
+    assert_eq!(local.working_tree.deletions, 0);
+    assert!(local.pr.is_none());
+
+    // Release the single in-flight PR lookup; both concurrent callers share the one driver call.
+    tokio::task::yield_now().await;
+    driver.release.notify_waiters();
+    let r1 = t1.await.unwrap().unwrap();
+    let r2 = t2.await.unwrap().unwrap();
+    assert_eq!(r1.pr.as_ref().map(|p| p.number.get()), Some(42));
+    assert_eq!(r2.pr.as_ref().map(|p| p.number.get()), Some(42));
+    assert_eq!(
+        driver.calls.load(Ordering::SeqCst),
+        1,
+        "concurrent panel reads must coalesce into a single gh pr list call"
+    );
+}
+
+#[tokio::test]
+async fn discovery_cache_serves_thread_switches_handles_gh_failure_and_invalidates_on_branch_change_and_refresh()
+ {
+    use super::git_actions::{CheckoutBranchInput, CreatePrInput, ForgePrDriver, GitActionError};
+    use super::host::{ForgeHost, ForgeHostConfig};
+    use goat2_contracts::ThreadId;
+
+    struct ScriptedPrDriver {
+        calls: AtomicUsize,
+        fail: std::sync::atomic::AtomicBool,
+        prs: std::sync::Mutex<Vec<PullRequestSummary>>,
+    }
+
+    #[async_trait]
+    impl ForgePrDriver for ScriptedPrDriver {
+        async fn check_ready(&self, _cwd: &std::path::Path) -> Result<(), GitActionError> {
+            Ok(())
+        }
+        async fn find_open_pr(
+            &self,
+            cwd: &std::path::Path,
+            head_branch: &str,
+        ) -> Result<Option<PullRequestSummary>, GitActionError> {
+            Ok(self
+                .find_open_prs(cwd, head_branch)
+                .await?
+                .into_iter()
+                .next())
+        }
+        async fn find_open_prs(
+            &self,
+            _cwd: &std::path::Path,
+            _head_branch: &str,
+        ) -> Result<Vec<PullRequestSummary>, GitActionError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.fail.load(Ordering::SeqCst) {
+                return Err(GitActionError::Unavailable("gh not logged in".into()));
+            }
+            Ok(self.prs.lock().unwrap().clone())
+        }
+        async fn create_pr(
+            &self,
+            _cwd: &std::path::Path,
+            _input: CreatePrInput,
+        ) -> Result<PullRequestSummary, GitActionError> {
+            Err(GitActionError::Unavailable("not used".into()))
+        }
+    }
+
+    let (_dir, _bare, work) = init_test_repo_with_origin();
+    let data = tempfile::tempdir().unwrap();
+    run_git_sync(&work, &["checkout", "-b", "feat/cache-test"]);
+    std::fs::write(work.join("c.txt"), "hello\n").unwrap();
+    run_git_sync(&work, &["add", "c.txt"]);
+    run_git_sync(&work, &["commit", "-m", "init"]);
+    run_git_sync(&work, &["push", "-u", "origin", "feat/cache-test"]);
+
+    let pr50 = make_pr_summary(50, "feat/cache-test", PullRequestState::Open, "PR #50");
+    let driver = Arc::new(ScriptedPrDriver {
+        calls: AtomicUsize::new(0),
+        fail: std::sync::atomic::AtomicBool::new(true),
+        prs: std::sync::Mutex::new(vec![pr50.clone()]),
+    });
+    let forge = ForgeHost::open(
+        data.path().to_path_buf(),
+        Some(ForgeHostConfig {
+            pr_driver: Some(driver.clone()),
+            ..Default::default()
+        }),
+        None,
+    );
+
+    // 1. Failing gh never fails local git_status and is NOT cached.
+    let failed = forge.git_status(&work, None, true).await.unwrap();
+    assert_eq!(failed.ref_name.as_deref(), Some("feat/cache-test"));
+    assert!(failed.pr.is_none());
+    assert_eq!(driver.calls.load(Ordering::SeqCst), 1);
+
+    // 2. Recovery succeeds and populates the 60s per-branch cache; switching threads hits cache.
+    driver.fail.store(false, Ordering::SeqCst);
+    let first_ok = forge
+        .git_status(&work, Some(&ThreadId::new("th-a")), true)
+        .await
+        .unwrap();
+    assert_eq!(first_ok.pr.as_ref().map(|p| p.number.get()), Some(50));
+    assert_eq!(driver.calls.load(Ordering::SeqCst), 2);
+
+    let second_thread = forge
+        .git_status(&work, Some(&ThreadId::new("th-b")), true)
+        .await
+        .unwrap();
+    assert_eq!(second_thread.pr.as_ref().map(|p| p.number.get()), Some(50));
+    assert_eq!(
+        driver.calls.load(Ordering::SeqCst),
+        2,
+        "switching threads on the same branch must reuse cached PR discovery"
+    );
+
+    // 3. Branch change invalidates the discovery cache.
+    forge
+        .git_checkout_branch(CheckoutBranchInput {
+            cwd: work.clone(),
+            branch: "main".into(),
+        })
+        .await
+        .unwrap();
+    forge
+        .git_checkout_branch(CheckoutBranchInput {
+            cwd: work.clone(),
+            branch: "feat/cache-test".into(),
+        })
+        .await
+        .unwrap();
+    let _after_branch = forge.git_status(&work, None, true).await.unwrap();
+    assert_eq!(
+        driver.calls.load(Ordering::SeqCst),
+        3,
+        "branch switch must invalidate discovery cache"
+    );
+
+    // 4. Explicit refresh via thread_pull_request(..., refresh: true) bypasses the cache.
+    let pr51 = make_pr_summary(51, "feat/cache-test", PullRequestState::Open, "PR #51");
+    driver.prs.lock().unwrap().push(pr51);
+    let refreshed = forge
+        .thread_pull_request(&ThreadId::new("th-a"), Some(work.clone()), true)
+        .await
+        .unwrap();
+    assert_eq!(
+        driver.calls.load(Ordering::SeqCst),
+        4,
+        "explicit refresh must invalidate discovery cache"
+    );
+    let nums: Vec<u32> = refreshed
+        .pull_requests
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| p.number.get())
+        .collect();
+    assert!(nums.contains(&50) && nums.contains(&51), "{nums:?}");
+}
+
+#[tokio::test]
+async fn read_git_status_handles_clean_tree_untracked_dirs_and_scoped_numstat_from_subdir() {
+    use super::git_actions::read_git_status;
+    use crate::worktree::git::Git;
+
+    let (_dir, _bare, work) = init_test_repo_with_origin();
+    let git = Git::default();
+
+    // 1. Clean tree skips diff-index and reports zero changes.
+    let clean = read_git_status(&git, &work).await.unwrap();
+    assert!(clean.is_repo);
+    assert!(!clean.has_working_tree_changes);
+    assert_eq!(clean.working_tree.insertions, 0);
+    assert_eq!(clean.working_tree.deletions, 0);
+    assert!(clean.working_tree.files.is_empty());
+
+    // 2. Untracked directory stays collapsed (--untracked-files=normal) and skips diff-index.
+    let untracked = work.join("untracked_dir");
+    std::fs::create_dir_all(&untracked).unwrap();
+    std::fs::write(untracked.join("one.txt"), "1\n").unwrap();
+    std::fs::write(untracked.join("two.txt"), "2\n").unwrap();
+    let with_untracked = read_git_status(&git, &work).await.unwrap();
+    assert!(with_untracked.has_working_tree_changes);
+    assert_eq!(with_untracked.working_tree.insertions, 0);
+    assert_eq!(with_untracked.working_tree.deletions, 0);
+    assert_eq!(
+        with_untracked
+            .working_tree
+            .files
+            .iter()
+            .map(|f| f.path.as_str())
+            .collect::<Vec<_>>(),
+        vec!["untracked_dir/"]
+    );
+
+    // 3. Modified tracked files (including glob characters) queried from a subdirectory
+    //    report accurate numstat via scoped `--literal-pathspecs diff-index`.
+    let sub = work.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(work.join("glob[1].txt"), "alpha\nbeta\n").unwrap();
+    run_git_sync(&work, &["add", "glob[1].txt"]);
+    run_git_sync(&work, &["commit", "-m", "add glob file"]);
+    std::fs::write(work.join("glob[1].txt"), "alpha\ngamma\ndelta\n").unwrap();
+
+    let from_sub = read_git_status(&git, &sub).await.unwrap();
+    assert_eq!(from_sub.working_tree.insertions, 2);
+    assert_eq!(from_sub.working_tree.deletions, 1);
+    let glob_entry = from_sub
+        .working_tree
+        .files
+        .iter()
+        .find(|f| f.path == "glob[1].txt")
+        .expect("glob[1].txt entry");
+    assert_eq!(glob_entry.insertions, 2);
+    assert_eq!(glob_entry.deletions, 1);
+}

@@ -654,6 +654,11 @@ function resolvePort(client: HostClient | null): ForgePort {
   return created;
 }
 
+/** Returns the shared ForgePort bound to `client` (or active test override) for cross-seam coalescing. */
+export function getForgePort(client: HostClient | null): ForgePort {
+  return resolvePort(client);
+}
+
 function subscribeToResolvedPort(client: HostClient | null, onStoreChange: () => void): () => void {
   let activeUnsub = resolvePort(client).subscribe(onStoreChange);
   const onOverride = () => {
