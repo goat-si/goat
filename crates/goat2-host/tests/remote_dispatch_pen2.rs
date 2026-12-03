@@ -3430,6 +3430,78 @@ async fn legacy_peer_plan_request_is_refused_by_receiving_host() {
 }
 
 #[tokio::test]
+async fn remote_plan_probe_timeout_is_bounded_on_unopened_peer() {
+    let peer = make_peer("peer-b", &["peer-a", "peer-b"], instant_script()).await;
+    peer.fake.set_supports_plan_mode(true);
+    let hold = peer.fake.hold_probes();
+    let request: PeerRpcRequest = serde_json::from_value(serde_json::json!({
+        "reqId": "timeout-plan", "body": {
+            "op": "launch_thread", "callerThreadId": "parent", "callerRuntimeMode": "full-access",
+            "correlationId": "timeout-plan-correlation", "workKind": "launch", "title": "Plan",
+            "interactionMode": "plan", "modelSelection": {"instanceId":"codex", "model":"default"}
+        }
+    }))
+    .unwrap();
+    let identity = Peer {
+        node_id: "peer-a".into(),
+        name: "peer-a".into(),
+    };
+    let host = peer.host.clone();
+    let call = tokio::spawn(async move {
+        goat2_host::mcp::remote_dispatch::handle_peer_rpc(&host, &identity, request).await
+    });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while peer.fake.probes() == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("remote probe started");
+    let result = tokio::time::timeout(Duration::from_secs(15), call)
+        .await
+        .expect("remote Plan admission is bounded")
+        .unwrap();
+    assert!(!result.ok, "{result:?}");
+    assert!(result.error.unwrap().message.contains("timed out"));
+    hold.release();
+    peer.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn remote_plan_reports_probe_error_on_unopened_peer() {
+    use goat2_host::engine::EngineError;
+    let peer = make_peer("peer-b", &["peer-a", "peer-b"], instant_script()).await;
+    peer.fake.set_supports_plan_mode(true);
+    peer.fake
+        .set_probe(Err(EngineError::Unavailable("remote probe failed".into())));
+    assert_eq!(peer.fake.probes(), 0);
+    let request: PeerRpcRequest = serde_json::from_value(serde_json::json!({
+        "reqId": "failed-plan", "body": {
+            "op": "launch_thread", "callerThreadId": "parent", "callerRuntimeMode": "full-access",
+            "correlationId": "failed-plan-correlation", "workKind": "launch", "title": "Plan",
+            "interactionMode": "plan", "modelSelection": {"instanceId":"codex", "model":"default"}
+        }
+    }))
+    .unwrap();
+    let identity = Peer {
+        node_id: "peer-a".into(),
+        name: "peer-a".into(),
+    };
+    let result =
+        goat2_host::mcp::remote_dispatch::handle_peer_rpc(&peer.host, &identity, request).await;
+    assert!(!result.ok, "{result:?}");
+    assert!(
+        result
+            .error
+            .unwrap()
+            .message
+            .contains("remote probe failed")
+    );
+    assert!(peer.fake.probes() > 0);
+    peer.host.shutdown().await;
+}
+
+#[tokio::test]
 async fn remote_plan_is_enforced_on_capable_peer() {
     use goat2_contracts::{
         ProviderProbeResult, ServerProviderAuth, ServerProviderAuthStatus, ServerProviderState,
@@ -3461,16 +3533,11 @@ async fn remote_plan_is_enforced_on_capable_peer() {
         checked_at: "2026-12-01T00:00:00Z".into(),
         message: None,
     }));
-    peer_b
-        .host
-        .command(ClientFrame::RefreshProviders {
-            req_id: "probe".into(),
-            client_request_id: "probe-plan".into(),
-            instance_id: None,
-            refresh_models: Some(true),
-        })
-        .await
-        .unwrap();
+    assert_eq!(
+        peer_b.fake.probes(),
+        0,
+        "peer starts without a provider probe"
+    );
     let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
     dialer.register("peer-b", "peer-b", peer_b.streams.clone());
     peer_a.host.set_peer_dialer(dialer);
@@ -3487,6 +3554,10 @@ async fn remote_plan_is_enforced_on_capable_peer() {
     }))
     .unwrap();
     let result = unwrap_ok(peer_a.host.thread_launch(&caller, launch).await);
+    assert!(
+        peer_b.fake.probes() > 0,
+        "receiving peer probes before admission"
+    );
     let card = peer_b
         .host
         .store()

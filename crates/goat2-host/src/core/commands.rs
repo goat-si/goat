@@ -1605,6 +1605,13 @@ async fn handle_merge_back_inner(
     if matches!(frame, Command::RefreshProviders { .. }) {
         return refresh_command(host, frame, key, arrived).await;
     }
+    // Probe before taking either command fence or the global lock.
+    if matches!(
+        frame,
+        Command::ChangeThread { .. } | Command::SendInput { .. }
+    ) {
+        warm_plan_probe(host, &frame).await;
+    }
     // Serialize ChangeThread operations per thread without making other threads wait.
     let change_fence = if let Command::ChangeThread { thread_id, .. } = &frame {
         let lock = {
@@ -2530,6 +2537,7 @@ fn spawn_detached_start(host: &Host, start: DetachedStart) {
         if !pause_test_start(&owned_host, &key).await {
             return;
         }
+        warm_plan_probe(&owned_host, &frame).await;
         let remote = matches!(
             frame,
             Command::StartThread {
@@ -2553,6 +2561,73 @@ fn spawn_detached_start(host: &Host, start: DetachedStart) {
     let mut tasks = host.inner.merge_tasks.lock().expect("merge tasks");
     tasks.retain(|task| !task.is_finished());
     tasks.push(task);
+}
+
+async fn warm_plan_probe(host: &Host, frame: &Command) {
+    if !host.inner.opts.plan_mode_enabled {
+        return;
+    }
+    let provider = match frame {
+        Command::SendInput { thread_id, .. } if host.is_thread_in_plan_mode(thread_id) => host
+            .inner
+            .store
+            .card(thread_id)
+            .map(|card| card.engine.provider_instance_id),
+        Command::StartThread {
+            machine: None,
+            interaction_mode,
+            model_selection,
+            parent,
+            side_chat_of,
+            ..
+        } if matches!(
+            interaction_mode,
+            Some(goat2_contracts::ProviderInteractionMode::Plan)
+        ) || parent
+            .as_ref()
+            .is_some_and(|id| host.is_thread_in_plan_mode(id)) =>
+        {
+            model_selection
+                .as_ref()
+                .map(|s| s.instance_id.clone())
+                .or_else(|| {
+                    side_chat_of
+                        .as_ref()
+                        .and_then(|id| host.inner.store.card(id))
+                        .map(|card| card.engine.provider_instance_id)
+                })
+        }
+        Command::ChangeThread {
+            thread_id,
+            interaction_mode,
+            model_selection,
+            ..
+        } if matches!(
+            interaction_mode,
+            Some(goat2_contracts::ProviderInteractionMode::Plan)
+        ) || (interaction_mode.is_none()
+            && model_selection.is_some()
+            && host.is_thread_in_plan_mode(thread_id)) =>
+        {
+            model_selection
+                .as_ref()
+                .map(|s| s.instance_id.clone())
+                .or_else(|| {
+                    host.inner
+                        .store
+                        .card(thread_id)
+                        .map(|card| card.engine.provider_instance_id)
+                })
+        }
+        _ => None,
+    };
+    if let Some(id) = provider {
+        let _ = host
+            .inner
+            .providers
+            .instance_plan_mode(host, &id, true)
+            .await;
+    }
 }
 
 #[cfg(test)]
@@ -4494,7 +4569,7 @@ async fn execute_1(
                 goat2_contracts::ProviderInteractionMode::Default
             }));
             if engine.interaction_mode != Some(goat2_contracts::ProviderInteractionMode::Default) {
-                let support = host.inner.providers.instance_plan_mode(
+                let support = host.inner.providers.instance_plan_mode_now(
                     &engine.provider_instance_id,
                     host.inner.opts.plan_mode_enabled,
                 );
@@ -5440,11 +5515,15 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                             .card(&thread_id)
                             .map(|card| card.engine.provider_instance_id)
                     });
-                let support = provider.as_ref().map(|id| {
-                    host.inner
-                        .providers
-                        .instance_plan_mode(id, host.inner.opts.plan_mode_enabled)
-                });
+                let support = if let Some(id) = provider.as_ref() {
+                    Some(
+                        host.inner
+                            .providers
+                            .instance_plan_mode_now(id, host.inner.opts.plan_mode_enabled),
+                    )
+                } else {
+                    None
+                };
                 if support.as_ref().is_none_or(|support| !support.supported) {
                     return Err(command_error(
                         Reason::NotAllowed,
@@ -9305,6 +9384,60 @@ mod dedupe_tests {
     }
 
     #[tokio::test]
+    async fn plan_probe_does_not_block_unrelated_start() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
+        opts.plan_mode_enabled = true;
+        let fake = FakeEngine::new(FakeScript::default());
+        fake.set_supports_plan_mode(true);
+        fake.set_probe(Ok(serde_json::from_value(serde_json::json!({"installed":true,"version":"1.0.0","status":"ready","auth":{"status":"authenticated","type":"chatgpt"},"models":[],"checkedAt":"2026-11-29T00:00:00Z"})).unwrap()));
+        let hold = fake.hold_probes();
+        let host = Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(fake.clone()),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        let plan_host = host.clone();
+        let plan = tokio::spawn(async move {
+            let request = serde_json::json!({"type":"start_thread", "reqId":"r", "clientRequestId":"held-plan", "kind":"user", "interactionMode":"plan", "modelSelection":{"instanceId":"codex","model":"m"}});
+            plan_host
+                .command(serde_json::from_value(request).unwrap())
+                .await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while fake.probes() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("probe started");
+        let request = serde_json::json!({"type":"start_thread", "reqId":"r", "clientRequestId":"unrelated", "kind":"user", "modelSelection":{"instanceId":"codex","model":"m"}});
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            host.command(serde_json::from_value(request).unwrap()),
+        )
+        .await;
+        hold.release();
+        assert!(
+            result
+                .expect("unrelated command progresses while probe is held")
+                .is_ok()
+        );
+        assert!(plan.await.unwrap().is_ok());
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn remote_start_with_interaction_mode_requires_a_remote_connection() {
         use crate::api::WsHost;
         use crate::core::HostOptions;
@@ -9329,7 +9462,11 @@ mod dedupe_tests {
                 .command(serde_json::from_value(request).unwrap())
                 .await
                 .unwrap_err();
-            assert!(err.message.contains("not connected to a Pen mesh"));
+            assert_eq!(err.reason, "not_available", "{mode}: {err:?}");
+            assert!(
+                err.message.contains("not connected right now"),
+                "{mode}: {err:?}"
+            );
         }
     }
 
@@ -9357,7 +9494,7 @@ mod dedupe_tests {
         )
         .unwrap();
         host.start(&[]).await.unwrap();
-        host.command(serde_json::from_value(serde_json::json!({"type":"refresh_providers","reqId":"r","clientRequestId":"refresh"})).unwrap()).await.unwrap();
+        assert_eq!(fake_control.probes(), 0);
         let start = serde_json::json!({"type":"start_thread","reqId":"r","clientRequestId":"start-plan","kind":"user","interactionMode":"plan","modelSelection":{"instanceId":"codex","model":"m"}});
         let thread = host
             .command(serde_json::from_value(start).unwrap())

@@ -4077,7 +4077,7 @@ impl McpHost for Host {
             );
         }
         if let Err(error) =
-            crate::core::check_child_plan_support(self, &selection, &child_interaction_mode)
+            crate::core::check_child_plan_support(self, &selection, &child_interaction_mode).await
         {
             return *error;
         }

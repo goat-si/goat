@@ -2371,30 +2371,111 @@ impl Providers {
         launch_args_is_plan_mode(&settings::tokenize_launch_args(&raw))
     }
 
-    pub(crate) fn instance_plan_mode(
+    pub(crate) async fn instance_plan_mode(
+        &self,
+        host: &Host,
+        id: &ProviderInstanceId,
+        enabled: bool,
+    ) -> goat2_contracts::ProviderPlanMode {
+        self.instance_plan_mode_within(host, id, enabled, REFRESH_ANSWER_WITHIN)
+            .await
+    }
+
+    // Called under the command lock after the bounded probe wait. Re-read the current
+    // provider state so a change while the lock was released cannot admit stale support.
+    pub(crate) fn instance_plan_mode_now(
         &self,
         id: &ProviderInstanceId,
         enabled: bool,
+    ) -> goat2_contracts::ProviderPlanMode {
+        let state = self.state.lock().expect("providers");
+        let support = state
+            .instances
+            .iter()
+            .find(|i| i.instance_id == id.as_str())
+            .and_then(|instance| self.factory_of(instance).map(|factory| (instance, factory)))
+            .and_then(|(instance, factory)| {
+                state
+                    .probes
+                    .get(id.as_str())
+                    .filter(|p| !is_timed_out_marker(p) && p.message.as_deref() != Some(CHECKING))
+                    .map(|probe| {
+                        plan_mode_support(&instance.driver, factory.as_ref(), probe, enabled)
+                    })
+            });
+        support.unwrap_or_else(|| goat2_contracts::ProviderPlanMode {
+            supported: false,
+            reason: Some("provider status unavailable while determining Plan mode support".into()),
+        })
+    }
+
+    async fn instance_plan_mode_within(
+        &self,
+        host: &Host,
+        id: &ProviderInstanceId,
+        enabled: bool,
+        within: Duration,
     ) -> goat2_contracts::ProviderPlanMode {
         let unavailable = || goat2_contracts::ProviderPlanMode {
             supported: false,
             reason: Some("the selected provider does not support Plan mode".into()),
         };
-        let state = self.state.lock().expect("providers");
-        let Some(instance) = state
-            .instances
-            .iter()
-            .find(|i| i.instance_id == id.as_str())
-        else {
-            return unavailable();
-        };
-        let Some(probe) = state.probes.get(id.as_str()) else {
-            return unavailable();
-        };
-        self.factory_of(instance)
-            .map_or_else(unavailable, |factory| {
-                plan_mode_support(&instance.driver, factory.as_ref(), probe, enabled)
-            })
+        let deadline = tokio::time::Instant::now() + within;
+        let mut started = false;
+        loop {
+            {
+                let state = self.state.lock().expect("providers");
+                let Some(instance) = state
+                    .instances
+                    .iter()
+                    .find(|i| i.instance_id == id.as_str())
+                else {
+                    return unavailable();
+                };
+                if self.factory_of(instance).is_none() {
+                    return unavailable();
+                }
+                if !enabled {
+                    return goat2_contracts::ProviderPlanMode {
+                        supported: false,
+                        reason: Some("interaction mode is not enabled".into()),
+                    };
+                }
+                let probe = state
+                    .probes
+                    .get(id.as_str())
+                    .filter(|p| !is_timed_out_marker(p) && p.message.as_deref() != Some(CHECKING));
+                if let Some(probe) = probe {
+                    return self
+                        .factory_of(instance)
+                        .map_or_else(unavailable, |factory| {
+                            plan_mode_support(&instance.driver, factory.as_ref(), probe, enabled)
+                        });
+                }
+            }
+            if !started {
+                started = true;
+                let probing = host.clone();
+                let id = id.to_string();
+                let task = tokio::spawn(async move {
+                    let _ = probing.inner.providers.refresh(&probing, Some(&id)).await;
+                });
+                host.track(&task);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return goat2_contracts::ProviderPlanMode {
+                    supported: false,
+                    reason: Some(
+                        "provider status check timed out while determining Plan mode support"
+                            .into(),
+                    ),
+                };
+            }
+            tokio::time::sleep_until(
+                (tokio::time::Instant::now() + Duration::from_millis(20)).min(deadline),
+            )
+            .await;
+        }
     }
 }
 
@@ -2404,11 +2485,24 @@ fn plan_mode_support(
     probe: &goat2_contracts::ProviderProbeResult,
     enabled: bool,
 ) -> goat2_contracts::ProviderPlanMode {
-    let supported = enabled && driver == "codex" && factory.supports_plan_mode(probe);
+    let probe_error = probe.status == ServerProviderState::Error
+        || probe.status == ServerProviderState::Disabled
+        || is_timed_out_marker(probe)
+        || probe.message.as_deref() == Some(CHECKING)
+        || probe.message.as_deref() == Some("This driver cannot report its status yet.");
+    let supported =
+        enabled && !probe_error && driver == "codex" && factory.supports_plan_mode(probe);
     let reason = if supported {
         None
     } else if !enabled {
         Some("interaction mode is not enabled".into())
+    } else if probe_error {
+        Some(
+            probe
+                .message
+                .clone()
+                .unwrap_or_else(|| "provider status check failed".into()),
+        )
     } else {
         Some("the selected provider does not support Plan mode".into())
     };
@@ -2956,6 +3050,83 @@ mod busy_state_tests {
 mod model_elsewhere_tests {
     use super::*;
 
+    #[tokio::test]
+    async fn plan_support_waits_for_probe_and_reports_timeout_and_error() {
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let fake = FakeEngine::new(FakeScript::default());
+        fake.set_supports_plan_mode(true);
+        let hold = fake.hold_probes();
+        let host = Host::open(
+            crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(fake.clone()),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        let id = ProviderInstanceId::new("codex");
+        let probing = host.clone();
+        let probe_task = tokio::spawn(async move {
+            probing
+                .inner
+                .providers
+                .refresh(&probing, Some("codex"))
+                .await
+                .unwrap();
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.probes() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("held probe started");
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            host.inner.providers.instance_plan_mode_within(
+                &host,
+                &id,
+                true,
+                Duration::from_millis(100),
+            ),
+        )
+        .await
+        .expect("Plan capability wait is bounded");
+        assert!(!result.supported);
+        assert!(result.reason.unwrap().contains("timed out"));
+        assert!(fake.probes() > 0);
+        hold.release();
+        probe_task.await.unwrap();
+        host.shutdown().await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let fake = FakeEngine::new(FakeScript::default());
+        fake.set_supports_plan_mode(true);
+        fake.set_probe(Err(EngineError::Unavailable(
+            "probe failed for test".into(),
+        )));
+        let host = Host::open(
+            crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(fake),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        let result = host
+            .inner
+            .providers
+            .instance_plan_mode_within(&host, &id, true, Duration::from_secs(5))
+            .await;
+        assert!(!result.supported);
+        assert!(result.reason.unwrap().contains("probe failed for test"));
+        host.shutdown().await;
+    }
+
     #[test]
     fn plan_support_only_admits_translated_drivers() {
         let engine =
@@ -2979,6 +3150,16 @@ mod model_elsewhere_tests {
             );
         }
         assert!(!plan_mode_support("codex", &engine, &probe, false).supported);
+        for status in [ServerProviderState::Error, ServerProviderState::Disabled] {
+            let mut failed = probe.clone();
+            failed.status = status;
+            failed.message = Some("probe unavailable".into());
+            let support = plan_mode_support("codex", &engine, &failed, true);
+            assert!(!support.supported);
+            assert_eq!(support.reason.as_deref(), Some("probe unavailable"));
+        }
+        let checking = status_only(ServerProviderState::Warning, CHECKING);
+        assert!(!plan_mode_support("codex", &engine, &checking, true).supported);
     }
 
     fn entry(id: &str, driver: &str, agent: Option<&str>, models: &[&str]) -> ServerProviderEntry {

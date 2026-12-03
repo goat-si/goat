@@ -2092,7 +2092,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     let selection =
         forwarded_model_selection.unwrap_or_else(|| caller_card.engine.model_selection.clone());
     if let Err(error) =
-        crate::core::check_child_plan_support(host, &selection, &child_interaction_mode)
+        crate::core::check_child_plan_support(host, &selection, &child_interaction_mode).await
     {
         return *error;
     }
@@ -4946,7 +4946,7 @@ async fn execute_remote_launch(
         );
     }
     if let Some(mode) = &interaction_mode
-        && let Err(error) = crate::core::check_child_plan_support(host, &selection, mode)
+        && let Err(error) = crate::core::check_child_plan_support(host, &selection, mode).await
     {
         return *error;
     }

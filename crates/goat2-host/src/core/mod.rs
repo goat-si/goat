@@ -150,7 +150,7 @@ pub(crate) fn child_interaction_mode(
     }
 }
 
-pub(crate) fn check_child_plan_support(
+pub(crate) async fn check_child_plan_support(
     host: &Host,
     selection: &goat2_contracts::ModelSelection,
     mode: &goat2_contracts::ProviderInteractionMode,
@@ -159,7 +159,12 @@ pub(crate) fn check_child_plan_support(
         let support = host
             .inner
             .providers
-            .instance_plan_mode(&selection.instance_id, host.inner.opts.plan_mode_enabled);
+            .instance_plan_mode(
+                host,
+                &selection.instance_id,
+                host.inner.opts.plan_mode_enabled,
+            )
+            .await;
         if !support.supported {
             return Err(Box::new(crate::api::SurfaceResult::err(
                 crate::api::ErrorCode::PermissionDenied,

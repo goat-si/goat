@@ -67,7 +67,7 @@ fn effective_card_plan(host: &Host, card: &ThreadCard) -> bool {
 }
 
 /// Fail closed for persisted or legacy Plan cards whose selected provider cannot enforce Plan.
-fn unsupported_plan_reason(host: &Host, card: &ThreadCard) -> Option<String> {
+async fn unsupported_plan_reason(host: &Host, card: &ThreadCard) -> Option<String> {
     if !effective_card_plan(host, card) {
         return None;
     }
@@ -75,7 +75,49 @@ fn unsupported_plan_reason(host: &Host, card: &ThreadCard) -> Option<String> {
     let support = host
         .inner
         .providers
-        .instance_plan_mode(provider, host.inner.opts.plan_mode_enabled);
+        .instance_plan_mode(host, provider, host.inner.opts.plan_mode_enabled)
+        .await;
+    // The probe can outlive a thread or provider configuration change. Never use
+    // the result to start work with the card that was read before that wait.
+    let Some(current) = host.inner.store.card(&card.id) else {
+        return Some("thread disappeared while checking Plan mode; retry the input".into());
+    };
+    if current.engine != card.engine || !effective_card_plan(host, &current) {
+        return Some(
+            "thread configuration changed while checking Plan mode; retry the input".into(),
+        );
+    }
+    let support_now = host
+        .inner
+        .providers
+        .instance_plan_mode_now(provider, host.inner.opts.plan_mode_enabled);
+    if support.supported && !support_now.supported {
+        return Some(
+            "provider configuration changed while checking Plan mode; retry the input".into(),
+        );
+    }
+    (!support.supported).then(|| {
+        format!(
+            "plan_mode_unsupported: Provider {provider} cannot enforce Plan mode: {}",
+            support
+                .reason
+                .as_deref()
+                .unwrap_or("Plan mode is unsupported")
+        )
+    })
+}
+
+/// Actor handlers must never wait for a provider process: commands may hold the global
+/// command lock while waiting for this mailbox. Probe elsewhere and fail closed here.
+fn unsupported_plan_reason_now(host: &Host, card: &ThreadCard) -> Option<String> {
+    if !effective_card_plan(host, card) {
+        return None;
+    }
+    let provider = &card.engine.provider_instance_id;
+    let support = host
+        .inner
+        .providers
+        .instance_plan_mode_now(provider, host.inner.opts.plan_mode_enabled);
     (!support.supported).then(|| {
         format!(
             "plan_mode_unsupported: Provider {provider} cannot enforce Plan mode: {}",
@@ -680,6 +722,12 @@ pub enum Msg {
         delivered_in_wait: bool,
     },
     Permit(RunPermit),
+    PlanPermit {
+        generation: u64,
+        permit: RunPermit,
+        engine: goat2_contracts::EngineConfig,
+        reason: Option<String>,
+    },
     Started {
         pgen: u64,
         /// The host's record of this start (`Host::admit_start`), settled when it is handled.
@@ -754,6 +802,7 @@ impl std::fmt::Debug for Msg {
             Msg::Forget => "forget",
             Msg::ChildResult { .. } => "child_result",
             Msg::Permit(_) => "permit",
+            Msg::PlanPermit { .. } => "plan_permit",
             Msg::Started { .. } => "started",
             Msg::Engine { .. } => "engine",
             Msg::Tick => "tick",
@@ -1128,6 +1177,8 @@ struct Actor {
     session: Option<Session>,
     /// The task waiting for this thread's run slot; aborting it withdraws the request.
     permit_wait: Option<tokio::task::AbortHandle>,
+    plan_probe_wait: Option<tokio::task::AbortHandle>,
+    permit_generation: u64,
     pgen: u64,
     held: bool,
     fork_holds: std::collections::HashSet<String>,
@@ -1256,6 +1307,8 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         phase: Phase::Idle,
         session: None,
         permit_wait: None,
+        plan_probe_wait: None,
+        permit_generation: 0,
         pgen: 0,
         held,
         fork_holds: std::collections::HashSet::new(),
@@ -1321,6 +1374,11 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
             // workspace hold go here, whatever path set the phase back (lane E P3).
             if matches!(actor.phase, Phase::Idle | Phase::WaitingPermit) {
                 actor.workspace_hold = None;
+            }
+            if !matches!(actor.phase, Phase::WaitingPermit)
+                && let Some(wait) = actor.plan_probe_wait.take()
+            {
+                wait.abort();
             }
             // A deleted thread's actor stays (refusing everything) until the host has deleted the
             // store thread and forgotten it, so no command can find a closed mailbox while the card
@@ -1676,7 +1734,7 @@ impl Actor {
             .store
             .card(&self.id)
             .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
-        if let Some(reason) = unsupported_plan_reason(&self.host, &card) {
+        if let Some(reason) = unsupported_plan_reason_now(&self.host, &card) {
             return Err(Refusal::passing(Reason::NotAllowed, reason));
         }
         self.check_tui_free().await
@@ -2147,7 +2205,58 @@ impl Actor {
                 outcome,
                 delivered_in_wait,
             } => self.child_result(outcome, delivered_in_wait).await,
-            Msg::Permit(permit) => self.on_permit(permit).await,
+            Msg::Permit(permit) => {
+                if let Some(card) = self
+                    .host
+                    .inner
+                    .store
+                    .card(&self.id)
+                    .filter(|c| effective_card_plan(&self.host, c))
+                {
+                    let host = self.host.clone();
+                    let tx = self.tx.clone();
+                    let generation = self.permit_generation;
+                    let task = tokio::spawn(async move {
+                        let reason = unsupported_plan_reason(&host, &card).await;
+                        let _ = tx.send(Msg::PlanPermit {
+                            generation,
+                            permit,
+                            engine: card.engine,
+                            reason,
+                        });
+                    });
+                    self.plan_probe_wait = Some(task.abort_handle());
+                    self.host.track(&task);
+                } else {
+                    self.on_permit(permit).await;
+                }
+            }
+            Msg::PlanPermit {
+                generation,
+                permit,
+                engine,
+                reason,
+            } => {
+                if generation == self.permit_generation
+                    && matches!(self.phase, Phase::WaitingPermit)
+                {
+                    let current = self.host.inner.store.card(&self.id);
+                    let reason = reason.or_else(|| {
+                        (!current.as_ref().is_some_and(|card| {
+                            card.engine == engine && effective_card_plan(&self.host, card)
+                        }))
+                        .then(|| {
+                            "thread configuration changed while checking Plan mode; retry the input"
+                                .to_owned()
+                        })
+                    });
+                    if let Some(reason) = reason {
+                        self.fail_before_send(permit, &reason).await;
+                    } else {
+                        self.on_permit(permit).await;
+                    }
+                }
+            }
             Msg::Started {
                 pgen,
                 start,
@@ -2580,7 +2689,7 @@ impl Actor {
             .card(&self.id)
             .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
         if input.from.is_human()
-            && let Some(reason) = unsupported_plan_reason(&self.host, &card)
+            && let Some(reason) = unsupported_plan_reason_now(&self.host, &card)
         {
             return Err(Refusal::passing(Reason::NotAllowed, reason));
         }
@@ -4057,6 +4166,7 @@ impl Actor {
         }
         let priority = priority_of(&head.source);
         self.phase = Phase::WaitingPermit;
+        self.permit_generation = self.permit_generation.wrapping_add(1);
         let mut rx = self.host.inner.sched.acquire_for(priority, self.id.clone());
         let tx = self.tx.clone();
         // Decided by the acquisition itself (a snapshot taken before it could race another
@@ -4122,7 +4232,7 @@ impl Actor {
             self.phase = Phase::Idle;
             return;
         };
-        if let Some(reason) = unsupported_plan_reason(&self.host, &card) {
+        if let Some(reason) = unsupported_plan_reason_now(&self.host, &card) {
             self.fail_before_send(permit, &reason).await;
             return;
         }
@@ -4479,13 +4589,15 @@ impl Actor {
                         approval_guards = resolved.approval_guards;
                     }
                     let current = host.inner.store.card(&spec.thread_id);
-                    let refusal = current.as_ref().and_then(|card| {
+                    let refusal = if let Some(card) = current.as_ref() {
                         if card.engine.provider_instance_id != spec.engine.provider_instance_id {
                             Some("provider changed before engine start; retry the input".to_owned())
                         } else {
-                            unsupported_plan_reason(&host, card)
+                            unsupported_plan_reason(&host, card).await
                         }
-                    });
+                    } else {
+                        None
+                    };
                     if host.is_shutting_down() {
                         approval_guards.clear();
                         Err("the host is shutting down".to_owned())
@@ -4889,7 +5001,7 @@ impl Actor {
             self.phase = Phase::Idle;
             return;
         };
-        if let Some(reason) = unsupported_plan_reason(&self.host, &card) {
+        if let Some(reason) = unsupported_plan_reason_now(&self.host, &card) {
             self.fail_before_send(permit, &reason).await;
             return;
         }
@@ -5376,8 +5488,8 @@ impl Actor {
             }
         }
         let current = self.host.inner.store.card(&self.id);
-        let refusal = current.as_ref().and_then(|current| {
-            unsupported_plan_reason(&self.host, current).or_else(|| {
+        let refusal = if let Some(current) = current.as_ref() {
+            unsupported_plan_reason_now(&self.host, current).or_else(|| {
                 let current_plan = effective_card_plan(&self.host, current);
                 let sent_plan = matches!(
                     settings.interaction_mode,
@@ -5390,7 +5502,9 @@ impl Actor {
                         "thread configuration changed before turn start; retry the input".to_owned()
                     })
             })
-        });
+        } else {
+            None
+        };
         let result = if let Some(reason) = refusal {
             TurnStartResult::Declined { reason }
         } else if current.is_none() {
@@ -8468,6 +8582,143 @@ mod fork_guard_tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    fn queued_plan_fixture() -> (tempfile::TempDir, Host, FakeEngine, ThreadId) {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let id = ThreadId::new("probe-pending-plan");
+        let fixture: ThreadCard = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        ))
+        .unwrap();
+        let mut engine = fixture.engine;
+        engine.provider_instance_id = "codex".into();
+        engine.model_selection.instance_id = "codex".into();
+        engine.interaction_mode = Some(goat2_contracts::ProviderInteractionMode::Plan);
+        engine.cwd = "/tmp".into();
+        store
+            .create(
+                &id,
+                goat2_contracts::ThreadCreated {
+                    kind: ThreadKind::User,
+                    title: "plan".into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine,
+                    follow_up_mode: FollowUpMode::Followup,
+                },
+            )
+            .unwrap();
+        store
+            .append(
+                &id,
+                vec![LogEvent::InputAccepted(InputAccepted {
+                    input_id: InputId::new("pending"),
+                    from: InputSource::User,
+                    mode: InputMode::Followup,
+                    text: "queued".into(),
+                    attachments: vec![],
+                    context_records: vec![],
+                    client_request_id: "pending".into(),
+                    created_by: None,
+                    sender_thread_id: None,
+                    creation_source: None,
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    starts_run: true,
+                })],
+            )
+            .unwrap();
+        let fake = FakeEngine::new(FakeScript::default());
+        fake.set_supports_plan_mode(true);
+        fake.set_probe(Ok(serde_json::from_value(serde_json::json!({
+            "installed":true,"version":"1","status":"ready",
+            "auth":{"status":"authenticated"},"models":[],"checkedAt":"2026-12-02T00:00:00Z"
+        }))
+        .unwrap()));
+        let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into());
+        opts.plan_mode_enabled = true;
+        let host = Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(fake.clone()),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        (dir, host, fake, id)
+    }
+
+    async fn wait_for_probe(fake: &FakeEngine) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.probes() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("probe started");
+    }
+
+    #[tokio::test]
+    async fn held_plan_probe_leaves_actor_and_command_lock_available() {
+        let (_dir, host, fake, id) = queued_plan_fixture();
+        let hold = fake.hold_probes();
+        host.start(&[]).await.unwrap();
+        wait_for_probe(&fake).await;
+        let stop = serde_json::json!({"type":"stop_thread","reqId":"r","clientRequestId":"stop-held","threadId":id});
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            host.command(serde_json::from_value(stop).unwrap()),
+        )
+        .await
+        .expect("actor-mediated stop progresses during probe")
+        .unwrap();
+        let other = serde_json::json!({"type":"start_thread","reqId":"r","clientRequestId":"other","kind":"user","modelSelection":{"instanceId":"codex","model":"m"}});
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            host.command(serde_json::from_value(other).unwrap()),
+        )
+        .await
+        .expect("unrelated command progresses during probe")
+        .unwrap();
+        hold.release();
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn plan_probe_revalidates_thread_configuration_before_start() {
+        let (_dir, host, fake, id) = queued_plan_fixture();
+        let hold = fake.hold_probes();
+        host.start(&[]).await.unwrap();
+        wait_for_probe(&fake).await;
+        let change = serde_json::json!({"type":"change_thread","reqId":"r","clientRequestId":"change-held","threadId":id,"interactionMode":"default"});
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            host.command(serde_json::from_value(change).unwrap()),
+        )
+        .await
+        .expect("configuration change progresses during probe")
+        .unwrap();
+        hold.release();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let lines = host.inner.store.read_after(&id, 0).unwrap();
+                if lines.iter().any(|line| matches!(&line.event, LogEvent::RunFinished(f) if f.reason.as_deref().is_some_and(|e| e.contains("configuration changed")))) { break; }
+                tokio::task::yield_now().await;
+            }
+        }).await.expect("stale probe result rejected");
+        assert!(!fake.calls().iter().any(|c| matches!(c, crate::engine::fake::FakeCall::Turn { thread_id, .. } if thread_id == &id)));
+        host.shutdown().await;
+    }
+
     #[tokio::test]
     async fn persisted_unsupported_plan_refuses_before_engine_and_default_recovers() {
         use crate::engine::{EngineFactory, fake::FakeCall};
@@ -8545,6 +8796,27 @@ mod fork_guard_tests {
                 })],
             )
             .unwrap();
+        store
+            .append(
+                &ids[1],
+                vec![LogEvent::InputAccepted(InputAccepted {
+                    input_id: InputId::new("persisted-codex-plan"),
+                    from: InputSource::User,
+                    mode: InputMode::Followup,
+                    text: "queued Codex Plan before restart".into(),
+                    attachments: vec![],
+                    context_records: vec![],
+                    client_request_id: "persisted-codex-plan".into(),
+                    created_by: None,
+                    sender_thread_id: None,
+                    creation_source: None,
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    starts_run: true,
+                })],
+            )
+            .unwrap();
         drop(store);
         let (store, _) = LaneAStore::open(dir.path()).unwrap();
         let store = Arc::new(store);
@@ -8579,14 +8851,15 @@ mod fork_guard_tests {
         .unwrap();
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
-        host.command(ClientFrame::RefreshProviders {
-            req_id: "r".into(),
-            client_request_id: "refresh-plan".into(),
-            instance_id: None,
-            refresh_models: Some(true),
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !codex.calls().iter().any(
+                |call| matches!(call, FakeCall::Turn { thread_id, input_ids, .. } if thread_id == &ids[1] && input_ids.iter().any(|id| id == "persisted-codex-plan")),
+            ) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
         })
         .await
-        .unwrap();
+        .expect("queued Codex Plan reaches the engine without a provider refresh");
         let legacy_failure = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 let lines = store.read_after(&ids[2], 0).unwrap();
