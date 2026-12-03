@@ -368,7 +368,7 @@ describe("skillRanking — multi-harness two-zone ranking, noise pruning, and co
     expect(ranked.other).toEqual([]);
   });
 
-  it("preserves the winning origin when catalog and provider names collide", () => {
+  it("prefers the selected provider's skill when the catalog shares its source and name", () => {
     expect(parseComposerSkillCatalog({ skills: [{ name: "global", path: "/skills/global", source: "goat", enabled: true }] })?.skills[0]?.pickBehavior).toBe("skill-chip");
     const merged = mergeCatalogAndProviderSkills({
       catalogSkills: [{ name: "shared", source: "codex", path: "/catalog/shared" }],
@@ -378,7 +378,7 @@ describe("skillRanking — multi-harness two-zone ranking, noise pruning, and co
       ],
       providerDriver: "codex",
     });
-    expect(merged.find((skill) => skill.name === "shared")?.pickBehavior).toBe("skill-chip");
+    expect(merged.find((skill) => skill.name === "shared")).toMatchObject({ pickBehavior: "provider-text", path: "/provider/shared" });
     expect(merged.find((skill) => skill.name === "remote")?.pickBehavior).toBe("provider-text");
   });
 
