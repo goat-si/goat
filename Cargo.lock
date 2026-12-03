@@ -1522,6 +1522,24 @@ dependencies = [
 [[package]]
 name = "goat2-host-speech"
 version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "futures-util",
+ "goat2-host-kit",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite 0.28.0",
+ "tracing",
+ "url",
+ "uuid",
+]
 
 [[package]]
 name = "goat2-host-store"

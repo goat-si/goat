@@ -29,11 +29,11 @@ use crate::speech::{
 };
 
 /// Minimum allowed PCM16 sample rate in Hz.
-pub(crate) const MIN_SAMPLE_RATE_HZ: u32 = 8_000;
+pub const MIN_SAMPLE_RATE_HZ: u32 = 8_000;
 /// Maximum allowed PCM16 sample rate in Hz.
-pub(crate) const MAX_SAMPLE_RATE_HZ: u32 = 48_000;
+pub const MAX_SAMPLE_RATE_HZ: u32 = 48_000;
 /// Maximum WebSocket control/audio frame size accepted on the speech socket.
-pub(crate) const MAX_WS_FRAME_BYTES: usize = 256 * 1024;
+pub const MAX_WS_FRAME_BYTES: usize = 256 * 1024;
 /// Maximum allowed length for a BCP-47 locale tag.
 const MAX_LOCALE_LEN: usize = 64;
 /// Maximum number of concurrent background tasks draining rejected oversized HTTP/1.x bodies.
@@ -1208,7 +1208,7 @@ async fn run_session(
     run_session_with_cancel(socket, service, backend, session_id, session_guard, None).await;
 }
 
-pub(crate) async fn run_session_with_cancel(
+pub async fn run_session_with_cancel(
     socket: WebSocket,
     service: Arc<SpeechService>,
     backend: Arc<dyn SpeechBackend>,
@@ -1656,13 +1656,13 @@ async fn finish_with_fallback(
 
 /// Errors returned by [`transcribe_pcm16_oneshot`].
 #[derive(Debug)]
-pub(crate) enum OneshotTranscribeError {
+pub enum OneshotTranscribeError {
     Cancelled,
     Failed(String),
 }
 
 /// Validates a mono 16-bit PCM RIFF/WAVE payload and returns `(sample_rate_hz, pcm16_data)`.
-pub(crate) fn parse_pcm16_wav(bytes: &[u8]) -> Result<(u32, &[u8]), &'static str> {
+pub fn parse_pcm16_wav(bytes: &[u8]) -> Result<(u32, &[u8]), &'static str> {
     if bytes.len() <= 44 {
         return Err("WAV payload is shorter than the 44-byte RIFF header.");
     }
@@ -1783,7 +1783,7 @@ impl Drop for CancelSessionOnDrop {
 /// Runs a one-shot HTTP transcription over a registered [`SpeechService`] session, chunking
 /// PCM16 payloads and applying the same GPU-to-CPU fallback and cancellation semantics as
 /// `/ws/speech/{session_id}`.
-pub(crate) async fn transcribe_pcm16_oneshot(
+pub async fn transcribe_pcm16_oneshot(
     service: &Arc<SpeechService>,
     session_id: &str,
     config: &SpeechSessionConfig,

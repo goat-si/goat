@@ -169,7 +169,7 @@ impl SpeechBackend for LocalRelaySpeechBackend {
 }
 
 /// RAII guard unregistering a speech WebSocket session on drop and notifying shutdown waiters.
-pub(crate) struct ActiveSessionGuard {
+pub struct ActiveSessionGuard {
     service: Arc<SpeechService>,
     session_id: String,
 }
@@ -277,14 +277,14 @@ impl SpeechService {
             .is_some()
     }
 
-    pub(crate) fn current_backend(&self) -> Option<Arc<dyn SpeechBackend>> {
+    pub fn current_backend(&self) -> Option<Arc<dyn SpeechBackend>> {
         self.backend
             .read()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
     }
 
-    pub(crate) fn try_acquire_http_transcribe_permit(&self) -> Option<OwnedSemaphorePermit> {
+    pub fn try_acquire_http_transcribe_permit(&self) -> Option<OwnedSemaphorePermit> {
         self.http_transcribe_semaphore
             .clone()
             .try_acquire_owned()
@@ -331,7 +331,7 @@ impl SpeechService {
         &self.data_dir
     }
 
-    pub(crate) fn ui_token(&self) -> &str {
+    pub fn ui_token(&self) -> &str {
         &self.ui_token
     }
 
@@ -356,7 +356,7 @@ impl SpeechService {
         self.high_water_bytes.load(Ordering::SeqCst)
     }
 
-    pub(crate) fn record_high_water(&self, buffered: usize) {
+    pub fn record_high_water(&self, buffered: usize) {
         self.high_water_bytes.fetch_max(buffered, Ordering::SeqCst);
     }
 
@@ -369,7 +369,7 @@ impl SpeechService {
         self.shutdown_tx.subscribe()
     }
 
-    pub(crate) fn try_register_session(
+    pub fn try_register_session(
         self: &Arc<Self>,
         session_id: String,
     ) -> Option<ActiveSessionGuard> {
