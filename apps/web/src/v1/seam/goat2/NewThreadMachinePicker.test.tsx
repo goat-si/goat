@@ -6,6 +6,8 @@ import type { Project, ServerProviderEntry } from "@goat2/contracts-rs";
 import { ProjectId } from "@goat/contracts";
 import { NewThreadMachinePicker } from "./NewThreadMachinePicker";
 import { NewThreadHero, useNewThreadTarget } from "./NewThreadHero";
+import { NewThreadToolbar } from "./NewThreadToolbar";
+import { setWebLocaleForTest } from "../../../i18n";
 import { updateProjectOnHost } from "../state/projects";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import type { HostClient } from "../../../host/client";
@@ -31,7 +33,7 @@ beforeEach(() => {
   localStorage.clear(); __resetNewThreadDraftForTests(); command.mockReset();
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
 });
-afterEach(() => { act(() => root.unmount()); container.remove(); __resetNewThreadDraftForTests(); });
+afterEach(() => { act(() => root.unmount()); container.remove(); __resetNewThreadDraftForTests(); setWebLocaleForTest(null); });
 
 describe("remote new-thread machine options", () => {
   it("offers only online remote machines and retries a failed options request inline", async () => {
@@ -59,7 +61,13 @@ describe("remote new-thread machine options", () => {
     await act(async () => root.render(<><NewThreadHero /><Probe /></>));
     act(() => { const select = container.querySelector<HTMLSelectElement>('select[aria-label="Project"]')!; select.value = "git"; select.dispatchEvent(new Event("change", { bubbles: true })); });
     act(() => chooseNewThreadEnvMode("worktree"));
+    await act(async () => root.render(<><NewThreadHero /><NewThreadToolbar /><Probe /></>));
     expect(target).toMatchObject({ machine: { nodeId: "remote" }, projectId: "git", cwd: "/remote/git", modelSelection: { instanceId: "remote-provider", model: "remote-model", options: [{ id: "effort", value: "high" }] }, workspaceStrategy: { type: "worktree", baseRef: "HEAD", startFromOrigin: true } });
+    expect(container.textContent).toContain("From current branch");
+    expect(container.textContent).not.toContain("From current branch (remote)");
+    act(() => setWebLocaleForTest("ko"));
+    expect(container.textContent).toContain("현재 브랜치에서");
+    await act(async () => root.render(<><NewThreadHero /><Probe /></>));
     expect(palette).toMatchObject({ activeDraftThread: null, defaultProjectRef: { projectId: "local" } });
     expect(newThreadCwd()).toBe("/remote/git");
     expect(newThreadWorkspaceStrategy()).toEqual({ type: "worktree", baseRef: "HEAD", startFromOrigin: true });

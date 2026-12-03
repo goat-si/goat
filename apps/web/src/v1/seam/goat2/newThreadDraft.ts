@@ -126,6 +126,7 @@ let state: NewThreadDraftState = { machine: null, machineRevision: 0, projectId:
 const listeners = new Set<() => void>();
 function set(next: NewThreadDraftState) { state = next; for (const l of listeners) l(); }
 const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
+export const subscribeNewThreadDraft = subscribe;
 export const readNewThreadDraft = () => state;
 export const readLocalHostProjects = () => ({ projects: localProjects, unavailable: localUnavailable });
 export function useNewThreadDraft(): NewThreadDraftState { return useSyncExternalStore(subscribe, readNewThreadDraft, readNewThreadDraft); }
@@ -303,9 +304,7 @@ export function newThreadWorkspaceStrategy(s: NewThreadDraftState = state): Work
   const { envMode, branch, worktreePath, startFromOrigin } = s.workspace;
   // A branch already checked out in a worktree keeps that worktree (v1 resolveDraftEnvModeAfterBranchChange).
   if (worktreePath !== null) return { type: "existing_worktree", worktreePath, ...(branch !== null ? { branch } : {}) };
-  // GOAT 2 difference: v1 seeds the base from the checkout's current branch (git status) and refuses a send without one
-  // (composerTurnPlan.ts:40-43); GOAT 2 has no git status yet, so the base is HEAD (v1's server default too,
-  // ChannelDispatcher.ts:366) until a ref is chosen.
+  // Until the picker resolves a listed ref (or for a remote draft without a picker), HEAD means the current branch.
   if (envMode === "worktree") return { type: "worktree", baseRef: branch ?? "HEAD", startFromOrigin };
   return branch === null ? undefined : { type: "root", branch };
 }

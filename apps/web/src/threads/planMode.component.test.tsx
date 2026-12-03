@@ -325,6 +325,22 @@ it("hides the control and omits interactionMode for a remote target even with th
   expect(start).not.toHaveProperty("interactionMode");
 });
 
+it("starts a remote worktree from HEAD when no ref picker is available", async () => {
+  const { host, transport } = mountThreadColumn({ card: null });
+  const machine = { nodeId: "remote", name: "remote" };
+  const project = { id: "remote-repo", title: "Repo", workspaceRoot: "/repo", defaultModelSelection: null, scripts: [], createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z", deletedAt: null };
+  act(() => targetNewThreadMachine(machine));
+  act(() => setRemoteNewThreadOptions(machine, [project], handoffEntries(), [project.id]));
+  const projectPicker = host.querySelector<HTMLSelectElement>('select[aria-label="Project"]')!;
+  act(() => { projectPicker.value = project.id; projectPicker.dispatchEvent(new Event("change", { bubbles: true })); });
+  const workspacePicker = host.querySelector<HTMLSelectElement>('select[aria-label="Workspace"]')!;
+  act(() => { workspacePicker.value = "worktree"; workspacePicker.dispatchEvent(new Event("change", { bubbles: true })); });
+  expect(host.textContent).toContain("From current branch");
+  write("start remote worktree");
+  await enter(host);
+  expect(transport.sent.find((f) => f.type === "start_thread")).toMatchObject({ machine, workspaceStrategy: { type: "worktree", baseRef: "HEAD", startFromOrigin: true } });
+});
+
 it("hides the toggle on a remote card with a supported provider", () => {
   const { host } = mountThreadColumn({ card: startedCard({ machine: { nodeId: "remote", name: "remote" } }) });
   expect(modeButton(host)).toBeNull();

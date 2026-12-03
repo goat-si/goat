@@ -31,8 +31,10 @@ import * as Schema from "effect/Schema";
 import type { ScopedProjectRef, ScopedThreadRef } from "@goat/contracts";
 import { scopedThreadKey } from "@goat/client-runtime/environment";
 import { create } from "zustand";
-import { GOAT2_NEW_THREAD_DRAFT_ID, newThreadDraftSession, setNewThreadWorkspace, targetNewThread } from "./goat2/newThreadDraft";
+import { useSyncExternalStore } from "react";
+import { GOAT2_NEW_THREAD_DRAFT_ID, newThreadDraftSession, setNewThreadWorkspace, subscribeNewThreadDraft, targetNewThread } from "./goat2/newThreadDraft";
 import type { DraftSshDestination } from "../lib/draftSshDestination";
+export { useWebT as useDraftWebT } from "../../i18n";
 // Lane F (new-thread brief, BranchToolbar): v1 re-exports these from lib/draftSshDestination (composerDraftStore.ts:109).
 export { draftSshDestinationsEqual, type DraftSshDestination } from "../lib/draftSshDestination";
 
@@ -238,7 +240,16 @@ const store = create<Goat2DraftStoreState>()((set, get) => ({
 }));
 
 export function useComposerDraftStore<T>(selector: (store: Goat2DraftStoreState) => T): T {
-  return store(selector);
+  // v1 consumers read the session through this store; GOAT 2 keeps it in a separate external store.
+  return useSyncExternalStore(
+    (notify) => {
+      const stopDraft = subscribeNewThreadDraft(notify);
+      const stopStore = store.subscribe(notify);
+      return () => { stopDraft(); stopStore(); };
+    },
+    () => selector(store.getState()),
+    () => selector(store.getState()),
+  );
 }
 /** v1's zustand store read outside React (questionAttachmentDrafts.ts countQuestionAttachments). */
 useComposerDraftStore.getState = (): Goat2DraftStoreState => store.getState();

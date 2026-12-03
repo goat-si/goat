@@ -1093,6 +1093,7 @@
   "sidebar.projects.snoozedRow": "다시 알림 · {count}",
   "sidebar.projects.newThreadIn": "{name}에서 새 스레드",
   "thread.remoteTarget": "{name}에서 실행",
+  "thread.worktreeCurrentBranch": "현재 브랜치에서",
   "thread.remoteStarted": "{name}에서 시작했어요",
   "sidebar.projects.moreActionsFor": "{name} 추가 작업",
   "sidebar.projects.menuNewThread": "이 프로젝트에서 새 스레드",

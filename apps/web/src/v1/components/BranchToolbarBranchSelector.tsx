@@ -33,7 +33,7 @@ import {
   type Ref,
 } from "react";
 
-import { useComposerDraftStore, type DraftId } from "../composerDraftStore";
+import { useComposerDraftStore, useDraftWebT, type DraftId } from "../composerDraftStore";
 import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
 import { readLocalApi } from "../localApi";
 import { useOpenPrLink } from "../lib/openPullRequestLink";
@@ -137,6 +137,7 @@ export function BranchToolbarBranchSelector({
   onCheckoutPullRequestRequest,
   onComposerFocusRequest,
 }: BranchToolbarBranchSelectorProps) {
+  const webT = useDraftWebT();
   const composerFloatingLayerProps = useComposerMenuProps();
   const canWriteSourceControl = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
   const canOperateThread = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
@@ -358,7 +359,8 @@ export function BranchToolbarBranchSelector({
     envMode: effectiveEnvMode,
     activeWorktreePath,
     activeThreadBranch,
-    currentGitBranch,
+    // A new draft's base is seeded from listed refs below; until then, do not display an unsent checkout branch.
+    currentGitBranch: draftId && effectiveEnvMode === "worktree" && !activeWorktreePath ? null : currentGitBranch,
   });
   const [branchHold, setBranchHold] = useState<BranchHold | null>(null);
   const branchHoldCurrent =
@@ -733,7 +735,9 @@ export function BranchToolbarBranchSelector({
     [handleOpenChange, isBranchActionPending, isInitialBranchesLoadPending, sshSelected],
   );
 
-  const triggerLabel = resolveBranchTriggerLabel({
+  const triggerLabel = draftId && effectiveEnvMode === "worktree" && !activeWorktreePath && !resolvedActiveBranch
+    ? webT("thread.worktreeCurrentBranch")
+    : resolveBranchTriggerLabel({
     activeWorktreePath,
     effectiveEnvMode,
     resolvedActiveBranch,
