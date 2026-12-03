@@ -1,3 +1,4 @@
+import { claimMemoryUndo, clearQueuedMemoryUndo, enterMemoryUndoScreen, failQueuedMemoryUndo, forgetQueuedMemoryUndo, queueMemoryUndo, readQueuedMemoryUndo, releaseMemoryUndo, subscribeMemoryUndo } from "./memoryUndoQueue";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@goat/contracts";
 import { useEffect, useRef, useState } from "react";
@@ -462,6 +463,7 @@ export function MemoryV2Screen({ environmentId, initialTab = "overview", snapsho
 
   return (
     <MemoryV2ConnectedScreen
+      environmentId={environmentId}
       initialTab={initialTab}
       baseSnapshot={providedSnapshot}
       deviceLabel={deviceLabel}
@@ -472,12 +474,14 @@ export function MemoryV2Screen({ environmentId, initialTab = "overview", snapsho
 }
 
 function MemoryV2ConnectedScreen({
+  environmentId,
   initialTab,
   baseSnapshot,
   deviceLabel,
   actions,
   online,
 }: {
+  readonly environmentId: EnvironmentId;
   readonly initialTab: MemoryV2Tab;
   readonly baseSnapshot: MemoryV2Snapshot;
   readonly deviceLabel: string;
@@ -518,7 +522,17 @@ function MemoryV2ConnectedScreen({
   const [confirmRemovePath, setConfirmRemovePath] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
   const removalBusy = useRef(false);
-  const [undo, setUndo] = useState<{ path: string; content: string; failed: boolean } | null>(null);
+  const [undo, setUndo] = useState<{ path: string; content: string; failed: boolean; queued?: boolean } | null>(() => {
+    const queued = readQueuedMemoryUndo();
+    return queued && queued.environmentId === environmentId && queued.deviceId === baseSnapshot.deviceId ? { ...queued, failed: queued.failed ?? false, queued: true } : null;
+  });
+  // oxlint-disable-next-line goat/react-effect-budget -- Keep a background worker from racing the visible screen.
+  useEffect(() => enterMemoryUndoScreen(environmentId), [environmentId]);
+  // oxlint-disable-next-line goat/react-effect-budget -- Reflect a background completion if the screen reopens during a write.
+  useEffect(() => subscribeMemoryUndo(() => {
+    const queued = readQueuedMemoryUndo();
+    setUndo((current) => current?.queued ? !queued ? null : queued.failed ? { ...current, failed: true } : current : current);
+  }), []);
   const [undoBusy, setUndoBusy] = useState(false);
   const undoBusyRef = useRef(false);
   const [touchingUndo, setTouchingUndo] = useState(false);
@@ -534,7 +548,7 @@ function MemoryV2ConnectedScreen({
   }, []);
   // oxlint-disable-next-line goat/react-effect-budget -- The countdown pauses while touched, spoken, or a retry is needed.
   useEffect(() => {
-    if (!undo || undo.failed || touchingUndo || screenReader || undoBusy || removing || !online) return;
+    if (!undo || undo.failed || undo.queued || touchingUndo || screenReader || undoBusy || removing || !online) return;
     const start = Date.now();
     const generation = undoGeneration.current;
     const timer = setTimeout(() => setUndo(null), undoRemaining.current);
@@ -686,7 +700,7 @@ function MemoryV2ConnectedScreen({
   };
 
   const handleRemoveFile = async (path: string) => {
-    if (!online || !actions?.onRemoveFile || !actions.onUndoRemove || removalBusy.current || undoBusyRef.current) return;
+    if (!online || undo?.queued || !actions?.onRemoveFile || !actions.onUndoRemove || removalBusy.current || undoBusyRef.current) return;
     removalBusy.current = true;
     setRemoving(true);
     setNotice(null);
@@ -705,24 +719,75 @@ function MemoryV2ConnectedScreen({
   };
 
   const handleUndoRemove = async () => {
-    if (!online || !undo || !actions?.onUndoRemove || undoBusyRef.current || removalBusy.current) return;
+    if (!undo || undoBusyRef.current || removalBusy.current) return;
+    if (!online) {
+      if (!baseSnapshot.deviceId) { setNotice(gt("Could not queue the restore without a device ID.")); return; }
+      undoBusyRef.current = true;
+      setUndoBusy(true);
+      try {
+        await queueMemoryUndo({ environmentId, path: undo.path, content: undo.content, deviceId: baseSnapshot.deviceId, machine: deviceLabel });
+        setUndo({ ...undo, failed: false, queued: true });
+      } catch { setUndo({ ...undo, failed: true }); setNotice(gt("Could not queue the restore. Please try again.")); }
+      undoBusyRef.current = false;
+      setUndoBusy(false);
+      return;
+    }
+    if (!actions?.onUndoRemove || (undo.queued && !claimMemoryUndo())) return;
+    const undoName = undo.path.split("/").at(-1) ?? undo.path;
     undoBusyRef.current = true;
     setUndoBusy(true);
     try {
       // GOAT writers are serialized; an external process can still create the path between
       // the host's revision check and atomic rename, which can overwrite that external file.
       const result = await actions.onUndoRemove(undo.path, undo.content);
+      if (undo.queued) {
+        try { await clearQueuedMemoryUndo(); }
+        catch {
+          forgetQueuedMemoryUndo();
+          setUndo(null);
+          setNotice(gt("The restore finished, but its saved notice could not be cleared. Restarting GOAT may show an outdated notice."));
+          undoBusyRef.current = false;
+          setUndoBusy(false);
+          if (undo.queued) releaseMemoryUndo();
+          return;
+        }
+      }
       setRemovedPaths((previous) => previous.filter((path) => path !== undo.path));
       if (result === "conflict") {
         setNotice(gt("A file with that name exists again; nothing was overwritten."));
+      } else {
+        setNotice(gt("Restored {name}", { name: undoName }));
       }
       setUndo(null);
     } catch {
+      if (undo.queued) failQueuedMemoryUndo();
       setUndo({ ...undo, failed: true });
     }
     undoBusyRef.current = false;
     setUndoBusy(false);
+    if (undo.queued) releaseMemoryUndo();
   };
+
+  const cancelQueuedUndo = async () => {
+    if (!claimMemoryUndo()) return;
+    undoBusyRef.current = true;
+    setUndoBusy(true);
+    try { await clearQueuedMemoryUndo(); setUndo(null); }
+    catch { setNotice(gt("Could not cancel the restore. Please try again.")); }
+    undoBusyRef.current = false;
+    setUndoBusy(false);
+    releaseMemoryUndo();
+  };
+
+  // oxlint-disable-next-line goat/react-effect-budget -- A queued restore runs once when its fenced host reconnects.
+  useEffect(() => {
+    const queued = readQueuedMemoryUndo();
+    if (queued && queued.environmentId === environmentId && queued.deviceId !== baseSnapshot.deviceId) {
+      if (claimMemoryUndo()) void clearQueuedMemoryUndo().catch(() => setNotice(gt("Could not cancel the restore. Please try again."))).then(releaseMemoryUndo);
+      return;
+    }
+    if (online && undo?.queued && !undo.failed && actions?.onUndoRemove && !undoBusyRef.current) void handleUndoRemove();
+  }, [online, undo, actions, baseSnapshot.deviceId, environmentId]);
 
   const handlePermanentForget = async (file: MemoryV2FileItem) => {
     await runAction(
@@ -781,18 +846,20 @@ function MemoryV2ConnectedScreen({
   const undoToast = undo ? (
           <View className="gap-1 rounded-2xl border border-border bg-grouped-card px-4 py-3" accessibilityLiveRegion="polite" onTouchStart={() => setTouchingUndo(true)} onTouchEnd={() => setTouchingUndo(false)} onTouchCancel={() => setTouchingUndo(false)}>
             <View className="flex-row items-center justify-between gap-2">
-              <Text textRole="footnote" className="flex-1 text-foreground">{gt("Removed {name}", { name: undo.path.split("/").at(-1) ?? undo.path })}</Text>
-              <Pressable accessibilityRole="button" disabled={undoBusy || removing || !online} onPress={() => { void handleUndoRemove(); }} className="min-h-11 justify-center">
-                <Text textRole="footnote" className="font-goat-medium text-foreground">{undo.failed ? gt("Try again") : gt("Undo")}</Text>
+              <Text textRole="footnote" className="flex-1 text-foreground">{undo.queued && !undo.failed ? gt("Will restore {name} when reconnected", { name: undo.path.split("/").at(-1) ?? undo.path }) : gt("Removed {name}", { name: undo.path.split("/").at(-1) ?? undo.path })}</Text>
+              <Pressable accessibilityRole="button" disabled={undoBusy || removing} onPress={() => { if (undo.queued && !undo.failed) void cancelQueuedUndo(); else void handleUndoRemove(); }} className="min-h-11 justify-center">
+                <Text textRole="footnote" className="font-goat-medium text-foreground">{undo.failed ? gt("Try again") : undo.queued ? gt("Cancel") : gt("Undo")}</Text>
               </Pressable>
             </View>
-            <Text textRole="footnote" className="text-foreground-muted">{gt("To restore it later, open GOAT on {Machine}.", { Machine: deviceLabel || gt("your computer") })}</Text>
+            {undo.failed ? <Text textRole="footnote" className="text-foreground">{gt("Could not restore this file. Please try again.")}</Text> : null}
+            {!undo.queued ? <Text textRole="footnote" className="text-foreground-muted">{gt("To restore it later, open GOAT on {Machine}.", { Machine: deviceLabel || gt("your computer") })}</Text> : null}
           </View>
         ) : null;
   if (!online) {
     return (
       <ScreenScrollView contentInsetAdjustmentBehavior="automatic">
         <View className="gap-3 px-4 py-4">
+          {notice ? <Text textRole="footnote" className="text-foreground">{notice}</Text> : null}
           {undoToast}
         </View>
       </ScreenScrollView>
@@ -945,7 +1012,7 @@ function MemoryV2ConnectedScreen({
                     <Text textRole="footnote" className="text-foreground">
                       {gt("Remove this file from memory?")}
                     </Text>
-                    <SettingsActionRow icon="trash" disabled={removing || undoBusy || !online} label={removing ? gt("Removing…") : gt("Confirm remove")} onPress={() => { void handleRemoveFile(selectedFile.path); }} />
+                    <SettingsActionRow icon="trash" disabled={removing || undoBusy || Boolean(undo?.queued) || !online} label={removing ? gt("Removing…") : gt("Confirm remove")} onPress={() => { void handleRemoveFile(selectedFile.path); }} />
                     <SettingsActionRow icon="xmark" disabled={removing} label={gt("Cancel")} onPress={() => setConfirmRemovePath(null)} />
                   </View>
                 ) : (
