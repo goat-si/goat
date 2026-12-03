@@ -928,7 +928,7 @@ describe("GOAT 2 Unified $ / @ Composer Screen Integration (G37 + D-2026-12-01-Q
       '[data-composer-capability-chip="true"][data-capability-id="capability_browser"]',
     );
     expect(browserChipEl).not.toBeNull();
-    expect(browserChipEl?.textContent).toBe("@Browser");
+    expect(browserChipEl?.textContent).toBe("Browser");
 
     // 2. `@cua` ranks Computer capability #1 and inserts `[@Computer](capability:computer-use)` chip
     typeText(editorHandle, "@cua");
@@ -945,6 +945,6 @@ describe("GOAT 2 Unified $ / @ Composer Screen Integration (G37 + D-2026-12-01-Q
       '[data-composer-capability-chip="true"][data-capability-id="capability_computer-use"]',
     );
     expect(computerChipEl).not.toBeNull();
-    expect(computerChipEl?.textContent).toBe("@Computer");
+    expect(computerChipEl?.textContent).toBe("Computer");
   });
 });

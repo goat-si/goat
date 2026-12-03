@@ -32,7 +32,8 @@ export function UserMessageContextReferenceChip(props: {
         ) : (
           <MonitorIcon aria-hidden="true" />
         )}
-        <ContextChipLabel>@{record.label}</ContextChipLabel>
+        {/* Icon + label without '@', as v1's CapabilityContextChip draws it in sent messages (CapabilityContextChip.tsx:27-57). */}
+        <ContextChipLabel>{record.label}</ContextChipLabel>
       </ContextChip>
     );
   }

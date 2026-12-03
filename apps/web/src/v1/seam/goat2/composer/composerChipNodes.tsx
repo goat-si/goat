@@ -519,7 +519,8 @@ function ComposerCapabilityNodeView({ node, selected }: NodeViewProps) {
         ) : (
           <MonitorIcon aria-hidden="true" />
         )}
-        <ContextChipLabel>@{label}</ContextChipLabel>
+        {/* A capability is not a person or file mention: icon + label, no '@' (v1 CapabilityContextChip.tsx:27-57). */}
+        <ContextChipLabel>{label}</ContextChipLabel>
       </ContextChip>
     </NodeViewWrapper>
   );
