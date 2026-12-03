@@ -1744,7 +1744,7 @@ impl AttachmentUploads {
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
-    pub(crate) fn take_refusal_for_tests(&self) -> bool {
+    pub fn take_refusal_for_tests(&self) -> bool {
         self.refuse_next
             .swap(false, std::sync::atomic::Ordering::SeqCst)
     }
@@ -1757,7 +1757,7 @@ impl AttachmentUploads {
         *self.after_mark.lock().expect("after mark") = Some(Box::new(f));
     }
 
-    pub(crate) fn run_after_mark_for_tests(&self) {
+    pub fn run_after_mark_for_tests(&self) {
         let f = self.after_mark.lock().expect("after mark").take();
         if let Some(f) = f {
             f();

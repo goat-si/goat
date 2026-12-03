@@ -123,7 +123,7 @@ impl NativeAppIconResolver {
     }
 
     /// Builds a resolver with explicit allowed roots and cache bounds (used in tests).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_config(
         cache_dir: PathBuf,
         allowed_roots: Vec<PathBuf>,
@@ -1320,12 +1320,12 @@ fn now_epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+#[cfg(any(test, feature = "test-support"))]
+pub mod tests {
     use super::*;
 
     /// Builds a minimal valid PNG with the requested IHDR width/height.
-    pub(crate) fn make_test_png(width: u32, height: u32) -> Vec<u8> {
+    pub fn make_test_png(width: u32, height: u32) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(&PNG_MAGIC);
         // IHDR (13 bytes)
@@ -1347,7 +1347,7 @@ pub(crate) mod tests {
     }
 
     /// Builds a valid `.icns` container with the given `(ostype, payload)` chunks.
-    pub(crate) fn make_test_icns(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+    pub fn make_test_icns(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
         let body_len: usize = chunks.iter().map(|(_, p)| 8 + p.len()).sum();
         let total = (8 + body_len) as u32;
         let mut out = Vec::with_capacity(total as usize);
@@ -1362,6 +1362,7 @@ pub(crate) mod tests {
     }
 
     /// Builds a valid `bplist00` top-level dictionary with ASCII string keys and values.
+    #[cfg(test)]
     fn make_test_bplist(entries: &[(&str, &str)]) -> Vec<u8> {
         let mut buf = Vec::from(&b"bplist00"[..]);
         let mut offsets: Vec<u8> = Vec::new();
@@ -1416,6 +1417,7 @@ pub(crate) mod tests {
         buf
     }
 
+    #[cfg(test)]
     fn create_fake_bundle(
         root: &Path,
         name: &str,

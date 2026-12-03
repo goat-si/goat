@@ -130,6 +130,7 @@ goat2-host-checkpoint = { workspace = true, features = ["test-support"] }
 goat2-host-screen = { workspace = true, features = ["test-support"] }
 # Memory watcher test hooks called by the facade's memory service tests (PART_HOT section 6).
 goat2-host-memory = { workspace = true, features = ["test-support"] }
+goat2-host-assets = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 jsonschema.workspace = true
 tempfile.workspace = true

@@ -52,7 +52,7 @@ pub type Sink = Arc<dyn Fn(RawEvent) + Send + Sync>;
 /// `Overflow` stays for real event loss the backend reports (a rescan flag, a dropped buffer).
 pub const RESTART_LOSES_EVENTS: bool = cfg!(target_os = "macos");
 /// How often a wanted folder that is gone is looked for again (only while one is missing).
-pub(crate) const LOST_RETRY: std::time::Duration = if cfg!(test) {
+pub const LOST_RETRY: std::time::Duration = if cfg!(any(test, feature = "test-support")) {
     std::time::Duration::from_millis(200)
 } else {
     std::time::Duration::from_secs(2)

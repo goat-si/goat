@@ -664,7 +664,7 @@ impl AssetService {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_app_icons(mut self, resolver: app_icons::NativeAppIconResolver) -> Self {
         self.app_icons = resolver;
         self

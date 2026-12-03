@@ -4,7 +4,7 @@
 //! see `docs/PROVENANCE.md`.
 
 #[cfg(unix)]
-pub(crate) mod anchored;
+pub mod anchored;
 pub mod browse;
 pub mod file_io;
 pub mod git_status;
@@ -13,7 +13,6 @@ pub mod list;
 pub mod paths;
 pub mod search;
 pub mod watch;
-pub(crate) mod ws;
 
 #[cfg(test)]
 mod tests;
