@@ -27,6 +27,7 @@ import { EnvironmentId, OrchestrationV2ThreadShell, ThreadId, type Orchestration
 import { presentThreadShell, type EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import { readLocalThreadOpens } from "../../state/threadOpens.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
+import { assignSidebarHostHues, sidebarHostHueClassName } from "../../../components/Sidebar.logic.ts";
 import { threadKey } from "../../../../host/threadIdentity.ts";
 
 /** The card fields the shell is built from (GOAT 2 ThreadCard, structurally). */
@@ -44,6 +45,7 @@ export interface Goat2SidebarCard {
     readonly mode?: string | null | undefined;
     readonly root?: string | null | undefined;
     readonly worktreePath?: string | null | undefined;
+    readonly managed?: boolean | undefined;
   } | null;
   readonly projectId: string | null;
   readonly parent: { readonly threadId: string } | null;
@@ -206,6 +208,10 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
           runId: nonEmptyTrimmed(card.forkedFrom.runId) ?? `fork-seq:${card.forkedFrom.seq}`,
         }
       : null;
+  const worktreePath =
+    card.workspace?.mode === "worktree" || (card.workspace?.mode == null && card.workspace?.managed === true)
+      ? nonEmptyTrimmed(card.workspace.worktreePath)
+      : null;
   return {
     createdBy: isSubagent || launchedBy !== undefined ? "agent" : "user",
     creationSource: isSubagent || launchedBy !== undefined ? "mcp" : "web",
@@ -216,12 +222,10 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
     modelSelection: card.engine.modelSelection,
     runtimeMode: card.engine.runtimeMode,
     interactionMode: "default",
-    // The thread's branch (v1 shows it in the row's details tooltip); the worktree path stays unset, so v1 runs no git
-    // lookups for it. Whoever wires live git status into the row (useSidebarBranch) must also set worktreePath
-    // for worktree cards, or v1 compares a worktree's branch with the project checkout and warns of a mismatch
-    // (SidebarThreadRow resolveLocalCheckoutBranchMismatch; cc-03 P3 on 91f31085).
+    // The thread's branch and worktree path: worktree cards expose worktreePath so SidebarThreadRow renders
+    // ThreadWorktreeIndicator and resolveLocalCheckoutBranchMismatch knows the row is a worktree checkout.
     branch: card.workspace?.branch ?? null,
-    worktreePath: null,
+    worktreePath,
     // Matches GOAT 1 1:1 (Sidebar.logic.ts:686, launchFold.ts:74-95, threadLaunchState.ts:55-85):
     // local parent children are task.create subagents (never rows/launch-fold items);
     // launched threads (parent === null, launchedBy != null) fold under their launcher via SidebarLaunchGroup.
@@ -345,6 +349,29 @@ export function cardShell(card: Goat2SidebarCard, cards: Readonly<Record<string,
 }
 
 export const goat2ThreadId = (id: string) => ThreadId.make(id);
+
+/** Assigns collision-free Tailwind globe hue classes for all remote machines present in the card list. */
+export function remoteEnvironmentHuesOf(cards: ReadonlyArray<Pick<Goat2SidebarCard, "machine">>): {
+  readonly hueFor: (environmentId: EnvironmentId) => string;
+  readonly key: string;
+} {
+  const remoteIds: string[] = [];
+  const seen = new Set<string>();
+  for (const card of cards) {
+    const envId = cardEnvironmentId(card);
+    if (envId !== GOAT2_ENVIRONMENT_ID && !seen.has(envId)) {
+      seen.add(envId);
+      remoteIds.push(envId);
+    }
+  }
+  const byId = assignSidebarHostHues(remoteIds);
+  const key = [...byId.entries()].map(([id, hue]) => `${id}=${hue}`).join("|");
+  return {
+    hueFor: (environmentId) =>
+      environmentId === GOAT2_ENVIRONMENT_ID ? "" : (byId.get(environmentId) ?? sidebarHostHueClassName(environmentId)),
+    key,
+  };
+}
 
 /** Turns these cards into v1 shells ahead of the list's next draw (a hidden window, mesh-30); cached as cardShell. all:
  * every card, for launchers' titles and roots (the cards themselves by default). */

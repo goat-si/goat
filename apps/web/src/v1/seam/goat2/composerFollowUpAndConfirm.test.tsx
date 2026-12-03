@@ -531,7 +531,7 @@ describe("ThreadMode & BotChat followUpBehavior + thread confirmation runtime wi
     await openContextMenuItem("Delete");
     expect(readConfirmDialogState()).toMatchObject({
       status: "confirming",
-      message: 'Delete thread "Pinned release"?\nThis permanently clears conversation history for this thread.',
+      message: 'Delete thread "Pinned release"?\nYou can restore it from Recently deleted in Settings for 7 days.',
       variant: "destructive",
     });
     expect(transport.sent.some((f) => f.type === "delete_thread")).toBe(false);

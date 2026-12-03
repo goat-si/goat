@@ -457,4 +457,41 @@ describe("cardShell machine environment mapping, cache invalidation, and cross-m
     };
     expect(cardShell(blankFork, { ...all, [blankFork.id]: blankFork })!.forkedFrom).toBeNull();
   });
+
+  it("maps worktreePath for worktree workspaces and keeps local checkouts null", () => {
+    const all = cards();
+    const base = Object.values(all).find((c) => c.kind === "user")!;
+
+    const managedWorktree: Goat2SidebarCard = {
+      ...base,
+      id: "x-wt-managed",
+      workspace: {
+        mode: "worktree",
+        managed: true,
+        root: "/repo",
+        worktreePath: "/Users/dev/.goat2/worktrees/goat2/goat2_hot_w0a-123",
+        branch: "goat2_hot_w0a",
+        preparation: null,
+      },
+    };
+    const wtShell = cardShell(managedWorktree, { ...all, [managedWorktree.id]: managedWorktree })!;
+    expect(wtShell.worktreePath).toBe("/Users/dev/.goat2/worktrees/goat2/goat2_hot_w0a-123");
+    expect(wtShell.branch).toBe("goat2_hot_w0a");
+
+    const localCheckout: Goat2SidebarCard = {
+      ...base,
+      id: "x-wt-local",
+      workspace: {
+        mode: "local",
+        managed: false,
+        root: "/repo",
+        worktreePath: "/stale/path",
+        branch: "main",
+        preparation: null,
+      },
+    };
+    const localShell = cardShell(localCheckout, { ...all, [localCheckout.id]: localCheckout })!;
+    expect(localShell.worktreePath).toBeNull();
+    expect(localShell.branch).toBe("main");
+  });
 });

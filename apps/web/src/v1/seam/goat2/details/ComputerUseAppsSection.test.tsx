@@ -161,8 +161,8 @@ describe("ComputerUseAppsSection", () => {
     const { container } = renderWithClient(client, createElement(ComputerUseAppsSection, { threadId: "t" }));
     await act(async () => {});
     expect(command).not.toHaveBeenCalled();
-    expect(container.textContent).toContain("No apps are always allowed in this conversation.");
-    expect(container.textContent).toContain("Always allow");
+    expect(container.querySelector("[data-computer-use-apps-section]")).toBeNull();
+    expect(container.textContent).toBe("");
   });
 
   it("waits for an in-flight thread replay (caughtUp: false) before deciding whether to issue a read", async () => {
@@ -207,7 +207,8 @@ describe("ComputerUseAppsSection", () => {
       listeners.forEach((cb) => cb());
     });
     expect(command).not.toHaveBeenCalled();
-    expect(container.textContent).toContain("No apps are always allowed in this conversation.");
+    expect(container.querySelector("[data-computer-use-apps-section]")).toBeNull();
+    expect(container.textContent).toBe("");
   });
 
   it("still reads when replay starts at a checkpoint after seq 1", async () => {
@@ -405,13 +406,14 @@ describe("ComputerUseAppsSection", () => {
 
     const { container } = renderWithClient(client, createElement(ComputerUseAppsSection, { threadId: "t" }));
     await act(async () => {});
-    expect(container.textContent).toContain("No apps are always allowed in this conversation.");
+    expect(container.querySelector("[data-computer-use-apps-section]")).toBeNull();
 
-    // Trigger refresh via outbox pending -> idle; refresh fails -> must NOT render confirmed-empty copy.
+    // Trigger refresh via outbox pending -> idle; refresh fails -> must show error section, NOT confirmed-empty copy.
     outbox = [{ target: { threadId: "t" }, status: "sending" }];
     act(() => { listeners.forEach((cb) => cb()); });
     outbox = [];
     await act(async () => { listeners.forEach((cb) => cb()); });
+    expect(container.querySelector("[data-computer-use-apps-section]")).not.toBeNull();
     expect(container.textContent).toContain("Couldn't load allowed apps.");
     expect(container.textContent).not.toContain("No apps are always allowed");
 
@@ -421,12 +423,13 @@ describe("ComputerUseAppsSection", () => {
     expect(retryBtn.querySelector('[data-retry-label]')?.textContent).toBe("Trying again…");
     expect(container.textContent).not.toContain("No apps are always allowed");
 
-    // After manual Retry succeeds with 0 apps, confirmed-empty copy returns.
+    // After manual Retry succeeds with 0 apps, visual section hides while polite status announces empty result.
     await act(async () => {
       retryDeferred.resolve(appsResult("t", [], "r-empty-3"));
       await retryDeferred.promise;
     });
-    expect(container.textContent).toContain("No apps are always allowed in this conversation.");
+    expect(container.querySelector("[data-computer-use-apps-section]")).toBeNull();
+    expect(container.querySelector('[role="status"]')?.textContent).toContain("No apps are always allowed in this conversation.");
   });
 
   it("holds the loading row for at least 400ms across a slow pending replay catching up to inactive", async () => {
@@ -455,7 +458,8 @@ describe("ComputerUseAppsSection", () => {
     expect(container.textContent).toContain("Loading allowed apps…");
 
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
-    expect(container.textContent).toContain("No apps are always allowed in this conversation.");
+    expect(container.querySelector("[data-computer-use-apps-section]")).toBeNull();
+    expect(container.textContent).toBe("");
   });
 
   it("keeps the 0-300ms blank spacer during fast transient retries and does not flash Still loading before 300ms", async () => {
@@ -578,10 +582,8 @@ describe("ComputerUseAppsSection", () => {
       pending2.resolve(appsResult("t-ko", [], "r-ko-empty"));
       await pending2.promise;
     });
-    expect(container.textContent).toContain("이 대화에서 항상 허용된 앱이 없어요.");
-    expect(container.textContent).toContain("항상 허용");
-    expect(container.textContent).toContain("대화");
-    expect(container.textContent).not.toContain("스레드");
+    expect(container.querySelector("[data-computer-use-apps-section]")).toBeNull();
+    expect(container.textContent).toBe("");
   });
 
   it("shares one outstanding read and subsequent retry across two concurrent observers of the same thread", async () => {
@@ -651,7 +653,7 @@ describe("ComputerUseAppsSection", () => {
     const { container } = renderWithClient(client, createElement(ComputerUseAppsSection, { threadId: "t" }));
     await act(async () => {});
     expect(command).toHaveBeenCalledTimes(1);
-    expect(container.textContent).toContain("No apps are always allowed in this conversation.");
+    expect(container.querySelector("[data-computer-use-apps-section]")).toBeNull();
 
     // User approves Always allow -> request.resolved (acceptForSession) arrives -> must refresh and show Notes + Revoke.
     lines = [
@@ -734,7 +736,7 @@ describe("ComputerUseAppsSection", () => {
     expect(command).not.toHaveBeenCalled();
   });
 
-  it("loads approved apps via list_computer_use_apps and renders clean empty state when none are granted", async () => {
+  it("loads approved apps via list_computer_use_apps and hides the section when none are granted", async () => {
     const { client, command } = makeMockClient(true);
     command.mockResolvedValueOnce(appsResult("t-empty", [], "r-empty"));
 
@@ -743,8 +745,8 @@ describe("ComputerUseAppsSection", () => {
 
     expect(command).toHaveBeenCalledTimes(1);
     expect(command).toHaveBeenCalledWith({ type: "list_computer_use_apps", threadId: "t-empty" });
-    expect(container.textContent).toContain("Apps GOAT may control in this conversation");
-    expect(container.textContent).toMatch(/no apps/i);
+    expect(container.querySelector("[data-computer-use-apps-section]")).toBeNull();
+    expect(container.textContent).toBe("");
   });
 
   it("revokes an app with exact {threadId, app}, guards double-clicks while in-flight, and updates from payload", async () => {

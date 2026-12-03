@@ -47,7 +47,7 @@ export function threadConfirmationPrompt(
       };
     case "delete":
       return {
-        message: `Delete thread "${label}"?\nThis permanently clears conversation history for this thread.`,
+        message: `Delete thread "${label}"?\nYou can restore it from Recently deleted in Settings for 7 days.`,
         variant: "destructive",
       };
   }

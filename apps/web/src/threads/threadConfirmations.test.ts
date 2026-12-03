@@ -36,10 +36,12 @@ describe("threadConfirmations (confirmThreadUnpin / confirmThreadArchive / confi
       message: 'Archive thread "Auth fix"?',
       variant: "default",
     });
-    expect(threadConfirmationPrompt("delete", "Auth fix")).toEqual({
-      message: 'Delete thread "Auth fix"?\nThis permanently clears conversation history for this thread.',
+    const deletePrompt = threadConfirmationPrompt("delete", "Auth fix");
+    expect(deletePrompt).toEqual({
+      message: 'Delete thread "Auth fix"?\nYou can restore it from Recently deleted in Settings for 7 days.',
       variant: "destructive",
     });
+    expect(deletePrompt.message.toLowerCase()).not.toContain("permanent");
     expect(threadConfirmationPrompt("archive", "   ").message).toBe('Archive thread "this thread"?');
   });
 
@@ -71,7 +73,7 @@ describe("threadConfirmations (confirmThreadUnpin / confirmThreadArchive / confi
       onConfirmed: onDelete,
     });
     expect(confirmDelete).toHaveBeenCalledWith(
-      'Delete thread "Old thread"?\nThis permanently clears conversation history for this thread.',
+      'Delete thread "Old thread"?\nYou can restore it from Recently deleted in Settings for 7 days.',
       { variant: "destructive" },
     );
     expect(onDelete).not.toHaveBeenCalled();

@@ -41,7 +41,7 @@ import { environmentProjectsOf, rowProjectOf, scopedProjectIdsOf, scopedProjectK
 import { createSidebarListMotion } from "../../../components/Sidebar.motion.ts";
 import { SIDEBAR_DRAG_DISTANCE, SidebarPointerSensor } from "../../../components/Sidebar.pointer.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
-import { cardEnvironmentId, cardShell, projectFolderOf, type Goat2SidebarCard } from "./cardShell.ts";
+import { cardEnvironmentId, cardShell, projectFolderOf, remoteEnvironmentHuesOf, type Goat2SidebarCard } from "./cardShell.ts";
 import { foldLaunchedThreadsByFamily, shownLaunchChildrenWithAttention } from "./launchFoldFamilies.ts";
 import { resolveSidebarRowVariant, useSidebarRowLayout } from "./sidebarRowLayout.ts";
 import { InThreadSidebar } from "./inThreadSidebar.ts";
@@ -631,6 +631,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const handleUnpin = useCallback((ref: ScopedThreadRef) => {
     props.onUnpin(threadIdOf(ref));
   }, [props.onUnpin]);
+  const remoteHues = remoteEnvironmentHuesOf(cardList);
   const providerEntries = providerEntriesOf(props.providers);
 
   const foldedSectionOf = (child: EnvironmentThreadShell): SidebarSection => cardSnoozed(cardByKey.get(keyOf(child))!, nowMs) ? "snoozed" : child.pinnedAt != null ? "pinned" : ownRank(child) !== null ? "priority" : "settled";
@@ -687,7 +688,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
           jumpLabel={null}
           currentEnvironmentId={GOAT2_ENVIRONMENT_ID}
           environmentLabel={card.machine?.name ?? null}
-          environmentHueClassName=""
+          environmentHueClassName={remoteHues.hueFor(thread.environmentId)}
           environmentMachine="server"
           {...rowProject(thread, card)}
           providerEntryByInstanceId={providerEntries}
@@ -939,7 +940,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             onToggleSnoozed={() => props.onSnoozedOpenChange(!props.snoozedOpen)}
             onToggleFold={() => props.onFoldOpenChange(!props.foldOpen)}
             renderThreadRow={(thread, section) => renderRow(thread, section)}
-            extraData={{ rowLayout, launchGroups: [...fold.childrenByParentKey.keys()].map((key) => [key, groups.isExpanded(key), shownChildrenOf(key).map(keyOf)]), activeKey, openedChildId: openedChild?.child.id ?? null, stoppingDelegatedChildKey, renaming, pinDrop, canMarkAllRead, canClearRead, providerEntries, timestampFormat }}
+            extraData={{ rowLayout, launchGroups: [...fold.childrenByParentKey.keys()].map((key) => [key, groups.isExpanded(key), shownChildrenOf(key).map(keyOf)]), activeKey, openedChildId: openedChild?.child.id ?? null, stoppingDelegatedChildKey, renaming, pinDrop, canMarkAllRead, canClearRead, providerEntries, timestampFormat, remoteHueKey: remoteHues.key }}
           />
         ) : (
         <ul ref={attachList} role="presentation" data-goat2-thread-list="" data-sidebar-view="activity" className="relative flex min-w-0 flex-1 flex-col gap-px">

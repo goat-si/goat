@@ -2,7 +2,7 @@
 // and ThreadRelationshipIcon.tsx:11-107. Renders Lineage · N running, parent/launchedBy links,
 // live running agents (clicking opens focused in right panel), split-action Previous agents
 // (left opens right panel, right count + chevron toggles inline list with pagination), and
-// collapsible Launched ▾ threads with pagination.
+// a folded Launched row with running/needs-you status and paginated inline expansion.
 import { useId, useState } from "react";
 import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import { useRightPanelStore } from "../../../rightPanelStore";
@@ -20,7 +20,7 @@ import { V1AgentProviderIcon } from "./V1AgentInlineRow";
 import { V1AgentTimeLabel } from "./V1AgentTimeLabel";
 import { ThreadDetailsSection } from "../../../components/chat/ThreadDetailsSection";
 import { ThreadDetailsControl } from "../../../components/chat/ThreadDetailsControl";
-import { CollapsibleSectionHeader, SectionHeaderStatus } from "../../../components/ui/collapsible-section-header";
+import { SectionHeaderStatus } from "../../../components/ui/collapsible-section-header";
 import {
   THREAD_DETAILS_PANEL_CHEVRON_CLASS,
   THREAD_DETAILS_PANEL_ICON_CLASS,
@@ -112,8 +112,8 @@ function cardLineageStatus(card: ThreadCard): string {
   if (card.fenced !== undefined && card.fenced !== null) return "failed";
   if (card.workspace?.preparation === "failed") return "failed";
   if (card.status === "failed") return "failed";
+  if (card.status === "needs_you" || card.needsYou !== null) return "waiting";
   if (card.activeRunId || card.status === "running") return "running";
-  if (card.status === "needs_you") return "waiting";
   if (card.status === "queued") return "queued";
   if (card.latestRunOutcome === "failed") return "failed";
   if (card.latestRunOutcome === "interrupted") return "interrupted";
@@ -188,25 +188,107 @@ function ShowMoreRow({ hiddenCount, onShowMore }: { readonly hiddenCount: number
   );
 }
 
+function launchedRowPriority(status: string): number {
+  if (status === "waiting") return 0;
+  if (status === "running") return 1;
+  if (status === "queued") return 2;
+  if (status === "failed") return 3;
+  return 4;
+}
+
+function compareLaunchedRows(a: LaunchedRow, b: LaunchedRow): number {
+  const rankDiff = launchedRowPriority(a.status) - launchedRowPriority(b.status);
+  if (rankDiff !== 0) return rankDiff;
+  return Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
+}
+
 function LaunchedThreadGroup({
+  threadId,
   rows,
   onOpenThread,
 }: {
+  readonly threadId: string;
   readonly rows: readonly LaunchedRow[];
   readonly onOpenThread: (threadId: string) => void;
 }) {
-  const [expanded, setExpanded] = useState(true);
+  const launchedListId = useId();
+  const [prevThreadId, setPrevThreadId] = useState(threadId);
+  const [expanded, setExpanded] = useState(false);
   const [visibleCount, setVisibleCount] = useState(THREAD_LINEAGE_INITIAL_COUNT);
+  if (threadId !== prevThreadId) {
+    setPrevThreadId(threadId);
+    setExpanded(false);
+    setVisibleCount(THREAD_LINEAGE_INITIAL_COUNT);
+  }
   if (rows.length === 0) return null;
+  const waitingCount = rows.filter((row) => row.status === "waiting").length;
+  const runningCount = rows.filter((row) => row.status === "running" || row.status === "queued").length;
+  const failedCount = rows.filter((row) => row.status === "failed").length;
+  const doneCount = rows.filter((row) => row.status === "completed").length;
+  const summaryDotStatus =
+    waitingCount > 0 ? "waiting" : runningCount > 0 ? "running" : failedCount > 0 ? "failed" : null;
+  const showDoneBadge = doneCount > 0 && waitingCount === 0 && failedCount === 0;
+  const summaryParts: string[] = [];
+  if (waitingCount > 0) summaryParts.push(`${waitingCount} need you`);
+  if (runningCount > 0) summaryParts.push(`${runningCount} running`);
+  if (failedCount > 0) summaryParts.push(`${failedCount} failed`);
+  if (showDoneBadge) summaryParts.push(`${doneCount} done`);
+  summaryParts.push(`${rows.length} total`);
+  const summarySuffix = summaryParts.join(", ");
   const visibleRows = rows.slice(0, visibleCount);
   const hiddenCount = rows.length - visibleRows.length;
   return (
     <div data-lineage-launched-group="">
-      <CollapsibleSectionHeader expanded={expanded} onClick={() => setExpanded((prev) => !prev)}>
-        Launched{!expanded && ` (${rows.length})`}
-      </CollapsibleSectionHeader>
+      <ThreadDetailsControl
+        size="sm"
+        variant="ghost"
+        part="row"
+        aria-expanded={expanded}
+        aria-controls={expanded ? launchedListId : undefined}
+        aria-label={
+          expanded
+            ? `Collapse launched threads list (${summarySuffix})`
+            : `Expand launched threads list (${summarySuffix})`
+        }
+        data-lineage-launched-toggle=""
+        className={cn(expanded && "bg-black/[0.035] dark:bg-white/[0.08]")}
+        onClick={() => setExpanded((prev) => !prev)}
+      >
+        <StatusBadgedIcon icon={RocketIcon} status={summaryDotStatus} />
+        <span className={cn(THREAD_DETAILS_PANEL_LABEL_CLASS, "min-w-0 flex-1 truncate")}>
+          Launched
+        </span>
+        {waitingCount > 0 ? (
+          <span className="inline-flex shrink-0 items-center gap-1 text-2xs tabular-nums text-info">
+            <NeedsYouDot />
+            <span>{waitingCount} need you</span>
+          </span>
+        ) : null}
+        {runningCount > 0 ? (
+          <span className="shrink-0 text-2xs tabular-nums text-info">
+            {runningCount} running
+          </span>
+        ) : null}
+        {failedCount > 0 ? <SectionHeaderStatus>{failedCount} failed</SectionHeaderStatus> : null}
+        {showDoneBadge ? (
+          <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">
+            {doneCount} done
+          </span>
+        ) : null}
+        <span className="shrink-0 text-xs font-normal tabular-nums text-muted-foreground">
+          {rows.length}
+        </span>
+        <ChevronRightIcon
+          aria-hidden
+          className={cn(
+            THREAD_DETAILS_PANEL_CHEVRON_CLASS,
+            "transition-transform duration-150 motion-reduce:transition-none",
+            expanded && "rotate-90",
+          )}
+        />
+      </ThreadDetailsControl>
       {expanded ? (
-        <>
+        <div id={launchedListId} data-lineage-launched-list="" className="mt-0.5 pl-2">
           <ul
             aria-label="Launched threads"
             className="scrollbar-on-hover m-0 max-h-[13.5rem] list-none overflow-x-hidden overflow-y-auto p-0"
@@ -246,7 +328,7 @@ function LaunchedThreadGroup({
             hiddenCount={hiddenCount}
             onShowMore={() => setVisibleCount((count) => count + THREAD_LINEAGE_PAGE_COUNT)}
           />
-        </>
+        </div>
       ) : null}
     </div>
   );
@@ -522,7 +604,7 @@ export function V1AgentsDetailsSection({
       status: cardLineageStatus(candidate),
       updatedAt: candidate.updatedAt,
     }))
-    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+    .sort(compareLaunchedRows);
 
   const launchedIds = new Set(launchedRows.map((row) => row.threadId));
 
@@ -842,7 +924,7 @@ export function V1AgentsDetailsSection({
         ) : null}
       </div> : null}
 
-      <LaunchedThreadGroup rows={launchedRows} onOpenThread={openThreadAndClose} />
+      <LaunchedThreadGroup threadId={threadId} rows={launchedRows} onOpenThread={openThreadAndClose} />
     </ThreadDetailsSection>
   );
 }

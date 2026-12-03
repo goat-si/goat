@@ -680,14 +680,27 @@ export function ComputerUseAppsSection({ threadId }: { readonly threadId: Thread
   const showErrorRow =
     activeState !== null &&
     (activeState.status === "error" || (activeState.status === "loading" && activeState.manualRetry));
+  const isInitialInactive = activeState === null && readGate === "inactive";
   const showInitialLoading =
-    activeState === null ||
-    (activeState.status === "loading" && !activeState.manualRetry && !hasCachedApps);
+    !isInitialInactive &&
+    (activeState === null ||
+      (activeState.status === "loading" && !activeState.manualRetry && !hasCachedApps));
   const showConfirmedEmpty =
-    activeState !== null &&
-    activeState.status === "ready" &&
-    cachedApps !== null &&
-    cachedApps.length === 0;
+    isInitialInactive ||
+    (activeState !== null &&
+      activeState.status === "ready" &&
+      cachedApps !== null &&
+      cachedApps.length === 0);
+
+  // Hide the section when confirmed empty so empty computer-use grants do not consume Details space;
+  // keep it mounted while loading, on error, and when apps exist.
+  if (showConfirmedEmpty && !showErrorRow && !hasCachedApps && (activeState?.revokeError ?? null) === null) {
+    return announcement.length > 0 ? (
+      <span role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+        {announcement}
+      </span>
+    ) : null;
+  }
 
   const retryLabel = t("status.action.retry");
   const retryingLabel = t("computerUse.apps.retrying");
