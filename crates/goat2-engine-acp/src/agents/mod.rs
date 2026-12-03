@@ -146,6 +146,7 @@ mod tests {
         use goat2_engine_api::{McpEndpoint, SessionSpec};
         let instance = "grok".into();
         let mut spec = SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: "t".into(),
             engine: EngineConfig {
                 interaction_mode: None,

@@ -194,6 +194,7 @@ async fn run(
     };
 
     let spec = SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: request
             .thread_id
             .unwrap_or_else(|| ThreadId::new("acp-text-generation")),

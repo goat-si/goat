@@ -128,6 +128,7 @@ fn selection(model: &str) -> ModelSelection {
 
 fn spec(cwd: &std::path::Path, mode: RuntimeMode) -> SessionSpec {
     SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: ThreadId::new("thread-1"),
         engine: EngineConfig {
             interaction_mode: None,
@@ -192,6 +193,46 @@ async fn next(handle: &mut EngineHandle) -> EngineEvent {
         .await
         .expect("event in time")
         .expect("event")
+}
+
+#[tokio::test]
+async fn separate_sessions_emit_their_own_catalog_epoch() {
+    let cwd = std::env::current_dir().unwrap();
+    let mut first_spec = spec(&cwd, RuntimeMode::FullAccess);
+    first_spec.provider_catalog_epoch = 4;
+    let mut second_spec = spec(&cwd, RuntimeMode::FullAccess);
+    second_spec.thread_id = ThreadId::new("thread-2");
+    second_spec.provider_catalog_epoch = 9;
+    let mut first = start(
+        MockFlavor::new(&[("GOAT_ACP_EMIT_COMMANDS", "1")]),
+        first_spec,
+    )
+    .await;
+    let mut second = start(
+        MockFlavor::new(&[("GOAT_ACP_EMIT_COMMANDS", "1")]),
+        second_spec,
+    )
+    .await;
+    for (handle, expected_epoch) in [(&mut first, 4), (&mut second, 9)] {
+        loop {
+            if let EngineEvent::ProviderCatalog {
+                instance_id,
+                session_id,
+                config_epoch,
+                slash_commands,
+                ..
+            } = next(handle).await
+            {
+                assert_eq!(instance_id.as_str(), "mock");
+                assert_eq!(session_id, "mock-session-1");
+                assert_eq!(config_epoch, expected_epoch);
+                assert_eq!(slash_commands[0].name, "review");
+                break;
+            }
+        }
+    }
+    first.session.shutdown().await;
+    second.session.shutdown().await;
 }
 
 /// Events until the turn finishes.
