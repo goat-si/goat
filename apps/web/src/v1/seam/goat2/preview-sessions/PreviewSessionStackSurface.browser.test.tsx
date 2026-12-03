@@ -1,7 +1,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { PreviewSessionStackSurface } from "./PreviewSessionStackSurface.tsx";
 
 it("places the stack at the right inset below details and scrolls tall cards without moving the composer", async () => {
@@ -57,14 +57,14 @@ it("delivers desktop Escape to the production stop control across card states", 
   }
   const render = async (hidden: boolean, height: number, cards = true) => { await act(async () => root.render(<View hidden={hidden} height={height} cards={cards} />)); };
   const click = async (label: string) => { await act(async () => host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click()); };
-  const escape = async () => { const before = stops; await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))); expect(stops).toBe(before + 1); };
+  const escape = async () => { const before = stops; await userEvent.keyboard("{Escape}"); await expect.poll(() => stops).toBe(before + 1); };
   try {
     usePreviewSessionStack.setState({ shown: {}, hidden: {}, expanded: {} });
-    await render(false, 500); await click("Pin"); await escape();
-    await click("Expand"); await escape();
-    await click("Expand"); await render(true, 500); await escape();
-    await render(false, 0); await escape();
-    await render(false, 500); await click("Close"); await escape();
+    await render(false, 500); await click("Pin"); expect(host.querySelector('[aria-label="Unpin"]')).not.toBeNull(); await escape();
+    await click("Expand"); expect(host.querySelector('[aria-label="Collapse"]')).not.toBeNull(); host.querySelector<HTMLButtonElement>('[aria-label="Collapse"]')!.focus(); await escape();
+    await click("Expand"); await render(true, 500); expect(host.querySelector<HTMLElement>("[data-agent-screen-stack-position]")!.hidden).toBe(true); document.body.focus(); await escape();
+    await render(false, 0); expect(host.querySelector<HTMLElement>("[data-agent-screen-stack-position]")!.getBoundingClientRect().height).toBe(0); document.body.focus(); await escape();
+    await render(false, 500); await click("Close"); expect(host.querySelector("article")).toBeNull(); document.body.focus(); await escape();
     await render(true, 500); await escape();
   } finally { await act(async () => root.unmount()); host.remove(); usePreviewSessionStack.setState({ shown: {}, hidden: {}, expanded: {} }); }
 });
