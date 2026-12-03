@@ -1,0 +1,144 @@
+//! The closed deserializer for peer UI panel frames (`PeerRpcBody::UiThreadPanel`) and the panel
+//! frame's thread id and machine, moved unchanged from goat2-host `ws/remote_panel/mod.rs` (PART_HOT Wave 0b).
+
+use goat2_contracts::{ClientFrame, MachineRef, ThreadId};
+use serde_json::Value;
+
+const ALLOWED_PANEL_TYPES: &[&str] = &[
+    "workspace_list_entries",
+    "workspace_read_file",
+    "workspace_write_file",
+    "workspace_git_status",
+    "workspace_search_entries",
+    "workspace_search_contents",
+    "terminal_open",
+    "terminal_open_tui",
+    "terminal_list",
+    "terminal_close",
+    "terminal_clear",
+    "terminal_restart",
+    "terminal_input",
+    "terminal_resize",
+    "vcs_diff",
+    "vcs_patch",
+    "list_refs",
+    "git_status",
+    "git_run_action",
+    "git_create_branch",
+    "git_checkout_branch",
+    "git_delete_branch",
+    "forge_providers",
+    "pull_request_list",
+    "pull_request_get",
+    "thread_pull_request",
+    "link_thread_pull_request",
+    "unlink_thread_pull_request",
+];
+
+/// Closed deserializer for `PeerRpcBody::UiThreadPanel`: accepts only thread-scoped panel frames
+/// and refuses any frame targeting a third host (`machine` must be absent on the owning host).
+pub fn deserialize_ui_thread_panel<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Box<ClientFrame>, D::Error> {
+    use serde::Deserialize;
+    use serde::de::Error;
+    let value = Value::deserialize(d)?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| D::Error::custom("expected UI panel frame"))?;
+    let kind = object
+        .get("type")
+        .and_then(Value::as_str)
+        .ok_or_else(|| D::Error::custom("missing UI panel frame type"))?;
+    if !ALLOWED_PANEL_TYPES.contains(&kind) {
+        return Err(D::Error::custom("unsupported UI panel frame"));
+    }
+    if object.contains_key("machine") {
+        return Err(D::Error::custom("peer panel frame must not carry machine"));
+    }
+    let frame: ClientFrame = serde_json::from_value(value).map_err(D::Error::custom)?;
+    if panel_thread_id(&frame).is_none() {
+        return Err(D::Error::custom("peer panel frame requires threadId"));
+    }
+    Ok(Box::new(frame))
+}
+
+pub fn panel_thread_id(frame: &ClientFrame) -> Option<&ThreadId> {
+    match frame {
+        ClientFrame::WorkspaceListEntries { thread_id, .. }
+        | ClientFrame::WorkspaceReadFile { thread_id, .. }
+        | ClientFrame::WorkspaceAssetUrl { thread_id, .. }
+        | ClientFrame::WorkspaceGitStatus { thread_id, .. }
+        | ClientFrame::WorkspaceSearchEntries { thread_id, .. }
+        | ClientFrame::WorkspaceSearchContents { thread_id, .. }
+        | ClientFrame::SubscribeWorkspace { thread_id, .. }
+        | ClientFrame::TerminalClose { thread_id, .. }
+        | ClientFrame::TerminalClear { thread_id, .. }
+        | ClientFrame::TerminalRestart { thread_id, .. }
+        | ClientFrame::SubscribeTerminal { thread_id, .. }
+        | ClientFrame::TerminalInput { thread_id, .. }
+        | ClientFrame::TerminalResize { thread_id, .. }
+        | ClientFrame::ListRefs { thread_id, .. }
+        | ClientFrame::GitStatus { thread_id, .. }
+        | ClientFrame::GitRunAction { thread_id, .. }
+        | ClientFrame::GitCreateBranch { thread_id, .. }
+        | ClientFrame::GitCheckoutBranch { thread_id, .. }
+        | ClientFrame::GitDeleteBranch { thread_id, .. }
+        | ClientFrame::ForgeProviders { thread_id, .. }
+        | ClientFrame::PullRequestList { thread_id, .. }
+        | ClientFrame::PullRequestGet { thread_id, .. }
+        | ClientFrame::SubscribePullRequest { thread_id, .. } => thread_id.as_ref(),
+        ClientFrame::WorkspaceWriteFile { thread_id, .. }
+        | ClientFrame::TerminalOpen { thread_id, .. }
+        | ClientFrame::TerminalOpenTui { thread_id, .. }
+        | ClientFrame::TerminalList { thread_id, .. }
+        | ClientFrame::VcsDiff { thread_id, .. }
+        | ClientFrame::VcsPatch { thread_id, .. }
+        | ClientFrame::ThreadPullRequest { thread_id, .. }
+        | ClientFrame::LinkThreadPullRequest { thread_id, .. }
+        | ClientFrame::UnlinkThreadPullRequest { thread_id, .. } => Some(thread_id),
+        _ => None,
+    }
+}
+
+pub fn panel_machine(frame: &ClientFrame) -> Option<&MachineRef> {
+    match frame {
+        ClientFrame::WorkspaceListEntries { machine, .. }
+        | ClientFrame::WorkspaceReadFile { machine, .. }
+        | ClientFrame::WorkspaceWriteFile { machine, .. }
+        | ClientFrame::WorkspaceAssetUrl { machine, .. }
+        | ClientFrame::WorkspaceGitStatus { machine, .. }
+        | ClientFrame::WorkspaceSearchEntries { machine, .. }
+        | ClientFrame::WorkspaceSearchContents { machine, .. }
+        | ClientFrame::SubscribeWorkspace { machine, .. }
+        | ClientFrame::TerminalOpen { machine, .. }
+        | ClientFrame::TerminalOpenTui { machine, .. }
+        | ClientFrame::TerminalList { machine, .. }
+        | ClientFrame::TerminalClose { machine, .. }
+        | ClientFrame::TerminalClear { machine, .. }
+        | ClientFrame::TerminalRestart { machine, .. }
+        | ClientFrame::SubscribeTerminal { machine, .. }
+        | ClientFrame::TerminalInput { machine, .. }
+        | ClientFrame::TerminalResize { machine, .. }
+        | ClientFrame::VcsDiff { machine, .. }
+        | ClientFrame::VcsPatch { machine, .. }
+        | ClientFrame::ListRefs { machine, .. }
+        | ClientFrame::GitStatus { machine, .. }
+        | ClientFrame::GitRunAction { machine, .. }
+        | ClientFrame::GitCreateBranch { machine, .. }
+        | ClientFrame::GitCheckoutBranch { machine, .. }
+        | ClientFrame::GitDeleteBranch { machine, .. }
+        | ClientFrame::ForgeProviders { machine, .. }
+        | ClientFrame::PullRequestList { machine, .. }
+        | ClientFrame::PullRequestGet { machine, .. }
+        | ClientFrame::ThreadPullRequest { machine, .. }
+        | ClientFrame::LinkThreadPullRequest { machine, .. }
+        | ClientFrame::UnlinkThreadPullRequest { machine, .. }
+        | ClientFrame::SubscribePullRequest { machine, .. } => machine.as_ref(),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[path = "remote_panel_tests.rs"]
+mod tests;
