@@ -15,6 +15,22 @@ test("OpenCode config content prefers launch environment, then inherited environ
   assert.equal(resolveOpenCodeConfigContent({ OPENCODE_CONFIG_CONTENT: "launch" }, { OPENCODE_CONFIG_CONTENT: "inherited" }), "launch");
   assert.equal(resolveOpenCodeConfigContent({}, { OPENCODE_CONFIG_CONTENT: "inherited" }), "inherited");
   assert.equal(resolveOpenCodeConfigContent(undefined, {}), "{}");
+  assert.deepEqual(
+    JSON.parse(resolveOpenCodeConfigContent(undefined, {}, ["/tmp/builtin-skills", "/tmp/extra-skills", "/tmp/builtin-skills"])),
+    { skills: { paths: ["/tmp/builtin-skills", "/tmp/extra-skills"] } },
+  );
+  assert.deepEqual(
+    JSON.parse(
+      resolveOpenCodeConfigContent(
+        { OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: "a/b", skills: { paths: ["/existing"], urls: ["https://example.invalid"] } }) },
+        {},
+        ["/existing", "/tmp/builtin-skills"],
+      ),
+    ),
+    { model: "a/b", skills: { paths: ["/existing", "/tmp/builtin-skills"], urls: ["https://example.invalid"] } },
+  );
+  // Malformed JSON base is left untouched rather than throwing.
+  assert.equal(resolveOpenCodeConfigContent({ OPENCODE_CONFIG_CONTENT: "not-json" }, {}, ["/tmp/builtin-skills"]), "not-json");
 });
 
 import { fileURLToPath } from "node:url";
@@ -87,7 +103,17 @@ test("OpenCode runtime owns and stops its server child", async () => {
   const saved = process.env.GOAT2_ENGINE_HELPER_SDK_OPENCODE;
   delete process.env.GOAT2_ENGINE_HELPER_SDK_OPENCODE;
   try {
-    const server = await startServer({} as never, process.cwd(), { binary: process.execPath, args: [fileURLToPath(new URL("./fakes/opencode-server.ts", import.meta.url))] });
+    const expectedConfig = JSON.stringify({ skills: { paths: ["/tmp/builtin-skills", "/tmp/extra-skills"] } });
+    const server = await startServer(
+      {} as never,
+      process.cwd(),
+      {
+        binary: process.execPath,
+        args: [fileURLToPath(new URL("./fakes/opencode-server.ts", import.meta.url))],
+        env: { GOAT_TEST_EXPECT_CONFIG_CONTENT: expectedConfig },
+      },
+      { skills: { skillDirs: ["/tmp/builtin-skills", "/tmp/extra-skills"] } },
+    );
     assert.equal(server.url, "http://127.0.0.1:12345");
     await server.close();
   } finally { process.env.GOAT2_ENGINE_HELPER_SDK_OPENCODE = saved; }

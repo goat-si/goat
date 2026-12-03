@@ -1,9 +1,16 @@
+import { writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 
 const portArg = process.argv.find((arg) => arg.startsWith("--port="));
 const argsValid = process.argv.includes("fixture-arg") && process.argv.includes("serve") && process.argv.includes("--hostname=127.0.0.1") && portArg;
 const password = process.env.OPENCODE_PASSWORD;
 if (!argsValid || !password || password === "old-v2" || process.env.OPENCODE_SERVER_PASSWORD !== undefined) process.exit(2);
+if (process.env.GOAT_TEST_ENV_OUT) {
+  writeFileSync(
+    process.env.GOAT_TEST_ENV_OUT,
+    JSON.stringify({ OPENCODE_CONFIG_CONTENT: process.env.OPENCODE_CONFIG_CONTENT ?? null }),
+  );
+}
 const expected = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`;
 const server = createServer((request, response) => {
   if (request.headers.authorization !== expected) { response.writeHead(401).end(); return; }

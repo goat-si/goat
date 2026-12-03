@@ -54,6 +54,25 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function validateInitializeSkills(skills: unknown): void {
+  if (skills === undefined || skills === null) return;
+  if (!isObject(skills)) {
+    throw new HelperError("bad_request", "initialize skills must be an object");
+  }
+  for (const arrayField of ["skillDirs", "builtInSkills"] as const) {
+    const value = skills[arrayField];
+    if (value !== undefined && (!Array.isArray(value) || !value.every((entry) => typeof entry === "string"))) {
+      throw new HelperError("bad_request", `initialize skills.${arrayField} must be an array of strings`);
+    }
+  }
+  for (const pathField of ["screenCodeSkillPath", "browserSkillPath", "computerUseSkillPath"] as const) {
+    const value = skills[pathField];
+    if (value !== undefined && value !== null && typeof value !== "string") {
+      throw new HelperError("bad_request", `initialize skills.${pathField} must be a string or null`);
+    }
+  }
+}
+
 function errorMessage(cause: unknown): string {
   if (cause instanceof Error) return cause.message;
   return typeof cause === "string" ? cause : "unknown error";
@@ -220,6 +239,7 @@ export function createServer(options: ServerOptions): HelperServer {
     starting = true;
     try {
       const [, module] = await loadEngine(params);
+      if (isObject(params)) validateInitializeSkills(params.skills);
       try {
         session = await module.start(params as unknown as InitializeParams, host);
       } catch (cause) {

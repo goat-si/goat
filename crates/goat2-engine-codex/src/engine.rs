@@ -905,8 +905,63 @@ fn filter_external_mcp_servers(
     (kept, skipped)
 }
 
-/// initialize, initialized, config/read (when external MCP servers are present), thread/start or
-/// thread/resume.
+/// Codex app-server v2 method that registers additional read-only skill root directories
+/// (`schema/codex-0.167.0/v2/SkillsExtraRootsSetParams.json`).
+const SKILLS_EXTRA_ROOTS_SET: &str = "skills/extraRoots/set";
+
+/// Bounded wait for `skills/extraRoots/set` during thread open so an older or stalled server can
+/// never block startup indefinitely.
+const SKILLS_EXTRA_ROOTS_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Collect deduplicated, existing, absolute skill root directories from `SessionSkills` for
+/// Codex's `skills/extraRoots/set` (`SkillsExtraRootsSetParams.extraRoots: AbsolutePathBuf[]`).
+///
+/// Codex's `readOnly` and `workspaceWrite` sandboxes already allow reading these paths; we
+/// deliberately never add skill directories to `writableRoots` so built-in and global skills stay
+/// read-only.
+fn collect_codex_skill_extra_roots(skills: &goat2_engine_api::SessionSkills) -> Vec<String> {
+    let mut roots: Vec<String> = Vec::new();
+    let mut canonical_roots: Vec<PathBuf> = Vec::new();
+    let mut push_dir = |dir: &std::path::Path, skip_if_covered: bool| {
+        if dir.as_os_str().is_empty() || !dir.is_dir() {
+            return;
+        }
+        let Ok(absolute) = std::path::absolute(dir) else {
+            return;
+        };
+        let canonical = std::fs::canonicalize(&absolute).unwrap_or_else(|_| absolute.clone());
+        let duplicate = if skip_if_covered {
+            canonical_roots
+                .iter()
+                .any(|existing| canonical == *existing || canonical.starts_with(existing))
+        } else {
+            canonical_roots.contains(&canonical)
+        };
+        if !duplicate {
+            roots.push(absolute.to_string_lossy().into_owned());
+            canonical_roots.push(canonical);
+        }
+    };
+    for dir in &skills.skill_dirs {
+        push_dir(dir, false);
+    }
+    for path in [
+        skills.screen_code_skill_path.as_deref(),
+        skills.browser_skill_path.as_deref(),
+        skills.computer_use_skill_path.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Some(parent) = path.parent() {
+            push_dir(parent, true);
+        }
+    }
+    roots
+}
+
+/// initialize, initialized, config/read (when external MCP servers are present),
+/// skills/extraRoots/set (when host skill directories are present), thread/start or thread/resume.
 async fn open_thread(
     conn: &Connection,
     options: &CodexEngineOptions,
@@ -961,6 +1016,45 @@ async fn open_thread(
         }
         kept
     };
+    let extra_skill_roots = collect_codex_skill_extra_roots(&spec.skills);
+    if !extra_skill_roots.is_empty() {
+        match tokio::time::timeout(
+            SKILLS_EXTRA_ROOTS_TIMEOUT,
+            conn.request_value(
+                SKILLS_EXTRA_ROOTS_SET,
+                &json!({ "extraRoots": extra_skill_roots }),
+            ),
+        )
+        .await
+        {
+            Ok(Ok(_)) => {}
+            Ok(Err(CallError::Rpc(_))) => {
+                // Older Codex versions may not implement `skills/extraRoots/set`; log a fixed
+                // non-path diagnostic and proceed with thread open.
+                if let Some(sink) = &options.diagnostics {
+                    let _ = sink(CodexDiagnostic {
+                        id: diagnostic_id(),
+                        thread_id: spec.thread_id.to_string(),
+                        what: "skills_config",
+                        text: "Codex skills/extraRoots/set skipped (not supported by this Codex version)"
+                            .to_string(),
+                    });
+                }
+            }
+            Err(_) => {
+                if let Some(sink) = &options.diagnostics {
+                    let _ = sink(CodexDiagnostic {
+                        id: diagnostic_id(),
+                        thread_id: spec.thread_id.to_string(),
+                        what: "skills_config",
+                        text: "Codex skills/extraRoots/set timed out; continuing thread open"
+                            .to_string(),
+                    });
+                }
+            }
+            Ok(Err(err)) => return Err((SKILLS_EXTRA_ROOTS_SET, err.to_string())),
+        }
+    }
     let thread = ThreadOptions {
         model: Some(spec.engine.model_selection.model.clone()),
         cwd: spec.engine.cwd.clone(),
@@ -4178,5 +4272,206 @@ mod external_mcp_tests {
             conn.close_input();
             server_task.await.unwrap();
         }
+    }
+
+    #[test]
+    fn collect_codex_skill_extra_roots_dedups_and_normalizes_paths() {
+        let root = std::env::temp_dir().join(format!("codex-skill-roots-{}", diagnostic_id()));
+        let builtin_dir = root.join("builtin-skills");
+        let sc_dir = builtin_dir.join("screen-code");
+        let extra_dir = root.join("user-skills");
+        let standalone_dir = root.join("standalone-cua");
+        let missing_dir = root.join("missing");
+        std::fs::create_dir_all(&sc_dir).unwrap();
+        std::fs::create_dir_all(&extra_dir).unwrap();
+        std::fs::create_dir_all(&standalone_dir).unwrap();
+        let sc_path = sc_dir.join("SKILL.md");
+        let cua_path = standalone_dir.join("SKILL.md");
+        std::fs::write(&sc_path, "# screen-code").unwrap();
+        std::fs::write(&cua_path, "# cua").unwrap();
+
+        let skills = goat2_engine_api::SessionSkills {
+            skill_dirs: vec![
+                PathBuf::new(),
+                builtin_dir.clone(),
+                missing_dir,
+                builtin_dir.clone(),
+                extra_dir.clone(),
+            ],
+            screen_code_skill_path: Some(sc_path),
+            computer_use_skill_path: Some(cua_path),
+            ..Default::default()
+        };
+
+        let roots = collect_codex_skill_extra_roots(&skills);
+        assert_eq!(
+            roots,
+            vec![
+                std::path::absolute(&builtin_dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+                std::path::absolute(&extra_dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+                std::path::absolute(&standalone_dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+            ]
+        );
+        assert!(roots.iter().all(|p| std::path::Path::new(p).is_absolute()));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    async fn run_open_thread_with_skill_roots_mock(
+        spec: SessionSpec,
+        extra_roots_reply: Result<Value, Value>,
+    ) -> Vec<Value> {
+        let (client_to_server, server_from_client) = tokio::io::duplex(64 * 1024);
+        let (server_to_client, client_from_server) = tokio::io::duplex(64 * 1024);
+        let (conn, _inbound) = Connection::start_with(
+            client_to_server,
+            client_from_server,
+            None,
+            TransportConfig::default(),
+        );
+        let server_task = tokio::spawn(async move {
+            let mut reader = BufReader::new(server_from_client).lines();
+            let mut writer = server_to_client;
+            let mut received = Vec::new();
+            while let Ok(Some(line)) = reader.next_line().await {
+                let frame: Value = serde_json::from_str(&line).expect("json frame");
+                let method = frame
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let id = frame.get("id").cloned();
+                received.push(frame);
+                let Some(id) = id else {
+                    continue;
+                };
+                let reply = match method.as_str() {
+                    "initialize" => json!({ "id": id, "result": { "userAgent": "codex-test" } }),
+                    "skills/extraRoots/set" => match &extra_roots_reply {
+                        Ok(result) => json!({ "id": id, "result": result }),
+                        Err(err) => json!({ "id": id, "error": err }),
+                    },
+                    "thread/start" | "thread/resume" => {
+                        let res = json!({
+                            "id": id,
+                            "result": { "thread": { "id": "codex-thr-1", "status": { "type": "idle" } } }
+                        });
+                        writer
+                            .write_all(format!("{res}\n").as_bytes())
+                            .await
+                            .unwrap();
+                        break;
+                    }
+                    other => panic!("unexpected method {other}"),
+                };
+                writer
+                    .write_all(format!("{reply}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+            received
+        });
+
+        let (thread_id, _, _) = open_thread(&conn, &CodexEngineOptions::default(), &spec)
+            .await
+            .expect("open_thread succeeds");
+        assert_eq!(thread_id, "codex-thr-1");
+        conn.close_input();
+        server_task.await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn open_thread_sends_skills_extra_roots_set_before_start_and_resume() {
+        let root = std::env::temp_dir().join(format!("codex-open-skills-{}", diagnostic_id()));
+        let builtin_dir = root.join("builtin-skills");
+        let sc_dir = builtin_dir.join("screen-code");
+        let refs_dir = sc_dir.join("references");
+        std::fs::create_dir_all(&refs_dir).unwrap();
+        std::fs::write(sc_dir.join("SKILL.md"), "# screen-code").unwrap();
+        std::fs::write(refs_dir.join("errors.md"), "# errors").unwrap();
+
+        let expected_root = std::path::absolute(&builtin_dir)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+
+        // 1. thread/start receives skills/extraRoots/set beforehand.
+        let mut start_spec = sample_spec(Vec::new(), None);
+        start_spec.skills.skill_dirs = vec![builtin_dir.clone()];
+        let start_frames = run_open_thread_with_skill_roots_mock(start_spec, Ok(json!({}))).await;
+        let start_methods: Vec<&str> = start_frames
+            .iter()
+            .filter_map(|f| f.get("method").and_then(Value::as_str))
+            .collect();
+        assert_eq!(
+            start_methods,
+            vec![
+                "initialize",
+                "initialized",
+                "skills/extraRoots/set",
+                "thread/start"
+            ]
+        );
+        assert_eq!(
+            start_frames[2]["params"]["extraRoots"],
+            json!([expected_root])
+        );
+
+        // 2. thread/resume receives skills/extraRoots/set beforehand as well.
+        let mut resume_spec = sample_spec(
+            Vec::new(),
+            Some(EngineRef {
+                driver: EngineDriver::Codex,
+                id: "codex-prev-1".into(),
+            }),
+        );
+        resume_spec.skills.skill_dirs = vec![builtin_dir.clone()];
+        let resume_frames = run_open_thread_with_skill_roots_mock(resume_spec, Ok(json!({}))).await;
+        let resume_methods: Vec<&str> = resume_frames
+            .iter()
+            .filter_map(|f| f.get("method").and_then(Value::as_str))
+            .collect();
+        assert_eq!(
+            resume_methods,
+            vec![
+                "initialize",
+                "initialized",
+                "skills/extraRoots/set",
+                "thread/resume"
+            ]
+        );
+
+        // 3. Older Codex returning Method not found (-32601) degrades gracefully.
+        let mut compat_spec = sample_spec(Vec::new(), None);
+        compat_spec.skills.skill_dirs = vec![builtin_dir.clone()];
+        let compat_frames = run_open_thread_with_skill_roots_mock(
+            compat_spec,
+            Err(json!({ "code": -32601, "message": "Method not found" })),
+        )
+        .await;
+        let compat_methods: Vec<&str> = compat_frames
+            .iter()
+            .filter_map(|f| f.get("method").and_then(Value::as_str))
+            .collect();
+        assert_eq!(
+            compat_methods,
+            vec![
+                "initialize",
+                "initialized",
+                "skills/extraRoots/set",
+                "thread/start"
+            ]
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

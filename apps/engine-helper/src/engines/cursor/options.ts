@@ -77,6 +77,8 @@ export function makeCursorAgentOptions(params: InitializeParams, apiKey?: string
     ...(apiKey === undefined ? {} : { apiKey }),
     ...(cursorSubagentsDisabled(params) ? { disallowedTools: ["task"] } : {}),
     local: {
+      // Do not pass params.skills.skillDirs into local.dirs: Cursor treats local.dirs as
+      // multi-root workspace folders (widening write scope) and does not scan <dataDir>/builtin-skills.
       cwd: params.cwd,
       autoReview,
       settingSources: runtimeMode === "full-access" && !sandboxEnabled && !autoReview

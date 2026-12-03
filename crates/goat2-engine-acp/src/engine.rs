@@ -641,6 +641,10 @@ struct Shared {
     /// reader serves beside the thread's folder (v1 `attachmentsDir`, AntigravityAdapterV2.ts:
     /// 154-155, held uploads only; GOAT 2's `blobs/` also holds message bodies and tool output).
     attachment_files: Mutex<Vec<PathBuf>>,
+    /// Host-resolved read-only skill root directories (e.g. `<dataDir>/builtin-skills`,
+    /// `<dataDir>/skills`, user skill roots) served through `fs/read_text_file` without relaxing
+    /// `RuntimePolicy.extra_roots` write confinement.
+    skill_read_roots: Vec<PathBuf>,
     shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
     /// Bumped when the agent advertises commands or config options (probes wait on it).
     advertised: watch::Sender<u64>,
@@ -1466,14 +1470,16 @@ impl Shared {
             "session/elicitation" | "_session/elicitation" => {
                 self.on_elicitation(params, responder, true)
             }
-            // v1 adapter.ts:5081-5087: the flavor's client file reader, with the thread's folder
-            // and this session's attachments.
+            // v1 adapter.ts:5081-5087: the flavor's client file reader, with the thread's folder,
+            // this session's attachments, and host-resolved read-only skill roots.
             "fs/read_text_file" => {
                 let cwd = self.policy.lock().expect("policy").cwd.clone();
                 let attachments = self.attachment_files.lock().expect("attachments").clone();
+                let readable_roots =
+                    readable_roots_for_client_read(&attachments, &self.skill_read_roots);
                 match self
                     .flavor
-                    .read_text_file(&params, cwd.as_deref(), &attachments)
+                    .read_text_file(&params, cwd.as_deref(), &readable_roots)
                 {
                     None => {
                         let _ = responder
@@ -4294,6 +4300,62 @@ fn with_acp_tool_fallback(
     (None, None)
 }
 
+/// Collect deduplicated, existing read-only skill directories from `SessionSkills` for ACP
+/// client filesystem reads (`fs/read_text_file`).
+///
+/// Includes `skills.skill_dirs` in order, plus parent directories of materialized built-in skill
+/// files (`screen_code_skill_path`, `browser_skill_path`, `computer_use_skill_path`) when not
+/// already covered by an earlier root.
+fn collect_skill_read_roots(skills: &goat2_engine_api::SessionSkills) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let mut canonical_roots: Vec<PathBuf> = Vec::new();
+    let mut push_dir = |dir: &std::path::Path, skip_if_covered: bool| {
+        if dir.as_os_str().is_empty() || !dir.is_dir() {
+            return;
+        }
+        let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let duplicate = if skip_if_covered {
+            canonical_roots
+                .iter()
+                .any(|existing| canonical == *existing || canonical.starts_with(existing))
+        } else {
+            canonical_roots.contains(&canonical)
+        };
+        if !duplicate {
+            roots.push(dir.to_path_buf());
+            canonical_roots.push(canonical);
+        }
+    };
+    for dir in &skills.skill_dirs {
+        push_dir(dir, false);
+    }
+    for path in [
+        skills.screen_code_skill_path.as_deref(),
+        skills.browser_skill_path.as_deref(),
+        skills.computer_use_skill_path.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Some(parent) = path.parent() {
+            push_dir(parent, true);
+        }
+    }
+    roots
+}
+
+/// Merge per-session readable attachment files with immutable read-only skill roots for
+/// `fs/read_text_file`.
+fn readable_roots_for_client_read(
+    attachments: &[PathBuf],
+    skill_read_roots: &[PathBuf],
+) -> Vec<PathBuf> {
+    let mut roots = Vec::with_capacity(attachments.len() + skill_read_roots.len());
+    roots.extend(attachments.iter().cloned());
+    roots.extend(skill_read_roots.iter().cloned());
+    roots
+}
+
 /// Merge the flavor's command with the host's `SessionSpec.launch` overrides.
 pub(crate) fn launch_for(
     flavor: &dyn AcpFlavor,
@@ -4991,6 +5053,7 @@ impl AcpEngineFactory {
                     },
                 )
             });
+        let skill_read_roots = collect_skill_read_roots(&spec.skills);
         let shared = Arc::new(Shared {
             flavor: Arc::clone(&flavor),
             provider_instance_id: spec.engine.provider_instance_id.to_string(),
@@ -5000,6 +5063,9 @@ impl AcpEngineFactory {
             policy: Mutex::new(RuntimePolicy {
                 runtime_mode: spec.engine.runtime_mode.clone(),
                 cwd: Some(spec.engine.cwd.clone()),
+                // Intentionally empty: `RuntimePolicy.extra_roots` governs write confinement in
+                // `AutoAcceptEdits` (`mutation_stays_in_workspace`). Host skill roots are strictly
+                // read-only and live in `Shared.skill_read_roots` for `fs/read_text_file` instead.
                 extra_roots: Vec::new(),
             }),
             session_id: OnceLock::new(),
@@ -5018,6 +5084,7 @@ impl AcpEngineFactory {
             timeouts: self.timeouts.clone(),
             resolver: self.resolver.clone(),
             attachment_files: Mutex::new(Vec::new()),
+            skill_read_roots,
             shutdown_tx: Mutex::new(None),
             advertised: watch::channel(0).0,
             mcp_over_acp: OnceLock::new(),
@@ -5998,6 +6065,128 @@ mod external_mcp_redaction_tests {
             Some("on")
         );
         assert!(!env.contains_key("GOAT_CUA_LEASE_AUTHORIZATION"));
+    }
+
+    #[test]
+    fn collect_skill_read_roots_dedups_and_covers_skill_paths() {
+        let root = std::env::temp_dir().join(format!("acp-skill-roots-{}", launch_nonce()));
+        let builtin_dir = root.join("builtin-skills");
+        let sc_dir = builtin_dir.join("screen-code");
+        let refs_dir = sc_dir.join("references");
+        let custom_dir = root.join("custom-browser");
+        let extra_dir = root.join("user-skills");
+        let missing_dir = root.join("does-not-exist");
+        std::fs::create_dir_all(&refs_dir).unwrap();
+        std::fs::create_dir_all(&custom_dir).unwrap();
+        std::fs::create_dir_all(&extra_dir).unwrap();
+        let sc_path = sc_dir.join("SKILL.md");
+        let browser_path = custom_dir.join("SKILL.md");
+        std::fs::write(&sc_path, "# screen-code").unwrap();
+        std::fs::write(&browser_path, "# browser").unwrap();
+
+        let skills = goat2_engine_api::SessionSkills {
+            skill_dirs: vec![
+                builtin_dir.clone(),
+                missing_dir,
+                builtin_dir.clone(),
+                extra_dir.clone(),
+            ],
+            screen_code_skill_path: Some(sc_path),
+            browser_skill_path: Some(browser_path),
+            ..Default::default()
+        };
+
+        let roots = collect_skill_read_roots(&skills);
+        // `sc_dir` is already covered by `builtin_dir`, while `custom_dir` is added because it
+        // was outside `skill_dirs`.
+        assert_eq!(roots, vec![builtin_dir, extra_dir, custom_dir]);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn acp_skill_read_roots_allow_builtin_reference_reads_and_keep_writes_confined() {
+        let root = std::env::temp_dir().join(format!("acp-skill-read-{}", launch_nonce()));
+        let ws = root.join("workspace");
+        let builtin_dir = root.join("data/builtin-skills");
+        let sc_dir = builtin_dir.join("screen-code");
+        let refs_dir = sc_dir.join("references");
+        let outside_dir = root.join("outside");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&refs_dir).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let skill_md = sc_dir.join("SKILL.md");
+        let errors_md = refs_dir.join("errors.md");
+        let secret_txt = outside_dir.join("secret.txt");
+        std::fs::write(&skill_md, "# screen-code\n").unwrap();
+        std::fs::write(&errors_md, "# errors\nrecoverable\n").unwrap();
+        std::fs::write(&secret_txt, "top-secret").unwrap();
+
+        let skills = goat2_engine_api::SessionSkills {
+            skill_dirs: vec![builtin_dir.clone()],
+            screen_code_skill_path: Some(skill_md.clone()),
+            ..Default::default()
+        };
+        let skill_read_roots = collect_skill_read_roots(&skills);
+        let readable_roots = readable_roots_for_client_read(&[], &skill_read_roots);
+
+        let flavor = crate::agents::antigravity::Antigravity::default();
+        let cwd_str = ws.to_string_lossy().into_owned();
+
+        // Reading `<dataDir>/builtin-skills/screen-code/references/errors.md` succeeds.
+        let read_ref = flavor
+            .read_text_file(
+                &json!({ "sessionId": "s1", "path": errors_md.to_string_lossy() }),
+                Some(&cwd_str),
+                &readable_roots,
+            )
+            .expect("antigravity serves fs/read_text_file");
+        assert_eq!(
+            read_ref.response.expect("reference file readable")["content"],
+            "# errors\nrecoverable\n"
+        );
+
+        // Reading outside `cwd` and `skill_read_roots` (including `../` traversal) is rejected.
+        let read_outside = flavor
+            .read_text_file(
+                &json!({ "sessionId": "s1", "path": secret_txt.to_string_lossy() }),
+                Some(&cwd_str),
+                &readable_roots,
+            )
+            .expect("antigravity serves fs/read_text_file");
+        assert!(read_outside.response.is_err(), "outside path must fail");
+
+        let traversal = builtin_dir.join("../../outside/secret.txt");
+        let read_traversal = flavor
+            .read_text_file(
+                &json!({ "sessionId": "s1", "path": traversal.to_string_lossy() }),
+                Some(&cwd_str),
+                &readable_roots,
+            )
+            .expect("antigravity serves fs/read_text_file");
+        assert!(
+            read_traversal.response.is_err(),
+            "path traversal out of skill root must fail"
+        );
+
+        // Write confinement stays intact: `AutoAcceptEdits` with empty `extra_roots` must NOT
+        // auto-allow edits to `<dataDir>/builtin-skills/screen-code/SKILL.md`.
+        let policy = RuntimePolicy {
+            runtime_mode: goat2_contracts::RuntimeMode::AutoAcceptEdits,
+            cwd: Some(cwd_str),
+            extra_roots: Vec::new(),
+        };
+        let edit_skill = json!({
+            "kind": "edit",
+            "rawInput": { "path": skill_md.to_string_lossy() }
+        });
+        assert_eq!(
+            crate::policy::permission_disposition(&policy, &edit_skill),
+            Disposition::Ask
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

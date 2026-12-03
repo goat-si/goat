@@ -4348,10 +4348,12 @@ impl Actor {
                             .built_in_skills
                             .iter()
                             .any(|s| s == "browser"),
+                        browser_skill_path: session_skills.browser_skill_path.clone(),
                         computer_use: session_skills
                             .built_in_skills
                             .iter()
                             .any(|s| s == "computer-use"),
+                        computer_use_skill_path: session_skills.computer_use_skill_path.clone(),
                         code_mode_listed,
                         code_mode_skill_path: session_skills.code_mode_skill_path.clone(),
                         memory_block,

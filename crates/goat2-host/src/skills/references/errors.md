@@ -1,0 +1,65 @@
+# Screen errors and receipts
+
+For each error follow its `nextStep`. Delivery below concerns the failing call; an earlier call in the same cell may have landed even when this call sent nothing. Check `effectStarted`, `nothingSent`, `safety`, and every receipt before deciding. Never replay input that may have landed; observe in a new cell. Reads (`observe`, `waitFor`, `read`, `fetch`, `status`, `logs`, `list*`, `discover`) change nothing: a cut or failed read keeps `effectStarted: false` and `possibleCommit: false`, and may simply be read again.
+
+## Error codes (`ScreenRunErrorCode`)
+
+- `invalid_argument`: invalid call, target shape, or options (for example an unknown option key, invalid modifier, or out-of-range `holdMs`/`amount`); nothing sent for preflight refusals; fix the argument and observe again.
+- `unsupported`: the target cannot perform the requested operation (for example, tabs refuse `holdMs` and `delivery_mode`, apps refuse `hover` and tab-only helpers, file inputs require `tab.upload()`, `<select>` controls require `tab.select()`, and occluded browser targets require dismissing or scrolling past the blocking layer first; preflight refusals send nothing); otherwise check `effectStarted` and the receipt and use a supported screen action after observing.
+- `unavailable`: surface or target is unavailable; check `effectStarted` and the receipt; if desktop input is busy or its lease cannot be checked, wait a moment and observe again before acting; otherwise observe again when available or ask the person.
+- `target_missing`: target, element, or window not found; check `effectStarted` and the receipt (a launch may have started); follow `nextStep`: for an app, call `screen.discover()` and rebind with `screen.app({ bundle_id, window_id })`; for a tab element, observe and use its current number, wait for it with `tab.waitFor({ target })`, or narrow the selector.
+- `target_ambiguous`: more than one target, process, window, or element matches; check `effectStarted` and the receipt; follow `nextStep`: for an app, call `screen.discover()` and rebind with `screen.app({ bundle_id, window_id })`; for a tab element, use its number from `tab.observe()` or a narrower selector.
+- `stale_reference`: observation, handle (`obs.ref(n)`), screenshot point, or target reference expired (or a handle was copied instead of passed directly as the target argument); usually nothing sent, though a launch that already went out keeps this code; check `effectStarted` and the receipt, then observe again; for an app target its `nextStep` names why (an earlier turn, another run, a control change, lost permission, a replaced window) and the exact `screen.app({ bundle_id, window_id })` call; rebind a stale tab with `screen.tab(...)` and observe; when the person took control, wait until they hand it back.
+- `blocked_url`: the person blocked this browser host for agents; a tab opened before a redirect reached the blocked host carries `effectStarted: true`; do not try another route to it, tell the person.
+- `browser_surface_required`: `screen.app()` input aimed at a browser's web page or address bar, or at an element GOAT could not place (`detail` is `web_content`, `address_bar`, or `unverified_target`); nothing sent; use `screen.tab()` or `screen.openTab({ url })` for web pages; for a browser's own native dialog or sheet, observe it again and act on its current rows.
+- `permission_denied`: authority or OS desktop permission refused (the desktop engine may also surface `computer_use_permission_declined` when the person declined computer use for the run); a refusal before dispatch sent nothing, while one seen after input went out keeps `effectStarted: true`; read the receipt, observe, and ask the person to grant the required permission.
+- `user_interacting`: the person is using the target; a refusal before dispatch sent nothing, while one seen after input went out keeps `effectStarted: true`; wait for the indicated delay, observe again, and never resend input that may have landed.
+- `screen_locked`: screen is locked; check `effectStarted` and the receipt, wait for the person to unlock it, then observe.
+- `user_intervened`: explicit takeover interrupted control; check `effectStarted` and the receipt; wait for the person, then observe again.
+- `stopped`: the person stopped computer use; check `effectStarted` and the receipt; stop computer use for this turn.
+- `stopped_by_person`: the person pressed Esc or used Stop while this call ran; an input already sent may have landed, so check `effectStarted` and the receipt; do not retry and do not continue computer use in this turn.
+- `deadline`: the call or cell ran out of time (the desktop engine may also surface `timeout`); check `effectStarted` and the receipt; observe again and never replay a possibly sent input.
+- `resource_exhausted`: a runtime resource was exhausted; check `effectStarted` and the receipt; observe again before running a smaller cell.
+- `runtime_unavailable`: the screen runtime could not start or is unavailable; check `effectStarted` and the receipt; stop and report the runtime problem.
+- `downstream_failure`: the target or its host failed; check `effectStarted` and the receipt; observe again before deciding what remains.
+- `unknown_outcome`: a dispatched operation's result is unknown (including when a follow-up step fails after an earlier dispatched call); for an input it may have landed, so observe again before sending anything again; for a read (`possibleCommit: false`) nothing changed and it may be read again.
+- `source_limit`: cell source exceeds its byte limit; nothing sent by that rejected cell; shorten the cell and observe again if needed.
+- `wall_limit`: cell wall-time limit reached; check `effectStarted` and the receipt; observe again before continuing.
+- `call_limit`: cell call budget exhausted; check `effectStarted` and the receipt; observe again in a shorter new cell.
+- `pending_limit`: too many simultaneous pending calls; nothing sent for the rejected call; await earlier calls and inspect their receipts before continuing.
+- `output_limit`: cell output exceeded its budget; check `effectStarted` and the receipt; observe again with less output.
+- `text_limit`: a call's arguments exceeded their byte budget; nothing sent for the rejected call; pass smaller arguments, such as shorter text across calls.
+- `tree_limit`: tree output exceeded its budget; check `effectStarted` and the receipt; observe again with a narrower read (`depth`, `within`, `query`, `interactiveOnly`, or `scope`).
+- `image_limit`: image budget exceeded; check `effectStarted` and the receipt; observe again without a screenshot when possible.
+- `live_children_limit`: too many live screen runtimes; nothing sent for the refused start; stop and report the resource limit.
+- `stale_run`: the call belongs to an expired run or turn; check `effectStarted` and the receipt; stop and bind again in the active turn.
+- `stale_target`: the binding belongs to an old target or turn; nothing sent for the refused call; rebind with `screen.app({ bundle_id, window_id })` or `screen.tab(...)` and observe again.
+- `paused`: control is paused; check `effectStarted` and the receipt; wait for the person, then observe again.
+- `private`: a private surface or field (password, OTP, payment, passkey, or private desktop surface) is unavailable; nothing sent for the refused call; ask the person to handle it.
+- `cleanup_failed`: cleanup could not finish; check `effectStarted` and the receipt; ask the person to inspect the affected target.
+- `context_reset`: not an error — a result's `truncated` list includes `context_reset` when the cell context was reset (a cut cell, or ten idle minutes) and saved declarations, bindings, `screen.state`, and `screen.values` were lost; bind again and observe again.
+- `not_run`: an earlier call failed and this call was not dispatched; nothing sent for this call; inspect the first failure and observe again in a new cell.
+
+A cell error may say `First failure: call N ... (nothing sent)` or `(may have landed)`. This identifies the first failed call, not proof that other calls did nothing. Read the journal and observe before replaying earlier input that may have landed.
+
+## Receipt categories
+
+- `confirmed`: proves an effect (or a complete read).
+- `unverifiable`: input was sent without proof of its effect (the usual success for desktop inputs); continue when safe, or observe when the next step depends on the result, and never resend blindly.
+- `suspected_noop`: input was sent, but no effect was seen; later inputs still run, so observe before retrying and never blindly resend.
+- `refused`: that call was not sent (`effectStarted: false`, `nothingSent: true`).
+- `unknown_outcome`: an input may have landed (for a read, only the result is unknown and `possibleCommit` is `false`).
+- `partial`: part of the operation may have landed; observe before sending the same uncertain input again.
+
+## Read evidence
+
+For app reads (`app.observe()`, `app.screenshot()`):
+- `read:completed` (`confirmed`): the read returned everything it asked for.
+- Otherwise the app read is `unverifiable` and names why:
+  - `read:cut`: cut by its tree budget or the driver's walk.
+  - `read:filtered`: filtered by the driver, so text under filtered elements was not searched.
+  - `read:incomplete_search`: a `query` could not search the whole tree.
+  - `read:degraded`: the accessibility read degraded.
+  - `read:image_omitted`: the screenshot was not returned.
+
+A read receipt never counts as a possible write (`possibleCommit: false`), and an incomplete read cannot prove that an omitted item is absent. A tab read is `confirmed` even when its tree is truncated, so for tabs inspect the observation's `truncated`, `omitted`, and `warnings` instead of relying on the receipt alone.

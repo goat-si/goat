@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { Schema } from "effect";
+import { resolveOpenCode2ConfigContent } from "../src/engines/opencode2/configContent.ts";
 import { startOpenCode2Runtime } from "../src/engines/opencode2/runtime.ts";
 import { reset, state } from "./fakes/opencode2-runtime.ts";
 
@@ -263,4 +268,82 @@ test("SSE keepalive bytes renew the OpenCode 2 silence deadline", async (t) => {
     t.mock.timers.tick(30_000); await new Promise<void>((resolve) => setImmediate(resolve)); assert.equal(settled, false);
     t.mock.timers.tick(15_000); await new Promise<void>((resolve) => setImmediate(resolve)); assert.equal(settled, true); await next;
   } finally { await runtime.close(); }
+});
+
+async function loadOpenCode2ConfigSchema(): Promise<Schema.Decoder<unknown, never>> {
+  const clientEntry = fileURLToPath(import.meta.resolve("@opencode/client"));
+  // @opencode/client lives at <pnpm-pkg>/node_modules/@opencode/client/dist/promise/index.js;
+  // its sibling @opencode/schema/dist/config.js defines Config.Info.
+  const schemaConfigUrl = pathToFileURL(
+    join(dirname(clientEntry), "..", "..", "..", "schema", "dist", "config.js"),
+  ).href;
+  const mod = (await import(schemaConfigUrl)) as { Config: { Info: Schema.Decoder<unknown, never> } };
+  return mod.Config.Info;
+}
+
+test("resolveOpenCode2ConfigContent emits v2 skills string[] that decodes with @opencode/schema Config.Info", async () => {
+  const configInfo = await loadOpenCode2ConfigSchema();
+  const decode = Schema.decodeUnknownSync(configInfo);
+
+  // Empty base -> writes v2 skills array (not v1 { paths: [...] }).
+  const fromEmpty = JSON.parse(
+    resolveOpenCode2ConfigContent(undefined, {}, ["/opt/builtin-skills/screen-code", " ", "/opt/builtin-skills/screen-code", "/opt/extra"]),
+  ) as unknown;
+  assert.deepEqual(fromEmpty, { skills: ["/opt/builtin-skills/screen-code", "/opt/extra"] });
+  decode(fromEmpty);
+
+  // OpenCode 1 shape is rejected by the bundled v2 schema.
+  assert.throws(() => decode({ skills: { paths: ["/opt/builtin-skills/screen-code"] } }));
+
+  // Merges and deduplicates existing v2 skills array while preserving unrelated keys.
+  const merged = JSON.parse(
+    resolveOpenCode2ConfigContent(
+      { OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: "openai/gpt-5", skills: ["/user/skills", "/opt/extra"] }) },
+      {},
+      ["/opt/extra", "/opt/builtin-skills/browser"],
+    ),
+  ) as unknown;
+  assert.deepEqual(merged, {
+    model: "openai/gpt-5",
+    skills: ["/user/skills", "/opt/extra", "/opt/builtin-skills/browser"],
+  });
+  decode(merged);
+
+  // Non-JSON or unexpected non-array skills base is left untouched.
+  assert.equal(resolveOpenCode2ConfigContent({ OPENCODE_CONFIG_CONTENT: "not-json" }, {}, ["/a"]), "not-json");
+  const legacyBase = JSON.stringify({ skills: { paths: ["/legacy"] } });
+  assert.equal(resolveOpenCode2ConfigContent({ OPENCODE_CONFIG_CONTENT: legacyBase }, {}, ["/a"]), legacyBase);
+});
+
+test("launchOwned passes OpenCode 2 v2 skills string[] in OPENCODE_CONFIG_CONTENT to the spawned child", async () => {
+  const configInfo = await loadOpenCode2ConfigSchema();
+  const decode = Schema.decodeUnknownSync(configInfo);
+  const script = fileURLToPath(new URL("./fakes/opencode2-child.ts", import.meta.url));
+  const dir = await mkdtemp(join(tmpdir(), "goat2-opencode2-env-"));
+  const envOut = join(dir, "env.json");
+  try {
+    const runtime = await startOpenCode2Runtime({
+      cwd: "/tmp",
+      launch: {
+        binary: process.execPath,
+        args: [script, "fixture-arg"],
+        env: {
+          GOAT_TEST_ENV_OUT: envOut,
+          OPENCODE_CONFIG_CONTENT: JSON.stringify({ skills: ["/user/skills"] }),
+        },
+      },
+      skillDirs: ["/opt/builtin-skills/screen-code", "/user/skills"],
+    });
+    try {
+      const captured = JSON.parse(await readFile(envOut, "utf8")) as { OPENCODE_CONFIG_CONTENT: string | null };
+      assert.ok(typeof captured.OPENCODE_CONFIG_CONTENT === "string");
+      const parsed = JSON.parse(captured.OPENCODE_CONFIG_CONTENT) as unknown;
+      assert.deepEqual(parsed, { skills: ["/user/skills", "/opt/builtin-skills/screen-code"] });
+      decode(parsed);
+    } finally {
+      await runtime.close();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
