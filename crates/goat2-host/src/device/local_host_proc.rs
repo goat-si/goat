@@ -3,12 +3,11 @@
 
 use std::net::TcpListener;
 use std::path::Path;
-use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 
 use super::{DeviceError, LOCAL_DEVICE_HOST_ID};
 
@@ -179,11 +178,11 @@ async fn pid_matches_entry_path(pid: u32, entry_path: &str) -> bool {
         let pid_str = pid.to_string();
         let output = tokio::time::timeout(
             Duration::from_secs(5),
-            Command::new("ps")
+            tokio::process::Command::new("ps")
                 .args(["-o", "command=", "-p", &pid_str])
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .stdin(Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .stdin(std::process::Stdio::null())
                 .kill_on_drop(true)
                 .output(),
         )

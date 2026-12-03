@@ -60,7 +60,7 @@ Rules: a crate depends only on lower layers; same-layer dependencies are listed 
 | T+8.5-10h | close | 1 | Drop unused deps, crate READMEs, full gate (Mac + Linux + Windows check), parity, `build-dev-app.sh --with-tests` | full |
 
 - Lane gate: fmt, `cargo check --workspace --all-targets --locked`, clippy `-D warnings` on the new crate and goat2-host, the new crate's tests plus the facade tests left for that module, layer check, `git diff -M90%` rename summary, test count unchanged (`-- --list` totals equal before and after). Light review once (same reviewer for follow-ups).
-- Train gate: `lane-merge --full-tests` on Mac (`RUST_TEST_THREADS=4`), Linux `cargo build -p goat2-screen-cell && cargo test -p goat2-host`, parity.
+- Train gate: `lane-merge --full-tests` on Mac (`RUST_TEST_THREADS=4`), Linux `cargo build -p goat2-screen-cell && cargo test -p 'goat2-host*'` (goat2-host and every goat2-host-* crate), parity.
 - Behavior changes are out of scope. A lane that needs one stops and reports.
 - If late, drop in this order: terminal, search, gateway, projects, forge, memory. Must land: 0a, 0b, secrets, screen, cua, engines, worktree, assets (about 170k lines).
 - Not tonight: core/ws/mcp/cli/service split and host-ports (next session, design review), moving the existing 16 crates, extracting bot/control/thread_actions/pen/scheduled_tasks, single integration-test binary, AGENTS.md rewrite (separate docs lane).

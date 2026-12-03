@@ -334,7 +334,7 @@ Per lane: the rename and moved-block diffs (§3 rule 4); equal test counts (§3 
 tests left for it; `goat2-parity` green; `cargo check -p goat2-host --tests` (the 87 integration test files still compile
 against `goat2_host::*`); `mcp/tests/registry_contract.rs` unchanged and green for W2-catalog, W2-ports and W2-mcp; the
 glob-removal check (§3 rule 3) for W2-ws and W2-mcp; the BuildInfo tests and the stamped-build check (§3 rule 6). Trains as
-in PART_HOT §5: `lane-merge --full-tests` on a Mac with `RUST_TEST_THREADS=4`, Linux `cargo test -p goat2-host`, parity.
+in PART_HOT §5: `lane-merge --full-tests` on a Mac with `RUST_TEST_THREADS=4`, Linux `cargo test -p 'goat2-host*'` (goat2-host and every goat2-host-* crate), parity.
 
 Review (AGENTS.md "Review rules"): one independent review for W2-boot (`PeerAccess` is the mesh authorization gate),
 W2-service (process control), W2-mesh (remote update authorization), W2-ports (keyed MCP records, plan-mode refusals, the
