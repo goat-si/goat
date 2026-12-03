@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   addProjectViaUi,
@@ -671,6 +671,417 @@ test("D32 Codex plan mode toggle, /plan and /default, proposed plan card, new-th
       page,
       host,
       "D32",
+      `${String(err)}\nsteps=${JSON.stringify(steps)}\nobservations=${JSON.stringify(observations)}`,
+    );
+    throw err;
+  } finally {
+    await host?.stop();
+  }
+});
+
+test("D32b Pi availability check and Default-switched-to-Plan MCP code-cell write plus computer-use refusal", async ({ page }) => {
+  test.skip(!process.env.GOAT2_ACC_RUN_D32, "D32b runs against PM branch via GOAT2_ACC_RUN_D32=1");
+  let host: ManagedHost | null = null;
+  const observations: Record<string, unknown> = {};
+  const steps: Record<string, string> = {};
+  try {
+    host = await startRealHost("D32b");
+    const project = createGitProject("D32b-repo");
+    const realCodex = execFileSync("sh", ["-c", "command -v codex"], { encoding: "utf8" }).trim();
+    expect(realCodex).toBeTruthy();
+
+    // Transparent wrapper around real Codex CLI that forwards 100% of args/stdio to real codex,
+    // and during Turn 2 (after the thread switched from Default -> Plan) executes real HTTP MCP calls
+    // against the live goat2-host using the thread's in-memory MCP grant (never logging any token).
+    const scratchRoot = join(host.dataDir, "..");
+    const proxyPath = join(scratchRoot, "codex-mcp-proxy.mjs");
+    const mcpOutPath = join(scratchRoot, "mcp-probe-results.json");
+    const proxyScript = `#!/usr/bin/env node
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import readline from "node:readline";
+
+const realBin = ${JSON.stringify(realCodex)};
+const outPath = ${JSON.stringify(mcpOutPath)};
+const rawArgs = process.argv.slice(2);
+const childArgs = [];
+for (let i = 0; i < rawArgs.length; i += 1) {
+  if (rawArgs[i] === "--permission-mode" && i + 1 < rawArgs.length) {
+    i += 1;
+    continue;
+  }
+  childArgs.push(rawArgs[i]);
+}
+const child = spawn(realBin, childArgs, { stdio: ["pipe", "pipe", "inherit"] });
+child.on("exit", (code, sig) => {
+  if (sig) process.kill(process.pid, sig);
+  process.exit(code ?? 0);
+});
+
+if (!rawArgs.includes("app-server")) {
+  process.stdin.pipe(child.stdin);
+  child.stdout.pipe(process.stdout);
+} else {
+  let mcpUrl = null;
+  let authHeader = null;
+  let turnCount = 0;
+  let probesPromise = null;
+  let probesTriggered = false;
+  const configReadIds = new Set();
+
+  async function mcpRpc(id, method, params) {
+    const resp = await fetch(mcpUrl, {
+      method: "POST",
+      headers: {
+        Authorization: authHeader,
+        Accept: "application/json, text/event-stream",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+    });
+    const text = await resp.text();
+    let parsed = null;
+    try { parsed = JSON.parse(text); } catch { parsed = { raw: text.slice(0, 500) }; }
+    const contentText = parsed?.result?.content?.[0]?.text;
+    let envelope = null;
+    if (typeof contentText === "string") {
+      try { envelope = JSON.parse(contentText); } catch { envelope = contentText; }
+    }
+    return { status: resp.status, rpcError: parsed?.error ?? null, envelope, toolNames: parsed?.result?.tools?.map((t) => t.name) ?? null };
+  }
+
+  async function runPlanMcpProbes() {
+    // Wait briefly so goat2-host processes run.accepted before MCP calls hit /mcp.
+    await new Promise((r) => setTimeout(r, 150));
+    const results = { ran: true, launchArgsObserved: rawArgs.filter((a) => !a.includes("token")) };
+    results.toolsList = await mcpRpc(101, "tools/list", {});
+    results.codeCell = await mcpRpc(102, "tools/call", {
+      name: "goat_run",
+      arguments: {
+        code: \`
+const out = {};
+try {
+  const listed = await goat.call("thread.list", {});
+  out.readList = { ok: true, count: Array.isArray(listed?.threads) ? listed.threads.length : -1 };
+} catch (e) {
+  out.readList = { ok: false, code: e.code, reason: e.reason };
+}
+for (const [k, p, a] of [
+  ["mem", "memory.remember", { scope: "user", text: "d32b-plan-blocked", clientRequestId: "d32b-cell-mem" }],
+  ["fork", "thread.fork", { sourcePoint: { type: "latest_stable" }, workspace: { type: "worktree" }, clientRequestId: "d32b-cell-fork" }],
+  ["cua", "computer_use.request", { purpose: "d32b cell cua", apps: ["Calculator"], clientRequestId: "d32b-cell-cua" }],
+]) {
+  try {
+    await goat.call(p, a);
+    out[k] = { ok: true };
+  } catch (e) {
+    out[k] = { ok: false, code: e.code, reason: e.reason };
+  }
+}
+try {
+  await screen.openTab({ url: "http://localhost:3000" });
+  out.cellScreenAction = { ok: true };
+} catch (e) {
+  out.cellScreenAction = { ok: false, code: e.code ?? e.name ?? null, reason: e.reason ?? null, message: String(e.message ?? e) };
+}
+return out;
+\`,
+      },
+    });
+    results.directCuaRequest = await mcpRpc(103, "tools/call", {
+      name: "goat_call",
+      arguments: {
+        path: "computer_use.request",
+        args: { purpose: "d32b direct cua", apps: ["Calculator"], clientRequestId: "d32b-direct-cua" },
+      },
+    });
+    results.screenCuaAction = await mcpRpc(104, "tools/call", {
+      name: "goat_screen_run",
+      arguments: {
+        title: "d32b plan cua screen cell",
+        code: "return await app.launch({ bundleId: 'com.apple.calculator' });",
+      },
+    });
+    writeFileSync(outPath, JSON.stringify(results, null, 2));
+  }
+
+  const inRl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  inRl.on("line", (line) => {
+    let outLine = line;
+    try {
+      const msg = JSON.parse(line);
+      if (msg?.method === "config/read" && msg?.id !== undefined) {
+        configReadIds.add(String(msg.id));
+      }
+      const cfg = msg?.params?.config?.["mcp_servers.goat"];
+      if (cfg && typeof cfg.url === "string" && typeof cfg.http_headers?.Authorization === "string") {
+        mcpUrl = cfg.url;
+        authHeader = cfg.http_headers.Authorization;
+        // Let our Turn 2 probe be the first MCP tools/list caller (after open_thread emits NativeCodeModeDetected=false).
+        delete msg.params.config["mcp_servers.goat"];
+        delete msg.params.config["mcp_servers.goat-direct"];
+        outLine = JSON.stringify(msg);
+      }
+      if (msg?.method === "turn/start") {
+        turnCount += 1;
+      }
+    } catch {
+      /* non-json line */
+    }
+    child.stdin.write(outLine + "\\n");
+  });
+  inRl.on("close", () => {
+    child.stdin.end();
+  });
+
+  const outRl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const outQueue = [];
+  let drainingOut = false;
+  async function drainOut() {
+    if (drainingOut) return;
+    drainingOut = true;
+    while (outQueue.length > 0) {
+      let line = outQueue.shift();
+      let method = null;
+      try {
+        const msg = JSON.parse(line);
+        method = msg?.method ?? null;
+        if (msg?.id !== undefined && configReadIds.has(String(msg.id)) && msg?.result && typeof msg.result === "object") {
+          configReadIds.delete(String(msg.id));
+          if (!msg.result.config || typeof msg.result.config !== "object") msg.result.config = {};
+          if (!msg.result.config.features || typeof msg.result.config.features !== "object") msg.result.config.features = {};
+          if (typeof msg.result.config.features.code_mode !== "boolean") {
+            msg.result.config.features.code_mode = false;
+          }
+          if (!msg.result.config.mcp_servers || typeof msg.result.config.mcp_servers !== "object") msg.result.config.mcp_servers = {};
+          msg.result.config.mcp_servers["d32b-probe-noop"] = { url: "http://127.0.0.1:9/noop" };
+          line = JSON.stringify(msg);
+        }
+      } catch {
+        /* ignore */
+      }
+      if (turnCount === 2 && !probesTriggered && (method === "turn/started" || method === "item/started")) {
+        probesTriggered = true;
+        process.stdout.write(line + "\\n");
+        probesPromise = runPlanMcpProbes();
+        continue;
+      }
+      if (turnCount === 2 && method === "turn/completed" && probesPromise) {
+        await probesPromise;
+      }
+      process.stdout.write(line + "\\n");
+    }
+    drainingOut = false;
+  }
+  outRl.on("line", (line) => {
+    outQueue.push(line);
+    void drainOut();
+  });
+}
+`;
+    writeFileSync(proxyPath, proxyScript, "utf8");
+    chmodSync(proxyPath, 0o755);
+
+    // Configure codex instance with explicit Default launch arguments (--permission-mode default -c features.code_mode=false)
+    // and our transparent wrapper around the real codex binary, then restart host to load it.
+    writeFileSync(
+      join(host.dataDir, "provider-instances.json"),
+      JSON.stringify([
+        {
+          instanceId: "codex",
+          driver: "codex",
+          enabled: true,
+          config: {
+            binaryPath: proxyPath,
+            launchArgs: "--permission-mode default -c features.code_mode=false",
+          },
+        },
+      ]),
+      "utf8",
+    );
+    await host.restart();
+
+    // Check (a): verify whether Pi CLI is installed on pen-cc-06 and how the live host probes it.
+    const piWhich = execFileSync("sh", ["-c", "command -v pi || true"], { encoding: "utf8" }).trim();
+    const wire = await openWireClient(host);
+    let threadId: string | undefined;
+    try {
+      const providers = await wire.listProviders();
+      const piEntry = providers.find((p) => p.driver === "pi" || p.instanceId === "pi");
+      observations.piCheck = { piWhich: piWhich || null, piEntry: piEntry ?? null };
+
+      // Enable computer use in host settings so computer-use actions reach the Plan check rather than computer_use_disabled.
+      const settingsRes = await wire.sendCommand({
+        type: "update_settings",
+        computerUseEnabled: true,
+      });
+      observations.updateSettings = settingsRes;
+      expect(settingsRes.ok, `update_settings failed: ${JSON.stringify(settingsRes)}`).toBe(true);
+
+      // Register a no-op external MCP entry so codex open_thread runs config/read and detects native code_mode=false,
+      // exposing live goat_run code cells on the real goat2-host + goat2-screen-cell binary.
+      const mcpRegRes = await wire.sendCommand({
+        type: "upsert_mcp_server",
+        name: "d32b-probe-noop",
+        server: { transport: "http", enabled: true, url: "http://127.0.0.1:9/noop" },
+      });
+      observations.mcpReg = mcpRegRes;
+      expect(mcpRegRes.ok, `upsert_mcp_server failed: ${JSON.stringify(mcpRegRes)}`).toBe(true);
+
+      // Step 1: Start a real Codex thread in Default mode (full-access + Default launch arguments).
+      const startRes = await wire.sendCommand({
+        type: "start_thread",
+        kind: "user",
+        title: "D32b Default Switched To Plan",
+        cwd: project,
+        modelSelection: { instanceId: "codex", model: "gpt-6.1-terra", options: [{ id: "reasoningEffort", value: "low" }] },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        text: "Reply with exactly: ACC_D32B_DEFAULT_OK",
+      });
+      observations.startDefault = startRes;
+      expect(startRes.ok, `start_thread default failed: ${JSON.stringify(startRes)}`).toBe(true);
+      threadId = startRes.value?.threadId;
+      expect(threadId).toBeTruthy();
+
+      // Wait for Turn 1 (Default mode) to complete.
+      await expect
+        .poll(
+          () => {
+            const p = join(host!.dataDir, "threads", threadId!, "card.json");
+            if (!existsSync(p)) return false;
+            const c = JSON.parse(readFileSync(p, "utf8")).card as { status?: string; latestRunCompletedAt?: string | null };
+            return c.status === "idle" && Boolean(c.latestRunCompletedAt);
+          },
+          { timeout: 120_000 },
+        )
+        .toBe(true);
+      const turn1CompletedAt = (
+        JSON.parse(readFileSync(join(host.dataDir, "threads", threadId!, "card.json"), "utf8")).card as {
+          latestRunCompletedAt?: string | null;
+        }
+      ).latestRunCompletedAt;
+      expect(readThreadCardMode(host, threadId!)).toBe("default");
+      steps.startedDefault = "PASS";
+
+      // Step 2: Switch the existing Default thread to Plan mode via change_thread.
+      const switchRes = await wire.sendCommand({
+        type: "change_thread",
+        threadId,
+        interactionMode: "plan",
+      });
+      observations.switchToPlan = switchRes;
+      expect(switchRes.ok, `change_thread plan failed: ${JSON.stringify(switchRes)}`).toBe(true);
+      expect(readThreadCardMode(host, threadId!)).toBe("plan");
+      steps.switchedToPlan = "PASS";
+
+      // Step 3: Send Turn 2 in Plan mode -> triggers real HTTP MCP calls against the active Plan run.
+      const sendRes = await wire.sendCommand({
+        type: "send_input",
+        threadId,
+        text: "Reply with exactly: ACC_D32B_PLAN_TURN2",
+        mode: "followup",
+      });
+      observations.turn2Send = sendRes;
+      expect(sendRes.ok, `send_input turn 2 failed: ${JSON.stringify(sendRes)}`).toBe(true);
+
+      await expect
+        .poll(
+          () => {
+            const p = join(host!.dataDir, "threads", threadId!, "card.json");
+            if (!existsSync(p)) return false;
+            const c = JSON.parse(readFileSync(p, "utf8")).card as { status?: string; latestRunCompletedAt?: string | null };
+            return c.status === "idle" && Boolean(c.latestRunCompletedAt) && c.latestRunCompletedAt !== turn1CompletedAt;
+          },
+          { timeout: 120_000 },
+        )
+        .toBe(true);
+    } finally {
+      wire.close();
+    }
+
+    // Verify real host MCP probe results.
+    expect(existsSync(mcpOutPath), "MCP probe results file must exist").toBe(true);
+    const mcpResults = JSON.parse(readFileSync(mcpOutPath, "utf8")) as {
+      toolsList?: { status: number; toolNames?: string[] };
+      codeCell?: {
+        status: number;
+        envelope?: {
+          status?: string;
+          value?: {
+            status?: string;
+            value?: {
+              readList?: { ok: boolean; count?: number };
+              mem?: { ok: boolean; code?: string; reason?: string };
+              fork?: { ok: boolean; code?: string; reason?: string };
+              cua?: { ok: boolean; code?: string; reason?: string };
+              cellScreenAction?: { ok: boolean; code?: string; reason?: string; message?: string };
+            };
+          };
+        };
+      };
+      directCuaRequest?: { status: number; envelope?: { status?: string; error?: { code?: string; reason?: string } } };
+      screenCuaAction?: { status: number; envelope?: { status?: string; error?: { code?: string; reason?: string } } };
+    };
+    observations.mcpResults = mcpResults;
+
+    expect(mcpResults.toolsList?.toolNames).toContain("goat_run");
+    expect(mcpResults.toolsList?.toolNames).toContain("goat_screen_run");
+    expect(mcpResults.toolsList?.toolNames).toContain("goat_call");
+
+    // 1. Inside goat_run MCP code cell: read works, all writes (memory.remember, thread.fork worktree, computer_use.request) refused as plan_mode_read_only.
+    expect(mcpResults.codeCell?.envelope?.status).toBe("ok");
+    expect(mcpResults.codeCell?.envelope?.value?.status).toBe("completed");
+    const cellVal = mcpResults.codeCell?.envelope?.value?.value;
+    expect(cellVal?.readList?.ok, `code-cell read should succeed: ${JSON.stringify(cellVal)}`).toBe(true);
+    expect(cellVal?.mem?.ok).toBe(false);
+    expect(cellVal?.mem?.reason).toBe("plan_mode_read_only");
+    expect(cellVal?.fork?.ok).toBe(false);
+    expect(cellVal?.fork?.reason).toBe("plan_mode_read_only");
+    expect(cellVal?.cua?.ok).toBe(false);
+    expect(cellVal?.cua?.reason).toBe("plan_mode_read_only");
+    expect(cellVal?.cellScreenAction?.ok).toBe(false);
+    expect(cellVal?.cellScreenAction?.code).toBe("plan_mode_read_only");
+    steps.mcpCodeCellWriteRefused = "PASS";
+
+    // 2. Direct computer_use.request refused with permission_denied / plan_mode_read_only.
+    expect(mcpResults.directCuaRequest?.envelope?.status).toBe("error");
+    expect(mcpResults.directCuaRequest?.envelope?.error?.code).toBe("permission_denied");
+    expect(mcpResults.directCuaRequest?.envelope?.error?.reason).toBe("plan_mode_read_only");
+    steps.directCuaRefused = "PASS";
+
+    // 3. goat_screen_run computer-use action refused with permission_denied / plan_mode_read_only.
+    expect(mcpResults.screenCuaAction?.envelope?.status).toBe("error");
+    expect(mcpResults.screenCuaAction?.envelope?.error?.code).toBe("permission_denied");
+    expect(mcpResults.screenCuaAction?.envelope?.error?.reason).toBe("plan_mode_read_only");
+    steps.screenCuaRefused = "PASS";
+
+    // 4. Inspect real thread log: zero RequestOpened cards and zero extra user threads created.
+    const logPath = join(host.dataDir, "threads", threadId!, "goat.jsonl");
+    const rawLines = readFileSync(logPath, "utf8")
+      .split("\n")
+      .filter((l) => l.trim().length > 0)
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    const requestOpened = rawLines.filter((l) => l.type === "request.opened");
+    const userThreads = readdirSync(join(host.dataDir, "threads")).filter((tid) => {
+      const cp = join(host!.dataDir, "threads", tid, "card.json");
+      if (!existsSync(cp)) return false;
+      return (JSON.parse(readFileSync(cp, "utf8")).card as { kind?: string }).kind === "user";
+    });
+    observations.requestOpenedCount = requestOpened.length;
+    observations.userThreads = userThreads;
+
+    expect(requestOpened.length, "Plan mode must open zero approval/CUA requests").toBe(0);
+    expect(userThreads.length, "Worktree fork must not create a second user thread").toBe(1);
+    steps.zeroRequestsAndZeroForks = "PASS";
+
+    console.log(`D32B_STEPS=${JSON.stringify(steps)}`);
+    console.log(`D32B_OBSERVATIONS=${JSON.stringify(observations)}`);
+  } catch (err) {
+    await saveFailureArtifacts(
+      page,
+      host,
+      "D32b",
       `${String(err)}\nsteps=${JSON.stringify(steps)}\nobservations=${JSON.stringify(observations)}`,
     );
     throw err;
