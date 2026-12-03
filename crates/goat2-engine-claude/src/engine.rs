@@ -4734,6 +4734,7 @@ for line in sys.stdin:
             .session
             .start_turn(
                 vec![EngineInput {
+                    authored_text: None,
                     input_id: InputId::from("in-1"),
                     text: "ping".into(),
                     attachments: Vec::new(),
@@ -5194,6 +5195,7 @@ for line in sys.stdin:
             .session
             .start_turn(
                 vec![EngineInput {
+                    authored_text: None,
                     input_id: InputId::from("in-live"),
                     text: "ping".into(),
                     attachments: Vec::new(),

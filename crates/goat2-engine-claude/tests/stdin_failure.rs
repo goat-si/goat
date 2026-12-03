@@ -13,6 +13,7 @@ const MODEL: &str = "claude-sonnet-5-5";
 
 fn input(text: &str) -> Vec<EngineInput> {
     vec![EngineInput {
+        authored_text: None,
         input_id: goat2_contracts::InputId::from("input-1"),
         text: text.to_string(),
         attachments: Vec::new(),

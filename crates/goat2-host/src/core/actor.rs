@@ -57,6 +57,12 @@ fn is_trusted_context_input(q: &QueuedInput) -> bool {
         || matches!(q.created_by, Some(goat2_contracts::Actor::Agent))
 }
 
+fn capture_authored_text(batch: &[QueuedInput], inputs: &mut [crate::engine::EngineInput]) {
+    for (queued, input) in batch.iter().zip(inputs.iter_mut()) {
+        input.authored_text = is_trusted_context_input(queued).then(|| queued.text.clone());
+    }
+}
+
 fn ensure_compact_output_writable(meta: &mut goat2_contracts::CompactToolOutput) {
     goat2_contracts::tool_output_meta::fit_compact_tool_output(meta);
 }
@@ -836,6 +842,7 @@ fn portable_fork_input(
     let text = super::fork::history::portable_context(store, lineage, &lines, None)
         .map_err(|err| err.message.clone())?;
     Ok(Some(crate::engine::EngineInput {
+        authored_text: None,
         input_id: InputId::new(new_id("fork_context")),
         text,
         attachments: Vec::new(),
@@ -4824,6 +4831,9 @@ impl Actor {
         if batch.is_empty() || inputs.is_empty() {
             return;
         }
+        // Capture the trusted original before skill bodies, sender notes, screen context, or
+        // side-chat/fork material can be interpreted as part of the author's message.
+        capture_authored_text(batch, inputs);
         let settings = self.host.inner.settings.get();
         let skills = self.host.inner.skills.clone();
         let data_dir = self.host.inner.opts.data_dir.clone();
@@ -8541,6 +8551,66 @@ fn resend_blocked_in(fold: &goat2_contracts::Fold) -> bool {
             .open_requests
             .iter()
             .any(|r| r.kind == RequestKind::Resend)
+}
+
+#[cfg(test)]
+mod authored_input_tests {
+    use super::*;
+
+    fn queued(source: InputSource, text: &str) -> QueuedInput {
+        QueuedInput {
+            input_id: "input".into(),
+            text: text.into(),
+            mode: InputMode::Followup,
+            source,
+            attachments: vec![],
+            context_records: vec![],
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: None,
+        }
+    }
+
+    #[test]
+    fn authored_text_excludes_reference_context_and_untrusted_inputs() {
+        let user = queued(InputSource::User, "Question $chosen");
+        let system = queued(InputSource::System, "Wake $untrusted");
+        let child = queued(
+            InputSource::Child {
+                thread_id: "child".into(),
+            },
+            "Report $child",
+        );
+        let mut inputs = vec![
+            crate::engine::EngineInput {
+                input_id: "a".into(),
+                text: "<parent_thread>$reference</parent_thread>\nQuestion $chosen".into(),
+                authored_text: None,
+                attachments: vec![],
+            },
+            crate::engine::EngineInput {
+                input_id: "b".into(),
+                text: "Wake $untrusted".into(),
+                authored_text: Some("stale".into()),
+                attachments: vec![],
+            },
+            crate::engine::EngineInput {
+                input_id: "c".into(),
+                text: "Report $child".into(),
+                authored_text: Some("stale".into()),
+                attachments: vec![],
+            },
+        ];
+        capture_authored_text(&[user, system, child], &mut inputs);
+        assert_eq!(inputs[0].authored_text.as_deref(), Some("Question $chosen"));
+        assert_eq!(inputs[1].authored_text, None);
+        assert_eq!(inputs[2].authored_text, None);
+        // Subsequent injected or appended content cannot change the captured original.
+        inputs[0]
+            .text
+            .push_str("\n<goat_skill>$injected</goat_skill>");
+        assert_eq!(inputs[0].authored_text.as_deref(), Some("Question $chosen"));
+    }
 }
 
 #[cfg(test)]

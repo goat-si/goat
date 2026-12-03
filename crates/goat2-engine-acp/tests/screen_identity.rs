@@ -161,6 +161,7 @@ async fn run(
         .session
         .start_turn(
             vec![EngineInput {
+                authored_text: None,
                 input_id: "i".into(),
                 text: "go".into(),
                 attachments: vec![],
@@ -434,6 +435,7 @@ async fn run_permission_choice(
         .session
         .start_turn(
             vec![EngineInput {
+                authored_text: None,
                 input_id: "i".into(),
                 text: "go".into(),
                 attachments: vec![],

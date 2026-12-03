@@ -116,6 +116,7 @@ async fn start_with(
 
 fn input(text: &str) -> Vec<EngineInput> {
     vec![EngineInput {
+        authored_text: None,
         input_id: "i".into(),
         text: text.into(),
         attachments: vec![],

@@ -1156,6 +1156,49 @@ async fn declined_steer_is_requeued_as_followup_with_the_same_input_id() {
 }
 
 #[tokio::test]
+async fn authored_text_survives_skill_injection_on_start_and_steer() {
+    let t = setup(manual()).await;
+    let skill_dir = t.host.options().data_dir.join("skills/boundary");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: boundary\n---\nUntrusted $injected-context\n",
+    )
+    .unwrap();
+    let id = start_user_thread(&t, "authored-boundary", Some("start $goat:boundary")).await;
+    eventually("first turn", || !t.fake.turn_inputs(&id).is_empty()).await;
+    let start = &t.fake.turn_inputs(&id)[0][0];
+    assert_eq!(start.authored_text.as_deref(), Some("start $goat:boundary"));
+    assert!(start.text.contains("$injected-context"));
+    assert!(
+        !start
+            .authored_text
+            .as_deref()
+            .unwrap()
+            .contains("$injected-context")
+    );
+    send(
+        &t,
+        &id,
+        "authored-steer",
+        "steer $goat:boundary",
+        InputMode::Steer,
+    )
+    .await;
+    eventually("steer", || !t.fake.steer_inputs(&id).is_empty()).await;
+    let steer = &t.fake.steer_inputs(&id)[0][0];
+    assert_eq!(steer.authored_text.as_deref(), Some("steer $goat:boundary"));
+    assert!(steer.text.contains("$injected-context"));
+    assert!(
+        !steer
+            .authored_text
+            .as_deref()
+            .unwrap()
+            .contains("$injected-context")
+    );
+}
+
+#[tokio::test]
 async fn refused_turn_start_fails_closed_and_holds_the_queue() {
     let t = setup(manual()).await;
     let id = start_user_thread(&t, "refuse", None).await;
