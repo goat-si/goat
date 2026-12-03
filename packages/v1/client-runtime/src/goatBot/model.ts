@@ -1,7 +1,6 @@
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
   defaultInstanceIdForDriver,
-  resolveProjectProviderInstanceEnabled,
   type ModelSelection,
   type ProviderDriverKind,
   type ProviderInstanceId,
@@ -9,6 +8,7 @@ import {
   type ServerSettings,
 } from "@goat/contracts";
 import { createModelSelection, readCustomModelEntries } from "@goat/shared/model";
+import { resolveHostProviderEnabledForProject } from "@goat/shared/projectSettings";
 import { resolveGoatBotModelSelection } from "@goat/shared/serverSettings";
 
 import { resolveProviderInstanceDisplayName } from "../state/providerInstanceDisplay.ts";
@@ -139,9 +139,12 @@ export function deriveGoatBotModelState<TEntry extends GoatBotModelEntryInput>({
 export function deriveGoatBotModelSettings({
   settings,
   providers,
+  hostProviderEnablement = false,
 }: {
   readonly settings: ServerSettings;
   readonly providers: ReadonlyArray<ServerProvider>;
+  /** The server's hostProviderEnablement capability (GOAT 2 host). */
+  readonly hostProviderEnablement?: boolean;
 }) {
   const byKind = new Map<
     ProviderDriverKind,
@@ -161,7 +164,7 @@ export function deriveGoatBotModelSettings({
       instanceId: snapshot.instanceId,
       driverKind: snapshot.driver,
       displayName: resolveProviderInstanceDisplayName(snapshot),
-      enabled: resolveProjectProviderInstanceEnabled(settings, null, snapshot.instanceId),
+      enabled: resolveHostProviderEnabledForProject(settings, null, snapshot, hostProviderEnablement),
       status: snapshot.status,
       isDefault: snapshot.instanceId === defaultInstanceIdForDriver(snapshot.driver),
       isAvailable: snapshot.availability !== "unavailable",

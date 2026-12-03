@@ -64,6 +64,7 @@ export function goatBotModelStatus(input: {
   readonly settings: ServerSettings;
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly override?: ModelSelection | null;
+  readonly hostProviderEnablement?: boolean;
 }): GoatBotModelStatus {
   const state = deriveGoatBotModelSettings(input);
   const selection = input.override ?? state.selection;

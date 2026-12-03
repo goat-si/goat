@@ -12,14 +12,12 @@ import type {
   RuntimeMode,
   ServerConfig as GoatServerConfig,
 } from "@goat/contracts";
-import {
-  resolveOfficialAcpRegistryIconUrl,
-  resolveProjectProviderInstanceEnabled,
-} from "@goat/contracts";
+import { resolveOfficialAcpRegistryIconUrl } from "@goat/contracts";
 import {
   buildExplicitProviderOptionSelectionsFromDescriptors,
   getProviderOptionDescriptors,
 } from "@goat/shared/model";
+import { resolveHostProviderEnabledForProject } from "@goat/shared/projectSettings";
 import { resolveProvidersForCwd } from "@goat/client-runtime/providerSkills";
 
 export function providerInstanceNameLabel(input: {
@@ -95,9 +93,12 @@ function isProviderEnabledForProject(
   if (!provider) {
     return false;
   }
-  return config?.settings
-    ? resolveProjectProviderInstanceEnabled(config.settings, projectId, provider.instanceId)
-    : provider.enabled;
+  return resolveHostProviderEnabledForProject(
+    config?.settings,
+    projectId,
+    provider,
+    config?.environment?.capabilities?.hostProviderEnablement === true,
+  );
 }
 
 function isProjectDisabledOverride(

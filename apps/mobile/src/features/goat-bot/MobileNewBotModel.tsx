@@ -116,6 +116,7 @@ export function MobileNewBotModel(props: {
   const state = deriveGoatBotModelSettings({
     settings: config.settings,
     providers: config.providers,
+    hostProviderEnablement: config.environment?.capabilities?.hostProviderEnablement === true,
   });
   const showDefaultOption = !(props.isMainBot === true && props.allowAutomatic === false);
   const defaultOption: ModelOptionEntry =

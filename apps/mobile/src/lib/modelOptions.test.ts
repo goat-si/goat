@@ -960,3 +960,71 @@ it("carries the install channel into the mobile provider notice", () => {
   const options = buildModelOptions(config, null, instanceId, null);
   expect(options[0]?.providerUpdateRequired?.versionAdvisory).toEqual(advisory);
 });
+
+describe("GOAT 2 host config: settings without providerInstances", () => {
+  // The phone's GOAT 2 session sends empty settings; the host keeps its instances elsewhere.
+  const projectId = ProjectId.make("goat2-project");
+  const provider = (instanceId: string, models: ReadonlyArray<string>, enabled = true) => ({
+    instanceId,
+    driver: instanceId,
+    enabled,
+    installed: true,
+    status: "ready",
+    auth: { status: "authenticated" },
+    models: models.map((slug) => ({ slug, name: slug, isCustom: false, capabilities: null })),
+  });
+  const config = (settings: ServerSettings, hostProviderEnablement = true) =>
+    ({
+      environment: { capabilities: hostProviderEnablement ? { hostProviderEnablement: true } : {} },
+      providers: [
+        provider("codex", ["gpt-6.1-terra"]),
+        provider("antigravity", ["gemini-4-neon"]),
+        provider("grok", ["grok-5"]),
+        provider("fx", ["fx-1"], false),
+      ],
+      settings,
+    }) as unknown as ServerConfig;
+
+  it("lists every provider the host reports enabled, not only the default slots", () => {
+    const instances = new Set(
+      buildModelOptions(config(DEFAULT_SERVER_SETTINGS), null, undefined, projectId).map(
+        (option) => option.selection.instanceId,
+      ),
+    );
+    expect([...instances].sort()).toEqual(["antigravity", "codex", "grok"]);
+  });
+
+  it("still hides a provider a project override disables", () => {
+    const settings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      projectSettingsOverrides: {
+        [projectId]: { providerInstances: { grok: { enabled: false } } },
+      },
+    } as unknown as ServerSettings;
+    const instances = buildModelOptions(config(settings), null, undefined, projectId).map(
+      (option) => option.selection.instanceId,
+    );
+    expect(instances).not.toContain("grok");
+    expect(instances).toContain("antigravity");
+  });
+
+  it("does not call a ready antigravity thread model unavailable", () => {
+    const selection: ModelSelection = {
+      instanceId: ProviderInstanceId.make("antigravity"),
+      model: "gemini-4-neon",
+    };
+    expect(isModelSelectionUnavailable(config(DEFAULT_SERVER_SETTINGS), selection, projectId)).toBe(
+      false,
+    );
+  });
+
+  it("keeps the settings rule for a server without hostProviderEnablement (GOAT 1)", () => {
+    // A GOAT 1 snapshot can say enabled for an instance only another project enables.
+    const instances = new Set(
+      buildModelOptions(config(DEFAULT_SERVER_SETTINGS, false), null, undefined, projectId).map(
+        (option) => option.selection.instanceId,
+      ),
+    );
+    expect([...instances]).toEqual(["codex"]);
+  });
+});

@@ -66,6 +66,7 @@ export function useMobileGoatBotMemberModelMenu(
   const state = deriveGoatBotModelSettings({
     settings: config.settings,
     providers: config.providers,
+    hostProviderEnablement: config.environment?.capabilities?.hostProviderEnablement === true,
   });
   const canChange = editable && !saving;
   return {

@@ -64,6 +64,7 @@ export function useMobileGoatBotModel(
   const state = deriveGoatBotModelSettings({
     settings: effectiveSettings,
     providers: config.providers,
+    hostProviderEnablement: config.environment?.capabilities?.hostProviderEnablement === true,
   });
   const modelAllowed = (supportsBotModelUpdate ? mayUpdateBot : canWrite) && !saving;
   function save(patch: ServerSettingsPatch): Promise<boolean> {

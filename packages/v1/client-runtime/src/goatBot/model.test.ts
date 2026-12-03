@@ -178,3 +178,27 @@ describe("deriveGoatBotModelSettings", () => {
     ]);
   });
 });
+
+describe("deriveGoatBotModelSettings on a GOAT 2 host (hostProviderEnablement)", () => {
+  const providers = [
+    makeProvider({ instanceId: "codex", driver: "codex", models: [makeModel("gpt-6.1-terra")] }),
+    makeProvider({ instanceId: "grok", driver: "grok", models: [makeModel("grok-5")] }),
+  ];
+  const enabledIds = (hostProviderEnablement?: boolean) =>
+    deriveGoatBotModelSettings({
+      settings: DEFAULT_SERVER_SETTINGS,
+      providers,
+      ...(hostProviderEnablement === undefined ? {} : { hostProviderEnablement }),
+    })
+      .entries.filter((entry) => entry.enabled)
+      .map((entry) => entry.instanceId)
+      .sort();
+
+  it("follows the host provider entries when the settings configure no instances", () => {
+    expect(enabledIds(true)).toEqual(["codex", "grok"]);
+  });
+
+  it("keeps the settings rule without the capability", () => {
+    expect(enabledIds()).toEqual(["codex"]);
+  });
+});

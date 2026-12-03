@@ -303,6 +303,12 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   goatBotTemplates: Schema.optionalKey(Schema.Boolean),
   goatBotPackages: Schema.optionalKey(Schema.Boolean),
   goatBotProfileColor: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Provider entries carry the host's effective enablement and the settings snapshot carries no
+   * provider instances (a GOAT 2 host, set by its phone session): an instance the settings do not
+   * configure follows its provider entry's enabled. Absent on GOAT 1 servers.
+   */
+  hostProviderEnablement: Schema.optionalKey(Schema.Boolean),
   goatBotProposals: Schema.optionalKey(Schema.Boolean),
   /** Server creates, hides, deletes and restores member bots, each with its own conversation. */
   goatBotMembers: Schema.optionalKey(Schema.Boolean),

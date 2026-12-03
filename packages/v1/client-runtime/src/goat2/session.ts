@@ -618,6 +618,7 @@ export const makeGoat2RpcSession = (
             goatBotNotes: true,
             goatBotInstructions: true,
             goatBotProfileColor: true,
+            hostProviderEnablement: true,
           },
         },
         auth: {

@@ -124,6 +124,7 @@ export function MobileBotStatusCard(props: {
       ? goatBotModelStatus({
           settings: config.settings,
           providers: config.providers,
+          hostProviderEnablement: config.environment?.capabilities?.hostProviderEnablement === true,
           ...(member === null ? {} : { override: member.defaultModelSelection }),
         })
       : null,

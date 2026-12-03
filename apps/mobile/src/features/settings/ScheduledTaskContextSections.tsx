@@ -1,10 +1,7 @@
-import {
-  resolveProjectProviderInstanceEnabled,
-  type ScheduledTaskThreadMode,
-  type ServerConfig,
-} from "@goat/contracts";
+import { type ScheduledTaskThreadMode, type ServerConfig } from "@goat/contracts";
 import type { EnvironmentProject } from "@goat/client-runtime/state/shell";
 import { resolvePastedPath } from "@goat/shared/path";
+import { resolveHostProviderEnabledForProject } from "@goat/shared/projectSettings";
 import { Pressable, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -124,10 +121,13 @@ export function ScheduledTaskContextSections({
               draft.modelSelectionIsExplicit &&
               (draft.modelSelection === null ||
                 !config?.settings ||
-                resolveProjectProviderInstanceEnabled(
+                resolveHostProviderEnabledForProject(
                   config.settings,
                   project.id,
-                  draft.modelSelection.instanceId,
+                  config.providers.find(
+                    (provider) => provider.instanceId === draft.modelSelection?.instanceId,
+                  ) ?? { instanceId: draft.modelSelection.instanceId, enabled: false },
+                  config.environment?.capabilities?.hostProviderEnablement === true,
                 ));
             const next = {
               ...draft,
