@@ -44,7 +44,7 @@ import { SplitThreadPane } from "./bot-home/SplitThreadPane.tsx";
 import { SplitThreadLayout } from "./bot-home/SplitThreadLayout.tsx";
 import { restoreSplitFocus } from "./bot-home/splitFocus.ts";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
-import { collapseV1CapabilityContextForDraft, ComputerUseEmergencyStopCoordinator, connectAppearanceHost, connectSnoozeSettings, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, openThreadPullRequestsList, ProviderUpdatesAction, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1ProjectCloneToastCoordinator, setHostProjectClones, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
+import { collapseV1CapabilityContextForDraft, ComputerUseEmergencyStopCoordinator, connectAppearanceHost, connectSnoozeSettings, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, ProviderUpdatesAction, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1ProjectCloneToastCoordinator, setHostProjectClones, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
 import { pullRequestSearchContext } from "./composer/pullRequestSearchContext.ts";
 import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
 import { resolveContextWindowFallbackMaxTokens, resolveContextWindowModelDisplayName } from "./threads/contextWindowCatalog.ts";
@@ -74,6 +74,7 @@ import { useRemoteReadSync } from "./threads/useRemoteReadSync.ts";
 const SettingsRouteContent = lazy(() => import("./settings/SettingsRouteContent.tsx").then((m) => ({ default: m.SettingsRouteContent })));
 
 const FleetMode = lazy(() => import("./fleet/FleetMode.tsx").then((m) => ({ default: m.FleetMode })));
+const PullsMode = lazy(() => import("./pulls/PullsMode.tsx").then((m) => ({ default: m.PullsMode })));
 const UsageMode = lazy(() => import("./usage/UsageMode.tsx").then((m) => ({ default: m.UsageMode })));
 const NewBotDialog = lazy(() => import("./bot-home/NewBot.tsx").then((m) => ({ default: m.NewBotDialog })));
 const RoutinesSettingsMain = lazy(() => import("./settings/RoutinesSettingsPage.tsx").then((m) => ({ default: m.RoutinesSettingsMain })));
@@ -255,7 +256,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   useEffect(() => {
     if (splitThreadId && splitPanelOpen) openSplitOverlay();
   }, [splitThreadId, splitPanelOpen, openSplitOverlay]);
-  const modeHasSidebar = ui.mode !== "inbox" && ui.mode !== "usage" && ui.mode !== "routines";
+  const modeHasSidebar = ui.mode !== "inbox" && ui.mode !== "usage" && ui.mode !== "routines" && ui.mode !== "pulls";
   useEffect(() => {
     if (ui.mode !== "bots") closeRightPanelOverlay();
     if (!modeHasSidebar) closeSidebarOverlay();
@@ -299,7 +300,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         setUi,
         toggleSidebar: () => {
           const mode = shortcutStateRef.current.ui.mode;
-          if (mode !== "inbox" && mode !== "usage" && mode !== "routines") toggleSidebar();
+          if (mode !== "inbox" && mode !== "usage" && mode !== "routines" && mode !== "pulls") toggleSidebar();
         },
         toggleSidebarActivity: () => {
           void sidebarActivityRef.current.toggleActivity();
@@ -451,16 +452,19 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         </svg>
       ),
       onOpen: forgeEnabled ? () => {
-        setUi({ mode: "threads" });
-        openThreadPullRequestsList(ui.threadId);
+        setUi({ mode: "pulls" });
       } : () => {},
       renderRailItem: (trigger) => forgeEnabled ? (
         <P.RailPulls
           key="pullRequests"
-          button={railTrigger(btn(webTForLocale("nav.pullRequests", undefined, locale), () => {
-            setUi({ mode: "threads" });
-            openThreadPullRequestsList(ui.threadId);
-          }), trigger)}
+          button={railTrigger(btn(
+            webTForLocale("nav.pullRequests", undefined, locale),
+            () => setUi({ mode: "pulls" }),
+            {
+              "data-active": ui.mode === "pulls",
+              ...(ui.mode === "pulls" ? { "aria-current": "page" as const } : {}),
+            },
+          ), trigger)}
         />
       ) : <P.RailPulls key="pullRequests" button={railTrigger(plannedProps("pull-requests"), trigger)} />,
     },
@@ -841,6 +845,10 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       <LazyRouteBoundary route="fleet-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.fleet")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><FleetMode ui={ui} setUi={setUi} rail={rail} sidebarOpen={responsiveSidebar.effectiveOpen} wrapSidebar={wrapFrameSidebar}
         onDismissOverlay={responsiveSidebar.overlayOpen ? responsiveSidebar.closeOverlay : undefined}
         top={renderTopBar(<TopBarTitle>{webT("nav.fleet")}</TopBarTitle>)} /><LazyRouteLoaded route="fleet-content" /></Suspense></LazyRouteBoundary>
+    );
+  } else if (ui.mode === "pulls") {
+    screen = (
+      <LazyRouteBoundary route="pulls-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.pullRequests")}</TopBarTitle>, stamp)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><PullsMode rail={rail} top={renderTopBar(<TopBarTitle>{webT("nav.pullRequests")}</TopBarTitle>, stamp)} projects={projects} projectsUnavailable={projectsUnavailable} onExit={() => setUi({ mode: "threads" })} /><LazyRouteLoaded route="pulls-content" /></Suspense></LazyRouteBoundary>
     );
   } else if (ui.mode === "usage") {
     screen = (

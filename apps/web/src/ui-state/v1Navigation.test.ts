@@ -75,6 +75,8 @@ describe("resolveV1Navigation (CommandPalette & v1 router bridge)", () => {
     expect(resolveV1Navigation({ pathname: "/fleet" }, CTX)).toEqual({ mode: "fleet" });
     expect(resolveV1Navigation({ pathname: "/usage" }, CTX)).toEqual({ mode: "usage" });
     expect(resolveV1Navigation({ pathname: "/usage/" }, CTX)).toEqual({ mode: "usage" });
+    expect(resolveV1Navigation({ pathname: "/pull-requests" }, CTX)).toEqual({ mode: "pulls" });
+    expect(resolveV1Navigation({ pathname: "/pull-requests/" }, CTX)).toEqual({ mode: "pulls" });
     expect(resolveV1Navigation({ pathname: "/decisions" }, CTX)).toEqual({ mode: "inbox" });
     expect(resolveV1Navigation({ pathname: "/goat2-local/thread-42" }, CTX)).toEqual({
       mode: "threads",

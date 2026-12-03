@@ -1488,6 +1488,13 @@ export declare const V1UsageScreen: ComponentType<{
   readonly onRefreshUsage?: () => Promise<void>;
   readonly now?: number;
 }>;
+/** Full-screen Pull Requests route (`mode: "pulls"`, `/pull-requests`) adapted from GOAT 1 PullRequestsPage. */
+export declare const V1PullRequestsScreen: ComponentType<{
+  readonly projects: ReadonlyArray<
+    Pick<import("@goat2/contracts-rs").Project, "id" | "title" | "workspaceRoot" | "archivedAt" | "deletedAt">
+  >;
+  readonly projectsUnavailable: string | null;
+}>;
 /** Settings › Storage (Neon W8): v1 storage sections + mounted P5-U2 disk usage, worktree rules, and cleanup preview. */
 export declare const StorageSettingsScreen: ComponentType<{
   readonly diskUsageSection?: ReactNode;
