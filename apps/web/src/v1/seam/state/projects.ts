@@ -28,7 +28,7 @@ import type {
 import type { AtomCommand, AtomCommandResult } from "@goat/client-runtime/state/runtime";
 import type { ClientFrame } from "@goat2/contracts-rs";
 
-import type { HostClient } from "../../../host/client.ts";
+import type { HostClient, WorkspaceFileScope } from "../../../host/client.ts";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import {
   listWorkspaceEntries,
@@ -41,7 +41,7 @@ import { readLocalHostProjects, setGoat2HostProjects } from "../goat2/newThreadD
 import { currentPalettePort, recordCreatedProjectAlias } from "../goat2/palette/palettePort";
 import { timelineHostAtom } from "../goat2/timeline/hostItems.ts";
 
-type Target<I> = { readonly environmentId: EnvironmentId; readonly input: I };
+type Target<I> = { readonly environmentId: EnvironmentId; readonly input: I & WorkspaceFileScope };
 
 export interface ProjectUpdateInput {
   readonly projectId: ProjectId | string;
@@ -136,8 +136,8 @@ export const projectEnvironment = {
   searchEntries: (target: Target<ProjectSearchEntriesInput>) => searchEntriesFamily(JSON.stringify(target.input)),
   readFile: (target: Target<ProjectReadFileInput>) => readFileFamily(JSON.stringify(target.input)),
   listEntries: (target: Target<ProjectListEntriesInput>) => listEntriesFamily(JSON.stringify(target.input)),
-  optimisticFile: (target: { readonly environmentId: EnvironmentId; readonly cwd: string; readonly relativePath: string }) =>
-    optimisticFileFamily(JSON.stringify([target.environmentId, target.cwd, target.relativePath])),
+  optimisticFile: (target: { readonly environmentId: EnvironmentId; readonly cwd: string; readonly relativePath: string } & WorkspaceFileScope) =>
+    optimisticFileFamily(JSON.stringify([target.environmentId, target.cwd, target.relativePath, target.threadId ?? null, target.machine ?? null])),
   fileMetadata: (_target: Target<{ readonly path: string }>) => hostFilesNotYet,
   writeFile: {
     label: "project:write-file",

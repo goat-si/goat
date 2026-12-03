@@ -873,8 +873,16 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                         }
                         // Several filesystem/process frames bypass core command dispatch below.
                         // Apply the same thread ownership check before any of their handlers run.
-                        if matches!(frame, ClientFrame::TerminalOpen { .. } | ClientFrame::TerminalList { .. } | ClientFrame::VcsDiff { .. } | ClientFrame::VcsPatch { .. } | ClientFrame::GitStatus { .. } | ClientFrame::ThreadPullRequest { .. } | ClientFrame::SubscribePullRequest { .. })
+                        if matches!(frame, ClientFrame::TerminalOpen { .. } | ClientFrame::TerminalList { .. } | ClientFrame::VcsDiff { .. } | ClientFrame::VcsPatch { .. } | ClientFrame::GitStatus { .. } | ClientFrame::ThreadPullRequest { .. } | ClientFrame::SubscribePullRequest { .. } | ClientFrame::WorkspaceListEntries { .. } | ClientFrame::WorkspaceReadFile { .. } | ClientFrame::WorkspaceAssetUrl { .. } | ClientFrame::WorkspaceSearchEntries { .. } | ClientFrame::WorkspaceSearchContents { .. })
                             && let Err(refusal) = crate::core::commands::require_local_thread_for_command(&*app.host, &frame) {
+                            if matches!(frame, ClientFrame::WorkspaceReadFile { .. } | ClientFrame::WorkspaceAssetUrl { .. } | ClientFrame::WorkspaceSearchEntries { .. } | ClientFrame::WorkspaceSearchContents { .. }) {
+                                let mut args = serde_json::to_value(&frame).expect("serializable frame");
+                                args.as_object_mut().expect("frame object").remove("reqId");
+                                if let Err(error) = app.host.reserve_read(frame.client_request_id().expect("workspace read key"), args).await {
+                                    send(&tx, HostFrame::command_err(req_id.expect("workspace read request"), error));
+                                    continue;
+                                }
+                            }
                             if matches!(frame, ClientFrame::GitStatus { .. } | ClientFrame::ThreadPullRequest { .. }) {
                                 let taken = crate::forge::ws::take_read_frame(frame.clone()).expect("forge read");
                                 if let Err(error) = app.host.reserve_read(frame.client_request_id().expect("forge read key"), taken.args()).await {
@@ -2050,6 +2058,7 @@ async fn host_status(
                     phones: host.phones().map(|_| goat2_contracts::PhoneCapacity {
                         max: goat2_contracts::MAX_PHONES as u8,
                     }),
+                    workspace_files_thread_scope: true,
                     // v1 KeepAwake.ts:27: capability depends on the host platform.
                     keep_awake_while_agents_work: crate::keep_awake::supports_keep_awake(
                         std::env::consts::OS,
@@ -7863,6 +7872,26 @@ mod tests {
         .await;
         assert_eq!(opened["ok"], true, "{opened}");
         assert_eq!(core.run_envs().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn local_thread_guard_refuses_workspace_reads_before_touching_files() {
+        let work = tempfile::tempdir().unwrap();
+        std::fs::write(work.path().join("a.txt"), b"private").unwrap();
+        let (_dir, _host, url) = setup_with(None).await;
+        let mut ws = connect(&url).await;
+        write(&mut ws, json!({"type":"workspace_read_file", "reqId":"r", "clientRequestId":"k",
+            "cwd":work.path().to_str().unwrap(), "relativePath":"a.txt", "threadId":"unknown-thread"})).await;
+        let result = read_until(&mut ws, |f| {
+            f["type"] == "command_result" && f["reqId"] == "r"
+        })
+        .await;
+        assert_eq!(result["error"]["reason"], "thread_not_found");
+        assert!(result.get("value").is_none());
+        assert_eq!(
+            std::fs::read(work.path().join("a.txt")).unwrap(),
+            b"private"
+        );
     }
 
     #[tokio::test]

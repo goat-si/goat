@@ -338,9 +338,9 @@ describe("vcs seam branch operations", () => {
     expect(atom).not.toBeNull();
     if (!atom) return;
     const unsub = appAtomRegistry.subscribe(atom, () => {});
-    const sub = h.sent.find((frame) => frame.type === "subscribe_host_status");
-    if (sub?.type === "subscribe_host_status") {
-      h.emit({ type: "host_status", subId: sub.subId, forge: true } as HostFrame);
+    // The client keeps one host_status subscription per connection besides the feature's own; a host answers each.
+    for (const sub of h.sent.filter((frame) => frame.type === "subscribe_host_status")) {
+      if (sub.type === "subscribe_host_status") h.emit({ type: "host_status", subId: sub.subId, forge: true } as HostFrame);
     }
     const req = h.sent.find((frame) => frame.type === "git_status");
     expect(req?.type).toBe("git_status");

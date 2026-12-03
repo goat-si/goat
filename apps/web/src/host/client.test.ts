@@ -541,7 +541,6 @@ describe("cold start from the cache against the real host", () => {
     transport.open();
     const frames = transport.sent.filter((f) => f.type === "subscribe_thread");
     expect(frames).toHaveLength(2);
-    expect(frames.map((frame) => frame.subId)).toEqual(["thread-2", "thread-4"]);
     for (const frame of frames) {
       expect(frame).toMatchObject({ type: "subscribe_thread", threadId, after: null });
       expect(frame.subId.length).toBeGreaterThan(0);

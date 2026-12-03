@@ -66,6 +66,10 @@ export type HostFrame = { "type": "project_clones", subId: string, clones: Array
  */
 phones?: PhoneCapacity,
 /**
+ * This host accepts thread and machine scope on workspace file frames.
+ */
+workspaceFilesThreadScope?: boolean,
+/**
  * True when this host can keep the machine awake while agents work (C5-35; v1 environment
  * capability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and
  * Windows, KeepAwake.ts:27 @916b5ccc1b2). The UI shows the setting only then. Omitted when

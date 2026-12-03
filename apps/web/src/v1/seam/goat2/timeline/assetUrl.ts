@@ -4,8 +4,9 @@
 // v1: AssetAccess createUrl through the environment (state/assets.ts @916b5ccc1b2) and resolveAssetUrl.
 import type { AssetResource } from "@goat/contracts";
 import type { NativeAppIconRef } from "@goat2/contracts-rs";
-import type { HostClient } from "../../../../host/client.ts";
+import type { HostClient, WorkspaceFileScope } from "../../../../host/client.ts";
 import { hostHttpBase } from "../../../../host/hostHttpBase.ts";
+import { findThreadCard } from "../../../../host/threadIdentity.ts";
 export { hostHttpBase } from "../../../../host/hostHttpBase.ts";
 
 export interface MintedAssetUrl {
@@ -170,10 +171,11 @@ export async function mintWorkspaceAssetUrl(
   client: HostClient,
   cwd: string,
   rawPath: string,
+  scope?: WorkspaceFileScope,
 ): Promise<MintedAssetUrl | null> {
   const relativePath = resolveSafeWorkspaceRelativePath(rawPath, cwd);
   if (!relativePath) return null;
-  const result = await client.command({ type: "workspace_asset_url", cwd, relativePath });
+  const result = await client.workspaceAssetUrl(cwd, relativePath, scope);
   if (!result.ok) return null;
   const minted = (result.value as { assetUrl?: { relativeUrl?: unknown; expiresAt?: unknown } } | undefined)?.assetUrl;
   if (typeof minted?.relativeUrl !== "string" || typeof minted.expiresAt !== "number") return null;
@@ -236,7 +238,13 @@ export async function mintAssetResourceUrl(
   if (resource._tag === "workspace-file" || resource._tag === "media-file") {
     const cwd = ctx.cwd ?? null;
     if (!cwd) return null;
-    return mintWorkspaceAssetUrl(client, cwd, resource.path);
+    const cards = client.getSnapshot().state.cards;
+    const contextualCard = findThreadCard(cards, ctx.threadId ?? resource.threadId);
+    const card = contextualCard?.id === resource.threadId ? contextualCard : findThreadCard(cards, resource.threadId);
+    return mintWorkspaceAssetUrl(client, cwd, resource.path, {
+      threadId: card?.id ?? resource.threadId,
+      ...(card?.machine ? { machine: card.machine } : {}),
+    });
   }
   if (resource._tag === "draft-workspace-file") {
     const cwd = resource.cwd || ctx.cwd || null;

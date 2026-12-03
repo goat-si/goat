@@ -790,7 +790,7 @@ fn workspace_file_frames_refuse_without_echoing_and_bound_their_sizes() {
             "cwd":"/w", "relativePath":"a.txt", "contents":"x",
             "expectedVersion": format!("{sentinel}{}", "v".repeat(200))}),
         serde_json::json!({"type":"workspace_asset_url", "reqId":"r", "clientRequestId":"c",
-            "cwd":"/w", "relativePath": sentinel, "threadId": sentinel}),
+            "cwd":"/w", "relativePath": sentinel, "extra": sentinel}),
         serde_json::json!({"type":"workspace_git_status", "reqId":"r", "clientRequestId":"c",
             "cwd":"/w", "directoryPath": sentinel}),
         serde_json::json!({"type":"workspace_search_entries", "reqId":"r", "clientRequestId":"c",
@@ -828,6 +828,33 @@ fn workspace_file_frames_refuse_without_echoing_and_bound_their_sizes() {
     assert!(read("é".repeat(units + 1)).is_err());
     assert!(read("😀".repeat(units / 2)).is_ok());
     assert!(read(format!("{}a", "😀".repeat(units / 2))).is_err());
+}
+
+#[test]
+fn workspace_file_thread_scope_roundtrips_and_rejects_null_and_unknown_fields() {
+    let frames = [
+        serde_json::json!({"type":"workspace_list_entries", "cwd":"/w", "directoryPath":""}),
+        serde_json::json!({"type":"workspace_read_file", "cwd":"/w", "relativePath":"a"}),
+        serde_json::json!({"type":"workspace_write_file", "cwd":"/w", "relativePath":"a", "contents":"x"}),
+        serde_json::json!({"type":"workspace_asset_url", "cwd":"/w", "relativePath":"a"}),
+        serde_json::json!({"type":"workspace_search_entries", "input":{"cwd":"/w", "query":"a", "limit":5}}),
+        serde_json::json!({"type":"workspace_search_contents", "input":{"cwd":"/w", "query":"a", "limit":5, "caseSensitive":false, "wholeWord":false, "useRegex":false}}),
+    ];
+    let schema = validator("client_frame");
+    for mut frame in frames {
+        frame["reqId"] = "r".into();
+        frame["clientRequestId"] = "c".into();
+        frame["threadId"] = "thread-1".into();
+        frame["machine"] = serde_json::json!({"nodeId":"node-1", "name":"Remote"});
+        assert!(schema.is_valid(&frame), "{frame}");
+        let decoded: ClientFrame = serde_json::from_value(frame.clone()).unwrap();
+        assert_eq!(serde_json::to_value(decoded).unwrap(), frame);
+        frame["threadId"] = serde_json::Value::Null;
+        assert!(serde_json::from_value::<ClientFrame>(frame.clone()).is_err());
+        frame["threadId"] = "thread-1".into();
+        frame["extra"] = true.into();
+        assert!(serde_json::from_value::<ClientFrame>(frame).is_err());
+    }
 }
 
 /// Lane C review on 2c8a37e (accepted residual, as C5-1/C5-2b/host_status): JSON Schema

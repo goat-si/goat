@@ -1,1 +1,1 @@
-{"type": "workspace_asset_url", "reqId": "r", "clientRequestId": "c", "cwd": "/work/repo", "relativePath": "a.png", "threadId": "t"}
+{"type": "workspace_asset_url", "reqId": "r", "clientRequestId": "c", "cwd": "/work/repo", "relativePath": "a.png", "extra": "t"}

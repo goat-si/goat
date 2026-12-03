@@ -130,6 +130,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
         environmentId,
         input: {
           cwd: workspaceRoot,
+          ...(threadRef ? { threadId: threadRef.threadId } : {}),
           relativePath,
           contents: saveContents,
         },

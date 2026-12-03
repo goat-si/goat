@@ -754,9 +754,9 @@ export function useComposerTriggerSources(
   const defaultPort = useMemo<WorkspacePathSearchPort | null>(() => {
     if (!client || typeof client.workspaceSearchEntries !== "function") return null;
     return createHostWorkspacePathSearchPort((searchInput) =>
-      client.workspaceSearchEntries(searchInput),
+      client.workspaceSearchEntries(searchInput, threadId ? { threadId } : undefined),
     );
-  }, [client]);
+  }, [client, threadId]);
 
   const activePort = pathSearchPort ?? defaultPort;
 

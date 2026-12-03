@@ -272,13 +272,12 @@ describe("pullRequests seam", () => {
       expect(AsyncResult.isInitial(appAtomRegistry.get(atom!))).toBe(true);
 
       // Advertise forge capability
-      const hostStatusSub = h.sent.find((f) => f.type === "subscribe_host_status");
-      expect(hostStatusSub).toBeDefined();
-      h.emit({
-        type: "host_status",
-        subId: (hostStatusSub as { subId: string }).subId,
-        forge: true,
-      } as HostFrame);
+      // The client keeps one host_status subscription per connection besides the feature's own; a host answers each.
+      const hostStatusSubs = h.sent.filter((f) => f.type === "subscribe_host_status");
+      expect(hostStatusSubs.length).toBeGreaterThan(0);
+      for (const sub of hostStatusSubs) {
+        h.emit({ type: "host_status", subId: (sub as { subId: string }).subId, forge: true } as HostFrame);
+      }
 
       const prGetFrame = h.sent.find((f) => f.type === "pull_request_get") as
         | { reqId: string; cwd: string; pullRequest: { host: string; repository: string; number: number } }

@@ -6306,6 +6306,7 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
       "description": "List one folder of a workspace (lane P3-F; v1 `projects.listEntries` with `directoryPath`).\n`cwd` is the workspace root (absolute, `~` allowed); `directoryPath` is relative to it, `\"\"`\nfor the root. Answer: `command_result` with `workspaceListing`. Reading is idempotent.",
       "properties": {
         "clientRequestId": {
@@ -6319,10 +6320,16 @@
         "directoryPath": {
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
         },
         "type": {
           "const": "workspace_list_entries",
@@ -6395,6 +6402,9 @@
           "pattern": "\\S",
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "range": {
           "$ref": "#/$defs/WorkspaceFileRange"
         },
@@ -6408,6 +6418,9 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
         },
         "type": {
           "const": "workspace_read_file",
@@ -6445,6 +6458,9 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "relativePath": {
           "maxLength": 512,
           "minLength": 1,
@@ -6458,6 +6474,9 @@
         },
         "textFormat": {
           "$ref": "#/$defs/WorkspaceTextFormat"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
         },
         "type": {
           "const": "workspace_write_file",
@@ -6518,6 +6537,9 @@
           "pattern": "\\S",
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "relativePath": {
           "maxLength": 512,
           "minLength": 1,
@@ -6528,6 +6550,9 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
         },
         "type": {
           "const": "workspace_asset_url",
@@ -6587,10 +6612,16 @@
         "input": {
           "$ref": "#/$defs/ProjectSearchEntriesInput"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
         },
         "type": {
           "const": "workspace_search_entries",
@@ -6617,10 +6648,16 @@
         "input": {
           "$ref": "#/$defs/ProjectSearchContentsInput"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
         },
         "type": {
           "const": "workspace_search_contents",

@@ -1,3 +1,4 @@
+import { useTimelineThreadId } from "~/state/queries";
 // GOAT 2 adaptation (P3-F, owner decision 2026-11-30 "keep GOAT 2's tree", scripts/v1-lift.d/files.txt): the optional
 // hideExplorerBesideFile prop keeps the explorer beside an open file and its toolbar toggle off where the host surface
 // draws its own tree (the Files tab). Otherwise verbatim.
@@ -672,6 +673,7 @@ function EditableFileSurface({
   onPostRender,
   onPendingChange,
 }: EditableFileSurfaceProps) {
+  const filesThreadId = useTimelineThreadId();
   const addReviewComment = useComposerDraftStore((store) => store.addReviewComment);
   const removeReviewComment = useComposerDraftStore((store) => store.removeReviewComment);
   const [lineAnnotations, setLineAnnotations] = useState<FileCommentLineAnnotation[]>([]);
@@ -715,9 +717,9 @@ function EditableFileSurface({
     file,
     lineAnnotations: nextLineAnnotations,
   }: EditorChangeEvent<"file", FileCommentAnnotationGroup, undefined>) => {
-    if (file.contents === getProjectFileContents(environmentId, cwd, relativePath)) return;
+    if (file.contents === getProjectFileContents(environmentId, cwd, relativePath, filesThreadId)) return;
     setEditedContents(file.contents);
-    setProjectFileQueryData(environmentId, cwd, relativePath, file.contents);
+    setProjectFileQueryData(environmentId, cwd, relativePath, file.contents, filesThreadId);
     saveCoordinator.change(file.contents);
     if (!nextLineAnnotations) return;
     const remapped = remapFileCommentAnnotations(nextLineAnnotations);
@@ -935,6 +937,7 @@ function RenderedMarkdownSurface({
   readOnly: boolean;
   workspaceMutationId: string | null;
 }) {
+  const filesThreadId = useTimelineThreadId();
   const saveCoordinator = useFileSaveCoordinator({
     environmentId,
     cwd,
@@ -958,7 +961,7 @@ function RenderedMarkdownSurface({
               ? undefined
               : ({ markerOffset, checked }) => {
                   const currentContents =
-                    getOptimisticProjectFileQueryData(environmentId, cwd, relativePath)?.contents ??
+                    getOptimisticProjectFileQueryData(environmentId, cwd, relativePath, filesThreadId)?.contents ??
                     contents;
                   const nextContents = setMarkdownTaskChecked(
                     currentContents,
@@ -966,7 +969,7 @@ function RenderedMarkdownSurface({
                     checked,
                   );
                   if (nextContents === currentContents) return;
-                  setProjectFileQueryData(environmentId, cwd, relativePath, nextContents);
+                  setProjectFileQueryData(environmentId, cwd, relativePath, nextContents, filesThreadId);
                   saveCoordinator.change(nextContents);
                 }
           }
@@ -1006,6 +1009,7 @@ export default function FilePreviewPanel({
   workspaceMutationId,
   hideExplorerBesideFile = false,
 }: FilePreviewPanelProps) {
+  const filesThreadId = useTimelineThreadId();
   const relativePath =
     attachment === undefined ? resolveFilePreviewPath(requestedPath, cwd) : requestedPath;
   const draft = typeof composerDraftTarget === "string";
@@ -1194,7 +1198,7 @@ export default function FilePreviewPanel({
       (isFolder || (!isMedia && !isPdf && !isDocument)) &&
       !selectedFilePending
       ? revisionedQuery(
-          getProjectFileQueryAtom(environmentId, cwd, relativePath),
+          getProjectFileQueryAtom(environmentId, cwd, relativePath, filesThreadId),
           workspaceMutationId,
         )
       : NO_FILE_REVISION_ATOM,

@@ -180,7 +180,7 @@ describe("ProjectFilePicker", () => {
       query: "",
       limit: 80,
       kind: "file",
-    });
+    }, { threadId: "t-active" });
     expect(container.textContent).toContain("README.md");
     expect(container.textContent).toContain("App.tsx");
 
@@ -203,7 +203,7 @@ describe("ProjectFilePicker", () => {
       query: "Button",
       limit: 80,
       kind: "file",
-    });
+    }, { threadId: "t-active" });
     expect(container.textContent).toContain("Button.tsx");
     expect(container.textContent).toContain("src/components");
     expect(container.textContent).toContain("truncated");

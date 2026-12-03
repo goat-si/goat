@@ -165,6 +165,7 @@ function LocalProjectContentSearchDialog(props: {
       void searchWorkspaceContents(
         {
           cwd,
+          ...(activeThreadId ? { threadId: activeThreadId } : {}),
           query,
           limit: SEARCH_LIMIT,
           caseSensitive,
@@ -195,7 +196,7 @@ function LocalProjectContentSearchDialog(props: {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [caseSensitive, cwd, hostClient, isOffline, query, useRegex, wholeWord]);
+  }, [activeThreadId, caseSensitive, cwd, hostClient, isOffline, query, useRegex, wholeWord]);
 
   const openMatch = (match: ProjectContentMatch) => {
     if (activeThreadId) {

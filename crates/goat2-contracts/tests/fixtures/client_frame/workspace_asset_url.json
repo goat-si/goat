@@ -1,1 +1,1 @@
-{"type": "workspace_asset_url", "reqId": "r", "clientRequestId": "c", "cwd": "/work/repo", "relativePath": "docs/logo.png"}
+{"type": "workspace_asset_url", "reqId": "r", "clientRequestId": "c", "cwd": "/work/repo", "relativePath": "docs/logo.png", "threadId": "thread-1", "machine": {"nodeId": "node-1", "name": "Remote"}}

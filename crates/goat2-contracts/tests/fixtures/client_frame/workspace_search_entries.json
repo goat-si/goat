@@ -1,1 +1,1 @@
-{"type": "workspace_search_entries", "reqId": "r", "clientRequestId": "c", "input": {"cwd": "/work/repo", "query": "lib", "limit": 20, "kind": "file", "imageOnly": false}}
+{"type": "workspace_search_entries", "reqId": "r", "clientRequestId": "c", "input": {"cwd": "/work/repo", "query": "lib", "limit": 20, "kind": "file", "imageOnly": false}, "threadId": "thread-1", "machine": {"nodeId": "node-1", "name": "Remote"}}

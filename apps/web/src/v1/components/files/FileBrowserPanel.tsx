@@ -1,3 +1,4 @@
+import { useTimelineThreadId } from "~/state/queries";
 // GOAT 2 adaptation (P3-F git colours, scripts/v1-lift.d/files.txt): besides v1's ignored dimming, the tree gets
 // the workspace's changed paths from the seam hook (useDirectoryEntries gitStatus) for Pierre's git colours. Otherwise verbatim.
 import { useGT } from "gt-react";
@@ -208,6 +209,7 @@ export default function FileBrowserPanel({
   hostFolder = false,
 }: FileBrowserPanelProps) {
   const gt = useGT();
+  const threadId = useTimelineThreadId();
   const panelPath = (relativePath: string) =>
     hostFolder
       ? joinHostPath(cwd, relativePath)
@@ -244,7 +246,7 @@ export default function FileBrowserPanel({
   const [query, setQuery] = useState("");
   const [expandAll, setExpandAll] = useState(false);
   const pathSearch = useProjectPathSearch(
-    { environmentId, cwd: hostFolder ? null : cwd, query: query.slice(0, 256) },
+    { environmentId, cwd: hostFolder ? null : cwd, query: query.slice(0, 256), threadId },
     200,
   );
   const { entries, entryKinds, treePaths, directoryPaths, expandableDirectoryPaths } =

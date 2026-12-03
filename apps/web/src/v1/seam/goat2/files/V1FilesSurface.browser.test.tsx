@@ -147,6 +147,8 @@ class ScriptedHost implements Transport {
   private cbs = new Set<(frame: HostFrame) => void>();
   failRoot = false;
   refuseWatch = false;
+  threadScope = false;
+  writeFrames: Array<Extract<ClientFrame, { type: "workspace_write_file" }>> = [];
   entries: Array<{ path: string; kind: "file" | "directory" }> = [{ path: "a.txt", kind: "file" }];
   files = new Map<string, string>();
   reads: string[] = [];
@@ -173,7 +175,9 @@ class ScriptedHost implements Transport {
     for (const cb of this.cbs) cb(frame);
   }
   private answer(frame: ClientFrame) {
-    if (frame.type === "workspace_list_entries") {
+    if (frame.type === "subscribe_host_status") {
+      this.emit({ type: "host_status", subId: frame.subId, ...(this.threadScope ? { workspaceFilesThreadScope: true } : {}) } as HostFrame);
+    } else if (frame.type === "workspace_list_entries") {
       this.emit(
         this.failRoot && frame.directoryPath === ""
           ? { type: "command_result", reqId: frame.reqId, ok: false, error: { code: "not_found", reason: "workspace_root_not_found", message: "Workspace root does not exist", retryable: false } }
@@ -202,6 +206,7 @@ class ScriptedHost implements Transport {
             },
       );
     } else if (frame.type === "workspace_write_file") {
+      this.writeFrames.push(frame);
       this.writes.push({ path: frame.relativePath, contents: frame.contents });
       this.files.set(frame.relativePath, frame.contents);
       this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { workspaceFileWritten: { relativePath: frame.relativePath, version: "v" + (this.writes.length + 1) } } });
@@ -479,6 +484,21 @@ function deepActiveElement(): Element | null {
   while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
   return active;
 }
+
+it.each([false, true])("saves a thread file with capability %s", async (supported) => {
+  const { userEvent } = await import("vitest/browser");
+  const host = new ScriptedHost();
+  host.threadScope = supported;
+  host.files.set("a.txt", "Original\n");
+  const box = mountScripted(host, { initialPath: "a.txt" });
+  const viewer = () => box.querySelector<HTMLElement>("[data-files-file]");
+  await expect.poll(() => findEditor(viewer()) !== null, { timeout: 10_000 }).toBe(true);
+  await userEvent.click(findEditor(viewer())!);
+  await userEvent.keyboard("{End}x");
+  await expect.poll(() => host.writeFrames.length, { timeout: 10_000 }).toBeGreaterThan(0);
+  expect(host.writeFrames[0]?.threadId).toBe(supported ? threadRef.threadId : undefined);
+  expect(host.writeFrames[0]).not.toHaveProperty("machine");
+});
 
 it("keeps typing in the viewer: an edit stays focused through autosave and every key is saved (S14 f1)", async () => {
   const { userEvent } = await import("vitest/browser");

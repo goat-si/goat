@@ -378,6 +378,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         disk: value.disk,
         admission: value.admission,
         phones: None,
+        workspace_files_thread_scope: false,
         keep_awake_while_agents_work: false,
         computer_use_apps: false,
         desktop_apps: false,

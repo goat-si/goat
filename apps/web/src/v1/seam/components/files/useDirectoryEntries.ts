@@ -1,3 +1,4 @@
+import { useTimelineThreadId } from "../../goat2/timeline/threadContext.ts";
 // Seam (lane P3-F): replaces v1 apps/web/src/components/files/useDirectoryEntries.ts @916b5cc. Same hook, same result
 // shape and the same request rules (at most 4 listings at once, a folder read once until refreshed, a refresh reads the
 // root and marks the rest stale for `revalidate`, an unchanged listing publishes nothing), but listings come from the
@@ -47,6 +48,7 @@ export function openWatchSet(expanded: readonly string[], listed: (path: string)
 
 export function useDirectoryEntries(environmentId: EnvironmentId, cwd: string) {
   const client = useClient();
+  const threadId = useTimelineThreadId();
   const connection = useHostSelector((s) => s.connection, Object.is);
   const [directories, setDirectories] = useState(new Map<string, readonly ProjectEntry[]>());
   const [errors, setErrors] = useState(new Map<string, string>());
@@ -115,7 +117,7 @@ export function useDirectoryEntries(environmentId: EnvironmentId, cwd: string) {
     const request = (async () => {
       if (running.current >= 4) await new Promise<void>((resolve) => waiting.current.push(resolve));
       else running.current++;
-      const result = active.current ? await client.workspaceListEntries(cwd, directoryPath) : undefined;
+      const result = active.current ? await client.workspaceListEntries(cwd, directoryPath, threadId ? { threadId } : undefined) : undefined;
       const next = waiting.current.shift();
       if (next) next();
       else running.current--;
@@ -254,7 +256,7 @@ export function useDirectoryEntries(environmentId: EnvironmentId, cwd: string) {
     };
     // v1 keys this effect on its request function; the panel remounts for another cwd.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, cwd]);
+  }, [client, cwd, threadId]);
 
   // A folder read fails at once while the host is unreachable; read it again once the connection is back
   // rather than leaving the error until someone retries by hand (v1 followed the session generation).

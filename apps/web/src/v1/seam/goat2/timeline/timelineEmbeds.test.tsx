@@ -781,6 +781,7 @@ describe("Wave 6-W5: InlineAudioPreview & audio URL safety", () => {
     const snapshot = { state: emptyState(), connection: "open" as const, fromCache: false, outbox: [], demo: null };
     const fakeClient = {
       command,
+      workspaceAssetUrl: (cwd: string, relativePath: string) => command({ type: "workspace_asset_url", cwd, relativePath }),
       getSnapshot: () => snapshot,
       subscribe: () => () => {},
       setDocumentHidden: () => {},
@@ -908,6 +909,7 @@ describe("Wave 6-W5: UserVideoAttachment", () => {
     const snapshot = { state: emptyState(), connection: "open" as const, fromCache: false, outbox: [], demo: null };
     const fakeClient = {
       command,
+      workspaceAssetUrl: (cwd: string, relativePath: string) => command({ type: "workspace_asset_url", cwd, relativePath }),
       getSnapshot: () => snapshot,
       subscribe: () => () => {},
       setDocumentHidden: () => {},
