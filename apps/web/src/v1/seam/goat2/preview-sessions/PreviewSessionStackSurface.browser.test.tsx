@@ -26,3 +26,22 @@ it("places the stack at the right inset below details and scrolls tall cards wit
     expect(host.querySelector<HTMLElement>("[data-composer]")!.getBoundingClientRect().top).toBe(composerTop);
   } finally { await act(async () => root.unmount()); host.remove(); }
 });
+
+it("remeasures a Details portal mounted, resized and removed after the stack", async () => {
+  await page.viewport(1530, 900);
+  const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
+  const portal = document.createElement("div"); document.body.append(portal);
+  try {
+    await act(async () => root.render(<div data-chat-column style={{ width: 1500 }}><header data-chat-header style={{ height: 40 }}>Thread</header><PreviewSessionStackSurface anchorKey="stable"><aside style={{ width: 240, height: 100 }}>Card</aside></PreviewSessionStackSurface></div>));
+    const stack = () => host.querySelector<HTMLElement>("[data-agent-screen-stack-position]")!;
+    const initial = stack().getBoundingClientRect().top;
+    const details = document.createElement("div"); details.setAttribute("data-thread-details-card", "");
+    Object.assign(details.style, { position: "fixed", top: `${initial}px`, left: "1248px", width: "240px", height: "160px" });
+    portal.append(details);
+    await expect.poll(() => stack().getBoundingClientRect().top).toBeGreaterThanOrEqual(details.getBoundingClientRect().bottom + 11);
+    details.style.height = "260px";
+    await expect.poll(() => stack().getBoundingClientRect().top).toBeGreaterThanOrEqual(details.getBoundingClientRect().bottom + 11);
+    details.remove();
+    await expect.poll(() => stack().getBoundingClientRect().top).toBe(initial);
+  } finally { await act(async () => root.unmount()); portal.remove(); host.remove(); }
+});

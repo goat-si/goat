@@ -19,18 +19,23 @@ export function PreviewSessionStackSurface({ children, anchorKey }: { readonly c
       setPosition((old) => old?.top === next.top && old.right === next.right && old.maxHeight === next.maxHeight ? old : next);
     };
     let stopObserving = () => {};
+    let lastTargets: Element[] = [];
+    const moves = new MutationObserver(measure);
     const refresh = () => {
-      stopObserving();
-      const targets = [column, ...column.querySelectorAll("[data-chat-header], [data-thread-details-card], [data-preview-mini-player]")];
+      const targets = [column, ...column.querySelectorAll("[data-chat-header]"), ...document.querySelectorAll("[data-thread-details-card], [data-preview-mini-player]")];
+      if (targets.length === lastTargets.length && targets.every((target, index) => target === lastTargets[index])) return;
+      lastTargets = targets;
+      stopObserving(); moves.disconnect();
       stopObserving = observeResize(targets, measure);
+      for (const target of targets.slice(1)) moves.observe(target, { attributes: true, attributeFilter: ["style", "class"] });
       measure();
     };
     const changes = new MutationObserver(refresh);
-    changes.observe(column, { childList: true, subtree: true });
+    changes.observe(document.body, { childList: true, subtree: true });
     refresh();
     window.addEventListener("resize", measure);
     window.addEventListener("scroll", measure, true);
-    return () => { changes.disconnect(); stopObserving(); window.removeEventListener("resize", measure); window.removeEventListener("scroll", measure, true); };
+    return () => { changes.disconnect(); moves.disconnect(); stopObserving(); window.removeEventListener("resize", measure); window.removeEventListener("scroll", measure, true); };
   }, [anchorKey]);
   return <><span ref={probe} style={{ display: "contents" }} />{position && <div data-agent-screen-stack-position="" style={{ position: "fixed", top: position.top, right: position.right, maxHeight: position.maxHeight, display: "flex", flexDirection: "column", minHeight: 0, pointerEvents: "none", zIndex: 40 }}>{children}</div>}</>;
 }
