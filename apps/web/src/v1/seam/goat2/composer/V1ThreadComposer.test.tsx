@@ -64,6 +64,17 @@ afterEach(() => {
 });
 
 describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & variant='bot'", () => {
+  it.each(["thread", "bot"] as const)("places voice immediately before send for %s", (variant) => {
+    act(() => root.render(createElement(V1ThreadComposer, {
+      variant, input: null, picker: null,
+      send: createElement("button", { "data-test-send": "true" }, "Send"),
+      voice: { scopeKey: variant, onTranscript: vi.fn() },
+    })));
+    const voice = host.querySelector("[data-composer-voice-control]");
+    const send = host.querySelector("[data-test-send]");
+    expect(voice).not.toBeNull();
+    expect(voice?.nextElementSibling).toBe(send);
+  });
   it("reports unsupported file attachments on drop when an editor is present", () => {
     const toast = vi.spyOn(toastManager, "add").mockImplementation(() => "test");
     const uploads: ComposerUploads = { available: false, add: vi.fn(), remove: vi.fn(), retry: vi.fn(), clearSent: vi.fn(), items: [], attachments: [], pending: false, hasFailed: false };

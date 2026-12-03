@@ -48,6 +48,8 @@ import { AgentRunningChip } from "../agents/AgentRunningChip.tsx";
 import { AgentsSurface } from "../agents/AgentsSurface.tsx";
 import { useProviderUsage } from "../agents/useProviderUsage.ts";
 import { ContextUsageRing } from "./ContextUsageRing.tsx";
+import { resolveContextWindowFallbackMaxTokens, resolveContextWindowModelDisplayName } from "./contextWindowCatalog.ts";
+import { useManualCompaction } from "./useManualCompaction.ts";
 import { deriveStatusBanners, StatusBanners } from "./StatusBanners.tsx";
 import { useWebLocale, webT } from "../i18n/index.ts";
 import { WorkspaceRestoreBanner } from "@v1/surfaces";
@@ -1208,6 +1210,10 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
   }, [sideChatOf, hidden]);
   const activeProviderDriver =
     providerEntries?.find((p) => p.instanceId === displayedSelection.instanceId)?.driver ?? null;
+  const engineSelection = card?.engine.modelSelection ?? displayedSelection;
+  const engineProvider = providerEntries?.find((p) => p.instanceId === engineSelection.instanceId) ?? null;
+  const contextFallbackMaxTokens = resolveContextWindowFallbackMaxTokens(engineSelection, providerEntries);
+  const contextModelName = resolveContextWindowModelDisplayName(engineSelection, providerEntries);
   const triggers = useV1ComposerTriggers({
     cwd: card?.engine.cwd ?? newTarget.cwd ?? null,
     threadId: card?.id ?? null,
@@ -1239,6 +1245,19 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     : modelPending ? "The main thread's model change is still being applied."
     : dock.active === "approval" && snap.connection !== "open" ? "Not connected: the main thread's approval cannot be declined yet."
     : null;
+  const compactDisabledReason = !card ? "Start the thread first."
+    : running ? "Wait for the current turn to finish."
+    : snap.connection !== "open" ? "Not connected to the host."
+    : modelPending ? "Wait for the model change to finish."
+    : editing !== null ? "Finish editing the queued message first."
+    : dock.active !== null ? "Answer the pending request first."
+    : fenced || prepFailed ? "This thread cannot accept input right now."
+    : null;
+  const compaction = useManualCompaction({
+    threadId: card?.id ?? null,
+    provider: engineProvider,
+    disabledReason: compactDisabledReason,
+  });
   const followUpRef = useRef(followUp);
   followUpRef.current = followUp;
   const cardRef = useRef(card);
@@ -1470,7 +1489,8 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
             onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}
             {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => { if (uploads.available) uploads.add([...files]); else notifyFileAttachmentsUnavailable(); }, onPasteFolders: (folders) => addComposerFolders({ folders, editor: inputRef.current, remote: card?.machine !== undefined }) } : {})}
             {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste } : {})} /></>}
-          picker={<>{card ? <ContextUsageRing usage={contextUsage} modelName={displayedSelection.model} /> : null}<ModelChip selection={displayedSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} handoffReady={Boolean(card?.handoffPending && !running)} switchingStopsTurn={running} locked={providerLock} openRequestNonce={modelPickerNonce} /></>}
+          picker={<>{card ? <ContextUsageRing usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={contextUsage ? compaction.onCompact : undefined} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} /> : null}<ModelChip selection={displayedSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} handoffReady={Boolean(card?.handoffPending && !running)} switchingStopsTurn={running} locked={providerLock} openRequestNonce={modelPickerNonce} /></>}
+          voice={{ scopeKey: card?.id ?? sideChatOf?.id ?? "thread:new", disabled: dock.inputDisabled || editing !== null, onTranscript: (text) => inputRef.current?.insertTextAtCursor(text) }}
           runtimeMode={runtimeMode} onRuntimeModeChange={changeRuntimeMode}
           dropTargetKey={card ? `thread:${card.id}` : sideChatOf ? `side:${sideChatOf.id}` : "thread:new"}
           editorRef={canDropThreadContext ? inputRef : undefined} folderDropRemote={card?.machine !== undefined}

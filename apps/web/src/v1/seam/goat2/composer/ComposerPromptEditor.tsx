@@ -57,6 +57,7 @@ export interface ComposerEditorHandle {
   readonly focus: () => void;
   readonly focusAtEnd: () => void;
   readonly insertText: (text: string) => void;
+  readonly insertTextAtCursor: (text: string) => void;
   readonly insertChips: (chips: ReadonlyArray<ComposerChipInsertion>) => void;
   readonly getValue: () => string;
   readonly getContextRecords: () => ComposerContextRecord[];
@@ -600,6 +601,15 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
           const endPos = state.doc.content.size - 1;
           const tr = state.tr.insertText(text, endPos, endPos);
           tr.setSelection(TextSelection.create(tr.doc, Math.min(tr.doc.content.size, endPos + text.length)));
+          editor.view.dispatch(tr);
+          editor.view.focus();
+        },
+        insertTextAtCursor: (text: string) => {
+          if (!editor || !text) return;
+          const { state } = editor;
+          const { from, to } = state.selection;
+          const tr = state.tr.insertText(text, from, to);
+          tr.setSelection(TextSelection.create(tr.doc, from + text.length));
           editor.view.dispatch(tr);
           editor.view.focus();
         },

@@ -164,6 +164,7 @@ impl Drop for CatalogHold {
 #[derive(Debug, Default)]
 struct Profile {
     account: Option<ObservedAccount>,
+    slash_commands: Vec<goat2_contracts::ServerProviderSlashCommand>,
     /// v1 `defaultModelSlug`: the model a fresh session opened with.
     default_model: Option<String>,
     thinking: ThinkingLevels,
@@ -336,6 +337,31 @@ impl AntigravityAccounts {
         if let Some(changed) = changed {
             changed(instance_id);
         }
+    }
+
+    pub fn set_commands(&self, profile: &Path, instance: &str, commands: &[serde_json::Value]) {
+        let commands = crate::probe::registry::normalize_registry_commands(commands)
+            .slash_commands
+            .into_iter()
+            .map(|command| goat2_contracts::ServerProviderSlashCommand {
+                name: command.name,
+                description: command.description,
+                input: command
+                    .input_hint
+                    .map(|hint| goat2_contracts::ServerProviderSlashCommandInput { hint }),
+            })
+            .collect();
+        self.with(profile, |p| p.slash_commands = commands);
+        self.notify(instance);
+    }
+
+    pub fn commands(&self, profile: &Path) -> Vec<goat2_contracts::ServerProviderSlashCommand> {
+        self.profiles
+            .lock()
+            .expect("antigravity accounts")
+            .get(profile)
+            .map(|p| p.slash_commands.clone())
+            .unwrap_or_default()
     }
 
     /// Claim the profile's catalog check: Some when it never ran, or failed at least
@@ -548,6 +574,9 @@ impl AntigravityAccounts {
                 p.default_model.as_deref(),
                 authoritative,
             );
+            // A new session proves its commands again. The engine replays early advertisements
+            // after this point, so a provider/version change cannot inherit stale capabilities.
+            p.slash_commands.clear();
             p.account = Some(ObservedAccount::SignedIn {
                 models,
                 version: agent_version
@@ -656,6 +685,7 @@ impl AntigravityAccounts {
                 p.account = None;
                 p.default_model = None;
                 p.thinking.clear();
+                p.slash_commands.clear();
                 if p.catalog != CatalogCheck::Running {
                     p.catalog = CatalogCheck::Idle;
                 }
@@ -1093,6 +1123,37 @@ pub fn build_models(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn command_updates_are_isolated_and_empty_updates_notify() {
+        let accounts = AntigravityAccounts::default();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&seen);
+        accounts.on_change(Arc::new(move |id| {
+            captured.lock().unwrap().push(id.to_owned())
+        }));
+        let a = Path::new("/profile-a");
+        let b = Path::new("/profile-b");
+        accounts.set_commands(
+            a,
+            "a",
+            &[json!({"name":"compact","input":{"hint":"notes"}})],
+        );
+        accounts.set_commands(b, "b", &[json!({"name":"review"})]);
+        assert_eq!(accounts.commands(a)[0].name, "compact");
+        assert_eq!(
+            accounts.commands(a)[0].input.as_ref().unwrap().hint,
+            "notes"
+        );
+        accounts.set_commands(a, "a", &[]);
+        assert!(accounts.commands(a).is_empty());
+        assert_eq!(accounts.commands(b)[0].name, "review");
+        assert_eq!(*seen.lock().unwrap(), ["a", "b", "a"]);
+        accounts.set_commands(a, "a", &[json!({"name":"compact"})]);
+        accounts.session_started(a, &SessionSetup::default(), false, Some("1.6.0"));
+        assert!(accounts.commands(a).is_empty());
+        assert_eq!(accounts.commands(b)[0].name, "review");
+    }
 
     fn model_select(current: &str, choices: &[(&str, &str)]) -> Value {
         json!({"id": "model", "category": "model", "type": "select", "currentValue": current,

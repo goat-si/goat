@@ -1968,19 +1968,46 @@ mod tests {
 
     /// An Antigravity catalog check that ended reaches the host's probe changes, which refresh
     /// that instance (the same stream as registry probes that waited for consent).
+    #[cfg(unix)]
     #[tokio::test]
     async fn an_antigravity_row_change_reaches_the_probe_changes() {
         use futures_util::StreamExt;
+        use goat2_engine_acp::wire::SessionSetup;
+        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
+        let agent = dir.path().join("agy");
+        std::fs::write(&agent, b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
         let source = RegistrySource::new(dir.path()).unwrap();
         let mut changes = std::pin::pin!(source.probe_changes());
-        let factory = antigravity_factory(dir.path(), Some(Path::new("/goat2-no/agy")));
+        let factory = antigravity_factory(dir.path(), Some(&agent));
         let accounts = factory.flavor().antigravity_accounts().unwrap();
-        accounts.notify("antigravity-work");
+        let profile = factory.flavor().account_profile();
+        accounts.session_started(&profile, &SessionSetup::default(), false, Some("1.6.0"));
+        accounts.set_commands(
+            &profile,
+            "antigravity-work",
+            &[serde_json::json!({"name":"compact"})],
+        );
         let id = tokio::time::timeout(std::time::Duration::from_secs(5), changes.next())
             .await
             .unwrap();
         assert_eq!(id.as_deref(), Some("antigravity-work"));
+        assert_eq!(accounts.commands(&profile)[0].name, "compact");
+        assert_eq!(
+            factory.probe().await.unwrap().slash_commands[0].name,
+            "compact"
+        );
+        accounts.set_commands(&profile, "antigravity-work", &[]);
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(5), changes.next())
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("antigravity-work")
+        );
+        assert!(accounts.commands(&profile).is_empty());
+        assert!(factory.probe().await.unwrap().slash_commands.is_empty());
         assert_eq!(
             factory.probe_config().antigravity_managed,
             Some(managed_directory(dir.path()))
@@ -2565,6 +2592,7 @@ for line in sys.stdin:
             server_password: None,
         };
         let base_provider = ProviderProbeResult {
+            slash_commands: Vec::new(),
             installed: true,
             version: Some("1.0.0".into()),
             installed_version: None,
