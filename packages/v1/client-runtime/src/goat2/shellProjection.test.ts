@@ -21,6 +21,10 @@ const valid = (snapshot: ReturnType<typeof projectShellSnapshot>) => {
 const iso = (date: DateTime.Utc | null | undefined) => date ? DateTime.formatIso(date) : null;
 
 describe("GOAT 2 shell projection", () => {
+  it("shows the served Plan mode and defaults old cards", () => {
+    const result = projectShellSnapshot([card("plan", { interactionMode: "plan" }), card("old")], [], "host");
+    expect(result.threads.map((thread) => thread.interactionMode)).toEqual(["plan", "default"]);
+  });
   it("projects real and folder projects, card fields, lineage and local sequence", () => {
     const project = { id: "real", title: "Real", workspaceRoot: "/real", defaultModelSelection: { instanceId: "codex", model: "m", options: null }, scripts: [], createdAt: at, updatedAt: at, deletedAt: null } as Project;
     const cards = [card("root", { projectId: "real", unread: true, pinnedAt: at, pinOrderKey: "x", latestAnswerExcerpt: "x".repeat(200), activeRunId: "run", activeRunStartedAt: at, latestRunCompletedAt: later, status: "running" }),

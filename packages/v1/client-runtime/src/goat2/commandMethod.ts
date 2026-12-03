@@ -42,6 +42,7 @@ import { DateTime, Effect, Schema } from "effect";
 import type { CommandBody } from "./frames.ts";
 import { decodeRemoteMachineThreadId, wireThread } from "./remoteThreadIdentity.ts";
 import { isActiveChildBackgroundCard, isGoat2FolderProjectId } from "./shellProjection.ts";
+import { supportsGoat2PlanMode } from "./providersConfig.ts";
 import {
   decodeScopedTurnItemId,
   GOAT2_DECISION_QUESTION_ID,
@@ -53,6 +54,7 @@ import {
   getGoat2Subagent,
   getGoat2ThreadQueue,
   getGoat2ThreadFollowUpMode,
+  getGoat2ThreadProviderInstanceId,
   getGoat2ThreadSeq,
 } from "./threadRegistry.ts";
 import {
@@ -62,6 +64,8 @@ import {
   Goat2WireError,
   type makeGoat2Wire,
 } from "./wire.ts";
+
+const PLAN_UNAVAILABLE = "Plan mode isn't available for this engine on the connected machine.";
 
 const FOLDER_PROJECT_PREFIX = "goat2-folder:";
 
@@ -557,12 +561,12 @@ function buildCommandBody(
         threadId: input.threadId,
         runtimeMode: input.runtimeMode,
       });
-    case "thread.interaction-mode.set":
-      return Effect.succeed<CommandBody>({
-        type: "change_thread",
-        threadId: input.threadId,
-        interactionMode: input.interactionMode,
-      });
+    case "thread.interaction-mode.set": {
+      if (input.interactionMode === "plan" && !decodeRemoteMachineThreadId(input.threadId) && !supportsGoat2PlanMode(wire, getGoat2ThreadProviderInstanceId(wire, input.threadId))) {
+        return Effect.fail(dispatchError(input, PLAN_UNAVAILABLE));
+      }
+      return Effect.succeed<CommandBody>({ type: "change_thread", threadId: input.threadId, interactionMode: input.interactionMode });
+    }
     case "thread.model-selection.set":
     case "provider.switch":
       return Effect.succeed<CommandBody>({
@@ -729,6 +733,14 @@ function buildCommandBody(
         outcome: "cancel",
       });
     case "thread.create": {
+      if (input.interactionMode === "plan" && !supportsGoat2PlanMode(wire, input.modelSelection.instanceId)) {
+        return Effect.fail(
+          dispatchError(
+            input,
+            PLAN_UNAVAILABLE,
+          ),
+        );
+      }
       const initialAttachments = input.initialMessage?.attachments ?? [];
       return mapChatAttachments(initialAttachments, (attachmentType) =>
         dispatchError(input, `Attachment type "${attachmentType}" is not supported by this host`),
@@ -760,9 +772,7 @@ function buildCommandBody(
             ...(input.title ? { title: input.title } : {}),
             modelSelection: mapModelSelection(input.modelSelection),
             runtimeMode: input.runtimeMode,
-            ...(input.interactionMode !== "default"
-              ? { interactionMode: input.interactionMode }
-              : {}),
+            ...(input.interactionMode === "plan" ? { interactionMode: input.interactionMode } : {}),
             ...(target.projectId !== undefined ? { projectId: target.projectId } : {}),
             ...(target.cwd !== undefined ? { cwd: target.cwd } : {}),
             ...(input.sideChatOf !== undefined ? { sideChatOf: input.sideChatOf } : {}),
@@ -816,7 +826,8 @@ function mapDispatchError(input: OrchestrationV2Command, error: unknown): unknow
     ) {
       return dispatchError(
         input,
-        error.message.trim() || "This operation is not supported on this connection",
+        error.code === "permission_denied" && error.reason === "not_allowed" && ((input.type === "thread.interaction-mode.set" && input.interactionMode === "plan") || (input.type === "thread.create" && input.interactionMode === "plan"))
+          ? PLAN_UNAVAILABLE : error.message || "This operation is not supported on this connection",
         "unsupported",
         error,
       );
@@ -906,6 +917,9 @@ export function dispatchGoat2Command(
     const forwarded = wire.remoteThreadCommands() === true ? REMOTE_FORWARDED_COMMANDS : [];
     if (input.type === "thread.metadata.update" && (input.worktreePath !== undefined || input.branch !== undefined)) {
       return Effect.fail(dispatchError(input, "This action is unavailable on a remote thread.", "unsupported"));
+    }
+    if (input.type === "thread.interaction-mode.set" && wire.remoteThreadCommands() !== true) {
+      return Effect.fail(dispatchError(input, `Change the mode on ${remote.nodeId}; this connection cannot route that change.`, "unsupported"));
     }
     if (!deleteOrArchive && ![...REMOTE_CONTROL_COMMANDS, ...forwarded].includes(input.type)) {
       return Effect.fail(dispatchError(input, "This action is unavailable on a remote thread.", "unsupported"));
@@ -1214,7 +1228,9 @@ function mapLaunchError(input: OrchestrationV2ThreadLaunchInput, error: unknown)
   return new OrchestrationV2ThreadLaunchError({
     commandId: input.commandId,
     projectId: input.projectId,
-    message: wireErrorMessage(error, "Thread launch outcome unknown", "GOAT 2 wire closed during thread launch"),
+    message: input.interactionMode === "plan" && error instanceof Goat2CommandError && error.code === "permission_denied" && error.reason === "not_allowed"
+      ? PLAN_UNAVAILABLE
+      : wireErrorMessage(error, "Thread launch outcome unknown", "GOAT 2 wire closed during thread launch"),
     cause: error,
   });
 }
@@ -1293,6 +1309,15 @@ export function launchGoat2Thread(
       }),
     );
   }
+  if (input.interactionMode === "plan" && !supportsGoat2PlanMode(wire, input.modelSelection.instanceId)) {
+    return Effect.fail(
+      new OrchestrationV2ThreadLaunchError({
+        commandId: input.commandId,
+        projectId: input.projectId,
+        message: PLAN_UNAVAILABLE,
+      }),
+    );
+  }
   const rawAttachments = input.initialMessage?.attachments ?? [];
   return mapChatAttachments(
     rawAttachments,
@@ -1322,9 +1347,7 @@ export function launchGoat2Thread(
         ...(input.title ? { title: input.title } : {}),
         modelSelection: mapModelSelection(input.modelSelection),
         runtimeMode: input.runtimeMode,
-        ...(input.interactionMode !== "default"
-          ? { interactionMode: input.interactionMode }
-          : {}),
+        ...(input.interactionMode === "plan" ? { interactionMode: input.interactionMode } : {}),
         ...(target.projectId !== undefined ? { projectId: target.projectId } : {}),
         ...(target.cwd !== undefined ? { cwd: target.cwd } : {}),
         workspaceStrategy: mapWorkspaceStrategy(input.workspaceStrategy),

@@ -7,6 +7,7 @@ import {
   presentCloudRun,
 } from "@goat/client-runtime/state/cloud-task";
 import { useComposerAttachmentActions } from "./use-composer-attachment-actions";
+import { commandFailureText } from "../lib/commandFailureText";
 import { usePersistThreadModel } from "./use-persist-thread-model";
 import * as Dialog from "../components/ui/Dialog";
 import { AuthOrchestrationOperateScope } from "@goat/contracts";
@@ -173,6 +174,11 @@ export function useThreadComposerState() {
   const [feedbackSubmissionsByThreadKey, setFeedbackSubmissionsByThreadKey] = useState<
     Record<string, ReadonlyArray<CodexFeedbackSubmission>>
   >({});
+  const saveInteractionMode = useAtomCommand(threadEnvironment.setInteractionMode, {
+    label: "set thread interaction mode",
+    reportFailure: false,
+  });
+  const changingInteractionMode = useRef(false);
   const uploadThreadFeedback = useAtomCommand(threadEnvironment.uploadFeedback, {
     reportFailure: false,
   });
@@ -946,8 +952,27 @@ export function useThreadComposerState() {
     const provider = selectedEnvironmentRuntime?.serverConfig?.providers.find(
       (candidate) => candidate.instanceId === modelSelection?.instanceId,
     );
-    updateComposerDraftSettings(selectedThreadKey, {
-      interactionMode: resolveProviderInteractionMode(provider, value),
+    const mode = resolveProviderInteractionMode(provider, value);
+    if (selectedThreadCreation !== null || !selectedThreadShell) {
+      updateComposerDraftSettings(selectedThreadKey, { interactionMode: mode });
+      return;
+    }
+    if (changingInteractionMode.current) return;
+    changingInteractionMode.current = true;
+    const key = selectedThreadKey;
+    void saveInteractionMode({
+      environmentId: selectedThreadShell.environmentId,
+      input: { threadId: selectedThreadShell.id, interactionMode: mode, createdAt: new Date().toISOString() },
+    }).then((result) => {
+      changingInteractionMode.current = false;
+      if (result._tag === "Failure") {
+        Dialog.alert("Mode not changed", commandFailureText(result));
+      } else {
+        updateComposerDraftSettings(key, { interactionMode: mode });
+      }
+    }, () => {
+      changingInteractionMode.current = false;
+      Dialog.alert("Mode not changed", "The change was not saved. Try again.");
     });
   };
 
