@@ -1405,6 +1405,7 @@ async fn handle_merge_back_inner(
     conn_id: u64,
     conn_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
 ) -> CommandReply {
+    let command_label = super::command_lock::command_label(&frame);
     if caller_run.is_none()
         && let Err(error) = require_local_thread_for_command(host, &frame)
     {
@@ -1426,7 +1427,7 @@ async fn handle_merge_back_inner(
             host.reserve_read(key, args_of(&frame)).await?;
         } else {
             let args = dedupe_args(&frame);
-            let _guard = host.inner.command_lock.lock().await;
+            let _guard = host.inner.command_lock.lock(command_label).await;
             let conflict = || {
                 command_error(
                     Reason::IdempotencyConflict,
@@ -1541,7 +1542,7 @@ async fn handle_merge_back_inner(
         Err(frame) => frame,
     };
     if matches!(frame, Command::MergeBack { .. }) {
-        let guard = host.inner.command_lock.lock().await;
+        let guard = host.inner.command_lock.lock(command_label).await;
         let (mut receiver, deduped) = {
             // Lock order: sessions (the shutdown fence) -> REFRESH_ADMISSION -> dedupe ->
             // in_flight. These are synchronous locks and none is held across an await.
@@ -1569,7 +1570,7 @@ async fn handle_merge_back_inner(
                             return;
                         }
                         let executed = merge_back(&owned_host, frame, caller_run).await;
-                        let _guard = owned_host.inner.command_lock.lock().await;
+                        let _guard = owned_host.inner.command_lock.lock(command_label).await;
                         // The durable receipt, including its expiry and uncertain states, is the
                         // authority for every completed retry. Keep only the key for conflicts.
                         let preserve = owned_host
@@ -1617,10 +1618,94 @@ async fn handle_merge_back_inner(
     if matches!(frame, Command::RefreshProviders { .. }) {
         return refresh_command(host, frame, key, arrived).await;
     }
+    // Serialize ChangeThread operations per thread without making other threads wait.
+    let change_fence = if let Command::ChangeThread { thread_id, .. } = &frame {
+        let lock = {
+            let mut fences = host.inner.change_fences.lock().expect("change fences");
+            fences.retain(|_, lock| lock.strong_count() > 0);
+            if let Some(lock) = fences.get(thread_id).and_then(std::sync::Weak::upgrade) {
+                lock
+            } else {
+                let lock = Arc::new(tokio::sync::Mutex::new(()));
+                fences.insert(thread_id.clone(), Arc::downgrade(&lock));
+                lock
+            }
+        };
+        Some(lock.lock_owned().await)
+    } else {
+        None
+    };
     crate::send_trace::mark("command_lock_wait");
-    let mut guard = host.inner.command_lock.lock().await;
+    crate::send_trace::lock_holder_at_wait(host.inner.command_lock.holder());
+    let mut guard = if crate::send_trace::current().is_some() {
+        let waiting = host.inner.command_lock.lock(command_label);
+        tokio::pin!(waiting);
+        tokio::select! {
+            guard = &mut waiting => guard,
+            _ = tokio::time::sleep(std::time::Duration::from_millis(500)) => {
+                crate::send_trace::slow_lock_holder(host.inner.command_lock.holder_snapshot());
+                waiting.await
+            }
+        }
+    } else {
+        host.inner.command_lock.lock(command_label).await
+    };
     crate::send_trace::mark("command_lock_acquired");
     let args = dedupe_args(&frame);
+    // execute_part is an exhaustive match and assigns every memory command to part 11.
+    // Keep admission and completion serialized with other request IDs, but never hold the
+    // global command lock while memory work runs. Detached execution keeps the reservation
+    // alive when a client disconnects or times out during a spawn_blocking operation.
+    if execute_part(&frame) == 11 {
+        let admission = {
+            let _sessions = host.inner.sessions.lock().expect("sessions");
+            if host.is_shutting_down() {
+                return Err(command_error(Reason::NotAvailable, "host is shutting down"));
+            }
+            match fork_admission(host, &key, &args, false) {
+                RefreshAdmission::Reply(reply) => return *reply,
+                RefreshAdmission::Wait(receiver) => (receiver, true),
+                RefreshAdmission::Run(answered) => {
+                    let receiver = answered.subscribe();
+                    let owned_host = host.clone();
+                    let task = tokio::spawn(async move {
+                        let mut finish = FinishInFlight {
+                            host: &owned_host,
+                            key: &key,
+                            answered: Some(answered),
+                            unknown_on_drop: true,
+                        };
+                        #[cfg(test)]
+                        pause_test_memory(&key).await;
+                        let executed = Box::pin(execute_11(&owned_host, frame)).await;
+                        let _guard = owned_host.inner.command_lock.lock(command_label).await;
+                        let reply =
+                            remember(&owned_host, key.clone(), args, executed, false, false);
+                        finish.answer(reply);
+                    });
+                    let mut tasks = host.inner.merge_tasks.lock().expect("merge tasks");
+                    tasks.retain(|task| !task.is_finished());
+                    tasks.push(task);
+                    (receiver, false)
+                }
+            }
+        };
+        drop(guard);
+        let (mut receiver, deduped) = admission;
+        let reply = match receiver.wait_for(Option::is_some).await {
+            Ok(reply) => reply.clone().expect("checked"),
+            Err(_) => Err(command_error(
+                Reason::UnknownOutcome,
+                "memory command stopped",
+            )),
+        };
+        return reply.map(|mut value| {
+            if deduped {
+                value.deduped = Some(true);
+            }
+            value
+        });
+    }
     let durable = super::command_receipts::is_durable_receipt_command(&frame);
     // Stop must remain usable even if the durable key store is unavailable (fall back to memory
     // DedupeCache instead of disabling the Stop button).
@@ -1779,7 +1864,7 @@ async fn handle_merge_back_inner(
             claim.wait_for(|done| *done).await.map_err(|_| {
                 command_error(Reason::Internal, "fork cleanup stopped before it finished")
             })?;
-            guard = host.inner.command_lock.lock().await;
+            guard = host.inner.command_lock.lock(command_label).await;
         }
         // Lock order: command_lock, REFRESH_ADMISSION, then dedupe/in_flight. Refresh never
         // takes command_lock; the synchronous admission drops its mutex before any await.
@@ -1812,7 +1897,7 @@ async fn handle_merge_back_inner(
         let rerun = passing_refusal(&executed)
             || matches!(&executed, Err(refused) if refused.reconcile_fork);
         let mut reply = executed.map_err(|refused| refused.error);
-        let _guard = host.inner.command_lock.lock().await;
+        let _guard = host.inner.command_lock.lock(command_label).await;
         if !rerun
             && box_record_command_receipt(host, &key, &args, reply.as_ref(), false)
                 .await
@@ -1889,6 +1974,96 @@ async fn handle_merge_back_inner(
             });
         }
     }
+    // Poll these commands while holding admission so their actor message is enqueued in
+    // command order. Once the actor is waiting, other threads must not wait for it.
+    if matches!(
+        frame,
+        Command::ChangeThread { .. } | Command::SendInput { .. }
+    ) && !is_remote_control(host, &frame)
+    {
+        let (answered, mut receiver) = tokio::sync::watch::channel(None);
+        host.inner.in_flight.lock().expect("in flight").insert(
+            key.clone(),
+            InFlight {
+                args: args.clone(),
+                reply: receiver.clone(),
+            },
+        );
+        let task_host = host.clone();
+        let task_conn_alive = conn_alive.clone();
+        let mut task = Box::pin(async move {
+            match caller_run {
+                Some(caller) if matches!(frame, Command::SendInput { .. }) => {
+                    Box::pin(execute_send_for(&task_host, frame, caller)).await
+                }
+                _ => {
+                    execute(
+                        &task_host,
+                        frame,
+                        arrived,
+                        conn_id,
+                        task_conn_alive.as_ref(),
+                    )
+                    .await
+                }
+            }
+        });
+        let first = futures_util::poll!(task.as_mut());
+        if let std::task::Poll::Ready(executed) = first {
+            let reply = remember(host, key.clone(), args, executed, false, false);
+            let mut finish = FinishInFlight {
+                host,
+                key: &key,
+                answered: Some(answered),
+                unknown_on_drop: true,
+            };
+            finish.answer(reply.clone());
+            return reply;
+        }
+        let owned_host = host.clone();
+        let task_key = key.clone();
+        {
+            let _sessions = host.inner.sessions.lock().expect("sessions");
+            if host.is_shutting_down() {
+                let mut finish = FinishInFlight {
+                    host,
+                    key: &key,
+                    answered: Some(answered),
+                    unknown_on_drop: true,
+                };
+                let reply = Err(command_error(
+                    Reason::UnknownOutcome,
+                    "host is shutting down",
+                ));
+                finish.answer(reply.clone());
+                return reply;
+            }
+            let task = tokio::spawn(async move {
+                let _change_fence = change_fence;
+                let mut finish = FinishInFlight {
+                    host: &owned_host,
+                    key: &task_key,
+                    answered: Some(answered),
+                    unknown_on_drop: true,
+                };
+                let executed = task.await;
+                let _guard = owned_host.inner.command_lock.lock(command_label).await;
+                let reply = remember(&owned_host, task_key.clone(), args, executed, false, false);
+                finish.answer(reply);
+            });
+            let mut tasks = host.inner.merge_tasks.lock().expect("merge tasks");
+            tasks.retain(|task| !task.is_finished());
+            tasks.push(task);
+        }
+        drop(guard);
+        return match receiver.wait_for(Option::is_some).await {
+            Ok(reply) => reply.clone().expect("checked"),
+            Err(_) => Err(command_error(
+                Reason::UnknownOutcome,
+                "thread command stopped",
+            )),
+        };
+    }
     // A take over is state-free and repeatable (lane P3-V stage 0): the key is reserved with its
     // arguments for conflict checks, but the reply is never replayed, so each call checks the
     // request again (a repeat after it closed says so).
@@ -1922,7 +2097,7 @@ async fn handle_merge_back_inner(
             }
             Err(e) => invite_refusal(e),
         };
-        let _guard = host.inner.command_lock.lock().await;
+        let _guard = host.inner.command_lock.lock(command_label).await;
         let reply: CommandReply = Err(refused.error.clone());
         host.inner.dedupe.lock().expect("dedupe").insert(
             key,
@@ -1963,7 +2138,8 @@ async fn handle_merge_back_inner(
     let unlocked = remote_control
         || matches!(
             frame,
-            Command::SearchAcpRegistry { .. }
+            Command::FleetUpdateCheck { .. }
+            | Command::SearchAcpRegistry { .. }
             | Command::PrepareAcpRegistryAgent { .. }
             | Command::RescanGlobalSkills { .. }
             | Command::TerminalOpenTui { .. }
@@ -2055,6 +2231,10 @@ async fn handle_merge_back_inner(
     );
     // MCP thread.send_attachments: the person's send_input arm, with the calling run checked by the
     // thread's actor when it admits the input (see [send_with_attachments]).
+    #[cfg(test)]
+    if matches!(frame, Command::FleetUpdateCheck { .. }) {
+        pause_test_memory(&key).await;
+    }
     let executed = if remote_control && caller_run.is_none() {
         Box::pin(remote_control_command(host, frame)).await
     } else {
@@ -2067,7 +2247,7 @@ async fn handle_merge_back_inner(
     };
     let _guard = match guard {
         Some(guard) => guard,
-        None => host.inner.command_lock.lock().await,
+        None => host.inner.command_lock.lock(command_label).await,
     };
     let executed = if durable && !passing_refusal(&executed) {
         let reply_ref = match &executed {
@@ -2373,12 +2553,12 @@ fn spawn_detached_start(host: &Host, start: DetachedStart) {
         let guard = if remote {
             None
         } else {
-            Some(owned_host.inner.command_lock.lock().await)
+            Some(owned_host.inner.command_lock.lock("StartThread").await)
         };
         let executed = execute(&owned_host, frame, arrived, conn_id, conn_alive.as_ref()).await;
         let _guard = match guard {
             Some(guard) => guard,
-            None => owned_host.inner.command_lock.lock().await,
+            None => owned_host.inner.command_lock.lock("StartThread").await,
         };
         let reply = remember(&owned_host, key.clone(), args, executed, false, false);
         finish.answer(reply);
@@ -2386,6 +2566,20 @@ fn spawn_detached_start(host: &Host, start: DetachedStart) {
     let mut tasks = host.inner.merge_tasks.lock().expect("merge tasks");
     tasks.retain(|task| !task.is_finished());
     tasks.push(task);
+}
+
+#[cfg(test)]
+static MEMORY_TEST_PAUSE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, MergeTestPause>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+#[cfg(test)]
+pub(super) async fn pause_test_memory(key: &str) {
+    let pause = MEMORY_TEST_PAUSE.lock().unwrap().remove(key);
+    if let Some(pause) = pause {
+        let _ = pause.entered.send(());
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(20), pause.release).await;
+    }
 }
 
 #[cfg(test)]
@@ -7521,7 +7715,7 @@ impl WsHost for Host {
             ));
         }
         let args = digest_of(&args);
-        let _admission = self.inner.command_lock.lock().await;
+        let _admission = self.inner.command_lock.lock("reserve_read").await;
         let _refresh = REFRESH_ADMISSION.lock().unwrap_or_else(|e| e.into_inner());
         let conflict = || {
             Err(command_error(
@@ -8285,6 +8479,368 @@ impl Host {
 mod dedupe_tests {
 
     use super::*;
+
+    #[test]
+    fn every_memory_wire_variant_uses_the_memory_dispatcher() {
+        let fixtures = [
+            include_str!(
+                "../../../goat2-contracts/tests/fixtures/client_frame/memory_list_files.json"
+            ),
+            include_str!(
+                "../../../goat2-contracts/tests/fixtures/client_frame/memory_read_file.json"
+            ),
+            include_str!(
+                "../../../goat2-contracts/tests/fixtures/client_frame/memory_write_file.json"
+            ),
+            include_str!("../../../goat2-contracts/tests/fixtures/client_frame/memory_search.json"),
+            include_str!("../../../goat2-contracts/tests/fixtures/client_frame/memory_forget.json"),
+            include_str!(
+                "../../../goat2-contracts/tests/fixtures/client_frame/memory_sync_now.json"
+            ),
+            include_str!(
+                "../../../goat2-contracts/tests/fixtures/client_frame/memory_compact.json"
+            ),
+            include_str!(
+                "../../../goat2-contracts/tests/fixtures/client_frame/memory_rebuild_index.json"
+            ),
+            include_str!(
+                "../../../goat2-contracts/tests/fixtures/client_frame/memory_dream_now.json"
+            ),
+            include_str!(
+                "../../../goat2-contracts/tests/fixtures/client_frame/memory_cancel_dream.json"
+            ),
+            include_str!(
+                "../../../goat2-contracts/tests/fixtures/client_frame/memory_dream_pending.json"
+            ),
+            include_str!(
+                "../../../goat2-contracts/tests/fixtures/client_frame/memory_dream_resolve.json"
+            ),
+            include_str!(
+                "../../../goat2-contracts/tests/fixtures/client_frame/memory_turn_receipt.json"
+            ),
+            include_str!(
+                "../../../goat2-contracts/tests/fixtures/client_frame/memory_approve_pending_l1.json"
+            ),
+            include_str!(
+                "../../../goat2-contracts/tests/fixtures/client_frame/memory_reject_pending_l1.json"
+            ),
+            include_str!(
+                "../../../goat2-contracts/tests/fixtures/client_frame/memory_list_history_runs.json"
+            ),
+            include_str!(
+                "../../../goat2-contracts/tests/fixtures/client_frame/memory_revert_run.json"
+            ),
+            include_str!(
+                "../../../goat2-contracts/tests/fixtures/client_frame/memory_remove_file.json"
+            ),
+            include_str!(
+                "../../../goat2-contracts/tests/fixtures/client_frame/memory_semantic_action.json"
+            ),
+            include_str!(
+                "../../../goat2-contracts/tests/fixtures/client_frame/memory_effective_prompt.json"
+            ),
+        ];
+        for fixture in fixtures {
+            let frame: Command = serde_json::from_str(fixture).unwrap();
+            assert_eq!(execute_part(&frame), 11, "{frame:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn memory_rebuild_does_not_delay_existing_thread_input() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        let start = serde_json::from_value(serde_json::json!({
+            "type":"start_thread", "reqId":"start", "clientRequestId":"memory-latency-start",
+            "kind":"user", "modelSelection":{"instanceId":"codex", "model":"test-model"}
+        }))
+        .unwrap();
+        let id = host.command(start).await.unwrap().thread_id.unwrap();
+        let other_start = serde_json::from_value(serde_json::json!({
+            "type":"start_thread", "reqId":"other-start", "clientRequestId":"memory-latency-other-start",
+            "kind":"user", "modelSelection":{"instanceId":"codex", "model":"test-model"}
+        })).unwrap();
+        let other_id = host.command(other_start).await.unwrap().thread_id.unwrap();
+        let key = "memory-latency-search";
+        let frame: Command = serde_json::from_value(serde_json::json!({
+            "type":"memory_rebuild_index", "reqId":"memory", "clientRequestId":key
+        }))
+        .unwrap();
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        MEMORY_TEST_PAUSE.lock().unwrap().insert(
+            key.into(),
+            MergeTestPause {
+                entered: entered_tx,
+                release: release_rx,
+            },
+        );
+        let memory_host = host.clone();
+        let memory_frame = frame.clone();
+        let memory = tokio::spawn(async move { memory_host.command(memory_frame).await });
+        tokio::time::timeout(std::time::Duration::from_secs(10), entered_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        let send: Command = serde_json::from_value(serde_json::json!({
+            "type":"send_input", "reqId":"send", "clientRequestId":"memory-latency-send",
+            "threadId":id, "text":"hello", "mode":"followup"
+        }))
+        .unwrap();
+        let other_send: Command = serde_json::from_value(serde_json::json!({
+            "type":"send_input", "reqId":"other-send", "clientRequestId":"memory-latency-other-send",
+            "threadId":other_id, "text":"hello other", "mode":"followup"
+        })).unwrap();
+        let measure = |command| async {
+            let started = std::time::Instant::now();
+            let result =
+                tokio::time::timeout(std::time::Duration::from_millis(500), host.command(command))
+                    .await;
+            (started.elapsed(), result)
+        };
+        let ((elapsed, outcome), (other_elapsed, other_outcome)) =
+            tokio::join!(measure(send), measure(other_send));
+        eprintln!("memory contention: send={elapsed:?} other_thread_send={other_elapsed:?}");
+        let receipt: Command = serde_json::from_value(serde_json::json!({
+            "type":"memory_turn_receipt", "reqId":"receipt", "clientRequestId":"memory-latency-receipt",
+            "threadId":id, "turnId":"turn"
+        })).unwrap();
+        let receipt_started = std::time::Instant::now();
+        let receipt =
+            tokio::time::timeout(std::time::Duration::from_millis(500), host.command(receipt))
+                .await;
+        eprintln!("receipt during rebuild: {:?}", receipt_started.elapsed());
+        let conflict: Command = serde_json::from_value(serde_json::json!({
+            "type":"memory_search", "reqId":"conflict", "clientRequestId":key, "query":"different"
+        }))
+        .unwrap();
+        let conflict = tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            host.command(conflict),
+        )
+        .await;
+        let retry_host = host.clone();
+        let retry = tokio::spawn(async move { retry_host.command(frame).await });
+        let _ = release_tx.send(());
+        let first = memory.await.unwrap();
+        let repeated = retry.await.unwrap();
+        assert!(
+            outcome.is_ok(),
+            "input was blocked by the memory command for 500ms"
+        );
+        outcome.unwrap().unwrap();
+        other_outcome.unwrap().unwrap();
+        receipt.unwrap().unwrap();
+        assert_eq!(
+            conflict.unwrap().unwrap_err().reason,
+            "idempotency_conflict"
+        );
+        match (first, repeated) {
+            (Ok(_), Ok(value)) => assert_eq!(value.deduped, Some(true)),
+            (Err(first), Err(repeated)) => assert_eq!(first.reason, repeated.reason),
+            other => panic!("retry did not share the original result: {other:?}"),
+        }
+        let lines = host.store().read_after(&id, 0).unwrap();
+        assert!(lines.iter().any(|line| matches!(&line.event,
+            LogEvent::InputAccepted(input) if input.client_request_id == "memory-latency-send")));
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn fleet_update_check_does_not_delay_existing_thread_input() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        let start = serde_json::from_value(serde_json::json!({
+            "type":"start_thread", "reqId":"start", "clientRequestId":"fleet-latency-start",
+            "kind":"user", "modelSelection":{"instanceId":"codex", "model":"test-model"}
+        }))
+        .unwrap();
+        let id = host.command(start).await.unwrap().thread_id.unwrap();
+        let other_start = serde_json::from_value(serde_json::json!({
+            "type":"start_thread", "reqId":"other-start", "clientRequestId":"fleet-latency-other-start",
+            "kind":"user", "modelSelection":{"instanceId":"codex", "model":"test-model"}
+        })).unwrap();
+        let other_id = host.command(other_start).await.unwrap().thread_id.unwrap();
+        let key = "fleet-latency-search";
+        let frame: Command = serde_json::from_value(serde_json::json!({
+            "type":"fleet_update_check", "reqId":"memory", "clientRequestId":key, "hosts":["missing-test-host"]
+        }))
+        .unwrap();
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        MEMORY_TEST_PAUSE.lock().unwrap().insert(
+            key.into(),
+            MergeTestPause {
+                entered: entered_tx,
+                release: release_rx,
+            },
+        );
+        let memory_host = host.clone();
+        let memory_frame = frame.clone();
+        let memory = tokio::spawn(async move { memory_host.command(memory_frame).await });
+        tokio::time::timeout(std::time::Duration::from_secs(10), entered_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        let send: Command = serde_json::from_value(serde_json::json!({
+            "type":"send_input", "reqId":"send", "clientRequestId":"fleet-latency-send",
+            "threadId":id, "text":"hello", "mode":"followup"
+        }))
+        .unwrap();
+        let other_send: Command = serde_json::from_value(serde_json::json!({
+            "type":"send_input", "reqId":"other-send", "clientRequestId":"fleet-latency-other-send",
+            "threadId":other_id, "text":"hello other", "mode":"followup"
+        }))
+        .unwrap();
+        let measure = |command| async {
+            let started = std::time::Instant::now();
+            let result =
+                tokio::time::timeout(std::time::Duration::from_millis(500), host.command(command))
+                    .await;
+            (started.elapsed(), result)
+        };
+        let ((elapsed, outcome), (other_elapsed, other_outcome)) =
+            tokio::join!(measure(send), measure(other_send));
+        eprintln!("memory contention: send={elapsed:?} other_thread_send={other_elapsed:?}");
+        let receipt: Command = serde_json::from_value(serde_json::json!({
+            "type":"memory_turn_receipt", "reqId":"receipt", "clientRequestId":"fleet-latency-receipt",
+            "threadId":id, "turnId":"turn"
+        })).unwrap();
+        let receipt_started = std::time::Instant::now();
+        let receipt =
+            tokio::time::timeout(std::time::Duration::from_millis(500), host.command(receipt))
+                .await;
+        eprintln!("receipt during rebuild: {:?}", receipt_started.elapsed());
+        let conflict: Command = serde_json::from_value(serde_json::json!({
+            "type":"memory_search", "reqId":"conflict", "clientRequestId":key, "query":"different"
+        }))
+        .unwrap();
+        let conflict = tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            host.command(conflict),
+        )
+        .await;
+        let retry_host = host.clone();
+        let retry = tokio::spawn(async move { retry_host.command(frame).await });
+        let _ = release_tx.send(());
+        let first = memory.await.unwrap();
+        let repeated = retry.await.unwrap();
+        assert!(
+            outcome.is_ok(),
+            "input was blocked by the memory command for 500ms"
+        );
+        outcome.unwrap().unwrap();
+        other_outcome.unwrap().unwrap();
+        receipt.unwrap().unwrap();
+        assert_eq!(
+            conflict.unwrap().unwrap_err().reason,
+            "idempotency_conflict"
+        );
+        match (first, repeated) {
+            (Ok(_), Ok(value)) => assert_eq!(value.deduped, Some(true)),
+            (Err(first), Err(repeated)) => assert_eq!(first.reason, repeated.reason),
+            other => panic!("retry did not share the original result: {other:?}"),
+        }
+        let lines = host.store().read_after(&id, 0).unwrap();
+        assert!(lines.iter().any(|line| matches!(&line.event,
+            LogEvent::InputAccepted(input) if input.client_request_id == "fleet-latency-send")));
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn memory_receipt_and_retry_during_cancelled_rebuild() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        let key = "rebuild-cancellation-test";
+        let frame: Command = serde_json::from_value(serde_json::json!({
+            "type":"memory_rebuild_index", "reqId":"rebuild", "clientRequestId":key
+        }))
+        .unwrap();
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        MEMORY_TEST_PAUSE.lock().unwrap().insert(
+            key.into(),
+            MergeTestPause {
+                entered: entered_tx,
+                release: release_rx,
+            },
+        );
+        let first_host = host.clone();
+        let first_frame = frame.clone();
+        let first = tokio::spawn(async move { first_host.command(first_frame).await });
+        tokio::time::timeout(std::time::Duration::from_secs(10), entered_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        let receipt: Command = serde_json::from_value(serde_json::json!({
+            "type":"memory_turn_receipt", "reqId":"receipt", "clientRequestId":"receipt-while-rebuild",
+            "threadId":"receipt-thread", "turnId":"turn"
+        })).unwrap();
+        let now = std::time::Instant::now();
+        let receipt =
+            tokio::time::timeout(std::time::Duration::from_millis(500), host.command(receipt))
+                .await;
+        eprintln!("receipt during rebuild: {:?}", now.elapsed());
+        first.abort();
+        let _ = first.await;
+        let retry_host = host.clone();
+        let mut retry = tokio::spawn(async move { retry_host.command(frame).await });
+        let premature =
+            tokio::time::timeout(std::time::Duration::from_millis(100), &mut retry).await;
+        let released = release_tx.send(());
+        assert!(receipt.is_ok(), "receipt blocked by rebuild");
+        receipt.unwrap().unwrap();
+        assert!(
+            premature.is_err(),
+            "retry ran before the original rebuild completed"
+        );
+        assert!(released.is_ok(), "rebuild was cancelled with its caller");
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(10), retry)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply.deduped, Some(true));
+        host.shutdown().await;
+    }
 
     #[test]
     fn start_reservations_survive_cache_pressure_and_expire_only_after_settlement() {
@@ -10225,21 +10781,71 @@ mod dedupe_tests {
         .await
         .expect("initial turn completed");
 
-        host.command(ClientFrame::ChangeThread {
-            interaction_mode: None,
-            req_id: "r".into(),
-            client_request_id: "switch-to-effort".into(),
-            thread_id: started_id.clone(),
-            model_selection: Some(ModelSelection {
-                instance_id: ProviderInstanceId::new("claudeAgent"),
-                model: "model-effort".into(),
-                options: Some(source_options.clone()),
-            }),
-            runtime_mode: None,
-            follow_up_mode: None,
-        })
-        .await
+        let other: Command = serde_json::from_value(serde_json::json!({
+            "type":"start_thread", "reqId":"r", "clientRequestId":"switch-other-start",
+            "kind":"user", "modelSelection":{"instanceId":"codex", "model":"gpt-6.1-terra"}
+        }))
         .unwrap();
+        let other_id = host.command(other).await.unwrap().thread_id.unwrap();
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        MEMORY_TEST_PAUSE.lock().unwrap().insert(
+            format!("switch-pause:{started_id}"),
+            MergeTestPause {
+                entered: entered_tx,
+                release: release_rx,
+            },
+        );
+        let switching_host = host.clone();
+        let switching_id = started_id.clone();
+        let switching_options = source_options.clone();
+        let switching = tokio::spawn(async move {
+            switching_host
+                .command(ClientFrame::ChangeThread {
+                    interaction_mode: None,
+                    req_id: "r".into(),
+                    client_request_id: "switch-to-effort".into(),
+                    thread_id: switching_id,
+                    model_selection: Some(ModelSelection {
+                        instance_id: ProviderInstanceId::new("claudeAgent"),
+                        model: "model-effort".into(),
+                        options: Some(switching_options),
+                    }),
+                    runtime_mode: None,
+                    follow_up_mode: None,
+                })
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(10), entered_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        let same: Command = serde_json::from_value(serde_json::json!({
+            "type":"send_input", "reqId":"same", "clientRequestId":"switch-same-send",
+            "threadId":started_id, "text":"same-thread queued", "mode":"followup"
+        }))
+        .unwrap();
+        let other: Command = serde_json::from_value(serde_json::json!({
+            "type":"send_input", "reqId":"other", "clientRequestId":"switch-other-send",
+            "threadId":other_id, "text":"other-thread input", "mode":"followup"
+        }))
+        .unwrap();
+        let same_host = host.clone();
+        let mut same_task = tokio::spawn(async move { same_host.command(same).await });
+        let same_result = tokio::time::timeout(Duration::from_millis(100), &mut same_task).await;
+        let begin = std::time::Instant::now();
+        let other_result =
+            tokio::time::timeout(Duration::from_millis(500), host.command(other)).await;
+        eprintln!("other thread send while switching: {:?}", begin.elapsed());
+        let _ = release_tx.send(());
+        assert!(
+            same_result.is_err(),
+            "same-thread input bypassed the actor switch"
+        );
+        assert!(other_result.is_ok(), "other-thread input blocked by switch");
+        other_result.unwrap().unwrap();
+        switching.await.unwrap().unwrap();
+        same_task.await.unwrap().unwrap();
 
         let card = host.store().card(&started_id).unwrap();
         assert_eq!(card.engine.provider_instance_id.as_str(), "claudeAgent");
