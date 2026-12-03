@@ -4,11 +4,48 @@
 //   - `revoke_computer_use_app` -> `CommandValue.computerUseApps` (`ComputerUseApps`)
 //   - `host_status.computerUseApps` capability gate
 import type { ComputerUseApp, ComputerUseApps, ThreadId } from "@goat2/contracts-rs";
-import type { CommandBody, CommandResult } from "./wire.ts";
+import type { CommandBody, CommandError, CommandResult } from "./wire.ts";
 
 export type { ComputerUseApp, ComputerUseApps };
 
 type Command = (body: CommandBody, clientRequestId?: string) => Promise<CommandResult>;
+
+const NON_RETRYABLE_ERROR_CODES: ReadonlySet<CommandError["code"]> = new Set([
+  "invalid_request",
+  "unauthenticated",
+  "permission_denied",
+  "not_found",
+  "conflict",
+  "failed_precondition",
+  "expired",
+  "cancelled",
+]);
+
+export class ComputerUseAppsError extends Error {
+  readonly code: CommandError["code"] | "invalid_response";
+  readonly reason: string | null;
+  readonly retryable: boolean;
+
+  constructor(
+    message: string,
+    options: {
+      readonly code: CommandError["code"] | "invalid_response";
+      readonly reason?: string | null;
+      readonly retryable: boolean;
+    },
+  ) {
+    super(message);
+    this.name = "ComputerUseAppsError";
+    this.code = options.code;
+    this.reason = options.reason ?? null;
+    this.retryable = options.retryable;
+  }
+}
+
+export function isRetryableComputerUseAppsError(err: unknown): boolean {
+  if (err instanceof ComputerUseAppsError) return err.retryable;
+  return true;
+}
 
 const MAX_COMPUTER_USE_APPS = 256;
 const MAX_APP_NAME_UTF16 = 256;
@@ -58,12 +95,26 @@ export async function readComputerUseApps(
   if (!enabled) return null;
   const result = await command({ type: "list_computer_use_apps", threadId });
   if (!result.ok) {
-    throw new Error(result.error?.message ?? "Could not load approved apps.");
+    const code = result.error?.code ?? "unavailable";
+    const reason = result.error?.reason ?? null;
+    const permanentlyUnavailable = code === "unavailable" && reason === "not_available";
+    const retryable =
+      !NON_RETRYABLE_ERROR_CODES.has(code) &&
+      !permanentlyUnavailable &&
+      (result.error?.retryable !== false || code === "internal" || code === "unavailable" || code === "timeout");
+    throw new ComputerUseAppsError(result.error?.message ?? "Could not load approved apps.", {
+      code,
+      reason,
+      retryable,
+    });
   }
   const parsed = parseComputerUseApps(result.value?.computerUseApps, threadId);
   if (parsed === null) {
     console.error("Invalid computer-use apps response", result.reqId ? { reqId: result.reqId } : undefined);
-    throw new Error("Could not load approved apps.");
+    throw new ComputerUseAppsError("Could not load approved apps.", {
+      code: "invalid_response",
+      retryable: false,
+    });
   }
   return parsed;
 }

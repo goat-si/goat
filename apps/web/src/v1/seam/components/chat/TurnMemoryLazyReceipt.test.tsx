@@ -12,7 +12,16 @@ import { selectTimelineMemoryKeys } from "./turnMemoryVisibility.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 const cleanups: Array<() => void> = [];
-afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); vi.useRealTimers(); });
+const originalVisibilityState = Object.getOwnPropertyDescriptor(document, "visibilityState");
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup();
+  if (originalVisibilityState) {
+    Object.defineProperty(document, "visibilityState", originalVisibilityState);
+  } else {
+    delete (document as { visibilityState?: unknown }).visibilityState;
+  }
+  vi.useRealTimers();
+});
 
 function row(runId: string, memory = false) {
   return { kind: "message", id: `row-${runId}`, createdAt: "2026-12-01T00:00:00Z",
@@ -119,5 +128,62 @@ describe("lazy turn memory receipts", () => {
     expect(h.container.textContent).toContain("Local memory");
     h.visible("empty", ["run", "other"]); await flush();
     expect(h.command).toHaveBeenCalledTimes(2);
+  });
+
+  it("recovers and renders the visible turn memory receipt on reconnect after an initial read failure", async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    h.command
+      .mockResolvedValueOnce({
+        type: "command_result",
+        reqId: "r-fail",
+        ok: false,
+        error: { code: "unavailable", reason: "disconnected", message: "Disconnected", retryable: true },
+      } as CommandResult)
+      .mockResolvedValueOnce(result("recover", "run", "Recovered remote memory"));
+    h.begin("recover");
+    h.render("recover", [row("run")]);
+    h.visible("recover", ["run"]);
+    await flush();
+    expect(h.command).toHaveBeenCalledTimes(1);
+    expect(h.container.querySelector('[data-turn-memory="recalled"]')).toBeNull();
+
+    h.update({ connection: "closed" as HostSnapshot["connection"] });
+    h.update({ connection: "open" as HostSnapshot["connection"] });
+    await flush();
+    expect(h.command).toHaveBeenCalledTimes(2);
+    expect(h.container.textContent).toContain("Recalled 1 memory");
+    act(() => h.container.querySelector<HTMLElement>('[data-turn-memory="recalled"] [role=button]')?.click());
+    expect(h.container.textContent).toContain("Recovered remote memory");
+  });
+
+  it("retries a failed visible turn memory receipt only when the document becomes visible and cleans up on endView", async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    h.command
+      .mockRejectedValueOnce(new Error("transient"))
+      .mockResolvedValueOnce(result("vis", "run", "Visible retry memory"));
+    h.begin("vis");
+    h.render("vis", [row("run")]);
+    h.visible("vis", ["run"]);
+    await flush();
+    expect(h.command).toHaveBeenCalledTimes(1);
+    expect(h.container.querySelector('[data-turn-memory="recalled"]')).toBeNull();
+
+    // Hidden visibilitychange must NOT trigger a retry.
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(h.command).toHaveBeenCalledTimes(1);
+
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(h.command).toHaveBeenCalledTimes(2);
+    expect(h.container.textContent).toContain("Recalled 1 memory");
+    act(() => h.container.querySelector<HTMLElement>('[data-turn-memory="recalled"] [role=button]')?.click());
+    expect(h.container.textContent).toContain("Visible retry memory");
   });
 });
