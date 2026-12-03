@@ -997,11 +997,11 @@ describe("GOAT 2 command methods", () => {
     );
     expect(result.launchPlanErr).toBeInstanceOf(OrchestrationV2ThreadLaunchError);
     expect((result.launchPlanErr as OrchestrationV2ThreadLaunchError).message).toContain(
-      'Interaction mode "plan" is not supported by this host',
+      "Plan mode isn't available for this engine on the connected machine.",
     );
     expect(result.createPlanErr).toBeInstanceOf(OrchestrationV2DispatchCommandError);
     expect((result.createPlanErr as OrchestrationV2DispatchCommandError).message).toContain(
-      'Interaction mode "plan" is not supported by this host',
+      "Plan mode isn't available for this engine on the connected machine.",
     );
   });
 });

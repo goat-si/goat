@@ -109,3 +109,17 @@ it("maps a host refusal on a Plan switch to a plain message", async () => {
   })));
   expect(String(error)).toContain("Plan mode isn't available for this engine");
 });
+
+it("allows returning a thread to Build even when Plan is no longer advertised", async () => {
+  const host = makeHostDouble({
+    subscriptions: { subscribe_providers: [{ type: "providers", providers: [{ ...provider, planMode: { supported: false } }] }] },
+    command: () => ({ type: "command_result", ok: true }),
+  });
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const wire = yield* makeGoat2Wire(host.socket);
+    yield* Stream.runHead(subscribeGoat2ProviderUpdates(wire));
+    recordGoat2ThreadCardMeta(wire, { threadId, appliedSeq: 1, cwd: "/repo", projectId, providerInstanceId: "codex" });
+    yield* dispatchGoat2Command(wire, { type: "thread.interaction-mode.set", commandId: CommandId.make("build"), threadId, interactionMode: "default" });
+  })));
+  expect(host.sent).toContainEqual(expect.objectContaining({ type: "change_thread", threadId, interactionMode: "default" }));
+});

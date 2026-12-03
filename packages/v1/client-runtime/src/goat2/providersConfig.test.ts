@@ -413,3 +413,12 @@ it("skips a single malformed entry in a providers frame without crashing or drop
     ]);
   }
 });
+
+
+it("projects only the host Plan capability to the phone control", () => {
+  const entry = makeProviderEntry("codex", "codex", { showInteractionModeToggle: false, planMode: { supported: true } });
+  expect(toV1ServerProvider(entry).showInteractionModeToggle).toBe(true);
+  expect(toV1ServerProvider({ ...entry, showInteractionModeToggle: true, planMode: { supported: false } }).showInteractionModeToggle).toBe(false);
+  const { planMode: _omitted, ...older } = entry;
+  expect(toV1ServerProvider({ ...older, showInteractionModeToggle: true }).showInteractionModeToggle).toBe(false);
+});

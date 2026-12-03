@@ -341,7 +341,7 @@ function buildCommandBody(
         runtimeMode: input.runtimeMode,
       });
     case "thread.interaction-mode.set": {
-      if (!supportsGoat2PlanMode(wire, getGoat2ThreadProviderInstanceId(wire, input.threadId))) {
+      if (input.interactionMode === "plan" && !supportsGoat2PlanMode(wire, getGoat2ThreadProviderInstanceId(wire, input.threadId))) {
         return Effect.fail(dispatchError(input, PLAN_UNAVAILABLE));
       }
       return Effect.succeed<CommandBody>({ type: "change_thread", threadId: input.threadId, interactionMode: input.interactionMode });
