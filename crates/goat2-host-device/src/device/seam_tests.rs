@@ -15,7 +15,8 @@ use super::proxy_tests::{offer_url, post_offer};
 use super::proxy_tests::{proxy_state, spawn_router};
 use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
 use super::{
-    DeviceCloseInput, DeviceOpenInput, DevicePlatform, DeviceService, LOCAL_DEVICE_HOST_ID,
+    DeviceCloseInput, DeviceConfigureInput, DeviceOpenInput, DevicePlatform, DeviceService,
+    LOCAL_DEVICE_HOST_ID,
 };
 
 const SIM: &str = "0A7ED22A-DD38-470E-8CAC-A0F706BDA4FB";
@@ -387,4 +388,140 @@ async fn a_session_whose_daemon_is_gone_stays_queued_until_a_later_release_close
     assert_eq!(fake.agent().closed_sessions(), vec![session_name]);
     assert_eq!(svc.agent_releaser.pending_count(), 0);
     svc.shutdown_all().await;
+}
+
+/// Review round 2 P1: an expired ticket closes only a peer it still holds; a close naming another owner's peer,
+/// or an unknown one, is refused and never reaches the hub.
+#[tokio::test]
+async fn an_expired_ticket_cannot_close_another_owners_webrtc_peer() {
+    let fake = FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "iPhone 16").booted()]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui".to_owned(), fake.clone());
+    enable_device_support(&svc, false).await;
+    let tickets = MediaTicketStore::default();
+    let peers = WebRtcPeerRegistry::new();
+    let (addr, server) = spawn_router(router_with_state(proxy_state(&svc, &tickets, &peers))).await;
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}");
+    let ticket_a = tickets.mint(None).unwrap().ticket;
+    let ticket_b = tickets.mint(None).unwrap().ticket;
+    let owner_a = tickets.verify(&ticket_a, None, false).unwrap().owner;
+    let owner_b = tickets.verify(&ticket_b, None, false).unwrap().owner;
+    assert_eq!(
+        post_offer(&client, &base, &ticket_a, "peer-a")
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        post_offer(&client, &base, &ticket_b, "peer-b")
+            .await
+            .status(),
+        StatusCode::OK
+    );
+
+    tickets.expire_now(&ticket_b);
+    let close = |session: &'static str| {
+        let client = client.clone();
+        let url = offer_url(&base, &ticket_b).replace("/webrtc/offer", "/webrtc/close");
+        async move {
+            client
+                .post(url)
+                .json(&serde_json::json!({ "sessionId": session }))
+                .send()
+                .await
+                .unwrap()
+                .status()
+        }
+    };
+    assert_eq!(close("peer-a").await, StatusCode::UNAUTHORIZED);
+    assert_eq!(close("peer-unknown").await, StatusCode::UNAUTHORIZED);
+    assert!(
+        fake.hub().log().webrtc_closes.is_empty(),
+        "a refused close must not reach the hub"
+    );
+    assert_eq!(peers.active_slots(&owner_a), 1);
+    assert_eq!(peers.lock_count(), 2, "refused closes leave no lock behind");
+
+    assert_eq!(close("peer-b").await, StatusCode::OK);
+    assert_eq!(
+        fake.hub().log().webrtc_closes,
+        vec![(SIM.to_owned(), "peer-b".to_owned())]
+    );
+    assert_eq!(peers.active_slots(&owner_b), 0);
+    assert_eq!(peers.active_slots(&owner_a), 1);
+
+    server.abort();
+    svc.shutdown_all().await;
+}
+
+/// Review round 2 P2: turning device support off through `DeviceService` itself (not the HTTP configure route)
+/// revokes the media tickets, so a ticket SSE stream, generated locally and untouched by the hub shutting down, ends.
+/// Turning support back on admits new tickets.
+#[tokio::test]
+async fn disabling_device_support_on_the_service_ends_ticket_sse_and_reenable_admits_new_tickets() {
+    let fake = FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "iPhone 16").booted()]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui".to_owned(), fake.clone());
+    enable_device_support(&svc, false).await;
+    let tickets = MediaTicketStore::default();
+    let peers = WebRtcPeerRegistry::new();
+    let (addr, server) = spawn_router(router_with_state(proxy_state(&svc, &tickets, &peers))).await;
+    let client = reqwest::Client::new();
+    let events = |ticket: String| {
+        let client = client.clone();
+        async move {
+            client
+                .get(format!("http://{addr}/api/device/events?wsTicket={ticket}"))
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+
+    let ticket = tickets.mint(None).unwrap().ticket;
+    let resp = events(ticket.clone()).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let mut body = resp.bytes_stream();
+    let first = tokio::time::timeout(DEADLINE, body.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&first).contains("event: state"));
+
+    svc.configure(DeviceConfigureInput {
+        enabled: Some(false),
+        ..DeviceConfigureInput::default()
+    })
+    .await
+    .unwrap();
+    assert!(
+        wait_for_end(&mut body).await,
+        "disable must end the ticket SSE stream"
+    );
+    assert!(wait_until(|| tickets.stream_holds(&ticket).is_none()).await);
+    assert_eq!(events(ticket).await.status(), StatusCode::UNAUTHORIZED);
+
+    enable_device_support(&svc, false).await;
+    let fresh = tickets.mint(None).unwrap().ticket;
+    assert_eq!(events(fresh).await.status(), StatusCode::OK);
+
+    server.abort();
+    svc.shutdown_all().await;
+}
+
+/// Review round 2 P2: removing a ticket record cancels its expiry timer, so mint/revoke cycles leave no sleeping task
+/// (the timer holds the ticket's stop sender: once it is gone, a receiver sees the channel closed).
+#[tokio::test]
+async fn revoking_a_ticket_cancels_its_expiry_timer() {
+    let tickets = MediaTicketStore::default();
+    let ticket = tickets.mint(None).unwrap().ticket;
+    let auth = tickets.verify(&ticket, None, false).unwrap();
+    assert!(tickets.revoke(&ticket));
+    assert!(*auth.stop_rx.borrow());
+    assert!(
+        wait_until(|| auth.stop_rx.has_changed().is_err()).await,
+        "the expiry timer still holds the revoked ticket"
+    );
 }

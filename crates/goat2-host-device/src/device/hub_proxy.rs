@@ -388,6 +388,16 @@ async fn handle_webrtc_signal(
         None => None,
     };
 
+    // An expired ticket may only close a peer it still holds (the key carries its owner): never another owner's
+    // session, never an unknown one, and nothing reaches the hub otherwise.
+    if auth.close_only && !key.as_deref().is_some_and(|k| state.peers.has_watcher(k)) {
+        drop(peer_guard);
+        if let Some(k) = key.as_deref() {
+            state.peers.prune_lock(k);
+        }
+        return unauthorized_response(&state.http_guard, headers);
+    }
+
     if is_offer && !state.peers.reserve(&auth.owner) {
         // Refused at the cap: release and prune this request's lock, or retries with fresh session ids grow the map.
         drop(peer_guard);

@@ -69,6 +69,8 @@ pub enum TicketUse {
 pub struct VerifiedMediaAuth {
     pub owner: String,
     pub stop_rx: watch::Receiver<bool>,
+    /// Admitted by an expired ticket (`TicketUse::CloseOwn`): it may only close a WebRTC peer this ticket still holds.
+    pub close_only: bool,
 }
 
 struct MediaTicketRecord {
@@ -77,6 +79,17 @@ struct MediaTicketRecord {
     origin: Option<String>,
     expires_at: Instant,
     stop_tx: Arc<watch::Sender<bool>>,
+    expiry_task: Option<tokio::task::AbortHandle>,
+}
+
+impl Drop for MediaTicketRecord {
+    /// Whatever removes a record (revoke, revoke_all, eviction, pruning, its own expiry task) also cancels its timer,
+    /// so mint/revoke cycles never pile up sleeping tasks.
+    fn drop(&mut self) {
+        if let Some(task) = self.expiry_task.take() {
+            task.abort();
+        }
+    }
 }
 
 impl MediaTicketRecord {
@@ -146,6 +159,29 @@ impl MediaTicketStore {
         let stop_tx = Arc::new(watch::channel(false).0);
         let session_id = uuid::Uuid::new_v4().simple().to_string();
         let expires_at = now + self.inner.ttl;
+        let expiry_task = tokio::runtime::Handle::try_current().ok().map(|handle| {
+            let inner = Arc::downgrade(&self.inner);
+            let stop_tx = stop_tx.clone();
+            handle
+                .spawn(async move {
+                    tokio::time::sleep_until(tokio::time::Instant::from_std(expires_at)).await;
+                    // Streams admitted before expiry keep running; the record goes once the last of them has ended.
+                    stop_tx.closed().await;
+                    let Some(inner) = inner.upgrade() else {
+                        return;
+                    };
+                    let mut guard = inner.tickets.lock().unwrap_or_else(|p| p.into_inner());
+                    if guard.get(&digest).is_some_and(|rec| {
+                        Arc::ptr_eq(&rec.stop_tx, &stop_tx) && !rec.retained_at(Instant::now())
+                    }) {
+                        // Dropping the record aborts this task; take it out of the map first, then let it go.
+                        let removed = guard.remove(&digest);
+                        drop(guard);
+                        drop(removed);
+                    }
+                })
+                .abort_handle()
+        });
         tickets.insert(
             digest,
             MediaTicketRecord {
@@ -153,24 +189,11 @@ impl MediaTicketStore {
                 session_id,
                 origin,
                 expires_at,
-                stop_tx: stop_tx.clone(),
+                stop_tx,
+                expiry_task,
             },
         );
         drop(tickets);
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            let inner = self.inner.clone();
-            handle.spawn(async move {
-                tokio::time::sleep_until(tokio::time::Instant::from_std(expires_at)).await;
-                // Streams admitted before expiry keep running; the record goes once the last of them has ended.
-                stop_tx.closed().await;
-                let mut guard = inner.tickets.lock().unwrap_or_else(|p| p.into_inner());
-                if guard.get(&digest).is_some_and(|rec| {
-                    Arc::ptr_eq(&rec.stop_tx, &stop_tx) && !rec.retained_at(Instant::now())
-                }) {
-                    guard.remove(&digest);
-                }
-            });
-        }
         let expires_at_ms = SystemTime::now()
             .checked_add(self.inner.ttl)
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
@@ -224,18 +247,21 @@ impl MediaTicketStore {
         }
         let candidate = self.digest(raw_ticket.as_bytes());
         let mut tickets = self.inner.tickets.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(retained) = tickets
+        let close_only = match tickets
             .get(&candidate)
             .filter(|rec| now > rec.expires_at)
             .map(|rec| rec.retained_at(now))
-            && !(retained && ticket_use == TicketUse::CloseOwn)
         {
-            // Expired: refuse without signalling the streams this ticket already admitted.
-            if !retained {
-                tickets.remove(&candidate);
+            Some(true) if ticket_use == TicketUse::CloseOwn => true,
+            Some(retained) => {
+                // Expired: refuse without signalling the streams this ticket already admitted.
+                if !retained {
+                    tickets.remove(&candidate);
+                }
+                return None;
             }
-            return None;
-        }
+            None => false,
+        };
         let rec = tickets.get(&candidate)?;
         if !constant_time_eq(&rec.digest, &candidate) {
             return None;
@@ -255,6 +281,7 @@ impl MediaTicketStore {
         Some(VerifiedMediaAuth {
             owner: format!("ticket:{}", rec.session_id),
             stop_rx: rec.stop_tx.subscribe(),
+            close_only,
         })
     }
 
@@ -324,6 +351,27 @@ impl MediaTicketStore {
     }
 }
 
+/// Device support turned off or the host shutting down (`DeviceService::configure` / `shutdown_all`, from any caller)
+/// revokes every media ticket, so ticket streams, including the locally generated SSE, end like bearer streams do
+/// (GOAT 1 ends media sockets on access denial: `SessionSocketLifetime.ts` `watch`).
+fn revoke_tickets_when_media_stops(state: &ProxyState) {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        tracing::warn!(
+            "device media router built outside a Tokio runtime; device disable will not revoke media tickets"
+        );
+        return;
+    };
+    let mut media_stop = state.service.media_stop_watch();
+    let tickets = state.tickets.clone();
+    handle.spawn(async move {
+        while media_stop.changed().await.is_ok() {
+            if *media_stop.borrow_and_update() {
+                tickets.revoke_all();
+            }
+        }
+    });
+}
+
 /// At the ticket cap, end the streams of the longest-expired tickets first, so streams a lost client left running
 /// (a WebRTC peer it never closed) can never block new tickets.
 fn evict_expired_streams(
@@ -369,6 +417,7 @@ pub fn router(service: Arc<DeviceService>, http_guard: HttpGuard) -> Router {
 }
 
 pub(crate) fn router_with_state(state: ProxyState) -> Router {
+    revoke_tickets_when_media_stops(&state);
     Router::new()
         .route("/api/device/state", get(get_state).options(preflight_get))
         .route("/api/device/events", get(sse_events).options(preflight_get))
@@ -474,6 +523,7 @@ pub(crate) fn authenticate_media_or_bearer(
         return Some(VerifiedMediaAuth {
             owner: "bearer".to_owned(),
             stop_rx: state.service.media_stop_watch(),
+            close_only: false,
         });
     }
     let ws_ticket = query.and_then(|q| {

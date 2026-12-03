@@ -368,6 +368,15 @@ impl WebRtcPeerRegistry {
         }
     }
 
+    /// Whether a live peer watcher exists for this exact owner/hub/device/session key.
+    pub fn has_watcher(&self, key: &str) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .watchers
+            .contains_key(key)
+    }
+
     /// Prune an idle per-peer lock entry after the request's lock guard has been dropped.
     pub fn prune_lock(&self, key: &str) {
         let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
