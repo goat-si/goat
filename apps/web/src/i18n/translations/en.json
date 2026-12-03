@@ -1974,6 +1974,7 @@
   "threadPr.details": "Details",
   "threadPr.switcherAria": "Linked pull requests",
   "fleetUpdates.trigger.updateCount": "Update {count}",
+  "fleetUpdates.trigger.availableCount": "Updates available: {count}",
   "fleetUpdates.trigger.openModal": "Check updates",
   "fleetUpdates.trigger.settingsRowTitle": "Fleet & runtime updates",
   "fleetUpdates.trigger.settingsRowDescription": "Update the app, remote servers, provider CLIs, and OpenCodex across your machines.",

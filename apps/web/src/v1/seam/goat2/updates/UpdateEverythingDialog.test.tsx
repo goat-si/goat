@@ -840,22 +840,22 @@ describe("ProviderUpdatesAction trigger variants", () => {
     const trigger = () => container.querySelector<HTMLButtonElement>('[data-fleet-update-trigger="sidebar"]');
     act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), { checkedAt: "", checkingMore: true, appAndServers: [local], runtimes: [] }); });
     await flushMicrotasks();
-    expect(trigger()?.textContent).toBe("Check updates");
+    expect(trigger()).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
     act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), { checkedAt: "", checkingMore: false, appAndServers: [local], runtimes: [], timedOutHosts: ["remote"], errors: [{ host: "remote", error: "timeout" }] }); });
     await flushMicrotasks();
-    expect(trigger()?.textContent).toContain("Update 1");
+    expect(trigger()?.textContent).toBe("1");
     await act(async () => { trigger()?.click(); await Promise.resolve(); });
     act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), { checkedAt: "", checkingMore: false, appAndServers: [local, remote], runtimes: [] }); });
     await flushMicrotasks();
-    expect(trigger()?.textContent).toContain("Update 2");
+    expect(trigger()?.textContent).toBe("2");
     act(() => { document.querySelector<HTMLButtonElement>("[data-fleet-update-close]")?.click(); });
     await flushMicrotasks();
     const duplicateAddress = { ...remote, id: "peer:remote:server" };
     const runtime = { id: "ssh:remote:codex", host: "remote", machineLabel: "Remote", runtime: "codex", kind: "provider_cli", openCodexRole: null, currentVersion: "1", availableVersion: "2", updateAvailable: true, selectable: true };
     act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), { checkedAt: "", checkingMore: false, appAndServers: [local, remote, duplicateAddress], runtimes: [runtime] }); });
     await flushMicrotasks();
-    expect(trigger()?.textContent).toContain("Update 3");
+    expect(trigger()?.textContent).toBe("3");
   });
   it("waits for the initial fleet round and counts distinct actionable machines", async () => {
     vi.useFakeTimers();
@@ -864,8 +864,7 @@ describe("ProviderUpdatesAction trigger variants", () => {
     act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), partial); });
     await flushMicrotasks();
     const trigger = () => container.querySelector<HTMLButtonElement>('[data-fleet-update-trigger="sidebar"]');
-    expect(trigger()?.textContent).toContain("Check updates");
-    expect(trigger()?.textContent).not.toMatch(/\d/);
+    expect(trigger()).toBeNull();
 
     await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
     expect(transport.framesOf("fleet_update_check")).toHaveLength(2);
@@ -875,7 +874,7 @@ describe("ProviderUpdatesAction trigger variants", () => {
     });
     act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), settled); });
     await flushMicrotasks();
-    expect(trigger()?.textContent).toContain("Update 2");
+    expect(trigger()?.textContent).toBe("2");
   });
 
   it("fails closed across all entry points before confirmation and when unsupported, then renders on ok check", async () => {
@@ -904,7 +903,7 @@ describe("ProviderUpdatesAction trigger variants", () => {
       { variant: "button" as const, snapshot: makeCheck(), text: "Check updates" },
       { variant: "machines" as const, snapshot: makeCheck(), text: "Updates" },
       { variant: "settingsRow" as const, snapshot: makeCheck(), text: "Check updates" },
-      { variant: "sidebar" as const, snapshot: makeFullSnapshot(), text: "Update 3" },
+      { variant: "sidebar" as const, snapshot: makeFullSnapshot(), text: "3" },
     ];
     for (const entry of cases) {
       const mounted = mountWithHost(<ProviderUpdatesAction variant={entry.variant} />);
@@ -936,7 +935,8 @@ describe("ProviderUpdatesAction trigger variants", () => {
 
     const pill = container.querySelector<HTMLButtonElement>('[data-fleet-update-trigger="sidebar"]');
     expect(pill).not.toBeNull();
-    expect(pill?.textContent).toContain("Update 3");
+    expect(pill?.textContent).toBe("3");
+    expect(pill?.getAttribute("aria-label")).toBe("Updates available: 3");
 
     await act(async () => { pill?.click(); await Promise.resolve(); });
     expect(document.querySelector("[data-fleet-update-dialog]")).not.toBeNull();
@@ -948,15 +948,15 @@ describe("ProviderUpdatesAction trigger variants", () => {
     act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), makeCheck({ appAndServers: [makeApp()] })); });
     await flushMicrotasks();
     const trigger = () => container.querySelector<HTMLButtonElement>('[data-fleet-update-trigger="sidebar"]');
-    expect(trigger()?.textContent).toContain("Update 1");
+    expect(trigger()?.textContent).toBe("1");
     await act(async () => { trigger()?.click(); await Promise.resolve(); });
     act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), makeCheck({ checkingMore: true })); });
     await flushMicrotasks();
-    expect(trigger()?.textContent).toContain("Update 1");
+    expect(trigger()?.textContent).toBe("1");
     await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
     act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), makeCheck({ appAndServers: [makeApp()], timedOutHosts: ["remote"] })); });
     await flushMicrotasks();
-    expect(trigger()?.textContent).toContain("Update 1");
+    expect(trigger()?.textContent).toBe("1");
     act(() => { document.querySelector<HTMLButtonElement>("[data-fleet-update-close]")?.click(); });
     await flushMicrotasks();
     expect(transport.framesOf("fleet_update_check")).toHaveLength(4);
@@ -989,7 +989,7 @@ describe("ProviderUpdatesAction trigger variants", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
     act(() => { transport.replyError(transport.lastReqId("fleet_update_check"), { code: "internal", reason: "failed", message: "Failed", retryable: true }); });
     await flushMicrotasks();
-    expect(container.querySelector('[data-fleet-update-trigger="sidebar"]')?.textContent).toBe("Check updates");
+    expect(container.querySelector('[data-fleet-update-trigger="sidebar"]')).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     expect(transport.framesOf("fleet_update_check")).toHaveLength(3);
   });

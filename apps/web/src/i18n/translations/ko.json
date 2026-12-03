@@ -1974,6 +1974,7 @@
   "threadPr.details": "자세히",
   "threadPr.switcherAria": "연결된 풀 리퀘스트",
   "fleetUpdates.trigger.updateCount": "{count}개 업데이트",
+  "fleetUpdates.trigger.availableCount": "업데이트 {count}개",
   "fleetUpdates.trigger.openModal": "업데이트 확인",
   "fleetUpdates.trigger.settingsRowTitle": "플릿 및 런타임 업데이트",
   "fleetUpdates.trigger.settingsRowDescription": "내 기기 전반의 앱, 원격 서버, 프로바이더 CLI, OpenCodex를 업데이트해요.",
