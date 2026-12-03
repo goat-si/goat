@@ -198,6 +198,8 @@ test("D33 remote thread renders without crash and disables local panels, shortcu
     await expect(detailsRegion.locator("[data-project-scripts] button")).toHaveCount(0);
     await expect(detailsRegion.getByRole("button", { name: /D33 Local Script|Add project script/i })).toHaveCount(0);
     await expect(detailsRegion.getByRole("button", { name: /Open in editor|Open in Finder/i })).toHaveCount(0);
+    // 79db88b9: remote thread details card must not show Computer Use apps/history or thread-not-found error.
+    await expect(detailsRegion).not.toContainText(/Computer use|not found/i);
     steps.versionControlAndWorkspace = "PASS";
 
     // 3. Files, Diff (Changes), and Pull requests tabs in right panel each show the not-available notice.
