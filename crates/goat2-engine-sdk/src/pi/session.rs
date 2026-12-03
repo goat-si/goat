@@ -3779,6 +3779,7 @@ mod dialog_lifecycle_tests {
             |runtime_mode: RuntimeMode,
              options: Option<Vec<goat2_contracts::ProviderOptionSelection>>| {
                 goat2_contracts::EngineConfig {
+                    interaction_mode: None,
                     provider_instance_id: goat2_contracts::ProviderInstanceId::from("pi"),
                     model_selection: goat2_contracts::ModelSelection {
                         instance_id: goat2_contracts::ProviderInstanceId::from("pi"),

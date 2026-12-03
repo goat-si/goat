@@ -62,6 +62,7 @@ fn spec(cwd: &std::path::Path) -> SessionSpec {
     SessionSpec {
         thread_id: "probe".into(),
         engine: EngineConfig {
+            interaction_mode: None,
             provider_instance_id: ProviderInstanceId::new("mock"),
             model_selection: ModelSelection {
                 instance_id: ProviderInstanceId::new("mock"),

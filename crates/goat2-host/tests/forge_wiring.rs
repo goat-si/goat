@@ -398,6 +398,7 @@ async fn start_thread_keyed(host: &Host, key: &str, cwd: &Path) -> String {
     let val = host
         .command(ClientFrame::StartThread {
             context_records: None,
+            interaction_mode: None,
             attachments: None,
             machine: None,
             req_id: key.into(),

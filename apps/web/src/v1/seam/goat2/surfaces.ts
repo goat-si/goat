@@ -19,6 +19,7 @@ import { threadLinkMarkdown } from "./sidebar/threadMenu.ts";
 export const projectTitleNeedsUpdate: typeof Api.projectTitleNeedsUpdate = (title, custom, next, edited) => projectGroupTitleNeedsUpdate([{ title, hasCustomTitle: custom }], next, edited);
 export const projectSettingsToast: typeof Api.projectSettingsToast = (type, title, description) => { toastManager.add({ type, title, ...(description ? { description } : {}) }); };
 export const shortcutActionToast: typeof Api.shortcutActionToast = (type, title, description) => { toastManager.add({ type, title, ...(description ? { description } : {}) }); };
+export { forkOperation } from "./forkOperation.ts";
 export const copyThreadReferenceMarkdown: typeof Api.copyThreadReferenceMarkdown = (card) => {
   const safeCard = card.title.trim().length > 0 ? card : { ...card, title: "Thread" };
   return copyThreadReference({

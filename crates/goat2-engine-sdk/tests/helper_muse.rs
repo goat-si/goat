@@ -30,6 +30,7 @@ async fn muse_fake_turn_crosses_helper_and_validates_items() {
     let spec = SessionSpec {
         thread_id: ThreadId::from("muse-thread"),
         engine: EngineConfig {
+            interaction_mode: None,
             provider_instance_id: ProviderInstanceId::from("muse"),
             model_selection: model.clone(),
             runtime_mode: RuntimeMode::ApprovalRequired,
@@ -213,6 +214,7 @@ async fn muse_start_sign_in_failure_reaches_the_host() {
     let spec = SessionSpec {
         thread_id: ThreadId::from("muse-auth"),
         engine: EngineConfig {
+            interaction_mode: None,
             provider_instance_id: ProviderInstanceId::from("muse"),
             model_selection: model,
             runtime_mode: RuntimeMode::FullAccess,
@@ -257,6 +259,7 @@ async fn muse_updated_approval_reaches_the_host_under_a_new_key() {
     let spec = SessionSpec {
         thread_id: ThreadId::from("muse-update"),
         engine: EngineConfig {
+            interaction_mode: None,
             provider_instance_id: ProviderInstanceId::from("muse"),
             model_selection: model.clone(),
             runtime_mode: RuntimeMode::ApprovalRequired,

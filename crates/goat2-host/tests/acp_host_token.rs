@@ -32,6 +32,7 @@ fn spec(cwd: &Path) -> SessionSpec {
     SessionSpec {
         thread_id: "t1".into(),
         engine: EngineConfig {
+            interaction_mode: None,
             provider_instance_id: "p".into(),
             model_selection: ModelSelection {
                 instance_id: "p".into(),

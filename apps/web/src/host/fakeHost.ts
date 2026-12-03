@@ -76,6 +76,8 @@ export interface FakeOptions {
   startDelayMs?: number;
   now?: () => string;
   fleetUpdates?: FleetUpdateCheckResult;
+  /** Opt into enabled interaction mode admission in focused tests. */
+  planModeEnabled?: boolean;
 }
 
 let cardSeqCounter = 1000;
@@ -371,7 +373,7 @@ export class FakeHost implements Transport {
     if (world.globalSkillsDir !== undefined) this.globalSkillsDir = world.globalSkillsDir;
     if (world.globalSkills !== undefined) this.globalSkills = world.globalSkills.map((s) => ({ ...s }));
     const { fleetUpdates, ...baseOpts } = opts;
-    this.opts = { connect: "open", latency: 0, runStepMs: 400, startDelayMs: 0, now: () => new Date().toISOString(), ...baseOpts };
+    this.opts = { connect: "open", latency: 0, runStepMs: 400, startDelayMs: 0, planModeEnabled: false, now: () => new Date().toISOString(), ...baseOpts };
     this.fleetUpdates = new FakeFleetUpdateController(fleetUpdates);
     if (world.cleanupPreview) {
       this.cleanupServed = true;
@@ -1386,6 +1388,12 @@ export class FakeHost implements Transport {
 
   private run(frame: Exclude<FakeCommandFrame, { type: "terminal_open" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" | "workspace_git_status" }>): Omit<CommandResult, "reqId"> {
     const now = this.opts.now();
+    if ((frame.type === "start_thread" || frame.type === "change_thread") && frame.interactionMode !== undefined && !this.opts.planModeEnabled) {
+      return this.fail("not_allowed", "interaction mode is not enabled");
+    }
+    if (frame.type === "start_thread" && frame.machine && frame.interactionMode !== undefined) {
+      return this.fail("not_allowed", "interaction mode is unavailable for remote starts");
+    }
     switch (frame.type) {
       case "clone_project":
       case "cancel_project_clone":
@@ -1853,8 +1861,8 @@ export class FakeHost implements Transport {
       case "change_thread": {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
-        this.append(t, { type: "thread.changed", ...(frame.modelSelection ? { modelSelection: frame.modelSelection } : {}), ...(frame.runtimeMode ? { runtimeMode: frame.runtimeMode } : {}), ...(frame.followUpMode ? { followUpMode: frame.followUpMode } : {}) });
-        this.touch(t, { engine: { ...t.card.engine, ...(frame.modelSelection ? { modelSelection: frame.modelSelection } : {}), ...(frame.runtimeMode ? { runtimeMode: frame.runtimeMode } : {}) }, ...(frame.followUpMode ? { followUpMode: frame.followUpMode } : {}) });
+        this.append(t, { type: "thread.changed", ...(frame.modelSelection ? { modelSelection: frame.modelSelection } : {}), ...(frame.runtimeMode ? { runtimeMode: frame.runtimeMode } : {}), ...(frame.interactionMode ? { interactionMode: frame.interactionMode } : {}), ...(frame.followUpMode ? { followUpMode: frame.followUpMode } : {}) });
+        this.touch(t, { engine: { ...t.card.engine, ...(frame.modelSelection ? { modelSelection: frame.modelSelection } : {}), ...(frame.runtimeMode ? { runtimeMode: frame.runtimeMode } : {}), ...(frame.interactionMode ? { interactionMode: frame.interactionMode } : {}) }, ...(frame.interactionMode ? { interactionMode: frame.interactionMode } : {}), ...(frame.followUpMode ? { followUpMode: frame.followUpMode } : {}) });
         return this.ok({ threadId: t.card.id });
       }
       case "delete_thread": {
@@ -1994,7 +2002,8 @@ export class FakeHost implements Transport {
         const card = blankCard(id, frame.kind, frame.title ?? (main ? `Side chat: ${main.title}` : "New thread"), now, { botId: frame.botId ?? null, parent: frame.parent ? { threadId: frame.parent, byItemId: "user" } : null, model: modelSelection.model, cwd: frame.cwd ?? project?.workspaceRoot ?? main?.engine.cwd ?? "~" });
         if (project) card.projectId = project.id;
         if (main) card.sideChatOf = main.id;
-        card.engine = { ...card.engine, providerInstanceId: modelSelection.instanceId, modelSelection, runtimeMode: frame.runtimeMode ?? main?.engine.runtimeMode ?? card.engine.runtimeMode };
+        card.engine = { ...card.engine, providerInstanceId: modelSelection.instanceId, modelSelection, runtimeMode: frame.runtimeMode ?? main?.engine.runtimeMode ?? card.engine.runtimeMode, ...(frame.interactionMode !== undefined ? { interactionMode: frame.interactionMode } : main ? (main.engine.interactionMode !== undefined ? { interactionMode: main.engine.interactionMode } : {}) : { interactionMode: "default" }) };
+        card.interactionMode = frame.interactionMode ?? main?.interactionMode ?? "default";
         if (frame.workspaceStrategy !== undefined) {
           // Without a cwd the host prepares in the main thread's folder (side chat) or its default folder (commands.rs).
           card.workspace = demoWorkspace(card.engine.cwd, frame.workspaceStrategy, id);
@@ -2637,7 +2646,7 @@ export class FakeHost implements Transport {
 
 export function blankCard(id: string, kind: ThreadCard["kind"], title: string, at: string, o: { botId: string | null; parent: ThreadCard["parent"]; model: string; cwd: string; projectId?: string | null }): ThreadCard {
   return {
-    id, kind, title, projectId: o.projectId ?? null, botId: o.botId, parent: o.parent,
+    interactionMode: "default", id, kind, title, projectId: o.projectId ?? null, botId: o.botId, parent: o.parent,
     engine: { providerInstanceId: "codex", modelSelection: { instanceId: "codex", model: o.model }, runtimeMode: "full-access", cwd: o.cwd }, engineRef: null,
     status: "idle", needsYou: null, latestAnswerExcerpt: "", children: { running: 0, total: 0 }, archivedAt: null,
     followUpMode: kind === "bot" ? "followup" : "steer", updatedAt: at, epoch: "demo", appliedSeq: 0, cardSeq: ++cardSeqCounter,

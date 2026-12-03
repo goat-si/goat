@@ -36,6 +36,7 @@ fn spec(cwd: &std::path::Path, resume: Option<goat2_contracts::EngineRef>) -> Se
     SessionSpec {
         thread_id: ThreadId::new("goat-smoke-thread"),
         engine: EngineConfig {
+            interaction_mode: None,
             provider_instance_id: ProviderInstanceId::new("codex"),
             model_selection: selection(),
             runtime_mode: RuntimeMode::AutoAcceptEdits,

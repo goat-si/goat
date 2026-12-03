@@ -40,6 +40,7 @@ impl Fixture {
         let thread = host
             .command(ClientFrame::StartThread {
                 context_records: None,
+                interaction_mode: None,
                 attachments: None,
                 machine: None,
                 req_id: "start".into(),

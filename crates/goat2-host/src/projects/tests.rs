@@ -2070,6 +2070,7 @@ async fn stop_on_settle_terminates_marked_processes_and_respects_worktree_sharin
                 client_request_id: None,
                 request_hash: None,
                 engine: EngineConfig {
+                    interaction_mode: None,
                     provider_instance_id: "fake".into(),
                     model_selection: ModelSelection {
                         instance_id: "fake".into(),
@@ -2482,6 +2483,7 @@ async fn run_project_script_wires_stop_on_settle_and_goat_scratch() {
             client_request_id: None,
             request_hash: None,
             engine: EngineConfig {
+                interaction_mode: None,
                 provider_instance_id: "codex".into(),
                 model_selection: ModelSelection {
                     instance_id: "codex".into(),
@@ -2597,6 +2599,7 @@ async fn deleting_thread_stops_tracked_script_and_releases_held_worktree_lease()
             client_request_id: None,
             request_hash: None,
             engine: goat2_contracts::EngineConfig {
+                interaction_mode: None,
                 provider_instance_id: "codex".into(),
                 model_selection: goat2_contracts::ModelSelection {
                     instance_id: "codex".into(),

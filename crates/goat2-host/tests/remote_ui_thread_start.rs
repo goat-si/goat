@@ -238,6 +238,7 @@ async fn remote_ui_start_creates_thread_on_peer() {
 
 fn start(target: &str, key: &str, text: &str) -> ClientFrame {
     ClientFrame::StartThread {
+        interaction_mode: None,
         attachments: None,
         context_records: None,
         machine: Some(MachineRef {

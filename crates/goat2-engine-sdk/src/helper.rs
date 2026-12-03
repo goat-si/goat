@@ -394,6 +394,18 @@ fn insert_external_server(
 
 #[async_trait]
 impl EngineFactory for HelperFactory {
+    fn supports_plan_mode(&self, probe: &goat2_contracts::ProviderProbeResult) -> bool {
+        match self.engine {
+            HelperEngine::Cursor => true,
+            HelperEngine::Opencode => probe
+                .version
+                .as_deref()
+                .and_then(|v| v.trim().trim_start_matches('v').split('.').next())
+                .and_then(|v| v.parse::<u64>().ok())
+                .is_some_and(|major| major >= 2),
+            _ => false,
+        }
+    }
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
         let (mut process, client, mut inbound) =
             self.spawn(Some(PathBuf::from(&spec.engine.cwd)))?;
@@ -1963,6 +1975,22 @@ mod auth_tests {
     use super::*;
 
     #[test]
+    fn plan_support_uses_probed_opencode_generation() {
+        let launch = HelperLaunch::new("node", "helper.js");
+        let opencode = HelperFactory::new(EngineDriver::Opencode, launch.clone()).unwrap();
+        let cursor = HelperFactory::new(EngineDriver::Cursor, launch.clone()).unwrap();
+        let muse = HelperFactory::new(EngineDriver::Muse, launch).unwrap();
+        let mut probe: ProviderProbeResult = serde_json::from_value(json!({"installed":true,"version":"1.15.13","status":"ready","auth":{"status":"authenticated","type":"chatgpt"},"models":[],"checkedAt":"2026-11-29T00:00:00Z"})).unwrap();
+        assert!(!opencode.supports_plan_mode(&probe));
+        assert!(cursor.supports_plan_mode(&probe));
+        assert!(!muse.supports_plan_mode(&probe));
+        probe.version = Some("2.0.28".into());
+        assert!(opencode.supports_plan_mode(&probe));
+        probe.version = None;
+        assert!(!opencode.supports_plan_mode(&probe));
+    }
+
+    #[test]
     fn credential_path_is_only_populated_for_cursor() {
         let dir = PathBuf::from("/tmp/goat2-test-data");
         let launch = HelperLaunch::new("node", "/opt/engine-helper/dist/main.js");
@@ -2002,6 +2030,7 @@ mod auth_tests {
         let base_spec = |servers: Vec<ResolvedExternalMcpServer>| SessionSpec {
             thread_id: ThreadId::from("thr-sdk-1"),
             engine: EngineConfig {
+                interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::from("cursor"),
                 model_selection: ModelSelection {
                     instance_id: ProviderInstanceId::from("cursor"),
@@ -2122,6 +2151,7 @@ mod auth_tests {
         let spec = SessionSpec {
             thread_id: ThreadId::from("thr_oc"),
             engine: EngineConfig {
+                interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::from("opencode"),
                 model_selection: ModelSelection {
                     instance_id: ProviderInstanceId::from("opencode"),
@@ -2201,6 +2231,7 @@ mod auth_tests {
         let mut spec = SessionSpec {
             thread_id: ThreadId::new("th-sdk-skills"),
             engine: EngineConfig {
+                interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::new("cursor"),
                 model_selection: ModelSelection {
                     instance_id: ProviderInstanceId::new("cursor"),

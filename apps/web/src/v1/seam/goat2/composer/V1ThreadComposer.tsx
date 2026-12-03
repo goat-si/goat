@@ -149,6 +149,9 @@ export function V1ThreadComposer(props: {
   readonly triggerMenu?: ReactNode;
   readonly footerExtra?: ReactNode;
   readonly voice?: ComposerVoiceConfig | undefined;
+  readonly interactionMode?: "default" | "plan" | undefined;
+  readonly showInteractionModeToggle?: boolean | undefined;
+  readonly onToggleInteractionMode?: (() => void) | undefined;
   readonly runtimeMode?: string | undefined;
   readonly onRuntimeModeChange?: ((mode: RuntimeMode) => void) | null | undefined;
   readonly supportedRuntimeModes?: ReadonlyArray<RuntimeMode> | undefined;
@@ -519,12 +522,12 @@ export function V1ThreadComposer(props: {
                                 : { inert: true, "aria-disabled": true })}
                             >
                               <ComposerFooterModeControls
-                                showInteractionModeToggle={false}
-                                interactionMode="default"
+                                showInteractionModeToggle={props.showInteractionModeToggle === true}
+                                interactionMode={props.interactionMode ?? "default"}
                                 runtimeMode={resolvedRuntimeMode}
                                 runtimeModeOptions={modeOptions}
                                 size="sm"
-                                onToggleInteractionMode={noop}
+                                onToggleInteractionMode={props.onToggleInteractionMode ?? noop}
                                 onRuntimeModeChange={props.onRuntimeModeChange ?? noop}
                               />
                             </div>

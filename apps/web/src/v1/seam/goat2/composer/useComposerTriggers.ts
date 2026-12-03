@@ -62,6 +62,8 @@ export interface UseComposerTriggersInput {
   readonly providers?: ReadonlyArray<ServerProviderEntry> | null | undefined;
   readonly sideChatAvailable: boolean;
   readonly canFork: boolean;
+  readonly interactionModeEnabled?: boolean | undefined;
+  readonly onInteractionModeChange?: ((mode: "plan" | "default") => void) | undefined;
   /** Suspended while editing a queued message, answering a dock question, or when input is disabled. */
   readonly suspended?: boolean | undefined;
   readonly editorRef: { readonly current: ComposerEditorHandle | null };
@@ -111,6 +113,8 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     providers,
     sideChatAvailable,
     canFork,
+    interactionModeEnabled,
+    onInteractionModeChange,
     suspended = false,
     editorRef,
     onOpenModelPicker,
@@ -149,6 +153,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     providers,
     sideChatAvailable,
     canFork,
+    interactionModeEnabled,
     expandedOtherHarnesses,
     ...(providerDriver !== undefined ? { providerDriver } : {}),
     ...(providerSkills !== undefined ? { providerSkills } : {}),
@@ -225,6 +230,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     highlightedIndex,
     onOpenModelPicker,
     onForkThread,
+    onInteractionModeChange,
     onOpenComputerUseSettings,
     onOpenStatusSheet,
     statusSnapshotOverride,
@@ -243,6 +249,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     highlightedIndex,
     onOpenModelPicker,
     onForkThread,
+    onInteractionModeChange,
     onOpenComputerUseSettings,
     onOpenStatusSheet,
     statusSnapshotOverride,
@@ -363,7 +370,10 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
           editor?.replaceTriggerWithText(current, `/${item.command.name}`, { appendSpace: true });
           break;
         case "slash-command":
-          if (item.command === "side") {
+          if (item.command === "plan" || item.command === "default") {
+            editor?.clearTrigger(current);
+            stateRef.current.onInteractionModeChange?.(item.command);
+          } else if (item.command === "side") {
             editor?.replaceTriggerWithText(current, "/side", { appendSpace: true });
           } else if (item.command === "model") {
             editor?.clearTrigger(current);

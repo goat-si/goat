@@ -705,6 +705,10 @@ pub trait EngineFactory: Send + Sync + 'static {
     /// v1 capability flags for this driver kind; the host chooses steer vs interrupt-restart and
     /// whether to call [EngineSession::set_config] from them.
     fn capabilities(&self) -> ProviderCapabilities;
+    /// Whether this probed provider supports the interaction-mode control.
+    fn supports_plan_mode(&self, _probe: &ProviderProbeResult) -> bool {
+        false
+    }
     /// Every approval this driver raises for a GOAT tool names its target tool (server, tool, call
     /// id) from sources the driver checked against each other, or is refused; an approval no source
     /// routes to an MCP tool at all shows no tool and is never a screen approval. So the host may

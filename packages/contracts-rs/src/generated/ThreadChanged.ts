@@ -6,6 +6,7 @@ import type { LastTitleRegeneration } from "./LastTitleRegeneration.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
 import type { ParentRef } from "./ParentRef.ts";
 import type { ProviderInstanceId } from "./ProviderInstanceId.ts";
+import type { ProviderInteractionMode } from "./ProviderInteractionMode.ts";
 import type { RuntimeMode } from "./RuntimeMode.ts";
 import type { SettledOverride } from "./SettledOverride.ts";
 import type { ThreadKind } from "./ThreadKind.ts";
@@ -30,7 +31,7 @@ report?: ThreadReport | null, titleRegeneration?: TitleRegeneration, lastTitleRe
  * Host-written with modelSelection only while the thread has never started (G9). A started
  * thread changes instance only through `provider.switched` (G16).
  */
-providerInstanceId?: ProviderInstanceId, runtimeMode?: RuntimeMode, followUpMode?: FollowUpMode,
+providerInstanceId?: ProviderInstanceId, runtimeMode?: RuntimeMode, interactionMode?: ProviderInteractionMode, followUpMode?: FollowUpMode,
 /**
  * v1 `archivedAt`: a timestamp archives the thread, `null` unarchives it.
  */

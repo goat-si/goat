@@ -320,6 +320,7 @@ async fn layer2_and_layer3_origin_and_sec_fetch_site_block_cross_origin_ws_and_h
         &running.host,
         goat2_contracts::ClientFrame::StartThread {
             context_records: None,
+            interaction_mode: None,
             attachments: None,
             machine: None,
             req_id: "r1".into(),
@@ -405,6 +406,7 @@ async fn start_thread_and_get_mcp_token(
     let thread_id = host
         .command(ClientFrame::StartThread {
             context_records: None,
+            interaction_mode: None,
             attachments: None,
             machine: None,
             req_id: key.into(),

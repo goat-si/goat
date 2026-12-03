@@ -39,6 +39,7 @@ fn created(title: &str) -> ThreadCreated {
         client_request_id: None,
         request_hash: None,
         engine: EngineConfig {
+            interaction_mode: None,
             provider_instance_id: "codex".into(),
             model_selection: ModelSelection {
                 instance_id: "codex".into(),
@@ -50,6 +51,87 @@ fn created(title: &str) -> ThreadCreated {
         },
         follow_up_mode: FollowUpMode::Steer,
     }
+}
+
+#[test]
+fn explicit_interaction_mode_overrides_legacy_plan_and_unknown_fails_closed() {
+    use goat2_contracts::{
+        Epoch, ProviderInteractionMode, ProviderOptionSelection, ProviderOptionSelectionValue,
+    };
+    let mut initial = created("mode");
+    initial.engine.model_selection.options = Some(vec![ProviderOptionSelection {
+        id: "planMode".into(),
+        value: ProviderOptionSelectionValue::Flag(true),
+    }]);
+    let (mut card, _) = goat2_thread_store::fold::initial(
+        &ThreadId::new("t"),
+        &initial,
+        &Epoch::new("e"),
+        1,
+        "2026-01-01T00:00:00Z",
+    );
+    assert!(super::is_plan_mode_card(&card));
+    card.engine.interaction_mode = Some(ProviderInteractionMode::Default);
+    assert!(!super::is_plan_mode_card(&card));
+    card.engine.interaction_mode = Some(ProviderInteractionMode::Plan);
+    assert!(super::is_plan_mode_card(&card));
+    card.engine.interaction_mode = Some(ProviderInteractionMode::Unknown("future".into()));
+    assert!(super::is_plan_mode_card(&card));
+}
+
+#[tokio::test]
+async fn interaction_mode_provider_launch_change_refreshes_legacy_cards() {
+    use crate::api::WsHost;
+    use crate::core::HostOptions;
+    use crate::stall::StallRecorder;
+    use crate::store::LaneAStore;
+    use goat2_contracts::ProviderConfigPatch;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    let host = Host::open(
+        HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    let request = serde_json::json!({"type":"start_thread","reqId":"r","clientRequestId":"legacy","kind":"user","modelSelection":{"instanceId":"codex","model":"m"}});
+    let id = host
+        .command(serde_json::from_value(request).unwrap())
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let mut updates = host.watch_cards();
+    let instance = host.inner.providers.instance("codex").unwrap();
+    let patch = ProviderConfigPatch(std::collections::BTreeMap::from([(
+        "launchArgs".into(),
+        Some("--permission-mode plan".into()),
+    )]));
+    host.inner
+        .providers
+        .set_instance(&host, instance, &patch, &[])
+        .unwrap();
+    let CardUpdate::Refreshed(card) = updates.try_recv().unwrap() else {
+        panic!("expected a card refresh");
+    };
+    assert_eq!(card.id, id);
+    assert!(card.engine.interaction_mode.is_none());
+    assert_eq!(
+        host.serve_card((*card).clone())
+            .interaction_mode
+            .unwrap()
+            .as_str(),
+        "plan"
+    );
+    assert!(
+        host.store()
+            .card(&id)
+            .unwrap()
+            .engine
+            .interaction_mode
+            .is_none()
+    );
 }
 
 fn retitle(title: String) -> Vec<LogEvent> {

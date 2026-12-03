@@ -1,0 +1,69 @@
+import type { ForkWorktreeOptions } from "@goat2/contracts-rs";
+import type { HostClient } from "../../../host/client";
+import { toastManager } from "../../components/ui/toast";
+import { currentPalettePort, subscribePalettePort } from "./palette/palettePort";
+
+const inFlight = new WeakMap<object, Map<string, "pending" | "unknown">>();
+
+function showUnknownOutcome(): void {
+  toastManager.add({ type: "warning", title: "Fork outcome unknown", description: "Check the thread list for the fork. This fork remains blocked while its outcome is unknown.", timeout: 0 });
+}
+
+/** Keep one fork per source in flight and preserve the user's navigation intent. */
+export async function forkOperation(input: {
+  client: Pick<HostClient, "command">;
+  threadId: string;
+  runId?: string;
+  worktree?: ForkWorktreeOptions;
+  open: (id: string) => void;
+  onCreated?: (id: string) => void;
+}): Promise<boolean> {
+  let pending = inFlight.get(input.client);
+  if (!pending) { pending = new Map(); inFlight.set(input.client, pending); }
+  const state = pending.get(input.threadId);
+  if (state) {
+    if (state === "unknown") showUnknownOutcome();
+    return false;
+  }
+  pending.set(input.threadId, "pending");
+  const initialThreadId = currentPalettePort()?.activeThreadId;
+  let selectionChanged = false;
+  const unsubscribe = subscribePalettePort(() => {
+    if (currentPalettePort()?.activeThreadId !== initialThreadId) selectionChanged = true;
+  });
+  let progress: ReturnType<typeof toastManager.add> | null = null;
+  let unknown = false;
+  const timer = setTimeout(() => {
+    progress = toastManager.add({ type: "loading", title: "Still forking…", timeout: 0 });
+  }, 15_000);
+  try {
+    const result = await input.client.command({
+      type: "fork_thread", threadId: input.threadId,
+      ...(input.runId === undefined ? {} : { runId: input.runId }),
+      ...(input.worktree === undefined ? {} : { worktree: input.worktree }),
+    });
+    if (!result.ok && (result.error?.code === "unknown_outcome" || result.error?.reason === "unknown_outcome")) {
+      unknown = true;
+      pending.set(input.threadId, "unknown");
+      showUnknownOutcome();
+      return false;
+    }
+    if (!result.ok || !result.value?.threadId) {
+      toastManager.add({ type: "error", title: "Could not fork thread", description: result.error?.message ?? "The host did not return a fork." });
+      return false;
+    }
+    const id = result.value.threadId;
+    input.onCreated?.(id);
+    if (!selectionChanged && currentPalettePort()?.activeThreadId === initialThreadId) input.open(id);
+    else toastManager.add({ type: "success", title: "Fork created", timeout: 0, actionProps: { children: "Open fork", onClick: () => input.open(id) } });
+    return true;
+  } catch (error) {
+    toastManager.add({ type: "error", title: "Could not fork thread", description: error instanceof Error ? error.message : String(error) });
+    return false;
+  } finally {
+    clearTimeout(timer);
+    if (progress !== null) toastManager.close(progress);
+    unsubscribe();
+    if (!unknown) pending.delete(input.threadId);
+  }
+}

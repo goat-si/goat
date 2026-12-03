@@ -221,6 +221,7 @@ impl T {
             .host
             .command(ClientFrame::StartThread {
                 context_records: None,
+                interaction_mode: None,
                 machine: None,
                 req_id: key.into(),
                 client_request_id: key.into(),

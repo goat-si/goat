@@ -38,6 +38,7 @@ import { memoryStorage } from "../../../../host/outbox.ts";
 import { OfflineTransport } from "../../../../host/transport.ts";
 import type { LogLine } from "../../../../host/wire.ts";
 import { toastManager } from "../../../components/ui/toast.tsx";
+import { installPalettePort, type PaletteHostPort } from "../palette/palettePort.ts";
 import { V2ItemInspector } from "../../../components/chat/V2ItemInspector.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { useV2ItemSupport } from "../../state/v2ItemSupport.ts";
@@ -162,6 +163,7 @@ describe("Turn Fork (v2ItemSupport + onForkFromRun + TurnForkMenu + FakeHost)", 
   });
 
   afterEach(async () => {
+    installPalettePort(null);
     await act(async () => {
       root.unmount();
     });
@@ -296,6 +298,7 @@ describe("Turn Fork (v2ItemSupport + onForkFromRun + TurnForkMenu + FakeHost)", 
     const world = demoWorld();
     const lines = twoTurnLines("t-fork-ui");
     const card = makeCard("t-fork-ui");
+    installPalettePort({ activeThreadId: card.id } as PaletteHostPort);
     world.threads[card.id] = { card, lines };
     const fake = new FakeHost(world, { connect: "open" });
     const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
@@ -597,6 +600,7 @@ describe("Turn Fork (v2ItemSupport + onForkFromRun + TurnForkMenu + FakeHost)", 
     const world = demoWorld();
     const lines = twoTurnLines("t-fork-direct");
     const card = makeCard("t-fork-direct", { projectId: null, workspace: null });
+    installPalettePort({ activeThreadId: card.id } as PaletteHostPort);
     world.threads[card.id] = { card, lines };
     const fake = new FakeHost(world, { connect: "open" });
     const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });

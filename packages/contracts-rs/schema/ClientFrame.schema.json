@@ -1522,6 +1522,13 @@
       "description": "A configured provider instance (v1 `ProviderInstanceId`), e.g. `codex`.",
       "type": "string"
     },
+    "ProviderInteractionModeKnown": {
+      "enum": [
+        "default",
+        "plan"
+      ],
+      "type": "string"
+    },
     "ProviderOptionSelection": {
       "description": "v1 `ProviderOptionSelection`, e.g. `{id: \"reasoningEffort\", value: \"xhigh\"}`.",
       "properties": {
@@ -6826,6 +6833,9 @@
             "null"
           ]
         },
+        "interactionMode": {
+          "$ref": "#/$defs/ProviderInteractionModeKnown"
+        },
         "kind": {
           "$ref": "#/$defs/ThreadKindKnown"
         },
@@ -7928,6 +7938,9 @@
               "type": "null"
             }
           ]
+        },
+        "interactionMode": {
+          "$ref": "#/$defs/ProviderInteractionModeKnown"
         },
         "modelSelection": {
           "anyOf": [

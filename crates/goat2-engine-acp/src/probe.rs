@@ -462,6 +462,7 @@ pub(crate) fn probe_spec(
     goat2_engine_api::SessionSpec {
         thread_id: "provider-probe".into(),
         engine: EngineConfig {
+            interaction_mode: None,
             provider_instance_id: ProviderInstanceId::new("probe"),
             model_selection: ModelSelection {
                 instance_id: ProviderInstanceId::new("probe"),

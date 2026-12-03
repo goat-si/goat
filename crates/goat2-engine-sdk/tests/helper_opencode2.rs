@@ -16,6 +16,7 @@ fn spec(model: &ModelSelection, launch: Option<LaunchSpec>) -> SessionSpec {
     SessionSpec {
         thread_id: ThreadId::from("opencode2-test"),
         engine: EngineConfig {
+            interaction_mode: None,
             provider_instance_id: ProviderInstanceId::from("opencode"),
             model_selection: model.clone(),
             runtime_mode: RuntimeMode::FullAccess,

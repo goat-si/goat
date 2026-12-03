@@ -89,6 +89,7 @@ async fn start_thread(host: &Host, req_id: &str, runtime_mode: Option<RuntimeMod
     let resp = host
         .command(ClientFrame::StartThread {
             context_records: None,
+            interaction_mode: None,
             attachments: None,
             machine: None,
             req_id: req_id.into(),
@@ -1819,6 +1820,7 @@ async fn ws_scheduled_task_frames_are_closed_bounded_and_validate_bound_thread()
         .host
         .command(goat2_contracts::ClientFrame::StartThread {
             context_records: None,
+            interaction_mode: None,
             attachments: None,
             machine: None,
             req_id: "st-p".into(),

@@ -121,6 +121,7 @@ async fn start_person_run(
     let id = host
         .command(ClientFrame::StartThread {
             context_records: None,
+            interaction_mode: None,
             attachments: None,
             machine: None,
             req_id: "r".into(),
@@ -2787,6 +2788,7 @@ async fn plan_mode_hard_refuses_control_plane_writes_even_in_full_access() {
     let tid = host
         .command(ClientFrame::StartThread {
             context_records: None,
+            interaction_mode: None,
             attachments: None,
             machine: None,
             req_id: "r-plan".into(),
@@ -2839,6 +2841,19 @@ async fn plan_mode_hard_refuses_control_plane_writes_even_in_full_access() {
         assert!(start.elapsed() < Duration::from_secs(10));
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
+
+    let denied = host
+        .require_grant_with_timeout(
+            &caller,
+            crate::grants::Grant::TerminalOperate,
+            "terminal.run",
+            Duration::ZERO,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(denied, SurfaceResult::Error { ref error } if error.reason == "capability_denied" && error.message.contains("Plan mode"))
+    );
 
     let mut patch = Map::new();
     patch.insert("computerUseEnabled".to_owned(), json!(false));

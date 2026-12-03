@@ -507,7 +507,7 @@ pub(crate) fn is_plan_mode_key(text: &str) -> bool {
     key == "plan" || key.starts_with("plan") || key.ends_with("plan") || key.contains("planmode")
 }
 
-fn is_plan_mode_option_id(id: &str) -> bool {
+pub(crate) fn is_plan_mode_option_id(id: &str) -> bool {
     let key: String = id
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
@@ -525,28 +525,10 @@ impl Host {
         let Some(card) = self.inner.store.card(thread_id) else {
             return false;
         };
-        if matches!(
-            &card.engine.runtime_mode,
-            goat2_contracts::RuntimeMode::Unknown(mode) if is_plan_mode_key(mode)
-        ) {
-            return true;
+        if let Some(mode) = &card.engine.interaction_mode {
+            return !matches!(mode, goat2_contracts::ProviderInteractionMode::Default);
         }
-        if card
-            .engine
-            .model_selection
-            .options
-            .as_deref()
-            .unwrap_or(&[])
-            .iter()
-            .any(|opt| {
-                is_plan_mode_option_id(&opt.id)
-                    && matches!(
-                        &opt.value,
-                        goat2_contracts::ProviderOptionSelectionValue::Text(v)
-                            if is_plan_mode_key(v)
-                    )
-            })
-        {
+        if crate::core::is_plan_mode_card(&card) {
             return true;
         }
         self.inner
@@ -4106,6 +4088,7 @@ impl McpHost for Host {
                 }),
                 launched_by: None,
                 engine: EngineConfig {
+                    interaction_mode: None,
                     provider_instance_id: selection.instance_id.clone(),
                     model_selection: selection,
                     runtime_mode: crate::core::commands::start_runtime_mode(
@@ -8891,6 +8874,7 @@ mod handoff_tests {
                 parent: None,
                 launched_by: None,
                 engine: goat2_contracts::EngineConfig {
+                    interaction_mode: None,
                     provider_instance_id: "codex".into(),
                     model_selection: ModelSelection {
                         instance_id: "codex".into(),
@@ -9429,6 +9413,7 @@ mod handoff_tests {
                 parent: None,
                 launched_by: None,
                 engine: goat2_contracts::EngineConfig {
+                    interaction_mode: None,
                     provider_instance_id: "codex".into(),
                     model_selection: ModelSelection {
                         instance_id: "codex".into(),
@@ -10029,6 +10014,7 @@ mod handoff_tests {
                 parent: None,
                 launched_by: None,
                 engine: goat2_contracts::EngineConfig {
+                    interaction_mode: None,
                     provider_instance_id: "codex".into(),
                     model_selection: ModelSelection {
                         instance_id: "codex".into(),
@@ -10978,6 +10964,7 @@ mod paging_tests {
 
     fn card(id: &str, updated_at: &str) -> ThreadCard {
         ThreadCard {
+            interaction_mode: Default::default(),
             id: ThreadId::from(id),
             kind: ThreadKind::Worker,
             title: format!("worker {id}"),
@@ -10987,6 +10974,7 @@ mod paging_tests {
             launched_by: None,
             side_chat_of: None,
             engine: EngineConfig {
+                interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::from("codex"),
                 model_selection: ModelSelection {
                     instance_id: ProviderInstanceId::from("codex"),
@@ -11184,6 +11172,7 @@ mod mcp3b_contract_tests {
                 parent: None,
                 launched_by: None,
                 engine: EngineConfig {
+                    interaction_mode: None,
                     provider_instance_id: "codex".into(),
                     model_selection: ModelSelection {
                         instance_id: "codex".into(),
@@ -11327,6 +11316,7 @@ mod mcp3b_contract_tests {
                 }),
                 launched_by: None,
                 engine: EngineConfig {
+                    interaction_mode: None,
                     provider_instance_id: "codex".into(),
                     model_selection: ModelSelection {
                         instance_id: "codex".into(),
@@ -11360,6 +11350,7 @@ mod mcp3b_contract_tests {
                 parent: None,
                 launched_by: None,
                 engine: EngineConfig {
+                    interaction_mode: None,
                     provider_instance_id: "codex".into(),
                     model_selection: ModelSelection {
                         instance_id: "codex".into(),
@@ -12162,6 +12153,7 @@ mod mcp3b_contract_tests {
                 parent: None,
                 launched_by: None,
                 engine: EngineConfig {
+                    interaction_mode: None,
                     provider_instance_id: "codex".into(),
                     model_selection: ModelSelection {
                         instance_id: "codex".into(),
@@ -12528,6 +12520,7 @@ mod mcp3b_contract_tests {
                 parent: None,
                 launched_by: None,
                 engine: EngineConfig {
+                    interaction_mode: None,
                     provider_instance_id: "codex".into(),
                     model_selection: ModelSelection {
                         instance_id: "codex".into(),

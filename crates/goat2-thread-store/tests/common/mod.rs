@@ -30,6 +30,7 @@ pub fn created(title: &str, cwd: &str) -> ThreadCreated {
         parent: None,
         launched_by: None,
         engine: EngineConfig {
+            interaction_mode: None,
             provider_instance_id: ProviderInstanceId::new("codex"),
             model_selection: ModelSelection {
                 instance_id: ProviderInstanceId::new("codex"),

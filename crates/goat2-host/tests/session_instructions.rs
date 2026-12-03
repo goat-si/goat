@@ -55,6 +55,7 @@ async fn start_user_thread(
     let resp = host
         .command(ClientFrame::StartThread {
             context_records: None,
+            interaction_mode: None,
             attachments: None,
             machine: None,
             req_id: req_id.into(),

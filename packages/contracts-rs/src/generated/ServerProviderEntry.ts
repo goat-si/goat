@@ -12,7 +12,7 @@ import type { ProviderWireUsage } from "./ProviderWireUsage.ts";
  * One row of the `providers` frame: the v1 `ServerProvider` fields the UI needs, with the probe result
  * and any running sign-in or install flow.
  */
-export type ServerProviderEntry = { instanceId: ProviderInstanceId, driver: string, displayName?: string, enabled: boolean, acpAgentId?: string, setup?: ProviderSetup, capabilities: ProviderCapabilities, probe: ProviderProbeResult, authFlow?: ProviderAuthState, install?: ProviderInstallState,
+export type ServerProviderEntry = { showInteractionModeToggle?: boolean, instanceId: ProviderInstanceId, driver: string, displayName?: string, enabled: boolean, acpAgentId?: string, setup?: ProviderSetup, capabilities: ProviderCapabilities, probe: ProviderProbeResult, authFlow?: ProviderAuthState, install?: ProviderInstallState,
 /**
  * Wire-only latest engine-reported usage for this instance, never persisted; absent until an
  * engine reports (EngineEvent::ProviderUsage; drivers that never report leave it absent), and

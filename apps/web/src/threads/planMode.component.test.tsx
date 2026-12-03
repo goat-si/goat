@@ -1,0 +1,366 @@
+// @vitest-environment jsdom
+// Exercises the real thread composer with the production plan-mode gate overridden for this test module.
+import { act, forwardRef } from "react";
+import type { V1ComposerEditorHandle } from "../v1/seam/goat2/surfaces.types.ts";
+import { resetNewThreadWorkspace, targetNewThreadMachine } from "@v1/surfaces";
+
+const gate = vi.hoisted(() => ({ enabled: true }));
+vi.mock("./planMode.ts", () => ({ interactionModeAvailable: (v: { supported: boolean; remote: boolean; bot: boolean }) => gate.enabled && v.supported && !v.remote && !v.bot }));
+let editor: V1ComposerEditorHandle | null = null;
+vi.mock("@v1/surfaces", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@v1/surfaces")>();
+  return { ...actual, V1ComposerEditor: forwardRef<V1ComposerEditorHandle, React.ComponentProps<typeof actual.V1ComposerEditor>>((props, ref) => <actual.V1ComposerEditor {...props} ref={(value) => { editor = value; if (typeof ref === "function") ref(value); else if (ref) ref.current = value; }} />) };
+});
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ThreadColumn } from "./ThreadMode.tsx";
+import { HostProvider } from "../host/HostProvider.tsx";
+import { HostClient } from "../host/client.ts";
+import { demoProviderEntries } from "../host/fakeProviders.ts";
+import { memoryStorage } from "../host/outbox.ts";
+import type { ConnectionState, Transport } from "../host/transport.ts";
+import type { ClientFrame, HostFrame, ThreadCard } from "../host/wire.ts";
+import { ProvidersProvider } from "../providers/context.tsx";
+import { hostProviderPort } from "../providers/hostProviderPort.ts";
+import type { ServerProviderEntry } from "../providers/wire.ts";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+const origMatchMedia = window.matchMedia;
+const origRAF = globalThis.requestAnimationFrame;
+const origCAF = globalThis.cancelAnimationFrame;
+const origRO = globalThis.ResizeObserver;
+const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+const origFonts = Object.getOwnPropertyDescriptor(document, "fonts");
+
+beforeEach(() => {
+  Object.defineProperty(document, "fonts", { configurable: true, value: { addEventListener: vi.fn(), removeEventListener: vi.fn(), ready: Promise.resolve() } });
+  window.localStorage.clear();
+  resetNewThreadWorkspace();
+  gate.enabled = true;
+  window.matchMedia = vi.fn((query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn(() => false),
+  })) as unknown as typeof window.matchMedia;
+  globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+    cb(0);
+    return 1;
+  }) as typeof requestAnimationFrame;
+  globalThis.cancelAnimationFrame = vi.fn() as unknown as typeof cancelAnimationFrame;
+  if (typeof globalThis.ResizeObserver === "undefined") {
+    globalThis.ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+  }
+  HTMLElement.prototype.scrollIntoView = vi.fn();
+});
+
+let cleanup: (() => void) | null = null;
+afterEach(() => {
+  cleanup?.();
+  resetNewThreadWorkspace();
+  editor = null;
+  cleanup = null;
+  document.body.innerHTML = "";
+  window.matchMedia = origMatchMedia;
+  globalThis.requestAnimationFrame = origRAF;
+  globalThis.cancelAnimationFrame = origCAF;
+  globalThis.ResizeObserver = origRO;
+  HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+  if (origFonts) Object.defineProperty(document, "fonts", origFonts);
+  else Reflect.deleteProperty(document, "fonts");
+});
+
+class ScriptedTransport implements Transport {
+  state: ConnectionState = "open";
+  sent: ClientFrame[] = [];
+  private frameCbs = new Set<(f: HostFrame) => void>();
+  private stateCbs = new Set<(s: ConnectionState) => void>();
+  send(frame: ClientFrame) {
+    this.sent.push(frame);
+  }
+  onFrame(cb: (f: HostFrame) => void) {
+    this.frameCbs.add(cb);
+    return () => {
+      this.frameCbs.delete(cb);
+    };
+  }
+  onState(cb: (s: ConnectionState) => void) {
+    this.stateCbs.add(cb);
+    return () => {
+      this.stateCbs.delete(cb);
+    };
+  }
+  emit(frame: HostFrame) {
+    for (const cb of this.frameCbs) cb(frame);
+  }
+  close() {}
+}
+
+function handoffEntries(): ServerProviderEntry[] {
+  return demoProviderEntries("2026-12-01T00:00:00Z").map((entry) => {
+    const { message: _drop, ...probeRest } = entry.probe;
+    return {
+      ...entry,
+      capabilities: {
+        ...entry.capabilities,
+        sessions: {
+          ...entry.capabilities.sessions,
+          supportsProviderSwitchingViaHandoff: true,
+        },
+      },
+      ...(entry.instanceId === "claudeAgent"
+        ? {
+            probe: {
+              ...probeRest,
+              status: "ready" as const,
+              auth: { status: "authenticated" as const },
+            },
+          }
+        : {}),
+    };
+  });
+}
+
+function startedCard(patch: Partial<ThreadCard> = {}): ThreadCard {
+  return {
+    id: "t-started",
+    kind: "user",
+    title: "Started thread",
+    projectId: null,
+    botId: null,
+    parent: null,
+    engine: {
+      providerInstanceId: "codex",
+      modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
+      runtimeMode: "full-access",
+      cwd: "/tmp/demo",
+    },
+    engineRef: { driver: "codex", id: "sess-1" },
+    status: "idle",
+    needsYou: null,
+    latestAnswerExcerpt: "Finished initial step.",
+    latestRunCompletedAt: "2026-12-01T00:00:00Z",
+    children: { running: 0, total: 0 },
+    followUpMode: "steer",
+    archivedAt: null,
+    updatedAt: "2026-12-01T00:00:01Z",
+    epoch: "e1",
+    appliedSeq: 2,
+    cardSeq: 2,
+    ...patch,
+  } as ThreadCard;
+}
+
+function mountThreadColumn(opts: { providerHandoff?: true; card?: ThreadCard | null; supported?: boolean }) {
+  const transport = new ScriptedTransport();
+  const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+  const port = hostProviderPort(client);
+  let currentCard: ThreadCard | null = opts.card === undefined ? startedCard() : opts.card;
+
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+
+  const renderCard = (nextCard: ThreadCard | null) => {
+    currentCard = nextCard;
+    act(() => {
+      root.render(
+        <HostProvider
+          value={{
+            client,
+            desktop: false,
+            build: null,
+            now: () => new Date("2026-12-01T00:01:00Z"),
+          }}
+        >
+          <ProvidersProvider port={port}>
+            <ThreadColumn key={currentCard?.id ?? "new"} card={currentCard} onStarted={vi.fn()} />
+          </ProvidersProvider>
+        </HostProvider>,
+      );
+    });
+  };
+
+  renderCard(currentCard);
+
+  const cardsSub = transport.sent.find((f): f is Extract<ClientFrame, { type: "subscribe_cards" }> => f.type === "subscribe_cards");
+  if (!cardsSub) throw new Error("Expected subscribe_cards frame");
+  act(() => transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e1", cardSeq: 0 } }));
+
+  const providersSub = transport.sent.find(
+    (f): f is Extract<ClientFrame, { type: "subscribe_providers" }> => f.type === "subscribe_providers",
+  );
+  if (!providersSub) throw new Error("Expected subscribe_providers frame");
+
+  act(() => {
+    transport.emit({
+      type: "providers",
+      subId: providersSub.subId,
+      providers: handoffEntries().map((p) => p.instanceId === "codex" ? { ...p, showInteractionModeToggle: opts.supported ?? true } : p),
+      ...(opts.providerHandoff ? { providerHandoff: true } : {}),
+    });
+  });
+
+  cleanup = () => {
+    act(() => {
+      port.dispose();
+      root.unmount();
+    });
+    host.remove();
+    client.close();
+  };
+
+  const changeCommands = () =>
+    transport.sent.filter(
+      (f): f is Extract<ClientFrame, { type: "change_thread" }> => f.type === "change_thread",
+    );
+
+  return { transport, client, renderCard, changeCommands, host };
+}
+
+function modeButton(host: HTMLElement): HTMLButtonElement | null {
+  return host.querySelector<HTMLButtonElement>('button[aria-label*="mode. Click"]');
+}
+function write(text: string) {
+  if (!editor) throw new Error("missing editor");
+  act(() => editor!.setValue(text));
+}
+async function enter(host: HTMLElement) {
+  await act(async () => {
+    host.querySelector<HTMLElement>('[data-testid="composer-editor"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await Promise.resolve();
+  });
+}
+
+describe("interaction mode composer", () => {
+  it("toggles optimistically, rolls back refusal, and follows later cards and reload", async () => {
+    const { host, transport, changeCommands, renderCard } = mountThreadColumn({});
+    expect(modeButton(host)?.textContent).toContain("Build");
+    await act(async () => { modeButton(host)!.click(); await Promise.resolve(); });
+    expect(modeButton(host)?.textContent).toContain("Plan");
+    const cmd = changeCommands()[0]!;
+    expect(cmd.interactionMode).toBe("plan");
+    await act(async () => {
+      transport.emit({ type: "command_result", reqId: cmd.reqId, ok: false, error: { code: "permission_denied", reason: "not_allowed", message: "refused", retryable: false } });
+      await Promise.resolve();
+    });
+    expect(modeButton(host)?.textContent).toContain("Build");
+    expect(host.textContent).toContain("refused");
+    renderCard(startedCard({ interactionMode: "plan", cardSeq: 3 }));
+    expect(modeButton(host)?.textContent).toContain("Plan");
+    renderCard(startedCard({ interactionMode: "default", cardSeq: 4 }));
+    expect(modeButton(host)?.textContent).toContain("Build");
+    renderCard(null);
+    renderCard(startedCard({ interactionMode: "plan", cardSeq: 5 }));
+    expect(modeButton(host)?.textContent).toContain("Plan");
+  });
+
+  it("intercepts standalone commands, clears input, and never sends provider messages", async () => {
+    const { host, transport, changeCommands } = mountThreadColumn({});
+    write("/plan");
+    await enter(host);
+    expect(changeCommands().at(-1)?.interactionMode).toBe("plan");
+    expect(editor!.getValue()).toBe("");
+    expect(transport.sent.filter((f) => f.type === "send_input")).toHaveLength(0);
+    write("/default");
+    await enter(host);
+    expect(changeCommands().at(-1)?.interactionMode).toBe("default");
+    expect(editor!.getValue()).toBe("");
+    expect(transport.sent.filter((f) => f.type === "send_input")).toHaveLength(0);
+  });
+
+  it("hides the toggle for unsupported and remote cards", () => {
+    const { host, renderCard } = mountThreadColumn({ supported: false });
+    expect(modeButton(host)).toBeNull();
+    renderCard(startedCard({ machine: { nodeId: "remote", name: "remote" } }));
+    expect(modeButton(host)).toBeNull();
+  });
+});
+
+it("selects /plan and /default from the slash menu", async () => {
+  const { host, changeCommands } = mountThreadColumn({});
+  for (const mode of ["plan", "default"] as const) {
+    act(() => editor!.insertText(`/${mode}`));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)); });
+    const option = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find((e) => e.textContent?.includes(`/${mode}`));
+    expect(option).toBeTruthy();
+    await act(async () => { option!.click(); await Promise.resolve(); });
+    expect(changeCommands().at(-1)?.interactionMode).toBe(mode);
+    expect(editor!.getValue()).toBe("");
+    expect(modeButton(host)?.textContent).toContain(mode === "plan" ? "Plan" : "Build");
+  }
+});
+
+it("omits interactionMode from a local start while the switch is off", async () => {
+  gate.enabled = false;
+  const { host, transport } = mountThreadColumn({ card: null });
+  expect(modeButton(host)).toBeNull();
+  write("start local");
+  await enter(host);
+  const start = transport.sent.find((f) => f.type === "start_thread");
+  expect(start).toBeTruthy();
+  expect(start).not.toHaveProperty("interactionMode");
+});
+
+it("hides the control and omits interactionMode for a remote target even with the switch on", async () => {
+  const { host, transport } = mountThreadColumn({ card: null });
+  expect(modeButton(host)).not.toBeNull();
+  act(() => targetNewThreadMachine({ nodeId: "remote", name: "remote" }));
+  expect(modeButton(host)).toBeNull();
+  write("start remote");
+  await enter(host);
+  const start = transport.sent.find((f) => f.type === "start_thread");
+  expect(start).toHaveProperty("machine.nodeId", "remote");
+  expect(start).not.toHaveProperty("interactionMode");
+});
+
+it("hides the toggle on a remote card with a supported provider", () => {
+  const { host } = mountThreadColumn({ card: startedCard({ machine: { nodeId: "remote", name: "remote" } }) });
+  expect(modeButton(host)).toBeNull();
+});
+
+it("sends a selected mode on a local start when enabled", async () => {
+  const { host, transport } = mountThreadColumn({ card: null });
+  act(() => modeButton(host)!.click());
+  write("start in plan mode");
+  await enter(host);
+  const start = transport.sent.find((f) => f.type === "start_thread");
+  expect(start).toHaveProperty("interactionMode", "plan");
+});
+
+it("omits interactionMode for an unsupported provider on a local start", async () => {
+  const { host, transport } = mountThreadColumn({ card: null, supported: false });
+  expect(modeButton(host)).toBeNull();
+  write("start with unsupported provider");
+  await enter(host);
+  const start = transport.sent.find((f) => f.type === "start_thread");
+  expect(start).toBeTruthy();
+  expect(start).not.toHaveProperty("interactionMode");
+});
+
+it("sends a slash command with arguments as ordinary provider input", async () => {
+  const { host, transport, changeCommands } = mountThreadColumn({});
+  write("/plan details");
+  await enter(host);
+  expect(changeCommands()).toHaveLength(0);
+  const sent = transport.sent.find((f) => f.type === "send_input");
+  expect(sent).toHaveProperty("text", "/plan details");
+});
+
+it("treats /plan as normal input when the switch is off", async () => {
+  gate.enabled = false;
+  const { host, transport, changeCommands } = mountThreadColumn({});
+  write("/plan");
+  await enter(host);
+  expect(changeCommands()).toHaveLength(0);
+  expect(transport.sent.find((f) => f.type === "send_input")).toHaveProperty("text", "/plan");
+});

@@ -45,6 +45,7 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
     setPhase("idle");
     setError(null);
   };
+  // ratchet-allow react-effect-hooks -- Release microphone resources when the composer scope changes or unmounts.
   useEffect(() => {
     if (effectScope.current !== scopeKey) {
       effectScope.current = scopeKey;
@@ -56,6 +57,7 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
       release();
     };
   }, [scopeKey]);
+  // ratchet-allow react-effect-hooks -- Subscribe to Escape while recording and release on disable.
   useEffect(() => {
     if (disabled && phase !== "idle") cancel();
     if (phase === "idle") return;

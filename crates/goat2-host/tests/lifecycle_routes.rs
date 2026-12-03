@@ -56,6 +56,7 @@ async fn stop_if_idle_needs_the_token_refuses_busy_and_detached_hosts_and_stops_
         .host
         .command(ClientFrame::StartThread {
             context_records: None,
+            interaction_mode: None,
             attachments: None,
             machine: None,
             req_id: "r1".into(),
