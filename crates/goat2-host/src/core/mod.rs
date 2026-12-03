@@ -1243,7 +1243,7 @@ impl Host {
         let pen_links: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>> =
             Arc::default();
         let fleet_pen_links = pen_links.clone();
-        let fleet_ssh_prefix = crate::pen_service::pen_ssh_alias_prefix(&opts.data_dir);
+        let fleet_pen_proto = crate::pen_service::pen_channel(&opts.data_dir).proto();
         let fleet_peers: crate::service::fleet_updater::RemotePeersFn = Arc::new(move || {
             let links = fleet_pen_links
                 .lock()
@@ -1257,7 +1257,7 @@ impl Host {
                 .into_iter()
                 .map(|(pen_node_id, device_id, name)| {
                     crate::service::fleet_updater::pen_member_target(
-                        fleet_ssh_prefix,
+                        fleet_pen_proto,
                         &pen_node_id,
                         &device_id,
                         &name,
@@ -1274,9 +1274,7 @@ impl Host {
             release_base_url,
             fleet_peers,
         )
-        .with_desktop_app_path(crate::service::fleet_updater::installed_desktop_app_path(
-            &opts.data_dir,
-        ));
+        .with_desktop_app_path(goat2_fleet::desktop_app::installed_path(&opts.data_dir));
         let default_fleet_updater = Arc::new(crate::service::fleet_updater::FleetUpdater::new(
             Arc::new(fleet_backend),
         ));

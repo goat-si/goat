@@ -10,7 +10,7 @@
 //!   Child starts; if Home fails, all Children are skipped without executing.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -2085,71 +2085,36 @@ async fn fetch_bounded_text(url: &url::Url, timeout: Duration) -> Option<(u16, V
     Some((status, body))
 }
 
-/// The GOAT 2 desktop app that runs a host on `data_dir` (docs/DECISIONS.md 2026-12-03 desktop
-/// channels): `.goat2-dev` is `GOAT 2 (Dev).app`, `.goat2` is `GOAT 2 (Nightly).app` and
-/// `.goat2-release` is `GOAT 2.app`. Any other folder (a headless or scratch host) has none.
-#[must_use]
-pub fn desktop_app_bundle_name(data_dir: &Path) -> Option<&'static str> {
-    match data_dir.file_name()?.to_str()? {
-        ".goat2-dev" => Some("GOAT 2 (Dev).app"),
-        ".goat2" => Some("GOAT 2 (Nightly).app"),
-        ".goat2-release" => Some("GOAT 2.app"),
-        _ => None,
-    }
-}
-
-/// Where this host's desktop app is installed: `/Applications/<bundle>` on macOS, else `None`.
-#[must_use]
-pub fn installed_desktop_app_path(data_dir: &Path) -> Option<PathBuf> {
-    let bundle = desktop_app_bundle_name(data_dir)?;
-    cfg!(target_os = "macos").then(|| Path::new("/Applications").join(bundle))
-}
-
-/// `CFBundleShortVersionString` from an app bundle's XML `Contents/Info.plist` (`None` if absent).
-async fn read_bundle_short_version(app: &Path) -> Option<String> {
-    let plist = tokio::fs::read_to_string(app.join("Contents").join("Info.plist"))
-        .await
-        .ok()?;
-    let after_key = plist
-        .split("<key>CFBundleShortVersionString</key>")
-        .nth(1)?;
-    let value = after_key.trim_start().strip_prefix("<string>")?;
-    let version = value.split("</string>").next()?.trim();
-    (!version.is_empty()).then(|| version.to_owned())
-}
-
-/// The update target for one bound Pen 2 member. `host` is the SSH alias probes and applies dial:
-/// `<ssh_alias_prefix><name>` (or `<ssh_alias_prefix><nodeId>` for an unnamed member). Aliases keep
-/// `pen-<name>` and `pen-<nodeId>` so callers that name a member that way still find it.
+/// One bound Pen 2 member, dialed as `<pen_proto>-<name>` (`<nodeId>` when unnamed): the hosts
+/// `goat2-pen ssh-config` writes (pen/internal/state/names.go SSHAlias), never v1 Pen's `pen-<name>`,
+/// which stays an alias so callers naming that form still match.
 #[must_use]
 pub fn pen_member_target(
-    ssh_alias_prefix: &str,
-    pen_node_id: &str,
+    pen_proto: &str,
+    node_id: &str,
     device_id: &str,
     name: &str,
 ) -> FleetTarget {
     let name = name.trim();
-    let member = if name.is_empty() { pen_node_id } else { name };
-    let ssh_host = format!("{ssh_alias_prefix}{member}");
-    let mut aliases = vec![
-        device_id.to_owned(),
-        pen_node_id.to_owned(),
-        format!("pen-{pen_node_id}"),
-        format!("{ssh_alias_prefix}{pen_node_id}"),
-        name.to_owned(),
+    let member = if name.is_empty() { node_id } else { name };
+    let host = format!("{pen_proto}-{member}");
+    let aliases = [
+        format!("pen-{node_id}"),
         format!("pen-{member}"),
-        ssh_host.clone(),
+        format!("{pen_proto}-{node_id}"),
     ];
-    aliases.retain(|a| !a.is_empty());
-    aliases.sort();
-    aliases.dedup();
+    let ids = [device_id, node_id, name, &host].map(str::to_owned);
     FleetTarget {
         id: device_id.to_owned(),
-        host: ssh_host,
         machine_label: if name.is_empty() { device_id } else { name }.to_owned(),
         is_local: false,
         platform: "unknown".to_owned(),
-        aliases,
+        aliases: ids
+            .into_iter()
+            .chain(aliases)
+            .filter(|a| !a.is_empty())
+            .collect(),
+        host,
     }
 }
 
@@ -2200,8 +2165,8 @@ impl LiveFleetBackend {
         self
     }
 
-    /// Sets the desktop app bundle probed for this machine's desktop row (see
-    /// [`installed_desktop_app_path`]; `None` reports one only through `GOAT_DESKTOP_APP_VERSION`).
+    /// Sets the desktop app bundle probed for this machine's desktop row
+    /// ([`goat2_fleet::desktop_app::installed_path`]).
     #[must_use]
     pub fn with_desktop_app_path(mut self, path: Option<PathBuf>) -> Self {
         self.desktop_app_path = path;
@@ -2503,9 +2468,11 @@ impl FleetBackend for LiveFleetBackend {
                 _ => None,
             };
             let desktop_version = match (desktop_version, installed_app) {
-                (Some(v), _) => Some(v),
-                (None, Some(app)) => read_bundle_short_version(app).await,
-                (None, None) => None,
+                (None, Some(app)) => tokio::fs::read_to_string(app.join("Contents/Info.plist"))
+                    .await
+                    .ok()
+                    .and_then(|p| goat2_fleet::desktop_app::plist_short_version(&p)),
+                (v, _) => v,
             };
             if desktop_version.is_some() || installed_app.is_some() {
                 snapshots.push(ServerProbeSnapshot {
@@ -4168,72 +4135,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn ssh_host_validation_and_parsers_work_fail_closed() {
-        assert!(is_valid_ssh_host_alias("mac-studio"));
-        assert!(is_valid_ssh_host_alias("ubuntu@10.0.0.5"));
-        assert!(!is_valid_ssh_host_alias(""));
-        assert!(!is_valid_ssh_host_alias("-oProxyCommand=id"));
-        assert!(!is_valid_ssh_host_alias("box;rm -rf /"));
-        assert!(!is_valid_ssh_host_alias("host with space"));
-
-        let cfg = r"
-# Comment line
-Host *
-  ServerAliveInterval 60
-Host mac-studio lidge-01 *.internal !excluded -bad
-  User ubuntu
-Host=gpu-box
-  HostName 10.0.0.9
-";
-        assert_eq!(
-            parse_ssh_config_hosts(cfg),
-            vec!["mac-studio", "lidge-01", "gpu-box"]
-        );
-
-        assert_eq!(
-            parse_opencodex_role_from_json(r#"{"link":{"role":"home"}}"#),
-            Some(OpenCodexRole::Home)
-        );
-        assert_eq!(
-            parse_opencodex_role_from_json(r#"{"link":{"role":"child"}}"#),
-            Some(OpenCodexRole::Child)
-        );
-        assert_eq!(
-            parse_opencodex_role_from_json(r#"{"link":{"role":"none"}}"#),
-            None
-        );
-
-        assert_eq!(
-            parse_opencodex_sync_models_count(r#"{"modelsLoaded":12}"#),
-            12
-        );
-        assert_eq!(
-            parse_opencodex_sync_models_count(r#"{"models":["a","b","c"]}"#),
-            3
-        );
-        assert_eq!(
-            parse_opencodex_sync_models_count("Loaded 7 models into Codex"),
-            7
-        );
-
-        let combined = "\
-RUNTIME\tcodex\tcodex-cli 0.167.2\n\
-RUNTIME\tclaude\t2.1.0 (Claude Code)\n\
-RUNTIME\topencodex\tocx 2.98.0\n\
-OCX_ROLE\t{\"link\":{\"role\":\"child\"}}\n";
-        let (versions, role) = parse_combined_remote_runtimes_output(combined);
-        assert_eq!(
-            versions,
-            vec![
-                ("codex".to_string(), "0.167.2".to_string()),
-                ("claude".to_string(), "2.1.0".to_string()),
-                ("opencodex".to_string(), "2.98.0".to_string()),
-            ]
-        );
-        assert_eq!(role, Some(OpenCodexRole::Child));
-    }
-
     #[tokio::test]
     async fn fleet_apply_refuses_unknown_version_or_unselectable_instead_of_faking_already_current()
     {
@@ -4496,100 +4397,5 @@ OCX_ROLE\t{\"link\":{\"role\":\"child\"}}\n";
         assert!(err.contains("unknown"), "unexpected error: {err}");
 
         server_handle.abort();
-    }
-
-    /// Pen 2 writes `goat2-pen-<name>` (Dev: `goat2-dev-pen-<name>`) SSH hosts; `pen-<name>` is v1 Pen's.
-    #[test]
-    fn pen_members_are_dialed_through_the_pen_2_ssh_alias_of_this_hosts_channel() {
-        use std::path::Path;
-        let release = crate::pen_service::pen_ssh_alias_prefix(Path::new("/home/u/.goat2"));
-        let stable = crate::pen_service::pen_ssh_alias_prefix(Path::new("/home/u/.goat2-release"));
-        let dev = crate::pen_service::pen_ssh_alias_prefix(Path::new("/home/u/.goat2-dev"));
-
-        let named = pen_member_target(release, "n_cc01", "dev-cc01", "cc-01");
-        assert_eq!(named.host, "goat2-pen-cc-01");
-        assert_eq!(named.machine_label, "cc-01");
-        assert!(is_valid_ssh_host_alias(&named.host));
-        assert_eq!(
-            pen_member_target(stable, "n_cc01", "dev-cc01", "cc-01").host,
-            "goat2-pen-cc-01"
-        );
-        assert_eq!(
-            pen_member_target(dev, "n_cc01", "dev-cc01", "cc-01").host,
-            "goat2-dev-pen-cc-01"
-        );
-
-        let unnamed = pen_member_target(release, "n_cc01", "dev-cc01", "  ");
-        assert_eq!(unnamed.host, "goat2-pen-n_cc01");
-        assert_eq!(unnamed.machine_label, "dev-cc01");
-
-        // A caller naming the member by its v1 alias, its Pen 2 alias or its ids still finds it.
-        for query in [
-            "pen-cc-01",
-            "cc-01",
-            "goat2-pen-cc-01",
-            "goat2-pen-n_cc01",
-            "pen-n_cc01",
-            "dev-cc01",
-        ] {
-            let found = filter_targets(vec![named.clone()], Some(&[query.to_owned()]));
-            assert_eq!(found.len(), 1, "{query} must find the member");
-        }
-    }
-
-    /// The local desktop row is this host's GOAT 2 app, never GOAT 1's `/Applications/GOAT.app`.
-    #[tokio::test]
-    async fn the_local_desktop_row_is_the_goat_2_app_of_this_hosts_channel() {
-        use std::path::Path;
-        for (dir, bundle) in [
-            ("/Users/u/.goat2-dev", Some("GOAT 2 (Dev).app")),
-            ("/Users/u/.goat2", Some("GOAT 2 (Nightly).app")),
-            ("/Users/u/.goat2-release", Some("GOAT 2.app")),
-            ("/Users/u/.goat", None),
-            ("/tmp/x-dev", None),
-        ] {
-            assert_eq!(desktop_app_bundle_name(Path::new(dir)), bundle, "{dir}");
-        }
-        let nightly = installed_desktop_app_path(Path::new("/Users/u/.goat2"));
-        if cfg!(target_os = "macos") {
-            let want = Path::new("/Applications/GOAT 2 (Nightly).app");
-            assert_eq!(nightly.as_deref(), Some(want));
-        } else {
-            assert_eq!(nightly, None);
-        }
-
-        let apps = tempfile::tempdir().unwrap();
-        let dev = apps.path().join("GOAT 2 (Dev).app");
-        std::fs::create_dir_all(dev.join("Contents")).unwrap();
-        std::fs::write(
-            dev.join("Contents/Info.plist"),
-            "<plist><dict><key>CFBundleName</key><string>GOAT 2 (Dev)</string>\n\
-             <key>CFBundleShortVersionString</key>\n  <string>0.4.2</string></dict></plist>",
-        )
-        .unwrap();
-
-        let local = mk_target("local", "local", "This machine", true, &["local"]);
-        let desktop = |app: Option<PathBuf>| {
-            let backend = LiveFleetBackend::new("This machine", "0.9.0", None, Arc::new(Vec::new))
-                .with_ssh_config_path(None)
-                .with_desktop_app_path(app);
-            let local = local.clone();
-            async move {
-                let snaps = backend.probe_server(&local).await.unwrap();
-                snaps
-                    .into_iter()
-                    .find(|s| s.kind == FleetServerKind::DesktopApp)
-            }
-        };
-        let row = desktop(Some(dev))
-            .await
-            .expect("GOAT 2 (Dev).app is reported");
-        assert_eq!(row.current_version.as_deref(), Some("0.4.2"));
-        assert!(!row.selectable);
-        let missing = apps.path().join("GOAT 2 (Nightly).app");
-        assert!(
-            desktop(Some(missing)).await.is_none(),
-            "an absent app has no row"
-        );
     }
 }

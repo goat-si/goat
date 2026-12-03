@@ -175,16 +175,6 @@ pub fn pen_channel(data_dir: &Path) -> PenChannel {
     }
 }
 
-/// The prefix of the SSH host aliases `goat2-pen ssh-config` writes for this host's Pen channel
-/// (`pen/internal/state/names.go` SSHAlias): `goat2-pen-<name>`, or `goat2-dev-pen-<name>` for Dev.
-/// `pen-<name>` belongs to v1 Pen and only reaches machines that are v1 Pen members too.
-pub fn pen_ssh_alias_prefix(data_dir: &Path) -> &'static str {
-    match pen_channel(data_dir) {
-        PenChannel::Release => "goat2-pen-",
-        PenChannel::Dev => "goat2-dev-pen-",
-    }
-}
-
 /// This host's node: `<data dir>/pen` of its channel (never `$GOAT2_PEN_HOME` from the environment).
 pub fn pen_node(data_dir: &Path) -> PenNode {
     let dir = data_dir.join("pen");
