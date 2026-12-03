@@ -2062,5 +2062,6 @@
   "context.refused": "The provider refused the compaction request.",
   "context.outcome": "Compaction {outcome}.",
   "context.hostRejected": "The host did not accept the compaction request.",
-  "context.timeout": "The provider did not start compaction. Check the thread and try again."
+  "context.timeout": "The provider did not start compaction. Check the thread and try again.",
+  "context.startBotFirst": "Start the bot thread first."
 }

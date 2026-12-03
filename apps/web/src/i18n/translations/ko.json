@@ -2062,5 +2062,6 @@
   "context.refused": "제공자가 압축 요청을 거절했어요.",
   "context.outcome": "압축 상태: {outcome}.",
   "context.hostRejected": "호스트가 압축 요청을 받지 않았어요.",
-  "context.timeout": "제공자가 압축을 시작하지 않았어요. 스레드를 확인하고 다시 시도해 주세요."
+  "context.timeout": "제공자가 압축을 시작하지 않았어요. 스레드를 확인하고 다시 시도해 주세요.",
+  "context.startBotFirst": "먼저 봇 스레드를 시작해 주세요."
 }
