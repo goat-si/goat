@@ -33,6 +33,29 @@ fn names(skills: &[goat2_engine_claude::skills::Skill]) -> Vec<&str> {
 }
 
 #[test]
+fn windows_managed_paths_use_case_insensitive_launch_environment() {
+    let f = Fixture::new();
+    let mut options = f.options();
+    options
+        .environment
+        .insert("programfiles".into(), "  C:/Program Files  ".into());
+    options
+        .environment
+        .insert("PROGRAMDATA".into(), "C:/ProgramData".into());
+    options.set_windows_managed_paths();
+    assert_eq!(
+        options.managed_dir,
+        Some(PathBuf::from("C:/Program Files/ClaudeCode"))
+    );
+    assert_eq!(
+        options.managed_settings,
+        [PathBuf::from(
+            "C:/ProgramData/ClaudeCode/managed-settings.json"
+        )]
+    );
+}
+
+#[test]
 fn precedence_settings_invocability_and_launch_directories() {
     let f = Fixture::new();
     let metadata = "---\ndescription: user description\ndisable-model-invocation: yes\nuser-invocable: no\n---\n";
