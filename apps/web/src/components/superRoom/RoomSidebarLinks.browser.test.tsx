@@ -3,7 +3,11 @@ import { GTProvider } from "gt-react";
 import chinese from "../../i18n/translations/zh.json";
 import { page, userEvent } from "vite-plus/test/browser";
 import { expect, it, vi } from "vite-plus/test";
-import { render } from "../../../test/render";
+import { RegistryContext } from "@effect/atom-react";
+import { type AuthSessionState, EnvironmentId } from "@goat/contracts";
+import { Atom, AsyncResult } from "effect/reactivity";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { act, render } from "../../../test/render";
 import { RoomSidebarLinks } from "./RoomSidebarLinks";
 
 const { read, change, download } = vi.hoisted(() => ({
@@ -21,10 +25,31 @@ vi.mock("./roomCommands", () => ({ readRoom: "read", changeRoom: "change" }));
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (cmd: string) => (cmd === "read" ? read : change),
 }));
-vi.mock("../../state/session", async (load) => ({
-  ...(await load<typeof import("../../state/session")>()),
-  readEnvironmentScope: () => true,
-}));
+const roomSession = Atom.family((_id: EnvironmentId) =>
+  Atom.make<AsyncResult.AsyncResult<AuthSessionState>>(session(["orchestration:operate"])),
+);
+function session(scopes: NonNullable<AuthSessionState["scopes"]>) {
+  return AsyncResult.success<AuthSessionState>({
+    authenticated: true,
+    scopes,
+    auth: {
+      policy: "remote-reachable",
+      bootstrapMethods: ["one-time-token"],
+      sessionMethods: ["bearer-access-token"],
+      sessionCookieName: "t3_session",
+    },
+  });
+}
+vi.mock(import("@goat/client-runtime/state/session"), async (load) => {
+  const actual = await load();
+  return {
+    ...actual,
+    createEnvironmentSessionAtoms: (runtime) => ({
+      ...actual.createEnvironmentSessionAtoms(runtime),
+      sessionStateAtom: (id: EnvironmentId) => roomSession(id),
+    }),
+  };
+});
 const fixture = vi.hoisted(() => ({ archived: false }));
 vi.mock("./roomDirectory", () => ({
   useSuperRooms: () => [
@@ -86,6 +111,29 @@ it("offers a room action on right click and suppresses the text editing menu", a
   await userEvent.keyboard("{Shift>}{F10}{/Shift}");
   await expect.element(menu).toBeVisible();
   await userEvent.keyboard("{Escape}");
+});
+
+it("updates the open menu when the session grant arrives or is revoked", async () => {
+  const permission = roomSession(EnvironmentId.make("remote"));
+  const release = appAtomRegistry.mount(permission);
+  try {
+    appAtomRegistry.set(permission, AsyncResult.initial());
+    await using screen = await render(
+      <RegistryContext.Provider value={appAtomRegistry}>
+        <RoomSidebarLinks query="Docs" />
+      </RegistryContext.Provider>,
+    );
+    await screen.getByRole("link").click({ button: "right" });
+    await expect.element(page.getByRole("menu")).toBeVisible();
+    const rename = page.getByRole("menuitem", { name: "Rename Super room" });
+    await expect.element(rename).not.toBeInTheDocument();
+    await act(() => appAtomRegistry.set(permission, session(["orchestration:operate"])));
+    await expect.element(rename).toBeVisible();
+    await act(() => appAtomRegistry.set(permission, session(["orchestration:read"])));
+    await expect.element(rename).not.toBeInTheDocument();
+  } finally {
+    release();
+  }
 });
 
 it("renames and exports the selected room including older pages", async () => {

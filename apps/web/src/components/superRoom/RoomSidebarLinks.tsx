@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { AuthOrchestrationOperateScope } from "@goat/contracts";
 import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
-import { readEnvironmentScope } from "../../state/session";
+import { useEnvironmentsWithScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { toastManager } from "../ui/toast";
 import { readRoom, changeRoom } from "./roomCommands";
@@ -53,6 +53,7 @@ export function RoomSidebarLinks({
   const rooms = useSuperRooms().toSorted(
     (a, b) => (order.get(roomKey(a)) ?? pins.length) - (order.get(roomKey(b)) ?? pins.length),
   );
+  const manageableEnvironments = useEnvironmentsWithScope(rooms, AuthOrchestrationOperateScope);
   for (const room of rooms) {
     const { environmentId, projectId, roomId, ordinal, title, archived } = room;
     const rows = archived ? archivedRows : activeRows;
@@ -109,7 +110,7 @@ export function RoomSidebarLinks({
       );
       continue;
     }
-    const canManage = readEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+    const canManage = manageableEnvironments.has(environmentId);
     const openRoom = (id: string | undefined) =>
       navigate({
         to: "/super-room/$roomEnvironmentId/$projectId",
