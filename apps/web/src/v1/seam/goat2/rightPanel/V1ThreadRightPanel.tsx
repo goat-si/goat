@@ -1,3 +1,4 @@
+import { RemoteSurfaceNotice, useRemoteThreadMachine } from "../remote/RemoteSurfaceNotice";
 // Right-panel mount for GOAT 2 threads.
 // Connects per-thread right-panel surfaces (Browser, Terminal, Files, Changes, Pull Requests,
 // Side Chat, Agents) to rightPanelStore, wires per-profile browser tab creation, and anchors
@@ -358,6 +359,7 @@ function PresentRightPanel(
   },
 ) {
   const { panel, animationsActive, durationMs } = props;
+  const remoteMachine = useRemoteThreadMachine(props.threadId);
   const webT = useWebT();
   const { ref, open, maximized, sheet } = panel;
   const state = useRightPanelStore((s) => selectThreadRightPanelState(s.byThreadKey, ref));
@@ -380,7 +382,7 @@ function PresentRightPanel(
   const linkedPr = linkedPrs[0] ?? null;
   // ratchet-allow react-effect-hooks -- resolves all thread-linked PRs for launcher availability only while right panel is open and forge capability is active
   useEffect(() => {
-    if (!forgeEnabled || !open || props.threadId === null) {
+    if (remoteMachine || !forgeEnabled || !open || props.threadId === null) {
       setLinkedPrEntry({ scope: linkedPrScope, prs: [] });
       return;
     }
@@ -404,10 +406,10 @@ function PresentRightPanel(
     return () => {
       cancelled = true;
     };
-  }, [forgeEnabled, open, props.threadId, props.cwd, linkedPrScope, currentBranch, forgeVersion, forgePort]);
+  }, [remoteMachine, forgeEnabled, open, props.threadId, props.cwd, linkedPrScope, currentBranch, forgeVersion, forgePort]);
   // The thread's terminal registry, for "+" -> Terminal: a new tab gets a host terminal, never a made-up id.
   // Its summaries also name the terminal tabs, as the drawer names its rows (v1 ChatView.tsx:902-910, 4138).
-  const { registry: terminals, state: terminalState } = useThreadTerminals(client, hasWorkspace ? props.threadId : null);
+  const { registry: terminals, state: terminalState } = useThreadTerminals(client, hasWorkspace && !remoteMachine ? props.threadId : null);
   const terminalLabels = useMemo(() => terminalLabelsOf(terminalState.summaries), [terminalState.summaries]);
   const terminalDrawer = useThreadTerminalDrawer(props.threadId, props.cwd);
   const keybindings = useResolvedKeybindings();
@@ -655,6 +657,8 @@ function PresentRightPanel(
         </div>
       )
       : null
+  ) : activeSurface.kind === "terminal" && remoteMachine ? (
+    <RemoteSurfaceNotice surface="Terminal" machine={remoteMachine} />
   ) : activeSurface.kind === "terminal" && hasWorkspace && props.threadId !== null && client !== null ? (
     <AppAtomRegistryProvider><PersistentThreadTerminalPanel
       key={activeSurface.id}
@@ -681,7 +685,7 @@ function PresentRightPanel(
         onAsk={props.onAsk}
       />
     </Suspense>
-  ) : (activeSurface.kind === "files" || activeSurface.kind === "file") && hasWorkspace ? (
+  ) : (activeSurface.kind === "files" || activeSurface.kind === "file") && (hasWorkspace || remoteMachine !== null) ? (
     // P3-F / Wave 2C: the Files tab (or a file tab opened via MarkdownFileLink) shows the file viewer on the left
     // and the tree on the right edge.
     <V1FilesSurface
@@ -698,6 +702,8 @@ function PresentRightPanel(
           }
         : {})}
     />
+  ) : remoteMachine && (activeSurface.kind === "diff" || activeSurface.kind === "pull-requests" || activeSurface.kind === "pull-request") ? (
+    <RemoteSurfaceNotice surface="Version control" machine={remoteMachine} />
   ) : activeSurface.kind === "diff" && props.threadId !== null ? (
     // P3-D: the Changes tab (seam goat2/changes/V1ChangesSurface.tsx).
     <div data-right-panel="diff" className="flex min-h-0 flex-1 flex-col">
@@ -758,6 +764,7 @@ function PresentRightPanel(
   };
   const indexOf = (surface: RightPanelSurface) => state.surfaces.findIndex((entry) => entry.id === surface.id);
   const addTerminal = () => {
+    if (remoteMachine) { store().openTerminal(ref, "remote-unavailable"); return; }
     if (!terminals || !props.cwd) return;
     void terminals.launch(props.cwd, "panel", ({ terminalId }) => {
       store().openTerminal(ref, terminalId);
@@ -884,9 +891,9 @@ function PresentRightPanel(
       sideChatParentTitle={sideChatParentLabel(props.sideChatParent)}
       sideChatSummariesByThreadId={sideChatSummariesByThreadId}
       browserAvailable
-      terminalAvailable={hasWorkspace && terminals !== null}
-      diffAvailable={hasWorkspace}
-      filesAvailable={hasWorkspace}
+      terminalAvailable={remoteMachine !== null || (hasWorkspace && terminals !== null)}
+      diffAvailable={hasWorkspace || remoteMachine !== null}
+      filesAvailable={hasWorkspace || remoteMachine !== null}
       pullRequestAvailable={forgeEnabled && linkedPr !== null}
       pullRequestsAvailable={forgeEnabled}
       deviceAvailable={false}

@@ -1,3 +1,4 @@
+import { useRemoteThreadMachine } from "../remote/RemoteSurfaceNotice";
 // P3-T project script terminals, run side: v1's ProjectScriptsControl and script shortcuts for the open thread's
 // project, over the run logic in projectScriptRun.ts (which lists every GOAT 2 difference). docs/PROVENANCE.md
 // "P3-T project scripts".
@@ -21,8 +22,10 @@ import {
 } from "./projectScriptRun";
 
 export function useThreadProjectScripts(threadId: string | null, cwd?: string | null): ThreadProjectScripts {
+  const machine = useRemoteThreadMachine(threadId);
   const projectId = useHostSelector((snapshot) => (threadId === null ? null : snapshot.state.cards[threadId]?.projectId));
-  return threadProjectScriptsOf(projectId, useHostProjects(), cwd);
+  const projects = useHostProjects();
+  return threadProjectScriptsOf(machine ? null : projectId, projects, machine ? null : cwd);
 }
 
 export function useProjectScriptRunError(threadId: string | null) {
@@ -51,12 +54,13 @@ const noSubscribe = () => () => {};
  * lastInvokedScriptByProjectId). A thread without a folder runs in its project's root (v1 targetCwd). */
 export function useProjectScriptRunner(threadId: string | null, cwd: string | null) {
   const client = useClient();
+  const machine = useRemoteThreadMachine(threadId);
   const [lastInvokedScriptByProjectId, setLastInvokedScriptByProjectId] = useLocalStorage(
     LAST_INVOKED_SCRIPT_BY_PROJECT_KEY,
     {},
     LastInvokedScriptByProjectSchema,
   );
-  const run = threadId === null ? null : (script: ProjectScript, project: EnvironmentProject) => {
+  const run = threadId === null || machine !== null ? null : (script: ProjectScript, project: EnvironmentProject) => {
     const projectId = project.id;
     setLastInvokedScriptByProjectId((current) =>
       current[projectId as keyof typeof current] === script.id ? current : { ...current, [projectId]: script.id });
@@ -103,12 +107,13 @@ export function ThreadProjectScriptsControl({ threadId, cwd, displayMode = "pane
   readonly cwd: string | null;
   readonly displayMode?: "toolbar" | "panel";
 }) {
+  const machine = useRemoteThreadMachine(threadId);
   const { project, inProject, scripts, unavailable } = useThreadProjectScripts(threadId, cwd);
   const client = useClient();
   const feed = useHostProjects();
   const actions = projectScriptActions(client, feed.projects.find((p) => p.id === project?.id), feed.projects, unavailable);
   const { run, lastInvokedScriptByProjectId } = useProjectScriptRunner(threadId, cwd);
-  if (!inProject || (project === null && unavailable === null)) return null;
+  if (machine || !inProject || (project === null && unavailable === null)) return null;
   return (
     <ProjectScriptsControl
       environmentId={GOAT2_ENVIRONMENT_ID as EnvironmentId}

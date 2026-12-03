@@ -4,11 +4,13 @@ import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent }
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { ThreadId, type ProjectEntry } from "@goat/contracts";
 
+import { findThreadCard } from "../../../../host/threadIdentity";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { isImeComposingEvent } from "../../../../ui-state/ime.ts";
 import { FileIcon, LoaderCircleIcon, SearchIcon } from "../../../components/solar";
 import { cn } from "../../../lib/utils";
 import { useRightPanelStore } from "../../../rightPanelStore";
+import { RemoteSurfaceNotice, useRemoteThreadMachine } from "../../goat2/remote/RemoteSurfaceNotice";
 import { GOAT2_ENVIRONMENT_ID } from "../../goat2/environment";
 import { searchWorkspaceEntries } from "../../goat2/files/hostFiles.ts";
 import { usePalettePort, type PaletteHostPort } from "../../goat2/palette/palettePort.ts";
@@ -43,7 +45,7 @@ function splitEntryPath(entryPath: string): { readonly fileName: string; readonl
   };
 }
 
-export function ProjectFilePicker(props: { readonly setOpen: (open: boolean) => void }) {
+function LocalProjectFilePicker(props: { readonly setOpen: (open: boolean) => void }) {
   const port = usePalettePort();
   const hostClient = useOptionalHostClient();
   const { activeThreadId, cwd } = resolveActiveThreadCwd(port);
@@ -306,4 +308,12 @@ export function ProjectFilePicker(props: { readonly setOpen: (open: boolean) => 
       </div>
     </div>
   );
+}
+
+export function ProjectFilePicker(props: Parameters<typeof LocalProjectFilePicker>[0]) {
+  const port = usePalettePort();
+  const machine = useRemoteThreadMachine(port?.activeThreadId ?? null);
+  const card = port?.activeThreadId ? findThreadCard(port.cards() ?? {}, port.activeThreadId) : null;
+  const remote = machine ?? card?.machine ?? null;
+  return remote ? <RemoteSurfaceNotice surface="File search" machine={remote} /> : <LocalProjectFilePicker {...props} />;
 }
