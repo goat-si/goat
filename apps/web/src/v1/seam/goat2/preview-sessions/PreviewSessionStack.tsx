@@ -53,8 +53,6 @@ export function PreviewSessionCards({ cards, stopped, onStop, onTakeOver, onResu
       const container = stackRef.current?.closest<HTMLElement>("[data-agent-screen-stack-position]");
       const viewport = container?.getBoundingClientRect();
       if (!article || !bounds || bounds.width <= 0 || bounds.height <= 0 || (container && (!viewport || viewport.height <= 0 || viewport.bottom <= bounds.top || viewport.top >= bounds.bottom))) return;
-      event.preventDefault();
-      event.stopPropagation();
       setExpanded(null);
     };
     window.addEventListener("keydown", onEscape, true);

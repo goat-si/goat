@@ -57,9 +57,9 @@ it("makes controls focusable and Escape collapses without invoking actions", asy
   window.addEventListener("keydown", emergencyStop);
   await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
   window.removeEventListener("keydown", emergencyStop);
-  expect(stop).not.toHaveBeenCalled();
+  expect(stop).toHaveBeenCalledOnce();
   expect(expand.getAttribute("aria-expanded")).toBe("false");
-  expect(stop).not.toHaveBeenCalled(); expect(take).not.toHaveBeenCalled();
+  expect(stop).toHaveBeenCalledOnce(); expect(take).not.toHaveBeenCalled();
 });
 
 it("shows the v1 no-frame state and the last screen-cell image", async () => {
