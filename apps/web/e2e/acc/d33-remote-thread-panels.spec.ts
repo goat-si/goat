@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  composerTextbox,
   createGitProject,
   openThreadsMode,
   saveFailureArtifacts,
@@ -94,10 +95,12 @@ async function openWire(host: ManagedHost) {
   };
 }
 
-test("D33 remote thread disables Files, terminal drawer, Version Control, and project scripts without touching same-path local sentinel", async ({ page }) => {
+test("D33 remote thread renders without crash and disables local panels, shortcuts, @file picker, and thread actions without touching same-path local sentinel", async ({ page }) => {
   let remoteHost: ManagedHost | null = null;
   let localHost: ManagedHost | null = null;
   const MACHINE_NAME = "remote-mac-d33";
+  const SUFFIX = `on ${MACHINE_NAME} isn't available yet · Local threads only for now`;
+  const steps: Record<string, string> = {};
   try {
     // Same-path local sentinel git repository with committed + uncommitted sentinel files.
     const sentinelRepo = createGitProject("D33-sentinel", "shared-repo");
@@ -168,8 +171,9 @@ test("D33 remote thread disables Files, terminal drawer, Version Control, and pr
       localWire.close();
     }
 
-    // Open UI against localHost and select the remote card thread.
+    // 1. App renders cleanly with a linked remote card and fresh hostReadState=false (no React #185 white screen).
     await openThreadsMode(page, localHost);
+    await expect(page.getByText("Something went wrong")).toHaveCount(0);
     const remoteRow = page.locator("[data-sidebar-row]").filter({ hasText: "D33 Remote Card Thread" }).first();
     if (!(await remoteRow.isVisible({ timeout: 15_000 }).catch(() => false))) {
       const settled = page.getByTestId("sidebar-settled-shelf-toggle");
@@ -178,54 +182,117 @@ test("D33 remote thread disables Files, terminal drawer, Version Control, and pr
       }
     }
     await expect(remoteRow).toBeVisible({ timeout: 25_000 });
-    await remoteRow.click();
+    steps.rendersWithRemoteCard = "PASS";
 
-    // Wait for remote thread view to open.
+    await remoteRow.click();
     await expect(page.getByRole("heading", { name: "D33 Remote Card Thread" }).first()).toBeVisible({ timeout: 20_000 });
 
-    // 1. Version Control in Thread details must show not-available naming the remote machine, never local Git actions.
+    // 2. Version Control in Thread details + absence of project scripts / Open in editor / Open in Finder.
     const detailsRegion = page.getByRole("region", { name: "Thread details" });
     if (!(await detailsRegion.isVisible({ timeout: 5_000 }).catch(() => false))) {
       await page.getByRole("button", { name: "Toggle thread details panel" }).click();
     }
     await expect(detailsRegion).toBeVisible({ timeout: 10_000 });
-    await expect(detailsRegion).toContainText(`Version control on ${MACHINE_NAME} isn't available yet`, { timeout: 15_000 });
+    await expect(detailsRegion).toContainText(`Version control ${SUFFIX}`, { timeout: 15_000 });
     await expect(detailsRegion.getByRole("button", { name: /^Commit\b/ })).toHaveCount(0);
-
-    // 2. Project scripts and Open-in-editor must be absent for the remote thread (even though sentinelRepo is a local project with a script).
     await expect(detailsRegion.locator("[data-project-scripts] button")).toHaveCount(0);
     await expect(detailsRegion.getByRole("button", { name: /D33 Local Script|Add project script/i })).toHaveCount(0);
-    await expect(detailsRegion.getByRole("button", { name: "Open in editor" })).toHaveCount(0);
+    await expect(detailsRegion.getByRole("button", { name: /Open in editor|Open in Finder/i })).toHaveCount(0);
+    steps.versionControlAndWorkspace = "PASS";
 
-    // 3. Files panel in right panel must show not-available naming the remote machine and never list local sentinel files.
+    // 3. Files, Diff (Changes), and Pull requests tabs in right panel each show the not-available notice.
     await page.getByRole("button", { name: "Toggle right panel" }).click();
     const surfacePicker = page.getByLabel("Open a surface");
     const filesBtn = surfacePicker.getByRole("button", { name: /^Files\b/ });
     await expect(filesBtn).toBeVisible({ timeout: 10_000 });
     await filesBtn.click();
-    await expect(page.getByText(`Files on ${MACHINE_NAME} isn't available yet`).first()).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText(`Files ${SUFFIX}`).first()).toBeVisible({ timeout: 15_000 });
     expect(await page.locator("body").innerText()).not.toContain("sentinel-local-only.txt");
+    steps.filesPanel = "PASS";
 
-    // 4. Diff tab in right panel must also show Version control not-available naming the remote machine and never show local uncommitted sentinel.
     const diffBtn = surfacePicker.getByRole("button", { name: /^Diff\b/ });
-    if (await diffBtn.isVisible({ timeout: 3_000 }).catch(() => false)) {
-      await diffBtn.click();
-      await expect(page.getByText(`Version control on ${MACHINE_NAME} isn't available yet`).last()).toBeVisible({ timeout: 15_000 });
-      expect(await page.locator("body").innerText()).not.toContain("local-uncommitted-sentinel.txt");
+    await expect(diffBtn).toBeVisible({ timeout: 5_000 });
+    await diffBtn.click();
+    await expect(page.getByText(`Version control ${SUFFIX}`).last()).toBeVisible({ timeout: 15_000 });
+    expect(await page.locator("body").innerText()).not.toContain("local-uncommitted-sentinel.txt");
+    steps.changesTab = "PASS";
+
+    const prBtn = surfacePicker.getByRole("button", { name: /^Pull requests\b|^PR\b/i });
+    if (await prBtn.isVisible({ timeout: 3_000 }).catch(() => false)) {
+      await prBtn.click();
+      await expect(page.getByText(`Version control ${SUFFIX}`).last()).toBeVisible({ timeout: 15_000 });
+      steps.prTab = "PASS";
+    } else {
+      steps.prTab = "ABSENT_TAB";
     }
 
-    // 5. Terminal drawer (Cmd/Ctrl+J) must show Terminal not-available naming the remote machine.
+    // 4. Terminal drawer via Cmd/Ctrl+J shows Terminal notice.
     await page.keyboard.press("ControlOrMeta+j");
-    const terminalNotice = page.getByText(`Terminal on ${MACHINE_NAME} isn't available yet`).first();
-    if (!(await terminalNotice.isVisible({ timeout: 5_000 }).catch(() => false))) {
-      const termBtn = page.getByRole("button", { name: "Toggle terminal drawer" });
-      if ((await termBtn.isVisible().catch(() => false)) && (await termBtn.isEnabled().catch(() => false))) {
-        await termBtn.click();
-      }
-    }
-    await expect(terminalNotice).toBeVisible({ timeout: 15_000 });
+    const terminalNotice = page.getByText(`Terminal ${SUFFIX}`).first();
+    await expect(terminalNotice).toBeVisible({ timeout: 10_000 });
+    // Close terminal drawer again with Cmd/Ctrl+J.
+    await page.keyboard.press("ControlOrMeta+j");
+    steps.terminalCmdJ = "PASS";
 
-    // 6. Verify localHost wire refuses terminal_open naming the foreign remoteThreadId.
+    // 5. Cmd+P (file picker) and Shift+Cmd+F (content search) show not-available notices.
+    await page.keyboard.press("ControlOrMeta+p");
+    await expect(page.getByText(`File search ${SUFFIX}`).first()).toBeVisible({ timeout: 10_000 });
+    expect(await page.locator("body").innerText()).not.toContain("sentinel-local-only.txt");
+    await page.keyboard.press("Escape");
+    steps.cmdP = "PASS";
+
+    await page.keyboard.press("ControlOrMeta+Shift+f");
+    await expect(page.getByText(`Content search ${SUFFIX}`).first()).toBeVisible({ timeout: 10_000 });
+    expect(await page.locator("body").innerText()).not.toContain("LOCAL_SENTINEL_SECRET_D33");
+    await page.keyboard.press("Escape");
+    steps.shiftCmdF = "PASS";
+
+    // 6. @file picker in composer shows File search notice instead of local files.
+    const box = composerTextbox(page);
+    await expect(box).toBeVisible({ timeout: 10_000 });
+    await box.click();
+    await box.fill("@sentinel");
+    await expect(page.getByText(`File search ${SUFFIX}`).first()).toBeVisible({ timeout: 10_000 });
+    expect(await page.locator("body").innerText()).not.toContain("sentinel-local-only.txt");
+    await box.fill("");
+    await page.keyboard.press("Escape").catch(() => {});
+    steps.atFilePicker = "PASS";
+
+    // 7. Thread action menu (right-click context menu on remote row + Command Palette descriptions):
+    // pin, mark done/reopen, snooze, rename, archive, delete (and fork if shown) are disabled with the same wording.
+    await remoteRow.click({ button: "right" });
+    const ctxMenu = page.getByRole("menu").last();
+    await expect(ctxMenu).toBeVisible({ timeout: 10_000 });
+    const requiredActions = [
+      /^Pin thread$|^Unpin thread$/,
+      /^Mark done$|^Reopen$/,
+      /^Snooze$|^Wake thread$/,
+      /^Rename$/,
+      /^Archive$/,
+      /^Delete$/,
+    ];
+    for (const pattern of requiredActions) {
+      const item = ctxMenu.getByRole("menuitem", { name: pattern }).first();
+      await expect(item, `menu item ${pattern}`).toBeVisible({ timeout: 5_000 });
+      const disabledAttr = await item.getAttribute("aria-disabled");
+      const dataDisabled = await item.getAttribute("data-disabled");
+      expect(disabledAttr === "true" || dataDisabled !== null, `disabled ${pattern}`).toBe(true);
+    }
+    await page.keyboard.press("Escape");
+
+    // Verify exact wording in Command Palette for remote thread actions (Delete, Archive, Mark done, Rename, Pin, Snooze, Fork).
+    await page.keyboard.press("ControlOrMeta+k");
+    const palette = page.getByTestId("command-palette");
+    await expect(palette).toBeVisible({ timeout: 10_000 });
+    const paletteInput = palette.locator("input").first();
+    for (const actionQuery of ["Delete", "Archive", "Mark done", "Rename", "Pin", "Snooze"]) {
+      await paletteInput.fill(actionQuery);
+      await expect(palette).toContainText(SUFFIX, { timeout: 10_000 });
+    }
+    await page.keyboard.press("Escape");
+    steps.threadActionMenu = "PASS";
+
+    // 8. Verify localHost wire refuses terminal_open naming foreign remoteThreadId.
     const checkWire = await openWire(localHost);
     try {
       const termRefusal = await checkWire.sendCommand({
@@ -237,13 +304,17 @@ test("D33 remote thread disables Files, terminal drawer, Version Control, and pr
     } finally {
       checkWire.close();
     }
+    steps.wireGuard = "PASS";
 
-    // 7. Verify nothing was created, modified, or run in the same-path local sentinel repo.
+    // 9. Verify nothing was created, committed, or run in the same-path local sentinel repo.
     expect(existsSync(join(sentinelRepo, "local-script-ran.txt"))).toBe(false);
     const statusAfter = execFileSync("git", ["status", "--short"], { cwd: sentinelRepo, encoding: "utf8" }).trim();
     expect(statusAfter).toBe(statusBefore);
+    steps.localSentinelUntouched = "PASS";
+
+    console.log(`D33_STEPS=${JSON.stringify(steps)}`);
   } catch (err) {
-    await saveFailureArtifacts(page, localHost, "D33", String(err));
+    await saveFailureArtifacts(page, localHost, "D33", `${String(err)}\nsteps=${JSON.stringify(steps)}`);
     throw err;
   } finally {
     await localHost?.stop();
