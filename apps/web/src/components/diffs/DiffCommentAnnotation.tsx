@@ -111,6 +111,23 @@ export function DiffCommentAnnotation({
       className="px-3 py-2 font-sans text-foreground caret-foreground selection:bg-primary selection:text-primary-foreground"
       contentEditable={false}
       onPointerDown={(event) => event.stopPropagation()}
+      onKeyDown={(event) => {
+        if (
+          event.key !== "Escape" ||
+          event.defaultPrevented ||
+          !(event.target instanceof Node) ||
+          !event.currentTarget.contains(event.target)
+        ) {
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        if (speech?.voice.blocksSubmission()) {
+          speech.voice.cancel();
+          return;
+        }
+        onCancel();
+      }}
     >
       <PullRequestMarkdownTextarea
         ref={textareaRef}
@@ -131,15 +148,6 @@ export function DiffCommentAnnotation({
           if (event.nativeEvent.isComposing || event.keyCode === 229) {
             event.stopPropagation();
             return;
-          }
-          if (event.key === "Escape") {
-            event.preventDefault();
-            event.stopPropagation();
-            if (speech?.voice.blocksSubmission()) {
-              speech.voice.cancel();
-              return;
-            }
-            onCancel();
           }
           if (
             isCommentSubmitShortcut(
