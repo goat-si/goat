@@ -5921,7 +5921,7 @@ mod worktree_safety_tests {
         assert!(default_err.can_retry);
         let details = default_err.setup_script_approval.as_ref().unwrap();
         assert_eq!(details.name, "Setup");
-        assert_eq!(details.command, "***");
+        assert_eq!(details.command, command);
         assert_eq!(details.digest.len(), 64);
         assert!(default_err.error.contains("Setup"), "{}", default_err.error);
         assert!(
@@ -6076,6 +6076,63 @@ mod worktree_safety_tests {
                 },
             )
             .unwrap();
+        std::fs::create_dir_all(root.join("scripts")).unwrap();
+        std::fs::write(root.join("scripts/setup-worktree.ts"), "// setup fixture\n").unwrap();
+        std::fs::write(
+            root.join("goat.json"),
+            serde_json::json!({"scripts":[{
+                "name":"Setup Worktree", "command":"node scripts/setup-worktree.ts",
+                "runOnWorktreeCreate":true, "async":false
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+        sh(&root, &["add", "goat.json", "scripts/setup-worktree.ts"]);
+        sh(&root, &["commit", "-qm", "setup preview"]);
+        let failure = strict_prepare(&Git::default(), &mk_req("gate-preview"))
+            .await
+            .unwrap_err();
+        let details = failure.setup_script_approval.as_ref().unwrap();
+        assert_eq!(details.name, "Setup Worktree");
+        assert_eq!(details.command, "node scripts/setup-worktree.ts");
+        let events = crate::worktree::wiring::prepared_events(&thread_id, None, Err(failure));
+        let emitted = store.append(&thread_id, events).unwrap();
+        let stored = store.read_after(&thread_id, 0).unwrap();
+        for payload in [
+            serde_json::to_string(&emitted.lines).unwrap(),
+            serde_json::to_string(&stored).unwrap(),
+        ] {
+            assert!(payload.contains("Setup Worktree"));
+            assert!(payload.contains("node scripts/setup-worktree.ts"));
+        }
+        let name_canary = "synthetic-name-credential-5829";
+        std::fs::write(
+            root.join("goat.json"),
+            serde_json::json!({"scripts":[{
+                "name":format!("Custom Setup password={name_canary}"),
+                "command":"node scripts/setup-worktree.ts",
+                "runOnWorktreeCreate":true, "async":false
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+        sh(&root, &["add", "goat.json"]);
+        sh(&root, &["commit", "-qm", "setup name preview"]);
+        let failure = strict_prepare(&Git::default(), &mk_req("gate-preview-name"))
+            .await
+            .unwrap_err();
+        let details = failure.setup_script_approval.as_ref().unwrap();
+        assert!(details.name.contains("Custom Setup"));
+        assert!(!details.name.contains(name_canary));
+        let events = crate::worktree::wiring::prepared_events(&thread_id, None, Err(failure));
+        let emitted = store.append(&thread_id, events).unwrap();
+        let stored = store.read_after(&thread_id, 0).unwrap();
+        for payload in [
+            serde_json::to_string(&emitted.lines).unwrap(),
+            serde_json::to_string(&stored).unwrap(),
+        ] {
+            assert!(!payload.contains(name_canary));
+        }
         let cases = [
             (
                 "REDISCLI_AUTH=synthetic-redis-5829 redis-cli ping",
@@ -6106,7 +6163,18 @@ mod worktree_safety_tests {
                 strict_prepare(&Git::default(), &mk_req(&format!("gate-redaction-{index}")))
                     .await
                     .unwrap_err();
-            assert!(failure.setup_script_approval.as_ref().unwrap().command == "***");
+            let preview = &failure.setup_script_approval.as_ref().unwrap().command;
+            assert!(!preview.contains(canary));
+            assert!(preview.contains("***"));
+            assert!(preview.contains(if index == 2 {
+                "redis-cli"
+            } else if index == 1 {
+                "mysql"
+            } else if index == 0 {
+                "redis-cli"
+            } else {
+                "psql"
+            }));
             let events = crate::worktree::wiring::prepared_events(&thread_id, None, Err(failure));
             let emitted = store.append(&thread_id, events).unwrap();
             let stored = store.read_after(&thread_id, 0).unwrap();

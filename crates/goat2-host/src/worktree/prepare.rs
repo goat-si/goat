@@ -765,17 +765,11 @@ async fn run_setup(
         return Ok(());
     };
     let gate_err = |mut err| {
-        // Script names are untrusted too: do not let an arbitrary name carry a command
-        // or credential into the error, log, or persisted approval item.
-        let safe_name = if script.name == "Setup" {
-            "Setup"
-        } else {
-            "***"
-        };
+        let safe_name = super::redact::setup_command_preview(&script.name);
         match &mut err {
             super::setup_script::ScriptDigestError::Unapproved { script_name, .. }
             | super::setup_script::ScriptDigestError::DigestMismatch { script_name, .. } => {
-                *script_name = safe_name.to_string();
+                *script_name = safe_name.clone();
             }
             _ => {}
         }
@@ -798,8 +792,8 @@ async fn run_setup(
         );
         failure.setup_script_approval = approval_digest.map(|digest| {
             Box::new(goat2_contracts::SetupScriptApproval {
-                name: safe_name.to_string(),
-                command: super::redact::setup_command_preview(&script.command).to_string(),
+                name: safe_name,
+                command: super::redact::setup_command_preview(&script.command),
                 digest,
             })
         });
@@ -857,22 +851,14 @@ async fn run_setup(
     if let Some(digest) = verified_digest {
         log.note(&format!(
             "Running verified setup script \"{}\" (sha256:{}): {}",
-            if script.name == "Setup" {
-                "Setup"
-            } else {
-                "***"
-            },
+            super::redact::setup_command_preview(&script.name),
             &digest[..12],
             super::redact::setup_command_preview(&script.command)
         ));
     } else {
         log.note(&format!(
             "Running setup script \"{}\": {}",
-            if script.name == "Setup" {
-                "Setup"
-            } else {
-                "***"
-            },
+            super::redact::setup_command_preview(&script.name),
             super::redact::setup_command_preview(&script.command)
         ));
     }

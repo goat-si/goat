@@ -202,6 +202,17 @@ fn preparation(t: &T, id: &ThreadId) -> Option<WorktreePreparation> {
         .and_then(|w| w.preparation)
 }
 
+fn indexed_active_run(data: &Path, id: &ThreadId) -> i64 {
+    rusqlite::Connection::open(data.join("cards.sqlite"))
+        .unwrap()
+        .query_row(
+            "SELECT active_run FROM cards WHERE id = ?1",
+            [id.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
 fn turns(t: &T, id: &ThreadId) -> Vec<Vec<String>> {
     t.fake
         .calls()
@@ -524,6 +535,130 @@ async fn criterion_2_three_threads_get_their_own_prepared_worktree_before_the_ag
 }
 
 #[tokio::test]
+async fn unapproved_setup_leaves_no_active_start_or_busy_thread() {
+    if std::env::var_os("GOAT2_TEST_SETUP_STRICT_CHILD").is_none() {
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "unapproved_setup_leaves_no_active_start_or_busy_thread",
+                "--exact",
+            ])
+            .env("GOAT2_TEST_SETUP_STRICT_CHILD", "1")
+            .env("GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST", "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let root = project(dir.path());
+    let t = open(&data).await;
+    goat2_host::worktree::setup_script::ApprovedScriptDigests::default()
+        .save_to_data_dir(&data)
+        .unwrap();
+    let frame: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "start_thread", "reqId": "refused", "clientRequestId": "refused-setup",
+        "kind": "user", "title": "refused setup", "cwd": root,
+        "modelSelection": {"instanceId": "codex", "model": "test-model"},
+        "text": "do work", "workspaceStrategy": {"type": "worktree", "baseRef": "main", "startFromOrigin": false}
+    })).unwrap();
+    let id = t.host.command(frame).await.unwrap().thread_id.unwrap();
+    eventually("setup refusal withdraws admission", 30, || {
+        preparation(&t, &id) == Some(WorktreePreparation::Failed)
+            && t.host
+                .store()
+                .fold(&id)
+                .is_some_and(|f| f.starting_input_ids.is_empty())
+            && t.host.busy_threads() == 0
+    })
+    .await;
+    let fold = t.host.store().fold(&id).unwrap();
+    assert!(fold.active_run_id.is_none());
+    assert_eq!(fold.queued_inputs.len(), 1);
+    assert_eq!(indexed_active_run(&data, &id), 0);
+    let lifecycle = goat2_host::lifecycle::Lifecycle::new(
+        Arc::new(goat2_host::server::HostJsonSnapshots::new(
+            data.join("host.json"),
+            goat2_host::server::HostJson::default(),
+        )),
+        goat2_host::config::HostOwner::App,
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = goat2_host::lifecycle::router(t.host.clone(), lifecycle);
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let status: serde_json::Value = reqwest::Client::new()
+        .get(format!("http://{addr}/lifecycle"))
+        .bearer_auth("ui-token")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status["busyThreads"], 0);
+    server.abort();
+    assert!(turns(&t, &id).is_empty());
+    let path = PathBuf::from(workspace(&t, &id).worktree_path.unwrap());
+    assert!(!path.join(".setup-done").exists());
+    assert!(
+        !events(&t, &id)
+            .iter()
+            .any(|e| matches!(e, LogEvent::RunStarted(_) | LogEvent::RunFinished(_)))
+    );
+    t.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn failed_missing_base_allows_cancelling_the_unsent_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let root = project(dir.path());
+    let t = open(&data).await;
+    let id = start(
+        &t,
+        "missing-base",
+        &root,
+        strategy(serde_json::json!({
+            "type": "worktree", "baseRef": "no-such-base", "startFromOrigin": false
+        })),
+    )
+    .await;
+    eventually("missing base fails and withdraws admission", 30, || {
+        preparation(&t, &id) == Some(WorktreePreparation::Failed)
+            && t.host
+                .store()
+                .fold(&id)
+                .is_some_and(|f| f.starting_input_ids.is_empty())
+            && t.host.busy_threads() == 0
+    })
+    .await;
+    let fold = t.host.store().fold(&id).unwrap();
+    assert!(fold.active_run_id.is_none());
+    let input_id = fold.queued_inputs[0].input_id.clone();
+    t.host
+        .command(ClientFrame::CancelQueued {
+            req_id: "cancel".into(),
+            client_request_id: "cancel-missing".into(),
+            thread_id: id.clone(),
+            input_id,
+        })
+        .await
+        .unwrap();
+    assert!(t.host.store().fold(&id).unwrap().queued_inputs.is_empty());
+    assert!(turns(&t, &id).is_empty());
+    assert!(!root.join(".setup-done").exists());
+    assert!(
+        !events(&t, &id)
+            .iter()
+            .any(|e| matches!(e, LogEvent::RunStarted(_) | LogEvent::RunFinished(_)))
+    );
+    t.host.shutdown().await;
+}
+
+#[tokio::test]
 async fn criterion_3_a_failed_preparation_waits_for_retry_and_runs_the_same_input() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
@@ -566,6 +701,22 @@ async fn criterion_3_a_failed_preparation_waits_for_retry_and_runs_the_same_inpu
         preparation(&t, &id) == Some(WorktreePreparation::Failed)
     })
     .await;
+    eventually(
+        "failed preparation withdraws its start and is idle",
+        30,
+        || {
+            t.host
+                .store()
+                .fold(&id)
+                .is_some_and(|f| f.starting_input_ids.is_empty())
+                && t.host.busy_threads() == 0
+        },
+    )
+    .await;
+    let fold = t.host.store().fold(&id).unwrap();
+    assert_eq!(fold.queued_inputs.len(), 1);
+    let original_input = fold.queued_inputs[0].input_id.to_string();
+    assert!(fold.active_run_id.is_none());
     let evs = events(&t, &id);
     let item = evs
         .iter()
@@ -608,6 +759,24 @@ async fn criterion_3_a_failed_preparation_waits_for_retry_and_runs_the_same_inpu
     };
     assert_eq!(accepted(&t), 1);
 
+    t.host.shutdown().await;
+    drop(t);
+    let t = open(&data).await;
+    eventually("failed queue remains idle after restart", 30, || {
+        t.host.busy_threads() == 0
+    })
+    .await;
+    let fold = t.host.store().fold(&id).unwrap();
+    assert!(fold.starting_input_ids.is_empty());
+    assert!(fold.active_run_id.is_none());
+    assert_eq!(fold.queued_inputs.len(), 1);
+    assert_eq!(indexed_active_run(&data, &id), 0);
+    assert!(
+        !events(&t, &id)
+            .iter()
+            .any(|e| matches!(e, LogEvent::RunFinished(_)))
+    );
+
     // the network is back; Retry continues the same run without a new message
     std::fs::rename(&away, &remote).unwrap();
     t.host
@@ -632,6 +801,7 @@ async fn criterion_3_a_failed_preparation_waits_for_retry_and_runs_the_same_inpu
         "Retry leaves the failed state"
     );
     assert_eq!(turns(&t, &id).len(), 1);
+    assert_eq!(turns(&t, &id)[0], vec![original_input]);
     // Retry is refused when nothing failed
     let refused = t
         .host

@@ -624,19 +624,33 @@ pub fn redact_preview(text: &str) -> String {
     preview
 }
 
-/// Shell syntax permits credentials in arbitrary positions, so only exact, known-safe
-/// commands may be copied into a persisted preview. Everything else stays opaque.
-pub fn setup_command_preview(command: &str) -> &str {
-    match command {
-        "pnpm install"
-        | "pnpm install --frozen-lockfile"
-        | "npm install"
-        | "npm ci"
-        | "yarn install"
-        | "yarn install --immutable"
-        | "cargo fetch" => command,
-        _ => "***",
+/// Best-effort preview: opaque values in arbitrary positions cannot be identified reliably.
+pub fn setup_command_preview(command: &str) -> String {
+    static SHELL_CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
+        re(
+            r"(?i)\b(?:[a-z_][a-z0-9_]*(?:password|passwd|pwd|secret|token|auth|api_?key)|password|passwd|pwd|secret|token|auth)=[ \t]*|\bredis-cli\s+-a\s+",
+        )
+    });
+    // Shell removes escaped newlines before parsing, including in variable names and values.
+    let joined = command.replace("\\\r\n", "").replace("\\\n", "");
+    let mut masked = String::new();
+    let mut shown = 0;
+    for found in SHELL_CREDENTIAL.find_iter(&joined) {
+        if found.start() < shown {
+            continue;
+        }
+        let start = found.end();
+        let end = word_end(&joined, start, |b| {
+            b.is_ascii_whitespace() || matches!(b, b';' | b'&' | b'|')
+        });
+        masked.push_str(&joined[shown..start]);
+        if end > start {
+            masked.push_str(MASK);
+        }
+        shown = end;
     }
+    masked.push_str(&joined[shown..]);
+    redact_log_text(&masked)
 }
 
 /// What one line's redaction leaves for the next, so a log redacted line by line hides at least
@@ -927,11 +941,36 @@ mod shared_ruleset_tests {
     }
 
     #[test]
-    fn setup_command_preview_only_shows_exact_safe_commands() {
+    fn setup_command_preview_shows_context_and_masks_credentials() {
         assert_eq!(setup_command_preview("pnpm install"), "pnpm install");
         assert_eq!(setup_command_preview("npm ci"), "npm ci");
-        assert_eq!(setup_command_preview("pnpm install; echo arbitrary"), "***");
-        assert_eq!(setup_command_preview("pnpm install\necho arbitrary"), "***");
+        assert_eq!(
+            setup_command_preview("node scripts/setup-worktree.ts"),
+            "node scripts/setup-worktree.ts"
+        );
+        assert_eq!(
+            setup_command_preview("node scripts/setup-worktree.ts secret"),
+            "node scripts/setup-worktree.ts secret"
+        );
+        assert_eq!(
+            setup_command_preview("pnpm install; echo arbitrary"),
+            "pnpm install; echo arbitrary"
+        );
+        assert_eq!(
+            setup_command_preview("pnpm install\necho arbitrary"),
+            "pnpm install\necho arbitrary"
+        );
+        for (input, expected) in [
+            (
+                "REDISCLI_AUTH=example redis-cli ping",
+                "REDISCLI_AUTH=*** redis-cli ping",
+            ),
+            ("MYSQL_PWD='example value' mysql", "MYSQL_PWD=*** mysql"),
+            ("redis-cli -a example ping", "redis-cli -a *** ping"),
+            ("PGPASS\\\nWORD=example psql", "PGPASSWORD=*** psql"),
+        ] {
+            assert_eq!(setup_command_preview(input), expected);
+        }
     }
 
     #[test]
