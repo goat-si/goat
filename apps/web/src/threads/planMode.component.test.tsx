@@ -2,7 +2,7 @@
 // Exercises the real thread composer with the production plan-mode gate overridden for this test module.
 import { act, forwardRef } from "react";
 import type { V1ComposerEditorHandle } from "../v1/seam/goat2/surfaces.types.ts";
-import { resetNewThreadWorkspace, targetNewThreadMachine } from "@v1/surfaces";
+import { resetNewThreadWorkspace, setRemoteNewThreadOptions, targetNewThreadMachine } from "@v1/surfaces";
 
 const gate = vi.hoisted(() => ({ enabled: true }));
 vi.mock("./planMode.ts", () => ({ interactionModeAvailable: (v: { supported: boolean; remote: boolean; bot: boolean }) => gate.enabled && v.supported && !v.remote && !v.bot }));
@@ -315,6 +315,8 @@ it("hides the control and omits interactionMode for a remote target even with th
   const { host, transport } = mountThreadColumn({ card: null });
   expect(modeButton(host)).not.toBeNull();
   act(() => targetNewThreadMachine({ nodeId: "remote", name: "remote" }));
+  // S1b: Send waits for the remote machine's catalog; the picker would load it over the peer options RPC.
+  act(() => setRemoteNewThreadOptions({ nodeId: "remote", name: "remote" }, [], handoffEntries(), []));
   expect(modeButton(host)).toBeNull();
   write("start remote");
   await enter(host);
