@@ -68,7 +68,7 @@ fn fake(mode: &str) -> (ClaudeEngineFactory, PathBuf) {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let script = dir.join("claude");
-    test_script::write_script(&script, &SCRIPT);
+    test_script::write_script(&script, SCRIPT);
     let mut options = ClaudeEngineOptions::default();
     options.launch.binary = script;
     options.launch.launch_args = vec!["--settings".into(), r#"{"env":{"CUSTOM_FLAG":"1"}}"#.into()];
