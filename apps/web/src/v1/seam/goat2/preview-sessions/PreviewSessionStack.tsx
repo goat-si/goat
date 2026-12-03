@@ -9,7 +9,6 @@ import { ThreadId } from "@goat/contracts";
 import type { ScreenCellImageRef } from "@goat2/contracts-rs";
 import { useWebT } from "../../../../i18n/index.ts";
 import { useRightPanelStore } from "../../../rightPanelStore.ts";
-import { readGoat2ThreadBrowser } from "../../previewStateStore.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { TimelineThreadContext } from "../timeline/threadContext.ts";
 import { useComputerUseSessions } from "./useComputerUseSessions.ts";
@@ -21,7 +20,7 @@ export interface PreviewCard {
   readonly target: string;
   readonly thread: string;
   readonly status: "working" | "waiting" | "paused" | "stopped";
-  readonly kind: "desktop" | "browser";
+  readonly kind: "desktop" | "browser" | "unresolved";
   readonly image?: string;
   readonly imageRef?: ScreenCellImageRef;
   readonly bundleId?: string;
@@ -70,14 +69,16 @@ export function PreviewSessionCards({ cards, stopped, onStop, onTakeOver, onResu
   if (!visible.length) return null;
   return <aside aria-label={t("previewSessions.title")} className="pointer-events-auto flex min-h-0 flex-col items-end gap-2 overflow-y-auto">
     {visible.map((card) => {
+      const target = card.kind === "unresolved" ? t("previewSessions.unresolvedTarget") : card.target;
       const large = expanded === card.id;
       const isPinned = pinned.has(card.id);
-      const status = stopped ? "paused" : card.status;
+      const desktopStopped = stopped && card.kind === "desktop";
+      const status = desktopStopped ? "paused" : card.status;
       const buttonClass = "absolute flex size-7 items-center justify-center rounded-lg bg-black/65 text-white shadow-sm outline-none hover:bg-black/85 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600";
-      return <article key={card.id} data-expanded={large} data-size={large ? "large" : "card"} data-stack-interactive="" aria-label={`${card.target}: ${t(`previewSessions.${status}`)}`} className="group/card pointer-events-auto shrink-0 overflow-hidden rounded-2xl border bg-popover/95 p-3 text-popover-foreground shadow-lg backdrop-blur-sm" style={{ width: large ? "min(480px, 75vw)" : 240 }}>
+      return <article key={card.id} data-expanded={large} data-size={large ? "large" : "card"} data-stack-interactive="" aria-label={`${target}: ${t(`previewSessions.${status}`)}`} className="group/card pointer-events-auto shrink-0 overflow-hidden rounded-2xl border bg-popover/95 p-3 text-popover-foreground shadow-lg backdrop-blur-sm" style={{ width: large ? "min(480px, 75vw)" : 240 }}>
         <div className="relative flex h-[46px] items-center gap-2.5 px-0.5 pb-2.5">
           <span aria-hidden="true" className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">{card.kind === "browser" ? <GlobeIcon className="size-4" /> : <MonitorIcon className="size-4" />}</span>
-          <span className="flex min-w-0 flex-1 flex-col"><span className="truncate font-medium text-sm leading-5">{card.target}</span><span className="truncate text-muted-foreground text-xs leading-4">{card.thread} · {t(stopped ? "previewSessions.inControl" : `previewSessions.${status}`)}</span></span>
+          <span className="flex min-w-0 flex-1 flex-col"><span className="truncate font-medium text-sm leading-5">{target}</span><span className="truncate text-muted-foreground text-xs leading-4">{card.thread} · {t(desktopStopped ? "previewSessions.inControl" : `previewSessions.${status}`)}</span></span>
           <span role="img" aria-label={t(`previewSessions.${status}`)} className="size-2 shrink-0 rounded-full bg-muted-foreground" />
           <button type="button" className="rounded focus-visible:outline focus-visible:outline-2" aria-label={t(isPinned ? "previewSessions.unpin" : "previewSessions.pin")} aria-pressed={isPinned} onClick={() => setPinned((old) => { const next = new Map(old); if (next.has(card.id)) next.delete(card.id); else next.set(card.id, card); return next; })}><PinIcon className="size-4" /></button>
           {threadId && <button type="button" className="rounded focus-visible:outline focus-visible:outline-2" aria-label={t("previewSessions.close")} onClick={() => dismiss(threadId, card.id)}><XIcon className="size-4" /></button>}
@@ -85,9 +86,10 @@ export function PreviewSessionCards({ cards, stopped, onStop, onTakeOver, onResu
         <div className={`relative aspect-[16/10] overflow-hidden rounded-xl bg-muted/70 ring-1 ring-inset ring-border ${large ? "p-4" : "p-2"}`}>
           <div className="flex size-full items-center justify-center overflow-hidden text-muted-foreground"><TimelineThreadContext.Provider value={card.threadId ?? null}><PreviewSessionPicture card={card} /></TimelineThreadContext.Provider></div>
           {card.status !== "stopped" && <button className={`${buttonClass} right-2 top-2`} type="button" aria-label={t("previewSessions.stop")} onClick={() => onStop(card)}><SquareIcon className="size-3.5 fill-current" /></button>}
-          {stopped ? <button className={`${buttonClass} bottom-2 left-2`} type="button" aria-label={t("previewSessions.resume")} onClick={onResume}>↩</button> : card.status !== "stopped" ? <button className={`${buttonClass} bottom-2 left-2`} type="button" aria-label={t("handoff.action.takeOver")} onClick={() => onTakeOver(card)}><MousePointerClickIcon className="size-3.5" /></button> : null}
+          {desktopStopped ? <button className={`${buttonClass} bottom-2 left-2`} type="button" aria-label={t("previewSessions.resume")} onClick={onResume}>↩</button> : card.kind === "desktop" && card.status !== "stopped" ? <button className={`${buttonClass} bottom-2 left-2`} type="button" aria-label={t("handoff.action.takeOver")} onClick={() => onTakeOver(card)}><MousePointerClickIcon className="size-3.5" /></button> : null}
           <button className={`${buttonClass} bottom-2 right-2`} type="button" aria-label={t(large ? "previewSessions.collapse" : "previewSessions.expand")} aria-expanded={large} onClick={() => setExpanded(large ? null : card.id)}>{large ? <MinimizeIcon className="size-3.5" /> : <MaximizeIcon className="size-3.5" />}</button>
         </div>
+        {card.kind !== "desktop" && card.status !== "stopped" && <p className="mt-2 text-xs text-muted-foreground">{t("previewSessions.browserStopHint")}</p>}
       </article>;
     })}
   </aside>;
@@ -95,24 +97,14 @@ export function PreviewSessionCards({ cards, stopped, onStop, onTakeOver, onResu
 
 const EMPTY: readonly string[] = [];
 
-export function PreviewSessionStack({ onOpenThread, threadId }: { readonly onOpenThread: (threadId: string) => void; readonly threadId?: string }) {
+export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (threadId: string) => void; readonly threadId?: string }) {
   const { cards, stopped, client } = useComputerUseSessions();
   const ref = threadId ? scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)) : null;
   const panelOpen = useRightPanelStore((state) => ref ? selectActiveRightPanel(state.byThreadKey, ref) !== null : false);
   const shown = usePreviewSessionStack((state) => threadId ? state.shown[threadId] !== false : true);
-  const takeOver = (card: PreviewCard) => {
+  const takeOver = () => {
     if (!client) return;
     void client.stopComputerUse("Taken over by you");
-    if (card.kind !== "browser" || !card.threadId) return;
-    const ref = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(card.threadId));
-    const tabs = Object.values(readGoat2ThreadBrowser(ref).tabs);
-    const matches = tabs.filter((tab) => {
-      if (card.tabId) return tab.tabId === card.tabId || tab.runtimeTabId === card.tabId;
-      try { return tab.url !== null && new URL(tab.url).hostname === card.target; } catch { return false; }
-    });
-    if (matches.length !== 1) return;
-    onOpenThread(card.threadId);
-    useRightPanelStore.getState().openBrowser(ref, matches[0]!.tabId);
   };
   const selectedCards = threadId ? cards.filter((card) => card.threadId === threadId) : cards;
   if (panelOpen || !shown) return null;

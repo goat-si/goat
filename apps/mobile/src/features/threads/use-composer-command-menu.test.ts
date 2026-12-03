@@ -268,7 +268,7 @@ describe("mobile /fork command", () => {
         item,
         allowInteractionMode: true,
       }),
-    ).toEqual({ text: " keep this", cursor: 0, interactionMode: null, fork: true });
+    ).toEqual({ text: "keep this", cursor: 0, interactionMode: null, fork: true });
   });
 
   it("catches a typed standalone /fork in any existing thread, whatever is attached", () => {
@@ -336,7 +336,7 @@ it("opens thread settings and removes only the selected /model token", async () 
     if (!model) throw new Error("Expected the /model suggestion");
     await act(async () => observed.menu?.onSelect(model));
 
-    expect(container.textContent).toBe("fix  this");
+    expect(container.textContent).toBe("fix this");
     expect(observed.menu?.selection).toEqual({ start: 4, end: 4 });
     expect(openModelPicker).toHaveBeenCalledOnce();
   } finally {

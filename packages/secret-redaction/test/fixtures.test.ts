@@ -10,6 +10,12 @@ describe("shared redaction fixtures", () => {
   it.each(fixtures.texts)("text %#", ({ input, output }) => {
     expect(redactText(input)).toBe(output);
   });
+  it("masks every neighboring card despite overlapping candidates and IDs", () => {
+    for (const prefix of fixtures.overlapPrefixes) for (const card of fixtures.overlapCards) {
+      const output = redactText(`${prefix} ${card}`);
+      expect(output.endsWith("[REDACTED]"), `${prefix} ${card}: ${output}`).toBe(true);
+    }
+  });
   // Review r3: every rule runs in linear time on adversarial input (a name class that matched
   // its own start character made the query rule quadratic: 60,000 "?" took 3.2 s).
   it.each([
@@ -21,6 +27,10 @@ describe("shared redaction fixtures", () => {
     [" eyJaaaaa.", 20_000],
     [" Bearer ", 20_000],
     ["4111 ", 50_000],
+    ["visa2-4111 1111 1111 1112 ", 10_000],
+    ["visa2-4111-1111-1111-1111-0000", 10_000],
+    ["ref2-5555-4444-3337 4111 1111 1111 1111 ", 10_000],
+    ["--password=4111 1111 1111 1111 ", 10_000],
     ["%41", 50_000],
     [" --a", 50_000],
     ["--a-", 50_000],

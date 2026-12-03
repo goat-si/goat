@@ -45,6 +45,7 @@ import {
   recordGoat2ThreadCardMeta,
 } from "./threadRegistry.ts";
 import { makeGoat2Wire } from "./wire.ts";
+import { encodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
 
 const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
 
@@ -474,9 +475,16 @@ describe("GOAT 2 mobile RPC methods", () => {
           const createdNew = yield* createNewGoat2Project(wire, { name: "Demo" });
           const fromThread = yield* createGoat2ProjectFromThread(wire, { threadId: ThreadId.make("t-1") });
           const written = yield* writeGoat2WorkspaceFile(wire, {
+            threadId: ThreadId.make("t-1"),
             cwd: "/repo",
             relativePath: "README.md",
             contents: "# Hello\n",
+          });
+          yield* writeGoat2WorkspaceFile(wire, {
+            threadId: ThreadId.make(encodeRemoteMachineThreadId("remote-1", "t-2")),
+            cwd: "/repo",
+            relativePath: "remote.md",
+            contents: "remote",
           });
 
           const ready = yield* Deferred.make<void>();
@@ -491,7 +499,7 @@ describe("GOAT 2 mobile RPC methods", () => {
           yield* openGoat2Terminal(wire, { threadId: "t-1", terminalId: "term-1", cwd: "/repo", cols: 80, rows: 24 });
           yield* closeGoat2Terminal(wire, { threadId: "t-1", terminalId: "term-1" });
           const metaEvents = yield* Fiber.join(metaFiber);
-          return { created, createdNew, fromThread, written, metaEvents };
+          return { created, createdNew, fromThread, written, metaEvents, sent: host.sent };
         }),
       ),
     );
@@ -500,6 +508,10 @@ describe("GOAT 2 mobile RPC methods", () => {
     expect(result.createdNew.projectId).toBe("proj-1");
     expect(result.fromThread.projectId).toBe("proj-1");
     expect(result.written).toEqual({ relativePath: "README.md", version: "v2" });
+    expect(result.sent).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: "workspace_write_file", threadId: "t-1", relativePath: "README.md" }),
+      expect.objectContaining({ type: "workspace_write_file", threadId: "t-2", machine: { nodeId: "remote-1", name: "remote-1" }, relativePath: "remote.md" }),
+    ]));
     expect(result.metaEvents.map((e) => e.type)).toEqual(["snapshot", "upsert", "remove"]);
   });
 

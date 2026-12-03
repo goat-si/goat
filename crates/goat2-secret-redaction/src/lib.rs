@@ -10,8 +10,14 @@
 
 use std::sync::LazyLock;
 
-use regex::bytes::{Captures, Regex};
+use regex::bytes::Regex;
 use serde::Deserialize;
+
+mod spans;
+use spans::{
+    CardSpan, CredentialEdit, MarkerFormat, merge_card_lists, project_cards, render_cards,
+    write_marker,
+};
 
 /// The ruleset, as committed (workspace-relative path, checked by a test).
 pub const RULES_JSON: &str = include_str!("../../../packages/secret-redaction/rules.json");
@@ -76,9 +82,9 @@ enum TextRule {
         decode_name: Option<String>,
     },
     Luhn {
+        id: String,
         pattern: String,
         flags: String,
-        keep: Vec<usize>,
         digits_group: usize,
         min_digits: usize,
         max_digits: usize,
@@ -336,130 +342,230 @@ fn luhn(digits: &[u8]) -> bool {
     sum.is_multiple_of(10)
 }
 
-fn kept(caps: &Captures<'_>, keep: &[usize], out: &mut Vec<u8>) {
-    for &g in keep {
-        if let Some(m) = caps.get(g) {
-            out.extend_from_slice(m.as_bytes());
+// Exact bounded lowercase UUID, goat[-/] plus eight hex digits, or lowercase-letter
+// prefix plus underscore and 32 hex digits are exempt. An adversary can disguise a
+// card as one of these IDs; this rule protects against accidental exposure only.
+fn inside_generated_id(text: &[u8], start: usize, end: usize) -> bool {
+    static ID: LazyLock<Regex> = LazyLock::new(|| {
+        compile(
+            r"^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|goat[-/][0-9a-f]{8})$",
+            "",
+        )
+    });
+    let bounded = |a: usize, b: usize| {
+        let token_char = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-');
+        (a == 0 || !token_char(text[a - 1])) && (b == text.len() || !token_char(text[b]))
+    };
+    for at in end.saturating_sub(36)..=start {
+        for len in [36, 13] {
+            let Some(token) = text.get(at..at + len) else {
+                continue;
+            };
+            if at + len >= end && bounded(at, at + len) && ID.is_match(token) {
+                return true;
+            }
         }
     }
+    // A lower-case alphabetic prefix can have any length; locate the underscore within
+    // 33 bytes of the candidate end (underscore plus suffix), and check the whole token.
+    for underscore in end.saturating_sub(33)..=start {
+        let Some(suffix) = text.get(underscore..underscore + 33) else {
+            continue;
+        };
+        if suffix[0] != b'_'
+            || underscore + 33 < end
+            || !suffix[1..]
+                .iter()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+        {
+            continue;
+        }
+        let mut at = underscore;
+        while at > 0 && text[at - 1].is_ascii_lowercase() {
+            at -= 1;
+        }
+        if at < underscore && bounded(at, underscore + 33) {
+            return true;
+        }
+    }
+    false
 }
 
-fn apply_rule(
-    text: &[u8],
+// Find both card grammars on the original input. Card validation and generated-ID boundaries
+// depend on bytes that a credential rule (or another card) may already cover.
+fn find_cards(text: &[u8], rules: &[CompiledRule]) -> Vec<CardSpan> {
+    let mut cards = Vec::new();
+    for compiled in rules {
+        let mut spans = Vec::new();
+        let TextRule::Luhn {
+            id,
+            digits_group,
+            min_digits,
+            max_digits,
+            ..
+        } = &compiled.rule
+        else {
+            continue;
+        };
+        let prefixed = id == "card-number-alphanumeric-prefix";
+        let mut search = 0;
+        while search < text.len() {
+            let caps = if prefixed {
+                compiled.regex.captures(&text[search..])
+            } else {
+                compiled.regex.captures_at(text, search)
+            };
+            let Some(caps) = caps else { break };
+            let candidate = caps
+                .get(*digits_group)
+                .expect("card rule captured its digits group");
+            let base = if prefixed { search } else { 0 };
+            let start = base + candidate.start();
+            let end = base + candidate.end();
+            let digits: Vec<u8> = candidate
+                .as_bytes()
+                .iter()
+                .copied()
+                .filter(u8::is_ascii_digit)
+                .collect();
+            if compiled
+                .not_followed_by
+                .as_ref()
+                .is_none_or(|p| !p.is_match(&text[end..]))
+                && !inside_generated_id(text, start, end)
+                && (*min_digits..=*max_digits).contains(&digits.len())
+                && compiled.issuer.as_ref().is_none_or(|p| p.is_match(&digits))
+                && luhn(&digits)
+            {
+                spans.push(CardSpan {
+                    start,
+                    end,
+                    format: None,
+                });
+            }
+            if prefixed {
+                search = end;
+                while search < text.len()
+                    && (text[search].is_ascii_digit()
+                        || (text[search] == b'-'
+                            && text.get(search + 1).is_some_and(u8::is_ascii_digit)))
+                {
+                    search += 1;
+                }
+            } else {
+                search = start + 1;
+            }
+        }
+        cards = merge_card_lists(cards, spans);
+    }
+    cards
+}
+
+fn apply_credential_rule(
+    text: &mut Vec<u8>,
+    cards: &mut Vec<CardSpan>,
     compiled: &CompiledRule,
     replacement: &[u8],
-    secret_name: &Regex,
     preserve_auth_scheme: bool,
-) -> Vec<u8> {
-    compiled
-        .regex
-        .replace_all(text, |caps: &Captures<'_>| {
-            let mut out = Vec::new();
-            // No lookahead in the dialect: a match followed by a character in the rule's
-            // notFollowedBy class is part of a longer run and stays as it is.
-            let end = caps.get(0).map_or(0, |m| m.end());
-            if let (Some(pattern), Some(rest)) = (&compiled.not_followed_by, text.get(end..))
-                && pattern.is_match(rest)
-            {
-                out.extend_from_slice(&caps[0]);
-                return out;
+) {
+    let (keep, separator, wrap, auth_header) = match &compiled.rule {
+        TextRule::Regex {
+            id,
+            keep,
+            separator,
+            wrap,
+            ..
+        } => (
+            keep,
+            separator.as_bytes(),
+            wrap,
+            preserve_auth_scheme && id == "header-line",
+        ),
+        TextRule::Named { keep, wrap, .. } => (keep, &b""[..], wrap, false),
+        TextRule::Luhn { .. } => return,
+    };
+
+    let mut out = Vec::new();
+    let mut edits = Vec::new();
+    let mut emitted = 0;
+    for caps in compiled.regex.captures_iter(text) {
+        let whole = caps.get(0).expect("whole match");
+        let end = whole.end();
+        if compiled
+            .not_followed_by
+            .as_ref()
+            .is_some_and(|pattern| pattern.is_match(&text[end..]))
+        {
+            continue;
+        }
+        if let TextRule::Named {
+            name_group,
+            decode_name,
+            ..
+        } = &compiled.rule
+        {
+            let raw = caps.get(*name_group).map_or(&b""[..], |m| m.as_bytes());
+            let name = match decode_name.as_deref() {
+                Some("percent-ascii") => decode_percent_ascii(raw),
+                Some("json-ascii") => decode_json_ascii(raw),
+                _ => raw.to_vec(),
+            };
+            if !RULES.secret_name.is_match(&name) {
+                continue;
             }
-            match &compiled.rule {
-                TextRule::Regex {
-                    id,
-                    keep,
-                    separator,
-                    wrap,
-                    ..
-                } => {
-                    if preserve_auth_scheme
-                        && id == "header-line"
-                        && let (Some(whole), Some(header)) = (caps.get(0), caps.get(2))
-                        && is_authorization_header(header.as_bytes())
-                    {
-                        let raw_val = &whole.as_bytes()[header.end() - whole.start()..];
-                        let trimmed = trim_ascii_spaces(raw_val);
-                        if trimmed.is_empty() {
-                            out.extend_from_slice(whole.as_bytes());
-                            return out;
-                        }
-                        if let Some((scheme, rest)) = split_auth_scheme(trimmed) {
-                            if rest.is_empty() {
-                                // Bare `Authorization: Bearer` / `Basic` with no value on this
-                                // line: leave intact so multi-line boundary handling can redact
-                                // the value on the following line.
-                                out.extend_from_slice(whole.as_bytes());
-                                return out;
-                            }
-                            kept(caps, keep, &mut out);
-                            out.extend_from_slice(separator.as_bytes());
-                            out.extend_from_slice(scheme);
-                            out.push(b' ');
-                            out.extend_from_slice(wrap.as_bytes());
-                            out.extend_from_slice(replacement);
-                            out.extend_from_slice(wrap.as_bytes());
-                            return out;
-                        }
-                    }
-                    kept(caps, keep, &mut out);
-                    out.extend_from_slice(separator.as_bytes());
-                    out.extend_from_slice(wrap.as_bytes());
-                    out.extend_from_slice(replacement);
-                    out.extend_from_slice(wrap.as_bytes());
-                }
-                TextRule::Named {
-                    name_group,
-                    keep,
-                    wrap,
-                    decode_name,
-                    ..
-                } => {
-                    let raw = caps.get(*name_group).map_or(&b""[..], |m| m.as_bytes());
-                    let name = match decode_name.as_deref() {
-                        Some("percent-ascii") => decode_percent_ascii(raw),
-                        Some("json-ascii") => decode_json_ascii(raw),
-                        _ => raw.to_vec(),
-                    };
-                    if secret_name.is_match(&name) {
-                        kept(caps, keep, &mut out);
-                        out.extend_from_slice(wrap.as_bytes());
-                        out.extend_from_slice(replacement);
-                        out.extend_from_slice(wrap.as_bytes());
-                    } else {
-                        out.extend_from_slice(&caps[0]);
-                    }
-                }
-                TextRule::Luhn {
-                    keep,
-                    digits_group,
-                    min_digits,
-                    max_digits,
-                    ..
-                } => {
-                    let digits: Vec<u8> = caps
-                        .get(*digits_group)
-                        .map_or(&b""[..], |m| m.as_bytes())
-                        .iter()
-                        .copied()
-                        .filter(u8::is_ascii_digit)
-                        .collect();
-                    let valid = (*min_digits..=*max_digits).contains(&digits.len())
-                        && compiled
-                            .issuer
-                            .as_ref()
-                            .is_none_or(|issuer| issuer.is_match(&digits))
-                        && luhn(&digits);
-                    if valid {
-                        kept(caps, keep, &mut out);
-                        out.extend_from_slice(replacement);
-                    } else {
-                        out.extend_from_slice(&caps[0]);
-                    }
-                }
+        }
+        // The keep captures cover the contiguous prefix of the match.
+        let start = whole.start()
+            + keep
+                .iter()
+                .filter_map(|&g| caps.get(g))
+                .map(|m| m.len())
+                .sum::<usize>();
+        let mut prefix = separator.to_vec();
+        if auth_header
+            && caps
+                .get(2)
+                .is_some_and(|header| is_authorization_header(header.as_bytes()))
+        {
+            let trimmed = trim_ascii_spaces(&text[start..end]);
+            if trimmed.is_empty() {
+                continue;
             }
-            out
-        })
-        .into_owned()
+            if let Some((scheme, rest)) = split_auth_scheme(trimmed) {
+                // Leave a bare scheme for the multi-line boundary scrubber.
+                if rest.is_empty() {
+                    continue;
+                }
+                prefix.extend_from_slice(scheme);
+                prefix.push(b' ');
+            }
+        }
+        prefix.extend_from_slice(wrap.as_bytes());
+        let format = MarkerFormat {
+            prefix,
+            suffix: wrap.as_bytes().to_vec(),
+        };
+        out.extend_from_slice(&text[emitted..start]);
+        let output_start = out.len();
+        write_marker(&mut out, replacement, Some(&format));
+        if !cards.is_empty() {
+            edits.push(CredentialEdit {
+                start,
+                end,
+                output_start,
+                output_end: out.len(),
+                format,
+            });
+        }
+        emitted = end;
+    }
+    if emitted != 0 || !out.is_empty() {
+        out.extend_from_slice(&text[emitted..]);
+        *text = out;
+    }
+    if !edits.is_empty() {
+        *cards = project_cards(std::mem::take(cards), &edits);
+    }
 }
 
 fn is_authorization_header(header: &[u8]) -> bool {
@@ -539,15 +645,23 @@ fn redact_with(
     preserve_auth_scheme: bool,
 ) -> String {
     let rules = &*RULES;
+    let mut cards = find_cards(text.as_bytes(), &rules.text);
     let mut out = text.as_bytes().to_vec();
     for compiled in first.iter().chain(&rules.text) {
-        out = apply_rule(
-            &out,
+        apply_credential_rule(
+            &mut out,
+            &mut cards,
             compiled,
             replacement,
-            &rules.secret_name,
             preserve_auth_scheme,
         );
+    }
+    if out != text.as_bytes() {
+        // A credential replacement can expose a new card boundary, e.g. after an AWS key.
+        cards = merge_card_lists(cards, find_cards(&out, &rules.text));
+    }
+    if !cards.is_empty() {
+        out = render_cards(&out, cards, replacement);
     }
     // Only ASCII spans are replaced and kept spans are copied whole, so the text stays UTF-8.
     String::from_utf8(out)
@@ -664,10 +778,60 @@ pub fn replacement() -> &'static str {
 mod tests {
     use super::*;
 
+    #[test]
+    fn uuid_exclusion_requires_a_bounded_canonical_token() {
+        let uuid = b"aaaa4111-1111-1111-1111-aaaaaaaaaaaa";
+        assert!(inside_generated_id(uuid, 4, 23));
+        assert!(!inside_generated_id(
+            b"xaaaa4111-1111-1111-1111-aaaaaaaaaaaa",
+            5,
+            24
+        ));
+        assert!(!inside_generated_id(
+            b"aaaa4111-1111-1111-1111-aaaaaaaaaaag",
+            4,
+            23
+        ));
+        assert!(!inside_generated_id(
+            b"AAAA4111-1111-1111-1111-aaaaaaaaaaaa",
+            4,
+            23
+        ));
+        assert!(inside_generated_id(
+            b"bot_aaaa4111111111111111aaaaaaaaaaaa",
+            8,
+            24
+        ));
+        assert!(inside_generated_id(
+            b"bot_aaaa4111111141118111aaaaaaaaaaaa",
+            8,
+            24
+        ));
+        assert!(!inside_generated_id(
+            b"Bot_aaaa4111111111111111aaaaaaaaaaaa",
+            8,
+            24
+        ));
+        assert!(!inside_generated_id(
+            b"goat-aaaaaaaa-4111111111111111",
+            14,
+            30
+        ));
+        assert!(!inside_generated_id(
+            b"goat-aaaaaaa-4111111111111111",
+            13,
+            29
+        ));
+    }
+
     #[derive(Deserialize)]
     struct Fixtures {
         fields: Vec<FieldCase>,
         texts: Vec<TextCase>,
+        #[serde(rename = "overlapPrefixes")]
+        overlap_prefixes: Vec<String>,
+        #[serde(rename = "overlapCards")]
+        overlap_cards: Vec<String>,
         #[serde(rename = "diagnosticTexts")]
         diagnostic_texts: Vec<TextCase>,
     }
@@ -724,6 +888,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn neighboring_cards_survive_overlapping_candidates_and_ids() {
+        let fixtures = fixtures();
+        for prefix in &fixtures.overlap_prefixes {
+            for card in &fixtures.overlap_cards {
+                let input = format!("{prefix} {card}");
+                let output = redact_text(&input);
+                assert!(output.ends_with("[REDACTED]"), "{input:?}: {output:?}");
+            }
+        }
+    }
+
     // Owner: the include_str! path stays valid from the crate (workspace-relative).
     #[test]
     fn the_ruleset_is_read_from_the_workspace_package() {
@@ -750,6 +926,10 @@ mod tests {
         assert_eq!(
             redact_text_with_replacement("key=sk-proj-ABCDEFGHIJKLMNOP1234", "***"),
             "key=***"
+        );
+        assert_eq!(
+            redact_text_with_replacement("🔑 --password=4111 1111 1111 1111", "***"),
+            "🔑 --password=***"
         );
         assert_eq!(
             redact_diagnostic_with_replacement(

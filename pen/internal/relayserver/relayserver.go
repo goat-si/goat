@@ -723,6 +723,9 @@ func (s *Server) verifyEntitlementToken(r *http.Request, token string) (*Entitle
 	if s.Entitlements == nil {
 		return nil, ErrEntitlementUntrusted
 	}
+	if s.entitlementRequired() && s.Entitlements.ExpectedRoom == "" {
+		return nil, ErrEntitlementDenied
+	}
 	var (
 		ent *Entitlement
 		err error

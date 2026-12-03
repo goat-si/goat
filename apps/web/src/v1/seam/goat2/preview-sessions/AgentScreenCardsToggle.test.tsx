@@ -6,7 +6,7 @@ import { AgentScreenCardsToggle } from "./AgentScreenCardsToggle.tsx";
 import { PreviewSessionCards, type PreviewCard } from "./PreviewSessionStack.tsx";
 import { usePreviewSessionStack } from "./previewSessionStackStore.ts";
 
-const state = vi.hoisted(() => ({ cards: [] as Array<{ id: string; threadId: string; target: string; thread: string; status: "working"; kind: "desktop" }>, stop: vi.fn() }));
+const state = vi.hoisted(() => ({ cards: [] as Array<{ id: string; threadId: string; target: string; thread: string; status: "working"; kind: "desktop" | "browser" | "unresolved" }>, stop: vi.fn() }));
 vi.mock("./useComputerUseSessions.ts", () => ({ useComputerUseSessions: () => ({ cards: state.cards, stopped: false, client: { stopComputerUse: state.stop } }) }));
 vi.mock("../../assets/assetUrls.ts", () => ({ useAssetUrls: () => [], useAssetUrlState: () => ({ _tag: "Failure" }) }));
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -20,9 +20,40 @@ it("hides the list toggle without sessions and offers host stop across threads",
   expect(host.querySelector("[data-agent-screen-toggle]")).toBeNull();
   state.cards = [{ ...card, threadId: "other" }];
   await act(async () => root.render(<AgentScreenCardsToggle threadId="one" />));
-  expect(host.querySelector('[aria-label="Stop all agents on screen"]')).not.toBeNull();
+  expect(host.querySelector('[aria-label="Stop desktop computer use"]')).not.toBeNull();
   expect(host.querySelector("[data-agent-screen-toggle]")).toBeNull();
-  await click('[aria-label="Stop all agents on screen"]'); expect(state.stop).toHaveBeenCalled();
+  await click('[aria-label="Stop desktop computer use"]'); expect(state.stop).toHaveBeenCalled();
+});
+
+it("hides desktop stop for browser-only sessions and retains it for mixed sessions", async () => {
+  const browser = { ...card, id: "tab", kind: "browser" as const };
+  state.cards = [browser];
+  await act(async () => root.render(<AgentScreenCardsToggle threadId="one" />));
+  expect(host.querySelector('[aria-label="Stop desktop computer use"]')).toBeNull();
+  expect(host.querySelector('[data-agent-screen-toggle]')).not.toBeNull();
+  state.cards = [browser, card];
+  await act(async () => root.render(<AgentScreenCardsToggle threadId="one" />));
+  expect(host.querySelector('[aria-label="Stop desktop computer use"]')?.getAttribute("title")).toContain("browser sessions continue");
+});
+
+it("shows the unresolved card toggle without offering desktop stop", async () => {
+  state.cards = [{ ...card, kind: "unresolved", target: "" }];
+  await act(async () => root.render(<AgentScreenCardsToggle threadId="one" />));
+  expect(host.querySelector('[aria-label="Stop desktop computer use"]')).toBeNull();
+  expect(host.querySelector('[data-agent-screen-toggle]')).not.toBeNull();
+});
+
+it("keeps browser Stop while desktop emergency stop does not pause or take over the browser", async () => {
+  const browser = { ...card, id: "tab", kind: "browser" as const };
+  const stop = vi.fn();
+  await act(async () => root.render(<PreviewSessionCards cards={[browser, card]} stopped onStop={stop} onTakeOver={() => {}} onResume={() => {}} />));
+  const articles = host.querySelectorAll("article");
+  expect(articles[0]?.textContent).toContain("Use Stop in the thread composer to end the turn.");
+  expect(articles[0]?.querySelector('[aria-label="Take over"]')).toBeNull();
+  expect(articles[0]?.querySelector('[aria-label="Resume"]')).toBeNull();
+  expect(articles[1]?.querySelector('[aria-label="Resume"]')).not.toBeNull();
+  await act(async () => articles[0]?.querySelector<HTMLButtonElement>('[aria-label="Stop"]')?.click());
+  expect(stop).toHaveBeenCalledWith(browser);
 });
 
 it("hides and restores a closed card and remembers shown choice per thread", async () => {

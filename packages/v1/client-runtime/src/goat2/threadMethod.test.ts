@@ -1880,6 +1880,130 @@ describe("subscribeGoat2Thread", () => {
     expect(outcome.snap1.projection.turnItems.map((i) => i.id)).toEqual(["m-1", "m-2"]);
     expect(outcome.snap2.projection.turnItems.map((i) => i.id)).toEqual(["m-1", "m-2", "m-3"]);
   });
+
+  it("retains attachment-to-thread registration across reconnect resume with zero missed events", async () => {
+    const cursorStore = createGoat2ThreadCursorStore();
+    const { createGoat2AssetUrl } = await import("./mediaMethods.ts");
+    const attId = "att-resume-1";
+    const linesWithAttachment: LogLine[] = [
+      line(1, {
+        type: "item.completed",
+        runId: "r-att-1",
+        engineLocator: null,
+        v: 1,
+        seq: 1,
+        at: AT,
+        item: {
+          ...baseItem("um-att-1", 0, "r-att-1"),
+          type: "user_message",
+          createdBy: "user",
+          creationSource: "web",
+          messageId: "um-att-1",
+          inputIntent: "turn_start",
+          text: "Look at this photo",
+          attachments: [
+            {
+              type: "image",
+              id: attId,
+              name: "photo.png",
+              mimeType: "image/png",
+              sizeBytes: 1024,
+            },
+          ],
+        },
+      }),
+    ];
+
+    const host1 = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: [
+          ...linesWithAttachment.map((l) => ({ type: "thread_event" as const, threadId: "t-1", line: l })),
+          { type: "thread_caught_up" as const, threadId: "t-1", cursor: { epoch: "ep-att", seq: 1 } },
+        ],
+      },
+      command: (frame) => {
+        if (frame.type === "create_asset_url") {
+          return {
+            type: "command_result",
+            ok: true,
+            value: {
+              assetUrl: {
+                relativeUrl: `/api/assets/tok-${frame.attachmentId}/photo.png`,
+                expiresAt: Date.now() + 60_000,
+              },
+            },
+          };
+        }
+        return { type: "command_result", ok: true };
+      },
+    });
+
+    const seqAfterCold = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire1 = yield* makeGoat2Wire(host1.socket);
+          const items = Array.from(
+            yield* Stream.runCollect(
+              Stream.take(subscribeGoat2Thread(wire1, { threadId: TID }, { cursorStore }), 2),
+            ),
+          );
+          const snap = items[0];
+          if (!snap || snap.kind !== "snapshot") throw new Error("expected cold snapshot");
+          const url1 = yield* createGoat2AssetUrl(wire1, {
+            resource: { _tag: "attachment", attachmentId: attId, fileName: "photo.png", mimeType: "image/png" },
+          });
+          expect(url1.relativeUrl).toContain(attId);
+          return snap.snapshotSequence;
+        }),
+      ).pipe(Effect.timeout("5 seconds")),
+    );
+
+    // Reconnect on a fresh wire (simulating app background -> foreground) with zero missed events.
+    const host2 = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: [
+          { type: "thread_caught_up" as const, threadId: "t-1", cursor: { epoch: "ep-att", seq: 1 } },
+        ],
+      },
+      command: (frame) => {
+        if (frame.type === "create_asset_url") {
+          return {
+            type: "command_result",
+            ok: true,
+            value: {
+              assetUrl: {
+                relativeUrl: `/api/assets/tok-reconnected-${frame.attachmentId}/photo.png`,
+                expiresAt: Date.now() + 60_000,
+              },
+            },
+          };
+        }
+        return { type: "command_result", ok: true };
+      },
+    });
+
+    const reconnectedUrl = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire2 = yield* makeGoat2Wire(host2.socket);
+          const items = Array.from(
+            yield* Stream.runCollect(
+              Stream.take(
+                subscribeGoat2Thread(wire2, { threadId: TID, afterSequence: seqAfterCold }, { cursorStore }),
+                1,
+              ),
+            ),
+          );
+          expect(items[0]?.kind).toBe("synchronized");
+          return yield* createGoat2AssetUrl(wire2, {
+            resource: { _tag: "attachment", attachmentId: attId, fileName: "photo.png", mimeType: "image/png" },
+          });
+        }),
+      ).pipe(Effect.timeout("5 seconds")),
+    );
+
+    expect(reconnectedUrl.relativeUrl).toBe(`/api/assets/tok-reconnected-${attId}/photo.png`);
+  });
 });
 
 describe("subscribeGoat2Thread provider switch lock", () => {
@@ -1935,5 +2059,67 @@ describe("subscribeGoat2Thread provider switch lock", () => {
     }
     expect(threadSupportsProviderHandoff(result.before.projection)).toBe(false);
     expect(threadSupportsProviderHandoff(result.after.projection)).toBe(true);
+  });
+});
+
+describe("subscribeGoat2Thread provider switch lock on resume", () => {
+  it("projects again on a resume without replay when providers arrived after the retained snapshot", async () => {
+    // Reviewer repro (S38 P2): the first stream snapshots before the providers frame; a resume on a
+    // wire that already has the frame used to emit only synchronized and keep the locked snapshot.
+    const cursorStore = createGoat2ThreadCursorStore();
+    const first = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: [
+          { type: "thread_event", threadId: "t-1", line: createdLine(1) },
+          { type: "thread_event", threadId: "t-1", line: line(2, { type: "run.started", runId: "run-1", inputIds: [], generation: 1, engineRef: null, v: 1, seq: 2, at: AT }) },
+          { type: "thread_event", threadId: "t-1", line: line(3, { type: "run.finished", runId: "run-1", outcome: "completed", v: 1, seq: 3, at: AT }) },
+          { type: "thread_caught_up", threadId: "t-1", cursor: { epoch: "ep-1", seq: 3 } },
+        ],
+      },
+    });
+    const opened = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(first.socket);
+      return Array.from(yield* Stream.runCollect(Stream.take(subscribeGoat2Thread(wire, { threadId: TID }, { cursorStore }), 2)));
+    })));
+    const retained = opened[0];
+    if (retained?.kind !== "snapshot") throw new Error("missing first snapshot");
+    expect(threadSupportsProviderHandoff(retained.projection)).toBe(false);
+
+    let providersSubId: string | null = null;
+    const second = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: [{ type: "thread_caught_up", threadId: "t-1", cursor: { epoch: "ep-1", seq: 3 } }],
+        subscribe_providers: [],
+      },
+      onSend: (frame) => {
+        if (frame.type === "subscribe_providers") providersSubId = frame.subId;
+      },
+    });
+    const resumed = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(second.socket);
+      yield* Effect.forkChild(Stream.runDrain(subscribeGoat2ProviderUpdates(wire)));
+      while (providersSubId === null) yield* Effect.yieldNow;
+      second.push({
+        type: "providers",
+        subId: providersSubId,
+        providerHandoff: true,
+        providers: [{
+          instanceId: "codex",
+          driver: "codex",
+          enabled: true,
+          capabilities: { sessions: { supportsProviderSwitchingViaHandoff: true } },
+          probe: { installed: true, version: "1.0.0", status: "ready", auth: { status: "authenticated" }, models: [], checkedAt: AT },
+        }],
+      });
+      for (let i = 0; i < 10; i += 1) yield* Effect.yieldNow;
+      return Array.from(yield* Stream.runCollect(Stream.take(
+        subscribeGoat2Thread(wire, { threadId: TID, afterSequence: retained.snapshotSequence }, { cursorStore }),
+        1,
+      )));
+    })));
+    // The first item: a fresh snapshot (before the fix: only "synchronized", keeping the lock).
+    expect(resumed[0]?.kind).toBe("snapshot");
+    if (resumed[0]?.kind !== "snapshot") throw new Error("expected a fresh snapshot");
+    expect(threadSupportsProviderHandoff(resumed[0].projection)).toBe(true);
   });
 });

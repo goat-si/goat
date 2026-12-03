@@ -25,6 +25,7 @@ import type {
 } from "@goat2/contracts-rs";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import { wireThread } from "./remoteThreadIdentity.ts";
 import {
   getGoat2ThreadCwd,
   recordGoat2ProjectRoot,
@@ -329,6 +330,8 @@ export function writeGoat2WorkspaceFile(
   return wire
     .command({
       type: "workspace_write_file",
+      ...wireThread(input.threadId, wire),
+      ...(input.machine !== undefined ? { machine: input.machine } : {}),
       cwd: input.cwd,
       relativePath: input.relativePath,
       contents: input.contents,

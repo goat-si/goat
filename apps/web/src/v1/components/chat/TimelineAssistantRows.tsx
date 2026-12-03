@@ -506,6 +506,7 @@ function AssistantChangedFilesSectionInner({
       runId={turnSummary.runId}
       files={displaySummary.files}
       totals={displaySummary.filesTotal ?? { count: displaySummary.files.length }}
+      reverted={displaySummary.reverted}
       allDirectoriesExpanded={allDirectoriesExpanded}
       resolvedTheme={resolvedTheme}
       onToggleAllDirectories={() =>

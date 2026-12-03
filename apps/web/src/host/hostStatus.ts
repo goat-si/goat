@@ -34,7 +34,21 @@ export class HostStatusFeed {
   onClosed() { this.open = false; this.subId = null; this.publish(null, "reset"); }
   /** True when the frame belonged to this feed's subscription. */
   onFrame(frame: HostFrame): boolean {
-    if (!this.subId || !("subId" in frame) || frame.subId !== this.subId) return false;
+    if (!this.subId) return false;
+    // Older hosts before subscribe_host_status reply with an unscoped bad_frame naming the frame type.
+    if (
+      frame.type === "error" &&
+      frame.subId === undefined &&
+      frame.reqId === undefined &&
+      (frame.code === "bad_frame" || frame.code === "unknown_frame") &&
+      typeof frame.message === "string" &&
+      /(?:^|[^a-z0-9_])subscribe_host_status(?:$|[^a-z0-9_])/i.test(frame.message)
+    ) {
+      this.subId = null;
+      this.publish(null, "error");
+      return true;
+    }
+    if (!("subId" in frame) || frame.subId !== this.subId) return false;
     if (frame.type === "host_status") this.publish(frame, "status");
     else if (frame.type === "error") { this.subId = null; this.publish(null, "error"); }
     return true;

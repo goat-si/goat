@@ -39,6 +39,7 @@ type PeerAccept = mpsc::Sender<(PeerIo, Peer)>;
 struct LoopbackMeshDialer {
     caller: Peer,
     peers: Mutex<HashMap<String, (String, PeerAccept)>>,
+    dialed: Mutex<Vec<String>>,
 }
 
 struct PausedDialer {
@@ -115,7 +116,12 @@ impl LoopbackMeshDialer {
                 name: caller_name.to_owned(),
             },
             peers: Mutex::new(HashMap::new()),
+            dialed: Mutex::new(Vec::new()),
         })
+    }
+
+    fn dialed_hosts(&self) -> Vec<String> {
+        self.dialed.lock().unwrap().clone()
     }
 
     fn register(&self, alias: &str, node_id: &str, streams: mpsc::Sender<(PeerIo, Peer)>) {
@@ -136,6 +142,7 @@ impl PeerDialer for LoopbackMeshDialer {
             .map(|(node, _)| node.clone())
     }
     async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+        self.dialed.lock().unwrap().push(host.to_owned());
         let (peer_node_id, tx) = {
             let map = self.peers.lock().unwrap();
             map.get(host)
@@ -606,4 +613,466 @@ async fn remote_dial_does_not_hold_command_lock_and_cancel_retry_recontacts() {
             .await
             .is_ok()
     );
+}
+
+fn init_test_repo(dir: &std::path::Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    let run = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", dir.join(".no-global"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("GIT_DIR")
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    run(&["init", "-q", "-b", "main"]);
+    run(&[
+        "-c",
+        "user.name=T",
+        "-c",
+        "user.email=t@goat.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--allow-empty",
+        "-q",
+        "-m",
+        "init",
+    ]);
+    // Set up origin refs + origin/HEAD -> main, then check out a feature branch so default != current.
+    run(&[
+        "remote",
+        "add",
+        "origin",
+        "https://example.invalid/repo.git",
+    ]);
+    run(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    run(&["update-ref", "refs/remotes/origin/release/v2", "HEAD"]);
+    run(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main",
+    ]);
+    run(&["checkout", "-q", "-b", "feature/remote-ui"]);
+}
+
+async fn bind_ws(host: Host) -> (String, tokio::task::JoinHandle<()>) {
+    let app = goat2_host::ws::router(Arc::new(host));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (
+        format!("ws://127.0.0.1:{}/ws?token=ui-token", addr.port()),
+        server,
+    )
+}
+
+async fn send_and_read_ws(
+    ws: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    frame: serde_json::Value,
+) -> serde_json::Value {
+    let expected_req_id = frame["reqId"].as_str().map(str::to_owned);
+    ws.send(tokio_tungstenite::tungstenite::Message::Text(
+        frame.to_string().into(),
+    ))
+    .await
+    .unwrap();
+    loop {
+        let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if let tokio_tungstenite::tungstenite::Message::Text(text) = msg {
+            let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+            if (value["type"] == "command_result" || value["type"] == "error")
+                && (expected_req_id.is_none()
+                    || value["reqId"].as_str() == expected_req_id.as_deref())
+            {
+                return value;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn remote_list_refs_over_ws_and_two_hosts_returns_peer_branches() {
+    let a = make_peer("peer-a", &["peer-b"], FakeScript::default()).await;
+    let b = make_peer("peer-b", &["peer-a"], FakeScript::default()).await;
+    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
+    dialer.register("peer-b", "peer-b", b.streams.clone());
+    a.host.set_peer_dialer(dialer.clone());
+
+    let remote_repo = b._dir.path().join("remote-repo");
+    init_test_repo(&remote_repo);
+    let remote_plain = b._dir.path().join("plain");
+    std::fs::create_dir(&remote_plain).unwrap();
+    let local_repo = a._dir.path().join("local-repo");
+    init_test_repo(&local_repo);
+
+    let (ws_url, _ws_server) = bind_ws(a.host.clone()).await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+
+    let cwd = remote_repo.to_string_lossy().into_owned();
+    let reply = send_and_read_ws(
+        &mut ws,
+        serde_json::json!({
+            "type": "list_refs",
+            "reqId": "r1",
+            "clientRequestId": "c1",
+            "cwd": cwd,
+            "machine": {"nodeId": "peer-b", "name": "Studio"}
+        }),
+    )
+    .await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(dialer.dialed_hosts(), vec!["peer-b"]);
+    let list = &reply["value"]["listRefs"];
+    assert_eq!(list["isRepo"], true);
+    assert_eq!(list["hasPrimaryRemote"], true);
+    let refs = list["refs"].as_array().unwrap();
+    assert!(
+        refs.iter()
+            .any(|r| r["name"] == "main" && r["isDefault"] == true && r["current"] == false),
+        "expected default branch main: {refs:?}"
+    );
+    assert!(
+        refs.iter()
+            .any(|r| r["name"] == "feature/remote-ui" && r["current"] == true),
+        "expected current branch feature/remote-ui: {refs:?}"
+    );
+    assert!(
+        refs.iter()
+            .any(|r| r["name"] == "origin/release/v2" && r["isRemote"] == true),
+        "expected remote ref origin/release/v2: {refs:?}"
+    );
+
+    // Multi-page cursor pagination + includeMatchingRemoteRefs + refKind over two hosts.
+    let page1 = send_and_read_ws(
+        &mut ws,
+        serde_json::json!({
+            "type": "list_refs",
+            "reqId": "r2a",
+            "clientRequestId": "c2a",
+            "cwd": cwd,
+            "limit": 1,
+            "includeMatchingRemoteRefs": true,
+            "machine": {"nodeId": "peer-b", "name": "Studio"}
+        }),
+    )
+    .await;
+    assert_eq!(page1["ok"], true, "{page1}");
+    let next_cursor = page1["value"]["listRefs"]["nextCursor"]
+        .as_u64()
+        .expect("nextCursor");
+    assert_eq!(next_cursor, 1);
+    let page2 = send_and_read_ws(
+        &mut ws,
+        serde_json::json!({
+            "type": "list_refs",
+            "reqId": "r2b",
+            "clientRequestId": "c2b",
+            "cwd": cwd,
+            "cursor": next_cursor,
+            "limit": 1,
+            "includeMatchingRemoteRefs": true,
+            "machine": {"nodeId": "peer-b", "name": "Studio"}
+        }),
+    )
+    .await;
+    assert_eq!(page2["ok"], true, "{page2}");
+    assert_ne!(
+        page1["value"]["listRefs"]["refs"][0]["name"],
+        page2["value"]["listRefs"]["refs"][0]["name"]
+    );
+    let remote_only = send_and_read_ws(
+        &mut ws,
+        serde_json::json!({
+            "type": "list_refs",
+            "reqId": "r2c",
+            "clientRequestId": "c2c",
+            "cwd": cwd,
+            "query": "release",
+            "refKind": "remote",
+            "limit": 1,
+            "machine": {"nodeId": "peer-b", "name": "Studio"}
+        }),
+    )
+    .await;
+    assert_eq!(remote_only["ok"], true, "{remote_only}");
+    assert_eq!(
+        remote_only["value"]["listRefs"]["refs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["origin/release/v2"]
+    );
+
+    // Non-git folder on peer answers isRepo: false.
+    let non_repo = send_and_read_ws(
+        &mut ws,
+        serde_json::json!({
+            "type": "list_refs",
+            "reqId": "r3",
+            "clientRequestId": "c3",
+            "cwd": remote_plain.to_string_lossy(),
+            "machine": {"nodeId": "peer-b", "name": "Studio"}
+        }),
+    )
+    .await;
+    assert_eq!(non_repo["ok"], true, "{non_repo}");
+    assert_eq!(non_repo["value"]["listRefs"]["isRepo"], false);
+    assert!(
+        non_repo["value"]["listRefs"]["refs"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // Relative cwd on peer is refused with invalid_request.
+    let rel = send_and_read_ws(
+        &mut ws,
+        serde_json::json!({
+            "type": "list_refs",
+            "reqId": "r4",
+            "clientRequestId": "c4",
+            "cwd": "relative/repo",
+            "machine": {"nodeId": "peer-b", "name": "Studio"}
+        }),
+    )
+    .await;
+    assert_eq!(rel["ok"], false, "{rel}");
+    assert_eq!(rel["error"]["reason"], "invalid_request");
+
+    // Machine ref naming this local host resolves locally without dialing a peer.
+    let dials_before_local = dialer.dialed_hosts().len();
+    let local_reply = send_and_read_ws(
+        &mut ws,
+        serde_json::json!({
+            "type": "list_refs",
+            "reqId": "r5",
+            "clientRequestId": "c5",
+            "cwd": local_repo.to_string_lossy(),
+            "machine": {"nodeId": "peer-a", "name": "Local"}
+        }),
+    )
+    .await;
+    assert_eq!(local_reply["ok"], true, "{local_reply}");
+    assert_eq!(dialer.dialed_hosts().len(), dials_before_local);
+    assert_eq!(local_reply["value"]["listRefs"]["isRepo"], true);
+    assert!(
+        local_reply["value"]["listRefs"]["refs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["name"] == "main" && r["isDefault"] == true)
+    );
+}
+
+#[tokio::test]
+async fn remote_list_refs_refuses_unknown_mismatch_legacy_no_dialer_and_unauthorized_peer() {
+    // 1. No dialer configured -> retryable not_available.
+    let solo = make_peer_with_machine("unused", &[], FakeScript::default(), false).await;
+    let no_dialer_err = solo
+        .host
+        .remote_list_refs(
+            &MachineRef {
+                node_id: "peer-b".into(),
+                name: "Studio".into(),
+            },
+            goat2_host::vcs_refs::ListRefsRequest {
+                cwd: "/remote/repo".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(no_dialer_err.reason, "not_available");
+    assert!(no_dialer_err.retryable);
+
+    // Self-routing via persisted environment-id before set_machine works locally with no dialer.
+    let solo_repo = solo._dir.path().join("solo-repo");
+    init_test_repo(&solo_repo);
+    let persisted_id =
+        std::fs::read_to_string(solo._dir.path().join(goat2_fleet::identity::DEVICE_ID_FILE))
+            .unwrap();
+    let self_ok = solo
+        .host
+        .remote_list_refs(
+            &MachineRef {
+                node_id: persisted_id.trim().to_owned(),
+                name: "Local".into(),
+            },
+            goat2_host::vcs_refs::ListRefsRequest {
+                cwd: solo_repo.to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("persisted self id resolves locally");
+    assert!(self_ok.is_repo);
+
+    // 2. Unauthorized (non-member) peer is refused by PeerAccess on /mesh/rpc.
+    let a = make_peer("peer-a", &["peer-b"], FakeScript::default()).await;
+    let strict_b = make_peer("peer-b", &[], FakeScript::default()).await;
+    let strict_dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
+    strict_dialer.register("peer-b", "peer-b", strict_b.streams.clone());
+    a.host.set_peer_dialer(strict_dialer);
+    let unauth_err = a
+        .host
+        .remote_list_refs(
+            &MachineRef {
+                node_id: "peer-b".into(),
+                name: "Studio".into(),
+            },
+            goat2_host::vcs_refs::ListRefsRequest {
+                cwd: "/remote/repo".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(unauth_err.reason, "not_available");
+
+    // 3. Unknown device and identity mismatch.
+    let wrong = make_peer("wrong-device", &["peer-a"], FakeScript::default()).await;
+    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
+    dialer.register("peer-b", "peer-b", wrong.streams.clone());
+    a.host.set_peer_dialer(dialer);
+
+    let req = || goat2_host::vcs_refs::ListRefsRequest {
+        cwd: "/remote/repo".into(),
+        ..Default::default()
+    };
+
+    let missing_err = a
+        .host
+        .remote_list_refs(
+            &MachineRef {
+                node_id: "missing".into(),
+                name: "Studio".into(),
+            },
+            req(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(missing_err.reason, "not_available");
+    assert!(missing_err.retryable);
+    assert!(
+        missing_err.message.contains("Studio"),
+        "{}",
+        missing_err.message
+    );
+
+    let mismatch_err = a
+        .host
+        .remote_list_refs(
+            &MachineRef {
+                node_id: "peer-b".into(),
+                name: "Studio".into(),
+            },
+            req(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(mismatch_err.reason, "not_available");
+    assert!(!mismatch_err.retryable);
+    assert!(
+        mismatch_err.message.contains("identity"),
+        "{}",
+        mismatch_err.message
+    );
+
+    // 4. Legacy fake peer (missing ui_list_refs/1) is refused before any RPC frame is sent.
+    let sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    a.host
+        .set_peer_dialer(Arc::new(LegacyDialer { sent: sent.clone() }));
+    let legacy_err = a
+        .host
+        .remote_list_refs(
+            &MachineRef {
+                node_id: "peer-b".into(),
+                name: "Studio".into(),
+            },
+            req(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(legacy_err.reason, "not_available");
+    assert!(
+        legacy_err.message.contains("Studio") && legacy_err.message.contains("older"),
+        "{}",
+        legacy_err.message
+    );
+    assert!(!legacy_err.retryable);
+    assert!(!sent.load(std::sync::atomic::Ordering::SeqCst));
+
+    // 5. Receiver-side PeerRpcBody::UiListRefs validation rejects blank cwd, bad limit, blank/overlong query.
+    let caller = Peer {
+        node_id: "peer-a".into(),
+        name: "peer-a".into(),
+    };
+    for bad in [
+        goat2_host::mcp::remote_dispatch::UiListRefsRequest {
+            cwd: "   ".into(),
+            query: None,
+            cursor: None,
+            include_matching_remote_refs: false,
+            ref_kind: None,
+            limit: None,
+        },
+        goat2_host::mcp::remote_dispatch::UiListRefsRequest {
+            cwd: "/remote/repo".into(),
+            query: None,
+            cursor: None,
+            include_matching_remote_refs: false,
+            ref_kind: None,
+            limit: Some(0),
+        },
+        goat2_host::mcp::remote_dispatch::UiListRefsRequest {
+            cwd: "/remote/repo".into(),
+            query: None,
+            cursor: None,
+            include_matching_remote_refs: false,
+            ref_kind: None,
+            limit: Some(201),
+        },
+        goat2_host::mcp::remote_dispatch::UiListRefsRequest {
+            cwd: "/remote/repo".into(),
+            query: Some("  ".into()),
+            cursor: None,
+            include_matching_remote_refs: false,
+            ref_kind: None,
+            limit: None,
+        },
+        goat2_host::mcp::remote_dispatch::UiListRefsRequest {
+            cwd: "/remote/repo".into(),
+            query: Some("a".repeat(257)),
+            cursor: None,
+            include_matching_remote_refs: false,
+            ref_kind: None,
+            limit: None,
+        },
+    ] {
+        let resp = goat2_host::mcp::remote_dispatch::handle_peer_rpc(
+            &wrong.host,
+            &caller,
+            goat2_host::mcp::remote_dispatch::PeerRpcRequest {
+                req_id: "bad-req".into(),
+                body: goat2_host::mcp::remote_dispatch::PeerRpcBody::UiListRefs { request: bad },
+            },
+        )
+        .await;
+        assert!(!resp.ok);
+        assert_eq!(resp.error.unwrap().reason, "invalid_request");
+    }
 }

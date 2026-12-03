@@ -33,6 +33,7 @@ import {
   subscribeWorkspaceMutation,
   toForgeReadError,
 } from "../goat2/forge/forgePort";
+import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
 import { timelineHostAtom } from "../goat2/timeline/hostItems";
 import {
   bumpGoat2Refs,
@@ -337,8 +338,13 @@ const branchFamily = Atom.family((cwd: string) =>
 
 type Target = { readonly environmentId: EnvironmentId; readonly input: unknown };
 const listRefsFamily = Atom.family((key: string) => {
-  const input = JSON.parse(key) as VcsListRefsInput;
-  return Atom.make(Effect.tryPromise({ try: () => listGoat2Refs(input), catch: (e) => (e instanceof Error ? e : new Error(String(e))) }));
+  const [environmentId, input] = JSON.parse(key) as [EnvironmentId, VcsListRefsInput];
+  return Atom.make(
+    Effect.tryPromise({
+      try: () => listGoat2Refs(input, environmentId),
+      catch: (e) => (e instanceof Error ? e : new Error(String(e))),
+    }),
+  );
 });
 
 export const vcsEnvironment = {
@@ -346,6 +352,7 @@ export const vcsEnvironment = {
     readonly environmentId: EnvironmentId;
     readonly input: VcsStatusSubscriptionInput;
   }): Atom.Atom<AsyncResult.AsyncResult<VcsStatusResult, Error>> | null => {
+    if (target.environmentId !== GOAT2_ENVIRONMENT_ID) return null;
     const cwd = target.input.cwd.trim();
     if (cwd.length === 0) return null;
     return statusFamily(
@@ -359,16 +366,20 @@ export const vcsEnvironment = {
     readonly environmentId: EnvironmentId;
     readonly input: VcsStatusInput;
   }): Atom.Atom<AsyncResult.AsyncResult<VcsBranchStatus, Error>> | null => {
+    if (target.environmentId !== GOAT2_ENVIRONMENT_ID) return null;
     const cwd = target.input.cwd.trim();
     if (cwd.length === 0) return null;
     return branchFamily(cwd);
   },
-  listRefs: (target: { readonly environmentId: EnvironmentId; readonly input: VcsListRefsInput }) => listRefsFamily(JSON.stringify(target.input)),
+  listRefs: (target: { readonly environmentId: EnvironmentId; readonly input: VcsListRefsInput }) =>
+    listRefsFamily(JSON.stringify([target.environmentId, target.input])),
   readRefs: {
     label: "environment-data:vcs:read-refs",
     run: async (_registry, target) => {
       try {
-        return AsyncResult.success(await listGoat2Refs(target.input as VcsListRefsInput));
+        return AsyncResult.success(
+          await listGoat2Refs(target.input as VcsListRefsInput, target.environmentId),
+        );
       } catch (e) {
         return AsyncResult.failure(Cause.fail(e instanceof Error ? e : new Error(String(e))));
       }
@@ -378,6 +389,9 @@ export const vcsEnvironment = {
     label: "environment-data:vcs:refresh-local-status-for-picker",
     run: async (_registry, target) => {
       bumpGoat2Refs();
+      if (target.environmentId !== GOAT2_ENVIRONMENT_ID) {
+        return AsyncResult.failure(Cause.fail(new Error("Remote git status is unavailable.")));
+      }
       const client = resolveGoat2VcsClient();
       const input = target.input as { readonly cwd?: string; readonly localOnly?: boolean } | null;
       const cwd = typeof input?.cwd === "string" ? input.cwd.trim() : "";
@@ -401,6 +415,9 @@ export const vcsEnvironment = {
   createRef: {
     label: "environment-data:vcs:create-ref",
     run: async (_registry, target) => {
+      if (target.environmentId !== GOAT2_ENVIRONMENT_ID) {
+        return AsyncResult.failure(Cause.fail(new Error("Remote Git branch mutations are not supported.")));
+      }
       try {
         const input = target.input as VcsCreateRefInput & {
           readonly startPoint?: string;
@@ -426,6 +443,9 @@ export const vcsEnvironment = {
   switchRef: {
     label: "environment-data:vcs:switch-ref",
     run: async (_registry, target) => {
+      if (target.environmentId !== GOAT2_ENVIRONMENT_ID) {
+        return AsyncResult.failure(Cause.fail(new Error("Remote Git branch mutations are not supported.")));
+      }
       try {
         const input = target.input as VcsSwitchRefInput & { readonly threadId?: string; readonly cwdOnlyIntent?: "local_draft" | "project" };
         const switched = await checkoutGoat2Branch({
@@ -445,6 +465,9 @@ export const vcsEnvironment = {
   deleteRef: {
     label: "environment-data:vcs:delete-ref",
     run: async (_registry, target) => {
+      if (target.environmentId !== GOAT2_ENVIRONMENT_ID) {
+        return AsyncResult.failure(Cause.fail(new Error("Remote Git branch mutations are not supported.")));
+      }
       try {
         const input = target.input as DeleteGoat2BranchInput;
         return AsyncResult.success(await deleteGoat2Branch(input));

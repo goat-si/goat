@@ -61,8 +61,9 @@ func TestDaemonUplinkCarriesSignedEntitlementUnderRequireEntitlement(t *testing.
 	pub, priv := genEntKey(t)
 	rs := relaytest.NewUnstarted()
 	rs.Relay.Entitlements = &relayserver.EntitlementVerifier{
-		Keys:   map[string]ed25519.PublicKey{"k1": pub},
-		Issuer: "https://auth.example",
+		ExpectedRoom: "mesh_test",
+		Keys:         map[string]ed25519.PublicKey{"k1": pub},
+		Issuer:       "https://auth.example",
 	}
 	rs.Relay.RequireEntitlement = true
 	rs.Start()
@@ -75,10 +76,10 @@ func TestDaemonUplinkCarriesSignedEntitlementUnderRequireEntitlement(t *testing.
 	}
 
 	tok1, err := relayserver.SignEntitlement(priv, "k1", relayserver.Entitlement{
+		Room:         "mesh_test",
 		AccountID:    "acct_wire_01",
 		JTI:          "jti_wire_01",
 		NodeID:       id.NodeID(),
-		Room:         id.NodeID(),
 		Scopes:       []string{"uplink"},
 		Tier:         "pro",
 		RelayAllowed: true,
@@ -121,10 +122,10 @@ func TestDaemonUplinkCarriesSignedEntitlementUnderRequireEntitlement(t *testing.
 	// Rotate entitlement via control op "entitlement.set" to a new account/jti and revoke the old jti:
 	// daemon immediately redials with the rotated token and stays online under the new account.
 	tok2, err := relayserver.SignEntitlement(priv, "k1", relayserver.Entitlement{
+		Room:         "mesh_test",
 		AccountID:    "acct_wire_02",
 		JTI:          "jti_wire_02",
 		NodeID:       id.NodeID(),
-		Room:         id.NodeID(),
 		Scopes:       []string{"relay"},
 		Tier:         "pro",
 		RelayAllowed: true,
@@ -158,8 +159,9 @@ func TestZeroRelayAnonymousBootGateSignInLogoutAndDeleteLifecycle(t *testing.T) 
 	var dialAttempts atomic.Int64
 	rs := relaytest.NewUnstarted()
 	rs.Relay.Entitlements = &relayserver.EntitlementVerifier{
-		Keys:   map[string]ed25519.PublicKey{"k1": pub},
-		Issuer: "https://auth.example",
+		ExpectedRoom: "mesh_test",
+		Keys:         map[string]ed25519.PublicKey{"k1": pub},
+		Issuer:       "https://auth.example",
 	}
 	rs.Relay.RequireEntitlement = true
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -205,6 +207,7 @@ func TestZeroRelayAnonymousBootGateSignInLogoutAndDeleteLifecycle(t *testing.T) 
 
 	// 2. Sign in with a signed entitlement -> uplinks start immediately and come online!
 	tok, err := relayserver.SignEntitlement(priv, "k1", relayserver.Entitlement{
+		Room:         "mesh_test",
 		AccountID:    "acct_boot_gate_01",
 		JTI:          "jti_boot_gate_01",
 		NodeID:       id.NodeID(),
@@ -500,8 +503,9 @@ func TestEntitlementPreservedAcrossAccountLoginComplete(t *testing.T) {
 	pub, priv := genEntKey(t)
 	rs := relaytest.NewUnstarted()
 	rs.Relay.Entitlements = &relayserver.EntitlementVerifier{
-		Keys:   map[string]ed25519.PublicKey{"k1": pub},
-		Issuer: "https://auth.example",
+		ExpectedRoom: "mesh_test",
+		Keys:         map[string]ed25519.PublicKey{"k1": pub},
+		Issuer:       "https://auth.example",
 	}
 	rs.Relay.RequireEntitlement = true
 	rs.Start()
@@ -523,6 +527,7 @@ func TestEntitlementPreservedAcrossAccountLoginComplete(t *testing.T) {
 	}
 
 	tok, err := relayserver.SignEntitlement(priv, "k1", relayserver.Entitlement{
+		Room:         "mesh_test",
 		AccountID:    "acct_preserve_01",
 		JTI:          "jti_preserve_01",
 		NodeID:       id.NodeID(),
@@ -599,8 +604,9 @@ func TestTwoStepAccountLoginControlFlowReceivesEntitlementAndConnects(t *testing
 	pub, priv := genEntKey(t)
 	rs := relaytest.NewUnstarted()
 	rs.Relay.Entitlements = &relayserver.EntitlementVerifier{
-		Keys:   map[string]ed25519.PublicKey{"k1": pub},
-		Issuer: "https://auth.example",
+		ExpectedRoom: "mesh_test",
+		Keys:         map[string]ed25519.PublicKey{"k1": pub},
+		Issuer:       "https://auth.example",
 	}
 	rs.Relay.RequireEntitlement = true
 	rs.Start()
@@ -616,6 +622,7 @@ func TestTwoStepAccountLoginControlFlowReceivesEntitlementAndConnects(t *testing
 	}
 
 	tok, err := relayserver.SignEntitlement(priv, "k1", relayserver.Entitlement{
+		Room:         "mesh_test",
 		AccountID:    "acct_twostep_01",
 		JTI:          "jti_twostep_01",
 		NodeID:       id.NodeID(),
@@ -724,8 +731,9 @@ func TestEntitlementPersistsAcrossDaemonRestartAndClearsOnLogoutAndDelete(t *tes
 	var dialAttempts atomic.Int64
 	rs := relaytest.NewUnstarted()
 	rs.Relay.Entitlements = &relayserver.EntitlementVerifier{
-		Keys:   map[string]ed25519.PublicKey{"k1": pub},
-		Issuer: "https://auth.example",
+		ExpectedRoom: "mesh_test",
+		Keys:         map[string]ed25519.PublicKey{"k1": pub},
+		Issuer:       "https://auth.example",
 	}
 	rs.Relay.RequireEntitlement = true
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -747,6 +755,7 @@ func TestEntitlementPersistsAcrossDaemonRestartAndClearsOnLogoutAndDelete(t *tes
 	}
 
 	tok, err := relayserver.SignEntitlement(priv, "k1", relayserver.Entitlement{
+		Room:         "mesh_test",
 		AccountID:    "acct_restart_01",
 		JTI:          "jti_restart_01",
 		NodeID:       id.NodeID(),

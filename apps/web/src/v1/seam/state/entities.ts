@@ -7,7 +7,7 @@ import * as Schema from "effect/Schema";
 import { findThreadCard, threadKey } from "../../../host/threadIdentity.ts";
 import { effectiveThreadCwd } from "../../../host/threadCwd.ts";
 import type { EnvironmentProject, EnvironmentThread, EnvironmentThreadShell } from "@goat/client-runtime/state/models";
-import { GOAT2_SCRATCH_ROOT, listedProjects, useListedProjects } from "../goat2/newThreadDraft";
+import { GOAT2_SCRATCH_ROOT, draftProjects, listedProjects, useListedProjects, useNewThreadDraft } from "../goat2/newThreadDraft";
 import { parseScopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
 import { useContext, useMemo, useRef, useSyncExternalStore } from "react";
 import type { HostClient } from "../../../host/client.ts";
@@ -476,12 +476,19 @@ export function readThreadShell(ref: ScopedThreadRef): EnvironmentThreadShell | 
   return cardShell(card, cards);
 }
 
-/** Lane F (new-thread brief, BranchToolbar): v1 useProject over GOAT 2's listed projects (the host's projects and the
- * no-project folder, seam goat2/newThreadDraft.ts), so the toolbar and the details card see the draft's project. */
+/** Lane F (new-thread brief, BranchToolbar): v1 useProject over GOAT 2's listed projects (and remote draft projects when
+ * targeting another machine, lane N7), so the toolbar and branch picker see the draft's project. */
 export function useProject(ref: ScopedProjectRef | null): EnvironmentProject | null {
   const projects = useListedProjects();
-  if (ref === null || ref.environmentId !== GOAT2_ENVIRONMENT_ID) return null;
-  return projects.find((p) => p.id === ref.projectId) ?? null;
+  const draft = useNewThreadDraft();
+  if (ref === null) return null;
+  if (ref.environmentId === GOAT2_ENVIRONMENT_ID) {
+    return projects.find((p) => p.id === ref.projectId) ?? null;
+  }
+  if (draft.machine && draft.machine.nodeId === ref.environmentId) {
+    return draftProjects(draft).find((p) => p.id === ref.projectId) ?? null;
+  }
+  return null;
 }
 /** Lane F (BranchToolbar): v1 useThreadProjection; GOAT 2 has no v1 thread projections (threads come from the host log). */
 export function useThreadProjection(_ref: ScopedThreadRef | null): EnvironmentThread | null {

@@ -343,7 +343,11 @@ includeMatchingRemoteRefs?: boolean, refKind?: VcsRefKind, refresh?: boolean,
 /**
  * 1..=200 (v1 `GIT_LIST_BRANCHES_MAX_LIMIT`); 100 when absent.
  */
-limit?: number, } | { "type": "git_status", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId,
+limit?: number,
+/**
+ * Target peer machine; omit (or name this machine) to list refs locally.
+ */
+machine?: MachineRef, } | { "type": "git_status", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId,
 /**
  * When true, also consult the linked/open PR for the current branch (default false: zero
  * forge I/O on passive status reads).
@@ -388,7 +392,15 @@ hosts?: Array<string>, } | { "type": "subscribe_terminal", subId: string, termin
 /**
  * An absent file answers `exists: false` with empty contents instead of a refusal.
  */
-allowMissing?: boolean, range?: WorkspaceFileRange, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_write_file", reqId: string, clientRequestId: string, cwd: string, relativePath: string, contents: string, expectedVersion?: string, textFormat?: WorkspaceTextFormat, threadId?: ThreadId, machine?: MachineRef, } | { "type": "native_app_icon_url", reqId: string, clientRequestId: string, app: NativeAppIconRef, } | { "type": "workspace_asset_url", reqId: string, clientRequestId: string, cwd: string, relativePath: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_git_status", reqId: string, clientRequestId: string, cwd: string, } | { "type": "workspace_search_entries", reqId: string, clientRequestId: string, input: ProjectSearchEntriesInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_search_contents", reqId: string, clientRequestId: string, input: ProjectSearchContentsInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "subscribe_workspace", subId: string, cwd: string, directories: Array<string>, } | { "type": "pong", at: string, } | { "type": "send_input", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, text: string, mode: InputModeKnown,
+allowMissing?: boolean, range?: WorkspaceFileRange, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_write_file", reqId: string, clientRequestId: string, cwd: string,
+/**
+ * Resolve this thread's workspace instead of trusting the supplied cwd.
+ */
+threadId: ThreadId,
+/**
+ * The thread's machine; omitted for the current host.
+ */
+machine?: MachineRef, relativePath: string, contents: string, expectedVersion?: string, textFormat?: WorkspaceTextFormat, } | { "type": "native_app_icon_url", reqId: string, clientRequestId: string, app: NativeAppIconRef, } | { "type": "workspace_asset_url", reqId: string, clientRequestId: string, cwd: string, relativePath: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_git_status", reqId: string, clientRequestId: string, cwd: string, } | { "type": "workspace_search_entries", reqId: string, clientRequestId: string, input: ProjectSearchEntriesInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_search_contents", reqId: string, clientRequestId: string, input: ProjectSearchContentsInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "subscribe_workspace", subId: string, cwd: string, directories: Array<string>, } | { "type": "pong", at: string, } | { "type": "send_input", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, text: string, mode: InputModeKnown,
 /**
  * Attachments to send with the text. One uploaded through `create_attachment_upload_url`
  * (C5-36) is named by `{type, id: attachmentId, name, mimeType, sizeBytes}`; `blob` may be

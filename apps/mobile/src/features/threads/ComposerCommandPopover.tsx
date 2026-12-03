@@ -25,7 +25,12 @@ import { PierreEntryIcon } from "../../components/PierreEntryIcon";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { pullRequestStatus } from "../pull-requests/pullRequestStatus";
 import type { ComposerModelItem } from "./composerModelMentions";
-export type ComposerCommandItem =
+import {
+  mobileTriggerEmptyMessage,
+  type MobileMentionCategoryItem,
+} from "./composerTriggerParity";
+
+export type ComposerCommandItem = (
   | {
       readonly id: string;
       readonly type: "pull-request";
@@ -69,15 +74,22 @@ export type ComposerCommandItem =
       readonly label: string;
       readonly description: string;
     }
+  | MobileMentionCategoryItem
   | ComposerCapabilityItem
-  | ComposerModelItem;
+  | ComposerModelItem
+) & {
+  readonly section?: string;
+};
 
 interface ComposerCommandPopoverProps {
   readonly items: ReadonlyArray<ComposerCommandItem>;
   readonly triggerKind: ComposerTriggerKind | null;
+  readonly query?: string;
   readonly isLoading: boolean;
   readonly error?: string | null;
   readonly onSelect: (item: ComposerCommandItem) => void;
+  readonly onDismiss?: () => void;
+  readonly onRetrySearch?: () => void;
 }
 
 function PopoverSurface(props: { readonly children: React.ReactNode; readonly style?: ViewStyle }) {
@@ -109,6 +121,17 @@ const SKILL_SOURCE_SYMBOL_BY_KIND: Record<ProviderSkillSourceKind, AppSymbolName
   other: "cube",
 };
 
+const SKILL_SOURCE_LABEL_BY_KIND: Record<ProviderSkillSourceKind, string> = {
+  builtin: "Built in",
+  goat: "GOAT",
+  app: "App",
+  repo: "Repo",
+  project: "Project",
+  personal: "Personal",
+  system: "System",
+  other: "Provider",
+};
+
 function itemIcon(item: ComposerCommandItem): AppSymbolName | null {
   switch (item.type) {
     case "pull-request":
@@ -118,6 +141,18 @@ function itemIcon(item: ComposerCommandItem): AppSymbolName | null {
       return "terminal";
     case "skill":
       return SKILL_SOURCE_SYMBOL_BY_KIND[resolveProviderSkillSourceKind(item.skill)];
+    case "category":
+      switch (item.prefix) {
+        case "@skill:":
+          return "cube";
+        case "@app:":
+          return "desktopcomputer";
+        case "@file:":
+          return "folder";
+        case "@thread:":
+          return "text.bubble";
+      }
+      return "square.grid.2x2";
     case "path":
     case "model":
       return null;
@@ -143,30 +178,46 @@ function groupLabel(triggerKind: ComposerTriggerKind | null): string | null {
   }
 }
 
-export function shouldShowComposerMenu(menu: {
-  readonly trigger: { readonly kind: ComposerTriggerKind } | null;
-  readonly items: ReadonlyArray<unknown>;
-  readonly error: string | null;
-}): boolean {
-  return menu.items.length > 0 || menu.trigger?.kind === "pull-request" || menu.error !== null;
+interface ItemSection {
+  readonly title: string | null;
+  readonly items: ReadonlyArray<ComposerCommandItem>;
 }
 
-export function emptyText(triggerKind: ComposerTriggerKind | null, isLoading: boolean): string {
-  if (isLoading) {
-    return triggerKind === "path" ? "Searching files…" : "Loading…";
+function groupItemsBySection(
+  items: ReadonlyArray<ComposerCommandItem>,
+  fallbackLabel: string | null,
+): ReadonlyArray<ItemSection> {
+  const sections: Array<{ title: string | null; items: ComposerCommandItem[] }> = [];
+  for (const item of items) {
+    const title = item.section ?? fallbackLabel;
+    const last = sections.at(-1);
+    if (last && last.title === title) {
+      last.items.push(item);
+    } else {
+      sections.push({ title, items: [item] });
+    }
   }
-  switch (triggerKind) {
-    case "pull-request":
-      return "No matching pull requests.";
-    case "path":
-      return "No matching mentions.";
-    case "skill":
-      return "No skills found.";
-    case "slash-command":
-      return "No matching commands.";
-    default:
-      return "No results.";
-  }
+  return sections;
+}
+
+/**
+ * Matches desktop GOAT 2 (`useComposerTriggers.ts:153`): any active (non-dismissed) trigger
+ * shows the popover, including empty and loading states for `$`, `/`, `@`, and `#`.
+ */
+export function shouldShowComposerMenu(menu: {
+  readonly trigger: { readonly kind: ComposerTriggerKind } | null;
+  readonly items?: ReadonlyArray<unknown>;
+  readonly error?: string | null;
+}): boolean {
+  return menu.trigger !== null;
+}
+
+export function emptyText(
+  triggerKind: ComposerTriggerKind | null,
+  isLoading: boolean,
+  query?: string,
+): string {
+  return mobileTriggerEmptyMessage(triggerKind, isLoading, query);
 }
 
 const CommandRow = memo(function CommandRow(props: {
@@ -187,6 +238,10 @@ const CommandRow = memo(function CommandRow(props: {
     props.item.type === "capability"
       ? composerCapabilityDetail(props.item)
       : props.item.description;
+  const skillSourceLabel =
+    props.item.type === "skill"
+      ? SKILL_SOURCE_LABEL_BY_KIND[resolveProviderSkillSourceKind(props.item.skill)]
+      : null;
 
   return (
     <Pressable
@@ -233,7 +288,7 @@ const CommandRow = memo(function CommandRow(props: {
       >
         {props.isSlashSkill && props.item.type === "skill" ? (
           <>
-            <Text className="text-foreground-muted">skill:</Text>
+            <Text className="text-foreground-muted">/skill:</Text>
             {formatProviderSkillDisplayName(props.item.skill)}
           </>
         ) : (
@@ -245,6 +300,14 @@ const CommandRow = memo(function CommandRow(props: {
           {description}
         </Text>
       ) : null}
+      {props.item.type === "category" ? (
+        <Text className="shrink-0 text-xs text-foreground-tertiary">{props.item.prefix}</Text>
+      ) : null}
+      {skillSourceLabel ? (
+        <Text className="shrink-0 text-3xs font-goat-medium text-foreground-tertiary">
+          {skillSourceLabel}
+        </Text>
+      ) : null}
     </Pressable>
   );
 });
@@ -252,46 +315,128 @@ const CommandRow = memo(function CommandRow(props: {
 export const ComposerCommandPopover = memo(function ComposerCommandPopover(
   props: ComposerCommandPopoverProps,
 ) {
-  const label = groupLabel(props.triggerKind);
+  const fallbackLabel = groupLabel(props.triggerKind);
+  const sections = groupItemsBySection(props.items, fallbackLabel);
+  const headerLabel = sections.length === 0 ? fallbackLabel : null;
 
   return (
     <PopoverSurface>
-      {label ? (
-        <View className="px-3.5 pt-2.5 pb-1">
-          <Text className="text-3xs font-goat-bold tracking-[0.8px] uppercase text-foreground-muted">
-            {label}
-          </Text>
+      {headerLabel || (props.onDismiss && sections.length === 0) ? (
+        <View className="flex-row items-center justify-between px-3.5 pt-2.5 pb-1">
+          {headerLabel ? (
+            <Text className="text-3xs font-goat-bold tracking-[0.8px] uppercase text-foreground-muted">
+              {headerLabel}
+            </Text>
+          ) : (
+            <View />
+          )}
+          {props.onDismiss ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Dismiss suggestions"
+              hitSlop={8}
+              onPress={props.onDismiss}
+              className="active:opacity-60"
+            >
+              <SymbolView
+                name="xmark"
+                size={12}
+                tintColorClassName="accent-icon-subtle"
+                type="monochrome"
+              />
+            </Pressable>
+          ) : null}
         </View>
       ) : null}
       {props.items.length > 0 ? (
         <ScrollView
-          className="max-h-[180px]"
+          className="max-h-[220px]"
           keyboardShouldPersistTaps="always"
           showsVerticalScrollIndicator={false}
         >
           {props.error ? (
-            <Text
-              accessibilityRole="alert"
-              className="px-3.5 py-2.5 text-xs text-foreground-tertiary"
-            >
-              {props.error}
-            </Text>
+            <View className="flex-row items-center justify-between gap-2 px-3.5 py-2">
+              <Text
+                accessibilityRole="alert"
+                className="min-w-0 flex-1 text-xs text-foreground-tertiary"
+              >
+                {props.error}
+              </Text>
+              {props.onRetrySearch ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Retry search"
+                  onPress={props.onRetrySearch}
+                  className="shrink-0 active:opacity-60"
+                >
+                  <Text className="text-xs font-goat-medium text-foreground">Retry</Text>
+                </Pressable>
+              ) : null}
+            </View>
           ) : null}
-          {props.items.map((item, index) => (
-            <CommandRow
-              key={item.id}
-              item={item}
-              onPress={() => props.onSelect(item)}
-              isLast={index === props.items.length - 1}
-              isSlashSkill={props.triggerKind === "slash-command" && item.type === "skill"}
-            />
+          {sections.map((section, sectionIndex) => (
+            <View key={`${section.title ?? "default"}:${sectionIndex}`}>
+              {section.title || (sectionIndex === 0 && props.onDismiss) ? (
+                <View className="flex-row items-center justify-between px-3.5 pt-2.5 pb-1">
+                  {section.title ? (
+                    <Text className="text-3xs font-goat-bold tracking-[0.8px] uppercase text-foreground-muted">
+                      {section.title}
+                    </Text>
+                  ) : (
+                    <View />
+                  )}
+                  {sectionIndex === 0 && props.onDismiss ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Dismiss suggestions"
+                      hitSlop={8}
+                      onPress={props.onDismiss}
+                      className="active:opacity-60"
+                    >
+                      <SymbolView
+                        name="xmark"
+                        size={12}
+                        tintColorClassName="accent-icon-subtle"
+                        type="monochrome"
+                      />
+                    </Pressable>
+                  ) : null}
+                </View>
+              ) : null}
+              {section.items.map((item, itemIndex) => (
+                <CommandRow
+                  key={item.id}
+                  item={item}
+                  onPress={() => props.onSelect(item)}
+                  isLast={
+                    sectionIndex === sections.length - 1 && itemIndex === section.items.length - 1
+                  }
+                  isSlashSkill={props.triggerKind === "slash-command" && item.type === "skill"}
+                />
+              ))}
+            </View>
           ))}
+          {props.isLoading ? (
+            <View className="px-3.5 py-2">
+              <Text className="text-xs text-foreground-tertiary">Loading more…</Text>
+            </View>
+          ) : null}
         </ScrollView>
       ) : (
-        <View className="px-3.5 py-2.5">
-          <Text className="text-xs text-foreground-tertiary">
-            {props.error ?? emptyText(props.triggerKind, props.isLoading)}
+        <View className="flex-row items-center justify-between gap-2 px-3.5 py-2.5">
+          <Text className="min-w-0 flex-1 text-xs text-foreground-tertiary">
+            {props.error ?? emptyText(props.triggerKind, props.isLoading, props.query)}
           </Text>
+          {props.error && props.onRetrySearch ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Retry search"
+              onPress={props.onRetrySearch}
+              className="shrink-0 active:opacity-60"
+            >
+              <Text className="text-xs font-goat-medium text-foreground">Retry</Text>
+            </Pressable>
+          ) : null}
         </View>
       )}
     </PopoverSurface>

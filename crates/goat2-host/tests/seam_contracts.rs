@@ -104,12 +104,27 @@ fn discovery_constants_match_go_implementation() {
 
 #[test]
 fn configured_entitlement_room_is_compared_to_signed_room() {
-    let verifier = include_str!("../../../pen/internal/relayserver/entitlement.go");
-    let cli = include_str!("../../../pen/internal/cli/relaycmd.go");
-    assert!(verifier.contains("Room         string   `json:\"room,omitempty\"`"));
-    assert!(verifier.contains("v.ExpectedRoom != \"\" && e.Room != v.ExpectedRoom"));
-    assert!(cli.contains("ExpectedRoom:     c.entitlementRoom"));
-    assert!(cli.contains("!relayserver.ValidRoomID(c.entitlementRoom)"));
-    assert!(cli.contains("!ident.ValidNodeID(c.entitlementRoom)"));
-    assert!(verifier.contains("e.Room != \"\" && !ValidRoomID(e.Room)"));
+    // Exercise the real Go issuer and relay together. Checking the test's markers as well
+    // as its exit status prevents a renamed or missing Go test from silently passing.
+    let output = std::process::Command::new("go")
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../pen"))
+        .args([
+            "test",
+            "-count=1",
+            "-v",
+            "./internal/cli",
+            "-run",
+            "^TestRelayServeIssuerRoomIsolation$",
+        ])
+        .output()
+        .expect("Go is required for the issuer-to-relay seam test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success()
+            && stdout.contains("=== RUN   TestRelayServeIssuerRoomIsolation\n")
+            && stdout.contains("--- PASS: TestRelayServeIssuerRoomIsolation "),
+        "issuer-to-relay Go test failed or did not run ({}):\n{stdout}\n{stderr}",
+        output.status
+    );
 }

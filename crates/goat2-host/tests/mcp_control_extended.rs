@@ -131,6 +131,10 @@ struct TestEnv {
 
 impl TestEnv {
     async fn start() -> Self {
+        Self::start_with_bot(None).await
+    }
+
+    async fn start_with_bot(bot: Option<Value>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let data_dir = dir.path().join("data");
         let home_dir = dir.path().join("home");
@@ -138,6 +142,12 @@ impl TestEnv {
         std::fs::create_dir_all(&data_dir).unwrap();
         std::fs::create_dir_all(&home_dir).unwrap();
         std::fs::create_dir_all(&workspace_dir).unwrap();
+        if let Some(bot) = bot {
+            let bots_dir = data_dir.join("bots");
+            std::fs::create_dir_all(&bots_dir).unwrap();
+            let id = bot["botId"].as_str().unwrap();
+            std::fs::write(bots_dir.join(format!("{id}.json")), bot.to_string()).unwrap();
+        }
 
         let opts = HostOptions {
             memory_sample: Duration::from_secs(3600),
@@ -283,6 +293,65 @@ impl TestEnv {
         host.shutdown().await;
         drop(host);
     }
+}
+
+#[tokio::test]
+async fn bot_mcp_response_preserves_collision_ids_and_redacts_free_form_worktree() {
+    // This valid generated bot ID contains a Luhn-valid card number as a substring.
+    let bot_id = "bot_aaaa4111111111111111aaaaaaaaaaaa";
+    let missing_id = "bot_bbbb4111111111111111bbbbbbbbbbbb";
+    let worktree = "goat/aaaaaaaa-4111111111111111";
+    let env = TestEnv::start_with_bot(Some(json!({
+        "botId": bot_id,
+        "name": "Collision bot",
+        "purpose": "test",
+        "face": { "shape": "squircle", "color": "zinc", "goat": false },
+        "role": "member",
+        "sessionThreadId": "collision-session",
+        "defaultModelSelection": { "instanceId": "codex", "model": "gpt-6-astra" },
+        "instructions": format!("checkout {worktree}")
+    })))
+    .await;
+    let (_, token) = env
+        .start_thread("collision-response", RuntimeMode::FullAccess)
+        .await;
+
+    let read = goat_call(&env.mcp_url, &token, "bot.read", json!({"botId": bot_id})).await;
+    assert_eq!(read["status"], "ok", "{read}");
+    assert_eq!(read["value"]["bot"]["botId"], bot_id);
+    assert_eq!(
+        read["value"]["bot"]["instructions"],
+        "checkout goat/aaaaaaaa-[REDACTED]"
+    );
+    assert!(!read.to_string().contains(worktree), "{read}");
+
+    let missing = goat_call(
+        &env.mcp_url,
+        &token,
+        "bot.read",
+        json!({"botId": missing_id}),
+    )
+    .await;
+    assert_eq!(missing["status"], "error", "{missing}");
+    assert_eq!(missing["error"]["reason"], "bot_not_found");
+    assert_eq!(
+        missing["error"]["message"],
+        format!("Bot '{missing_id}' was not found.")
+    );
+
+    let sensitive = goat_call(
+        &env.mcp_url,
+        &token,
+        "bot.read",
+        json!({"botId": "4111111111111111"}),
+    )
+    .await;
+    assert_eq!(sensitive["status"], "error", "{sensitive}");
+    assert_eq!(
+        sensitive["error"]["message"],
+        "Bot '[REDACTED]' was not found."
+    );
+    env.shutdown().await;
 }
 
 async fn mcp_rpc(url: &str, token: &str, method: &str, params: Value) -> Value {

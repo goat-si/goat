@@ -209,6 +209,7 @@ fn workspace_file_command_ids_obey_the_same_bounds() {
         let mut frame = json!({"type":kind, "reqId":"r", "clientRequestId":"c", "cwd":"/work/repo", "relativePath":"a.txt"});
         if kind == "workspace_write_file" {
             frame["contents"] = json!("x");
+            frame["threadId"] = json!("thread-1");
         }
         if kind == "workspace_git_status" {
             frame.as_object_mut().unwrap().remove("relativePath");

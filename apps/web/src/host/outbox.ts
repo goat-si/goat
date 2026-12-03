@@ -100,12 +100,22 @@ export class Outbox {
   }
 
   /** Send every queued entry whose target resolves to a thread. Each entry is persisted as sending first. */
-  flush(resolveThread: (t: OutboxTarget, clientRequestId: string) => string | null, send: (f: ClientFrame) => void) {
+  flush(
+    resolveThread: (t: OutboxTarget, clientRequestId: string) => string | null,
+    send: (f: ClientFrame) => void,
+    beforeSend?: (entry: OutboxEntry) => "defer" | string | null,
+  ) {
     for (const e of [...this.entries]) {
       if (e.status !== "queued") continue;
       const threadId = resolveThread(e.target, e.clientRequestId);
       recordSendTrace({ clientRequestId: e.clientRequestId, stage: "target_gate", targetResolved: threadId !== null });
       if (!threadId) continue;
+      const decision = beforeSend?.(e) ?? null;
+      if (decision === "defer") continue;
+      if (decision) {
+        this.update(e.clientRequestId, (x) => ({ ...x, status: "failed", error: decision }));
+        continue;
+      }
       this.sendEntry(e, threadId, send);
     }
   }
@@ -149,11 +159,26 @@ export class Outbox {
   }
 
   /** Explicit Resend: same clientRequestId (the host dedupes), new reqId. */
-  resend(id: string, connected: boolean, resolveThread: (t: OutboxTarget, clientRequestId: string) => string | null, send: (f: ClientFrame) => void) {
+  resend(
+    id: string,
+    connected: boolean,
+    resolveThread: (t: OutboxTarget, clientRequestId: string) => string | null,
+    send: (f: ClientFrame) => void,
+    beforeSend?: (entry: OutboxEntry) => "defer" | string | null,
+  ) {
     const e = this.entries.find((x) => x.clientRequestId === id);
     if (!e || (e.status !== "unconfirmed" && e.status !== "failed")) return;
     const threadId = resolveThread(e.target, e.clientRequestId);
     if (!connected || !threadId) { this.update(id, (x) => ({ ...x, status: "queued", error: null })); return; }
+    const decision = beforeSend?.(e) ?? null;
+    if (decision === "defer") {
+      this.update(id, (x) => ({ ...x, status: "queued", error: null }));
+      return;
+    }
+    if (decision) {
+      this.update(id, (x) => ({ ...x, status: "failed", error: decision }));
+      return;
+    }
     this.sendEntry(e, threadId, send);
   }
 

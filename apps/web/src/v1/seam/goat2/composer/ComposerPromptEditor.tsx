@@ -561,15 +561,25 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
           ? pruneStaleTabContextRecords(value, contextRecords)
           : undefined;
       const liveRecords = extractContextRecordsFromTipTapDoc(editor.state.doc);
-      const needsTabRehydration =
+      const needsRecordRehydration =
         hasChipExtensions &&
         savedRecords !== undefined &&
-        savedRecords.some(
-          (record) =>
-            record.kind === "tab" &&
-            !liveRecords.some((live) => live.kind === "tab" && live.tabId === record.tabId),
-        );
-      if (value === currentSerialized && !needsTabRehydration) {
+        savedRecords.some((record) => {
+          if (record.kind === "tab") {
+            return !liveRecords.some((live) => live.kind === "tab" && live.tabId === record.tabId);
+          }
+          if (record.kind === "thread" && record.machine) {
+            return liveRecords.some(
+              (live) =>
+                live.kind === "thread" &&
+                live.threadId === record.threadId &&
+                live.machine?.nodeId === record.machine?.nodeId &&
+                live.machine?.name !== record.machine?.name,
+            );
+          }
+          return false;
+        });
+      if (value === currentSerialized && !needsRecordRehydration) {
         lastSerializedRef.current = value;
         lastContextRecordsRef.current = liveRecords;
         return;

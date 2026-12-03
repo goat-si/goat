@@ -41,6 +41,7 @@ pub const MESH_CAP_REMOTE_DISPATCH_LINEAGE: &str = "remote_dispatch.lineage/1";
 pub const MESH_CAP_REMOTE_SEND_MODE: &str = "remote_dispatch.send_mode/1";
 pub const MESH_CAP_UI_START_THREAD: &str = "ui_start_thread/1";
 pub const MESH_CAP_UI_NEW_THREAD_OPTIONS: &str = "ui_new_thread_options/1";
+pub const MESH_CAP_UI_LIST_REFS: &str = "ui_list_refs/1";
 pub const MESH_CAP_UI_THREAD_CONTROL: &str = "ui_thread_control/1";
 /// Peer accepts `mark_read` through [MESH_CAP_UI_THREAD_CONTROL] (a remote thread's read state lives on its machine).
 pub const MESH_CAP_UI_MARK_READ: &str = "ui_thread_control.mark_read/1";
@@ -54,7 +55,7 @@ pub const MESH_CAP_SEARCH_THREADS: &str = "search_threads/1";
 pub const MESH_CAP_UI_THREAD_VIEW: &str = "ui_thread_view/1";
 /// Peer populates host-owned `ThreadCard.effectiveCwd` and refuses missing worktrees fail-closed.
 pub const MESH_CAP_EFFECTIVE_CWD: &str = "effective_cwd/1";
-pub const MESH_CAPABILITIES: [&str; 15] = [
+pub const MESH_CAPABILITIES: [&str; 16] = [
     "cards",
     "host_status",
     "usage",
@@ -63,6 +64,7 @@ pub const MESH_CAPABILITIES: [&str; 15] = [
     MESH_CAP_REMOTE_SEND_MODE,
     MESH_CAP_UI_START_THREAD,
     MESH_CAP_UI_NEW_THREAD_OPTIONS,
+    MESH_CAP_UI_LIST_REFS,
     MESH_CAP_UI_THREAD_CONTROL,
     MESH_CAP_UI_MARK_READ,
     MESH_CAP_MEMORY_SYNC,

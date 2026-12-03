@@ -52,7 +52,10 @@ export function useHandleNewThread(): {
   return {
     activeDraftThread: activeThread === null && !state.machine ? draft : null,
     activeThread,
-    defaultProjectRef: scopeProjectRef(draft.environmentId, state.machine ? localNewThreadProject().id : draft.projectId),
+    defaultProjectRef: scopeProjectRef(
+      state.machine ? GOAT2_ENVIRONMENT_ID : draft.environmentId,
+      state.machine ? localNewThreadProject().id : draft.projectId,
+    ),
     handleNewThread,
   };
 }

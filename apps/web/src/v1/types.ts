@@ -106,6 +106,7 @@ export type TurnDiffTotals = { readonly count: number; readonly additions?: numb
 export type TurnDiffSummary = Omit<ThreadCheckpointSummary, "files" | "filesTotal"> & {
   readonly files: ReadonlyArray<TurnDiffFileChange>;
   readonly filesTotal?: TurnDiffTotals | undefined;
+  readonly reverted?: boolean | undefined;
 };
 
 export type Project = EnvironmentProject;

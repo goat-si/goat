@@ -25,6 +25,82 @@ use crate::store::LaneAStore;
 const VALID_PEN_NODE_ID: &str = "abcdefghijklmnopqrstuvwxyz";
 const SAMPLE_TOKEN: &str = "sk-ant-api03-secretvalue1234567890abcdef";
 
+#[tokio::test]
+async fn mcp_and_diagnostics_preserve_generated_ids() {
+    let (host, _, _dir) = make_host(sample_probe(None, vec![])).await;
+    // 10,000 each: bot (bot/registry.rs), thread (thread-store/fsutil.rs),
+    // project (projects/clone_tracker.rs), request and run (core/actor.rs), and
+    // temporary branch (worktree/prepare.rs), including its flattened form.
+    // The thread, project, and branch generators are private, so use their
+    // identical UUID expressions here. A generated worktree folder is different:
+    // it includes arbitrary branch text and is not an exempt identifier grammar.
+    let mut responses = Vec::with_capacity(70_001);
+    for _ in 0..10_000 {
+        let branch = format!("goat/{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        for (kind, id) in [
+            ("bot", crate::util::new_id("bot")),
+            ("thread", uuid::Uuid::new_v4().to_string()),
+            (
+                "project",
+                format!("project_{}", uuid::Uuid::new_v4().simple()),
+            ),
+            ("request", crate::util::new_id("req")),
+            ("run", crate::util::new_id("run")),
+            ("branch", branch.clone()),
+            ("flat-branch", branch.replace('/', "-")),
+        ] {
+            let message = format!("{kind} {id} not found");
+            assert_eq!(crate::secrets::redact::redact_diagnostic(&message), message);
+            responses.push(json!({"id": id, "message": message}));
+        }
+    }
+    let collision = "aaaa4111-1111-1111-1111-aaaaaaaaaaaa";
+    responses.push(json!({"id": collision, "message": format!("thread {collision} is busy")}));
+    let expected = json!({"items": responses});
+    let mut actual = expected.clone();
+    super::redact_host_value(&host, &mut actual);
+    assert_eq!(actual, expected);
+    assert_eq!(
+        crate::secrets::redact::redact_diagnostic(&format!("thread {collision} is busy")),
+        format!("thread {collision} is busy")
+    );
+}
+
+#[tokio::test]
+async fn worktree_names_follow_card_redaction() {
+    let (host, _, _dir) = make_host(sample_probe(None, vec![])).await;
+    for (branch, repository, name, redacted) in [
+        // Even a generated branch's folder hash can coincidentally look like a card.
+        (
+            "goat/1b5278fd",
+            "/repo",
+            "goat-1b5278fd-aa38419898402456",
+            "goat-1b5278fd-aa[REDACTED]",
+        ),
+        // A person-supplied branch can itself contain a card number.
+        (
+            "card-4111111111111111",
+            "/repo0",
+            "card-4111111111111111-dff95df62543265d",
+            "card-[REDACTED]-dff95df62543265d",
+        ),
+    ] {
+        assert_eq!(
+            crate::worktree::names::generated_worktree_name(branch, repository),
+            name
+        );
+        let message = format!("worktree {name} not found");
+        let expected_message = format!("worktree {redacted} not found");
+        assert_eq!(
+            crate::secrets::redact::redact_diagnostic(&message),
+            expected_message
+        );
+        let mut actual = json!({"id": name, "message": message});
+        super::redact_host_value(&host, &mut actual);
+        assert_eq!(actual, json!({"id": redacted, "message": expected_message}));
+    }
+}
+
 fn sample_probe(message: Option<&str>, models: Vec<ServerProviderModel>) -> ProviderProbeResult {
     ProviderProbeResult {
         slash_commands: None,

@@ -4,6 +4,11 @@ import { act, forwardRef } from "react";
 import type { V1ComposerEditorHandle } from "../v1/seam/goat2/surfaces.types.ts";
 import { resetNewThreadWorkspace, setRemoteNewThreadOptions, targetNewThreadMachine } from "@v1/surfaces";
 
+vi.mock("@legendapp/list/react", () => ({
+  LegendList: (props: { data: readonly unknown[]; renderItem: (info: { item: unknown; index: number }) => React.ReactNode }) => (
+    <div>{props.data.map((item, index) => <div key={index}>{props.renderItem({ item, index })}</div>)}</div>
+  ),
+}));
 const gate = vi.hoisted(() => ({ enabled: true }));
 vi.mock("./planMode.ts", () => ({ interactionModeAvailable: (v: { supported: boolean; remote: boolean; bot: boolean }) => gate.enabled && v.supported && !v.remote && !v.bot }));
 let editor: V1ComposerEditorHandle | null = null;
@@ -23,6 +28,8 @@ import type { ClientFrame, HostFrame, ThreadCard } from "../host/wire.ts";
 import { ProvidersProvider } from "../providers/context.tsx";
 import { hostProviderPort } from "../providers/hostProviderPort.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
+import { item as makeItem } from "../host/fakeHost.ts";
+import { threadKey } from "../host/threadIdentity.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -242,6 +249,47 @@ async function enter(host: HTMLElement) {
 }
 
 describe("interaction mode composer", () => {
+  it("does not offer a local workspace save for a remote plan when thread IDs collide", async () => {
+    const machine = { nodeId: "remote-node", name: "Remote" };
+    const local = startedCard({ id: "same-id" });
+    const remote = startedCard({ id: "same-id", machine, title: "Remote" });
+    const { host, transport, client } = mountThreadColumn({ card: remote });
+    const cards = transport.sent.find((frame) => frame.type === "subscribe_cards");
+    if (!cards || cards.type !== "subscribe_cards") throw new Error("missing card subscription");
+    await act(async () => {
+      transport.emit({ type: "card_changed", subId: cards.subId, card: local });
+      transport.emit({ type: "card_changed", subId: cards.subId, card: remote });
+      client.retryThreadView(threadKey(remote.id, machine));
+      await Promise.resolve();
+    });
+    const sub = transport.sent.find((frame) => frame.type === "subscribe_thread" && frame.machine?.nodeId === machine.nodeId);
+    if (!sub || sub.type !== "subscribe_thread") throw new Error("missing remote subscription");
+    const at = "2026-12-01T00:00:00Z";
+    await act(async () => {
+      transport.emit({ type: "thread_event", subId: sub.subId, threadId: remote.id, machine, line: {
+        v: 1, seq: 1, at, type: "item.completed", runId: "r1", engineLocator: null,
+        item: makeItem(remote.id, "r1", "plan1", at, { type: "proposed_plan", planId: "plan1", markdown: "# Remote plan", streaming: false }),
+      } });
+      transport.emit({ type: "thread_caught_up", subId: sub.subId, threadId: remote.id, machine, cursor: { epoch: "e1", seq: 1 } });
+      await Promise.resolve();
+    });
+    const actions = host.querySelector<HTMLButtonElement>('button[aria-label="Plan actions"]');
+    expect(actions).not.toBeNull();
+    await act(async () => { actions!.click(); await Promise.resolve(); });
+    const save = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((node) => node.textContent?.includes("Save to workspace"));
+    expect(save).toBeDefined();
+    expect(save?.getAttribute("aria-disabled")).toBe("true");
+    await act(async () => { save?.click(); await Promise.resolve(); });
+    expect(transport.sent.filter((frame) => frame.type === "workspace_write_file")).toEqual([]);
+    await act(async () => {
+      transport.emit({ type: "card_removed", subId: cards.subId, threadId: remote.id, machine, cardSeq: remote.cardSeq + 1 });
+      await Promise.resolve();
+    });
+    const stillDisabled = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((node) => node.textContent?.includes("Save to workspace"));
+    expect(stillDisabled?.getAttribute("aria-disabled")).toBe("true");
+    await act(async () => { stillDisabled?.click(); await Promise.resolve(); });
+    expect(transport.sent.filter((frame) => frame.type === "workspace_write_file")).toEqual([]);
+  });
   it("keeps an empty thread's compact command in the composer without sending", async () => {
     const { host, transport } = mountThreadColumn({ card: null });
     write("/compact");

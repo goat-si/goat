@@ -457,6 +457,15 @@ function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<
 
 const inFlightAssetFetches = new Map<string, Promise<string>>();
 
+export class PenAssetHttpError extends Error {
+  readonly status: number;
+  constructor(status: number) {
+    super(`Couldn't load media (${status}).`);
+    this.name = "PenAssetHttpError";
+    this.status = status;
+  }
+}
+
 interface MediaCacheEntry {
   readonly uri: string;
   readonly bytes: number;
@@ -466,6 +475,8 @@ const mediaCacheEntries = new Map<string, MediaCacheEntry>();
 let mediaCacheTotalBytes = 0;
 let mediaCacheMaxEntries = DEFAULT_MEDIA_CACHE_MAX_ENTRIES;
 let mediaCacheMaxBytes = DEFAULT_MEDIA_CACHE_MAX_BYTES;
+let cachedFileCtor: typeof import("expo-file-system").File | null = null;
+let sweptStalePartFiles = false;
 
 /** Configures mobile media cache bounds for deterministic unit tests. */
 export function setPenMediaCacheLimitsForTests(limits?: {
@@ -476,12 +487,60 @@ export function setPenMediaCacheLimitsForTests(limits?: {
   mediaCacheMaxBytes = limits?.maxBytes ?? DEFAULT_MEDIA_CACHE_MAX_BYTES;
 }
 
+let expoFileSystemPromise: Promise<typeof import("expo-file-system")> | null = null;
+
+function loadExpoFileSystem() {
+  expoFileSystemPromise ??= import("expo-file-system").then(
+    (mod) => {
+      cachedFileCtor = mod.File;
+      return mod;
+    },
+    (error) => {
+      expoFileSystemPromise = null;
+      throw error;
+    },
+  );
+  return expoFileSystemPromise;
+}
+
 /** Clears in-memory media cache LRU tracking between unit tests. */
 export function resetPenMediaCacheForTests(): void {
+  inFlightAssetFetches.clear();
   mediaCacheEntries.clear();
   mediaCacheTotalBytes = 0;
   mediaCacheMaxEntries = DEFAULT_MEDIA_CACHE_MAX_ENTRIES;
   mediaCacheMaxBytes = DEFAULT_MEDIA_CACHE_MAX_BYTES;
+  cachedFileCtor = null;
+  expoFileSystemPromise = null;
+  sweptStalePartFiles = false;
+}
+
+/**
+ * Synchronously checks whether a Pen asset is already present in the local disk cache so
+ * remounted media views can render on frame 0 without flashing a loading state, while evicting
+ * any entry whose backing cache file was purged by the OS.
+ */
+export function peekPenAssetCache(
+  target: Goat2PenConnectionTarget,
+  relativeUrl: string,
+): string | null {
+  try {
+    const path = extractPenRequestPath(relativeUrl);
+    const cacheKey = `${target.nodeId}:${canonicalAssetCachePath(path)}`;
+    const entry = mediaCacheEntries.get(cacheKey);
+    if (entry === undefined) return null;
+    if (cachedFileCtor !== null) {
+      const file = new cachedFileCtor(entry.uri);
+      if (!file.exists || (typeof file.size === "number" && file.size <= 0)) {
+        mediaCacheEntries.delete(cacheKey);
+        mediaCacheTotalBytes = Math.max(0, mediaCacheTotalBytes - entry.bytes);
+        return null;
+      }
+    }
+    return entry.uri;
+  } catch {
+    return null;
+  }
 }
 
 function touchMediaCacheEntry(cacheKey: string, uri: string, bytes: number): void {
@@ -526,6 +585,27 @@ function deleteFileBestEffort(file: { readonly exists: boolean; delete(): void }
   }
 }
 
+function sweepStalePartFilesOnce(
+  cacheDir: InstanceType<typeof import("expo-file-system").Directory>,
+  FileCtor: typeof import("expo-file-system").File,
+): void {
+  if (sweptStalePartFiles) return;
+  sweptStalePartFiles = true;
+  if (typeof cacheDir.list !== "function") return;
+  const activePartMarker = `.part-${requestPrefix}-`;
+  try {
+    for (const entry of cacheDir.list()) {
+      if (!(entry instanceof FileCtor)) continue;
+      const name = typeof entry.name === "string" ? entry.name : (entry.uri.split("/").at(-1) ?? "");
+      if (name.includes(".part-") && !name.includes(activePartMarker)) {
+        deleteFileBestEffort(entry);
+      }
+    }
+  } catch {
+    // Best-effort cleanup of orphaned staging files left behind by an earlier killed process.
+  }
+}
+
 /**
  * Fetches a Pen-served asset (such as a markdown image or workspace media file) into the local
  * cache via `Pen.fetchToSink` and returns its local `file://` URI so native media views never
@@ -545,28 +625,41 @@ export async function fetchPenAssetToCache(input: {
   if (existing !== undefined) return awaitWithSignal(existing, input.signal);
 
   const task = (async () => {
-    const { Directory, File, Paths } = await import("expo-file-system");
+    const { Directory, File, Paths } = await loadExpoFileSystem();
     const cacheDir = new Directory(Paths.cache, PEN_MEDIA_CACHE_DIRECTORY);
     cacheDir.create({ idempotent: true, intermediates: true });
+    sweepStalePartFilesOnce(cacheDir, File);
     const fileName = `${stableHashHex(cacheKey)}${safeExtensionFromPath(path)}`;
     const sinkFile = new File(cacheDir, fileName);
     if (sinkFile.exists) {
-      const tracked = mediaCacheEntries.get(cacheKey);
-      const sizeBytes = tracked?.bytes ?? (typeof sinkFile.size === "number" ? sinkFile.size : 0);
-      touchMediaCacheEntry(cacheKey, sinkFile.uri, sizeBytes);
-      return sinkFile.uri;
+      const existingSize = typeof sinkFile.size === "number" ? sinkFile.size : 0;
+      if (existingSize > 0) {
+        const tracked = mediaCacheEntries.get(cacheKey);
+        const sizeBytes = tracked?.bytes ?? existingSize;
+        touchMediaCacheEntry(cacheKey, sinkFile.uri, sizeBytes);
+        evictMediaCacheIfNeeded(cacheKey, File);
+        return sinkFile.uri;
+      }
+      deleteFileBestEffort(sinkFile);
     }
+    const stagingFile = new File(cacheDir, `${fileName}.part-${nextRequestId()}`);
+    const useStaging = typeof stagingFile.move === "function";
+    const downloadTarget = useStaging ? stagingFile : sinkFile;
     try {
       // Never bind the shared cache task to a single caller's AbortSignal.
       const result = await fetchPenToSink({
         target: input.target,
         path,
-        sinkPath: sinkFile.uri,
+        sinkPath: downloadTarget.uri,
         timeoutMs: input.timeoutMs,
       });
       if (result.status < 200 || result.status >= 300) {
+        deleteFileBestEffort(downloadTarget);
+        throw new PenAssetHttpError(result.status);
+      }
+      if (useStaging) {
         deleteFileBestEffort(sinkFile);
-        throw new Error(`Couldn't load media (${result.status}).`);
+        await stagingFile.move(sinkFile);
       }
       const writtenBytes =
         result.bytesWritten > 0
@@ -578,19 +671,22 @@ export async function fetchPenAssetToCache(input: {
       evictMediaCacheIfNeeded(cacheKey, File);
       return sinkFile.uri;
     } catch (error) {
-      deleteFileBestEffort(sinkFile);
+      deleteFileBestEffort(downloadTarget);
+      if (useStaging) deleteFileBestEffort(sinkFile);
       throw error;
     }
-  })();
-
-  inFlightAssetFetches.set(cacheKey, task);
-  try {
-    return await awaitWithSignal(task, input.signal);
-  } finally {
+  })().finally(() => {
+    // Keep the shared download deduplicated until it actually finishes, even if an earlier
+    // caller unmounts and aborts its wait signal.
     if (inFlightAssetFetches.get(cacheKey) === task) {
       inFlightAssetFetches.delete(cacheKey);
     }
-  }
+  });
+  // Prevent unhandled rejections if every awaiting caller aborted before the shared task failed.
+  void task.catch(() => undefined);
+
+  inFlightAssetFetches.set(cacheKey, task);
+  return awaitWithSignal(task, input.signal);
 }
 
 export async function penAwareFetch(
@@ -661,7 +757,7 @@ export async function penAwareFetch(
     throw new Error(`Unsupported HTTP method: ${method}`);
   }
 
-  const { File, Paths } = await import("expo-file-system");
+  const { File, Paths } = await loadExpoFileSystem();
   const tempFile = new File(Paths.cache, `pen-http-resp-${nextRequestId()}`);
   try {
     const result = await fetchPenToSink({

@@ -174,21 +174,22 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
       ? selectedThreadCreation.outcome.resolvedThreadId
       : null;
   const redirectedCreationRef = useRef<string | null>(null);
-  const replaceWithResolvedThread = useEffectEvent(
+  const syncResolvedThreadParams = useEffectEvent(
     (targetEnvironmentId: EnvironmentId, targetThreadId: ThreadId) => {
-      navigation.dispatch(
-        StackActions.replace("Thread", {
-          environmentId: String(targetEnvironmentId),
-          threadId: String(targetThreadId),
-        }),
-      );
+      navigation.setParams({
+        environmentId: String(targetEnvironmentId),
+        threadId: String(targetThreadId),
+      });
     },
   );
-  // oxlint-disable-next-line goat/react-effect-budget -- Replaces the local-UUID route with the host-assigned threadId after creation succeeds.
+  // oxlint-disable-next-line goat/react-effect-budget -- Updates the local-UUID route params in place with the host-assigned threadId after creation succeeds.
   useEffect(() => {
+    if (resolvedCreationThreadId === null) {
+      redirectedCreationRef.current = null;
+      return;
+    }
     if (
       selectedThreadRef === null ||
-      resolvedCreationThreadId === null ||
       routeName !== "Thread" ||
       props.inspectorPresentation !== undefined
     ) {
@@ -199,7 +200,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
       return;
     }
     redirectedCreationRef.current = transitionKey;
-    replaceWithResolvedThread(selectedThreadRef.environmentId, resolvedCreationThreadId);
+    syncResolvedThreadParams(selectedThreadRef.environmentId, resolvedCreationThreadId);
   }, [props.inspectorPresentation, resolvedCreationThreadId, routeName, selectedThreadRef]);
   const routeConnectionState = routeEnvironmentRuntime?.connectionState ?? "available";
   const routeThreadKey = routeThreadIdentity(environmentId, threadIdRaw);
@@ -210,11 +211,24 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   const selectedThreadDetailState = useSelectedThreadDetailState();
   useThreadPromptLink(params, routeThreadKey);
   const detailError = selectedThreadDetailState.error;
-  const [errorBeforeConnected, setErrorBeforeConnected] = useState(() =>
-    routeConnectionState === "connected" ? Option.none<string>() : detailError,
-  );
-  if (routeConnectionState !== "connected" && errorBeforeConnected !== detailError) {
-    setErrorBeforeConnected(detailError);
+  const [errorBeforeConnectedState, setErrorBeforeConnectedState] = useState(() => ({
+    routeThreadKey,
+    error: routeConnectionState === "connected" ? Option.none<string>() : detailError,
+  }));
+  const errorBeforeConnected =
+    errorBeforeConnectedState.routeThreadKey === routeThreadKey
+      ? errorBeforeConnectedState.error
+      : routeConnectionState === "connected"
+        ? Option.none<string>()
+        : detailError;
+  if (
+    errorBeforeConnectedState.routeThreadKey !== routeThreadKey ||
+    (routeConnectionState !== "connected" && errorBeforeConnectedState.error !== detailError)
+  ) {
+    setErrorBeforeConnectedState({
+      routeThreadKey,
+      error: routeConnectionState === "connected" ? Option.none<string>() : detailError,
+    });
   }
   const withInspectorHeader = (content: ReactNode) => (
     <>

@@ -104,47 +104,186 @@ function luhn(digits: string): boolean {
   return sum % 10 === 0;
 }
 
-const kept = (groups: (string | undefined)[], keep: number[]) => keep.map((g) => groups[g] ?? "").join("");
+// Exact bounded lowercase UUID, goat[-/] plus eight hex digits, or lowercase-letter
+// prefix plus underscore and 32 hex digits are exempt. An adversary can disguise a
+// card as one of these IDs; this rule protects against accidental exposure only.
+function insideGeneratedId(text: string, start: number, end: number): boolean {
+  const bounded = (a: number, b: number) =>
+    !/[A-Za-z0-9_-]/.test(text.charAt(a - 1)) && !/[A-Za-z0-9_-]/.test(text.charAt(b));
+  for (let at = Math.max(0, end - 36); at <= start; at++) {
+    for (const len of [36, 13]) {
+      if (at + len >= end && at + len <= text.length && bounded(at, at + len) &&
+          /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|goat[-/][0-9a-f]{8})$/.test(text.slice(at, at + len))) return true;
+    }
+  }
+  for (let underscore = Math.max(0, end - 33); underscore <= start; underscore++) {
+    const suffix = text.slice(underscore, underscore + 33);
+    if (underscore + 33 < end || !/^_[0-9a-f]{32}$/.test(suffix)) continue;
+    let at = underscore;
+    while (/[a-z]/.test(text.charAt(at - 1))) at--;
+    if (at < underscore && bounded(at, underscore + 33)) return true;
+  }
+  return false;
+}
 
-function applyRule(text: string, { rule, regex, issuer, notFollowedBy }: CompiledRule): string {
-  return text.replace(regex, (match: string, ...rest: unknown[]) => {
-    // replace() passes (match, ...groups, offset, input[, namedGroups]); offset is the first number.
-    const offsetAt = rest.findIndex((v) => typeof v === "number");
-    const groups = [match, ...(rest.slice(0, offsetAt) as (string | undefined)[])];
-    const offset = rest[offsetAt] as number;
-    const input = rest[offsetAt + 1] as string;
-    // No lookahead in the dialect: a match the rule's notFollowedBy pattern follows is part of
-    // something longer and stays as it is (a sticky test at the match's end, as Rust anchors it).
+type MarkerFormat = { prefix: string; suffix: string };
+type CardSpan = { start: number; end: number; format?: MarkerFormat };
+type CredentialEdit = { start: number; end: number; outputStart: number; outputEnd: number; format: MarkerFormat };
+
+function mergeCardSpan(spans: CardSpan[], span: CardSpan): void {
+  const last = spans[spans.length - 1];
+  if (last && span.start < last.end) {
+    last.end = Math.max(last.end, span.end);
+    if (!last.format && span.format) last.format = span.format;
+  } else {
+    spans.push(span);
+  }
+}
+
+// Each edit replaces a single interval. Map card ranges through those edits, folding
+// partial intersections into the credential's marker and dropping fully covered cards.
+function projectCards(cards: CardSpan[], edits: CredentialEdit[]): CardSpan[] {
+  const projected: CardSpan[] = [];
+  let i = 0;
+  for (const card of cards) {
+    let first = edits[i];
+    while (first && first.end <= card.start) first = edits[++i];
+    const previous = edits[i - 1];
+    const shift = (previous?.outputEnd ?? 0) - (previous?.end ?? 0);
+    if (!first || first.start >= card.end) {
+      mergeCardSpan(projected, { ...card, start: card.start + shift, end: card.end + shift });
+      continue;
+    }
+    if (first.start <= card.start && first.end >= card.end) continue;
+
+    let last = first;
+    for (let next = edits[i + 1]; next && next.start < card.end; next = edits[i + 1]) {
+      last = next;
+      i++;
+    }
+    mergeCardSpan(projected, {
+      start: first.start <= card.start ? first.outputStart : card.start + shift,
+      end: last.outputEnd + Math.max(0, card.end - last.end),
+      format: first.start <= card.start ? first.format : (card.format ?? first.format),
+    });
+  }
+  return projected;
+}
+
+function applyCredentialRule(
+  text: string,
+  cards: CardSpan[],
+  { rule, regex, notFollowedBy }: CompiledRule,
+): { text: string; cards: CardSpan[] } {
+  if (rule.kind === "luhn") return { text, cards };
+
+  const edits: CredentialEdit[] = [];
+  const wrap = rule.wrap ?? "";
+  const format = { prefix: (rule.kind === "regex" ? rule.separator : "") + wrap, suffix: wrap };
+  let out = "";
+  let emitted = 0;
+  for (const match of text.matchAll(regex)) {
+    const end = match.index + match[0].length;
     if (notFollowedBy) {
-      notFollowedBy.lastIndex = offset + match.length;
-      if (notFollowedBy.test(input)) return match;
+      notFollowedBy.lastIndex = end;
+      if (notFollowedBy.test(text)) continue;
     }
-    switch (rule.kind) {
-      case "regex":
-        return kept(groups, rule.keep) + rule.separator + (rule.wrap ?? "") + REPLACEMENT + (rule.wrap ?? "");
-      case "named": {
-        const raw = groups[rule.nameGroup] ?? "";
-        const name = decodeName(raw, rule.decodeName);
-        return secretName.test(name) ? kept(groups, rule.keep) + rule.wrap + REPLACEMENT + rule.wrap : match;
-      }
-      case "luhn": {
-        const digits = (groups[rule.digitsGroup] ?? "").replace(/[^0-9]/g, "");
-        const valid =
-          digits.length >= rule.minDigits &&
-          digits.length <= rule.maxDigits &&
-          (issuer?.test(digits) ?? true) &&
-          luhn(digits);
-        return valid ? kept(groups, rule.keep) + REPLACEMENT : match;
+    if (rule.kind === "named" && !secretName.test(decodeName(match[rule.nameGroup] ?? "", rule.decodeName))) {
+      continue;
+    }
+    // The keep captures cover the contiguous prefix of the match.
+    const start = rule.keep.reduce((offset, group) => offset + (match[group]?.length ?? 0), match.index);
+    out += text.slice(emitted, start);
+    const outputStart = out.length;
+    out += format.prefix + REPLACEMENT + format.suffix;
+    if (cards.length) {
+      edits.push({ start, end, outputStart, outputEnd: out.length, format });
+    }
+    emitted = end;
+  }
+  return {
+    text: emitted || out ? out + text.slice(emitted) : text,
+    cards: edits.length ? projectCards(cards, edits) : cards,
+  };
+}
+
+// Find both card grammars on the original input. Card validation and generated-ID boundaries
+// depend on bytes that a credential rule (or another card) may already cover.
+function findCards(text: string, cardRules: CompiledRule[]): CardSpan[] {
+  let cards: CardSpan[] = [];
+  for (const { rule, regex, issuer, notFollowedBy } of cardRules) {
+    if (rule.kind !== "luhn") continue;
+    const spans: CardSpan[] = [];
+    const prefixed = rule.id === "card-number-alphanumeric-prefix";
+    let search = 0;
+    while (search < text.length) {
+      // The prefix grammar's ^ is relative to each resumed search.
+      const input = prefixed ? text.slice(search) : text;
+      regex.lastIndex = prefixed ? 0 : search;
+      const match = regex.exec(input);
+      if (!match) break;
+      const candidate = match[rule.digitsGroup];
+      if (candidate === undefined) throw new Error("Card rule did not capture its digits group");
+      const start = (prefixed ? search : 0) + match.index + match[0].length - candidate.length;
+      const end = start + candidate.length;
+      const digits = candidate.replace(/[^0-9]/g, "");
+      if (notFollowedBy) notFollowedBy.lastIndex = end;
+      if (!(notFollowedBy?.test(text) ?? false) && !insideGeneratedId(text, start, end) &&
+          digits.length >= rule.minDigits && digits.length <= rule.maxDigits &&
+          (issuer?.test(digits) ?? true) && luhn(digits)) spans.push({ start, end });
+      if (prefixed) {
+        search = end;
+        while (/[0-9]/.test(text.charAt(search)) ||
+          (text[search] === "-" && /[0-9]/.test(text.charAt(search + 1)))) search++;
+      } else {
+        // A bounded match can overlap another valid or exempt candidate.
+        search = start + 1;
       }
     }
-  });
+    cards = mergeCardLists(cards, spans);
+  }
+  return cards;
+}
+
+// Each scanner emits spans in order, so a merge is linear.
+function mergeCardLists(left: CardSpan[], right: CardSpan[]): CardSpan[] {
+  const spans: CardSpan[] = [];
+  let i = 0;
+  let next = left[i];
+  for (const span of right) {
+    while (next && next.start <= span.start) {
+      mergeCardSpan(spans, next);
+      next = left[++i];
+    }
+    mergeCardSpan(spans, span);
+  }
+  for (; next; next = left[++i]) mergeCardSpan(spans, next);
+  return spans;
+}
+
+const cardRules = textRules.filter(({ rule }) => rule.kind === "luhn");
+const credentialRules = textRules.filter(({ rule }) => rule.kind !== "luhn");
+
+function redactWith(text: string, first: CompiledRule[]): string {
+  let state = { text, cards: findCards(text, cardRules) };
+  for (const compiled of first) state = applyCredentialRule(state.text, state.cards, compiled);
+  for (const compiled of credentialRules) state = applyCredentialRule(state.text, state.cards, compiled);
+  if (state.text !== text) {
+    // A credential replacement can expose a new card boundary, e.g. after an AWS key.
+    state.cards = mergeCardLists(state.cards, findCards(state.text, cardRules));
+  }
+  let out = "";
+  let emitted = 0;
+  for (const { start, end, format } of state.cards) {
+    out += state.text.slice(emitted, start) + (format?.prefix ?? "") + REPLACEMENT + (format?.suffix ?? "");
+    emitted = end;
+  }
+  return out + state.text.slice(emitted);
 }
 
 /** Replaces every secret the ruleset recognises in `text` with the replacement marker. */
 export function redactText(text: string): string {
-  let out = text;
-  for (const compiled of textRules) out = applyRule(out, compiled);
-  return out;
+  return redactWith(text, []);
 }
 
 /** The diagnostic profile, then redactText's rules, for diagnostic text (failed-turn and exit reasons, RPC
@@ -153,9 +292,7 @@ export function redactText(text: string): string {
 export function redactDiagnosticText(text: string): string {
   // The profile first: its matches are wider (an sk- key with a "." part), so a base rule never
   // cuts a credential short and leaves its tail behind (review r1).
-  let out = text;
-  for (const compiled of diagnosticRules) out = applyRule(out, compiled);
-  return redactText(out);
+  return redactWith(text, diagnosticRules);
 }
 
 export const REDACTION_REPLACEMENT = REPLACEMENT;

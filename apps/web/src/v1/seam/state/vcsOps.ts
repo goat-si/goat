@@ -1,6 +1,6 @@
 // Leaf VCS client/ref state and Git branch command helpers shared by `state/vcs.ts` and UI seams
 // (keeps `state/vcs.ts` <-> `palette/branchDelete.tsx` acyclic).
-import type { VcsListRefsInput, VcsListRefsResult, VcsRef } from "@goat/contracts";
+import type { EnvironmentId, VcsListRefsInput, VcsListRefsResult, VcsRef } from "@goat/contracts";
 import type {
   GitCheckoutBranchResult,
   GitCreateBranchResult,
@@ -11,6 +11,7 @@ import type { HostClient } from "../../../host/client.ts";
 import { webT } from "../../../i18n/index.ts";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { notifyWorkspaceMutation } from "../goat2/forge/forgePort";
+import { remoteMachineForEnvironment } from "../goat2/newThreadDraft";
 import { timelineHostAtom } from "../goat2/timeline/hostItems";
 
 /** Fallback message when no host client is connected for branch mutations. */
@@ -61,11 +62,18 @@ export function resolveGoat2VcsClient(): HostClient | null {
   return refsClient ?? appAtomRegistry.get(timelineHostAtom);
 }
 
-/** One list_refs read: v1's input, v1's result, or the host's error. */
-export async function listGoat2Refs(input: VcsListRefsInput): Promise<VcsListRefsResult> {
+/** One list_refs read: v1's input (plus target machine when remote), v1's result, or the host's error. */
+export async function listGoat2Refs(
+  input: VcsListRefsInput,
+  environmentId?: EnvironmentId | null,
+): Promise<VcsListRefsResult> {
   const client = resolveGoat2VcsClient();
   if (client === null) throw new Error(GOAT2_REFS_UNAVAILABLE);
-  const answer = await client.listRefs(input as unknown as Parameters<HostClient["listRefs"]>[0]);
+  const machine = environmentId ? remoteMachineForEnvironment(environmentId) : null;
+  const answer = await client.listRefs({
+    ...(input as unknown as Parameters<HostClient["listRefs"]>[0]),
+    ...(machine ? { machine } : {}),
+  });
   if (!answer.ok) throw new Error(answer.error.message);
   return answer.value as unknown as VcsListRefsResult;
 }

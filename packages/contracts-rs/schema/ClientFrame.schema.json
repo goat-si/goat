@@ -5729,6 +5729,10 @@
           "minimum": 1,
           "type": "integer"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Target peer machine; omit (or name this machine) to list refs locally."
+        },
         "query": {
           "description": "Case-insensitive substring of the ref name (v1 `filterBranchesForListQuery`).",
           "maxLength": 256,
@@ -6610,7 +6614,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "Save a file of a workspace (lane P3-F; v1 `projects.writeFile`, `ProjectWriteFileInput`\nproject.ts:542-549). `relativePath` must be inside `cwd` (no absolute path). `contents` is at\nmost [crate::limits::WORKSPACE_FILE_CONTENTS_MAX_BYTES] UTF-8 bytes. With `expectedVersion`\nthe host saves only if the file still has that version, else refuses with\n`changed_on_disk` (or `deleted_on_disk`) and writes nothing. `textFormat` keeps the BOM and\nline endings the file was read with; a `textFormat` the host cannot write back (encoding\n`unsupported`, or `mixed` line endings) is refused with `unsupported_text_format`, as v1.\n`expectedVersion` is at most [crate::limits::WORKSPACE_FILE_VERSION_MAX_BYTES] UTF-8 bytes\n(serde is authoritative; the schema counts code points). Answer: `command_result` with\n`workspaceFileWritten`.\nOn Unix the host walks from `/` to the parent folder without following links and makes\nfolders, stages and publishes relative to it (`openat`/`linkat`/`renameat`), so a folder\nswapped for a link cannot redirect the save. The folder is checked to still be in place just\nbefore and after publishing: if it moved out, a save over a file is undone by an atomic\nexchange (the old bytes return; filesystems that cannot exchange keep the new bytes) and a\nnew file is removed while it is still the host's. Residual on Windows, as v1\n(atomicWorkspaceWrite.ts:284-296 @ 916b5ccc1b2): the staged file is checked, then published\nby name, so a folder swapped for a link in between can move the person's own save elsewhere.",
+      "description": "Save a file of a workspace (lane P3-F; v1 `projects.writeFile`, `ProjectWriteFileInput`\nproject.ts:542-549). The host resolves `threadId` to its workspace; `cwd` does not select\nthe destination. `relativePath` must be inside that workspace (no absolute path). `contents` is at\nmost [crate::limits::WORKSPACE_FILE_CONTENTS_MAX_BYTES] UTF-8 bytes. With `expectedVersion`\nthe host saves only if the file still has that version, else refuses with\n`changed_on_disk` (or `deleted_on_disk`) and writes nothing. `textFormat` keeps the BOM and\nline endings the file was read with; a `textFormat` the host cannot write back (encoding\n`unsupported`, or `mixed` line endings) is refused with `unsupported_text_format`, as v1.\n`expectedVersion` is at most [crate::limits::WORKSPACE_FILE_VERSION_MAX_BYTES] UTF-8 bytes\n(serde is authoritative; the schema counts code points). Answer: `command_result` with\n`workspaceFileWritten`.\nOn Unix the host walks from `/` to the parent folder without following links and makes\nfolders, stages and publishes relative to it (`openat`/`linkat`/`renameat`), so a folder\nswapped for a link cannot redirect the save. The folder is checked to still be in place just\nbefore and after publishing: if it moved out, a save over a file is undone by an atomic\nexchange (the old bytes return; filesystems that cannot exchange keep the new bytes) and a\nnew file is removed while it is still the host's. Residual on Windows, as v1\n(atomicWorkspaceWrite.ts:284-296 @ 916b5ccc1b2): the staged file is checked, then published\nby name, so a folder swapped for a link in between can move the person's own save elsewhere.",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
@@ -6631,7 +6635,8 @@
           "type": "string"
         },
         "machine": {
-          "$ref": "#/$defs/ClosedMachineRef"
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine; omitted for the current host."
         },
         "relativePath": {
           "maxLength": 512,
@@ -6648,7 +6653,8 @@
           "$ref": "#/$defs/WorkspaceTextFormat"
         },
         "threadId": {
-          "$ref": "#/$defs/ThreadId"
+          "$ref": "#/$defs/ThreadId",
+          "description": "Resolve this thread's workspace instead of trusting the supplied cwd."
         },
         "type": {
           "const": "workspace_write_file",
@@ -6660,6 +6666,7 @@
         "reqId",
         "clientRequestId",
         "cwd",
+        "threadId",
         "relativePath",
         "contents"
       ],

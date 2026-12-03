@@ -141,6 +141,19 @@
       "separator": ""
     },
     {
+      "id": "card-number-alphanumeric-prefix",
+      "$comment": "The engines scan both card grammars on the original input and project their merged spans through credential replacements. Scanning after those replacements also preserves new card boundaries they expose.",
+      "kind": "luhn",
+      "pattern": "((?:^|[^A-Za-z0-9])[A-Za-z][A-Za-z0-9]*?[0-9]-)([0-9]{4}(?:[ -][0-9]{4}){3}|[0-9]{4}[ -][0-9]{6}[ -][0-9]{4,5}|[0-9]{13,19})",
+      "flags": "",
+      "keep": [1],
+      "digitsGroup": 2,
+      "minDigits": 13,
+      "maxDigits": 19,
+      "issuerPrefix": "^(?:4|5[1-5]|2[2-7]|3[47]|3[0689]|6[0-9])",
+      "notFollowedBy": "[0-9]|-[0-9]"
+    },
+    {
       "id": "card-number",
       "kind": "luhn",
       "pattern": "(^-|^|[^0-9-]|[^0-9]-)([0-9]{4}(?:[ -][0-9]{4}){3}|[0-9]{4}[ -][0-9]{6}[ -][0-9]{4,5}|[0-9]{13,19})",

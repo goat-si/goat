@@ -470,3 +470,45 @@ describe("threadComposerContext", () => {
     ).toBe("thread_abc-123");
   });
 });
+
+describe("GOAT 2 readable markdown fallback serialization", () => {
+  it("preserves thread and capability references as desktop-compatible Markdown links when inline context records are unsupported", () => {
+    const environmentId = EnvironmentId.make("env-1");
+    const threadRecord = threadComposerContext(
+      { environmentId, threadId: ThreadId.make("thr_42") },
+      "Fix [composer]",
+    );
+    const remoteThreadRecord = {
+      ...threadComposerContext(
+        { environmentId: EnvironmentId.make("env-2"), threadId: ThreadId.make("thr_99") },
+        "Remote build",
+      ),
+      host: "mac-studio",
+    };
+    const browserRecord = {
+      version: 1 as const,
+      kind: "capability" as const,
+      contextId: ComposerContextId.make("capability_browser"),
+      label: "Browser",
+      capability: "browser" as const,
+    };
+    const computerRecord = {
+      version: 1 as const,
+      kind: "capability" as const,
+      contextId: ComposerContextId.make("capability_computer-use"),
+      label: "Computer",
+      capability: "computer-use" as const,
+    };
+    const finderRecord = appCapabilityContextRecord({ id: "com.apple.finder", name: "Finder" });
+    const records = [threadRecord, remoteThreadRecord, browserRecord, computerRecord, finderRecord];
+    const text = records.map(formatComposerContextReference).join(" ");
+    const wire = serializeComposerMessageForServer(text, { version: 1, records }, false);
+    expect(wire.context).toBeUndefined();
+    expect(wire.text).not.toContain("goat-context://");
+    expect(wire.text).toContain("[Thread: Fix composer](thread:thr_42)");
+    expect(wire.text).toContain("[Thread: Remote build](thread:mac-studio:thr_99)");
+    expect(wire.text).toContain("[@Browser](capability:browser)");
+    expect(wire.text).toContain("[@Computer](capability:computer-use)");
+    expect(wire.text).toContain("[@Finder](app:com.apple.finder)");
+  });
+});

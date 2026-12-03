@@ -4800,6 +4800,31 @@ mod shutdown_tests {
         use crate::api::WsHost;
         let dir = tempfile::tempdir().unwrap();
         let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let card: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        ))
+        .unwrap();
+        store
+            .create(
+                &ThreadId::new("t"),
+                goat2_contracts::ThreadCreated {
+                    kind: goat2_contracts::ThreadKind::User,
+                    title: "t".into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine: card.engine,
+                    follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                },
+            )
+            .unwrap();
         let host = Host::open(
             HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
             Arc::new(store),
@@ -4837,7 +4862,7 @@ mod shutdown_tests {
         for i in 0..50 {
             let key = format!("race-{i}");
             let save: goat2_contracts::ClientFrame = serde_json::from_value(serde_json::json!({
-                "type":"workspace_write_file","reqId":"r","clientRequestId":key,"cwd":"/w",
+                "type":"workspace_write_file","reqId":"r","clientRequestId":key,"cwd":"/w","threadId":"t",
                 "relativePath":"a.txt","contents":"x"}))
             .unwrap();
             let (h1, h2) = (host.clone(), host.clone());
@@ -5568,6 +5593,7 @@ mod tool_output_seal_tests {
                         "reqId": format!("r-{key}"),
                         "clientRequestId": key,
                         "cwd": target,
+                        "threadId": tid,
                         "relativePath": "a.txt",
                         "contents": "overwritten\n"
                     }))
@@ -5575,7 +5601,7 @@ mod tool_output_seal_tests {
                 )
                 .await
                 .expect_err("workspace_write_file must refuse when worktree is removed");
-            assert_eq!(write_err.reason, "workspace_path_outside_root");
+            assert_eq!(write_err.reason, "not_available");
         }
 
         // 3. Terminal start is refused.

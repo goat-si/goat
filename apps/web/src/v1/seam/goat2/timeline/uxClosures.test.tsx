@@ -71,7 +71,7 @@ describe("Timeline UX closures", () => {
     const save = (relativePath: string) =>
       projectEnvironment.writeFile.run(appAtomRegistry, {
         environmentId: EnvironmentId.make("goat2-local"),
-        input: { cwd: "/repo", relativePath, contents: "# Plan\n" },
+        input: { threadId: ThreadId.make("thread-1"), cwd: "/repo", relativePath, contents: "# Plan\n" },
       });
     const uninstall = installTimelineHost(fakeClient);
     try {
@@ -81,6 +81,7 @@ describe("Timeline UX closures", () => {
       if (ok._tag === "Success") expect(ok.value.relativePath).toBe("docs/plan#1.md");
       expect(command).toHaveBeenCalledWith({
         type: "workspace_write_file",
+        threadId: "thread-1",
         cwd: "/repo",
         relativePath: "docs/plan#1.md",
         contents: "# Plan\n",

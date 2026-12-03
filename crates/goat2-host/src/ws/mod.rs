@@ -913,9 +913,21 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                         let frame = { let mut spawn_sub = |sub_id: String, handle: JoinHandle<()>, live: Option<Arc<AtomicBool>>| { subs.insert(sub_id,Sub::new(handle,None,live)); };
                             let Some(frame) = crate::terminal::ws::handle(frame, &app.host, &terminal_ctrl_tx, &mut terminal_conn, &mut spawn_sub) else { continue };
                             match crate::files::ws::handle(frame, &app.host, &terminal_ctrl_tx, &mut files_conn, &mut spawn_sub) { Some(frame) => frame, None => continue } };
-                        // list_refs (lane R-REF) is a git read: answered by the vcs_refs module, outside the command lock.
+                        // list_refs (lane R-REF, remote N7) is a git read: answered outside the command lock.
                         let frame = match crate::vcs_refs::take_frame(frame) {
-                            Ok((req_id, request)) => { let tx=tx.clone(); tokio::spawn(async move { send(&tx, crate::vcs_refs::reply(req_id, request).await) }); continue; }
+                            Ok((req_id, machine, request)) => {
+                                let (tx, host) = (tx.clone(), app.host.clone());
+                                tokio::spawn(async move {
+                                    send(
+                                        &tx,
+                                        crate::vcs_refs::reply_for_host(
+                                            &*host, req_id, machine, request,
+                                        )
+                                        .await,
+                                    )
+                                });
+                                continue;
+                            }
                             Err(frame) => frame,
                         };
                         // search_threads (P5-S) is an index read: answered by the search module, outside the command lock.

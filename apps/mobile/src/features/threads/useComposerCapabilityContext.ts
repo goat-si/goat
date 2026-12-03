@@ -4,6 +4,7 @@ import type { EnvironmentId } from "@goat/contracts";
 
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
+import { isUnsupportedHostMethodError } from "./composerTriggerParity";
 
 const NO_ENVIRONMENT = "" as EnvironmentId;
 
@@ -25,9 +26,19 @@ export function useComposerCapabilityContext(input: {
       : null,
   );
   // A failed check is its own state: it must never read as "nothing is wrong".
+  // Unsupported host RPCs (e.g. GOAT 2 phone sessions where computer_use_permissions is desktop-only)
+  // degrade calmly to platform "other" instead of leaking raw method names.
   const computerUse =
     query.error !== null
-      ? { error: query.error }
+      ? isUnsupportedHostMethodError(query.error)
+        ? {
+            enabled: false,
+            status: {
+              platform: "other" as const,
+              running: false,
+            },
+          }
+        : { error: query.error }
       : query.data !== null
         ? { enabled: settings?.enableCua === true, status: query.data }
         : null;

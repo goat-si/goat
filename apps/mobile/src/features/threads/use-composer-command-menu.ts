@@ -6,12 +6,10 @@ import type {
   ProviderInteractionMode,
   RepositoryIdentity,
   ServerProvider,
+  ServerProviderSkill,
   ServerSettings,
 } from "@goat/contracts";
-import {
-  composerThreadSearchEnvironments,
-  matchComposerThreadItems,
-} from "@goat/client-runtime/composerThreadItems";
+import { composerThreadSearchEnvironments } from "@goat/client-runtime/composerThreadItems";
 import {
   composerThreadMayRunUnattended,
   matchComposerAppItems,
@@ -36,21 +34,15 @@ import {
 } from "../../state/use-composer-drafts";
 import { USAGE_LIMITS_COMMAND } from "@goat/shared/usageLimits";
 import {
-  detectComposerTrigger,
-  replaceTextRange,
   serializeComposerFileLink,
   type ComposerTrigger,
 } from "@goat/shared/composerTrigger";
-import {
-  insertRankedSearchResult,
-  normalizeSearchQuery,
-  scoreQueryMatch,
-} from "@goat/shared/searchRanking";
 import {
   dedupeProviderSkillsByName,
   getProviderSkillsForSlashMenu,
   getProviderSlashCommandsForSlashMenu,
   isProviderSkillUserInvocable,
+  resolveProviderSkillSourceKind,
   resolveProviderSkillsForCwd,
   resolveProviderSlashCommandsForCwd,
   withBuiltInProviderSkills,
@@ -70,7 +62,19 @@ import {
   useThreadSearch,
 } from "../../state/queries";
 import type { ComposerCommandItem } from "./ComposerCommandPopover";
-import { scoreSlashSkillQuery } from "./composerSlashSkillSearch";
+import {
+  detectMobileComposerTrigger,
+  isSameMobileTrigger,
+  MIN_MODEL_MENTION_QUERY_LENGTH,
+  MOBILE_BARE_AT_CATEGORIES,
+  parseMobileMentionQuery,
+  rankMobileUnifiedMentions,
+  replaceTriggerRangeCleanly,
+  scoreMobileCandidateText,
+  scoreMobileSlashCommand,
+  shouldFetchMobileComputerUseTargets,
+  type MobileMentionCandidate,
+} from "./composerTriggerParity";
 import { useComposerCapabilityContext } from "./useComposerCapabilityContext";
 import { buildComposerModelItems } from "./composerModelMentions";
 import { formatComposerModelMention } from "@goat/client-runtime/composer-model-mentions";
@@ -79,6 +83,13 @@ import type { ModelOption } from "../../lib/modelOptions";
 const idleWorkspaceSnapshotRefreshAtom: Atom.Atom<unknown> = Atom.make<void>(undefined).pipe(
   Atom.withLabel("mobile:provider-workspace-snapshot-refresh:idle"),
 );
+
+const SKILL_QUERY_LEADING_PATTERN = /^\p{Sc}+/u;
+
+const CAPABILITY_ALIASES: Readonly<Record<string, ReadonlyArray<string>>> = {
+  browser: ["browser", "web", "preview"],
+  "computer-use": ["computer", "computer-use", "computer use", "desktop", "cua", "screen", "apps"],
+};
 
 function composerSelectionAtEnd(draftMessage: string): ComposerEditorSelection {
   return { start: draftMessage.length, end: draftMessage.length };
@@ -100,6 +111,28 @@ export function resolveComposerMenuSelection(input: {
   return { start: Math.min(input.local.start, length), end: Math.min(input.local.end, length) };
 }
 
+function skillSearchFields(skill: ServerProviderSkill) {
+  const displayName = skill.displayName?.trim() || skill.name;
+  const aliases: string[] = [];
+  if (skill.name !== displayName) aliases.push(skill.name);
+  if (skill.name.startsWith("goat:")) aliases.push(skill.name.slice("goat:".length));
+  const secondary: Array<{ readonly text: string; readonly weight: number }> = [];
+  if (skill.shortDescription?.trim()) {
+    secondary.push({ text: skill.shortDescription.trim(), weight: 0.6 });
+  }
+  if (skill.description?.trim()) {
+    secondary.push({ text: skill.description.trim(), weight: 0.55 });
+  }
+  return { primary: displayName, aliases, secondary };
+}
+
+function skillEmptySection(skill: ServerProviderSkill): string {
+  const kind = resolveProviderSkillSourceKind(skill);
+  if (kind === "goat") return "Global skills";
+  if (kind === "builtin") return "Built-in skills";
+  return "Provider skills";
+}
+
 export function buildComposerSlashCommandItems(input: {
   readonly query: string;
   readonly atMessageStart: boolean;
@@ -116,82 +149,124 @@ export function buildComposerSlashCommandItems(input: {
     "driver" | "slashCommands" | "showInteractionModeToggle"
   > | null;
 }): ComposerCommandItem[] {
-  const query = input.query.toLowerCase();
+  const query = input.query.replace(/^\/+/, "").toLowerCase();
   const allowInteractionMode =
     input.allowInteractionMode && input.selectedProviderStatus?.showInteractionModeToggle !== false;
-  const builtIn = [
-    {
+  const builtInCandidates: Array<{
+    readonly item: ComposerCommandItem;
+    readonly name: string;
+    readonly description: string;
+  }> = [];
+
+  builtInCandidates.push({
+    name: "model",
+    description: "Switch model",
+    item: {
       id: "cmd:model",
       type: "slash-command",
       command: "model",
       label: "/model",
       description: "Switch model",
     },
-    {
-      id: "cmd:plan",
-      type: "slash-command",
-      command: "plan",
-      label: "/plan",
-      description: "Switch to plan mode",
-    },
-    {
-      id: "cmd:default",
-      type: "slash-command",
-      command: "default",
-      label: "/default",
-      description: "Switch to default mode",
-    },
-  ] satisfies ComposerCommandItem[];
-  const items: ComposerCommandItem[] = builtIn.filter(
-    (item) => item.command.includes(query) && (item.command === "model" || allowInteractionMode),
-  );
+  });
+  if (allowInteractionMode) {
+    builtInCandidates.push(
+      {
+        name: "plan",
+        description: "Switch to plan mode",
+        item: {
+          id: "cmd:plan",
+          type: "slash-command",
+          command: "plan",
+          label: "/plan",
+          description: "Switch to plan mode",
+        },
+      },
+      {
+        name: "default",
+        description: "Switch to default mode",
+        item: {
+          id: "cmd:default",
+          type: "slash-command",
+          command: "default",
+          label: "/default",
+          description: "Switch to default mode",
+        },
+      },
+    );
+  }
 
   // Providers expand commands only at the start of a message. GOAT commands
   // change local state and do not have this restriction.
-  if (!input.atMessageStart) return items;
-  if (input.offersSideChat) {
-    for (const command of ["side", "btw"] as const) {
-      if (command.includes(query))
-        items.push({
-          id: `cmd:${command}`,
-          type: "slash-command",
-          command,
-          label: `/${command}`,
-          description: command === "side" ? "Ask a side question" : "Same as /side",
+  if (input.atMessageStart) {
+    if (input.offersSideChat) {
+      for (const command of ["side", "btw"] as const) {
+        const description = command === "side" ? "Ask a side question" : "Same as /side";
+        builtInCandidates.push({
+          name: command,
+          description,
+          item: {
+            id: `cmd:${command}`,
+            type: "slash-command",
+            command,
+            label: `/${command}`,
+            description,
+          },
         });
+      }
+    }
+    if (input.offersFork) {
+      builtInCandidates.push({
+        name: "fork",
+        description: "Fork this thread",
+        item: {
+          id: "cmd:fork",
+          type: "slash-command",
+          command: "fork",
+          label: "/fork",
+          description: "Fork this thread",
+        },
+      });
+    }
+    for (const command of input.selectedProviderStatus?.slashCommands ?? []) {
+      if (command.name === "compact" && !input.hasCompactableConversation) continue;
+      if (command.name === "fork" && input.reservesFork) continue;
+      if (command.name === USAGE_LIMITS_COMMAND.name && input.offersUsageLimits && !input.hasThread) {
+        continue;
+      }
+      if (
+        !input.hasThread &&
+        input.selectedProviderStatus?.driver === "codex" &&
+        command.name === "feedback"
+      ) {
+        continue;
+      }
+      const description = command.description ?? "";
+      builtInCandidates.push({
+        name: command.name,
+        description,
+        item: {
+          id: `pcmd:${command.name}`,
+          type: "provider-slash-command",
+          command,
+          label: `/${command.name}`,
+          description,
+        },
+      });
     }
   }
-  if (input.offersFork && "fork".includes(query))
-    items.push({
-      id: "cmd:fork",
-      type: "slash-command",
-      command: "fork",
-      label: "/fork",
-      description: "Fork this thread",
-    });
-  for (const command of input.selectedProviderStatus?.slashCommands ?? []) {
-    if (!command.name.toLowerCase().includes(query)) continue;
-    if (command.name === "compact" && !input.hasCompactableConversation) continue;
-    if (command.name === "fork" && input.reservesFork) continue;
-    if (command.name === USAGE_LIMITS_COMMAND.name && input.offersUsageLimits && !input.hasThread) {
-      continue;
-    }
-    if (
-      !input.hasThread &&
-      input.selectedProviderStatus?.driver === "codex" &&
-      command.name === "feedback"
-    ) {
-      continue;
-    }
-    items.push({
-      id: `pcmd:${command.name}`,
-      type: "provider-slash-command",
-      command,
-      label: `/${command.name}`,
-      description: command.description ?? "",
-    });
+
+  if (!query) {
+    return builtInCandidates.map((entry) => entry.item);
   }
-  return items;
+
+  return builtInCandidates
+    .flatMap((entry, index) => {
+      const score = scoreMobileSlashCommand(entry.name, entry.description, query);
+      return score === null ? [] : [{ item: entry.item, score, index }];
+    })
+    .sort((left, right) => right.score - left.score || left.index - right.index)
+    .map((entry) => entry.item);
 }
 
 export function resolveComposerCommandSelection(input: {
@@ -207,9 +282,21 @@ export function resolveComposerCommandSelection(input: {
   readonly fork?: true;
 } {
   const { draftMessage, trigger, item } = input;
+  if (item.type === "category") {
+    return {
+      ...replaceTriggerRangeCleanly(draftMessage, trigger.rangeStart, trigger.rangeEnd, item.prefix, {
+        appendSpace: false,
+        swallowTrailingSpace: false,
+      }),
+      interactionMode: null,
+    };
+  }
   if (item.type === "slash-command" && item.command === "fork") {
     return {
-      ...replaceTextRange(draftMessage, trigger.rangeStart, trigger.rangeEnd, ""),
+      ...replaceTriggerRangeCleanly(draftMessage, trigger.rangeStart, trigger.rangeEnd, "", {
+        appendSpace: false,
+        swallowTrailingSpace: true,
+      }),
       interactionMode: null,
       fork: true,
     };
@@ -220,25 +307,33 @@ export function resolveComposerCommandSelection(input: {
     (item.command === "plan" || item.command === "default")
   ) {
     return {
-      ...replaceTextRange(draftMessage, trigger.rangeStart, trigger.rangeEnd, ""),
+      ...replaceTriggerRangeCleanly(draftMessage, trigger.rangeStart, trigger.rangeEnd, "", {
+        appendSpace: false,
+        swallowTrailingSpace: true,
+      }),
       interactionMode: item.command,
     };
   }
 
-  let replacement = "";
+  let insertion = "";
   if (item.type === "path") {
-    replacement = `${serializeComposerFileLink(item.path)} `;
+    insertion = serializeComposerFileLink(item.path);
   } else if (item.type === "skill") {
-    replacement = `$${item.skill.name} `;
+    insertion = `$${item.skill.name}`;
   } else if (item.type === "slash-command") {
-    replacement = `/${item.command} `;
+    insertion = `/${item.command}`;
   } else if (item.type === "provider-slash-command") {
-    replacement = `/${item.command.name} `;
+    insertion = `/${item.command.name}`;
   } else if (item.type === "model") {
-    replacement = `${formatComposerModelMention(item.option.selection.instanceId, item.option.selection.model)} `;
+    insertion = formatComposerModelMention(
+      item.option.selection.instanceId,
+      item.option.selection.model,
+    );
   }
   return {
-    ...replaceTextRange(draftMessage, trigger.rangeStart, trigger.rangeEnd, replacement),
+    ...replaceTriggerRangeCleanly(draftMessage, trigger.rangeStart, trigger.rangeEnd, insertion, {
+      appendSpace: true,
+    }),
     interactionMode: null,
   };
 }
@@ -325,6 +420,11 @@ export function useComposerCommandMenu({
     ownerKey,
     ...composerSelectionAtEnd(draftMessage),
   }));
+  const [dismissedTrigger, setDismissedTrigger] = useState<{
+    readonly ownerKey: string | null;
+    readonly kind: ComposerTrigger["kind"];
+    readonly rangeStart: number;
+  } | null>(null);
   // Thread mentions rank by recency as of when the composer mounted.
   const [now] = useState(() => Date.now());
   const insertedSelection = useComposerDraftSelection(ownerKey, draftMessage);
@@ -365,41 +465,85 @@ export function useComposerCommandMenu({
     setSelection(nextSelection);
   };
 
-  const trigger = (() => {
+  const rawTrigger = (() => {
     if (!enabled || selection.start !== selection.end) {
       return null;
     }
-    return detectComposerTrigger(draftMessage, selection.end);
+    return detectMobileComposerTrigger(draftMessage, selection.end);
   })();
+
+  const isDismissed =
+    dismissedTrigger !== null &&
+    dismissedTrigger.ownerKey === ownerKey &&
+    isSameMobileTrigger(dismissedTrigger, rawTrigger);
+  const trigger = isDismissed ? null : rawTrigger;
+
+  useEffect(() => {
+    if (
+      dismissedTrigger !== null &&
+      (dismissedTrigger.ownerKey !== ownerKey ||
+        !isSameMobileTrigger(dismissedTrigger, rawTrigger))
+    ) {
+      setDismissedTrigger(null);
+    }
+  }, [dismissedTrigger, ownerKey, rawTrigger]);
+
+  const dismiss = () => {
+    if (rawTrigger) {
+      setDismissedTrigger({
+        ownerKey,
+        kind: rawTrigger.kind,
+        rangeStart: rawTrigger.rangeStart,
+      });
+    }
+  };
+
+  const parsedMention = trigger?.kind === "path" ? parseMobileMentionQuery(trigger.query) : null;
+  const isBareAt =
+    parsedMention !== null &&
+    parsedMention.prefix === null &&
+    parsedMention.query.trim().length === 0;
+  const shouldSearchFiles =
+    parsedMention !== null &&
+    !isBareAt &&
+    (parsedMention.prefix === null || parsedMention.prefix === "file");
+  const shouldSearchThreads =
+    parsedMention !== null &&
+    !isBareAt &&
+    (parsedMention.prefix === null || parsedMention.prefix === "thread");
+  const shouldFetchApps =
+    trigger?.kind === "path" && shouldFetchMobileComputerUseTargets(trigger.query);
+
   const currentShell = threadShells.find((shell) => shell.id === currentThreadId);
   const verifiedThreadHosts = useThreadContextHosts(environmentId);
   const capabilityContext = useComposerCapabilityContext({
     environmentId,
-    active: trigger?.kind === "path",
+    active:
+      trigger?.kind === "path" &&
+      (parsedMention?.prefix === null ||
+        parsedMention?.prefix === "capability" ||
+        parsedMention?.prefix === "app"),
     turn: {
       interactionMode: thread?.interactionMode ?? "default",
       providerDrivers: selectedProviderStatus === null ? [] : [selectedProviderStatus.driver],
       mayRunUnattended: composerThreadMayRunUnattended(currentThreadId, currentShell?.source),
     },
   });
-  // The host's running apps for `@Finder` entries, asked for only while the @ list is open.
+  // Bare `@` never fetches CUA apps (matches desktop `shouldFetchComputerUseTargets`).
   const computerUseApps = useEnvironmentQuery(
-    trigger?.kind === "path" && environmentId !== null
+    shouldFetchApps && environmentId !== null
       ? serverEnvironment.computerUseApps({ environmentId, input: {} })
       : null,
   ).data?.apps;
   const pathSearch = useComposerPathSearch({
     environmentId,
-    cwd: trigger?.kind === "path" ? projectCwd : null,
-    query: trigger?.kind === "path" ? trigger.query : null,
+    cwd: shouldSearchFiles ? projectCwd : null,
+    query: shouldSearchFiles ? (parsedMention?.query ?? null) : null,
   });
   // Older settled threads may be missing from the shells on any reachable host.
   const threadSearch = useThreadSearch(
-    composerThreadSearchEnvironments(
-      trigger?.kind === "path" ? environmentId : null,
-      verifiedThreadHosts,
-    ),
-    trigger?.kind === "path" ? trigger.query : "",
+    composerThreadSearchEnvironments(shouldSearchThreads ? environmentId : null, verifiedThreadHosts),
+    shouldSearchThreads ? (parsedMention?.query ?? "") : "",
     { titlesOnly: true },
   );
   const pullRequestSearch = useComposerPullRequestSearch({
@@ -418,6 +562,7 @@ export function useComposerCommandMenu({
       return pullRequestSearch.entries.map((entry) => ({
         id: `pr:${entry.projectId}:${threadPullRequestKeyOf(entry)}`,
         type: "pull-request",
+        section: "Pull requests",
         pullRequest: {
           number: entry.number,
           title: entry.title,
@@ -437,7 +582,7 @@ export function useComposerCommandMenu({
     }
 
     if (trigger.kind === "slash-command") {
-      const q = trigger.query.toLowerCase();
+      const q = trigger.query.replace(/^\/+/, "").toLowerCase();
       const visibleSkills = getProviderSkillsForSlashMenu(skills, true);
       const commandItems = buildComposerSlashCommandItems({
         query: q,
@@ -464,134 +609,251 @@ export function useComposerCommandMenu({
           : null,
       });
 
-      const skillItems = visibleSkills
-        .flatMap((skill) => {
-          const score = scoreSlashSkillQuery(skill, q);
-          return score === null ? [] : [{ skill, score }];
-        })
-        .sort((left, right) => left.score - right.score)
-        .map(({ skill }) => ({
-          id: `skill:${skill.name}`,
-          type: "skill" as const,
-          skill,
-          label: `skill:${skill.name}`,
-          description: skill.shortDescription ?? skill.description ?? "",
-        }));
+      const skillQuery =
+        q === "skill" ? "" : q.startsWith("skill:") ? q.slice("skill:".length) : q;
 
-      return [...commandItems, ...skillItems];
+      const toSlashSkillItem = (skill: ServerProviderSkill): ComposerCommandItem => ({
+        id: `skill:${skill.name}`,
+        type: "skill",
+        section: "Skills",
+        skill,
+        label: `/skill:${skill.name}`,
+        description: skill.shortDescription ?? skill.description ?? "",
+      });
+
+      const matchedSkills =
+        skillQuery.length === 0
+          ? visibleSkills.map(toSlashSkillItem)
+          : visibleSkills
+              .flatMap((skill) => {
+                const score = scoreMobileCandidateText(skillQuery, skillSearchFields(skill));
+                return score === null ? [] : [{ skill, score }];
+              })
+              .sort(
+                (left, right) =>
+                  right.score - left.score || left.skill.name.localeCompare(right.skill.name),
+              )
+              .map(({ skill }) => toSlashSkillItem(skill));
+
+      // Typing a prefix of "skill" (e.g. `/sk`) also surfaces all visible skills (desktop parity).
+      if (
+        q.length > 0 &&
+        q !== "skill" &&
+        !q.startsWith("skill:") &&
+        "skill".startsWith(q)
+      ) {
+        const matchedIds = new Set(matchedSkills.map((item) => item.id));
+        const extraSkills = visibleSkills
+          .map(toSlashSkillItem)
+          .filter((item) => !matchedIds.has(item.id));
+        return [...commandItems, ...matchedSkills, ...extraSkills];
+      }
+
+      return [...commandItems, ...matchedSkills];
     }
 
     if (trigger.kind === "skill") {
       const enabledSkills = dedupeProviderSkillsByName(skills.filter(isProviderSkillUserInvocable));
-      const normalizedQuery = normalizeSearchQuery(trigger.query, {
-        trimLeadingPattern: /^\p{Sc}+/u,
-      });
+      const trimmed = trigger.query.replace(SKILL_QUERY_LEADING_PATTERN, "").trim();
 
-      if (!normalizedQuery) {
-        return enabledSkills.slice(0, 20).map((skill) => ({
+      if (!trimmed) {
+        const groups = new Map<string, ServerProviderSkill[]>();
+        const sectionOrder = ["Global skills", "Provider skills", "Built-in skills"];
+        for (const skill of enabledSkills) {
+          const section = skillEmptySection(skill);
+          const list = groups.get(section) ?? [];
+          list.push(skill);
+          groups.set(section, list);
+        }
+        const out: ComposerCommandItem[] = [];
+        for (const section of sectionOrder) {
+          for (const skill of groups.get(section) ?? []) {
+            if (out.length >= 20) break;
+            out.push({
+              id: `skill:${skill.name}`,
+              type: "skill",
+              section,
+              skill,
+              label: skill.displayName ?? skill.name,
+              description: skill.shortDescription ?? skill.description ?? "",
+            });
+          }
+        }
+        return out;
+      }
+
+      return enabledSkills
+        .flatMap((skill) => {
+          const score = scoreMobileCandidateText(
+            trimmed,
+            skillSearchFields(skill),
+            SKILL_QUERY_LEADING_PATTERN,
+          );
+          return score === null ? [] : [{ skill, score }];
+        })
+        .sort(
+          (left, right) =>
+            right.score - left.score ||
+            (left.skill.displayName ?? left.skill.name).localeCompare(
+              right.skill.displayName ?? right.skill.name,
+            ),
+        )
+        .slice(0, 20)
+        .map(({ skill }) => ({
           id: `skill:${skill.name}`,
           type: "skill" as const,
+          section: "Skills",
           skill,
           label: skill.displayName ?? skill.name,
           description: skill.shortDescription ?? skill.description ?? "",
         }));
+    }
+
+    if (trigger.kind === "path" && parsedMention !== null) {
+      if (isBareAt) {
+        const capabilities = matchComposerCapabilityItems("", capabilityContext).map((item) => ({
+          ...item,
+          section: "Capabilities",
+        }));
+        return [...capabilities, ...MOBILE_BARE_AT_CATEGORIES];
       }
 
-      const ranked: Array<{
-        item: (typeof enabledSkills)[number];
-        score: number;
-        tieBreaker: string;
-      }> = [];
-      for (const skill of enabledSkills) {
-        const displayLabel = (skill.displayName ?? skill.name).toLowerCase();
-        const scores = [
-          scoreQueryMatch({
-            value: skill.name.toLowerCase(),
-            query: normalizedQuery,
-            exactBase: 0,
-            prefixBase: 2,
-            boundaryBase: 4,
-            includesBase: 6,
-            fuzzyBase: 100,
-            boundaryMarkers: ["-", "_", "/"],
-          }),
-          scoreQueryMatch({
-            value: displayLabel,
-            query: normalizedQuery,
-            exactBase: 1,
-            prefixBase: 3,
-            boundaryBase: 5,
-            includesBase: 7,
-            fuzzyBase: 110,
-          }),
-          scoreQueryMatch({
-            value: skill.shortDescription?.toLowerCase() ?? "",
-            query: normalizedQuery,
-            exactBase: 20,
-            prefixBase: 22,
-            boundaryBase: 24,
-            includesBase: 26,
-          }),
-          scoreQueryMatch({
-            value: skill.description?.toLowerCase() ?? "",
-            query: normalizedQuery,
-            exactBase: 30,
-            prefixBase: 32,
-            boundaryBase: 34,
-            includesBase: 36,
-          }),
-        ].filter((score): score is number => score !== null);
+      const candidates: MobileMentionCandidate<ComposerCommandItem>[] = [];
 
-        if (scores.length > 0) {
-          insertRankedSearchResult(
-            ranked,
-            {
-              item: skill,
-              score: Math.min(...scores),
-              tieBreaker: `${displayLabel}\u0000${skill.name}`,
+      // 1. Capabilities (@Browser, @Computer)
+      for (const cap of matchComposerCapabilityItems("", capabilityContext)) {
+        candidates.push({
+          kind: "capability",
+          item: cap,
+          fields: {
+            primary: cap.label,
+            aliases: CAPABILITY_ALIASES[cap.capability] ?? [],
+            secondary: [{ text: cap.description, weight: 0.6 }],
+          },
+          sortKey: cap.label,
+        });
+      }
+
+      // 2. Skills (unified @ includes skills, inserting `$skillName ` on pick)
+      for (const skill of dedupeProviderSkillsByName(skills.filter(isProviderSkillUserInvocable))) {
+        const displayName = skill.displayName ?? skill.name;
+        candidates.push({
+          kind: "skill",
+          item: {
+            id: `skill:${skill.name}`,
+            type: "skill",
+            skill,
+            label: displayName,
+            description: skill.shortDescription ?? skill.description ?? "",
+          },
+          fields: skillSearchFields(skill),
+          sortKey: displayName,
+        });
+      }
+
+      // 3. Running apps (computer use targets)
+      for (const appItem of matchComposerAppItems("", capabilityContext, computerUseApps ?? [])) {
+        candidates.push({
+          kind: "app",
+          item: appItem,
+          fields: {
+            primary: appItem.label,
+            aliases: appItem.app ? [appItem.app.id] : [],
+            secondary: [{ text: appItem.description, weight: 0.5 }],
+          },
+          sortKey: appItem.label,
+        });
+      }
+
+      // 4. Threads (supports multi-token queries & empty `@thread:` listing)
+      if (environmentId) {
+        for (const shell of threadShells) {
+          if (
+            shell.environmentId !== environmentId &&
+            !verifiedThreadHosts.has(shell.environmentId)
+          ) {
+            continue;
+          }
+          if (shell.environmentId === environmentId && shell.id === currentThreadId) continue;
+          if (shell.archivedAt !== null) continue;
+          if (shell.lineage.relationshipToParent === "subagent") continue;
+          const title = shell.title.trim() || String(shell.id);
+          const updatedMs = Date.parse(shell.updatedAt);
+          const threadItem: ComposerCommandItem = {
+            id: `thread:${shell.environmentId}:${shell.id}`,
+            type: "thread",
+            thread: { environmentId: shell.environmentId, threadId: shell.id },
+            label: title,
+            description:
+              shell.environmentId === environmentId
+                ? "Thread"
+                : `Thread · ${verifiedThreadHosts.get(shell.environmentId)}`,
+          };
+          candidates.push({
+            kind: "thread",
+            item: threadItem,
+            fields: {
+              primary: title,
+              secondary: [{ text: String(shell.id), weight: 0.5 }],
             },
-            20,
-          );
+            sortKey: title,
+            ...(Number.isFinite(updatedMs) ? { recencyMs: updatedMs } : {}),
+          });
         }
       }
 
-      return ranked.map(({ item: skill }) => ({
-        id: `skill:${skill.name}`,
-        type: "skill" as const,
-        skill,
-        label: skill.displayName ?? skill.name,
-        description: skill.shortDescription ?? skill.description ?? "",
-      }));
-    }
+      // 5. Workspace files & folders
+      for (const entry of pathSearch.entries) {
+        const parts = entry.path.normalize("NFC").split("/");
+        const label = parts[parts.length - 1] ?? entry.path;
+        const description = parts.length > 1 ? parts.slice(0, -1).join("/") : "";
+        const pathItem: ComposerCommandItem = {
+          id: `path:${entry.path}`,
+          type: "path",
+          path: entry.path,
+          kind: entry.kind,
+          label,
+          description,
+        };
+        candidates.push({
+          kind: "file",
+          item: pathItem,
+          fields: {
+            primary: label,
+            secondary: [{ text: entry.path, weight: 0.5 }],
+          },
+          sortKey: entry.path,
+        });
+      }
 
-    if (trigger.kind === "path") {
-      const threadItems = environmentId
-        ? matchComposerThreadItems({
-            shells: threadShells,
-            environmentId,
-            excludeThreadId: currentThreadId,
-            query: trigger.query,
-            now,
-            sshHostsByEnvironment: verifiedThreadHosts,
-          })
-        : [];
-      return [
-        ...matchComposerCapabilityItems(trigger.query, capabilityContext),
-        ...matchComposerAppItems(trigger.query, capabilityContext, computerUseApps ?? []),
-        ...threadItems,
-        ...pathSearch.entries.map((entry) => {
-          const parts = entry.path.normalize("NFC").split("/");
-          return {
-            id: `path:${entry.path}`,
-            type: "path" as const,
-            path: entry.path,
-            kind: entry.kind,
-            label: parts[parts.length - 1] ?? entry.path,
-            description: parts.length > 1 ? parts.slice(0, -1).join("/") : "",
-          };
-        }),
-        ...buildComposerModelItems(modelOptions, trigger.query, modelProviders),
-      ];
+      // 6. Models (only for unprefixed queries with >= 2 chars, matching desktop)
+      if (
+        parsedMention.prefix === null &&
+        parsedMention.query.trim().length >= MIN_MODEL_MENTION_QUERY_LENGTH
+      ) {
+        for (const modelItem of buildComposerModelItems(
+          modelOptions,
+          parsedMention.query,
+          modelProviders,
+        )) {
+          candidates.push({
+            kind: "model",
+            item: modelItem,
+            fields: {
+              primary: modelItem.label,
+              aliases: [modelItem.option.selection.model],
+              secondary: [{ text: modelItem.description, weight: 0.55 }],
+            },
+            sortKey: modelItem.label,
+          });
+        }
+      }
+
+      return rankMobileUnifiedMentions({
+        parsed: parsedMention,
+        candidates,
+        now,
+      }).map(({ section, item }) => ({ ...item, section }));
     }
 
     return [];
@@ -599,6 +861,18 @@ export function useComposerCommandMenu({
 
   const onSelect = (item: ComposerCommandItem) => {
     if (!trigger) return;
+    if (item.type === "category") {
+      const result = replaceTriggerRangeCleanly(
+        draftMessage,
+        trigger.rangeStart,
+        trigger.rangeEnd,
+        item.prefix,
+        { appendSpace: false, swallowTrailingSpace: false },
+      );
+      setSelection({ start: result.cursor, end: result.cursor });
+      onChangeDraftMessage(result.text);
+      return;
+    }
     if (item.type === "capability") {
       if (!ownerKey || trigger.kind !== "path") return;
       const { availability } = item;
@@ -627,11 +901,12 @@ export function useComposerCommandMenu({
         Dialog.alert("Too many context items", "Remove some context from the draft and try again.");
         return;
       }
-      const result = replaceTextRange(
+      const result = replaceTriggerRangeCleanly(
         draftMessage,
         trigger.rangeStart,
         trigger.rangeEnd,
-        `${formatComposerContextReference(record)} `,
+        formatComposerContextReference(record),
+        { appendSpace: true },
       );
       onChangeDraftMessage(result.text);
       if (!alreadyAttached)
@@ -662,11 +937,12 @@ export function useComposerCommandMenu({
         Dialog.alert("Too many context items", "Remove some context from the draft and try again.");
         return;
       }
-      const result = replaceTextRange(
+      const result = replaceTriggerRangeCleanly(
         draftMessage,
         trigger.rangeStart,
         trigger.rangeEnd,
-        `${formatComposerContextReference(record)} `,
+        formatComposerContextReference(record),
+        { appendSpace: true },
       );
       onChangeDraftMessage(result.text);
       if (!alreadyAttached) {
@@ -694,11 +970,12 @@ export function useComposerCommandMenu({
         Dialog.alert("Too many context items", "Remove some context from the draft and try again.");
         return;
       }
-      const result = replaceTextRange(
+      const result = replaceTriggerRangeCleanly(
         draftMessage,
         trigger.rangeStart,
         trigger.rangeEnd,
-        `${formatComposerContextReference(record)} `,
+        formatComposerContextReference(record),
+        { appendSpace: true },
       );
       onChangeDraftMessage(result.text);
       const draft = getComposerDraftSnapshot(ownerKey);
@@ -717,7 +994,13 @@ export function useComposerCommandMenu({
           ? onUsageLimits
           : undefined;
     if (builtInAction) {
-      const cleared = replaceTextRange(draftMessage, trigger.rangeStart, trigger.rangeEnd, "");
+      const cleared = replaceTriggerRangeCleanly(
+        draftMessage,
+        trigger.rangeStart,
+        trigger.rangeEnd,
+        "",
+        { appendSpace: false, swallowTrailingSpace: true },
+      );
       setSelection({ start: cleared.cursor, end: cleared.cursor });
       onChangeDraftMessage(cleared.text);
       builtInAction();
@@ -740,6 +1023,8 @@ export function useComposerCommandMenu({
     if (result.fork) onFork?.();
   };
 
+  const fileSearchError = shouldSearchFiles ? pathSearch.error : null;
+
   return {
     selection,
     onSelectionChange,
@@ -747,15 +1032,26 @@ export function useComposerCommandMenu({
     items,
     skills,
     isLoading:
-      trigger?.kind === "pull-request" ? pullRequestSearch.isPending : pathSearch.isPending,
+      trigger?.kind === "pull-request"
+        ? pullRequestSearch.isPending
+        : trigger?.kind === "path"
+          ? (shouldSearchFiles && pathSearch.isPending) ||
+            (shouldSearchThreads && threadSearch.isPending)
+          : false,
     error:
       trigger?.kind === "pull-request"
         ? pullRequestProjectId === null || pullRequestRepository === null
           ? "Pull requests are unavailable for this project."
           : pullRequestSearch.error
-        : trigger?.kind === "path" && threadSearch.failed
-          ? "Couldn't search threads."
+        : trigger?.kind === "path"
+          ? fileSearchError
+            ? fileSearchError
+            : shouldSearchThreads && threadSearch.failed
+              ? "Couldn't search threads."
+              : null
           : null,
     onSelect,
+    dismiss,
+    onRetrySearch: fileSearchError ? pathSearch.refresh : undefined,
   };
 }

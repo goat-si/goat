@@ -7,7 +7,9 @@ import type { StorageCleanupReport, StorageCleanupSettingsPatch } from "./wire.t
 import type { ProjectCloneSnapshot, SourceControlCloneProtocol } from "@goat2/contracts-rs";
 import { goat2PerfHook } from "./perfHook.ts";
 import { apply, botRows, clearEndedThreadTransient, presentFenced, dropToolOutput, emptyState, emptyThread, isEndedCardStatus, isToolOutputFrame, type HostState, type ThreadView } from "./store.ts";
-import { Outbox, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
+import { Outbox, type OutboxEntry, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
+import { hasRemoteThreadContextRecord, remoteThreadContextUnsupportedError } from "./remoteThreadContextCapability.ts";
+import { getWebLocale } from "../i18n/index.ts";
 import { recordCardsReset, recordSendTrace, sendTraceDigest } from "./sendTrace.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
@@ -363,6 +365,7 @@ export class HostClient {
   private usagePending = new Map<string, { resolve: (snapshot: UsageLedgerSnapshot | null) => void; timer: ReturnType<typeof setTimeout> }>();
   private readonly hostStatusFeed = new HostStatusFeed((frame) => this.send(frame), () => "host-status-" + (++this.subCounter));
   private workspaceFilesThreadScope = false;
+  private remoteThreadContextSupported: boolean | null = null;
   private readonly hostCapability = new HostCapabilityFeed(this.hostStatusFeed);
   /** In-flight forward-compatible read reqIds settled immediately if an older host replies with unscoped `bad_frame`. */
   private readonly forwardReadReqIds = new Set<string>();
@@ -466,8 +469,17 @@ export class HostClient {
       this.outboxSending = sending;
       this.set({ outbox: this.outbox.list() });
     });
-    this.hostStatusFeed.watch((status) => {
+    this.hostStatusFeed.watch((status, event) => {
       this.workspaceFilesThreadScope = (status as (HostStatus & { workspaceFilesThreadScope?: boolean }) | null)?.workspaceFilesThreadScope === true;
+      this.remoteThreadContextSupported =
+        event === "status"
+          ? (status as HostStatus & { remoteThreadContext?: boolean })?.remoteThreadContext === true
+          : event === "error"
+            ? false
+            : null;
+      if (this.remoteThreadContextSupported !== null) {
+        this.flushOutbox();
+      }
     });
     transport.onState((s) => this.onState(s));
     transport.onFrame((f) => this.onFrame(f));
@@ -777,6 +789,7 @@ export class HostClient {
   }
 
   private onFrame(frame: HostFrame) {
+    if (this.hostStatusFeed.onFrame(frame)) return;
     if (frame.type === "error" && (frame.code === "bad_frame" || frame.code === "unknown_frame") && frame.reqId === undefined && frame.subId === undefined) {
       const msg = typeof frame.message === "string" ? frame.message : "";
       if (this.usageSubId !== null && msg.includes("subscribe_usage")) {
@@ -1124,7 +1137,6 @@ export class HostClient {
     if (frame.type === "thread_reset" && this.snapshot.state.threads[frame.threadId]?.subId === frame.subId) {
       this.clearThreadAgentCursorsInternal(frame.threadId);
     }
-    if (this.hostStatusFeed.onFrame(frame)) return;
     if (this.phonesFeed.onFrame(frame)) return;
     if (this.memoryFeed.onFrame(frame)) return;
     if (frame.type === "error" && frame.subId !== undefined && this.pullRequestSubs.has(frame.subId)) {
@@ -1341,6 +1353,16 @@ export class HostClient {
     return fenced ? null : threadId;
   };
 
+  private checkOutboxEntryCapability = (entry: OutboxEntry): "defer" | string | null => {
+    if (!hasRemoteThreadContextRecord(entry.contextRecords)) return null;
+    if (this.remoteThreadContextSupported === null) return "defer";
+    return remoteThreadContextUnsupportedError(
+      entry.contextRecords ?? [],
+      this.remoteThreadContextSupported,
+      getWebLocale(),
+    );
+  };
+
   private flushOutbox() {
     const machinesReplaying = this.snapshot.state.machinesReplaying ?? [];
     const machinesReplayingDigests = machinesReplaying.slice(0, 100).map(sendTraceDigest);
@@ -1348,7 +1370,7 @@ export class HostClient {
       if (entry.status === "queued") recordSendTrace({ clientRequestId: entry.clientRequestId, stage: "flush_gate", connectionOpen: this.snapshot.connection === "open", cardsCaughtUp: this.snapshot.state.cardsCaughtUp, machinesReplayingCount: machinesReplaying.length, machinesReplayingDigests });
     }
     if (this.snapshot.connection !== "open" || !this.snapshot.state.cardsCaughtUp) return;
-    this.outbox.flush(this.sendTarget, (f) => this.send(f));
+    this.outbox.flush(this.sendTarget, (f) => this.send(f), this.checkOutboxEntryCapability);
   }
 
   /** Send a message: shows at once (outbox), goes out once the socket is up. */
@@ -1370,7 +1392,7 @@ export class HostClient {
     const threadId = entry ? this.resolveTarget(entry.target) : null;
     if (threadId !== null && this.snapshot.state.cards[threadId]?.fenced) return;
     const open = this.snapshot.connection === "open" && this.snapshot.state.cardsCaughtUp;
-    this.outbox.resend(clientRequestId, open, this.sendTarget, (f) => this.send(f));
+    this.outbox.resend(clientRequestId, open, this.sendTarget, (f) => this.send(f), this.checkOutboxEntryCapability);
   }
   discard(clientRequestId: string) { this.outbox.remove(clientRequestId); }
 
@@ -1583,7 +1605,7 @@ export class HostClient {
   }
 
   /** Saves a workspace file (lane P3-F; v1 projects.writeFile): with `expectedVersion` only over that version. */
-  workspaceWriteFile(input: Omit<CommandBody<"workspace_write_file">, "type" | "threadId" | "machine"> & WorkspaceFileScope) {
+  workspaceWriteFile(input: Omit<CommandBody<"workspace_write_file">, "type"> & { threadId: string; machine?: { nodeId: string; name: string } }) {
     const cards = Object.values(this.snapshot.state.cards);
     const target = input.cwd.trim();
     const matchedLegacy = cards.some(
@@ -1609,8 +1631,11 @@ export class HostClient {
         },
       });
     }
-    const { threadId, machine, ...rest } = input;
-    return this.command({ type: "workspace_write_file", ...rest, ...this.workspaceScope({ ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }) });
+    const parts = threadKeyParts(input.threadId);
+    const machine = input.machine ?? (parts ? this.snapshot.state.cards[input.threadId]?.machine : undefined);
+    if (parts && !machine) throw new Error("Remote machine is unavailable.");
+    const body = { type: "workspace_write_file" as const, ...input, threadId: parts?.threadId ?? input.threadId, ...(machine ? { machine } : {}) };
+    return this.command(body);
   }
 
   /** A short-lived URL for a workspace file (images, PDF, media; lane P3-F, v1 assetEnvironment.createUrl). */
@@ -1862,6 +1887,24 @@ export class HostClient {
   isStartPending = () => this.startAttempt?.pending != null;
 
   startThread(body: CommandBody<"start_thread">): Promise<CommandResult> {
+    const unsupportedRemote = remoteThreadContextUnsupportedError(
+      body.contextRecords ?? [],
+      this.remoteThreadContextSupported,
+      getWebLocale(),
+    );
+    if (unsupportedRemote) {
+      return Promise.resolve({
+        type: "command_result",
+        reqId: newId(),
+        ok: false,
+        error: {
+          code: "failed_precondition",
+          reason: "remote_thread_context_unsupported",
+          message: unsupportedRemote,
+          retryable: false,
+        },
+      });
+    }
     const fingerprint = JSON.stringify(body);
     const attempt = this.startAttempt;
     // The wire does not identify a host process, so even a reconnected host with the
@@ -2218,6 +2261,7 @@ export class HostClient {
   watchForgeCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "forge"); }
   /** True when the host resolves remote `@thread` composer context records via cross-host peer reads. */
   watchRemoteThreadContextCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "remoteThreadContext"); }
+  getRemoteThreadContextSupported(): boolean | null { return this.remoteThreadContextSupported; }
   /** Live `subscribe_pull_request` / `pull_request_changed` subscription (P3-G / S12). */
   subscribePullRequest(
     input: {

@@ -654,6 +654,7 @@ describe("ThreadComputerUseStrip and HostClient emergency-stop wiring", () => {
 
     // Helper discrimination: browser tabs and hidden/resting are never desktop CUA control.
     expect(isDesktopComputerUseCursor(makeCursor("tab:1", "moving"))).toBe(false);
+    expect(isDesktopComputerUseCursor(makeCursor("12345678-1234-1234-1234-123456789abc", "moving"))).toBe(false);
     expect(isDesktopComputerUseCursor(makeCursor("tab_42", "acting"))).toBe(false);
     expect(isDesktopComputerUseCursor(makeCursor("tab", "thinking"))).toBe(false);
     expect(isDesktopComputerUseCursor(makeCursor("tab:1", "resting"))).toBe(false);

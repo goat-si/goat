@@ -792,9 +792,9 @@ fn workspace_file_frames_refuse_without_echoing_and_bound_their_sizes() {
     let refused = [
         serde_json::json!({"type":"workspace_read_file", "reqId":"r", "clientRequestId":"c",
             "cwd":"/w", "relativePath": format!("{sentinel}\u{0}"), "extra": sentinel}),
-        serde_json::json!({"type":"workspace_write_file", "reqId":"r", "clientRequestId":"c",
+        serde_json::json!({"type":"workspace_write_file", "threadId":"thread-1", "reqId":"r", "clientRequestId":"c",
             "cwd":"/w", "relativePath":"a.txt", "contents": sentinel, "expectedVersion": ""}),
-        serde_json::json!({"type":"workspace_write_file", "reqId":"r", "clientRequestId":"c",
+        serde_json::json!({"type":"workspace_write_file", "threadId":"thread-1", "reqId":"r", "clientRequestId":"c",
             "cwd":"/w", "relativePath":"a.txt", "contents":"x",
             "expectedVersion": format!("{sentinel}{}", "v".repeat(200))}),
         serde_json::json!({"type":"workspace_asset_url", "reqId":"r", "clientRequestId":"c",
@@ -819,9 +819,11 @@ fn workspace_file_frames_refuse_without_echoing_and_bound_their_sizes() {
         assert!(!error.contains(sentinel), "{error}");
     }
     let write = |contents: String| {
-        serde_json::from_value::<ClientFrame>(serde_json::json!({"type":"workspace_write_file",
+        serde_json::from_value::<ClientFrame>(
+            serde_json::json!({"type":"workspace_write_file", "threadId":"thread-1",
             "reqId":"r", "clientRequestId":"c", "cwd":"/w", "relativePath":"a.txt",
-            "contents": contents}))
+            "contents": contents}),
+        )
     };
     let max = limits::WORKSPACE_FILE_CONTENTS_MAX_BYTES;
     assert!(write("x".repeat(max)).is_ok());
@@ -865,6 +867,31 @@ fn workspace_file_thread_scope_roundtrips_and_rejects_null_and_unknown_fields() 
     }
 }
 
+#[test]
+fn workspace_write_requires_thread_and_closes_machine() {
+    let frame = serde_json::json!({"type":"workspace_write_file", "threadId":"thread-1", "reqId":"r", "clientRequestId":"c",
+        "cwd":"/project", "machine":{"nodeId":"node-1", "name":"Node"},
+        "relativePath":"a.txt", "contents":"text"});
+    let parsed: ClientFrame = serde_json::from_value(frame.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), frame);
+    for (field, value) in [
+        ("threadId", serde_json::Value::Null),
+        ("machine", serde_json::Value::Null),
+        (
+            "machine",
+            serde_json::json!({"nodeId":"node-1", "name":"Node", "extra":true}),
+        ),
+    ] {
+        let mut invalid = frame.clone();
+        invalid[field] = value;
+        assert!(serde_json::from_value::<ClientFrame>(invalid).is_err());
+    }
+    let mut no_thread = frame;
+    no_thread.as_object_mut().unwrap().remove("threadId");
+    assert!(!validator("client_frame").is_valid(&no_thread));
+    assert!(serde_json::from_value::<ClientFrame>(no_thread).is_err());
+}
+
 /// Lane C review on 2c8a37e (accepted residual, as C5-1/C5-2b/host_status): JSON Schema
 /// `maxLength` counts code points, serde counts what v1 counts (UTF-16 units for a path, UTF-8
 /// bytes for a version) and is authoritative. These non-ASCII values pass the schema and are
@@ -879,7 +906,7 @@ fn workspace_file_lengths_schema_counts_code_points_serde_counts_v1_units() {
         serde_json::from_value::<ClientFrame>(read).is_err(),
         "600 UTF-16 units > 512"
     );
-    let write = serde_json::json!({"type":"workspace_write_file", "reqId":"r", "clientRequestId":"c",
+    let write = serde_json::json!({"type":"workspace_write_file", "threadId":"thread-1", "reqId":"r", "clientRequestId":"c",
         "cwd":"/w", "relativePath":"a.txt", "contents":"x", "expectedVersion": "é".repeat(65)});
     assert!(schema.is_valid(&write), "65 code points <= 128");
     assert!(
@@ -894,12 +921,13 @@ fn workspace_file_lengths_schema_counts_code_points_serde_counts_v1_units() {
 fn the_largest_workspace_file_frames_fit_a_websocket_message() {
     let worst = "\u{1}".repeat(limits::WORKSPACE_FILE_CONTENTS_MAX_BYTES);
     let path = "é".repeat(limits::WORKSPACE_FILE_PATH_MAX_UTF16);
-    let write: ClientFrame =
-        serde_json::from_value(serde_json::json!({"type":"workspace_write_file",
+    let write: ClientFrame = serde_json::from_value(
+        serde_json::json!({"type":"workspace_write_file", "threadId":"thread-1",
         "reqId":"r".repeat(64), "clientRequestId":"c".repeat(64), "cwd":"/w", "relativePath": path,
         "contents": worst, "expectedVersion": "v".repeat(limits::WORKSPACE_FILE_VERSION_MAX_BYTES),
-        "textFormat":{"encoding":"utf-8","bom":true,"lineEnding":"crlf"}}))
-        .unwrap();
+        "textFormat":{"encoding":"utf-8","bom":true,"lineEnding":"crlf"}}),
+    )
+    .unwrap();
     let wire = serde_json::to_string(&write).unwrap();
     assert!(
         wire.len() <= limits::WS_MAX_CLIENT_MESSAGE_BYTES,

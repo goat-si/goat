@@ -12,7 +12,7 @@ import { fakeWorktreeInventory, fakeRemoveWorktree } from "./fakeWorktreeInvento
 import type { ProjectCloneSnapshot, WorktreeInventory, PullRequestSummary, CommandError } from "@goat2/contracts-rs";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { ATTACHMENT_UPLOAD_URL_TTL_MS, ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENT_FILE_MAX_BYTES, REPLAY_MAX_BYTES, isKnownTurnItem, type InheritedHistory, type InheritedHistoryCursor, type InheritedHistorySegment } from "@goat2/contracts-rs";
-import type { AgentCursorSnapshot, AttachmentUploadRequest, ChatAttachment, ClientAppearanceSettings, ComputerUsePermissions, EnvironmentThemeRecord, FleetSnapshot, ManagedSecretEntry, PhoneInvite, PhoneRow, Project, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
+import type { AgentCursorSnapshot, AttachmentUploadRequest, ChatAttachment, ClientAppearanceSettings, ComputerUsePermissions, EnvironmentThemeRecord, FleetSnapshot, MachineNewThreadOptions, ManagedSecretEntry, PhoneInvite, PhoneRow, Project, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
 import { installFakeUploadXhr } from "./fakeUploadXhr.ts";
 import type { FakeProviders } from "./fakeProviders.ts";
 import { FakeTerminals } from "./fakeTerminals.ts";
@@ -65,6 +65,10 @@ export interface FakeWorld {
   /** list_refs: repository folder (absolute) -> its refs. Any other folder answers isRepo: false, as the real host does
    * for a folder outside a repository. */
   refs?: Record<string, FakeRepo>;
+  /** Remote list_refs by peer nodeId -> repository folder (absolute) -> its refs (lane N7). */
+  remoteRefs?: Record<string, Record<string, FakeRepo>>;
+  /** Remote get_machine_new_thread_options by peer nodeId (lane N7). */
+  machineOptions?: Record<string, MachineNewThreadOptions>;
   /** W4-3 global skills directory shown by rescan_global_skills in demo/tests. */
   globalSkillsDir?: string;
   /** W4-3 initial global skills served by rescan_global_skills / remove_global_skill. */
@@ -1809,9 +1813,10 @@ export class FakeHost implements Transport {
           : this.fail("invalid_request", `no terminal ${frame.terminalId}`);
       }
       case "list_refs": {
-        const { reqId: _reqId, clientRequestId: _clientRequestId, type: _type, ...input } = frame;
+        const { reqId: _reqId, clientRequestId: _clientRequestId, type: _type, machine, ...input } = frame;
         if (!frame.cwd.startsWith("/")) return this.fail("invalid_request", "cwd must be an absolute path");
-        return this.ok({ listRefs: listFakeRefs(this.world.refs?.[frame.cwd], input) });
+        const repo = machine ? this.world.remoteRefs?.[machine.nodeId]?.[frame.cwd] : this.world.refs?.[frame.cwd];
+        return this.ok({ listRefs: listFakeRefs(repo, input) });
       }
       case "search_threads": {
         // As goat2-host (search/ws.rs): v1's query bounds (2..=200 once trimmed) and limit 1..=50.
@@ -2432,7 +2437,12 @@ export class FakeHost implements Transport {
       case "answer_secret_request":
         // Refused in command() before the dedupe cache; never reached.
         return this.unavailable("not_available", "unavailable", "answer_secret_request is not available in the demo host.");
-      case "get_machine_new_thread_options": case "retry_thread":
+      case "get_machine_new_thread_options": {
+        const options = this.world.machineOptions?.[frame.machine.nodeId];
+        if (options) return this.ok({ machineNewThreadOptions: options });
+        return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
+      }
+      case "retry_thread":
         return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
       case "change_thread_workspace":
       case "handoff_worktree":

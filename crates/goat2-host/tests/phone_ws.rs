@@ -562,9 +562,7 @@ async fn denied_local_only_frames_return_not_authorized_without_executing() {
     assert_eq!(res["error"]["code"], "permission_denied");
     assert_eq!(res["error"]["reason"], "not_authorized");
 
-    // 2b. WorkspaceWriteFile is allowed for known thread workspaces (CORE-P9), but writes to an
-    //     unknown folder MUST still be refused with workspace_path_outside_root without creating
-    //     the file on disk.
+    // 2b. A save with an unknown thread must not create a file.
     let workspace_root = h.data_dir.join("ws-deny-test");
     std::fs::create_dir_all(&workspace_root).unwrap();
     let target_file = workspace_root.join("should-not-exist.txt");
@@ -574,6 +572,7 @@ async fn denied_local_only_frames_return_not_authorized_without_executing() {
             "reqId": "req-write",
             "clientRequestId": "cid-write",
             "cwd": workspace_root.to_str().unwrap(),
+            "threadId": "missing-thread",
             "relativePath": "should-not-exist.txt",
             "contents": "forbidden"
         })
@@ -585,8 +584,8 @@ async fn denied_local_only_frames_return_not_authorized_without_executing() {
     assert_eq!(res["type"], "command_result", "{res}");
     assert_eq!(res["reqId"], "req-write");
     assert_eq!(res["ok"], false);
-    assert_eq!(res["error"]["code"], "permission_denied");
-    assert_eq!(res["error"]["reason"], "workspace_path_outside_root");
+    assert_eq!(res["error"]["code"], "not_found");
+    assert_eq!(res["error"]["reason"], "thread_not_found");
     assert!(
         !target_file.exists(),
         "WorkspaceWriteFile outside known workspaces must not create files"

@@ -50,9 +50,10 @@ export function usePaginatedBranches(target: { readonly environmentId: Environme
   const key = base === null ? null : base + "#" + revision;
   const [state, setState] = useState<{ key: string | null; base: string | null; pages: ReadonlyArray<VcsListRefsResult>; error: string | null; pending: boolean; nextPending: boolean; generation: number }>({ key: null, base: null, pages: [], error: null, pending: false, nextPending: false, generation: 0 });
   const load = (cursor: number | undefined, generation: number) => {
-    if (key === null || target.cwd === null) return;
+    if (key === null || target.cwd === null || target.environmentId === null) return;
     const cwd = target.cwd;
-    void listGoat2Refs({ cwd, ...(query.length > 0 ? { query } : {}), ...(cursor === undefined ? {} : { cursor }), limit: VCS_REF_LIST_LIMIT } as VcsListRefsInput)
+    const environmentId = target.environmentId;
+    void listGoat2Refs({ cwd, ...(query.length > 0 ? { query } : {}), ...(cursor === undefined ? {} : { cursor }), limit: VCS_REF_LIST_LIMIT } as VcsListRefsInput, environmentId)
       .then((page) => setState((s) => (s.key !== key || s.generation !== generation ? s : { ...s, pages: cursor === undefined ? [page] : [...s.pages, page], error: null, pending: false, nextPending: false })))
       .catch((e: unknown) => setState((s) => (s.key !== key || s.generation !== generation ? s : { ...s, error: e instanceof Error && e.message.trim() ? e.message : "Failed to load refs.", pending: false, nextPending: false })));
   };

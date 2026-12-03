@@ -386,8 +386,9 @@ func TestAnonymousZeroRelayUplinkGateRefusesWithoutValidRelayEntitlement(t *test
 	pub, priv := genEd25519(t)
 	lv, clk := meterLive(t, 1<<20)
 	lv.s.Entitlements = &EntitlementVerifier{
-		Keys:   map[string]ed25519.PublicKey{"k1": pub},
-		Issuer: "https://auth.example",
+		ExpectedRoom: "mesh_test",
+		Keys:         map[string]ed25519.PublicKey{"k1": pub},
+		Issuer:       "https://auth.example",
 	}
 	lv.s.RequireEntitlement = true
 
@@ -423,6 +424,7 @@ func TestAnonymousZeroRelayUplinkGateRefusesWithoutValidRelayEntitlement(t *test
 
 	// 2. Entitlement with RelayAllowed=false -> 403.
 	noRelayTok, _ := SignEntitlement(priv, "k1", Entitlement{
+		Room:         "mesh_test",
 		AccountID:    "acct_free_01",
 		Tier:         "free",
 		RelayAllowed: false,
@@ -435,6 +437,7 @@ func TestAnonymousZeroRelayUplinkGateRefusesWithoutValidRelayEntitlement(t *test
 
 	// 3. Entitlement with Tier="anonymous" -> 403.
 	anonTok, _ := SignEntitlement(priv, "k1", Entitlement{
+		Room:         "mesh_test",
 		AccountID:    "acct_anon_01",
 		Tier:         "anonymous",
 		RelayAllowed: true,
@@ -447,6 +450,7 @@ func TestAnonymousZeroRelayUplinkGateRefusesWithoutValidRelayEntitlement(t *test
 
 	// 4. Node-bound entitlement for another node -> 403.
 	wrongNodeTok, _ := SignEntitlement(priv, "k1", Entitlement{
+		Room:         "mesh_test",
 		AccountID:    "acct_pro_01",
 		Tier:         "pro",
 		RelayAllowed: true,
@@ -460,6 +464,7 @@ func TestAnonymousZeroRelayUplinkGateRefusesWithoutValidRelayEntitlement(t *test
 
 	// 4b. Node-unbound entitlement (empty NodeID) on /v1/node/ -> 403 (P2 #8).
 	unboundTok, _ := SignEntitlement(priv, "k1", Entitlement{
+		Room:         "mesh_test",
 		AccountID:    "acct_pro_01",
 		Tier:         "pro",
 		RelayAllowed: true,
@@ -472,6 +477,7 @@ func TestAnonymousZeroRelayUplinkGateRefusesWithoutValidRelayEntitlement(t *test
 
 	// 4c. Wrong audience claim -> 403.
 	wrongAudTok, _ := SignEntitlement(priv, "k1", Entitlement{
+		Room:         "mesh_test",
 		AccountID:    "acct_pro_01",
 		Tier:         "pro",
 		RelayAllowed: true,
@@ -486,6 +492,7 @@ func TestAnonymousZeroRelayUplinkGateRefusesWithoutValidRelayEntitlement(t *test
 
 	// 4d. Query-parameter token is ignored/rejected (P2 #8: tokens never in URL query).
 	goodTok, _ := SignEntitlement(priv, "k1", Entitlement{
+		Room:         "mesh_test",
 		AccountID:    "acct_pro_01",
 		Tier:         "pro",
 		RelayAllowed: true,
@@ -1098,12 +1105,25 @@ func TestEntitlementJTIRoomScopesVMValidationAndEnforcement(t *testing.T) {
 		return resp.StatusCode
 	}
 
-	// Empty expected room is legacy mode: signed room is accepted without mesh isolation.
+	// Required authentication must not silently disable mesh isolation.
 	lv.s.Entitlements.ExpectedRoom = ""
 	legacyToken, _ := SignEntitlement(priv, "k1", Entitlement{AccountID: accountID, NodeID: id.NodeID(), Room: "another_mesh", Scopes: []string{"uplink"}, RelayAllowed: true, ExpiresAt: clk.Now().Add(time.Hour).Unix(), Issuer: "https://auth.example"})
+	if st := dialStatus("/v1/node/"+id.NodeID(), legacyToken); st != http.StatusForbidden {
+		t.Fatalf("required entitlement with no expected room: status=%d", st)
+	}
+	accountToken, err := SignEntitlement(priv, "k1", Entitlement{AccountID: accountID, Room: "another_mesh", RelayAllowed: true, ExpiresAt: clk.Now().Add(time.Hour).Unix(), Issuer: "https://auth.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := dialStatus("/v1/account-room/"+accountID, accountToken); st != http.StatusForbidden {
+		t.Fatalf("required account room with no expected room: status=%d", st)
+	}
+	// Non-required legacy mode still accepts signed rooms without mesh isolation.
+	lv.s.RequireEntitlement = false
 	if st := dialStatus("/v1/node/"+id.NodeID(), legacyToken); st != http.StatusSwitchingProtocols {
 		t.Fatalf("legacy signed room: status=%d", st)
 	}
+	lv.s.RequireEntitlement = true
 	lv.s.Entitlements.ExpectedRoom = "mesh_01"
 	missing, _ := SignEntitlement(priv, "k1", Entitlement{AccountID: accountID, NodeID: id.NodeID(), RelayAllowed: true, ExpiresAt: clk.Now().Add(time.Hour).Unix(), Issuer: "https://auth.example"})
 	for _, path := range []string{"/v1/node/" + id.NodeID(), "/v1/account-room/" + accountID} {
@@ -1173,18 +1193,21 @@ func TestEntitlementInstantRevocationRejectsNewAndKicksLiveConnections(t *testin
 	// 1. Unit-level revocation set + pruning + pluggable IsRevoked callback.
 	var callbackRevoked bool
 	v := &EntitlementVerifier{
-		Keys:   map[string]ed25519.PublicKey{"k1": pub},
-		Issuer: "https://auth.example",
-		Now:    getNow,
+		ExpectedRoom: "mesh_test",
+		Keys:         map[string]ed25519.PublicKey{"k1": pub},
+		Issuer:       "https://auth.example",
+		Now:          getNow,
 		IsRevoked: func(e *Entitlement) bool {
 			return callbackRevoked && e.JTI == "jti_cb_1"
 		},
 	}
 	tok1, _ := SignEntitlement(priv, "k1", Entitlement{
+		Room:      "mesh_test",
 		AccountID: "acct_rev_1", JTI: "jti_mem_1", RelayAllowed: true,
 		ExpiresAt: now.Add(time.Hour).Unix(), Issuer: "https://auth.example",
 	})
 	tokCB, _ := SignEntitlement(priv, "k1", Entitlement{
+		Room:      "mesh_test",
 		AccountID: "acct_rev_1", JTI: "jti_cb_1", RelayAllowed: true,
 		ExpiresAt: now.Add(time.Hour).Unix(), Issuer: "https://auth.example",
 	})
@@ -1240,8 +1263,9 @@ func TestEntitlementInstantRevocationRejectsNewAndKicksLiveConnections(t *testin
 	//    and returns HTTP 403 on subsequent upgrade attempts!
 	lv, clk := meterLive(t, 1<<20)
 	lv.s.Entitlements = &EntitlementVerifier{
-		Keys:   map[string]ed25519.PublicKey{"k1": pub},
-		Issuer: "https://auth.example",
+		Keys:         map[string]ed25519.PublicKey{"k1": pub},
+		Issuer:       "https://auth.example",
+		ExpectedRoom: "mesh_test",
 	}
 	lv.s.RequireEntitlement = true
 
@@ -1251,18 +1275,22 @@ func TestEntitlementInstantRevocationRejectsNewAndKicksLiveConnections(t *testin
 	const keepJTI = "jti_keep_live_02"
 
 	revokedNodeTok, _ := SignEntitlement(priv, "k1", Entitlement{
+		Room:      "mesh_test",
 		AccountID: accountID, NodeID: idRevoked.NodeID(), JTI: revokedJTI,
 		RelayAllowed: true, ExpiresAt: clk.Now().Add(time.Hour).Unix(), Issuer: "https://auth.example",
 	})
 	keepNodeTok, _ := SignEntitlement(priv, "k1", Entitlement{
+		Room:      "mesh_test",
 		AccountID: accountID, NodeID: idKeep.NodeID(), JTI: keepJTI,
 		RelayAllowed: true, ExpiresAt: clk.Now().Add(time.Hour).Unix(), Issuer: "https://auth.example",
 	})
 	revokedRoomTok, _ := SignEntitlement(priv, "k1", Entitlement{
+		Room:      "mesh_test",
 		AccountID: accountID, JTI: revokedJTI,
 		RelayAllowed: true, ExpiresAt: clk.Now().Add(time.Hour).Unix(), Issuer: "https://auth.example",
 	})
 	keepRoomTok, _ := SignEntitlement(priv, "k1", Entitlement{
+		Room:      "mesh_test",
 		AccountID: accountID, JTI: keepJTI,
 		RelayAllowed: true, ExpiresAt: clk.Now().Add(time.Hour).Unix(), Issuer: "https://auth.example",
 	})

@@ -12,6 +12,7 @@ import { useHostProjects } from "./host/useHostProjects.ts";
 import { useComposerDock } from "./requests/useDock.tsx";
 import { botRows, workerThreads, type BotRowData } from "./host/store.ts";
 import { buildPendingTimelineMessages, hasActiveOutboxEntries } from "./host/pendingTimeline.ts";
+import { remoteThreadContextUnsupportedError, useRemoteThreadContextSupported } from "./host/remoteThreadContextCapability.ts";
 import { threadKey } from "./host/threadIdentity.ts";
 import type { ThreadCard, TurnItem } from "./host/wire.ts";
 import { hiddenProps, plannedProps } from "./planned/Planned.tsx";
@@ -1164,6 +1165,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
     [snap.connection, snap.everConnected, snap.disconnectCount, snap.intentionallyClosed, snap.demo, fenced, providerUsage, view?.lines, bot.card?.status, locale],
   );
   const followUpBehavior = useFollowUpBehavior();
+  const remoteThreadContextSupported = useRemoteThreadContextSupported(client);
   const runCommand = async (body: Parameters<typeof client.command>[0]) => {
     setError(null);
     const r = await client.command(body);
@@ -1181,6 +1183,15 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
       return;
     }
     const snapshot = composer.snapshotForSend();
+    const unsupportedRemote = remoteThreadContextUnsupportedError(
+      snapshot.contextRecords,
+      remoteThreadContextSupported,
+      locale,
+    );
+    if (unsupportedRemote) {
+      setError(unsupportedRemote);
+      return;
+    }
     // A question in the dock: Enter answers it (Next question / Submit).
     if (dock.active === "question") { await dock.beforeSend(snapshot.text); return; }
     if (uploads.pending || uploads.hasFailed) return;

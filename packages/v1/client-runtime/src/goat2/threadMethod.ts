@@ -94,6 +94,12 @@ export interface Goat2ThreadCursorEntry {
   readonly cursor: ThreadCursor;
   readonly state: Goat2ThreadState;
   readonly lastSequence: number;
+  /**
+   * The providers state the last emitted snapshot was projected with (goat2ProviderSwitchKey).
+   * A resume without replay keeps the client's snapshot, so it is projected again when this
+   * differs from the current key. Absent: unknown.
+   */
+  readonly providerSwitchKey?: string;
 }
 
 export interface Goat2ThreadCursorStore {
@@ -466,7 +472,27 @@ export function subscribeGoat2Thread(
         const dirtyTextItemIds = new Set<string>();
         let textFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
-        // O(1) incremental active-item streaming cache (avoids O(M) projectGoat2Thread on live item updates).
+        const syncStateAttachments = (nextState: Goat2ThreadState) => {
+          for (const line of nextState.lines) {
+            if (line.type === "input.accepted" && line.attachments !== undefined) {
+              for (const att of line.attachments) {
+                recordGoat2AttachmentThread(wire, att.id, input.threadId);
+              }
+            } else if (
+              line.type === "item.completed" &&
+              isKnownTurnItem(line.item) &&
+              (line.item.type === "user_message" || line.item.type === "assistant_message") &&
+              line.item.attachments !== undefined
+            ) {
+              for (const att of line.item.attachments) {
+                recordGoat2AttachmentThread(wire, att.id, input.threadId);
+              }
+            }
+          }
+        };
+        if (state.lines.length > 0) {
+          syncStateAttachments(state);
+        }
         const streamCache = createIncrementalThreadStreamCache(input.threadId);
 
         const next = () => ++sequence;
@@ -476,11 +502,15 @@ export function subscribeGoat2Thread(
         // The projection reads the host's provider handoff flag and capabilities when it is made.
         // A thread opened before the providers frame arrived would keep a provider lock until the
         // thread itself changes; project again when what the switch decision reads changes.
-        let projectedSwitchKey = goat2ProviderSwitchKey(wire);
+        // A resumed stream keeps the client's retained snapshot, whose key the cursor entry holds.
+        let projectedSwitchKey = canResume
+          ? (saved.providerSwitchKey ?? "unknown")
+          : goat2ProviderSwitchKey(wire);
         const stopProvidersListen = onGoat2ProvidersStateChange(wire, () => {
           if (!live || closed) return;
           if (goat2ProviderSwitchKey(wire) === projectedSwitchKey) return;
           emit(emitSnapshot());
+          saveCursor();
         });
         yield* Effect.addFinalizer(() => Effect.sync(stopProvidersListen));
         const flushPendingReplayLines = () => {
@@ -524,6 +554,7 @@ export function subscribeGoat2Thread(
               cursor: state.cursor,
               state,
               lastSequence: sequence,
+              providerSwitchKey: projectedSwitchKey,
             });
             persistCursorIfChanged(state.cursor, state);
           }
@@ -788,7 +819,17 @@ export function subscribeGoat2Thread(
 
                 if (resumed && !needsEmptyBackfill && !needsVisibleBackfill) {
                   live = true;
-                  if (replayChanged) emit(emitSnapshot());
+                  // Also when the providers state changed since the retained snapshot was made,
+                  // including a providers frame that arrived during the replay.
+                  const switchKey = goat2ProviderSwitchKey(wire);
+                  if (
+                    replayChanged ||
+                    (switchKey !== "unloaded" && switchKey !== projectedSwitchKey)
+                  ) {
+                    emit(emitSnapshot());
+                  } else {
+                    syncStateAttachments(state);
+                  }
                   emit({ kind: "synchronized" });
                   saveCursor();
                   return;

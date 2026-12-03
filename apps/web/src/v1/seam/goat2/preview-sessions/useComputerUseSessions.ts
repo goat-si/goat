@@ -13,7 +13,7 @@ const noopSubscribe = () => () => {};
 
 type Cursor = { readonly threadId: string; readonly targetId: string; readonly label?: string; readonly phase: string; readonly runId: string };
 
-/** Project only known targets: a screen cell carries images but not target identity. */
+/** A running call remains visible even before target metadata is available. */
 export function collectComputerUseSessions(state: HostState, cursors: readonly Cursor[], now: number): PreviewCard[] {
   const result = new Map<string, PreviewCard>();
   for (const card of Object.values(state.cards)) {
@@ -22,7 +22,6 @@ export function collectComputerUseSessions(state: HostState, cursors: readonly C
     if (!view) continue;
     const images = screenCellImagesByToolItem(view.lines);
     const latestImages = new Map<string, ScreenCellImageRef>();
-    const runningScreen = Object.values(view.running).some((item) => isKnownTurnItem(item) && item.type === "dynamic_tool" && typeof item.toolName === "string" && SCREEN_TOOL.test(item.toolName));
     const add = (target: ScreenTargetLabel, image?: ScreenCellImageRef, tabId?: string) => {
       if ((target.kind !== "app" && target.kind !== "tab") || !target.label) return;
       const id = JSON.stringify([card.id, card.activeRunId, target.kind, target.bundleId ?? target.label, tabId ?? ""]);
@@ -46,31 +45,24 @@ export function collectComputerUseSessions(state: HostState, cursors: readonly C
     for (const item of Object.values(view.running)) {
       if (!isKnownTurnItem(item) || item.type !== "dynamic_tool" || !item.toolName || !SCREEN_TOOL.test(item.toolName)) continue;
       const running = item.outputMeta?.screenRun?.targets ?? [];
-      for (const target of running) add(target, latestImages.get(JSON.stringify([target.kind, target.bundleId ?? target.label])));
-    }
-    // Cursor frames can identify a tab even before the first screen_run has completed.
-    for (const cursor of cursors) {
-      if (cursor.threadId !== card.id || cursor.runId !== card.activeRunId || cursor.phase === "hidden" || cursor.phase === "resting") continue;
-      const browser = isBrowserTabCursorTargetId(cursor.targetId) || /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(cursor.targetId);
-      const tabId = browser ? cursor.targetId.replace(/^(?:tab|browser|page|webview)[:_-]/i, "") : undefined;
-      const parts = cursor.label?.replace(/^GOAT\s*[·—-]\s*/i, "").split(/\s*·\s*/);
-      const label = parts && parts.length > 1 ? parts[0] : undefined;
-      const existing = [...result.values()].filter((entry) => entry.threadId === card.id && entry.kind === (browser ? "browser" : "desktop") && (entry.target === label || (browser && (entry.tabId === tabId || (!label && !entry.tabId)))));
-      if (existing.length === 1 && tabId) {
-        const found = existing[0]!;
-        result.set(found.id, { ...found, tabId });
-      } else if (!existing.length && label) {
-        add({ kind: browser ? "tab" : "app", label }, undefined, tabId);
+      const identified = running.filter((target) => (target.kind === "app" || target.kind === "tab") && target.label);
+      for (const target of identified) add(target, latestImages.get(JSON.stringify([target.kind, target.bundleId ?? target.label])));
+      if (!identified.length) {
+        const id = JSON.stringify([card.id, card.activeRunId, "unresolved", item.id]);
+        result.set(id, { id, threadId: card.id, target: "", thread: card.title, status: "working", kind: "unresolved" });
       }
     }
-    // Add the title fallback after cursor frames so an identified app or tab never gains a
-    // second empty card. A cell names its targets only when it ends.
-    for (const item of Object.values(view.running)) {
-      if (!isKnownTurnItem(item) || item.type !== "dynamic_tool" || !item.toolName || !SCREEN_TOOL.test(item.toolName)) continue;
-      const running = item.outputMeta?.screenRun?.targets ?? [];
-      if (running.length === 0 && ![...result.values()].some((entry) => entry.threadId === card.id)) {
-        const title = typeof item.title === "string" && item.title.trim() ? item.title.trim().slice(0, 80) : undefined;
-        if (title) add({ kind: "app", label: title } as ScreenTargetLabel);
+    // Cursor target IDs do not carry an authoritative kind or call identity. Only
+    // enrich an already identified browser card; never resolve a running call from it.
+    for (const cursor of cursors) {
+      if (cursor.threadId !== card.id || cursor.runId !== card.activeRunId || cursor.phase === "hidden" || cursor.phase === "resting" || !isBrowserTabCursorTargetId(cursor.targetId)) continue;
+      const tabId = cursor.targetId.replace(/^(?:tab|browser|page|webview)[:_-]/i, "");
+      const parts = cursor.label?.replace(/^GOAT\s*[·—-]\s*/i, "").split(/\s*·\s*/);
+      const label = parts && parts.length > 1 ? parts[0] : undefined;
+      const existing = [...result.values()].filter((entry) => entry.threadId === card.id && entry.kind === "browser" && label && entry.target === label);
+      if (existing.length === 1) {
+        const found = existing[0]!;
+        result.set(found.id, { ...found, tabId });
       }
     }
   }
