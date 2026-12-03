@@ -33,17 +33,19 @@ import {
   type Goat2ThreadBrowserState,
   applyPreviewDesktopState,
   openGoat2BrowserTab,
+  readGoat2ThreadBrowser,
+  setGoat2BrowserTabViewport,
   removeGoat2BrowserTabs,
   useGoat2BrowserTabsStore,
 } from "../../previewStateStore";
 import { type RightPanelSurface, selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
-import { isViewedRightPanelThread } from "../rightPanel/viewedRightPanelThreads";
 import { updateAgentCursorSettings } from "./agentCursorSettings";
 import { subscribeHostAgentCursorSettings } from "./agentCursorSettings";
 import { clearThreadAgentCursors, subscribeHostAgentCursors } from "./agentCursorStore";
 import { BROWSER_REQUEST_GRACE_MS, DEFAULT_BROWSER_IDLE_TTL_MS, selectWarmBrowserTabIds } from "./browserWarmSet";
 import { goat2RuntimeTabId } from "./browserRuntimeTabId";
+import { useAgentBrowserSessions } from "../preview-sessions/agentBrowserSessions";
 
 export { goat2RuntimeTabId } from "./browserRuntimeTabId";
 
@@ -72,14 +74,6 @@ export const DEFAULT_PREVIEW_FORWARDED_SHORTCUTS: ReadonlyArray<PreviewForwarded
   { command: "preview.resetZoom", shortcut: modShortcut("0") },
 ];
 
-/** Threads for which an agent has opened at least one browser tab in this session (auto-reveal on closed panel applies only to the first). */
-const agentOpenedThreads = new Set<string>();
-
-/** Test helper: clears per-session agent-tab auto-reveal memory. */
-export function resetAgentOpenedThreadsForTests(): void {
-  agentOpenedThreads.clear();
-}
-
 function markShown(runtimeTabIds: ReadonlyArray<string>): void {
   if (!runtimeTabIds.length) return;
   const { shown, requests, hibernated } = useShownBrowserTabs.getState();
@@ -93,7 +87,7 @@ function forgetShown(runtimeTabIds: ReadonlyArray<string>): void {
   if (!runtimeTabIds.some((tabId) => shown.has(tabId))) return;
   const next = new Set(shown);
   const requests = new Map(useShownBrowserTabs.getState().requests), hibernated = new Set(useShownBrowserTabs.getState().hibernated);
-  for (const tabId of runtimeTabIds) { next.delete(tabId); requests.delete(tabId); hibernated.delete(tabId); agentOwnedTabs.delete(tabId); forgetWebviewDocumentScroll(tabId); }
+  for (const tabId of runtimeTabIds) { next.delete(tabId); requests.delete(tabId); hibernated.delete(tabId); agentOwnedTabs.delete(tabId); useAgentBrowserSessions.getState().close(tabId); forgetWebviewDocumentScroll(tabId); }
   useShownBrowserTabs.setState({ shown: next, requests, hibernated });
 }
 
@@ -160,8 +154,7 @@ function openLinkInPreview({ tabId, url, background }: DesktopPreviewOpenLinkEve
  * Handles desktop automation requests to open or close an agent browser tab:
  * - Resolves the right-panel room under `GOAT2_ENVIRONMENT_ID` while preserving the exact
  *   `runtimeTabId` derived from `request.threadKey`.
- * - Auto-reveals cleanly on the active thread when replacing an empty placeholder or opening
- *   the first agent tab on a closed right panel (without spawning any extra floating mini-player).
+ * - Registers the surface in the background without changing panel visibility or selection.
  * - Marks the tab shown immediately so its guest attaches without waiting for user selection.
  */
 function handleAgentTab(request: Goat2AgentTabRequest): void {
@@ -177,37 +170,16 @@ function handleAgentTab(request: Goat2AgentTabRequest): void {
     if (surface) store.closeSurface(panelRef, surface.id);
     return;
   }
+  const existing = readGoat2ThreadBrowser(panelRef).tabs[request.tabId];
   openGoat2BrowserTab(panelRef, request.tabId, request.url, runtimeTabId);
+  if (!existing) setGoat2BrowserTabViewport(panelRef, request.tabId, { _tag: "freeform", width: 1280, height: 800 });
   agentOwnedTabs.add(runtimeTabId);
-  const isViewed = isViewedRightPanelThread(panelKey);
-  const isFirstAgentTab = !agentOpenedThreads.has(panelKey);
-  agentOpenedThreads.add(panelKey);
+  useAgentBrowserSessions.getState().open({ threadId: rawRef.threadId, tabId: request.tabId, runtimeTabId, url: request.url });
   const surfaceId = `browser:${request.tabId}` as const;
   useRightPanelStore.setState((state) => {
     const current = selectThreadRightPanelState(state.byThreadKey, panelRef);
     if (current.surfaces.some((surface) => surface.id === surfaceId)) return state;
     const surface: RightPanelSurface = { id: surfaceId, kind: "preview", resourceId: request.tabId };
-    if (isViewed && current.isOpen && current.activeSurfaceId === "browser:new") {
-      const nextSurfaces = current.surfaces.map((entry) => (entry.id === "browser:new" ? surface : entry));
-      return {
-        byThreadKey: {
-          ...state.byThreadKey,
-          [panelKey]: { ...current, isOpen: true, activeSurfaceId: surfaceId, surfaces: nextSurfaces },
-        },
-      };
-    }
-    if (isViewed && !current.isOpen && isFirstAgentTab) {
-      const hasNewPlaceholder = current.surfaces.some((entry) => entry.id === "browser:new");
-      const nextSurfaces = hasNewPlaceholder
-        ? current.surfaces.map((entry) => (entry.id === "browser:new" ? surface : entry))
-        : [...current.surfaces, surface];
-      return {
-        byThreadKey: {
-          ...state.byThreadKey,
-          [panelKey]: { ...current, isOpen: true, activeSurfaceId: surfaceId, surfaces: nextSurfaces },
-        },
-      };
-    }
     return {
       byThreadKey: {
         ...state.byThreadKey,
@@ -351,7 +323,6 @@ function useBrowserHostLifetime(): void {
         const after = state.byThreadKey[threadKey];
         if (after === before) continue;
         if (after === undefined) {
-          agentOpenedThreads.delete(threadKey);
           const closedThreadRef = parseScopedThreadKey(threadKey);
           if (closedThreadRef) clearThreadAgentCursors(closedThreadRef.threadId);
         }
@@ -476,6 +447,7 @@ function Goat2BrowserHostContent() {
               runtimeTabId={runtimeTabId}
               initialUrl={tab.url}
               viewport={viewport}
+              fixedAgentViewport={agentOwnedTabs.has(runtimeTabId) && viewport._tag !== "fill"}
               pictureInPicture={false}
               profileId={tab.profileId ?? defaultProfileId}
               zoomFactor={zoomFactor}

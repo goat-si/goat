@@ -5,6 +5,7 @@ import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { emptyState, type HostState } from "../../../../host/store.ts";
 import { screenCellImagesByToolItem } from "../timeline/screenCellThumbnails.tsx";
 import type { PreviewCard } from "./PreviewSessionStack.tsx";
+import { useAgentBrowserSessions } from "./agentBrowserSessions.ts";
 
 const SCREEN_TOOL = /(?:^|__)goat_screen_run$/i;
 const RECENT_MS = 60_000;
@@ -81,6 +82,7 @@ export function useComputerUseSessions() {
   const client = useOptionalHostClient();
   const snapshot = useSyncExternalStore(client?.subscribe ?? noopSubscribe, client?.getSnapshot ?? (() => EMPTY_SNAPSHOT));
   const [cursors, setCursors] = useState<readonly Cursor[]>([]);
+  const sessions = useAgentBrowserSessions((state) => state.sessions);
   const [, tick] = useReducer((n: number) => n + 1, 0);
   const activeIds = Object.values(snapshot.state.cards).filter((card) => card.activeRunId && card.archivedAt === null && !card.fenced && !card.machine).map((card) => card.id).sort().join("\0");
   useEffect(() => {
@@ -97,5 +99,15 @@ export function useComputerUseSessions() {
     const timer = window.setInterval(tick, 1000);
     return () => { off(); reset(); window.clearInterval(timer); };
   }, [client]);
-  return { cards: collectComputerUseSessions(snapshot.state, cursors, Date.now()), stopped: snapshot.computerUseState?.emergencyStopped === true, client };
+  const cards = collectComputerUseSessions(snapshot.state, cursors, Date.now());
+  for (const session of Object.values(sessions)) {
+    const thread = snapshot.state.cards[session.threadId];
+    if (!thread?.activeRunId || thread.archivedAt !== null || thread.fenced || thread.machine) continue;
+    let target = session.url || "Browser";
+    try { target = new URL(target).hostname || target; } catch { /* Keep the supplied label. */ }
+    const existing = cards.find((card) => card.threadId === session.threadId && card.kind === "browser" && (card.tabId === session.tabId || card.tabId === session.runtimeTabId || (!card.tabId && card.target === target)));
+    if (existing) { const index = cards.indexOf(existing); cards[index] = { ...existing, tabId: session.tabId }; }
+    else cards.push({ id: JSON.stringify([session.threadId, "tab", session.runtimeTabId]), threadId: session.threadId, target, thread: thread.title, status: "working", kind: "browser", tabId: session.tabId });
+  }
+  return { cards, stopped: snapshot.computerUseState?.emergencyStopped === true, client };
 }

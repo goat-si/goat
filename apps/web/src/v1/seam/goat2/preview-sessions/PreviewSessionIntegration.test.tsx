@@ -13,11 +13,29 @@ import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { openGoat2BrowserTab } from "../../previewStateStore.ts";
 import { useRightPanelStore, selectThreadRightPanelState } from "../../../rightPanelStore.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
+import { useAgentBrowserSessions } from "./agentBrowserSessions.ts";
 
 vi.mock("../../assets/assetUrls.ts", () => ({ useAssetUrls: (_env: unknown, resources: unknown[]) => resources.map(() => "https://example.test/screen.png"), useAssetUrlState: () => ({ _tag: "Failure" }) }));
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 let unmount: (() => void) | undefined;
 afterEach(() => { unmount?.(); unmount = undefined; vi.restoreAllMocks(); });
+
+it("shows an agent-opened browser card without opening the panel, and removes it on close", async () => {
+  const state = emptyState();
+  state.cards.t = { ...thread_card__example, id: "t", title: "Task", activeRunId: "run", status: "running", archivedAt: null, fenced: null, machine: null } as never;
+  const snapshot = { state, connection: "open" };
+  const client = { setDocumentHidden: () => {}, getSnapshot: () => snapshot, subscribe: () => () => {}, watchThread: () => () => {}, subscribeAgentCursor: () => () => {}, subscribeAgentCursorReset: () => () => {} };
+  const ref = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("t"));
+  const container = document.createElement("div"); document.body.append(container);
+  const root = createRoot(container);
+  unmount = () => { act(() => root.unmount()); container.remove(); useRightPanelStore.getState().removeThread(ref); };
+  await act(async () => root.render(<HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}><PreviewSessionStack threadId="t" onOpenThread={() => {}} /></HostProvider>));
+  await act(async () => useAgentBrowserSessions.getState().open({ threadId: "t", tabId: "one", runtimeTabId: "runtime-one", url: "https://fixture.test/" }));
+  expect(container.querySelector('article[aria-label="fixture.test: Working"]')).not.toBeNull();
+  expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).isOpen).toBe(false);
+  await act(async () => useAgentBrowserSessions.getState().close("runtime-one"));
+  expect(container.querySelector("article")).toBeNull();
+});
 
 it("renders host sessions, routes each Stop to its own thread, and takes over or resumes host-wide", async () => {
   const now = new Date().toISOString();
