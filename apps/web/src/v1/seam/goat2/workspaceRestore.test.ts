@@ -5,6 +5,7 @@ import { threadWorkspaceNeedsAttention } from "../../components/chat/ThreadWorks
 import { serverEnvironment } from "../state/server";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { installWorkspaceRestorePort, type WorkspaceRestorePort } from "./workspaceRestore";
+import { describeGoat2WorkspaceRecovery } from "./WorkspaceRestoreBanner";
 
 const id = ThreadId.make("thread-1");
 const status = { threadId: id, state: "missing" as const, worktreePath: "/work/tree", branch: "topic", snapshot: null };
@@ -57,4 +58,47 @@ it("returns restore success and exposes conflict details to the banner", async (
   expect(failure._tag).toBe("Failure");
   if (failure._tag === "Failure") expect(String(failure.cause)).toContain("Snapshot conflicts");
   registry.dispose();
+});
+
+it("waits for an open connection and fetches missing-worktree status immediately on open (D31 item 2)", async () => {
+  let open = false;
+  const openListeners = new Set<() => void>();
+  const read = vi.fn(async () => success({ threadWorkspaceStatus: status }));
+  installWorkspaceRestorePort({
+    status: read,
+    restore: async () => unavailable,
+    isOpen: () => open,
+    subscribeOpen: (listener) => {
+      openListeners.add(listener);
+      return () => openListeners.delete(listener);
+    },
+  });
+  const registry = AtomRegistry.make();
+  const atom = serverEnvironment.threadWorkspaceStatus({ environmentId: GOAT2_ENVIRONMENT_ID, input: { threadId: id } });
+  const stop = registry.subscribe(atom, () => {});
+  expect(read).not.toHaveBeenCalled();
+  expect(registry.get(atom)._tag).toBe("Initial");
+
+  open = true;
+  for (const listener of openListeners) listener();
+  await vi.waitFor(() => expect(registry.get(atom)).toMatchObject({ _tag: "Success", value: status }));
+  expect(read).toHaveBeenCalledTimes(1);
+  stop();
+  registry.dispose();
+});
+
+it("omits the false auto-recreate-on-send sentence from GOAT 2 banner copy (D31 item 3)", () => {
+  const missing = describeGoat2WorkspaceRecovery({ state: "missing", worktreePath: "/work/tree", branch: "topic", recreatable: true });
+  expect(missing.inPlace).toBe(true);
+  expect(missing.body).toContain("Recreate rebuilds it from topic");
+  expect(missing.body).not.toMatch(/Sending a message/i);
+
+  const cleaned = describeGoat2WorkspaceRecovery({ state: "cleaned", worktreePath: "/work/tree", branch: "topic", recreatable: true });
+  expect(cleaned.inPlace).toBe(true);
+  expect(cleaned.body).toContain("Restore brings back its files");
+  expect(cleaned.body).not.toMatch(/Sending a message/i);
+
+  const nonRecreatable = describeGoat2WorkspaceRecovery({ state: "missing", worktreePath: "/ext/tree", branch: "topic", recreatable: false });
+  expect(nonRecreatable.inPlace).toBe(false);
+  expect(nonRecreatable.body).toContain("Put the folder back at /ext/tree");
 });

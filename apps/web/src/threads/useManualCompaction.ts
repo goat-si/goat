@@ -1,4 +1,5 @@
 import { useCallback, useState } from "react";
+import { webT } from "../i18n/index.ts";
 import type { LogLine } from "../host/wire.ts";
 import { useClient, useHostSelector, useThreadView } from "../host/HostProvider.tsx";
 import type { ServerProviderEntry } from "../providers/wire.ts";
@@ -40,9 +41,9 @@ export function resolveManualCompactionRun(
       (line.outcome === "refused" || line.outcome === "dropped"),
   );
   const failure = cancelled
-    ? "Compaction was cancelled."
+    ? webT("context.cancelled")
     : refused
-      ? "The provider refused the compaction request."
+      ? webT("context.refused")
       : null;
   if (!started || started.type !== "run.started") {
     return { inputId: accepted.inputId, runId: null, finished: null, failure };
@@ -90,8 +91,8 @@ export function useManualCompaction(input: {
   const timedOut = requestId !== null && timedOutIds.has(requestId) && view?.caughtUp === true && !run?.inputId;
   if (pending && requestId && (run?.finished || run?.failure || outboxFailed || timedOut)) {
     setError(run?.finished
-      ? (run.finished.outcome === "completed" ? null : { threadId: pending.threadId, message: run.finished.reason ?? `Compaction ${run.finished.outcome}.` })
-      : { threadId: pending.threadId, message: run?.failure ?? (outboxFailed ? outboxEntry?.error ?? "The host did not accept the compaction request." : "The provider did not start compaction. Check the thread and try again.") });
+      ? (run.finished.outcome === "completed" ? null : { threadId: pending.threadId, message: run.finished.reason ?? webT("context.outcome", { outcome: run.finished.outcome }) })
+      : { threadId: pending.threadId, message: run?.failure ?? (outboxFailed ? outboxEntry?.error ?? webT("context.hostRejected") : webT("context.timeout")) });
     setPendingByThread((current) => {
       const next = { ...current };
       delete next[pending.threadId];
@@ -115,7 +116,7 @@ export function useManualCompaction(input: {
     onCompact: supported ? onCompact : undefined,
     compacting,
     compactDisabled: compacting || disabledReason !== null,
-    compactDisabledReason: compacting ? "Compacting context…" : disabledReason,
+    compactDisabledReason: compacting ? webT("context.compacting") : disabledReason,
     compactError: error?.threadId === threadId ? error.message : null,
   };
 }

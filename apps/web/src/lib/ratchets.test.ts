@@ -9,6 +9,7 @@ import {
   MAX_FILE_LINES,
   RATCHET_DESCRIPTIONS,
   RATCHET_IDS,
+  scanRawEngineCwdInText,
   type RatchetConfig,
   type RatchetFinding,
   type RatchetId,
@@ -26,6 +27,7 @@ function emptyMeasured(): Record<RatchetId, RatchetFinding[]> {
     "raw-resize-observer": [],
     "unscoped-css-has": [],
     "suppression-without-reason": [],
+    "raw-engine-cwd-reads": [],
   };
 }
 
@@ -188,5 +190,56 @@ describe("ratchets scope & AST analyzer", () => {
     expect(report).toContain("[LOWERABLE] raw-resize-observer");
     expect(report).toContain("1 / 2");
     expect(report).toContain("apps/web/src/a.ts:3");
+  });
+
+  it("flags raw engine.cwd reads outside the allowlist, enforces allowlist caps, and ignores comments and cfg(test) modules", () => {
+    const hostFindings = scanRawEngineCwdInText(
+      "crates/goat2-host/src/mcp/new_reader.rs",
+      [
+        "#[cfg(test)]",
+        "mod external_tests;",
+        "// card.engine.cwd in a comment is ignored",
+        "/* card.engine.cwd in a block comment is ignored */",
+        "#[cfg(test)]",
+        "mod helper_tests {",
+        "    fn ok(card: &ThreadCard) -> &str { &card.engine.cwd }",
+        "}",
+        "#[cfg(not(test))]",
+        "mod prod_only {",
+        "    pub fn prod_bad(card: &ThreadCard) -> &str { &card.engine.cwd }",
+        "}",
+        "pub fn bad(card: &ThreadCard) -> &str {",
+        "    &card.engine.cwd",
+        "}",
+      ].join("\n"),
+    );
+    expect(hostFindings).toHaveLength(2);
+    expect(hostFindings.map((f) => f.line)).toEqual([11, 14]);
+    expect(hostFindings[0]?.ratchet).toBe("raw-engine-cwd-reads");
+
+    const webFindings = scanRawEngineCwdInText(
+      "apps/web/src/v1/seam/goat2/newPanel.ts",
+      [
+        "// card.engine.cwd in comment",
+        "export const read = (card: { engine: { cwd: string } }) => card.engine.cwd;",
+      ].join("\n"),
+    );
+    expect(webFindings).toHaveLength(1);
+    expect(webFindings[0]?.line).toBe(2);
+
+    // Allowlisted file within cap passes; exceeding cap fails only on extra occurrences.
+    const withinCap = scanRawEngineCwdInText(
+      "apps/web/src/host/threadCwd.ts",
+      "export const cwd = card.engine.cwd;\n",
+    );
+    expect(withinCap).toEqual([]);
+
+    const overCap = scanRawEngineCwdInText(
+      "apps/web/src/host/threadCwd.ts",
+      ["export const a = card.engine.cwd;", "export const b = other.engine.cwd;"].join("\n"),
+    );
+    expect(overCap).toHaveLength(1);
+    expect(overCap[0]?.line).toBe(2);
+    expect(overCap[0]?.detail).toContain("exceeds allowlist cap 1");
   });
 });

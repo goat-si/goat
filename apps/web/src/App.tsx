@@ -127,7 +127,19 @@ function WithProviders({ children }: { children: ReactNode }) {
     const p = hostProviderPort(client);
     installProviderPort(p);
     installDiskUsagePort({ watch: (cb) => client.watchHostStatus(cb) });
-    installWorkspaceRestorePort({ status: (threadId) => client.getThreadWorkspaceStatus(threadId), restore: (threadId, mode) => client.restoreThreadWorkspace(threadId, mode) });
+    installWorkspaceRestorePort({
+      status: (threadId) => client.getThreadWorkspaceStatus(threadId),
+      restore: (threadId, mode) => client.restoreThreadWorkspace(threadId, mode),
+      isOpen: () => client.getSnapshot().connection === "open",
+      subscribeOpen: (listener) => {
+        let prev = client.getSnapshot().connection;
+        return client.subscribe(() => {
+          const next = client.getSnapshot().connection;
+          if (next === "open" && prev !== "open") listener();
+          prev = next;
+        });
+      },
+    });
     installCleanupPort({
       watch: (cb) => client.watchStorageCleanup(cb),
       respond: async (input) => { const result = await client.respondWorktreeCleanupPreview(input); if (!result.ok) throw new Error(result.error?.message ?? "Worktree cleanup failed."); },
@@ -1079,20 +1091,20 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
   );
   const providerUsage = useProviderUsage(modelSelection);
   const contextUsage = view?.usage?.usage ?? bot.card?.contextUsage ?? null;
-  const compactDisabledReason = !bot.threadId ? "Start the bot thread first."
-    : running ? "Wait for the current turn to finish."
-    : snap.connection !== "open" ? "Not connected to the host."
-    : modelChangePending(bot.threadId) ? "Wait for the model change to finish."
-    : editing !== null ? "Finish editing the queued message first."
-    : dock.active !== null ? "Answer the pending request first."
-    : fenced ? "This thread cannot accept input right now."
+  const locale = useWebLocale();
+  const compactDisabledReason = !bot.threadId ? webTForLocale("context.startBotFirst", undefined, locale)
+    : running ? webTForLocale("context.waitTurn", undefined, locale)
+    : snap.connection !== "open" ? webTForLocale("context.offline", undefined, locale)
+    : modelChangePending(bot.threadId) ? webTForLocale("context.waitModel", undefined, locale)
+    : editing !== null ? webTForLocale("context.finishEditing", undefined, locale)
+    : dock.active !== null ? webTForLocale("context.answerRequest", undefined, locale)
+    : fenced ? webTForLocale("context.cannotAccept", undefined, locale)
     : null;
   const compaction = useManualCompaction({
     threadId: bot.threadId,
     provider: engineProvider,
     disabledReason: compactDisabledReason,
   });
-  const locale = useWebLocale();
   const statusBanners = useMemo(
     () =>
       deriveStatusBanners({

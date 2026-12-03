@@ -8,6 +8,7 @@ import { useHostSelector } from "../host/HostProvider.tsx";
 import type { UiState, UiStore } from "../ui-state/uiState.ts";
 import { excerptKey, prunedReadState } from "./readState.ts";
 import { cardsSettled } from "../host/store.ts";
+import { threadKeyParts } from "../host/threadIdentity.ts";
 
 const MANUAL_UNREAD_STORAGE_KEY = "goat2:manual-unread-threads";
 const manualUnreadListeners = new Set<() => void>();
@@ -130,7 +131,14 @@ export function useReadBaselines(ui: UiState, setUi: UiStore["set"]): void {
   // nothing reads), so ui-state does not grow with every thread ever seen.
   useEffect(() => {
     if (!snap.cardsCaughtUp || snap.fromCache) return;
-    const known = (id: string) => snap.cards[id] !== undefined;
+    // A remote machine with no cards right now (offline, left) keeps its read state, which lives only on this client.
+    const present = new Set<string>();
+    for (const card of Object.values(snap.cards)) if (card.machine) present.add(card.machine.nodeId);
+    const known = (id: string) => {
+      if (snap.cards[id] !== undefined) return true;
+      const parts = threadKeyParts(id);
+      return parts !== null && !present.has(parts.nodeId);
+    };
     pruneManualUnreadThreads(known);
     if (prunedReadState(ui, known) === null) return;
     setUi((st) => prunedReadState(st, known) ?? {});

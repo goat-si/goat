@@ -183,7 +183,9 @@ function Details({ card, threadId, agents, density }: {
       ))}
     </ThreadDetailsSection>
     {offersGit && <ThreadDetailsSection headingId="thread-details-version-control-heading" title="Version Control" showHeading={false} separated={density === "full"}>
-      {card.machine ? <RemoteSurfaceNotice surface="Version control" machine={card.machine} /> : <>{showBranch ? <BranchToolbar layout="panel" panelSection="branch" {...toolbar} /> : null}
+      {card.machine ? <RemoteSurfaceNotice surface="Version control" machine={card.machine} /> : writable.disabledReason ? (
+        <div className="mx-2 my-1 text-xs text-muted-foreground" role="status">{writable.disabledReason}</div>
+      ) : <>{showBranch ? <BranchToolbar layout="panel" panelSection="branch" {...toolbar} /> : null}
       <GitActionsControl displayMode="panel" compact={density !== "full"} gitCwd={writable.cwd} workspaceMutationId={null}
         onStatusChange={setGitSnapshot}
         onOpenProjectSettings={project ? () => { void navigate({ to: "/settings/projects", search: { projectId: project.id } }); } : undefined}

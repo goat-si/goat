@@ -69,4 +69,23 @@ describe("useReadBaselines with a remote card (store key, never the bare id)", (
     expect(isThreadUnread(card("t1", "new remote answer", true), null, marks)).toBe(true);
     expect(isThreadUnread(card("t1", "remote answer", true), threadKey("t1", machine), marks)).toBe(false);
   });
+  it("keeps an offline machine's read state and prunes a bare leftover id", () => {
+    feed.cards = { t1: card("t1", "local answer") };
+    const remoteKey = threadKey("r9", machine);
+    let latest: UiState = {} as UiState;
+    function Probe() {
+      const [ui, setState] = useState<UiState>({ hostReadState: false, readBaselineDone: true, firstSeenAnswers: { t1: "x", [remoteKey]: "y", r9: "stale" }, readPositions: { [remoteKey]: { seq: 3, excerpt: "y" } } } as unknown as UiState);
+      latest = ui;
+      const setUi = useCallback((patch: Partial<UiState> | ((s: UiState) => Partial<UiState>)) => {
+        setState((s) => ({ ...s, ...(typeof patch === "function" ? patch(s) : patch) }));
+      }, []);
+      useReadBaselines(ui, setUi as never);
+      return null;
+    }
+    const el = document.createElement("div");
+    act(() => { root = createRoot(el); root.render(createElement(Probe)); });
+    expect(Object.keys(latest.firstSeenAnswers ?? {}).sort()).toEqual([remoteKey, "t1"].sort());
+    expect(Object.keys(latest.readPositions ?? {})).toEqual([remoteKey]);
+    feed.cards = both;
+  });
 });

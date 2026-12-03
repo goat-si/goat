@@ -217,6 +217,8 @@ export declare const V1ThreadDetailsPopover: ComponentType<{ threadId: string; c
 /** After a started thread: the next new thread starts on the project checkout (v1 drops the draft after a send). */
 export declare function resetNewThreadWorkspace(): void;
 export declare function targetNewThreadMachine(machine: import("@goat2/contracts-rs").MachineRef | null): void;
+/** The chosen remote machine's catalog (S1b picker; tests stand in for the peer options RPC). */
+export declare function setRemoteNewThreadOptions(machine: import("@goat2/contracts-rs").MachineRef, projects: import("@goat2/contracts-rs").Project[], providers: import("@goat2/contracts-rs").ServerProviderEntry[], worktreeProjectIds: string[]): void;
 /** Thread mode publishes the host's projects for v1's project lists (the hero's picker). */
 export declare function usePublishHostProjects(projects: ReadonlyArray<import("@goat2/contracts-rs").Project>, unavailable?: string | null): void;
 /** The new thread's start: the chosen project's folder (undefined without a project), its title and its default model. */
@@ -1423,6 +1425,8 @@ export declare function installStorageCleanupSettingsWrite(write: ((patch: impor
 export declare function installWorkspaceRestorePort(port: {
   status(threadId: string): Promise<import("../../../host/wire.ts").CommandResult>;
   restore(threadId: string, mode: import("@goat2/contracts-rs").WorkspaceRestoreMode): Promise<import("../../../host/wire.ts").CommandResult>;
+  isOpen?: () => boolean;
+  subscribeOpen?: (listener: () => void) => () => void;
 } | null): void;
 export declare const WorkspaceRestoreBanner: ComponentType<{ threadId: string; worktreePath: string; runKey: string }>;
 export declare const V1WorktreeCleanupNotice: ComponentType;

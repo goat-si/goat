@@ -13,7 +13,7 @@ import { ThreadFrame } from "./ThreadFrame.tsx";
 import { QueuedMessages } from "./QueuedMessages.tsx";
 import { RAIL_WIDTH, SharedTitlebarControls, TITLEBAR_CONTROLS_LEFT, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { threadKey } from "../host/threadIdentity.ts";
+import { threadKey, threadKeyParts } from "../host/threadIdentity.ts";
 import { collapseV1CapabilityContextForDraft, confirmDialog, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, getThreadConfirmations, hasActiveComputerUseStrip, isConfirmDialogActive, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, openCommandPalette, openThreadPullRequest, prepareThreadShells, previewAnnotations, ProviderUpdatesAction, resetNewThreadWorkspace, reviewComments as lineComments, SidebarResizeHandle, sideChat, ThreadComputerUseStrip, ThreadHeaderBreadcrumb, ThreadSidebarHeader, ThreadSidebarList, toggleThreadDiffPanel, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1GitActionsControl, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadPrChip, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline } from "@v1/surfaces";
 import type { AgentCursorPhase, ChatAttachmentInput, ComposerContextRecord, RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
@@ -279,7 +279,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     const wasManuallyUnread = isThreadManuallyUnread(id);
     clearThreadManualUnread(id);
     const card = snap.cards[id];
-    if (!card) return true;
+    // No card: a local id is nothing to mark; a remote key whose card is gone (machine offline) is not a confirmed read.
+    if (!card) return threadKeyParts(id) === null;
     const position: ReadPosition = { seq: card.appliedSeq, excerpt: excerptKey(card.latestAnswerExcerpt) };
     if (card.machine) {
       // A remote thread's read position stays on this client: this host does not own it, so mark_read here would be
@@ -1294,13 +1295,13 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     : modelPending ? "The main thread's model change is still being applied."
     : dock.active === "approval" && snap.connection !== "open" ? "Not connected: the main thread's approval cannot be declined yet."
     : null;
-  const compactDisabledReason = !card ? "Start the thread first."
-    : running ? "Wait for the current turn to finish."
-    : snap.connection !== "open" ? "Not connected to the host."
-    : modelPending ? "Wait for the model change to finish."
-    : editing !== null ? "Finish editing the queued message first."
-    : dock.active !== null ? "Answer the pending request first."
-    : fenced || prepFailed ? "This thread cannot accept input right now."
+  const compactDisabledReason = !card ? webT("context.startFirst", undefined, locale)
+    : running ? webT("context.waitTurn", undefined, locale)
+    : snap.connection !== "open" ? webT("context.offline", undefined, locale)
+    : modelPending ? webT("context.waitModel", undefined, locale)
+    : editing !== null ? webT("context.finishEditing", undefined, locale)
+    : dock.active !== null ? webT("context.answerRequest", undefined, locale)
+    : fenced || prepFailed ? webT("context.cannotAccept", undefined, locale)
     : null;
   const compaction = useManualCompaction({
     threadId: card?.id ?? null,
@@ -1320,7 +1321,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
   useEffect(() => {
     if (!publishes) return;
     return publishMainComposer(card?.id ?? NEW_THREAD_COMPOSER, {
-      blocked: card ? followUpBlocked : "Start the thread first.",
+      blocked: card ? followUpBlocked : webT("context.startFirst", undefined, locale),
       send: (text, options) =>
         cardRef.current
           ? followUpRef.current(

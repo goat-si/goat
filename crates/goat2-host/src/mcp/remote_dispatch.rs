@@ -1993,7 +1993,20 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             None => {}
         }
     }
-    let cwd = cwd.unwrap_or_else(|| caller_card.engine.cwd.clone());
+    let cwd = match cwd {
+        Some(path) => path,
+        None => match crate::worktree::wiring::resolve_existing_thread_cwd(&caller_card) {
+            Ok(path) => path,
+            Err(err) => {
+                return SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "worktree_missing",
+                    err.to_string(),
+                    false,
+                );
+            }
+        },
+    };
     let selection =
         forwarded_model_selection.unwrap_or_else(|| caller_card.engine.model_selection.clone());
     let runtime_mode = effective_runtime_mode;

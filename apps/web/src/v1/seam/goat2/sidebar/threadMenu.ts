@@ -274,7 +274,7 @@ export function runThreadMenuPick(
     case "regenerate-title": return actions.regenerateTitle();
     case "mark-unread":
       if (actions.markUnread) actions.markUnread();
-      else window.dispatchEvent(new CustomEvent("goat2-mark-thread-unread", { detail: card.id }));
+      else window.dispatchEvent(new CustomEvent("goat2-mark-thread-unread", { detail: threadKey(card.id, card.machine) }));
       return;
     case "archive": return actions.archive();
     case "delete": return actions.delete();

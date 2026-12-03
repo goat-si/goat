@@ -131,6 +131,18 @@ describe("phone wire", () => {
       appearance: { themeMode: "dark", customThemes: [] },
     });
   });
+  it("delivers project_clones frames to their subscription", async () => {
+    const result = await run(scoped((h, w) => Effect.gen(function*() {
+      yield* w.hello;
+      const fiber = yield* Effect.forkChild(Stream.runCollect(w.subscribe({ type: "subscribe_project_clones" }).pipe(Stream.take(1))));
+      yield* Effect.yieldNow;
+      const sub = h.sent.find(x => x.type === "subscribe_project_clones");
+      if (!sub || !("subId" in sub)) throw new Error("missing subscribe_project_clones");
+      h.push({ type: "project_clones", subId: sub.subId, clones: [] });
+      return Array.from(yield* Fiber.join(fiber));
+    })));
+    expect(result).toEqual([expect.objectContaining({ type: "project_clones", clones: [] })]);
+  });
   it("rejects oversized and malformed input and oversized output", async () => {
     for (const input of ["not json", "[]", "x".repeat(8 * 1024 * 1024 + 1)]) {
       const e = await run(scoped((h, w) => Effect.gen(function*() { yield* w.hello; h.raw(input); return yield* Effect.flip(w.closed); })));

@@ -9,6 +9,7 @@ import { useNewThreadDraft } from "../newThreadDraft";
 // - $ Skills & / Slash commands: shared reactive globalSkillsFeed + composerSkillSlashSources.ts
 // - # Pull requests: pluggable source slot with honest empty state until P3-G WS frames land
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
 import type {
   GlobalSkillEntry,
   ProjectSearchEntriesInput,
@@ -438,7 +439,8 @@ export function buildThreadMentionItems(
     if (card.sideChatOf) continue;
 
     const title = card.title?.trim() || card.id;
-    const cwdBase = card.engine?.cwd ? basenameForChipPath(card.engine.cwd) : "";
+    const cardCwd = effectiveThreadCwd(card);
+    const cwdBase = cardCwd ? basenameForChipPath(cardCwd) : "";
     const score = scoreWeightedFields(q, [
       {
         value: title,

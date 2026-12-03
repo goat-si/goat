@@ -2630,6 +2630,23 @@ async fn send_with_attachments(
         )
         .into());
     }
+    // Before anything is marked sent: refuse sends to a worktree thread whose folder is missing or
+    // unreadable on disk instead of accepting a turn that fails mid-flight with "cwd unavailable".
+    if let Some(card) = host.inner.store.card(&thread_id)
+        && card
+            .workspace
+            .as_ref()
+            .is_some_and(|w| w.preparation.is_none())
+        && let Err(err) = crate::worktree::wiring::resolve_existing_thread_cwd(&card)
+    {
+        match err {
+            crate::worktree::wiring::WorktreeCwdError::WorktreePreparing => {}
+            crate::worktree::wiring::WorktreeCwdError::WorktreeMissing { .. }
+            | crate::worktree::wiring::WorktreeCwdError::WorktreeUnreadable { .. } => {
+                return Err(Refused::passing(Reason::NotAvailable, err.to_string()));
+            }
+        }
+    }
     // Before anything is marked sent: a run that already ended, was stopped, fenced or belongs to
     // an earlier engine process writes nothing (the actor's check below is the one that holds;
     // this one keeps such a run from marking uploads sent at all). The same published-runtime

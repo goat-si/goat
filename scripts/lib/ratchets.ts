@@ -19,6 +19,7 @@ export const RATCHET_IDS = [
   "raw-resize-observer",
   "unscoped-css-has",
   "suppression-without-reason",
+  "raw-engine-cwd-reads",
 ] as const;
 
 export type RatchetId = (typeof RATCHET_IDS)[number];
@@ -60,6 +61,7 @@ export const RATCHET_DESCRIPTIONS: Readonly<Record<RatchetId, string>> = {
   "raw-resize-observer": "Raw new ResizeObserver(...) calls in apps/web (goat/no-raw-resize-observer)",
   "unscoped-css-has": "Unanchored Tailwind :has(...) variants in apps/web (goat/no-unscoped-has)",
   "suppression-without-reason": "Lint/TS suppression directives without a reason (goat/require-suppression-reason)",
+  "raw-engine-cwd-reads": "Raw engine.cwd reads in goat2-host/web outside the resolver and explicit allowlist",
 };
 
 const CODE_FILE_PATTERN = /\.[cm]?[jt]sx?$/u;
@@ -625,6 +627,7 @@ export function measureRepoRatchets(
     "raw-resize-observer": [],
     "unscoped-css-has": [],
     "suppression-without-reason": [],
+    "raw-engine-cwd-reads": [],
   };
 
   for (const file of files) {
@@ -633,7 +636,203 @@ export function measureRepoRatchets(
       byRatchet[finding.ratchet].push(finding);
     }
   }
+  byRatchet["raw-engine-cwd-reads"].push(...measureRawEngineCwdReads(repoRoot));
   return byRatchet;
+}
+
+const ENGINE_CWD_PATTERN = /\bengine\??\.cwd\b/u;
+
+/**
+ * Explicit allowlist of non-test files permitted to reference `engine.cwd`, capped by exact
+ * occurrence count so even allowlisted files cannot quietly add a new raw `engine.cwd` read.
+ */
+export const ENGINE_CWD_ALLOWLIST: Readonly<
+  Record<string, { readonly maxMatches: number; readonly reason: string }>
+> = {
+  "crates/goat2-host/src/worktree/wiring.rs": {
+    maxMatches: 3,
+    reason: "resolver engine_in_workspace, initial workspace creation, and cleanup project-root discovery",
+  },
+  "crates/goat2-host/src/core/actor.rs": {
+    maxMatches: 6,
+    reason: "reads resolved EngineConfig produced by engine_in_workspace(&card), never raw card.engine.cwd",
+  },
+  "crates/goat2-host/src/core/commands.rs": {
+    maxMatches: 1,
+    reason: "first-message workspace retry compares against initial_workspace(card.engine.cwd, strategy)",
+  },
+  "crates/goat2-host/src/core/mcp_ops.rs": {
+    maxMatches: 1,
+    reason: "memory_remember keys shared project memory by project root rather than transient worktree",
+  },
+  "crates/goat2-host/src/mcp/part5_ops.rs": {
+    maxMatches: 4,
+    reason: "worktree inventory/creation/cleanup explicitly resolve the repository root (w.root fallback engine.cwd)",
+  },
+  "apps/web/src/host/threadCwd.ts": {
+    maxMatches: 1,
+    reason: "web thread cwd resolver fallback for non-worktree cards",
+  },
+  "apps/web/src/host/client.ts": {
+    maxMatches: 1,
+    reason: "legacy-worktree fail-closed save guard matching card.engine.cwd",
+  },
+  "apps/web/src/v1/seam/state/entities.ts": {
+    maxMatches: 1,
+    reason: "quietCardKeyOf change-detection tuple tracking both engineCwd and effectiveCwd",
+  },
+  "apps/web/src/threads/threadProject.ts": {
+    maxMatches: 1,
+    reason: "project breadcrumb title fallback when card has no registered project",
+  },
+  "apps/web/src/settings/ArchivedThreadsPage.tsx": {
+    maxMatches: 2,
+    reason: "archived threads grouping by project folder when projectId is null",
+  },
+  "apps/web/src/v1/seam/goat2/sidebar/ThreadSidebarList.tsx": {
+    maxMatches: 2,
+    reason: "sidebar fallback project group synthesis when projectId is null",
+  },
+  "apps/web/src/v1/seam/goat2/sidebar/cardShell.ts": {
+    maxMatches: 1,
+    reason: "sidebar fallback project id when projectId is null",
+  },
+  "apps/web/src/v1/seam/goat2/details/V1ThreadDetailsPopover.tsx": {
+    maxMatches: 1,
+    reason: "project lookup by workspaceRoot when card.projectId is null",
+  },
+  "apps/web/src/v1/seam/goat2/palette/search.ts": {
+    maxMatches: 2,
+    reason: "projectNameOf lookup by workspaceRoot when card.projectId is null",
+  },
+  "apps/web/src/v1/seam/goat2/terminal/projectScripts.tsx": {
+    maxMatches: 1,
+    reason: "threadProjectScriptsOf project lookup by workspaceRoot when card.projectId is null",
+  },
+};
+
+function isRustOrWebProductionFile(file: string): boolean {
+  const norm = normalizeRepoPath(file);
+  if (norm.startsWith("crates/goat2-host/src/") && norm.endsWith(".rs")) {
+    if (norm.endsWith("_tests.rs") || norm.endsWith("/tests.rs") || norm === "crates/goat2-host/src/engine/fake.rs") {
+      return false;
+    }
+    return true;
+  }
+  if (norm.startsWith("apps/web/src/") && CODE_FILE_PATTERN.test(norm) && !DECLARATION_FILE_PATTERN.test(norm)) {
+    if (isTestCode(norm) || norm.startsWith("apps/web/src/v1/") && !norm.startsWith("apps/web/src/v1/seam/")) {
+      return false;
+    }
+    if (norm === "apps/web/src/host/fakeHost.ts" || norm === "apps/web/src/host/demoWorld.ts") {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+export function scanRawEngineCwdInText(file: string, text: string): RatchetFinding[] {
+  const norm = normalizeRepoPath(file);
+  const lines = text.split(/\r?\n/u);
+  const matches: Array<{ line: number; detail: string }> = [];
+  const isRust = norm.endsWith(".rs");
+  let inRustTestBlock = false;
+  let rustTestOpened = false;
+  let rustTestBraceDepth = 0;
+  let inBlockComment = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i] ?? "";
+    const trimmed = raw.trim();
+    if (
+      isRust &&
+      !inRustTestBlock &&
+      /^#\[cfg\(.*\btest\b.*\)\]/u.test(trimmed) &&
+      !/not\s*\(\s*test\s*\)/u.test(trimmed)
+    ) {
+      const next = lines[i + 1]?.trim() ?? "";
+      if (/^(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*(?:\{|$)/u.test(next) && !next.endsWith(";")) {
+        inRustTestBlock = true;
+        rustTestOpened = false;
+        rustTestBraceDepth = 0;
+        continue;
+      }
+    }
+    if (inRustTestBlock) {
+      for (const ch of raw) {
+        if (ch === "{") {
+          rustTestBraceDepth++;
+          rustTestOpened = true;
+        } else if (ch === "}") {
+          rustTestBraceDepth--;
+        }
+      }
+      if (rustTestOpened && rustTestBraceDepth <= 0) {
+        inRustTestBlock = false;
+        rustTestOpened = false;
+        rustTestBraceDepth = 0;
+      }
+      continue;
+    }
+
+    // Strip simple line/block comments so doc comments explaining the rule do not trip the ratchet.
+    let code = raw;
+    if (inBlockComment) {
+      const end = code.indexOf("*/");
+      if (end === -1) continue;
+      code = code.slice(end + 2);
+      inBlockComment = false;
+    }
+    const blockStart = code.indexOf("/*");
+    if (blockStart !== -1) {
+      const blockEnd = code.indexOf("*/", blockStart + 2);
+      if (blockEnd === -1) {
+        code = code.slice(0, blockStart);
+        inBlockComment = true;
+      } else {
+        code = code.slice(0, blockStart) + code.slice(blockEnd + 2);
+      }
+    }
+    const lineComment = code.indexOf("//");
+    if (lineComment !== -1) code = code.slice(0, lineComment);
+
+    if (ENGINE_CWD_PATTERN.test(code)) {
+      matches.push({ line: i + 1, detail: code.trim().slice(0, 100) });
+    }
+  }
+
+  const allowed = ENGINE_CWD_ALLOWLIST[norm];
+  const limit = allowed?.maxMatches ?? 0;
+  if (matches.length <= limit) return [];
+  return matches.slice(limit).map((m) => ({
+    ratchet: "raw-engine-cwd-reads" as const,
+    file: norm,
+    line: m.line,
+    detail: allowed
+      ? `${m.detail} (exceeds allowlist cap ${limit} for ${norm})`
+      : `${m.detail} (use ThreadCard::resolved_cwd / resolve_existing_thread_cwd / effectiveThreadCwd)`,
+  }));
+}
+
+export function measureRawEngineCwdReads(repoRoot: string): RatchetFinding[] {
+  const raw = NodeChildProcess.execFileSync(
+    "git",
+    ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "crates/goat2-host/src", "apps/web/src"],
+    { cwd: repoRoot, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+  );
+  const findings: RatchetFinding[] = [];
+  for (const entry of raw.split("\0")) {
+    if (entry.length === 0 || !isRustOrWebProductionFile(entry)) continue;
+    const full = NodePath.join(repoRoot, entry);
+    try {
+      if (!NodeFS.statSync(full).isFile()) continue;
+      const text = NodeFS.readFileSync(full, "utf8");
+      findings.push(...scanRawEngineCwdInText(entry, text));
+    } catch {
+      // Skip paths deleted or inaccessible in the working tree.
+    }
+  }
+  return findings;
 }
 
 export function evaluateRatchets(
