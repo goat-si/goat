@@ -370,8 +370,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       return match ? [[matchKey, match] as const] : [];
     }),
   );
-  const searchOpenKey = (thread: EnvironmentThreadShell) =>
-    threadKey(thread.id as string, cardByKey.get(keyOf(thread))?.machine);
+  const searchOpenKey = (thread: EnvironmentThreadShell) => threadKey(thread.id as string, cardByKey.get(keyOf(thread))?.machine);
   const searchResultIds = searchResults.map(searchOpenKey);
   const searchResultFinds = new Map(
     threadContentResults.flatMap((thread) => {
@@ -386,7 +385,6 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const { attentionByOwnerKey } = buildSidebarSubagentIndex(allShells);
   const fold = foldLaunchedThreadsByFamily({ visible, all: allShells, now, delegatedAttentionByKey: attentionByOwnerKey, unseen: (thread) => ownRank(thread) === 2 }, keyOf);
   const childAttentionOf = (key: string) => attentionByOwnerKey.get(key) ?? liftedChildAttention(fold.liftByKey.get(key));
-
   const activeRootKey = launchRootKey(fold, activeKey);
   // Reading a Priority row keeps it there while the list stays mounted (v1 holds); Mark all read and Clear read
   // release rows (v1 markPriorityRead); a released row that ranks again can be held again.
