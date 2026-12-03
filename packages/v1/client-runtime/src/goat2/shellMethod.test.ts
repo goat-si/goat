@@ -916,4 +916,230 @@ describe("GOAT 2 shell stream", () => {
       setDefaultGoat2ShellCursorPersistence(null);
     }
   });
+
+  it("maps remote launchedBy onto phone keys so remote children fold under their launcher", async () => {
+    const cc02 = { nodeId: "cc-02", name: "cc-02" };
+    const cc03 = { nodeId: "cc-03", name: "cc-03" };
+    const hostPenNodeId = "pen-node-mac-studio";
+    const coordinator = { ...card("thr-coord"), title: "Coordinator", status: "idle" };
+    const remoteChildA = {
+      ...card("thr-remote-a"),
+      title: "Lane A on cc-02",
+      machine: cc02,
+      status: "running",
+      launchedBy: {
+        kind: "launch",
+        threadId: "thr-coord",
+        environmentId: hostPenNodeId,
+        environmentLabel: "Mac Studio",
+        threadTitle: "Coordinator",
+        via: "thread_launch",
+      },
+    } as ThreadCard;
+    const remoteChildB = {
+      ...card("thr-remote-b"),
+      title: "Lane B on cc-03",
+      machine: cc03,
+      unread: true,
+      launchedBy: {
+        kind: "launch",
+        threadId: "thr-coord",
+        environmentId: hostPenNodeId,
+        environmentLabel: "Mac Studio",
+        threadTitle: "Coordinator",
+        via: "thread_launch",
+      },
+    } as ThreadCard;
+    const remoteSameMachineChild = {
+      ...card("thr-remote-a-sub"),
+      title: "Same-machine child on cc-02",
+      machine: cc02,
+      launchedBy: {
+        kind: "launch",
+        threadId: "thr-remote-a",
+        environmentId: null,
+        environmentLabel: null,
+        threadTitle: "Lane A on cc-02",
+        via: "thread_launch",
+      },
+    } as ThreadCard;
+    const remoteCrossMachineChild = {
+      ...card("thr-remote-cross"),
+      title: "Cross-remote child on cc-03",
+      machine: cc03,
+      launchedBy: {
+        kind: "launch",
+        threadId: "thr-remote-a",
+        environmentId: cc02.nodeId,
+        environmentLabel: "cc-02",
+        threadTitle: "Lane A on cc-02",
+        via: "thread_launch",
+      },
+    } as ThreadCard;
+    // Same threadId as local coordinator, but launchedBy explicitly names another remote machine:
+    // must NOT misfold under the local coordinator.
+    const remoteCollidingIdChild = {
+      ...card("thr-remote-collide"),
+      title: "Colliding ID launcher on cc-02",
+      machine: cc03,
+      launchedBy: {
+        kind: "launch",
+        threadId: "thr-coord",
+        environmentId: cc02.nodeId,
+        environmentLabel: "cc-02",
+        threadTitle: "Remote coordinator",
+        via: "thread_launch",
+      },
+    } as ThreadCard;
+
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_cards: [
+          { type: "card_changed", card: coordinator },
+          { type: "card_changed", card: remoteChildA },
+          { type: "card_changed", card: remoteChildB },
+          { type: "card_changed", card: remoteSameMachineChild },
+          { type: "card_changed", card: remoteCrossMachineChild },
+          { type: "card_changed", card: remoteCollidingIdChild },
+          { type: "cards_caught_up", cursor: { epoch: "e", cardSeq: 1 } },
+        ],
+        subscribe_projects: [{ type: "projects", projects: [] }],
+        subscribe_inbox: [{ type: "inbox", items: [] }],
+      },
+    });
+    const target = new Goat2PenConnectionTarget({
+      environmentId: EnvironmentId.make("machine"),
+      label: "Machine",
+      connectionId: "pen",
+      nodeId: hostPenNodeId,
+      noisePub: "key",
+      relays: [],
+      phoneKeyRef: "ref",
+    });
+    const snapshot = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const session = yield* makeGoat2RpcSession(
+            {
+              environmentId: target.environmentId,
+              label: target.label,
+              target,
+              httpBaseUrl: "http://pen.invalid",
+              socketUrl: "ws://pen.invalid/ws",
+              httpAuthorization: null,
+            },
+            host.socket,
+            { recordIdentity: false, subscribeProvidersOnConnect: false },
+          );
+          return yield* session.client[ORCHESTRATION_V2_WS_METHODS.subscribeShell]({}).pipe(
+            Stream.filter((item) => item.kind === "snapshot"),
+            Stream.runHead,
+            Effect.map(Option.getOrThrow),
+          );
+        }),
+      ),
+    );
+    if (snapshot.kind !== "snapshot") throw new Error("expected snapshot");
+    const byId = new Map(snapshot.snapshot.threads.map((t) => [String(t.id), t]));
+    expect(byId.get(encodeRemoteMachineThreadId("cc-02", "thr-remote-a"))?.launchedBy).toMatchObject({
+      environmentId: "machine",
+      threadId: "thr-coord",
+    });
+    expect(byId.get(encodeRemoteMachineThreadId("cc-03", "thr-remote-b"))?.launchedBy).toMatchObject({
+      environmentId: "machine",
+      threadId: "thr-coord",
+    });
+    expect(byId.get(encodeRemoteMachineThreadId("cc-02", "thr-remote-a-sub"))?.launchedBy).toMatchObject({
+      environmentId: "machine",
+      threadId: encodeRemoteMachineThreadId("cc-02", "thr-remote-a"),
+    });
+    expect(byId.get(encodeRemoteMachineThreadId("cc-03", "thr-remote-cross"))?.launchedBy).toMatchObject({
+      environmentId: "machine",
+      threadId: encodeRemoteMachineThreadId("cc-02", "thr-remote-a"),
+    });
+    expect(byId.get(encodeRemoteMachineThreadId("cc-03", "thr-remote-collide"))?.launchedBy).toMatchObject({
+      environmentId: "machine",
+      threadId: encodeRemoteMachineThreadId("cc-02", "thr-coord"),
+    });
+  });
+
+  it("subscribes to host_status on session connect and forwards remote thread.visit with machine name and observed appliedSeq", async () => {
+    const cc02 = { nodeId: "cc-02", name: "Build VM 02" };
+    const remoteCard = {
+      ...card("thr-remote-unread"),
+      machine: cc02,
+      unread: true,
+      appliedSeq: 42,
+      cardSeq: 7,
+    } as ThreadCard;
+    let hostStatusDelivered!: () => void;
+    const hostStatusReady = new Promise<void>((resolve) => {
+      hostStatusDelivered = resolve;
+    });
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_cards: [
+          { type: "card_changed", card: remoteCard },
+          { type: "cards_caught_up", cursor: { epoch: "e", cardSeq: 1 } },
+        ],
+        subscribe_projects: [{ type: "projects", projects: [] }],
+        subscribe_inbox: [{ type: "inbox", items: [] }],
+      },
+      onSend: (frame, { push }) => {
+        if (frame.type === "subscribe_host_status") {
+          push({ type: "host_status", subId: frame.subId, remoteMarkRead: true });
+          hostStatusDelivered();
+        }
+      },
+    });
+    const target = new Goat2PenConnectionTarget({
+      environmentId: EnvironmentId.make("machine"),
+      label: "Machine",
+      connectionId: "pen",
+      nodeId: "pen-node-mac",
+      noisePub: "key",
+      relays: [],
+      phoneKeyRef: "ref",
+    });
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const session = yield* makeGoat2RpcSession(
+            {
+              environmentId: target.environmentId,
+              label: target.label,
+              target,
+              httpBaseUrl: "http://pen.invalid",
+              socketUrl: "ws://pen.invalid/ws",
+              httpAuthorization: null,
+            },
+            host.socket,
+            { subscribeProvidersOnConnect: false },
+          );
+          yield* session.ready;
+          yield* Effect.promise(() => hostStatusReady);
+          yield* session.client[ORCHESTRATION_V2_WS_METHODS.subscribeShell]({}).pipe(
+            Stream.filter((item) => item.kind === "snapshot"),
+            Stream.runHead,
+            Effect.map(Option.getOrThrow),
+          );
+          yield* session.client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand]({
+            type: "thread.visit",
+            commandId: "cmd-remote-read" as never,
+            threadId: encodeRemoteMachineThreadId("cc-02", "thr-remote-unread") as never,
+            visitedAt: "2026-12-03T12:00:00.000Z",
+          });
+        }),
+      ),
+    );
+    expect(host.sent).toContainEqual(expect.objectContaining({ type: "subscribe_host_status" }));
+    expect(host.sent).toContainEqual(
+      expect.objectContaining({
+        type: "mark_read",
+        threadId: "thr-remote-unread",
+        machine: cc02,
+        seq: 42,
+      }),
+    );
+  });
 });

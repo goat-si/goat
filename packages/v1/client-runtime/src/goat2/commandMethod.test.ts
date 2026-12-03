@@ -33,7 +33,7 @@ import {
   launchGoat2Thread,
 } from "./commandMethod.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
-import { recordGoat2ThreadCardMeta } from "./threadRegistry.ts";
+import { recordGoat2ThreadCardMeta, recordGoat2ThreadSeq } from "./threadRegistry.ts";
 import { Goat2ResultUnknownError, makeGoat2Wire } from "./wire.ts";
 
 type Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
@@ -1168,5 +1168,104 @@ describe("GOAT 2 command methods", () => {
       expect(launchFrame.text).not.toContain("goat-context://v1/");
       expect("interactionMode" in launchFrame).toBe(false);
     }
+  });
+
+  it("gates remote thread.visit on host_status.remoteMarkRead and routes mark_read with machine + observed seq", async () => {
+    const remoteId = ThreadId.make("goat2-remote:cc-02:thr-remote-1");
+
+    // 1. Before host_status arrives (unknown): fail closed, send nothing.
+    const unknownResult = await run(
+      scoped((host, wire) =>
+        Effect.gen(function* () {
+          const err = yield* Effect.flip(
+            dispatchGoat2Command(wire, {
+              type: "thread.visit",
+              commandId: cid("visit-unknown"),
+              threadId: remoteId,
+              visitedAt: "2026-12-03T12:00:00.000Z",
+            }),
+          );
+          return { err, sent: host.sent };
+        }),
+      ),
+    );
+    expect(unknownResult.err).toBeInstanceOf(OrchestrationV2DispatchCommandError);
+    expect((unknownResult.err as OrchestrationV2DispatchCommandError).detail).toBe("unsupported");
+    expect(unknownResult.sent).toEqual([]);
+
+    // 2. Host sends host_status without remoteMarkRead: fail closed, send nothing.
+    const unsupportedResult = await run(
+      scoped((host, wire) =>
+        Effect.gen(function* () {
+          yield* wire.hello;
+          host.push({ type: "host_status", subId: "sub-hs" });
+          const err = yield* Effect.flip(
+            dispatchGoat2Command(wire, {
+              type: "thread.visit",
+              commandId: cid("visit-unsupported"),
+              threadId: remoteId,
+              visitedAt: "2026-12-03T12:00:00.000Z",
+            }),
+          );
+          return { err, sent: host.sent };
+        }),
+      ),
+    );
+    expect(unsupportedResult.err).toBeInstanceOf(OrchestrationV2DispatchCommandError);
+    expect((unsupportedResult.err as OrchestrationV2DispatchCommandError).detail).toBe("unsupported");
+    expect(unsupportedResult.sent).toEqual([]);
+
+    // 3. Host sends host_status with remoteMarkRead: true:
+    //    - without an observed positive seq -> fail closed, send nothing (never MAX_SAFE_INTEGER);
+    //    - with an observed seq -> decodes remote ID and sends machine + exact observed seq;
+    //    - subsequent host_status without remoteMarkRead reverts to fail-closed.
+    const supportedResult = await run(
+      scoped((host, wire) =>
+        Effect.gen(function* () {
+          yield* wire.hello;
+          host.push({ type: "host_status", subId: "sub-hs", remoteMarkRead: true });
+          const missingSeqErr = yield* Effect.flip(
+            dispatchGoat2Command(wire, {
+              type: "thread.visit",
+              commandId: cid("visit-no-seq"),
+              threadId: remoteId,
+              visitedAt: "2026-12-03T12:00:00.000Z",
+            }),
+          );
+          recordGoat2ThreadSeq(wire, remoteId, 17);
+          yield* dispatchGoat2Command(wire, {
+            type: "thread.visit",
+            commandId: cid("visit-supported"),
+            threadId: remoteId,
+            visitedAt: "2026-12-03T12:00:00.000Z",
+          });
+          // Subsequent host_status without remoteMarkRead reverts to fail-closed.
+          host.push({ type: "host_status", subId: "sub-hs" });
+          const revokedErr = yield* Effect.flip(
+            dispatchGoat2Command(wire, {
+              type: "thread.visit",
+              commandId: cid("visit-revoked"),
+              threadId: remoteId,
+              visitedAt: "2026-12-03T12:01:00.000Z",
+            }),
+          );
+          return { sent: host.sent, missingSeqErr, revokedErr };
+        }),
+      ),
+    );
+    expect((supportedResult.missingSeqErr as OrchestrationV2DispatchCommandError).detail).toBe(
+      "unsupported",
+    );
+    expect(supportedResult.sent).toEqual([
+      expect.objectContaining({
+        type: "mark_read",
+        threadId: "thr-remote-1",
+        machine: { nodeId: "cc-02", name: "cc-02" },
+        seq: 17,
+      }),
+    ]);
+    expect((supportedResult.revokedErr as OrchestrationV2DispatchCommandError).detail).toBe(
+      "unsupported",
+    );
   });
 });

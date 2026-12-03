@@ -79,6 +79,7 @@ const reactTests = [
   "src/features/threads/threadComputerUseEntry.test.tsx",
   "src/features/threads/useThreadListV2.test.tsx",
   "src/features/threads/use-thread-list-v2-launch-groups.test.tsx",
+  "src/features/threads/threadListV2.remotePriority.test.tsx",
   "src/components/MediaVideoPlayer.test.tsx",
   "src/components/PdfFilePreview.test.tsx",
   "src/features/cloud/CloudAuthProvider.disabled.test.tsx",

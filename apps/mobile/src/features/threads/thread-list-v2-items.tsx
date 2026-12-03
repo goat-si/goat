@@ -7,7 +7,6 @@ import {
 import { resolveThreadListRowStatus } from "@goat/client-runtime/state/thread-list-priority";
 import { ThreadRowMenu } from "./thread-row-menu";
 import { isRemoteMachineThread } from "../fleet/threadMachine";
-import { useSafeGT } from "../../i18n/safeGT";
 import { usePendingDraftBranch } from "./use-pending-draft-branch";
 import { copyThreadShell } from "../../lib/copyThreadReference";
 import * as Dialog from "../../components/ui/Dialog";
@@ -29,6 +28,10 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import type { ThreadMoveDestination } from "./threadOrder";
 import type { EnvironmentProject, EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
 import type { EnvironmentThreadSearchMatch } from "@goat/client-runtime/state/thread-search";
+import {
+  resolveThreadWorkingStartedAt,
+  threadRuntimeIsActive,
+} from "@goat/client-runtime/state/models";
 import { AuthOrchestrationOperateScope, type EnvironmentMachineKind } from "@goat/contracts";
 import { canSnooze } from "@goat/client-runtime/state/thread-settled";
 import type { MenuAction } from "@react-native-menu/menu";
@@ -82,6 +85,7 @@ import { liftedThreadListV2Status, type LaunchLift } from "./threadListV2LaunchF
 import { QueuedMessageIcon } from "./queued-message-icon";
 import { shouldRecedeThreadRow } from "./thread-row-emphasis";
 import { ThreadSearchMatchExcerpt } from "./thread-search-match";
+import { ThreadListV2Duration } from "./thread-list-pane-clock";
 import {
   TITLE_FAVICON_SIZE,
   TITLE_FAVICON_OFFSET,
@@ -403,7 +407,6 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly searchQuery?: string;
   readonly simultaneousSwipeGesture?: ComponentProps<typeof ThreadSwipeable>["simultaneousWith"];
 }) {
-  const gt = useSafeGT();
   const { width: windowWidth } = useWindowDimensions();
   const {
     thread,
@@ -469,7 +472,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const markableUnread = canMarkThreadUnread(thread) && threadCanArchive(thread.runtime);
   const workingLabel = STATUS_LABEL_BY_STATUS[status];
   const remoteThread = isRemoteMachineThread(thread);
-  const showsWoke = !remoteThread && status === "ready" && props.wokeAt !== null;
+  const showsWoke = status === "ready" && props.wokeAt !== null;
   const statusLabel =
     (status === "working" && workingLabel !== undefined && thread.goal?.status === "active"
       ? { ...workingLabel, label: "Goal" }
@@ -494,13 +497,29 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   });
 
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
+  const markRemoteRead = useAtomCommand(threadEnvironment.visit, "Mark thread as read");
+  const stopRemoteThread = useAtomCommand(threadEnvironment.interruptTurn, "Stop thread");
   const handleAcknowledgeWoke = useCallback(() => {
     if (props.wokeAt === null) return;
-    void visitThread({
+    const visit = remoteThread ? markRemoteRead : visitThread;
+    void visit({
       environmentId: thread.environmentId,
       input: { threadId: thread.id, visitedAt: props.wokeAt },
     });
-  }, [props.wokeAt, thread.environmentId, thread.id, visitThread]);
+  }, [markRemoteRead, props.wokeAt, remoteThread, thread.environmentId, thread.id, visitThread]);
+  const handleMarkRemoteRead = useCallback(() => {
+    void markRemoteRead({
+      environmentId: thread.environmentId,
+      input: { threadId: thread.id, visitedAt: new Date().toISOString() },
+    });
+  }, [markRemoteRead, thread.environmentId, thread.id]);
+  const handleStopRemote = useCallback(() => {
+    void stopRemoteThread({
+      environmentId: thread.environmentId,
+      input: { threadId: thread.id },
+    });
+  }, [stopRemoteThread, thread.environmentId, thread.id]);
+  const handleNoopDelete = useCallback(() => undefined, []);
   // VoiceOver cannot focus buttons inside the accessible row.
   const rowAccessibilityActions = useMemo(
     () => [
@@ -513,6 +532,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const handleDelete = useCallback(() => onDeleteThread(thread), [onDeleteThread, thread]);
   const handleRename = useCallback(() => onRenameThread(thread), [onRenameThread, thread]);
   const canOperateThread = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
+  const canStopRemote = remoteThread && canOperateThread && threadRuntimeIsActive(thread.runtime);
+  const canMarkRemoteRead = remoteThread && canOperateThread && (isUnread || showsWoke);
   // Until the host answers, only settle, snooze and their undo are offered: they can queue.
   const triageOnly =
     !useEnvironmentScopeDenied(thread.environmentId, AuthOrchestrationOperateScope) &&
@@ -736,6 +757,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       if (nativeEvent.event === "copy-thread-id") {
         copyTextWithHaptic(thread.id, { target: "thread-id" });
       }
+      if (nativeEvent.event === "stop" && canStopRemote) handleStopRemote();
+      if (nativeEvent.event === "mark-read" && canMarkRemoteRead) handleMarkRemoteRead();
       if (nativeEvent.event === "delete") handleDelete();
       if (handleForkMenuEvent(nativeEvent.event)) return;
       if (nativeEvent.event === "snooze:custom") {
@@ -764,8 +787,10 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       handleForkMenuEvent,
       handleArchive,
       handleDelete,
+      handleMarkRemoteRead,
       handleRegenerateTitle,
       handleRename,
+      handleStopRemote,
       handleMoveDown,
       handleMoveUp,
       handlePin,
@@ -775,12 +800,31 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       handleUnpin,
       handleUnsettle,
       handleUnsnooze,
+      canMarkRemoteRead,
+      canStopRemote,
       setCustomSnoozeOpen,
       snoozePresets,
       props.snoozePresets,
     ],
   );
   const primaryAction = useMemo(() => {
+    if (remoteThread) {
+      if (canStopRemote) {
+        return {
+          accessibilityLabel: `Stop ${thread.title}`,
+          destructive: true,
+          icon: "stop.fill" as const,
+          label: "Stop",
+          onPress: handleStopRemote,
+        };
+      }
+      return {
+        accessibilityLabel: `Mark ${thread.title} as read`,
+        icon: "checkmark" as const,
+        label: "Read",
+        onPress: handleMarkRemoteRead,
+      };
+    }
     if (swipeActions.primary === "archive") {
       return {
         accessibilityLabel: `Archive ${thread.title}`,
@@ -811,16 +855,20 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           onPress: handleSettle,
         };
   }, [
+    canStopRemote,
     handleArchive,
+    handleMarkRemoteRead,
     handleSettle,
+    handleStopRemote,
     handleUnsettle,
     handleUnsnooze,
+    remoteThread,
     swipeActions.primary,
     thread.title,
   ]);
   const secondaryAction = useMemo(
     () =>
-      swipeActions.secondary === "snooze"
+      !remoteThread && swipeActions.secondary === "snooze"
         ? {
             accessibilityLabel: `Choose when to snooze ${thread.title}`,
             icon: "clock" as const,
@@ -833,11 +881,11 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             onPress: () => undefined,
           }
         : null,
-    [handleMenuAction, snoozePresetActions, swipeActions.secondary, thread.title],
+    [handleMenuAction, remoteThread, snoozePresetActions, swipeActions.secondary, thread.title],
   );
-  const canSwipe =
-    !remoteThread &&
-    (canOperateThread || (triageOnly && TRIAGE_MENU_ACTION_IDS.has(swipeActions.primary)));
+  const canSwipe = remoteThread
+    ? canStopRemote || canMarkRemoteRead
+    : canOperateThread || (triageOnly && TRIAGE_MENU_ACTION_IDS.has(swipeActions.primary));
   const swipeAccessibilityHint = !canSwipe
     ? "Opens the thread"
     : secondaryAction === null
@@ -914,19 +962,25 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             </Pressable>
           ) : statusLabel ? (
             <View className="flex-row items-center gap-1">
-              {/* Icon only, like GOAT 1 desktop's SidebarThreadRow (apps/web/src/components/sidebar/
-                  SidebarThreadRow.tsx:1335-1343 @ 916b5ccc1b2): only Approval and Input keep a visible label.
-                  The row's accessibility label still carries the full status text. */}
-              {status === "approval" || status === "input" ? (
-                <Text
-                  className={cn(
-                    "text-xs font-goat-bold",
-                    selected ? selectedThreadRowColors.foregroundClassName : statusLabel.className,
-                  )}
-                >
-                  {statusLabel.label}
-                </Text>
-              ) : null}
+              <Text
+                className={cn(
+                  "text-xs font-goat-bold",
+                  (status === "working" || status === "waiting") && "tabular-nums",
+                  selected ? selectedThreadRowColors.foregroundClassName : statusLabel.className,
+                )}
+              >
+                {statusLabel.label}
+                {status === "working" || status === "waiting" ? (
+                  <ThreadListV2Duration
+                    environmentId={thread.environmentId}
+                    startedAt={
+                      status === "working"
+                        ? resolveThreadWorkingStartedAt(thread)
+                        : (thread.latestRun?.completedAt ?? null)
+                    }
+                  />
+                ) : null}
+              </Text>
               {status === "working" ? (
                 <ThreadListV2WorkingSpinner
                   tintClassName={
@@ -1279,43 +1333,65 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       </RowPressable>
     );
 
+  const rowMenuActions: MenuAction[] = remoteThread
+    ? [
+        ...(canStopRemote
+          ? [
+              {
+                id: "stop",
+                title: "Stop",
+                image: "stop.fill",
+                attributes: { destructive: true },
+              } satisfies MenuAction,
+            ]
+          : []),
+        ...(canMarkRemoteRead
+          ? [{ id: "mark-read", title: "Mark as read", image: "envelope.open" }]
+          : []),
+        { id: "copy-thread", title: "Copy thread", image: "doc.on.doc" },
+        { id: "copy-thread-id", title: "Copy thread ID", image: "doc.on.doc" },
+      ]
+    : [
+        ...(thread.branch
+          ? [
+              {
+                id: "new-thread-on-branch",
+                title: getThreadListV2NewBranchMenuTitle(thread.branch),
+                image: "square.and.pencil",
+              },
+            ]
+          : []),
+        ...forkMenuActions,
+        { id: "copy-thread", title: "Copy thread", image: "doc.on.doc" },
+        { id: "copy-thread-id", title: "Copy thread ID", image: "doc.on.doc" },
+        ...(snoozedRow
+          ? snoozedMenuActions
+          : !props.settlementSupported
+            ? legacyMenuActions
+            : canUnsettle
+              ? slimMenuActions
+              : swipeActions.secondary === "snooze"
+                ? snoozableCardMenuActions
+                : cardMenuActions),
+      ];
+
   if (!canSwipe)
     return (
       <View style={rowAppearance.swipeContainerStyle}>
-        {rowContent(() => {})}
         {remoteThread ? (
-          <Text className="px-5 pb-2 text-xs text-foreground-muted">
-            {gt("Manage this thread on {machine}.", {
-              machine: thread.source.remoteMachine?.name ?? gt("the remote Mac"),
-            })}
-          </Text>
-        ) : null}
+          <ThreadRowMenu
+            accessibilityLabel={rowAccessibilityLabel}
+            actions={rowMenuActions}
+            onPressAction={handleMenuAction}
+            shouldOpenOnLongPress
+          >
+            {rowContent(() => {})}
+          </ThreadRowMenu>
+        ) : (
+          rowContent(() => {})
+        )}
       </View>
     );
-
-  const rowMenuActions: MenuAction[] = [
-    ...(thread.branch
-      ? [
-          {
-            id: "new-thread-on-branch",
-            title: getThreadListV2NewBranchMenuTitle(thread.branch),
-            image: "square.and.pencil",
-          },
-        ]
-      : []),
-    ...forkMenuActions,
-    { id: "copy-thread", title: "Copy thread", image: "doc.on.doc" },
-    { id: "copy-thread-id", title: "Copy thread ID", image: "doc.on.doc" },
-    ...(snoozedRow
-      ? snoozedMenuActions
-      : !props.settlementSupported
-        ? legacyMenuActions
-        : canUnsettle
-          ? slimMenuActions
-          : swipeActions.secondary === "snooze"
-            ? snoozableCardMenuActions
-            : cardMenuActions),
-  ];
 
   return (
     <View collapsable={false}>
@@ -1331,12 +1407,12 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         enableTrackpadSwipe
         fullSwipeAction="primary"
         fullSwipeWidth={props.fullSwipeWidth ?? windowWidth - 32}
-        onDelete={handleDelete}
+        onDelete={remoteThread ? handleNoopDelete : handleDelete}
         onSwipeableClose={props.onSwipeableClose}
         onSwipeableWillOpen={props.onSwipeableWillOpen}
         primaryAction={primaryAction}
         secondaryAction={secondaryAction}
-        resetKey={`${thread.environmentId}:${thread.id}:${variant}:${snoozedRow}:${thread.settledAt}:${thread.unsettledAt}:${thread.snoozedUntil}:${thread.pinnedAt}`}
+        resetKey={`${thread.environmentId}:${thread.id}:${variant}:${snoozedRow}:${thread.settledAt}:${thread.unsettledAt}:${thread.snoozedUntil}:${thread.pinnedAt}:${canStopRemote}:${canMarkRemoteRead}`}
         simultaneousWith={props.simultaneousSwipeGesture}
         threadTitle={thread.title}
       >

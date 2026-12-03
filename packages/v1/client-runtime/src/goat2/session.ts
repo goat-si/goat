@@ -617,15 +617,19 @@ export const makeGoat2RpcSession = (
   } = {},
 ) =>
   Effect.gen(function* () {
-    const identity = yield* Effect.serviceOption(Goat2MachineIdentity);
-    const newId = options.newId ?? Option.getOrUndefined(identity)?.newId;
-    const wire = yield* makeGoat2Wire(socket, { ...(newId ? { newId } : {}), ...(options.silenceTimeoutMs === undefined ? {} : { silenceTimeoutMs: options.silenceTimeoutMs }) });
     const target = connection.target;
     if (target._tag !== "Goat2PenConnectionTarget")
       return yield* new ConnectionBlockedError({
         reason: "configuration",
         detail: "Expected a Pen target.",
       });
+    const identity = yield* Effect.serviceOption(Goat2MachineIdentity);
+    const newId = options.newId ?? Option.getOrUndefined(identity)?.newId;
+    const wire = yield* makeGoat2Wire(socket, {
+      ...(newId ? { newId } : {}),
+      ...(options.silenceTimeoutMs === undefined ? {} : { silenceTimeoutMs: options.silenceTimeoutMs }),
+      hostNodeId: target.nodeId,
+    });
     const penSocket = socket as Goat2PenSocketLike;
     const mapError = (error: { code?: number; reason?: string; message?: string }) => {
       if (error instanceof Goat2WireError && error.kind === "unsupported_version") {
@@ -680,6 +684,11 @@ export const makeGoat2RpcSession = (
           })),
         ),
         Effect.catch((error) => Effect.logWarning("GOAT 2 fleet subscription failed", error)),
+        Effect.forkIn(sessionScope),
+      );
+      yield* getHello.pipe(
+        Effect.andThen(wire.subscribe({ type: "subscribe_host_status" }).pipe(Stream.runDrain)),
+        Effect.catch(() => Effect.void),
         Effect.forkIn(sessionScope),
       );
     }

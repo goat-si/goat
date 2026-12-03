@@ -830,6 +830,39 @@ export function dispatchGoat2Command(
     return Effect.fail(dispatchError(input, "This action is unavailable on a remote thread.", "unsupported"));
   }
   if (remote && threadId !== undefined) {
+    if (input.type === "thread.visit") {
+      const supported = wire.remoteMarkRead();
+      if (supported !== true) {
+        return Effect.fail(
+          dispatchError(
+            input,
+            supported === false
+              ? "Read marks for threads on other machines require updating this host."
+              : "This host has not confirmed remote read support yet; keeping remote thread unread.",
+            "unsupported",
+          ),
+        );
+      }
+      const observedSeq = getGoat2ThreadSeq(wire, threadId);
+      if (observedSeq === undefined) {
+        return Effect.fail(
+          dispatchError(
+            input,
+            "Cannot mark remote thread read before its latest activity is observed.",
+            "unsupported",
+          ),
+        );
+      }
+      return wire
+        .command(
+          { type: "mark_read", ...wireThread(threadId, wire), seq: observedSeq },
+          { clientRequestId: input.commandId },
+        )
+        .pipe(
+          Effect.map((): OrchestrationV2DispatchCommandResult => ({ sequence: nextSequence() })),
+          Effect.mapError((error) => mapDispatchError(input, error)),
+        );
+    }
     if (!["message.dispatch", "thread.stop", "run.interrupt", "runtime-request.respond", "thread.user-input.dismiss"].includes(input.type)) {
       return Effect.fail(dispatchError(input, "This action is unavailable on a remote thread.", "unsupported"));
     }
