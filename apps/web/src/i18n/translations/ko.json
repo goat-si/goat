@@ -2149,6 +2149,7 @@
   "fleetUpdates.dialog.refresh": "다시 확인",
   "fleetUpdates.dialog.checkStatus": "상태 확인",
   "fleetUpdates.dialog.checkError": "업데이트를 확인하지 못했어요.",
+  "fleetUpdates.dialog.latestVersionUnknown": "최신 버전을 확인하지 못했어요.",
   "fleetUpdates.dialog.unsupported": "이 호스트에서는 아직 플릿 업데이트를 지원하지 않아요.",
   "fleetUpdates.dialog.emptyAppAndServers": "앱과 서버가 모두 최신 상태예요.",
   "fleetUpdates.dialog.emptyRuntimes": "모든 프로바이더 CLI와 OpenCodex 런타임이 최신 상태예요.",

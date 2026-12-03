@@ -2149,6 +2149,7 @@
   "fleetUpdates.dialog.refresh": "Check again",
   "fleetUpdates.dialog.checkStatus": "Check status",
   "fleetUpdates.dialog.checkError": "Could not check for updates.",
+  "fleetUpdates.dialog.latestVersionUnknown": "Could not check the latest version.",
   "fleetUpdates.dialog.unsupported": "Fleet updates are not supported by this host yet.",
   "fleetUpdates.dialog.emptyAppAndServers": "App and servers are up to date.",
   "fleetUpdates.dialog.emptyRuntimes": "All provider CLIs and OpenCodex runtimes are up to date.",
