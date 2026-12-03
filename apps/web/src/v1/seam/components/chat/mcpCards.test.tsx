@@ -24,8 +24,9 @@ import { ComputerUseHistorySection } from "./ComputerUseHistorySection.tsx";
 import { ComputerUseRunCard } from "./ComputerUseRunCard.tsx";
 import { HandoffCard } from "./HandoffCard.tsx";
 import { SecretRequestCard, type SecretRequestTurnItem } from "./SecretRequestCard.tsx";
-import { UserMessageTurnMemory } from "./TurnMemoryDetails.tsx";
+import { createTurnMemoryViewScheduler, TurnMemoryViewContext, UserMessageTurnMemory } from "./TurnMemoryDetails.tsx";
 import { recallActivity } from "./recallActivity.ts";
+import { setWebLocaleForTest, type WebLocale } from "../../../../i18n/index.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -36,6 +37,7 @@ const cleanups: Array<() => void> = [];
 
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
+  setWebLocaleForTest(null);
   document.body.innerHTML = "";
   vi.restoreAllMocks();
 });
@@ -196,6 +198,21 @@ function makeUserRow(extra: Record<string, unknown> = {}): Extract<TimelineRow, 
     },
     ...extra,
   } as unknown as Extract<TimelineRow, { kind: "message" }>;
+}
+
+function mountVisibleMemory(client: HostClient, row: Extract<TimelineRow, { kind: "message" }>) {
+  const scheduler = createTurnMemoryViewScheduler(client);
+  act(() => scheduler.beginView(THREAD_ID));
+  const mounted = mount(
+    <TimelineThreadContext.Provider value={THREAD_ID}>
+      <TurnMemoryViewContext.Provider value={scheduler}>
+        <UserMessageTurnMemory row={row} />
+      </TurnMemoryViewContext.Provider>
+    </TimelineThreadContext.Provider>, client,
+  );
+  act(() => scheduler.updateVisible([{ threadId: THREAD_ID, turnId: "run-mem-1" }]));
+  cleanups.push(() => act(() => scheduler.endView()));
+  return mounted;
 }
 
 describe("HandoffCard", () => {
@@ -600,6 +617,30 @@ describe("ComputerUseHistorySection", () => {
 });
 
 describe("UserMessageTurnMemory", () => {
+  it.each([
+    ["en", 1, "Recalled 1 memory", "Saved 1 memory"],
+    ["en", 3, "Recalled 3 memories", "Saved 3 memories"],
+    ["ko", 1, "메모리 1개를 불러옴", "메모리 1개를 저장함"],
+    ["ko", 3, "메모리 3개를 불러옴", "메모리 3개를 저장함"],
+  ] as const)("shows localized receipt and fallback labels for %s count %i", (locale: WebLocale, count, recalled, saved) => {
+    setWebLocaleForTest(locale);
+    const entries = Array.from({ length: count }, (_, i) => [
+      { id: `r-${i}`, kind: "recalled" },
+      { id: `w-${i}`, kind: "write" },
+    ]).flat();
+    const receipt = mount(<UserMessageTurnMemory row={makeUserRow({ turnMemory: { entries } })} />);
+    expect(receipt.container.querySelector('[data-turn-memory="recalled"] [role=button]')?.textContent).toBe(recalled);
+    expect(receipt.container.querySelector('[data-turn-memory="write"] [role=button]')?.textContent).toBe(saved);
+
+    const run = "run-mem-1";
+    act(() => recallActivity.recallStarted(THREAD_ID, run));
+    act(() => recallActivity.recallFinished(THREAD_ID, run, count));
+    const fallback = mount(<TimelineThreadContext.Provider value={THREAD_ID}><UserMessageTurnMemory row={makeUserRow()} /></TimelineThreadContext.Provider>);
+    expect(fallback.container.querySelector('[data-turn-memory="recalled"]')?.textContent).toBe(recalled);
+    fallback.unmount();
+    act(() => recallActivity.recallCancelled(THREAD_ID, run));
+  });
+
   it("shows delayed recall activity and then the real receipt details", () => {
     vi.useFakeTimers();
     const run = "run-mem-1";
@@ -611,7 +652,7 @@ describe("UserMessageTurnMemory", () => {
     act(() => vi.advanceTimersByTime(1));
     expect(container.textContent).toContain("Searching memory");
     act(() => recallActivity.recallFinished(THREAD_ID, run, 1));
-    expect(container.textContent).toContain("1 recalled");
+    expect(container.textContent).toContain("Recalled 1 memory");
     act(() => container.querySelector<HTMLElement>('[data-turn-memory="recalled"] [role=button]')?.click());
     expect(container.textContent).toContain("Real memory");
     unmount();
@@ -628,7 +669,7 @@ describe("UserMessageTurnMemory", () => {
     ] } });
     const { container } = mount(<UserMessageTurnMemory row={row} />);
     const triggers = [...container.querySelectorAll<HTMLElement>('[data-turn-memory] [role=button]')];
-    expect(triggers.map((node) => node.textContent)).toEqual(["1 recalled", "1 saved", "1 forgotten"]);
+    expect(triggers.map((node) => node.textContent)).toEqual(["Recalled 1 memory", "Saved 1 memory", "Forgot 1 memory"]);
     act(() => triggers[2]?.click());
     expect(container.querySelector('[data-turn-memory="forgotten"] [data-turn-memory-source]')?.textContent).toBe("USER.md");
     expect(container.querySelector('[data-turn-memory="recalled"] [data-turn-memory-panel]')).toBeNull();
@@ -668,7 +709,7 @@ describe("UserMessageTurnMemory", () => {
     const { container } = mount(<UserMessageTurnMemory row={row} />);
     const trigger = container.querySelector<HTMLButtonElement>('[data-turn-memory] [role=button]');
     expect(trigger).not.toBeNull();
-    expect(trigger?.textContent).toContain("2 recalled");
+    expect(trigger?.textContent).toContain("Recalled 2 memories");
     expect(trigger?.getAttribute("aria-expanded")).toBe("false");
     expect(container.querySelector("[data-turn-memory-panel]")).toBeNull();
 
@@ -712,7 +753,7 @@ describe("UserMessageTurnMemory", () => {
     );
 
     const trigger = container.querySelector<HTMLButtonElement>('[data-turn-memory] [role=button]');
-    expect(trigger?.textContent).toContain("1 recalled");
+    expect(trigger?.textContent).toContain("Recalled 1 memory");
     act(() => {
       trigger?.click();
     });
@@ -739,21 +780,18 @@ describe("UserMessageTurnMemory", () => {
         entries: [{ id: "receipt-entry", kind: "recalled", excerpt: "Receipt memory", recordedAt: "2026-12-01T10:00:02.000Z" }],
       } },
     } as CommandResult);
-    const { container } = mount(
-      <TimelineThreadContext.Provider value={THREAD_ID}>
-        <UserMessageTurnMemory row={makeUserRow()} />
-      </TimelineThreadContext.Provider>, client,
-    );
+    const { container } = mountVisibleMemory(client, makeUserRow());
 
     await act(async () => {});
+    expect(command).toHaveBeenCalledWith(expect.objectContaining({ type: "memory_turn_receipt", threadId: THREAD_ID, turnId: "run-mem-1" }));
     const trigger = container.querySelector<HTMLElement>('[data-turn-memory] [role=button]');
-    expect(trigger?.textContent).toContain("1 recalled");
+    expect(trigger?.textContent).toContain("Recalled 1 memory");
     act(() => trigger?.click());
     expect(container.textContent).toContain(receiptKind === "null" ? "Query: deploy policy" : "Receipt memory");
     if (receiptKind === "populated") expect(container.textContent).not.toContain("deploy policy");
   });
 
-  it("loads a real host turn receipt and hides an unavailable receipt", async () => {
+  it("loads a visible host receipt and retains local entries if unavailable", async () => {
     const { client, command } = makeMockClient();
     command.mockImplementation(async (body) => {
       if (body.type !== "memory_turn_receipt") throw new Error("unexpected command");
@@ -781,16 +819,12 @@ describe("UserMessageTurnMemory", () => {
         },
       };
     });
-    const mounted = mount(
-      <TimelineThreadContext.Provider value={THREAD_ID}>
-        <UserMessageTurnMemory row={makeUserRow()} />
-      </TimelineThreadContext.Provider>,
-      client,
-    );
+    const mounted = mountVisibleMemory(client, makeUserRow({ turnMemory: { entries: [{ id: "local", kind: "provided", excerpt: "Local memory" }] } }));
     await act(async () => {});
     act(() => mounted.container.querySelector<HTMLButtonElement>('[data-turn-memory] [role=button]')?.click());
     await act(async () => {});
-    expect(mounted.container.querySelector('[data-turn-memory] [role=button]')?.textContent).toContain("1 recalled");
+    expect(mounted.container.querySelector('[data-turn-memory] [role=button]')?.textContent).toContain("Recalled 2 memories");
+    expect(mounted.container.textContent).toContain("Likes tea");
     expect(command).toHaveBeenCalledWith(expect.objectContaining({
       type: "memory_turn_receipt",
       threadId: THREAD_ID,
@@ -804,16 +838,12 @@ describe("UserMessageTurnMemory", () => {
       ok: false,
       error: { code: "internal", reason: "internal", message: "Offline", retryable: true },
     });
-    const failed = mount(
-      <TimelineThreadContext.Provider value={THREAD_ID}>
-        <UserMessageTurnMemory row={makeUserRow()} />
-      </TimelineThreadContext.Provider>,
-      failure.client,
-    );
+    const failed = mountVisibleMemory(failure.client, makeUserRow({ turnMemory: { entries: [{ id: "local", kind: "provided", excerpt: "Local memory" }] } }));
     await act(async () => {});
     act(() => failed.container.querySelector<HTMLButtonElement>('[data-turn-memory] [role=button]')?.click());
     await act(async () => {});
-    expect(failed.container.querySelector("[data-turn-memory]")).toBeNull();
+    expect(failed.container.textContent).toContain("Local memory");
+    expect(failure.command).toHaveBeenCalledWith(expect.objectContaining({ type: "memory_turn_receipt", threadId: THREAD_ID, turnId: "run-mem-1" }));
   });
 
   it("skips steer rows without fetching a receipt", async () => {
@@ -891,12 +921,12 @@ describe("UserMessageTurnMemory", () => {
     );
 
     const trigger = container.querySelector<HTMLButtonElement>('[data-turn-memory] [role=button]');
-    expect(trigger?.textContent).toContain("2 recalled");
+    expect(trigger?.textContent).toContain("Recalled 2 memories");
     act(() => {
       trigger?.click();
     });
     const triggers = container.querySelectorAll<HTMLElement>('[data-turn-memory] [role="button"]');
-    expect([...triggers].map((node) => node.textContent)).toEqual(["2 recalled", "1 read", "1 saved"]);
+    expect([...triggers].map((node) => node.textContent)).toEqual(["Recalled 2 memories", "Read 1 memory", "Saved 1 memory"]);
     act(() => { triggers[1]?.click(); triggers[2]?.click(); });
     const panelText = [...container.querySelectorAll("[data-turn-memory-panel]")].map((node) => node.textContent).join(" ");
     expect(panelText).toContain("Query: ship checklist");

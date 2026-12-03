@@ -1,0 +1,123 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { HostClient, HostSnapshot } from "../../../../host/client.ts";
+import { HostProvider } from "../../../../host/HostProvider.tsx";
+import type { CommandBody, CommandResult } from "../../../../host/wire.ts";
+import type { TimelineRow } from "../../../components/chat/timelineRowContext";
+import { TimelineThreadContext } from "../../goat2/timeline/threadContext.ts";
+import { createTurnMemoryViewScheduler, TurnMemoryViewContext, UserMessageTurnMemory } from "./TurnMemoryDetails.tsx";
+import { selectTimelineMemoryKeys } from "./turnMemoryVisibility.ts";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+const cleanups: Array<() => void> = [];
+afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); vi.useRealTimers(); });
+
+function row(runId: string, memory = false) {
+  return { kind: "message", id: `row-${runId}`, createdAt: "2026-12-01T00:00:00Z",
+    durationStart: "2026-12-01T00:00:00Z", showAssistantMeta: false,
+    showAssistantCopyButton: false, assistantCopyStreaming: false,
+    message: { id: `msg-${runId}`, role: "user", text: "hello", createdAt: "2026-12-01T00:00:00Z", streaming: false, runId,
+      ...(memory ? { turnMemory: { entries: [{ id: "local", kind: "recalled", excerpt: "Local memory" }] } } : {}) },
+  } as unknown as Extract<TimelineRow, { kind: "message" }>;
+}
+function result(threadId: string, runId: string, excerpt = "Remote memory"): CommandResult {
+  return { type: "command_result", reqId: "receipt", ok: true, value: { memoryTurnReceipt: {
+    threadId, turnId: runId, updatedAt: "2026-12-01T00:00:00Z",
+    entries: [{ id: "remote", kind: "recalled", excerpt, recordedAt: "2026-12-01T00:00:00Z" }],
+  } } } as CommandResult;
+}
+function harness() {
+  let snapshot = { connection: "open", fromCache: false, outbox: [], state: { threads: {}, cards: {}, bots: {} } } as unknown as HostSnapshot;
+  const listeners = new Set<() => void>();
+  const command = vi.fn<(body: CommandBody) => Promise<CommandResult>>().mockImplementation(async (body) =>
+    result((body as { threadId: string }).threadId, (body as { turnId: string }).turnId));
+  const client = { command, setDocumentHidden: () => {}, subscribe: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn); }, getSnapshot: () => snapshot } as unknown as HostClient;
+  const scheduler = createTurnMemoryViewScheduler(client);
+  const container = document.createElement("div"); document.body.append(container);
+  const root: Root = createRoot(container);
+  function render(threadId: string, rows: ReturnType<typeof row>[]) {
+    act(() => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+      <TimelineThreadContext.Provider value={threadId as never}>
+        <TurnMemoryViewContext.Provider value={scheduler}>{rows.map((r) => <UserMessageTurnMemory key={r.id} row={r} />)}</TurnMemoryViewContext.Provider>
+      </TimelineThreadContext.Provider>
+    </HostProvider>));
+  }
+  function begin(threadId: string) { act(() => scheduler.beginView(threadId)); }
+  function visible(threadId: string, runs: string[]) { act(() => scheduler.updateVisible(runs.map((turnId) => ({ threadId, turnId })))); }
+  function update(patch: Partial<HostSnapshot>) { act(() => { snapshot = { ...snapshot, ...patch }; for (const listener of listeners) listener(); }); }
+  cleanups.push(() => { act(() => { scheduler.endView(); root.unmount(); }); container.remove(); });
+  return { command, container, render, begin, visible, update };
+}
+async function flush() { await act(async () => {}); }
+
+describe("lazy turn memory receipts", () => {
+  it("renders a receipt for a mounted visible turn without a memory tool log", async () => {
+    const h = harness(); h.begin("visible"); h.render("visible", [row("run")]);
+    await flush(); expect(h.command).not.toHaveBeenCalled();
+    h.visible("visible", ["run"]); await flush();
+    expect(h.command).toHaveBeenCalledWith(expect.objectContaining({ type: "memory_turn_receipt", threadId: "visible", turnId: "run" }));
+    expect(h.container.textContent).toContain("Recalled 1 memory");
+    act(() => h.container.querySelector<HTMLElement>('[data-turn-memory="recalled"] [role=button]')?.click());
+    expect(h.container.textContent).toContain("Remote memory");
+  });
+
+  it("reads only the eight visible turns out of thirty, newest first", async () => {
+    const h = harness(); const rows = Array.from({ length: 30 }, (_, i) => row(String(i)));
+    h.begin("bounded"); h.render("bounded", rows);
+    const keys = selectTimelineMemoryKeys(rows, { start: 22, end: 29 }, { start: 22, end: 29 }, (r) => r.message.runId!);
+    h.visible("bounded", keys); await flush();
+    expect(h.command.mock.calls.map(([body]) => (body as { turnId: string }).turnId)).toEqual(["29", "28", "27", "26", "25", "24", "23", "22"]);
+    h.render("bounded", rows); h.visible("bounded", keys); await flush();
+    expect(h.command).toHaveBeenCalledTimes(8);
+  });
+
+  it("deduplicates duplicate visible turns and serializes requests", async () => {
+    const h = harness(); const resolves: Array<(value: CommandResult) => void> = [];
+    h.command.mockImplementation(() => new Promise((resolve) => resolves.push(resolve)));
+    h.begin("serial"); h.render("serial", [row("one"), { ...row("one"), id: "duplicate" }, row("two")]);
+    h.visible("serial", ["one", "one", "two"]); await flush();
+    expect(h.command).toHaveBeenCalledTimes(1);
+    await act(async () => resolves[0]!(result("serial", "one")));
+    expect(h.command.mock.calls.map(([body]) => (body as { turnId: string }).turnId)).toEqual(["one", "two"]);
+    await act(async () => resolves[1]!(result("serial", "two")));
+    expect(h.container.querySelectorAll('[data-turn-memory="recalled"]')).toHaveLength(3);
+  });
+
+  it("pauses requests during a send and resumes after the debounce", async () => {
+    vi.useFakeTimers();
+    const h = harness(); h.begin("busy");
+    h.update({ outbox: [{ target: { threadId: "busy" }, status: "sending" }] as never });
+    h.render("busy", [row("run")]); h.visible("busy", ["run"]); await flush();
+    expect(h.command).not.toHaveBeenCalled();
+    h.update({ outbox: [] });
+    await act(async () => { await vi.advanceTimersByTimeAsync(499); });
+    expect(h.command).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(h.command).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not apply an old response after switching views", async () => {
+    const h = harness(); let resolve!: (value: CommandResult) => void;
+    h.command.mockImplementation(() => new Promise((r) => { resolve = r; }));
+    h.begin("old"); h.render("old", [row("same")]); h.visible("old", ["same"]); await flush();
+    expect(h.command).toHaveBeenCalledTimes(1);
+    h.begin("new"); h.render("new", [row("same")]);
+    await act(async () => resolve(result("old", "same", "Old private memory")));
+    expect(h.container.textContent).not.toContain("Old private memory");
+    expect(h.container.querySelector('[data-turn-memory]')).toBeNull();
+  });
+
+  it("caches an empty receipt and keeps local memory available on expansion", async () => {
+    const h = harness();
+    h.command.mockResolvedValue({ type: "command_result", reqId: "receipt", ok: true, value: { memoryTurnReceipt: null } } as CommandResult);
+    h.begin("empty"); h.render("empty", [row("run", true), row("other")]); h.visible("empty", ["run", "other"]); await flush();
+    expect(h.command).toHaveBeenCalledTimes(2);
+    expect(h.container.querySelectorAll('[data-turn-memory]')).toHaveLength(1);
+    act(() => h.container.querySelector<HTMLElement>('[data-turn-memory] [role=button]')?.click());
+    expect(h.container.textContent).toContain("Local memory");
+    h.visible("empty", ["run", "other"]); await flush();
+    expect(h.command).toHaveBeenCalledTimes(2);
+  });
+});
