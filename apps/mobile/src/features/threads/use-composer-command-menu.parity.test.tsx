@@ -1,0 +1,506 @@
+// @vitest-environment jsdom
+import { act, createElement, useLayoutEffect, useState, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ThreadId,
+  type ServerProvider,
+  type ServerProviderSkill,
+} from "@goat/contracts";
+import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import type { ModelOption } from "../../lib/modelOptions";
+
+vi.hoisted(() =>
+  Object.assign(globalThis, {
+    __DEV__: true,
+    expo: {
+      EventEmitter: class {
+        readonly native = true;
+      },
+    },
+  }),
+);
+
+vi.mock("react-native", () => ({
+  Alert: { alert: vi.fn() },
+  View: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
+  ScrollView: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
+  Pressable: ({
+    children,
+    onPress,
+    accessibilityLabel,
+  }: {
+    children?: ReactNode;
+    onPress?: () => void;
+    accessibilityLabel?: string;
+  }) =>
+    createElement(
+      "button",
+      { type: "button", onClick: onPress, "aria-label": accessibilityLabel },
+      children,
+    ),
+  StyleSheet: { hairlineWidth: 1 },
+}));
+vi.mock("expo-image", () => ({ Image: () => null }));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: ({ children }: { children?: ReactNode }) => createElement("span", null, children),
+}));
+vi.mock("../../components/ui/GlassSurface", () => ({
+  GlassSurface: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
+}));
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/PierreEntryIcon", () => ({ PierreEntryIcon: () => null }));
+vi.mock("../../components/ProviderIcon", () => ({ ProviderIcon: () => null }));
+vi.mock("../pull-requests/pullRequestStatus", () => ({
+  pullRequestStatus: () => ({ icon: "arrow.triangle.pull", tint: "accent-icon-subtle" }),
+}));
+vi.mock("expo", () => ({ requireNativeModule: vi.fn(), requireOptionalNativeModule: vi.fn() }));
+vi.mock("expo-crypto", () => ({
+  EncryptionKey: class {
+    readonly native = true;
+  },
+  getRandomBytes: (length: number) => new Uint8Array(length),
+  digest: async () => new Uint8Array(32),
+  CryptoDigestAlgorithm: { SHA1: "SHA-1", SHA256: "SHA-256", SHA384: "SHA-384", SHA512: "SHA-512" },
+}));
+vi.mock("expo-secure-store", () => ({ AFTER_FIRST_UNLOCK: "afterFirstUnlock" }));
+vi.mock("expo-constants", () => ({ default: {} }));
+vi.mock("expo-modules-core", () => ({
+  EventEmitter: class {
+    readonly native = true;
+  },
+}));
+vi.mock("@react-navigation/native", () => ({ useNavigation: vi.fn(() => ({ navigate: vi.fn() })) }));
+
+vi.mock("@effect/atom-react", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@effect/atom-react")>();
+  return {
+    ...actual,
+    useAtomRefresh: () => vi.fn(),
+  };
+});
+
+const queryHarness = vi.hoisted(() => ({
+  pathCalls: [] as Array<{ cwd: string | null; query: string | null }>,
+  pathEntries: [] as Array<{ path: string; kind: "file" | "directory" }>,
+  pathPending: false,
+  pathError: null as string | null,
+  pathRefresh: vi.fn(),
+  threadSearchCalls: [] as Array<{ query: string }>,
+  threadSearchPending: false,
+  threadSearchFailed: false,
+  computerUseAppsCalls: 0,
+  computerUseApps: [] as Array<{ id: string; name: string }>,
+  capabilityError: null as string | null,
+}));
+
+vi.mock("../../state/queries", () => ({
+  useComposerPathSearch: (target: { cwd: string | null; query: string | null }) => {
+    queryHarness.pathCalls.push({ cwd: target.cwd, query: target.query });
+    return {
+      entries: target.query === null ? [] : queryHarness.pathEntries,
+      isPending: target.query !== null && queryHarness.pathPending,
+      error: target.query === null ? null : queryHarness.pathError,
+      refresh: queryHarness.pathRefresh,
+    };
+  },
+  useThreadSearch: (_envs: unknown, query: string) => {
+    if (query) queryHarness.threadSearchCalls.push({ query });
+    return {
+      matches: [],
+      query,
+      isPending: Boolean(query) && queryHarness.threadSearchPending,
+      failed: Boolean(query) && queryHarness.threadSearchFailed,
+    };
+  },
+  useComposerPullRequestSearch: () => ({ entries: [], isPending: false, error: null }),
+}));
+
+vi.mock("../../state/use-composer-drafts", () => ({
+  getComposerDraftSnapshot: vi.fn(() => ({ text: "", attachments: [], context: undefined })),
+  useComposerDraftSelection: vi.fn(() => null),
+  setComposerDraftContext: vi.fn(),
+}));
+vi.mock("../../lib/uuid", () => ({ uuidv4: () => "context-id" }));
+vi.mock("../../state/server", () => ({
+  serverEnvironment: {
+    providersValueAtom: vi.fn(),
+    refreshProviders: Symbol("refreshProviders"),
+    computerUseApps: vi.fn(() => {
+      queryHarness.computerUseAppsCalls += 1;
+      return Symbol("computerUseApps");
+    }),
+  },
+  environmentServerConfigsAtom: {},
+}));
+vi.mock("../../lib/useThreadContextHosts", () => ({ useThreadContextHosts: () => new Map() }));
+vi.mock("../../state/query", () => ({
+  useEnvironmentQuery: (atom: unknown) => ({
+    data: atom ? { apps: queryHarness.computerUseApps } : null,
+    error: null,
+  }),
+}));
+vi.mock("./useComposerCapabilityContext", () => ({
+  useComposerCapabilityContext: () => ({
+    interactionMode: "default",
+    providerDrivers: ["codex"],
+    mayRunUnattended: false,
+    computerUse: queryHarness.capabilityError
+      ? { error: queryHarness.capabilityError }
+      : { enabled: true, status: { platform: "macos" } },
+  }),
+}));
+
+import { ComposerCommandPopover, shouldShowComposerMenu } from "./ComposerCommandPopover";
+import { useComposerCommandMenu } from "./use-composer-command-menu";
+
+const ENV_ID = EnvironmentId.make("env-1");
+const PROJECT_ID = ProjectId.make("proj-1");
+
+function makeSkill(
+  name: string,
+  overrides: Partial<ServerProviderSkill> = {},
+): ServerProviderSkill {
+  return {
+    name,
+    path: `/skills/${name}/SKILL.md`,
+    enabled: true,
+    ...overrides,
+  };
+}
+
+function makeProvider(skills: ReadonlyArray<ServerProviderSkill>): ServerProvider {
+  return {
+    instanceId: ProviderInstanceId.make("codex"),
+    driver: ProviderDriverKind.make("codex"),
+    enabled: true,
+    installed: true,
+    status: "ready",
+    auth: { status: "authenticated" },
+    slashCommands: [],
+    skills,
+  } as unknown as ServerProvider;
+}
+
+function makeThreadShell(id: string, title: string, updatedAt = "2026-12-03T10:00:00Z"): EnvironmentThreadShell {
+  return {
+    environmentId: ENV_ID,
+    id: ThreadId.make(id),
+    projectId: PROJECT_ID,
+    title,
+    updatedAt,
+    createdAt: updatedAt,
+    archivedAt: null,
+    lineage: { relationshipToParent: null },
+  } as unknown as EnvironmentThreadShell;
+}
+
+function makeModelOption(slug: string, label: string): ModelOption {
+  return {
+    key: `codex:${slug}`,
+    label,
+    subtitle: "",
+    providerKey: "codex",
+    providerLabel: "Codex",
+    providerDriver: "codex",
+    isDefault: false,
+    isLegacy: false,
+    capabilities: null,
+    selection: { instanceId: ProviderInstanceId.make("codex"), model: slug },
+  };
+}
+
+beforeEach(() => {
+  queryHarness.pathCalls = [];
+  queryHarness.pathEntries = [];
+  queryHarness.pathPending = false;
+  queryHarness.pathError = null;
+  queryHarness.pathRefresh.mockClear();
+  queryHarness.threadSearchCalls = [];
+  queryHarness.threadSearchPending = false;
+  queryHarness.threadSearchFailed = false;
+  queryHarness.computerUseAppsCalls = 0;
+  queryHarness.computerUseApps = [];
+  queryHarness.capabilityError = null;
+});
+
+async function mountMenu(input: {
+  readonly initialDraft: string;
+  readonly provider?: ServerProvider | null;
+  readonly threadShells?: ReadonlyArray<EnvironmentThreadShell>;
+  readonly modelOptions?: ReadonlyArray<ModelOption>;
+  readonly offersSideChat?: boolean;
+}) {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const state: {
+    menu?: ReturnType<typeof useComposerCommandMenu>;
+    draft: string;
+    setDraft?: (next: string) => void;
+  } = { draft: input.initialDraft };
+
+  function Harness() {
+    const [draft, setDraft] = useState(input.initialDraft);
+    state.draft = draft;
+    state.setDraft = setDraft;
+    const menu = useComposerCommandMenu({
+      draftMessage: draft,
+      ownerKey: "draft-parity",
+      environmentId: ENV_ID,
+      projectCwd: "/repo",
+      threadShells: input.threadShells ?? [],
+      selectedProviderStatus: input.provider ?? null,
+      hasThread: true,
+      hasCompactableConversation: false,
+      offersSideChat: input.offersSideChat ?? false,
+      onChangeDraftMessage: setDraft,
+      onOpenModelPicker: vi.fn(),
+      modelOptions: input.modelOptions ?? [],
+      modelProviders: input.provider ? [input.provider] : [],
+    });
+    useLayoutEffect(() => {
+      state.menu = menu;
+    });
+    return createElement(
+      "div",
+      null,
+      createElement("output", { "data-testid": "draft" }, draft),
+      menu.trigger && shouldShowComposerMenu(menu)
+        ? createElement(ComposerCommandPopover, {
+            items: menu.items,
+            triggerKind: menu.trigger.kind,
+            query: menu.trigger.query,
+            isLoading: menu.isLoading,
+            error: menu.error,
+            onSelect: menu.onSelect,
+            onDismiss: menu.dismiss,
+            onRetrySearch: menu.onRetrySearch,
+          })
+        : null,
+    );
+  }
+
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () => root.render(createElement(Harness)));
+  return {
+    container,
+    state,
+    cleanup: async () => {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    },
+  };
+}
+
+describe("mobile composer trigger parity with GOAT 2 desktop ($ / @ / /)", () => {
+  it("$ triggers after '(' and rejects non-letter punctuation like '$!', matches multi-token & Hangul choseong, shows empty popover when no skills match, and swallows trailing space on insert", async () => {
+    const provider = makeProvider([
+      makeSkill("cxc-loop", {
+        displayName: "cxc-loop",
+        description: "Scoped HOTL completion loops",
+        scope: "personal",
+      }),
+      makeSkill("memo-sync", {
+        displayName: "메모 동기화",
+        description: "Sync PDF RAG notes",
+        scope: "goat",
+      }),
+    ]);
+
+    // 1. Trigger after '(' matches desktop (`($cxc`), whereas `$!` does NOT trigger
+    const paren = await mountMenu({ initialDraft: "use ($cxc", provider });
+    try {
+      expect(paren.state.menu?.trigger).toEqual({
+        kind: "skill",
+        query: "cxc",
+        rangeStart: 5,
+        rangeEnd: 9,
+      });
+      expect(paren.state.menu?.items[0]?.id).toBe("skill:cxc-loop");
+
+      await act(async () => paren.state.setDraft?.("cost $!"));
+      await act(async () => paren.state.menu?.onSelectionChange({ start: 7, end: 7 }));
+      expect(paren.state.menu?.trigger).toBeNull();
+
+      // 2. Hangul choseong query (`$ㅁㅁ`) matches `메모 동기화`
+      await act(async () => paren.state.setDraft?.("$ㅁㅁ"));
+      await act(async () => paren.state.menu?.onSelectionChange({ start: 3, end: 3 }));
+      expect(paren.state.menu?.items.map((item) => item.id)).toContain("skill:memo-sync");
+
+      // 3. Empty/no-match `$` still shows the popover with an empty message
+      await act(async () => paren.state.setDraft?.("$zzzznotfound"));
+      await act(async () => paren.state.menu?.onSelectionChange({ start: 13, end: 13 }));
+      expect(shouldShowComposerMenu(paren.state.menu!)).toBe(true);
+      expect(paren.container.textContent).toContain("No skills");
+
+      // 4. Selecting a skill before an existing space swallows the extra space (no double space)
+      await act(async () => paren.state.setDraft?.("run $cxc now"));
+      await act(async () => paren.state.menu?.onSelectionChange({ start: 8, end: 8 }));
+      const skillItem = paren.state.menu?.items.find((item) => item.id === "skill:cxc-loop");
+      if (!skillItem) throw new Error("Expected cxc-loop skill");
+      await act(async () => paren.state.menu?.onSelect(skillItem));
+      expect(paren.state.draft).toBe("run $cxc-loop now");
+      expect(paren.state.menu?.selection).toEqual({ start: 14, end: 14 });
+    } finally {
+      await paren.cleanup();
+    }
+  });
+
+  it("@ bare opens Categories + Capabilities without fetching CUA apps or dumping models, supports @file: prefix narrowing, includes skills in unified @, and supports multi-token queries", async () => {
+    const provider = makeProvider([
+      makeSkill("cxc-loop", {
+        displayName: "cxc-loop",
+        description: "Scoped HOTL completion loops",
+        scope: "personal",
+      }),
+    ]);
+    queryHarness.pathEntries = [
+      { path: "src/App.tsx", kind: "file" },
+      { path: "src/cxcHelper.ts", kind: "file" },
+    ];
+    const threads = [makeThreadShell("t-pr", "PR 123 unified composer mentions")];
+    const models = [makeModelOption("gpt-5.5", "GPT-5.5")];
+
+    const mounted = await mountMenu({
+      initialDraft: "@",
+      provider,
+      threadShells: threads,
+      modelOptions: models,
+    });
+    try {
+      // Bare @ must NOT fetch CUA apps and must NOT dump models
+      expect(queryHarness.computerUseAppsCalls).toBe(0);
+      expect(mounted.state.menu?.items.some((item) => item.type === "model")).toBe(false);
+      // Bare @ shows Categories (`@skill:`, `@file:`, `@thread:`) alongside Capabilities
+      const categoryIds = mounted.state.menu?.items
+        .filter((item) => item.type === "category")
+        .map((item) => item.id);
+      expect(categoryIds).toContain("category:skill");
+      expect(categoryIds).toContain("category:file");
+      expect(categoryIds).toContain("category:thread");
+
+      // Selecting `@file:` inserts prefix without trailing space and keeps menu open narrowed
+      const fileCategory = mounted.state.menu?.items.find((item) => item.id === "category:file");
+      if (!fileCategory) throw new Error("Expected category:file");
+      await act(async () => mounted.state.menu?.onSelect(fileCategory));
+      expect(mounted.state.draft).toBe("@file:");
+      expect(mounted.state.menu?.selection).toEqual({ start: 6, end: 6 });
+      expect(mounted.state.menu?.trigger).toEqual({
+        kind: "path",
+        query: "file:",
+        rangeStart: 0,
+        rangeEnd: 6,
+      });
+
+      // Typing `@file:app` passes stripped query "app" (not "file:app") to path search
+      await act(async () => mounted.state.setDraft?.("@file:app"));
+      await act(async () => mounted.state.menu?.onSelectionChange({ start: 9, end: 9 }));
+      expect(queryHarness.pathCalls.at(-1)?.query).toBe("app");
+      expect(mounted.state.menu?.items.every((item) => item.type === "path")).toBe(true);
+
+      // Unified `@cx` includes Skills and inserts `$cxc-loop ` when picked
+      await act(async () => mounted.state.setDraft?.("@cx"));
+      await act(async () => mounted.state.menu?.onSelectionChange({ start: 3, end: 3 }));
+      const skillItem = mounted.state.menu?.items.find((item) => item.id === "skill:cxc-loop");
+      expect(skillItem).toBeDefined();
+      await act(async () => mounted.state.menu?.onSelect(skillItem!));
+      expect(mounted.state.draft).toBe("$cxc-loop ");
+
+      // Multi-token `@pr 123` stays active across a space and finds the matching thread
+      await act(async () => mounted.state.setDraft?.("see @pr 123"));
+      await act(async () => mounted.state.menu?.onSelectionChange({ start: 11, end: 11 }));
+      expect(mounted.state.menu?.trigger).toEqual({
+        kind: "path",
+        query: "pr 123",
+        rangeStart: 4,
+        rangeEnd: 11,
+      });
+      expect(mounted.state.menu?.items.some((item) => item.type === "thread")).toBe(true);
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("@ surfaces file search errors with Retry and supports dismissing the current trigger range", async () => {
+    queryHarness.pathError = "Couldn't search files.";
+    const mounted = await mountMenu({ initialDraft: "@foo" });
+    try {
+      expect(mounted.state.menu?.error).toContain("Couldn't search files.");
+      expect(shouldShowComposerMenu(mounted.state.menu!)).toBe(true);
+      const retryButton = mounted.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Retry search"]',
+      );
+      expect(retryButton).not.toBeNull();
+      await act(async () => retryButton!.click());
+      expect(queryHarness.pathRefresh).toHaveBeenCalledOnce();
+
+      // Dismissing via the popover button hides the trigger for the current range even while typing further
+      const dismissButton = mounted.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Dismiss suggestions"]',
+      );
+      expect(dismissButton).not.toBeNull();
+      await act(async () => dismissButton!.click());
+      expect(mounted.state.menu?.trigger).toBeNull();
+
+      await act(async () => mounted.state.setDraft?.("@foobar"));
+      await act(async () => mounted.state.menu?.onSelectionChange({ start: 7, end: 7 }));
+      expect(mounted.state.menu?.trigger).toBeNull();
+
+      // Starting a new trigger opens again
+      await act(async () => mounted.state.setDraft?.("@foobar @baz"));
+      await act(async () => mounted.state.menu?.onSelectionChange({ start: 12, end: 12 }));
+      expect(mounted.state.menu?.trigger).toEqual({
+        kind: "path",
+        query: "baz",
+        rangeStart: 8,
+        rangeEnd: 12,
+      });
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("/ expands skills on '/sk' prefix with separate Commands and Skills sections, renders '/skill:<name>', swallows trailing space on insert, and shows empty state on no match", async () => {
+    const provider = makeProvider([
+      makeSkill("review", {
+        displayName: "Review",
+        description: "Review the current diff",
+        scope: "repo",
+      }),
+    ]);
+
+    const mounted = await mountMenu({
+      initialDraft: "/sk",
+      provider,
+      offersSideChat: true,
+    });
+    try {
+      // Typing `/sk` (prefix of "skill") surfaces skills formatted with `/skill:`
+      const skillItem = mounted.state.menu?.items.find((item) => item.id === "skill:review");
+      expect(skillItem).toBeDefined();
+      expect(mounted.container.textContent).toContain("/skill:");
+      expect(mounted.container.textContent).toContain("Skills");
+
+      // Empty/no-match `/zzzz` still shows the popover with empty state copy
+      await act(async () => mounted.state.setDraft?.("/zzzz"));
+      await act(async () => mounted.state.menu?.onSelectionChange({ start: 5, end: 5 }));
+      expect(shouldShowComposerMenu(mounted.state.menu!)).toBe(true);
+      expect(mounted.container.textContent).toContain("No command");
+
+      // Selecting `/side` before an existing space swallows the duplicate space
+      await act(async () => mounted.state.setDraft?.("/si check this"));
+      await act(async () => mounted.state.menu?.onSelectionChange({ start: 3, end: 3 }));
+      const sideItem = mounted.state.menu?.items.find((item) => item.id === "cmd:side");
+      if (!sideItem) throw new Error("Expected /side command");
+      await act(async () => mounted.state.menu?.onSelect(sideItem));
+      expect(mounted.state.draft).toBe("/side check this");
+      expect(mounted.state.menu?.selection).toEqual({ start: 6, end: 6 });
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+});

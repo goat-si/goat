@@ -446,6 +446,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
 
   const handleBlur = () => {
     setIsFocused(false);
+    composerMenu.dismiss?.();
     onEditorFocusChange?.(false);
     setComposerEditing(false);
   };
@@ -697,14 +698,20 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         style={{ maxWidth: props.contentMaxWidth }}
       >
         {props.draftControls}
-        {!isSubmissionLocked && composerMenu.trigger && shouldShowComposerMenu(composerMenu) ? (
+        {isFocused &&
+        !isSubmissionLocked &&
+        composerMenu.trigger &&
+        shouldShowComposerMenu(composerMenu) ? (
           <ComposerPopoverAnchor>
             <ComposerCommandPopover
               items={composerMenu.items}
               triggerKind={composerMenu.trigger.kind}
+              query={composerMenu.trigger.query}
               isLoading={composerMenu.isLoading}
               error={composerMenu.error}
               onSelect={composerMenu.onSelect}
+              onDismiss={composerMenu.dismiss}
+              onRetrySearch={composerMenu.onRetrySearch}
             />
           </ComposerPopoverAnchor>
         ) : null}

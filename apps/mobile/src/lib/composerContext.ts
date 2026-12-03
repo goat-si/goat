@@ -283,6 +283,35 @@ export function reidentifyComposerContext(
   };
 }
 
+function escapeReadableMarkdownLabel(label: string): string {
+  return label
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[\\[\]]/g, (ch) => (ch === "[" ? "&#91;" : ch === "]" ? "&#93;" : "\\\\"));
+}
+
+function serializeReadableContextReference(record: ComposerContextRecord): string | null {
+  if (record.kind === "thread" && "threadId" in record) {
+    const title = escapeReadableMarkdownLabel(record.title || record.label || record.threadId);
+    const safeId = encodeURIComponent(record.threadId.trim());
+    const host = "host" in record && typeof record.host === "string" ? record.host.trim() : "";
+    return host
+      ? `[Thread: ${title}](thread:${encodeURIComponent(host)}:${safeId})`
+      : `[Thread: ${title}](thread:${safeId})`;
+  }
+  if (record.kind === "capability" && "capability" in record) {
+    const app = capabilityRecordApp(record);
+    if (app) {
+      const name = escapeReadableMarkdownLabel(app.name || record.label || app.id);
+      return `[@${name}](app:${encodeURIComponent(app.id.trim())})`;
+    }
+    return record.capability === "browser"
+      ? "[@Browser](capability:browser)"
+      : "[@Computer](capability:computer-use)";
+  }
+  return null;
+}
+
 /** Keep queued records canonical; select wire format at dispatch against the host. */
 export function serializeComposerMessageForServer(
   composerText: string,
@@ -292,7 +321,15 @@ export function serializeComposerMessageForServer(
   const text = isImageReferencesOnly(composerText)
     ? ATTACHMENT_ONLY_BOOTSTRAP_PROMPT
     : composerText;
-  return supportsInlineMessageContext
-    ? { text, ...(context ? { context } : {}) }
-    : { text: serializeLegacyContextMessage({ text, records: context?.records ?? [] }) };
+  if (supportsInlineMessageContext) {
+    return { text, ...(context ? { context } : {}) };
+  }
+  const records = context?.records ?? [];
+  const recordsById = new Map(records.map((record) => [record.contextId, record]));
+  const readableText = replaceComposerContextReferences(text, (ref) => {
+    const record = recordsById.get(ref.contextId);
+    const formatted = record ? serializeReadableContextReference(record) : null;
+    return formatted ?? formatComposerContextReference(ref);
+  });
+  return { text: serializeLegacyContextMessage({ text: readableText, records }) };
 }
