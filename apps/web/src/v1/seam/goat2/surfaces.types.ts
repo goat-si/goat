@@ -1608,6 +1608,7 @@ export interface UseEscEmergencyStopOptions {
   readonly active: boolean;
   readonly onEmergencyStop: (source: EmergencyStopSource) => void;
   readonly target?: EventTarget | null;
+  readonly capture?: boolean;
 }
 
 export interface ThreadComputerUseStripProps {
@@ -1639,6 +1640,7 @@ export declare const ComputerUseEscStopNotice: ComponentType<ComputerUseEscStopN
 export declare const ComputerUseApprovalReceipt: ComponentType<ComputerUseApprovalReceiptProps>;
 export declare const ComputerUseEscStopHistoryLine: ComponentType<ComputerUseEscStopHistoryLineProps>;
 export declare function useEscEmergencyStop(options: UseEscEmergencyStopOptions): void;
+export declare const ComputerUseEmergencyStopCoordinator: ComponentType;
 
 /** Fail-closed SHA-256 worktree setup-script approval card (staged for dock/settings integration). */
 export interface V1SetupScriptApprovalCardProps {

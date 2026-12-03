@@ -1,0 +1,227 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { thread_card__example } from "../../../../../../../packages/contracts-rs/test/fixtures.gen.ts";
+import { App } from "../../../../App.tsx";
+import { HostClient } from "../../../../host/client.ts";
+import { HostProvider } from "../../../../host/HostProvider.tsx";
+import { memoryStorage } from "../../../../host/outbox.ts";
+import type { ConnectionState, Transport } from "../../../../host/transport.ts";
+import type { ClientFrame, HostFrame, ThreadCard } from "../../../../host/wire.ts";
+import { UiStore } from "../../../../ui-state/uiState.ts";
+import { SETTINGS_GENERAL_PATH } from "../../../../settings/SettingsMode.tsx";
+
+class StubTransport implements Transport {
+  state: ConnectionState = "closed";
+  readonly sent: ClientFrame[] = [];
+  private readonly frameCbs = new Set<(f: HostFrame) => void>();
+  private readonly stateCbs = new Set<(s: ConnectionState) => void>();
+
+  send(frame: ClientFrame): void {
+    this.sent.push(frame);
+    if (frame.type === "subscribe_projects") {
+      this.emit({ type: "projects", subId: frame.subId, projects: [] });
+    }
+  }
+
+  onFrame(cb: (f: HostFrame) => void): () => void {
+    this.frameCbs.add(cb);
+    return () => {
+      this.frameCbs.delete(cb);
+    };
+  }
+
+  onState(cb: (s: ConnectionState) => void): () => void {
+    this.stateCbs.add(cb);
+    return () => {
+      this.stateCbs.delete(cb);
+    };
+  }
+
+  open(): void {
+    this.state = "open";
+    for (const cb of this.stateCbs) cb("open");
+  }
+
+  emit(frame: HostFrame): void {
+    for (const cb of this.frameCbs) cb(frame);
+  }
+
+  close(): void {
+    for (const cb of this.stateCbs) cb("closed");
+  }
+}
+
+let cleanup: (() => void) | null = null;
+
+beforeEach(() => {
+  if (!("fonts" in document)) {
+    Object.defineProperty(document, "fonts", {
+      configurable: true,
+      value: { addEventListener() {}, removeEventListener() {}, ready: Promise.resolve() },
+    });
+  }
+  Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+  window.localStorage.clear();
+  if (typeof window.ResizeObserver === "undefined") {
+    Object.defineProperty(window, "ResizeObserver", {
+      configurable: true,
+      value: class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    });
+  }
+  if (typeof window.matchMedia !== "function") {
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      value: (query: string) => ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      }),
+    });
+  }
+});
+
+afterEach(() => {
+  cleanup?.();
+  cleanup = null;
+  vi.restoreAllMocks();
+});
+
+describe("App-lifetime ComputerUseEmergencyStopCoordinator", () => {
+  it("keeps Escape emergency stop active across browser thread, new draft, and settings while background desktop control runs, and disarms after desktop control finishes", async () => {
+    const transport = new StubTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const stopComputerUseSpy = vi.spyOn(client, "stopComputerUse").mockResolvedValue({
+      ok: true,
+      state: { emergencyStopped: false, reason: null, stoppedAt: null },
+    } as never);
+    const ui = new UiStore({ mode: "threads", threadId: "tab-thread" });
+    const host = { client, now: () => new Date(), desktop: false, build: null };
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    cleanup = () => {
+      act(() => root.unmount());
+      transport.close();
+      container.remove();
+    };
+
+    await act(async () => {
+      root.render(createElement(HostProvider, { value: host }, createElement(App, { ui, scene: null })));
+    });
+    await act(async () => {
+      transport.open();
+    });
+
+    const cardsSub = transport.sent.find((f) => f.type === "subscribe_cards");
+    expect(cardsSub).toBeDefined();
+    if (!cardsSub || cardsSub.type !== "subscribe_cards") return;
+
+    const appCard: ThreadCard = {
+      ...thread_card__example,
+      id: "app-thread",
+      title: "Desktop task",
+      activeRunId: "run-app",
+      status: "running",
+      archivedAt: null,
+      fenced: null,
+      machine: null,
+      cardSeq: 1,
+    } as ThreadCard;
+    const tabCard: ThreadCard = {
+      ...thread_card__example,
+      id: "tab-thread",
+      title: "Browser task",
+      activeRunId: "run-tab",
+      status: "running",
+      archivedAt: null,
+      fenced: null,
+      machine: null,
+      cardSeq: 2,
+    } as ThreadCard;
+
+    await act(async () => {
+      transport.emit({ type: "card_changed", subId: cardsSub.subId, card: appCard });
+      transport.emit({ type: "card_changed", subId: cardsSub.subId, card: tabCard });
+      transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e1", cardSeq: 2 } });
+    });
+
+    // Emit live desktop cursor for app-thread (background thread while user views tab-thread).
+    await act(async () => {
+      transport.emit({
+        type: "agent_cursor",
+        threadId: "app-thread",
+        snapshot: {
+          identity: { runId: "run-app", targetId: "app:com.apple.Notes" },
+          phase: "acting",
+          needsYou: false,
+          label: "Notes",
+        },
+      } as unknown as HostFrame);
+    });
+
+    // 1. Viewing browser thread (tab-thread): Escape triggers host-wide stopComputerUse
+    // (must preempt App's daily shortcut stop_turn on the running tab-thread).
+    const commandSpy = vi.spyOn(client, "command");
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(stopComputerUseSpy).toHaveBeenCalledTimes(1);
+    expect(stopComputerUseSpy).toHaveBeenLastCalledWith("Stopped with Esc");
+    expect(commandSpy).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stop_thread" }));
+
+    // 2. Switch to New Thread draft (unmounts V1StartedThreadCanvas & PreviewSessionStack):
+    // Escape MUST STILL trigger stopComputerUse while background desktop automation runs.
+    stopComputerUseSpy.mockClear();
+    await act(async () => {
+      ui.set({ mode: "threads", threadId: null });
+    });
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(stopComputerUseSpy).toHaveBeenCalledTimes(1);
+    expect(stopComputerUseSpy).toHaveBeenLastCalledWith("Stopped with Esc");
+
+    // 3. Switch to Settings (unmounts ThreadMode entirely):
+    // Escape MUST STILL trigger stopComputerUse while background desktop automation runs.
+    stopComputerUseSpy.mockClear();
+    await act(async () => {
+      ui.set({ mode: "settings", settingsPath: SETTINGS_GENERAL_PATH, settingsSearch: {} });
+    });
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(stopComputerUseSpy).toHaveBeenCalledTimes(1);
+    expect(stopComputerUseSpy).toHaveBeenLastCalledWith("Stopped with Esc");
+
+    // 4. Desktop cursor finishes (resting): Escape in Settings no longer calls stopComputerUse.
+    stopComputerUseSpy.mockClear();
+    await act(async () => {
+      transport.emit({
+        type: "agent_cursor",
+        threadId: "app-thread",
+        snapshot: {
+          identity: { runId: "run-app", targetId: "app:com.apple.Notes" },
+          phase: "resting",
+          needsYou: false,
+          label: "Notes",
+        },
+      } as unknown as HostFrame);
+    });
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(stopComputerUseSpy).not.toHaveBeenCalled();
+  });
+});

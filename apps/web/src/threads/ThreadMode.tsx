@@ -1383,7 +1383,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   }, [sideChatOf, hidden, splitPane]);
   const activeProvider = providerEntries?.find((p) => p.instanceId === displayedSelection.instanceId);
   const activeProviderDriver = activeProvider?.driver ?? null;
-  const providerCwd = card ? effectiveThreadCwd(card) : (newTarget.cwd ?? null);
+  const providerCwd = card ? effectiveThreadCwd(card) : (newTarget.machine ? null : (newTarget.cwd ?? null));
   const workspaceCommands = useV1ProviderCommands(activeProvider, providerCwd);
   const engineSelection = card?.engine.modelSelection ?? displayedSelection;
   const engineProvider = providerEntries?.find((p) => p.instanceId === engineSelection.instanceId) ?? null;
@@ -1400,7 +1400,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   const compaction = useManualCompaction({ threadId: card?.id ?? null, provider: engineProvider, disabledReason: compactDisabledReason });
   const triggers = useV1ComposerTriggers({
     cwd: providerCwd,
-    ...pullRequestSearchContext(card, newTarget.cwd ?? null),
+    ...pullRequestSearchContext(card, newTarget.cwd ?? null, newTarget.machine ?? null),
     threadId: viewId,
     providers: providerEntries,
     providerDriver: activeProviderDriver,
@@ -1410,7 +1410,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     canFork,
     interactionModeEnabled: planModeEnabled,
     onInteractionModeChange: changeInteractionMode,
-    suspended: editing !== null || dock.active === "question" || dock.inputDisabled || (!card && newTarget.machine !== null),
+    suspended: editing !== null || dock.active === "question" || dock.inputDisabled,
     editorRef: inputRef,
     onOpenModelPicker: () => setModelPickerNonce((n) => n + 1),
     ...(onOpenComputerUseSettings ? { onOpenComputerUseSettings } : {}),
@@ -1728,7 +1728,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
           triggerMenu={<V1ComposerTriggerMenu open={triggers.open} triggerKind={triggers.trigger?.kind ?? null} items={triggers.items} highlightedIndex={triggers.highlightedIndex} isLoading={triggers.isLoading} emptyMessage={triggers.emptyMessage} errorText={triggers.errorText} onRetrySearch={triggers.onRetrySearch} onHighlightIndex={triggers.setHighlightedIndex} onSelect={triggers.selectItem} onDismiss={triggers.dismiss} />}
           stashBadge={!editing && dock.active !== "question" && composer.stashEntries.length > 0 ? <V1ComposerStashBadge count={composer.stashEntries.length} menuOpen={composer.stashMenuOpen} onToggleMenu={() => composer.setStashMenuOpen((open) => !open)} /> : null}
           stashMenu={!editing && dock.active !== "question" && composer.stashMenuOpen ? <V1ComposerStashMenu entries={composer.stashEntries} shortcutLabel={composer.stashShortcutLabel} onRestore={composer.restoreStashEntry} onDelete={composer.deleteStashEntry} onClose={() => composer.setStashMenuOpen(false)} /> : null}
-          input={<>{card && reviewComments.length > 0 && <lineComments.Chips threadId={card.id} comments={reviewComments} />}{card && browserAnnotations.length > 0 && <previewAnnotations.Chips threadId={card.id} annotations={browserAnnotations} />}<V1ComposerEditor ref={inputRef} value={editing !== null ? editingDraft : draft} placeholder={dock.placeholder ?? "Ask anything. @ files, $ skills, / commands"} ariaLabel="Message" title={card?.machine ? "Pull request search is unavailable for threads on another machine." : undefined} disabled={dock.inputDisabled} isRunning={runningPrimary && editing === null && dock.active !== "question"} largePastes={editing !== null ? [] : composer.largePastes}
+          input={<>{card && reviewComments.length > 0 && <lineComments.Chips threadId={card.id} comments={reviewComments} />}{card && browserAnnotations.length > 0 && <previewAnnotations.Chips threadId={card.id} annotations={browserAnnotations} />}<V1ComposerEditor ref={inputRef} value={editing !== null ? editingDraft : draft} placeholder={dock.placeholder ?? "Ask anything. @ files, $ skills, / commands"} ariaLabel="Message" title={card?.machine || (!card && newTarget.machine) ? "Pull request search is unavailable for threads on another machine." : undefined} disabled={dock.inputDisabled} isRunning={runningPrimary && editing === null && dock.active !== "question"} largePastes={editing !== null ? [] : composer.largePastes}
             {...(editing === null ? { contextRecords: composer.contextRecords, onContextRecordsChange: composer.setContextRecords } : {})}
             onChange={editing !== null ? setEditingDraft : (text) => { dock.onInput(text); workspaceCommands.refresh(); }} onSubmit={(opts) => void submit(opts)}
             onTriggerEvent={triggers.onTriggerEvent} onEditorKeyDown={triggers.onEditorKeyDown}

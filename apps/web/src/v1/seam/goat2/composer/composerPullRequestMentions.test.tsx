@@ -350,7 +350,7 @@ describe("Composer # PR mentions (Verdict #99)", () => {
     const statusSpan = errorRow?.querySelector('[role="status"]');
     expect(statusSpan).not.toBeNull();
     expect(document.querySelector('[role="alert"]')).toBeNull();
-    expect(statusSpan?.textContent).toBe("Couldn't reach GitHub to search pull requests.");
+    expect(statusSpan?.textContent).toBe("Couldn't reach the repository host to search pull requests.");
     expect(errorRow?.textContent).not.toContain("secret=xyz");
 
     const retryBtn = document.querySelector<HTMLButtonElement>('[data-testid="composer-search-retry-button"]');
@@ -563,7 +563,7 @@ describe("Composer # PR mentions (Verdict #99)", () => {
     act(() => errorHandle!.insertText("#bug"));
     await act(async () => vi.advanceTimersByTimeAsync(180));
     const errorEl = document.querySelector('[data-composer-search-error="true"]')!;
-    expect(errorEl.textContent).toContain("GitHub 검색 요청 한도에 도달했어요. 잠시 후 다시 시도해 주세요.");
+    expect(errorEl.textContent).toContain("풀 리퀘스트 검색 요청 한도에 도달했어요. 잠시 후 다시 시도해 주세요.");
     expect(errorEl.textContent).not.toContain("token=abc");
     const retryBtn = errorEl.querySelector<HTMLButtonElement>('[data-testid="composer-search-retry-button"]')!;
     expect(retryBtn.textContent).toBe("다시 시도");
@@ -643,7 +643,7 @@ describe("Composer # PR mentions (Verdict #99)", () => {
       await act(async () => vi.advanceTimersByTimeAsync(260));
       expect(calls).toBe(2);
       expect(document.querySelector('[data-composer-search-error="true"] [role="status"]')?.textContent).toBe(
-        "Couldn't reach GitHub to search pull requests.",
+        "Couldn't reach the repository host to search pull requests.",
       );
 
       // Manual Retry runs 1 immediate request without silent retry; closing and reopening the same `#` query re-enables silent retry (2 calls).

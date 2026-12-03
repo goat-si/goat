@@ -22,7 +22,16 @@ export function PreviewSessionStackSurface({ children, anchorKey }: { readonly c
     let lastTargets: Element[] = [];
     const moves = new MutationObserver(measure);
     const refresh = () => {
-      const targets = [column, ...column.querySelectorAll("[data-chat-header]"), ...document.querySelectorAll("[data-thread-details-card], [data-preview-mini-player]")];
+      const obstacles = [...document.querySelectorAll("[data-thread-details-card], [data-preview-mini-player]")];
+      const targetSet = new Set<Element>([column, ...column.querySelectorAll("[data-chat-header]")]);
+      for (const obstacle of obstacles) {
+        targetSet.add(obstacle);
+        const panel = obstacle.closest("[data-thread-details-panel]");
+        if (panel) targetSet.add(panel);
+        const positioner = obstacle.closest("[data-slot='popover-positioner']");
+        if (positioner) targetSet.add(positioner);
+      }
+      const targets = [...targetSet];
       if (targets.length === lastTargets.length && targets.every((target, index) => target === lastTargets[index])) return;
       lastTargets = targets;
       stopObserving(); moves.disconnect();

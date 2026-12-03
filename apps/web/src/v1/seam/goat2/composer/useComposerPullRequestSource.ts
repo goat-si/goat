@@ -94,6 +94,23 @@ const NETWORK_OR_TIMEOUT_CODES = new Set([
 const NETWORK_OR_TIMEOUT_PATTERN =
   /\b(timeout|timed out|network|transport|not connected|no answer|econnreset|econnrefused|enotfound|fetch failed|disconnected|socket|offline)\b/i;
 
+const PR_NOT_FOUND_PATTERN =
+  /\b(could not resolve to a pull request|pull request\s+#?\d*\s*not found|no pull request|merge request\s+!?\d*\s*not found)\b/i;
+
+export function isPullRequestNotFoundError(error: unknown): boolean {
+  const errObj = error && typeof error === "object" ? (error as { reason?: unknown; code?: unknown }) : null;
+  const reason = typeof errObj?.reason === "string" ? errObj.reason.trim().toLowerCase() : "";
+  const code = typeof errObj?.code === "string" ? errObj.code.trim().toLowerCase() : "";
+  const message =
+    error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  return (
+    reason === "not_found" ||
+    reason === "pull_request_not_found" ||
+    code === "not_found" ||
+    PR_NOT_FOUND_PATTERN.test(message)
+  );
+}
+
 export function classifyPullRequestSearchError(error: unknown): {
   readonly category: PullRequestSearchErrorCategory;
   readonly retryableSilently: boolean;
@@ -107,16 +124,22 @@ export function classifyPullRequestSearchError(error: unknown): {
   if (reason === "no_repository") {
     return { category: "noRepository", retryableSilently: false };
   }
-  if (reason === "authentication_required" || reason === "unauthenticated" || reason === "unauthorized") {
+  if (
+    reason === "authentication_required" ||
+    reason === "unauthenticated" ||
+    reason === "unauthorized" ||
+    code === "unauthenticated" ||
+    code === "unauthorized"
+  ) {
     return { category: "authRequired", retryableSilently: false };
   }
-  if (reason === "forbidden") {
+  if (reason === "forbidden" || code === "forbidden" || code === "permission_denied") {
     return { category: "forbidden", retryableSilently: false };
   }
-  if (reason === "rate_limited") {
+  if (reason === "rate_limited" || code === "rate_limited") {
     return { category: "rateLimited", retryableSilently: false };
   }
-  if (reason === "payload_too_large") {
+  if (reason === "payload_too_large" || code === "payload_too_large") {
     return { category: "tooLarge", retryableSilently: false };
   }
   if (reason === "not_available") {
@@ -129,6 +152,9 @@ export function classifyPullRequestSearchError(error: unknown): {
   ) {
     return { category: "network", retryableSilently: true };
   }
+  if (code === "not_available" || code === "unavailable") {
+    return { category: "unavailable", retryableSilently: false };
+  }
   return { category: "generic", retryableSilently: false };
 }
 
@@ -140,8 +166,15 @@ export function resolvePullRequestSearchScope(input: {
   readonly machine?: MachineRef | null | undefined;
   readonly locale: WebLocale;
 }): PullRequestSearchScope {
-  if (input.pullRequestScope) return input.pullRequestScope;
-  const effectiveCwd = input.pullRequestCwd !== undefined ? input.pullRequestCwd : (input.cwd ?? null);
+  const effectiveCwd =
+    input.pullRequestScope?.kind === "local"
+      ? input.pullRequestScope.cwd
+      : input.pullRequestScope?.kind === "remote"
+        ? input.pullRequestScope.cwd
+        : input.pullRequestCwd !== undefined
+          ? input.pullRequestCwd
+          : (input.cwd ?? null);
+  if (input.pullRequestScope?.kind === "remote") return input.pullRequestScope;
   if (input.remoteThread || input.machine) {
     const machineLabel =
       input.machine?.name.trim() ||
@@ -149,6 +182,7 @@ export function resolvePullRequestSearchScope(input: {
       webT("composer.pr.remoteMachineFallback", undefined, input.locale);
     return { kind: "remote", machine: machineLabel, cwd: effectiveCwd };
   }
+  if (input.pullRequestScope) return input.pullRequestScope;
   if (effectiveCwd) {
     return { kind: "local", cwd: effectiveCwd };
   }
@@ -348,7 +382,13 @@ export function useComposerPullRequestSource({
         });
         if (cancelled) return;
         let items = page.items;
-        if (numeric && Number.isSafeInteger(Number(prQuery)) && !items.some((item) => item.number === Number(prQuery))) {
+        if (
+          numeric &&
+          Number.isSafeInteger(Number(prQuery)) &&
+          page.host.trim().length > 0 &&
+          page.repository.trim().length > 0 &&
+          !items.some((item) => item.number === Number(prQuery))
+        ) {
           try {
             const exact = await activePrPort.getPullRequest({
               cwd: localCwd,
@@ -356,7 +396,7 @@ export function useComposerPullRequestSource({
             });
             items = [exact.summary, ...items];
           } catch (error) {
-            if ((error as { reason?: string }).reason !== "not_found") throw error;
+            if (!isPullRequestNotFoundError(error)) throw error;
           }
         }
         if (cancelled) return;

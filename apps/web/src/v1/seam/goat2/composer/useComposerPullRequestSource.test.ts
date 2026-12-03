@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { pullRequestSearchContext } from "../../../../composer/pullRequestSearchContext.ts";
+import { classifyPullRequestSearchError, resolvePullRequestSearchScope } from "./useComposerPullRequestSource.ts";
 import { ComposerPromptEditor, type ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
 import { useComposerTriggers } from "./useComposerTriggers.ts";
 import { useComposerTriggerSources } from "./useComposerTriggerSources.ts";
@@ -127,5 +128,76 @@ it("looks up an exact number outside the recent page and inserts a PR chip", asy
     expect(item).toBeDefined();
     act(() => current.selectItem(item!));
     expect(replace).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ type: "composer-tab", attrs: expect.objectContaining({ url: summary.url }) }));
+  } finally { act(() => root.unmount()); container.remove(); vi.useRealTimers(); }
+});
+
+it("handles exact-number PR lookup not_found codes cleanly, classifies host error codes, suspends remote drafts, and uses provider-neutral GitLab-safe error copy", async () => {
+  // 1. Remote draft scope: card is null, newThreadMachine is set -> remote scope (never queries local host).
+  const remoteDraftCtx = pullRequestSearchContext(null, "/home/ubuntu/repo", { nodeId: "peer-cc-01", name: "cc-01" });
+  expect(remoteDraftCtx.remoteThread).toBe(true);
+  expect(remoteDraftCtx.pullRequestScope).toEqual({ kind: "remote", machine: "cc-01", cwd: "/home/ubuntu/repo" });
+  expect(
+    resolvePullRequestSearchScope({
+      pullRequestScope: { kind: "local", cwd: "/home/ubuntu/repo" },
+      machine: { nodeId: "peer-cc-01", name: "cc-01" },
+      locale: "en",
+    }),
+  ).toEqual({ kind: "remote", machine: "cc-01", cwd: "/home/ubuntu/repo" });
+
+  // 2. Host error codes without reason classify accurately.
+  expect(classifyPullRequestSearchError({ code: "permission_denied", message: "Forbidden" }).category).toBe("forbidden");
+  expect(classifyPullRequestSearchError({ code: "unauthenticated", message: "Auth required" }).category).toBe("authRequired");
+
+  // 3. Exact-number lookup returning code:"not_found" (without reason) degrades cleanly to empty match instead of error;
+  //    and GitLab auth/network errors never falsely say "GitHub".
+  const container = document.createElement("div"); document.body.appendChild(container);
+  const root = createRoot(container);
+  let current!: ReturnType<typeof useComposerTriggers>;
+  const port = {
+    listPullRequests: vi.fn(async () => ({ scopeId: "s", host: "gitlab.com", repository: "org/app", items: [], truncated: false, continues: false })),
+    getPullRequest: vi.fn(async () => { throw Object.assign(new Error("404 not found"), { code: "not_found" }); }),
+  };
+  let remoteMachine: { nodeId: string; name: string } | null = null;
+  function Harness() {
+    current = useComposerTriggers({
+      cwd: "/repo",
+      ...pullRequestSearchContext(null, "/repo", remoteMachine),
+      threadId: null,
+      sideChatAvailable: false,
+      canFork: false,
+      editorRef: { current: null },
+      pullRequestPort: port,
+    });
+    return null;
+  }
+  try {
+    vi.useFakeTimers();
+    act(() => root.render(createElement(Harness)));
+    act(() => current.onTriggerEvent({ type: "edit", trigger: { kind: "pull-request", query: "999", rangeStart: 0, rangeEnd: 4, pmFrom: 0, pmTo: 4, hasTrailingSpace: false } }));
+    await act(async () => vi.advanceTimersByTimeAsync(180));
+    expect(port.getPullRequest).toHaveBeenCalledTimes(1);
+    expect(current.errorText).toBeUndefined();
+    expect(current.emptyMessage).toBe('No pull requests matching "#999".');
+
+    // Non-PR "not found" errors (e.g. executable or repository missing) must NOT be swallowed as an empty match.
+    port.getPullRequest.mockRejectedValueOnce(new Error("gh: command not found"));
+    act(() => current.onTriggerEvent({ type: "edit", trigger: { kind: "pull-request", query: "998", rangeStart: 0, rangeEnd: 4, pmFrom: 0, pmTo: 4, hasTrailingSpace: false } }));
+    await act(async () => vi.advanceTimersByTimeAsync(180));
+    expect(current.errorText).toBe("Couldn't search pull requests.");
+
+    // GitLab auth error copy must NOT falsely name GitHub.
+    port.listPullRequests.mockRejectedValueOnce(Object.assign(new Error("gitlab auth failed"), { reason: "authentication_required" }));
+    act(() => current.onTriggerEvent({ type: "edit", trigger: { kind: "pull-request", query: "fix", rangeStart: 0, rangeEnd: 4, pmFrom: 0, pmTo: 4, hasTrailingSpace: false } }));
+    await act(async () => vi.advanceTimersByTimeAsync(180));
+    expect(current.errorText).toBeDefined();
+    expect(current.errorText).not.toContain("GitHub");
+
+    // Switching draft to remote machine suspends PR queries and displays remote unavailable message.
+    port.listPullRequests.mockClear();
+    remoteMachine = { nodeId: "peer-cc-01", name: "cc-01" };
+    act(() => root.render(createElement(Harness)));
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+    expect(port.listPullRequests).not.toHaveBeenCalled();
+    expect(current.emptyMessage).toBe("Pull request search on cc-01 isn't available yet.");
   } finally { act(() => root.unmount()); container.remove(); vi.useRealTimers(); }
 });

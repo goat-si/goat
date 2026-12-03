@@ -19,31 +19,20 @@ interface StoredItemUsage {
 type StoredUsageMap = Record<string, StoredItemUsage>;
 
 let memoryCache: StoredUsageMap | null = null;
+let storageListenerAttached = false;
 const listeners = new Set<() => void>();
 
 function notify(): void {
-  for (const listener of [...listeners]) {
+  for (const listener of Array.from(listeners)) {
     listener();
   }
 }
 
-function readStorage(): StoredUsageMap {
-  if (memoryCache !== null) return memoryCache;
-  if (typeof window === "undefined" || !window.localStorage) {
-    memoryCache = {};
-    return memoryCache;
-  }
+function parseStoredUsage(raw: string | null): StoredUsageMap {
+  if (!raw) return {};
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      memoryCache = {};
-      return memoryCache;
-    }
     const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      memoryCache = {};
-      return memoryCache;
-    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
     const sanitized: StoredUsageMap = {};
     for (const [id, entry] of Object.entries(parsed as Record<string, unknown>)) {
       if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
@@ -72,15 +61,93 @@ function readStorage(): StoredUsageMap {
       }
       sanitized[id] = { pickTimestamps: picks, lastUsedAt, latches };
     }
-    memoryCache = sanitized;
-    return memoryCache;
+    return sanitized;
   } catch {
-    memoryCache = {};
-    return memoryCache;
+    return {};
   }
 }
 
+function readFreshStorage(): StoredUsageMap {
+  if (typeof window === "undefined" || !window.localStorage) return {};
+  try {
+    return parseStoredUsage(window.localStorage.getItem(STORAGE_KEY));
+  } catch {
+    return {};
+  }
+}
+
+function ensureStorageListener(): void {
+  if (storageListenerAttached || typeof window === "undefined") return;
+  storageListenerAttached = true;
+  window.addEventListener("storage", (event: StorageEvent) => {
+    if (event.key !== null && event.key !== STORAGE_KEY) return;
+    if (event.key === null || event.newValue === null) {
+      memoryCache = {};
+    } else {
+      const external = readFreshStorage();
+      const merged = memoryCache ? mergeUsageMaps(memoryCache, external, Date.now()) : external;
+      memoryCache = merged;
+      if (JSON.stringify(merged) !== JSON.stringify(external)) {
+        try {
+          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+        } catch {
+          // Quota exceeded or restricted storage — keep merged in-memory cache working.
+        }
+      }
+    }
+    notify();
+  });
+}
+
+function mergeUsageEntries(
+  local: StoredItemUsage,
+  external: StoredItemUsage,
+  cutoff: number,
+): StoredItemUsage {
+  const picks = [...new Set([...external.pickTimestamps, ...local.pickTimestamps])]
+    .filter((ts) => ts >= cutoff)
+    .sort((a, b) => a - b)
+    .slice(-MAX_PICKS_PER_ITEM);
+  const latches: Record<string, MentionLatchRecord> = { ...external.latches };
+  for (const [query, rec] of Object.entries(local.latches)) {
+    const prev = latches[query];
+    if (!prev || rec.updatedAt >= prev.updatedAt) {
+      latches[query] = rec;
+    }
+  }
+  const latchKeys = Object.keys(latches);
+  if (latchKeys.length > MAX_LATCHES_PER_ITEM) {
+    latchKeys.sort((a, b) => (latches[a]?.updatedAt ?? 0) - (latches[b]?.updatedAt ?? 0));
+    for (const oldestKey of latchKeys.slice(0, latchKeys.length - MAX_LATCHES_PER_ITEM)) {
+      delete latches[oldestKey];
+    }
+  }
+  return {
+    pickTimestamps: picks,
+    lastUsedAt: Math.max(local.lastUsedAt, external.lastUsedAt, picks.at(-1) ?? 0),
+    latches,
+  };
+}
+
+function mergeUsageMaps(local: StoredUsageMap, external: StoredUsageMap, now: number): StoredUsageMap {
+  const cutoff = now - PRUNE_AGE_DAYS * MS_PER_DAY;
+  const merged: StoredUsageMap = { ...external };
+  for (const [id, entry] of Object.entries(local)) {
+    const ext = merged[id];
+    merged[id] = ext ? mergeUsageEntries(entry, ext, cutoff) : entry;
+  }
+  return merged;
+}
+
+function readStorage(): StoredUsageMap {
+  ensureStorageListener();
+  if (memoryCache !== null) return memoryCache;
+  memoryCache = readFreshStorage();
+  return memoryCache;
+}
+
 function writeStorage(next: StoredUsageMap): void {
+  ensureStorageListener();
   memoryCache = next;
   if (typeof window !== "undefined" && window.localStorage) {
     try {
@@ -93,6 +160,7 @@ function writeStorage(next: StoredUsageMap): void {
 }
 
 export function subscribeMentionUsageStore(listener: () => void): () => void {
+  ensureStorageListener();
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
@@ -116,6 +184,7 @@ export function getAllMentionUsage(): Readonly<Record<string, MentionUsageMetada
 
 /**
  * Records a user picking `itemId` while searching `rawQuery`.
+ * Merges with fresh localStorage before persisting so competing tabs do not clobber each other.
  * Updates frecency pick history and query latch (`u = min(10, 0.9 * decayed_u + 1)`).
  */
 export function recordMentionPick(
@@ -124,13 +193,13 @@ export function recordMentionPick(
   now = Date.now(),
 ): void {
   if (!itemId) return;
-  const current = { ...readStorage() };
+  const current = mergeUsageMaps(readStorage(), readFreshStorage(), now);
   const prev = current[itemId];
   const cutoff = now - PRUNE_AGE_DAYS * MS_PER_DAY;
   const prevPicks = (prev?.pickTimestamps ?? []).filter((ts) => ts >= cutoff);
   const nextPicks = [...prevPicks, now].slice(-MAX_PICKS_PER_ITEM);
 
-  const nextLatches: Record<string, MentionLatchRecord> = { ...(prev?.latches ?? {}) };
+  const nextLatches: Record<string, MentionLatchRecord> = { ...prev?.latches };
   const foldedQuery = normalizeQueryForLatch(rawQuery);
   if (foldedQuery.length > 0) {
     const existing = nextLatches[foldedQuery];

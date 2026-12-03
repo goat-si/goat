@@ -15,6 +15,8 @@ export interface UseEscEmergencyStopOptions {
   readonly onEmergencyStop: (source: EmergencyStopSource) => void;
   /** Optional custom event target for tests; defaults to window. */
   readonly target?: EventTarget | null;
+  /** Listen during capture phase so host-wide emergency stop runs before bubble shortcuts (e.g. stop_turn). */
+  readonly capture?: boolean;
 }
 
 function isFocusedInModalOrInput(eventTarget: EventTarget | null): boolean {
@@ -46,6 +48,7 @@ export function useEscEmergencyStop({
   active,
   onEmergencyStop,
   target,
+  capture = false,
 }: UseEscEmergencyStopOptions): void {
   const onStopRef = useRef(onEmergencyStop);
   onStopRef.current = onEmergencyStop;
@@ -72,13 +75,13 @@ export function useEscEmergencyStop({
       onStopRef.current("host");
     };
 
-    eventTarget.addEventListener("keydown", handleKeyDown);
+    eventTarget.addEventListener("keydown", handleKeyDown, capture);
     eventTarget.addEventListener(CUA_EMERGENCY_STOP_EVENT, handleHostStop);
     return () => {
-      eventTarget.removeEventListener("keydown", handleKeyDown);
+      eventTarget.removeEventListener("keydown", handleKeyDown, capture);
       eventTarget.removeEventListener(CUA_EMERGENCY_STOP_EVENT, handleHostStop);
     };
-  }, [active, target]);
+  }, [active, target, capture]);
 }
 
 export interface ComputerUseEscStopNoticeProps {

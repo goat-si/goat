@@ -30,13 +30,14 @@ export interface PreviewCard {
 interface CardsProps {
   readonly cards: readonly PreviewCard[];
   readonly stopped: boolean;
+  readonly desktopActive?: boolean | undefined;
   readonly onStop: (card: PreviewCard) => void;
   readonly onTakeOver: (card: PreviewCard) => void;
   readonly onResume: () => void;
   readonly threadId?: string | undefined;
 }
 
-export function PreviewSessionCards({ cards, stopped, onStop, onTakeOver, onResume, threadId }: CardsProps) {
+export function PreviewSessionCards({ cards, stopped, desktopActive, onStop, onTakeOver, onResume, threadId }: CardsProps) {
   const t = useWebT();
   const hidden = usePreviewSessionStack((state) => threadId ? state.hidden[threadId] ?? EMPTY : EMPTY);
   const dismiss = usePreviewSessionStack((state) => state.dismiss);
@@ -46,17 +47,20 @@ export function PreviewSessionCards({ cards, stopped, onStop, onTakeOver, onResu
   const expanded = threadId ? storedExpanded : localExpanded;
   const setExpanded = (id: string | null) => { if (threadId) setStoredExpanded(threadId, id); else setLocalExpanded(id); };
   const [pinned, setPinned] = useState<ReadonlyMap<string, PreviewCard>>(new Map());
+  const hasActiveDesktop = !stopped && (desktopActive ?? cards.some((item) => item.kind === "desktop" && item.status !== "stopped"));
   useEffect(() => {
     if (!expanded) return;
     const onEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing) return;
-      event.preventDefault();
-      event.stopPropagation();
+      if (event.key !== "Escape" || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (!hasActiveDesktop) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
       setExpanded(null);
     };
     window.addEventListener("keydown", onEscape, true);
     return () => window.removeEventListener("keydown", onEscape, true);
-  }, [expanded, threadId, setStoredExpanded]);
+  }, [expanded, hasActiveDesktop, threadId, setStoredExpanded]);
   useEffect(() => {
     setPinned((old) => {
       let changed = false;
@@ -75,7 +79,23 @@ export function PreviewSessionCards({ cards, stopped, onStop, onTakeOver, onResu
       const desktopStopped = stopped && card.kind === "desktop";
       const status = desktopStopped ? "paused" : card.status;
       const buttonClass = "absolute flex size-7 items-center justify-center rounded-lg bg-black/65 text-white shadow-sm outline-none hover:bg-black/85 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600";
-      return <article key={card.id} data-expanded={large} data-size={large ? "large" : "card"} data-stack-interactive="" aria-label={`${target}: ${t(`previewSessions.${status}`)}`} className="group/card pointer-events-auto shrink-0 overflow-hidden rounded-2xl border bg-popover/95 p-3 text-popover-foreground shadow-lg backdrop-blur-sm" style={{ width: large ? "min(480px, 75vw)" : 240 }}>
+      return <article key={card.id} tabIndex={-1} data-expanded={large} data-size={large ? "large" : "card"} data-stack-interactive="" aria-label={`${target}: ${t(`previewSessions.${status}`)}`} onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        if (large) {
+          if (!hasActiveDesktop) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+          setExpanded(null);
+          return;
+        }
+        // Host-wide desktop emergency stop always takes priority over per-card browser Escape.
+        if (card.kind === "browser" && card.status !== "stopped" && !hasActiveDesktop) {
+          event.preventDefault();
+          event.stopPropagation();
+          onStop(card);
+        }
+      }} className="group/card pointer-events-auto shrink-0 overflow-hidden rounded-2xl border bg-popover/95 p-3 text-popover-foreground shadow-lg backdrop-blur-sm" style={{ width: large ? "min(480px, 75vw)" : 240 }}>
         <div className="relative flex h-[46px] items-center gap-2.5 px-0.5 pb-2.5">
           <span aria-hidden="true" className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">{card.kind === "browser" ? <GlobeIcon className="size-4" /> : <MonitorIcon className="size-4" />}</span>
           <span className="flex min-w-0 flex-1 flex-col"><span className="truncate font-medium text-sm leading-5">{target}</span><span className="truncate text-muted-foreground text-xs leading-4">{card.thread} · {t(desktopStopped ? "previewSessions.inControl" : `previewSessions.${status}`)}</span></span>
@@ -98,7 +118,7 @@ export function PreviewSessionCards({ cards, stopped, onStop, onTakeOver, onResu
 const EMPTY: readonly string[] = [];
 
 export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (threadId: string) => void; readonly threadId?: string }) {
-  const { cards, stopped, client } = useComputerUseSessions();
+  const { cards, desktopActive: hostDesktopActive, stopped, client } = useComputerUseSessions();
   const ref = threadId ? scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)) : null;
   const panelOpen = useRightPanelStore((state) => ref ? selectActiveRightPanel(state.byThreadKey, ref) !== null : false);
   const shown = usePreviewSessionStack((state) => threadId ? state.shown[threadId] !== false : true);
@@ -106,7 +126,8 @@ export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (thre
     if (!client) return;
     void client.stopComputerUse("Taken over by you");
   };
+  const desktopActive = hostDesktopActive ?? (!stopped && cards.some((card) => card.kind === "desktop" && card.status !== "stopped"));
   const selectedCards = threadId ? cards.filter((card) => card.threadId === threadId) : cards;
   if (panelOpen || !shown) return null;
-  return <PreviewSessionStackSurface anchorKey={threadId}><PreviewSessionCards threadId={threadId} cards={selectedCards} stopped={stopped} onStop={(card) => { if (client && card.threadId) void client.command({ type: "stop_thread", threadId: card.threadId }); }} onTakeOver={takeOver} onResume={() => { void client?.resumeComputerUse(); }} /></PreviewSessionStackSurface>;
+  return <PreviewSessionStackSurface anchorKey={threadId}><PreviewSessionCards threadId={threadId} cards={selectedCards} desktopActive={desktopActive} stopped={stopped} onStop={(card) => { if (client && card.threadId) void client.command({ type: "stop_thread", threadId: card.threadId }); }} onTakeOver={takeOver} onResume={() => { void client?.resumeComputerUse(); }} /></PreviewSessionStackSurface>;
 }

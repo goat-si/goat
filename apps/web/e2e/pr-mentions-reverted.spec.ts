@@ -231,7 +231,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     await editor.fill("#limited");
     const errorRow = page.locator('[data-composer-search-error="true"]');
     const errorStatus = errorRow.locator('[role="status"]');
-    await expect(errorStatus).toHaveText("GitHub search is rate limited. Try again in a moment.");
+    await expect(errorStatus).toHaveText("Pull request search is rate limited. Try again in a moment.");
     await expect(errorRow).not.toContainText("synthetic failure");
     await expect(page.locator('[data-composer-trigger-menu="true"] [role="alert"]')).toHaveCount(0);
 

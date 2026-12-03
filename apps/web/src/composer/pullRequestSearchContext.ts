@@ -1,4 +1,4 @@
-import type { ThreadCard } from "@goat2/contracts-rs";
+import type { MachineRef, ThreadCard } from "@goat2/contracts-rs";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 
 export type PullRequestSearchScope =
@@ -6,12 +6,17 @@ export type PullRequestSearchScope =
   | { readonly kind: "remote"; readonly machine: string; readonly cwd: string | null }
   | { readonly kind: "none" };
 
-// Repository scope for # pull-request search: distinguishes local repo, remote machine thread, and
-// no open repo. An existing thread uses only its own effective directory (never falling back to the
-// new-thread draft root while a worktree is preparing or failed).
-export function pullRequestSearchContext(card: ThreadCard | null | undefined, newThreadCwd: string | null) {
+// Repository scope for # pull-request search: distinguishes local repo, remote machine thread/draft,
+// and no open repo. An existing thread uses only its own effective directory (never falling back to
+// the new-thread draft root while a worktree is preparing or failed).
+export function pullRequestSearchContext(
+  card: ThreadCard | null | undefined,
+  newThreadCwd: string | null,
+  newThreadMachine?: MachineRef | null | undefined,
+) {
   const cwd = card ? effectiveThreadCwd(card) : newThreadCwd;
-  const remoteMachine = card?.machine ? (card.machine.name.trim() || card.machine.nodeId) : null;
+  const machine = card ? card.machine : newThreadMachine;
+  const remoteMachine = machine ? (machine.name.trim() || machine.nodeId) : null;
   const pullRequestScope: PullRequestSearchScope = remoteMachine
     ? { kind: "remote", machine: remoteMachine, cwd }
     : cwd
@@ -19,7 +24,7 @@ export function pullRequestSearchContext(card: ThreadCard | null | undefined, ne
       : { kind: "none" };
   return {
     pullRequestCwd: cwd,
-    remoteThread: card?.machine !== undefined,
+    remoteThread: machine != null,
     pullRequestScope,
   };
 }
