@@ -16,6 +16,7 @@ import { installForgePort } from "../forge/forgePort";
 import { createTestForgePort } from "../forge/forgeUi.fixtures";
 import { V1GitActionsControl } from "../forge/V1GitActionsControl";
 import { V1Boundary } from "../../V1Boundary";
+import { setGoat2Navigator } from "../../npm/tanstack-react-router";
 
 const fixture = thread_card__example as unknown as ThreadCard;
 const cleanups: Array<() => void> = [];
@@ -270,6 +271,28 @@ it("wraps a long workspace error at full and compact density through remount and
   await expect.poll(() => calls).toBeGreaterThan(beforeRetry);
   await expect.poll(() => section().querySelector('[data-thread-panel-run-context]')).not.toBeNull();
   expect(section().querySelector('[role="alert"]')).toBeNull();
+});
+
+it("explains an unavailable workspace and opens that project's settings", async () => {
+  const project = project__example as unknown as WireProject;
+  setGoat2HostProjects([project]);
+  const base = createTestForgePort({ enabled: true });
+  let calls = 0;
+  installForgePort({ ...base, getGitStatus: async () => { calls++; throw new Error("Workspace folder is unavailable."); } });
+  let destination: unknown;
+  setGoat2Navigator((options) => { destination = options; });
+  cleanups.push(() => setGoat2Navigator(() => {}));
+  const button = await mount(project.id, 1280, project.workspaceRoot);
+  await userEvent.click(button);
+  await expect.poll(() => document.querySelector('[role="alert"]')?.textContent).toContain("Workspace folder is unavailable");
+  const beforeRetry = calls;
+  await userEvent.click([...document.querySelectorAll<HTMLButtonElement>('button')].find((item) => item.textContent === "Retry")!);
+  await expect.poll(() => calls).toBeGreaterThan(beforeRetry);
+  await expect.poll(() => document.querySelector('[role="alert"]')?.textContent).toContain("Workspace folder is unavailable");
+  const settings = [...document.querySelectorAll<HTMLButtonElement>('button')].find((item) => item.textContent === "Project settings");
+  expect(settings).toBeDefined();
+  await userEvent.click(settings!);
+  expect(destination).toMatchObject({ to: "/settings/projects", search: { projectId: project.id } });
 });
 
 it("invalidates the previous thread and cwd while ignoring a late Git response", async () => {

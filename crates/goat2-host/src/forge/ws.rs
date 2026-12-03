@@ -173,6 +173,19 @@ pub async fn validate_cwd_and_thread(
 
     tokio::task::spawn_blocking(move || {
         if !crate::files::file_io::known_workspace(&cwd_str, &known) {
+            // Canonicalization cannot establish confinement for a missing folder. Only classify
+            // an exact registered root (and, when supplied, exact thread root) as unavailable;
+            // this remains a refusal and never authorizes an operation on a lexical path.
+            let registered = known.iter().any(|root| root == &cwd);
+            let bound = thread_roots
+                .as_ref()
+                .is_none_or(|roots| roots.iter().any(|root| root == &cwd));
+            if registered && bound && !cwd.is_dir() {
+                return Err(command_error(
+                    Reason::NotAvailable,
+                    "Workspace folder is unavailable.",
+                ));
+            }
             return Err(command_error(
                 Reason::NotAllowed,
                 "cwd is outside known workspaces",

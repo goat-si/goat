@@ -430,6 +430,65 @@ async fn start_thread(host: &Host, cwd: &Path) -> String {
 }
 
 #[tokio::test]
+async fn git_status_does_not_report_a_disappeared_folder_as_non_repo() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing");
+    let result = goat2_host::forge::git_actions::read_git_status(
+        &goat2_host::worktree::git::Git::default(),
+        &missing,
+    )
+    .await;
+    assert!(
+        matches!(result, Err(GitActionError::Unavailable(_))),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn git_status_distinguishes_missing_workspace_from_unknown_and_non_repo() {
+    let (repo, _bare, work) = init_repo_with_origin();
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let thread_id = start_thread(&host, &work).await;
+    let cwd = work.to_string_lossy().into_owned();
+    let moved = repo.path().join("moved");
+    std::fs::rename(&work, &moved).unwrap();
+    std::fs::create_dir(repo.path().join("unknown")).unwrap();
+    for (id, path) in [
+        ("missing", cwd.clone()),
+        (
+            "unknown",
+            repo.path().join("unknown").to_string_lossy().into_owned(),
+        ),
+    ] {
+        send_json(&mut ws, json!({"type":"git_status", "reqId":id, "clientRequestId":id, "cwd":path, "threadId":thread_id})).await;
+        let response = recv_until(&mut ws, |v| v["reqId"] == id).await;
+        assert_eq!(response["ok"], false, "{response}");
+        assert_eq!(
+            response["error"]["reason"],
+            if id == "missing" {
+                "not_available"
+            } else {
+                "not_allowed"
+            },
+            "{response}"
+        );
+    }
+    std::fs::create_dir(&work).unwrap();
+    send_json(&mut ws, json!({"type":"git_status", "reqId":"plain", "clientRequestId":"plain", "cwd":cwd, "threadId":thread_id})).await;
+    let plain = recv_until(&mut ws, |v| v["reqId"] == "plain").await;
+    assert_eq!(plain["value"]["gitStatus"]["isRepo"], false, "{plain}");
+    std::fs::remove_dir(&work).unwrap();
+    std::fs::rename(&moved, &work).unwrap();
+    send_json(&mut ws, json!({"type":"git_status", "reqId":"restored", "clientRequestId":"restored", "cwd":cwd, "threadId":thread_id})).await;
+    let restored = recv_until(&mut ws, |v| v["reqId"] == "restored").await;
+    assert_eq!(restored["value"]["gitStatus"]["isRepo"], true, "{restored}");
+    server.abort();
+}
+
+#[tokio::test]
 async fn s12_commit_push_create_pr_dedupe_and_thread_pr_link_over_ws() {
     let (_repo_dir, bare, work) = init_repo_with_origin();
     let data = tempfile::tempdir().unwrap();

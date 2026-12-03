@@ -540,7 +540,9 @@ pub async fn read_git_status(git: &Git, cwd: &Path) -> Result<GitStatusResult, G
         ));
     }
     if !cwd.is_dir() {
-        return Ok(non_repo_status());
+        return Err(GitActionError::Unavailable(
+            "Workspace folder is unavailable.".to_owned(),
+        ));
     }
 
     // Index lock check (v1 GitVcsDriverCore.ts:2049-2084).

@@ -82,6 +82,7 @@ export interface V1GitActionsControlProps {
   readonly onOpenChanges?: (() => void) | undefined;
   readonly onOpenPullRequest?: ((pr: PullRequestSummary) => void) | undefined;
   readonly onStatusChange?: ((snapshot: GitStatusSnapshot) => void) | undefined;
+  readonly onOpenProjectSettings?: (() => void) | undefined;
 }
 
 export interface GitStatusSnapshot {
@@ -213,6 +214,7 @@ export function V1GitActionsControl({
   onOpenChanges,
   onOpenPullRequest,
   onStatusChange,
+  onOpenProjectSettings,
 }: V1GitActionsControlProps) {
   const client = useOptionalHostClient();
   const { port, enabled, version } = useForgePort(client);
@@ -307,6 +309,10 @@ export function V1GitActionsControl({
 
   if (!gitCwd) return null;
   if (!enabled) return isPanel ? <div className="mx-2 my-2 text-xs text-muted-foreground">Version control unavailable</div> : null;
+  if (isPanel && statusError === "Workspace folder is unavailable." && onOpenProjectSettings) return <div role="alert" className="my-2 min-w-0 px-2 text-xs text-muted-foreground">
+    <p>Workspace folder is unavailable. Restore it at its original location to use this thread. You can also change the project folder or remove the project in settings; existing threads keep their original folder.</p>
+    <div className="flex flex-wrap gap-2"><ThreadDetailsControl part="meta" className="w-auto" size="xs" variant="ghost" onClick={onOpenProjectSettings}>Project settings</ThreadDetailsControl><ThreadDetailsControl part="meta" className="w-auto" size="xs" variant="ghost" onClick={() => { setStatusEntry({ scope: currentScope, status: null, error: null }); setReloadTick((tick) => tick + 1); }}>Retry</ThreadDetailsControl></div>
+  </div>;
   if (isPanel && statusError) return <div role="alert" className="my-2 flex min-w-0 w-full items-center gap-2 px-2 text-xs text-muted-foreground">
     <span className="min-w-0 flex-1 break-words">{statusError}</span><ThreadDetailsControl part="meta" className="w-auto shrink-0" size="xs" variant="ghost" onClick={() => { setStatusEntry({ scope: currentScope, status: null, error: null }); setReloadTick((tick) => tick + 1); }}>Retry</ThreadDetailsControl>
   </div>;
