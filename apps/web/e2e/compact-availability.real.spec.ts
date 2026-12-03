@@ -7,10 +7,10 @@ import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 
 const repo = resolve(process.cwd(), "../..");
-const scratchRoot = resolve(homedir(), ".cache/goat2/scratch/pc_1445/compact-availability");
+const scratchRoot = resolve(homedir(), ".cache/goat2/scratch/pc_1535/compact-availability");
 const webOrigin = `http://127.0.0.1:${Number(process.env.GOAT2_WEB_PORT ?? 5738)}`;
 const token = "compact-isolated-test-token";
-type Frame = { type?: string; reqId?: string; subId?: string; threadId?: string; ok?: boolean; line?: { type: string; text?: string }; value?: { threadId?: string }; card?: { id: string; cardSeq: number; status: string; latestRunOutcome?: string; forkedFrom?: { threadId: string } } };
+type Frame = { type?: string; reqId?: string; subId?: string; threadId?: string; ok?: boolean; line?: { type: string; text?: string; inputId?: string; cancelled?: boolean }; value?: { threadId?: string }; card?: { id: string; cardSeq: number; status: string; latestRunOutcome?: string; forkedFrom?: { threadId: string } } };
 
 class Wire {
   private readonly frames: Frame[] = [];
@@ -147,6 +147,14 @@ test("compact availability tracks real host history and queues behind an active 
     await expect(page.locator("[data-context-compact-button]")).toBeEnabled();
     await wire.command({ type: "send_input", reqId: "hold", clientRequestId: "hold", threadId, text: "COMPACT_HOLD", mode: "followup" });
     await expect.poll(() => readFileSync(recordPath, "utf8").includes('"method":"held"'), { timeout: 10_000 }).toBe(true);
+    await wire.command({ type: "send_input", reqId: "queued", clientRequestId: "queued", threadId, text: "temporary", mode: "followup" });
+    const queued = await wire.take((frame) => frame.type === "thread_event" && frame.line?.type === "input.accepted" && frame.line.text === "temporary");
+    const inputId = queued.line?.inputId;
+    if (!inputId) throw new Error("Queued input omitted its id");
+    await wire.command({ type: "edit_queued", reqId: "edit", clientRequestId: "edit", threadId, inputId, text: "/compact" });
+    await wire.take((frame) => frame.type === "thread_event" && frame.line?.type === "input.changed" && frame.line.inputId === inputId && frame.line.text === "/compact");
+    await wire.command({ type: "cancel_queued", reqId: "cancel", clientRequestId: "cancel", threadId, inputId });
+    await wire.take((frame) => frame.type === "thread_event" && frame.line?.type === "input.changed" && frame.line.inputId === inputId && frame.line.cancelled === true);
     await expect(page.locator('[data-composer-item-id$=":compact"]')).toBeVisible();
     await expect(page.locator("[data-context-compact-button]")).toBeEnabled();
     await page.locator('[data-composer-item-id$=":compact"]').click();
