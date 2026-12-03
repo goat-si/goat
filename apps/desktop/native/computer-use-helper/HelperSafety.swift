@@ -155,10 +155,22 @@ enum HelperSafety {
     return payload
   }
 
+  /// Case-insensitive bundle-id allow check matching the host's normalized `app_key`.
+  static func isApprovedApp(bundleId: String, approvedApps: [String]?) -> Bool {
+    guard let approvedApps else { return true }
+    let normalized = bundleId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !normalized.isEmpty else { return false }
+    return approvedApps.contains {
+      $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normalized
+    }
+  }
+
   static func postCaptureWindowRefusal(
     windowInfo: [String: Any]?,
     expectedPid: Int,
     expectedWindowId: Int? = nil,
+    ownerBundleId: String? = nil,
+    privateMode: Bool = !privateModeDisabled,
     isOwnedByHost: (Int) -> Bool
   ) -> String? {
     guard let windowInfo else { return "windowGone" }
@@ -175,6 +187,11 @@ enum HelperSafety {
     else { return "windowGone" }
     if isOwnedByHost(ownerPid) { return "appNotApproved" }
     guard ownerPid == expectedPid else { return "windowGone" }
+    if privateMode,
+      isPrivateBrowsingTitle(windowInfo[kCGWindowName as String] as? String, bundleId: ownerBundleId)
+    {
+      return "private"
+    }
     return nil
   }
 }

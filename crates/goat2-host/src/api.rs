@@ -647,6 +647,11 @@ pub trait WsHost: Send + Sync + 'static {
         let _ = thread_id;
         (Vec::new(), tokio::sync::mpsc::unbounded_channel().1)
     }
+    /// Live desktop computer-use preview frames hub (`subscribe_preview_frames`);
+    /// `None` when live frame capture is not wired on this host.
+    fn preview_frames(&self) -> Option<Arc<crate::cua::live_frames::LiveFramesHub>> {
+        None
+    }
     /// The host's terminals (lane P3-T); `None` = this host serves no terminal frames.
     fn terminals(&self) -> Option<Arc<crate::terminal::TerminalService>> {
         None

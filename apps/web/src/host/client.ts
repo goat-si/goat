@@ -312,6 +312,18 @@ type PullRequestWatch = {
   readonly cb: (detail: import("@goat2/contracts-rs").PullRequestDetail) => void;
   readonly onError?: (error: { readonly code: string; readonly message: string }) => void;
 };
+export type PreviewFrameSubscribeInput = {
+  readonly threadId: ThreadId;
+  readonly bundleId?: string;
+  readonly target?: string;
+  readonly maxWidth?: number;
+  readonly frameIntervalMs?: number;
+};
+type PreviewFrameWatch = PreviewFrameSubscribeInput & {
+  subId: string | null;
+  readonly cb: (event: import("@goat2/contracts-rs").PreviewFrameEvent) => void;
+  readonly onDisconnect?: () => void;
+};
 /** contracts limits::WORKSPACE_WATCH_DIRS_MAX: folders one subscription may watch (the nearest the root are kept). */
 export const WORKSPACE_WATCH_DIRS_MAX = 1024;
 function capWatch(directories: readonly string[]): string[] {
@@ -409,6 +421,9 @@ export class HostClient {
   private readonly fleetUpdateReqIds = new Map<string, FleetUpdateCommandType>();
   private readonly pullRequestWatches = new Set<PullRequestWatch>();
   private readonly pullRequestSubs = new Map<string, PullRequestWatch>();
+  private readonly previewFrameWatches = new Set<PreviewFrameWatch>();
+  private readonly previewFrameSubs = new Map<string, PreviewFrameWatch>();
+  private previewDisconnectEpoch = 0;
   /** Paired phones (lane R-E, phones.ts): subscribed only while host_status says the host serves phones. */
   private readonly phonesFeed = new PhonesFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed);
   /** Live memory status feed (MS-H subscribe_memory -> memory_status). */
@@ -780,6 +795,7 @@ export class HostClient {
       for (const watch of this.terminalWatches) this.subscribeTerminal(watch);
       for (const watch of this.workspaceWatches) this.subscribeWorkspace(watch);
       for (const watch of this.pullRequestWatches) this.subscribePullRequestWatch(watch);
+      for (const watch of this.previewFrameWatches) this.subscribePreviewFrameWatch(watch);
     } else if (s === "closed") {
       this.cleanupSubId = null;
       this.setCleanupFeed(NO_STORAGE_CLEANUP);
@@ -805,6 +821,12 @@ export class HostClient {
       for (const watch of this.workspaceWatches) watch.subId = null;
       this.pullRequestSubs.clear();
       for (const watch of this.pullRequestWatches) watch.subId = null;
+      this.previewDisconnectEpoch += 1;
+      this.previewFrameSubs.clear();
+      for (const watch of this.previewFrameWatches) {
+        watch.subId = null;
+        watch.onDisconnect?.();
+      }
       this.terminalInput.clear();
       this.outbox.onDisconnect();
       for (const [reqId, resolve] of this.pending) {
@@ -1200,6 +1222,34 @@ export class HostClient {
     }
     if (frame.type === "pull_request_changed") {
       this.pullRequestSubs.get(frame.subId)?.cb(frame.detail);
+      return;
+    }
+    if (frame.type === "error" && frame.subId !== undefined && this.previewFrameSubs.has(frame.subId)) {
+      const watch = this.previewFrameSubs.get(frame.subId);
+      this.previewFrameSubs.delete(frame.subId);
+      if (watch) {
+        if (watch.subId === frame.subId) watch.subId = null;
+        watch.cb({ type: "unavailable", reason: "unsupported" });
+      }
+      return;
+    }
+    if (
+      frame.type === "error" &&
+      frame.subId === undefined &&
+      frame.code === "bad_frame" &&
+      this.previewFrameSubs.size > 0 &&
+      /subscribe_preview_frames/i.test(frame.message)
+    ) {
+      const active = [...this.previewFrameSubs.entries()];
+      this.previewFrameSubs.clear();
+      for (const [subId, watch] of active) {
+        if (watch.subId === subId) watch.subId = null;
+        watch.cb({ type: "unavailable", reason: "unsupported" });
+      }
+      return;
+    }
+    if (frame.type === "preview_frame") {
+      this.previewFrameSubs.get(frame.subId)?.cb(frame.event);
       return;
     }
     if (frame.type === "command_result") {
@@ -2603,6 +2653,51 @@ export class HostClient {
       pullRequest: watch.pullRequest,
       ...(scope.threadId !== undefined ? { threadId: scope.threadId } : {}),
       ...(scope.machine !== undefined ? { machine: scope.machine } : {}),
+    });
+  }
+  /** Monotonic counter incremented on every WebSocket disconnect so live picture cards drop retained pixels. */
+  getPreviewDisconnectEpoch(): number {
+    return this.previewDisconnectEpoch;
+  }
+  /** Live `subscribe_preview_frames` / `preview_frame` subscription for desktop computer-use cards. */
+  subscribePreviewFrames(
+    input: PreviewFrameSubscribeInput,
+    cb: (event: import("@goat2/contracts-rs").PreviewFrameEvent) => void,
+    onDisconnect?: () => void,
+  ): () => void {
+    const watch: PreviewFrameWatch = {
+      threadId: input.threadId,
+      ...(input.bundleId !== undefined ? { bundleId: input.bundleId } : {}),
+      ...(input.target !== undefined ? { target: input.target } : {}),
+      ...(input.maxWidth !== undefined ? { maxWidth: input.maxWidth } : {}),
+      ...(input.frameIntervalMs !== undefined ? { frameIntervalMs: input.frameIntervalMs } : {}),
+      subId: null,
+      cb,
+      ...(onDisconnect ? { onDisconnect } : {}),
+    };
+    this.previewFrameWatches.add(watch);
+    if (this.snapshot.connection === "open") this.subscribePreviewFrameWatch(watch);
+    return () => {
+      this.previewFrameWatches.delete(watch);
+      if (watch.subId !== null) {
+        this.previewFrameSubs.delete(watch.subId);
+        if (this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: watch.subId });
+        watch.subId = null;
+      }
+    };
+  }
+  private subscribePreviewFrameWatch(watch: PreviewFrameWatch) {
+    const subId = `pf-${++this.subCounter}`;
+    watch.subId = subId;
+    this.previewFrameSubs.set(subId, watch);
+    this.send({
+      type: "subscribe_preview_frames",
+      subId,
+      threadId: watch.threadId,
+      ...(watch.bundleId !== undefined ? { bundleId: watch.bundleId } : {}),
+      ...(watch.target !== undefined ? { target: watch.target } : {}),
+      ...(watch.maxWidth !== undefined ? { maxWidth: watch.maxWidth } : {}),
+      ...(watch.frameIntervalMs !== undefined ? { frameIntervalMs: watch.frameIntervalMs } : {}),
     });
   }
   /** The host's live pressure, disk and run admission (host_status); the latest frame is replayed, null while unknown. */

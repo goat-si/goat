@@ -1043,7 +1043,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::CancelProjectClone { .. }
         | ClientFrame::OpencodexSync { .. }
         | ClientFrame::LinkThreadPullRequest { .. }
-        | ClientFrame::UnlinkThreadPullRequest { .. } => PhoneFramePolicy::LocalUiOnly,
+        | ClientFrame::UnlinkThreadPullRequest { .. }
+        // Desktop live preview frame streams stay local UI only.
+        | ClientFrame::SubscribePreviewFrames { .. } => PhoneFramePolicy::LocalUiOnly,
     }
 }
 

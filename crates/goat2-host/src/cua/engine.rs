@@ -125,6 +125,13 @@ pub trait ApprovalDesk: Send + Sync {
     fn take_revoke_all(&self) -> bool {
         false
     }
+    /// Non-destructive check for pending revocations so live preview frames fail closed immediately
+    /// without draining the queue needed by `CuaAppEngine::drain_revocations`.
+    fn is_revoked_pending(&self, _thread: &ThreadId, _app: &str) -> bool {
+        false
+    }
+    /// Registers a synchronous signal bumped whenever an app approval is revoked or thread mode changes.
+    fn set_live_frames_signal(&self, _signal: Arc<super::live_frames::LiveStateSignal>) {}
     /// Open the person-only "Paused, you used the screen" request for the pause that began at
     /// `paused_at` (wall ms) in `thread`'s `run`, once.
     async fn ask_resume(
@@ -311,6 +318,7 @@ fn hide_active_overlay_with_reason(
 #[derive(Clone)]
 struct ActivityHandle {
     in_flight_calls: Arc<std::sync::atomic::AtomicUsize>,
+    in_flight_threads: Arc<std::sync::Mutex<HashMap<ThreadId, usize>>>,
     session_expiries: Arc<std::sync::Mutex<HashMap<ThreadId, tokio::time::Instant>>>,
     lease_expiries: Arc<std::sync::Mutex<HashMap<ThreadId, (tokio::time::Instant, i64)>>>,
     active_until: Arc<std::sync::atomic::AtomicI64>,
@@ -320,6 +328,7 @@ struct ActivityHandle {
     desk: Arc<dyn ApprovalDesk>,
     activity_tx: tokio::sync::watch::Sender<CuaActivityState>,
     expiry_task: Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    live_frames_signal: Arc<super::live_frames::LiveStateSignal>,
 }
 
 impl ActivityHandle {
@@ -328,33 +337,33 @@ impl ActivityHandle {
     }
 
     /// Prunes expired per-thread sessions and leases using Tokio's monotonic clock, syncs the
-    /// legacy `active_until` wall-ms high-water mark, and returns `(has_session, has_lease, max_expiry)`.
+    /// legacy `active_until` wall-ms high-water mark, and returns `(has_session, has_lease, earliest_expiry)`.
     fn prune_and_max_expiry(
         &self,
         now: tokio::time::Instant,
     ) -> (bool, bool, Option<tokio::time::Instant>) {
-        let (has_session, max_session) = {
+        let (has_session, min_session) = {
             let mut map = self
                 .session_expiries
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             map.retain(|_, exp| *exp > now);
-            (!map.is_empty(), map.values().copied().max())
+            (!map.is_empty(), map.values().copied().min())
         };
-        let (has_lease, max_lease, max_wall_ms) = {
+        let (has_lease, min_lease, max_wall_ms) = {
             let mut map = self
                 .lease_expiries
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             map.retain(|_, (exp, _)| *exp > now);
-            let max_inst = map.values().map(|(exp, _)| *exp).max();
+            let min_inst = map.values().map(|(exp, _)| *exp).min();
             let max_wall = map.values().map(|(_, wall)| *wall).max().unwrap_or(0);
-            (!map.is_empty(), max_inst, max_wall)
+            (!map.is_empty(), min_inst, max_wall)
         };
         self.active_until
             .store(max_wall_ms, std::sync::atomic::Ordering::Release);
-        let next_expiry = match (max_session, max_lease) {
-            (Some(a), Some(b)) => Some(a.max(b)),
+        let next_expiry = match (min_session, min_lease) {
+            (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
         (has_session, has_lease, next_expiry)
@@ -363,6 +372,37 @@ impl ActivityHandle {
     fn has_live_session_or_lease(&self) -> (bool, bool) {
         let (has_session, has_lease, _) = self.prune_and_max_expiry(tokio::time::Instant::now());
         (has_session, has_lease)
+    }
+
+    /// True iff `thread` currently has CUA activity (an in-flight call, live session, or live
+    /// lease) matching the exact condition that arms physical Esc emergency stop.
+    fn is_thread_active(&self, thread: &ThreadId) -> bool {
+        let in_flight = self
+            .in_flight_threads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(thread)
+            .copied()
+            .unwrap_or(0)
+            > 0;
+        if in_flight {
+            return true;
+        }
+        let now = tokio::time::Instant::now();
+        let has_session = self
+            .session_expiries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(thread)
+            .is_some_and(|exp| *exp > now);
+        if has_session {
+            return true;
+        }
+        self.lease_expiries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(thread)
+            .is_some_and(|(exp, _)| *exp > now)
     }
 
     fn snapshot_with_next(&self) -> (CuaActivityState, Option<tokio::time::Instant>) {
@@ -424,6 +464,7 @@ impl ActivityHandle {
                 tokio::time::sleep_until(target + Duration::from_millis(1)).await;
                 let (state, further) = handle.snapshot_with_next();
                 handle.send_state(state);
+                handle.live_frames_signal.bump();
                 handle.schedule_expiry_timer(further, false);
             }));
         }
@@ -442,6 +483,7 @@ impl ActivityHandle {
             .unwrap_or_else(|e| e.into_inner())
             .insert(thread.clone(), exp);
         self.publish();
+        self.live_frames_signal.bump();
     }
 
     fn touch_lease(&self, thread: &ThreadId, wall_until: i64) {
@@ -459,6 +501,7 @@ impl ActivityHandle {
                 .or_insert((exp, wall_until));
         }
         self.publish();
+        self.live_frames_signal.bump();
     }
 
     fn clear_thread(&self, thread: &ThreadId) {
@@ -471,6 +514,7 @@ impl ActivityHandle {
             .unwrap_or_else(|e| e.into_inner())
             .remove(thread);
         self.publish();
+        self.live_frames_signal.bump();
     }
 
     fn clear_all(&self) {
@@ -485,6 +529,7 @@ impl ActivityHandle {
         self.active_until
             .store(0, std::sync::atomic::Ordering::Release);
         self.publish();
+        self.live_frames_signal.bump();
     }
 }
 
@@ -588,6 +633,7 @@ struct EngineStopHandle {
     cursor_phases: Arc<std::sync::RwLock<Option<ScreenCursorPhases>>>,
     active_cursor_targets: Arc<std::sync::Mutex<HashMap<(ThreadId, String), ScreenTargetRef>>>,
     activity: ActivityHandle,
+    live_frames_signal: Arc<super::live_frames::LiveStateSignal>,
 }
 
 impl EngineStopHandle {
@@ -645,6 +691,7 @@ impl EngineStopHandle {
             reason: Some(normalized.clone()),
             stopped_at: Some(now.max(0) as u64),
         });
+        self.live_frames_signal.bump();
         (now, normalized, newly_stopped, inflight_threads)
     }
 
@@ -747,6 +794,17 @@ pub struct CuaAppEngine {
     cursor_phases: Arc<std::sync::RwLock<Option<ScreenCursorPhases>>>,
     /// Live CUA cursor targets keyed by `(thread, target_id)` for pause/stop cleanup.
     active_cursor_targets: Arc<std::sync::Mutex<HashMap<(ThreadId, String), ScreenTargetRef>>>,
+    /// Lock-free mirror of active bound desktop windows per thread for live preview frames.
+    live_targets: Arc<std::sync::Mutex<HashMap<ThreadId, Vec<super::live_frames::LiveTargetInfo>>>>,
+    /// Lock-free per-thread mirror of explicitly approved app keys for live preview frame gate checks.
+    live_approved: Arc<std::sync::Mutex<HashMap<ThreadId, BTreeSet<String>>>>,
+    /// Lock-free per-thread mirror of explicitly denied app keys for the active run.
+    live_denied: Arc<std::sync::Mutex<HashMap<ThreadId, BTreeSet<String>>>>,
+    /// Lock-free per-thread mirror of whether the active run is person-started (required for FullAccess).
+    live_person_runs: Arc<std::sync::Mutex<HashMap<ThreadId, bool>>>,
+    /// Synchronous gate-generation signal bumped whenever bound windows, pause, stop, lock,
+    /// activity, mode, or approvals change.
+    live_frames_signal: Arc<super::live_frames::LiveStateSignal>,
 }
 
 fn now_ms() -> i64 {
@@ -1257,6 +1315,8 @@ impl CuaAppEngine {
         } else {
             super::permissions::input_monitoring_granted()
         };
+        let live_frames_signal = super::live_frames::LiveStateSignal::new();
+        desk.set_live_frames_signal(live_frames_signal.clone());
         Self {
             data_dir,
             launch,
@@ -1312,6 +1372,11 @@ impl CuaAppEngine {
             cursor_config: std::sync::RwLock::new(HostCursorConfig::default()),
             cursor_phases: Arc::new(std::sync::RwLock::new(None)),
             active_cursor_targets: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            live_targets: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            live_approved: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            live_denied: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            live_person_runs: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            live_frames_signal,
         }
     }
 
@@ -1351,6 +1416,7 @@ impl CuaAppEngine {
     fn activity_handle(&self) -> ActivityHandle {
         ActivityHandle {
             in_flight_calls: self.in_flight_calls.clone(),
+            in_flight_threads: self.in_flight_threads.clone(),
             session_expiries: self.session_expiries.clone(),
             lease_expiries: self.lease_expiries.clone(),
             active_until: self.active_until.clone(),
@@ -1360,6 +1426,7 @@ impl CuaAppEngine {
             desk: self.desk.clone(),
             activity_tx: self.activity_tx.clone(),
             expiry_task: self.activity_expiry_task.clone(),
+            live_frames_signal: self.live_frames_signal.clone(),
         }
     }
 
@@ -1435,6 +1502,7 @@ impl CuaAppEngine {
             }
             self.publish_activity();
         }
+        self.live_frames_signal.bump();
     }
 
     fn stop_handle(&self) -> EngineStopHandle {
@@ -1450,6 +1518,7 @@ impl CuaAppEngine {
             cursor_phases: self.cursor_phases.clone(),
             active_cursor_targets: self.active_cursor_targets.clone(),
             activity: self.activity_handle(),
+            live_frames_signal: self.live_frames_signal.clone(),
         }
     }
 
@@ -1706,6 +1775,9 @@ impl CuaAppEngine {
                 } else if !was_enabled && now_enabled {
                     *engine.ready.lock().expect("ready cache") = None;
                 }
+                if was_enabled != now_enabled {
+                    engine.live_frames_signal.bump();
+                }
                 if now_enabled && cursor_changed {
                     let _ = engine.sync_cursor_if_running().await;
                 }
@@ -1958,6 +2030,7 @@ impl CuaAppEngine {
                 .record_emergency_stop_for(&halted_threads, &normalized)
                 .await;
         }
+        self.live_frames_signal.bump();
         EmergencyStopReport {
             stopped_at: now,
             reason: normalized,
@@ -1978,6 +2051,7 @@ impl CuaAppEngine {
             *self.ready.lock().expect("ready cache") = None;
             self.stop_handle()
                 .publish_state(goat2_contracts::ComputerUseControlState::default());
+            self.live_frames_signal.bump();
         }
         resumed
     }
@@ -2121,6 +2195,7 @@ impl CuaAppEngine {
     pub fn set_enabled(&self, enabled: bool) {
         self.enabled_default
             .store(enabled, std::sync::atomic::Ordering::SeqCst);
+        self.live_frames_signal.bump();
     }
 
     /// Whether computer use is currently enabled on this host (default true).
@@ -2270,6 +2345,7 @@ impl CuaAppEngine {
         let cursor_phases_hi = self.cursor_phases.clone();
         let active_cursor_targets_hi = self.active_cursor_targets.clone();
         let active_kill_hi = self.active_kill.clone();
+        let live_frames_signal_hi = self.live_frames_signal.clone();
         let on_human_input: super::driver::HumanInputCallback = Arc::new(move |at, kind| {
             if !ORDINARY_INPUT_PAUSES {
                 return;
@@ -2292,6 +2368,7 @@ impl CuaAppEngine {
                     CursorHideReason::HumanInput,
                 );
                 hide_active_overlay_with_reason(&active_kill_hi, "human_input");
+                live_frames_signal_hi.bump();
             }
         });
         let started = tokio::time::timeout_at(
@@ -2365,6 +2442,7 @@ impl CuaAppEngine {
             driver.send_overlay(json!({"op": "hide"}));
         }
         inner.admitted = wanted;
+        self.live_frames_signal.bump();
         self.clear_stop_fence_locked(inner);
         for bound in inner.bound.values_mut() {
             retire_driver_reads(bound);
@@ -2382,10 +2460,39 @@ impl CuaAppEngine {
         if self.desk.take_revoke_all() {
             inner.approvals.drop_cached_allows();
             inner.leases.release_all();
+            self.live_approved
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+            self.live_targets
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+            self.live_frames_signal.bump();
         }
         for (thread, revoked) in self.desk.take_revocations() {
             inner.approvals.revoke(&thread, &revoked);
             inner.leases.release_app(&thread, &revoked);
+            let revoked_key = app_key(&revoked);
+            if let Some(apps) = self
+                .live_approved
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_mut(&thread)
+            {
+                apps.remove(&revoked_key);
+            }
+            if let Some(entries) = self
+                .live_targets
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_mut(&thread)
+            {
+                entries.retain(|entry| {
+                    app_key(entry.bundle_id.as_deref().unwrap_or(&entry.app_id)) != revoked_key
+                });
+            }
+            self.live_frames_signal.bump();
         }
     }
 
@@ -2424,6 +2531,10 @@ impl CuaAppEngine {
                 person
             }
         };
+        self.live_person_runs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(ctx.thread.clone(), person);
         // Owner policy: `RuntimeMode::FullAccess` auto-admits non-excluded Computer Use apps on
         // person-started non-Plan runs, while still respecting explicit `AppAnswer::Deny` for
         // this run (plus excluded apps, secure-input password protection, and emergency stop).
@@ -2434,6 +2545,7 @@ impl CuaAppEngine {
                     .verdict_in_run(&ctx.thread, &ctx.run_id, app, person),
                 AppVerdict::Denied
             ) {
+                self.record_live_denied(&ctx.thread, app);
                 if inner.pending_approvals.remove(&pending_key) {
                     self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
                 }
@@ -2450,6 +2562,7 @@ impl CuaAppEngine {
                 let _ = inner
                     .approvals
                     .answer(&ctx.thread, &ctx.run_id, app, AppAnswer::Deny);
+                self.record_live_denied(&ctx.thread, app);
                 if inner.pending_approvals.remove(&pending_key) {
                     self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
                 }
@@ -2459,6 +2572,9 @@ impl CuaAppEngine {
                     "Do not use this app in this run; tell the person what you needed it for.",
                 ));
             }
+            // Keep FullAccess auto-admission out of `live_approved` (explicit grants only) so
+            // narrowing runtime_mode during the run immediately stops capture without an explicit grant.
+            self.live_frames_signal.bump();
             if inner.pending_approvals.remove(&pending_key) {
                 self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
             }
@@ -2469,12 +2585,14 @@ impl CuaAppEngine {
             .verdict_in_run(&ctx.thread, &ctx.run_id, app, person)
         {
             AppVerdict::Allowed => {
+                self.record_live_approved(&ctx.thread, app);
                 if inner.pending_approvals.remove(&pending_key) {
                     self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
                 }
                 return Ok(());
             }
             AppVerdict::Denied => {
+                self.record_live_denied(&ctx.thread, app);
                 if inner.pending_approvals.remove(&pending_key) {
                     self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
                 }
@@ -2508,6 +2626,8 @@ impl CuaAppEngine {
         // same-run denial (unattended bot/schedule/subagent runs still require explicit approval;
         // secure-input password protection and human emergency stop remain enforced).
         if person && self.desk.full_access(&ctx.thread).await {
+            // Keep FullAccess auto-admission out of `live_approved` (explicit grants only).
+            self.live_frames_signal.bump();
             if inner.pending_approvals.remove(&pending_key) {
                 self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
             }
@@ -2946,10 +3066,31 @@ impl CuaAppEngine {
         if app_bundle.is_none() {
             self.approved(inner, ctx, &app_id).await?;
         }
+        let app_name = app_row
+            .as_ref()
+            .and_then(|r| r.get("name").and_then(Value::as_str))
+            .map(str::to_owned)
+            .or_else(|| name.clone());
+        let window_title = value
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         inner.bindings.insert(
             (ctx.thread.clone(), pid, requested),
-            (app_id.clone(), row_bundle),
+            (app_id.clone(), row_bundle.clone()),
         );
+        if let Ok(pid32) = u32::try_from(pid) {
+            self.record_live_target(super::live_frames::LiveTargetInfo {
+                thread_id: ctx.thread.clone(),
+                pid: pid32,
+                window_id: requested,
+                app_id: app_id.clone(),
+                bundle_id: row_bundle,
+                app_name,
+                window_title,
+                updated_at_ms: now_ms(),
+            });
+        }
         self.activity_handle().touch_session(&ctx.thread);
         if let Some(driver) = inner.driver.as_ref() {
             self.show_overlay_for(driver, requested, pid, &app_id, "thinking", None);
@@ -2973,15 +3114,25 @@ impl CuaAppEngine {
         args: &Value,
         capture: bool,
     ) -> Result<AppReply, AppError> {
-        let app = {
+        let (app, target_pid, target_window_id) = {
             let bound = Self::bound_window(inner, ctx)?;
-            bound
-                .bundle_id
-                .clone()
-                .unwrap_or_else(|| bound.app_id.clone())
+            (
+                bound
+                    .bundle_id
+                    .clone()
+                    .unwrap_or_else(|| bound.app_id.clone()),
+                bound.pid,
+                bound.window_id,
+            )
         };
         self.approved(inner, ctx, &app).await?;
         self.activity_handle().touch_session(&ctx.thread);
+        // Promote the admitted target window before driver dispatch (matching `input`) so live
+        // preview cards immediately follow window switches even while the driver call is pending
+        // or if it later returns an error.
+        if let Ok(pid32) = u32::try_from(target_pid) {
+            self.promote_live_target(&ctx.thread, pid32, target_window_id);
+        }
         let generation = inner.generation;
         self.driver(inner, Some(&app), ctx.deadline).await?;
         let Inner {
@@ -3119,8 +3270,11 @@ impl CuaAppEngine {
                     if !capture_err.restore_ok {
                         inner.cursor_synced = None;
                     }
-                    if evict_bound {
-                        inner.bound.remove(&key);
+                    if evict_bound
+                        && let Some(removed) = inner.bound.remove(&key)
+                        && let Ok(pid32) = u32::try_from(removed.pid)
+                    {
+                        self.remove_live_target(&ctx.thread, pid32, removed.window_id);
                     }
                     if capture_err.transport_lost
                         || inner
@@ -3163,7 +3317,11 @@ impl CuaAppEngine {
                             .entry(ctx.thread.clone())
                             .or_default()
                             .evict_target(&key.1);
-                        inner.bound.remove(&key);
+                        if let Some(removed) = inner.bound.remove(&key)
+                            && let Ok(pid32) = u32::try_from(removed.pid)
+                        {
+                            self.remove_live_target(&ctx.thread, pid32, removed.window_id);
+                        }
                         self.hide_cursor_target_by_key(&key, CursorHideReason::Ended);
                     }
                 })
@@ -3177,6 +3335,11 @@ impl CuaAppEngine {
                     .or_else(|| value.get("title"))
                     .and_then(Value::as_str)
                     .map(str::to_owned);
+                if let Ok(pid32) = u32::try_from(overlay_pid)
+                    && let Some(title) = observed_title.as_deref()
+                {
+                    self.update_live_target_title(&ctx.thread, pid32, overlay_window_id, title);
+                }
                 let redact_rects = if let Some(map) = value.as_object_mut() {
                     let _ = scrub_secure_elements_in_tree(map);
                     let rects = extract_secure_redact_rects(map);
@@ -3266,15 +3429,25 @@ impl CuaAppEngine {
         tool: &'static str,
         args: &Value,
     ) -> Result<AppReply, AppError> {
-        let app = {
+        let (app, target_pid, target_window_id) = {
             let bound = Self::bound_window(inner, ctx)?;
-            bound
-                .bundle_id
-                .clone()
-                .unwrap_or_else(|| bound.app_id.clone())
+            (
+                bound
+                    .bundle_id
+                    .clone()
+                    .unwrap_or_else(|| bound.app_id.clone()),
+                bound.pid,
+                bound.window_id,
+            )
         };
         self.approved(inner, ctx, &app).await?;
         self.activity_handle().touch_session(&ctx.thread);
+        // Promote the admitted target window before driver dispatch (matching `input`) so live
+        // preview cards immediately follow window switches even while the driver call is pending
+        // or if it later returns an error.
+        if let Ok(pid32) = u32::try_from(target_pid) {
+            self.promote_live_target(&ctx.thread, pid32, target_window_id);
+        }
         self.driver(inner, Some(&app), ctx.deadline).await?;
         let key = Self::bound_key(ctx).expect("bound above");
         let empty = Map::new();
@@ -3513,10 +3686,51 @@ impl CuaAppEngine {
                 .bundle_id
                 .clone()
                 .unwrap_or_else(|| binding.app_id.clone());
+            let live_app_id = binding.app_id.clone();
+            let live_bundle_id = binding.bundle_id.clone();
+            let live_app_name = binding.name.clone();
+            let live_window_title = binding.window_title.clone();
             inner.bindings.insert(
                 (ctx.thread.clone(), binding.pid, binding.window_id),
                 (binding.app_id, binding.bundle_id),
             );
+            if let Ok(pid32) = u32::try_from(overlay_pid) {
+                let launched_title = live_window_title.or_else(|| {
+                    launched
+                        .value
+                        .as_ref()
+                        .and_then(|v| {
+                            v.get("window")
+                                .and_then(|w| w.get("title"))
+                                .or_else(|| v.get("title"))
+                                .and_then(Value::as_str)
+                        })
+                        .map(str::to_owned)
+                });
+                let launched_app_name = live_app_name.or_else(|| {
+                    launched
+                        .value
+                        .as_ref()
+                        .and_then(|v| {
+                            v.get("name")
+                                .or_else(|| v.get("appName"))
+                                .or_else(|| v.get("app_name"))
+                                .or_else(|| v.get("window").and_then(|w| w.get("appName")))
+                                .and_then(Value::as_str)
+                        })
+                        .map(str::to_owned)
+                });
+                self.record_live_target(super::live_frames::LiveTargetInfo {
+                    thread_id: ctx.thread.clone(),
+                    pid: pid32,
+                    window_id: overlay_window_id,
+                    app_id: live_app_id,
+                    bundle_id: live_bundle_id,
+                    app_name: launched_app_name,
+                    window_title: launched_title,
+                    updated_at_ms: now_ms(),
+                });
+            }
             self.activity_handle().touch_session(&ctx.thread);
             if let Some(driver) = inner.driver.as_ref() {
                 self.show_overlay_for(
@@ -3555,15 +3769,25 @@ impl CuaAppEngine {
         ctx: &AppCallCtx,
         args: &Value,
     ) -> Result<AppReply, AppError> {
-        let app = {
+        let (app, target_pid, target_window_id) = {
             let bound = Self::bound_window(inner, ctx)?;
-            bound
-                .bundle_id
-                .clone()
-                .unwrap_or_else(|| bound.app_id.clone())
+            (
+                bound
+                    .bundle_id
+                    .clone()
+                    .unwrap_or_else(|| bound.app_id.clone()),
+                bound.pid,
+                bound.window_id,
+            )
         };
         self.approved(inner, ctx, &app).await?;
         self.activity_handle().touch_session(&ctx.thread);
+        // Promote the admitted target window before driver dispatch (matching `input`) so live
+        // preview cards immediately follow window switches even while the driver call is pending
+        // or if it later returns an error.
+        if let Ok(pid32) = u32::try_from(target_pid) {
+            self.promote_live_target(&ctx.thread, pid32, target_window_id);
+        }
         self.driver(inner, Some(&app), ctx.deadline).await?;
         let key = Self::bound_key(ctx).expect("bound above");
         let empty = Map::new();
@@ -3789,6 +4013,7 @@ impl CuaAppEngine {
             if self.desk.resumed(thread, run, at).await {
                 self.pause().resume(now_ms());
                 inner.resume_cards.clear();
+                self.live_frames_signal.bump();
                 self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
                 return Ok(());
             }
@@ -4013,6 +4238,9 @@ impl CuaAppEngine {
             return Err(Self::driver_unavailable_error());
         };
         let mut acting_guard = if let Some((pid, window_id)) = overlay_target {
+            if let Ok(pid32) = u32::try_from(pid) {
+                self.promote_live_target(&ctx.thread, pid32, window_id);
+            }
             self.show_overlay_for(driver, window_id, pid, app, "acting", Some(tool));
             self.build_overlay_show_command(window_id, pid, app, "resting", None)
                 .map(|resting_command| OverlayActingGuard {
@@ -4335,15 +4563,25 @@ impl CuaAppEngine {
         ctx: &AppCallCtx,
         args: &Value,
     ) -> Result<AppReply, AppError> {
-        let app = {
+        let (app, target_pid, target_window_id) = {
             let bound = Self::bound_window(inner, ctx)?;
-            bound
-                .bundle_id
-                .clone()
-                .unwrap_or_else(|| bound.app_id.clone())
+            (
+                bound
+                    .bundle_id
+                    .clone()
+                    .unwrap_or_else(|| bound.app_id.clone()),
+                bound.pid,
+                bound.window_id,
+            )
         };
         self.approved(inner, ctx, &app).await?;
         self.activity_handle().touch_session(&ctx.thread);
+        // Promote the admitted target window before driver dispatch (matching `input`) so live
+        // preview cards immediately follow window switches even while the driver call is pending
+        // or if it later returns an error.
+        if let Ok(pid32) = u32::try_from(target_pid) {
+            self.promote_live_target(&ctx.thread, pid32, target_window_id);
+        }
         self.driver(inner, Some(&app), ctx.deadline).await?;
         let key = Self::bound_key(ctx).expect("bound above");
         let empty = Map::new();
@@ -4846,6 +5084,277 @@ impl CuaAppEngine {
             },
         }
     }
+
+    fn record_live_target(&self, info: super::live_frames::LiveTargetInfo) {
+        {
+            let mut map = self.live_targets.lock().unwrap_or_else(|e| e.into_inner());
+            let entries = map.entry(info.thread_id.clone()).or_default();
+            entries.retain(|e| !(e.pid == info.pid && e.window_id == info.window_id));
+            entries.insert(0, info);
+            if entries.len() > 16 {
+                entries.truncate(16);
+            }
+        }
+        self.live_frames_signal.bump();
+    }
+
+    /// Promotes an already-bound window to the front of `live_targets` when an admitted observe
+    /// or input call targets it, so switching between two windows of the same app updates the
+    /// live preview card to follow the window currently being controlled.
+    fn promote_live_target(&self, thread: &ThreadId, pid: u32, window_id: u64) {
+        let mut promoted = false;
+        {
+            let mut map = self.live_targets.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entries) = map.get_mut(thread)
+                && let Some(idx) = entries
+                    .iter()
+                    .position(|e| e.pid == pid && e.window_id == window_id)
+                && idx > 0
+            {
+                let mut entry = entries.remove(idx);
+                entry.updated_at_ms = now_ms();
+                entries.insert(0, entry);
+                promoted = true;
+            }
+        }
+        if promoted {
+            self.live_frames_signal.bump();
+        }
+    }
+
+    fn update_live_target_title(&self, thread: &ThreadId, pid: u32, window_id: u64, title: &str) {
+        let mut changed = false;
+        {
+            let mut map = self.live_targets.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entries) = map.get_mut(thread)
+                && let Some(entry) = entries
+                    .iter_mut()
+                    .find(|e| e.pid == pid && e.window_id == window_id)
+                && entry.window_title.as_deref() != Some(title)
+            {
+                entry.window_title = Some(title.to_owned());
+                entry.updated_at_ms = now_ms();
+                changed = true;
+            }
+        }
+        if changed {
+            self.live_frames_signal.bump();
+        }
+    }
+
+    fn remove_live_target(&self, thread: &ThreadId, pid: u32, window_id: u64) {
+        let mut changed = false;
+        {
+            let mut map = self.live_targets.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entries) = map.get_mut(thread) {
+                let before = entries.len();
+                entries.retain(|e| !(e.pid == pid && e.window_id == window_id));
+                changed = entries.len() != before;
+                if entries.is_empty() {
+                    map.remove(thread);
+                }
+            }
+        }
+        if changed {
+            self.live_frames_signal.bump();
+        }
+    }
+
+    fn record_live_approved(&self, thread: &ThreadId, app: &str) {
+        let key = app_key(app);
+        {
+            let mut denied = self.live_denied.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(set) = denied.get_mut(thread) {
+                set.remove(&key);
+            }
+        }
+        let inserted = self
+            .live_approved
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(thread.clone())
+            .or_default()
+            .insert(key);
+        if inserted {
+            self.live_frames_signal.bump();
+        }
+    }
+
+    fn record_live_denied(&self, thread: &ThreadId, app: &str) {
+        let key = app_key(app);
+        {
+            let mut approved = self.live_approved.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(set) = approved.get_mut(thread) {
+                set.remove(&key);
+            }
+        }
+        let inserted = self
+            .live_denied
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(thread.clone())
+            .or_default()
+            .insert(key);
+        if inserted {
+            self.live_frames_signal.bump();
+        }
+    }
+
+    fn clear_live_targets(&self, thread: &ThreadId) {
+        let removed_target = self
+            .live_targets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(thread)
+            .is_some();
+        let removed_approved = self
+            .live_approved
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(thread)
+            .is_some();
+        let removed_denied = self
+            .live_denied
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(thread)
+            .is_some();
+        let removed_person = self
+            .live_person_runs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(thread)
+            .is_some();
+        if removed_target || removed_approved || removed_denied || removed_person {
+            self.live_frames_signal.bump();
+        }
+    }
+
+    fn resolve_live_target(
+        &self,
+        watch: &super::live_frames::PreviewFrameWatch,
+    ) -> Option<super::live_frames::LiveTargetInfo> {
+        let map = self.live_targets.lock().unwrap_or_else(|e| e.into_inner());
+        let entries = map.get(&watch.thread_id)?;
+        if let Some(bundle_id) = watch.bundle_id.as_deref() {
+            let want = app_key(bundle_id);
+            return entries
+                .iter()
+                .find(|entry| app_key(entry.bundle_id.as_deref().unwrap_or(&entry.app_id)) == want)
+                .cloned();
+        }
+        if let Some(label) = watch.target.as_deref() {
+            let want = app_key(label);
+            return entries
+                .iter()
+                .find(|entry| {
+                    entry
+                        .app_name
+                        .as_deref()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(label))
+                        || app_key(&entry.app_id) == want
+                        || entry
+                            .bundle_id
+                            .as_deref()
+                            .is_some_and(|b| app_key(b) == want)
+                })
+                .cloned();
+        }
+        entries.first().cloned()
+    }
+
+    /// Builds a host-owned [super::live_frames::LiveFramesHub] wired to this engine's live
+    /// bindings, approval/privacy/stop gates, and verified macOS helper capture path.
+    pub fn build_live_frames_hub(self: &Arc<Self>) -> Arc<super::live_frames::LiveFramesHub> {
+        let engine_for_provider = self.clone();
+        let engine_for_source = self.clone();
+        let provider: Arc<dyn super::live_frames::LiveControlProvider> =
+            Arc::new(EngineLiveControlProvider(engine_for_provider));
+        let source = Arc::new(super::live_frames::HelperFrameSource::new(move || {
+            let engine = engine_for_source.clone();
+            async move {
+                engine
+                    .resolve_launch(super::driver::is_helper_busy())
+                    .await
+                    .and_then(|launch| launch.helper)
+            }
+        }));
+        super::live_frames::LiveFramesHub::new(provider, source)
+    }
+}
+
+struct EngineLiveControlProvider(Arc<CuaAppEngine>);
+
+#[async_trait]
+impl super::live_frames::LiveControlProvider for EngineLiveControlProvider {
+    async fn snapshot(
+        &self,
+        watch: &super::live_frames::PreviewFrameWatch,
+    ) -> super::live_frames::LiveControlSnapshot {
+        let engine = &self.0;
+        let plan_mode = engine.desk.plan_mode(&watch.thread_id).await;
+        let full_access = engine.desk.full_access(&watch.thread_id).await;
+        let run_active = engine.desk.run_active(&watch.thread_id).await
+            && engine.activity_handle().is_thread_active(&watch.thread_id);
+        let person_run = engine
+            .live_person_runs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&watch.thread_id)
+            .copied()
+            .unwrap_or(false);
+        let target = engine.resolve_live_target(watch);
+        let candidate_key = target
+            .as_ref()
+            .map(|t| app_key(t.bundle_id.as_deref().unwrap_or(&t.app_id)));
+        let target_denied = candidate_key.as_deref().is_some_and(|key| {
+            engine
+                .live_denied
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&watch.thread_id)
+                .is_some_and(|set| set.contains(key))
+        });
+        let target_revoked = candidate_key
+            .as_deref()
+            .is_some_and(|key| engine.desk.is_revoked_pending(&watch.thread_id, key));
+        let approved_apps = if target_denied || target_revoked {
+            Some(Vec::new())
+        } else if full_access && person_run {
+            None
+        } else {
+            let per_thread: Vec<String> = engine
+                .live_approved
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&watch.thread_id)
+                .into_iter()
+                .flatten()
+                .filter(|app| !engine.desk.is_revoked_pending(&watch.thread_id, app))
+                .cloned()
+                .collect();
+            Some(per_thread)
+        };
+        let paused = engine.pause().is_paused();
+        let emergency_stopped = engine.is_emergency_stopped();
+        let session_locked = engine.is_session_locked();
+        super::live_frames::LiveControlSnapshot {
+            enabled: engine.is_enabled() && !plan_mode,
+            frames_supported: super::status::serves(),
+            emergency_stopped,
+            session_locked,
+            paused,
+            secure_input_active: secure_input_active(),
+            private_mode_enabled: is_private_mode_enabled_from_env(),
+            approved_apps,
+            target,
+            run_active,
+        }
+    }
+
+    fn state_signal(&self) -> Arc<super::live_frames::LiveStateSignal> {
+        self.0.live_frames_signal.clone()
+    }
 }
 
 #[async_trait]
@@ -5066,6 +5575,7 @@ impl AppEngine for CuaAppEngine {
         let tid = ThreadId(thread_id.to_owned());
         self.hide_thread_cursors(&tid, CursorHideReason::Ended);
         self.activity_handle().clear_thread(&tid);
+        self.clear_live_targets(&tid);
     }
 
     async fn on_session_lock(&self, locked: bool, reasons: &[String]) {
@@ -10476,6 +10986,269 @@ for raw in sys.stdin:
         assert!(
             restore_calls.is_empty(),
             "must not attempt cursor restore when macos_cursor_overlay is unavailable: {restore_calls:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn live_frames_engine_gate_enforces_narrowed_full_access_activity_and_exact_target() {
+        use super::super::live_frames::{
+            FrameGate, LiveControlProvider, LiveTargetInfo, PreviewFrameWatch, ViewerAsk,
+            frame_gate,
+        };
+        use super::super::private_mode::DisplayMaskPolicy;
+
+        let desk = Arc::new(Desk::default());
+        desk.full_access
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let engine = Arc::new(CuaAppEngine::new(None, None, desk.clone()));
+        let provider = EngineLiveControlProvider(engine.clone());
+        let thread = ThreadId::new("t-narrow");
+        let mut call_ctx = ctx(None, None);
+        call_ctx.thread = thread.clone();
+
+        // FullAccess auto-admits a lowercase bundle ID on a person-started run without inserting
+        // an explicit grant into `live_approved`.
+        {
+            let mut inner = engine.inner.lock().await;
+            engine
+                .approved(&mut inner, &call_ctx, "com.apple.notes")
+                .await
+                .expect("FullAccess must admit lowercase bundle id");
+        }
+        engine.record_live_target(LiveTargetInfo {
+            thread_id: thread.clone(),
+            pid: 555,
+            window_id: 99,
+            app_id: "com.apple.notes".into(),
+            bundle_id: Some("com.apple.notes".into()),
+            app_name: Some("Notes".into()),
+            window_title: Some("Draft".into()),
+            updated_at_ms: now_ms(),
+        });
+        engine.activity_handle().touch_session(&thread);
+
+        let watch = PreviewFrameWatch {
+            thread_id: thread.clone(),
+            bundle_id: Some("com.apple.notes".into()),
+            target: Some("Notes".into()),
+            ask: ViewerAsk::clamped(Some(480), Some(500)),
+        };
+        let mask = DisplayMaskPolicy::default_security(true);
+
+        // Open while FullAccess + live CUA session hold.
+        let mut snap = provider.snapshot(&watch).await;
+        snap.frames_supported = true;
+        assert!(matches!(
+            frame_gate(&snap, &mask),
+            FrameGate::Open {
+                pid: 555,
+                window_id: 99,
+                apps: None,
+                ..
+            }
+        ));
+
+        // Narrowing runtime_mode away from FullAccess during the run MUST immediately close
+        // capture with AppNotApproved because no explicit app grant was given.
+        desk.full_access
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let mut narrowed = provider.snapshot(&watch).await;
+        narrowed.frames_supported = true;
+        assert_eq!(
+            frame_gate(&narrowed, &mask),
+            FrameGate::Closed(goat2_contracts::PreviewFrameNoPicture::AppNotApproved)
+        );
+
+        // Restore FullAccess, then expire CUA activity while the thread run is still open:
+        // capture MUST stop so it never outlives the activity that arms physical Esc.
+        desk.full_access
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        engine.activity_handle().clear_thread(&thread);
+        let mut idle = provider.snapshot(&watch).await;
+        idle.frames_supported = true;
+        assert_eq!(
+            frame_gate(&idle, &mask),
+            FrameGate::Closed(goat2_contracts::PreviewFrameNoPicture::Stopped)
+        );
+
+        // Re-arm activity and ask for an explicitly named target ("Safari") that matches no
+        // binding: must resolve to WindowUnknown, never silently pick the sole bound window.
+        engine.activity_handle().touch_session(&thread);
+        let wrong_label_watch = PreviewFrameWatch {
+            thread_id: thread.clone(),
+            bundle_id: None,
+            target: Some("Safari".into()),
+            ask: ViewerAsk::clamped(Some(480), Some(500)),
+        };
+        let mut wrong_label = provider.snapshot(&wrong_label_watch).await;
+        wrong_label.frames_supported = true;
+        assert_eq!(
+            frame_gate(&wrong_label, &mask),
+            FrameGate::Closed(goat2_contracts::PreviewFrameNoPicture::WindowUnknown)
+        );
+
+        // Bind a second window (window_id=100) in the same app, then promote window 99 as the
+        // latest admitted call target: preview selection must follow window 99, not stay on 100.
+        engine.record_live_target(LiveTargetInfo {
+            thread_id: thread.clone(),
+            pid: 555,
+            window_id: 100,
+            app_id: "com.apple.notes".into(),
+            bundle_id: Some("com.apple.notes".into()),
+            app_name: Some("Notes".into()),
+            window_title: Some("Second Window".into()),
+            updated_at_ms: now_ms(),
+        });
+        assert_eq!(
+            engine.resolve_live_target(&watch).map(|t| t.window_id),
+            Some(100)
+        );
+        engine.promote_live_target(&thread, 555, 99);
+        assert_eq!(
+            engine.resolve_live_target(&watch).map(|t| t.window_id),
+            Some(99)
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn live_frames_observe_promotes_bound_window_before_driver_dispatch() {
+        use super::super::live_frames::{PreviewFrameWatch, ViewerAsk};
+
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("calls.jsonl");
+        let pending = dir.path().join("observe-pending");
+        let release = dir.path().join("observe-release");
+        let extra = format!(
+            r#"
+        if name == "list_windows":
+            send({{"jsonrpc": "2.0", "id": req_id, "result": {{
+                "content": [{{"type": "text", "text": "windows"}}],
+                "structuredContent": {{
+                    "windows": [
+                        {{"pid": 42, "window_id": 7, "title": "Window A", "app_name": "TextEdit", "bundle_id": "com.apple.TextEdit", "bounds": {{"x": 0, "y": 0, "width": 400, "height": 300}}, "is_on_screen": True}},
+                        {{"pid": 42, "window_id": 8, "title": "Window B", "app_name": "TextEdit", "bundle_id": "com.apple.TextEdit", "bounds": {{"x": 20, "y": 20, "width": 400, "height": 300}}, "is_on_screen": True}}
+                    ],
+                    "count": 2,
+                    "authoritative_window_ids": [7, 8]
+                }},
+                "isError": False
+            }}}})
+            handled = True
+        elif name == "get_window_state" and args.get("window_id") == 8:
+            with open({pending:?}, "w") as f:
+                f.write("held")
+            while not os.path.exists({release:?}):
+                time.sleep(0.01)
+            send({{"jsonrpc": "2.0", "id": req_id, "result": err_result({{
+                "status": "refused",
+                "refusal": {{"code": "busy", "message": "simulated observe failure"}}
+            }}, "simulated observe failure")}})
+            handled = True
+"#,
+            pending = pending.display().to_string(),
+            release = release.display().to_string(),
+        );
+        let bundle_id = "si.goat.goat2.dev.computer-use";
+        let script = fake_mcp_driver_script(
+            super::super::pin::DRIVER_VERSION,
+            Some(bundle_id),
+            &log,
+            &extra,
+        );
+        let exe = write_fake_mcp_executable(dir.path(), "observe-promote", &script);
+        let helper = super::super::driver::HelperApp {
+            app: dir.path().join("FakeHelper.app"),
+            executable: exe,
+            bundle_id: bundle_id.to_owned(),
+            source: super::super::helper::HelperSource::Bundled,
+        };
+        let desk = Arc::new(Desk::default());
+        *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
+        let engine = Arc::new(CuaAppEngine::new(
+            Some(DriverLaunch::through(helper, dir.path().join("cua"))),
+            None,
+            desk,
+        ));
+
+        // Bind window B (8) first, then bind window A (7) so A is initially selected.
+        let _bound_b = wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx(),
+                AppMethod::BindApp,
+                json!({"bundle_id": "com.apple.TextEdit", "window_id": 8}),
+            ),
+        )
+        .await
+        .expect("bind window B");
+        let bound_a = engine
+            .call(
+                startup_ctx(),
+                AppMethod::BindApp,
+                json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+            )
+            .await
+            .expect("bind window A");
+        let _ = bound_a;
+
+        let watch = PreviewFrameWatch {
+            thread_id: startup_ctx().thread,
+            bundle_id: Some("com.apple.TextEdit".into()),
+            target: Some("TextEdit".into()),
+            ask: ViewerAsk::clamped(Some(480), Some(500)),
+        };
+        assert_eq!(
+            engine.resolve_live_target(&watch).map(|t| t.window_id),
+            Some(7),
+            "window A must be selected initially after binding B then A"
+        );
+
+        // Call observe targeting window B while the fake driver holds get_window_state(8).
+        let observe_ctx = startup_ctx_from(ctx(
+            Some(AppBinding {
+                pid: 42,
+                window_id: 8,
+            }),
+            Some(
+                json!({"id": "win-b", "kind": "app", "environmentId": "e", "runId": "run-1", "turnId": "turn-1", "generation": 1}),
+            ),
+        ));
+        let engine_for_call = engine.clone();
+        let observe_task = tokio::spawn(async move {
+            engine_for_call
+                .call(observe_ctx, AppMethod::GetWindowState, json!({}))
+                .await
+        });
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !pending.exists() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "fake driver did not receive held observe call for window B"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        // Window B MUST already be promoted while the driver reply is still pending!
+        assert_eq!(
+            engine.resolve_live_target(&watch).map(|t| t.window_id),
+            Some(8),
+            "observe must promote window B before driver dispatch, not on Ok"
+        );
+
+        // Release the driver with an error reply: window B must remain promoted.
+        std::fs::write(&release, b"go").unwrap();
+        let err = tokio::time::timeout(Duration::from_secs(5), observe_task)
+            .await
+            .expect("observe join timeout")
+            .expect("observe task join")
+            .expect_err("simulated driver error");
+        assert!(!err.code().is_empty());
+        assert_eq!(
+            engine.resolve_live_target(&watch).map(|t| t.window_id),
+            Some(8),
+            "failed observe reply must not revert live preview target back to window A"
         );
     }
 }

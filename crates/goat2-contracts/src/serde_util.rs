@@ -180,6 +180,21 @@ pub mod safe_u64_opt {
     }
 }
 
+/// [safe_u64] for absent-only `Option<u64>` fields (rejects explicit `null` to match JSON Schema).
+pub mod safe_u64_nonnull {
+    use serde::{Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &Option<u64>, serializer: S) -> Result<S::Ok, S::Error> {
+        super::safe_u64_opt::serialize(value, serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<u64>, D::Error> {
+        super::safe_u64::deserialize(deserializer).map(Some)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::limits::MAX_SAFE_WIRE_INTEGER;

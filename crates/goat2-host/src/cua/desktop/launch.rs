@@ -143,6 +143,7 @@ pub struct WindowBinding {
     pub window_id: u64,
     pub bundle_id: Option<String>,
     pub name: Option<String>,
+    pub window_title: Option<String>,
     pub app_id: String,
     pub icon_bundle_id: Option<String>,
     pub bounds: Option<Value>,
@@ -376,6 +377,7 @@ pub async fn make_launch(
         window_id: window.window_id,
         bundle_id: launched_bundle.clone(),
         name: launched_name.clone(),
+        window_title: window.title.clone(),
         app_id: launched_bundle
             .clone()
             .or_else(|| launched_name.clone())

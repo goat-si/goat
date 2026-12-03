@@ -356,6 +356,7 @@ export class FakeHost implements Transport {
   private hostStatusSubs = new Set<string>();
   private fleetSubs = new Set<string>();
   private usageSubs = new Set<string>();
+  private previewFrameSubs = new Map<string, { readonly threadId: string; readonly bundleId?: string; readonly target?: string }>();
   private usageLedgerOverride: UsageLedgerSnapshot | null = null;
   private usageRefused: { code: string; message: string } | null = null;
   private computerUseState: { emergencyStopped: boolean; reason: string | null; stoppedAt: number | null } = {
@@ -846,7 +847,7 @@ export class FakeHost implements Transport {
 
   /** Tests: drop the connection (frames in flight are lost). */
   drop() {
-    this.cleanupSubs.clear(); this.cardSubs.clear(); this.threadSubs.clear(); this.projectSubs.clear(); this.projectCloneSubs.clear(); this.hostStatusSubs.clear(); this.fleetSubs.clear(); this.phoneSubs.clear(); this.usageSubs.clear(); this.terminals.resetConnection();
+    this.cleanupSubs.clear(); this.cardSubs.clear(); this.threadSubs.clear(); this.projectSubs.clear(); this.projectCloneSubs.clear(); this.hostStatusSubs.clear(); this.fleetSubs.clear(); this.phoneSubs.clear(); this.usageSubs.clear(); this.previewFrameSubs.clear(); this.terminals.resetConnection();
     this.setState("closed");
   }
   reconnect() { this.setState("open"); }
@@ -898,6 +899,17 @@ export class FakeHost implements Transport {
   }
 
   /** Tests/E2E: inspect the fake host's current computer-use emergency stop state. */
+  /** Tests/E2E: push a live preview_frame event to active subscribe_preview_frames watchers for a thread. */
+  emitPreviewFrame(threadId: string, event: import("@goat2/contracts-rs").PreviewFrameEvent) {
+    for (const [subId, sub] of this.previewFrameSubs) {
+      if (sub.threadId === threadId) {
+        this.emit({ type: "preview_frame", subId, threadId, event });
+      }
+    }
+  }
+  getPreviewFrameSubscriptions() {
+    return [...this.previewFrameSubs.entries()].map(([subId, sub]) => ({ subId, ...sub }));
+  }
   getComputerUseState(): { readonly emergencyStopped: boolean; readonly reason: string | null; readonly stoppedAt: number | null } {
     return this.computerUseState;
   }
@@ -930,6 +942,14 @@ export class FakeHost implements Transport {
     if (this.state !== "open") return;
     // The test log never keeps secrets: auth responses and environment values are recorded redacted.
     this.received.push(redactFrame(frame));
+    if (frame.type === "subscribe_preview_frames") {
+      this.previewFrameSubs.set(frame.subId, {
+        threadId: frame.threadId,
+        ...(frame.bundleId !== undefined ? { bundleId: frame.bundleId } : {}),
+        ...(frame.target !== undefined ? { target: frame.target } : {}),
+      });
+      return;
+    }
     if (frame.type === "subscribe_usage") {
       if (this.usageRefused) {
         this.emit({ type: "error", subId: frame.subId, code: this.usageRefused.code, message: this.usageRefused.message });
@@ -1015,6 +1035,7 @@ export class FakeHost implements Transport {
         this.fleetSubs.delete(frame.subId);
         this.phoneSubs.delete(frame.subId);
         this.usageSubs.delete(frame.subId);
+        this.previewFrameSubs.delete(frame.subId);
         this.memory?.unsubscribe(frame.subId);
         return;
       // The demo host has no inbox items or bot attention events; settings are served from memory.

@@ -47,6 +47,9 @@ pub struct HostDesk {
     /// Set if `revoked` overflows its cap so the engine drops all cached allows fail-closed
     /// rather than silently losing a pending revocation.
     revoke_all: std::sync::atomic::AtomicBool,
+    /// Optional synchronous signal registered by `CuaAppEngine` so revocations and thread mode
+    /// changes immediately fence and wake `LiveFramesHub`.
+    live_frames_signal: OnceLock<std::sync::Arc<super::live_frames::LiveStateSignal>>,
 }
 
 /// Why a revoke or a list could not be answered.
@@ -144,6 +147,13 @@ impl HostDesk {
         Err(DeskError::Conflict)
     }
 
+    /// Synchronously advances the live-frames state fence and wakes `LiveFramesHub`.
+    pub fn bump_live_frames(&self) {
+        if let Some(signal) = self.live_frames_signal.get() {
+            signal.bump();
+        }
+    }
+
     fn queue_revocation(&self, thread: &ThreadId, app: &str) {
         let mut revoked = self.revoked.lock().unwrap_or_else(|e| e.into_inner());
         let entry_key = (thread.clone(), app_key(app));
@@ -153,6 +163,8 @@ impl HostDesk {
                 .store(true, std::sync::atomic::Ordering::SeqCst);
         }
         revoked.insert(entry_key, app.to_owned());
+        drop(revoked);
+        self.bump_live_frames();
     }
 
     fn revoke_at_cursor(&self, thread: &ThreadId, app: &str) -> Result<Vec<String>, DeskError> {
@@ -1086,6 +1098,21 @@ impl ApprovalDesk for HostDesk {
     fn take_revoke_all(&self) -> bool {
         self.revoke_all
             .swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn is_revoked_pending(&self, thread: &ThreadId, app: &str) -> bool {
+        if self.revoke_all.load(std::sync::atomic::Ordering::SeqCst) {
+            return true;
+        }
+        let key = (thread.clone(), app_key(app));
+        self.revoked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&key)
+    }
+
+    fn set_live_frames_signal(&self, signal: std::sync::Arc<super::live_frames::LiveStateSignal>) {
+        let _ = self.live_frames_signal.set(signal);
     }
 
     async fn ask_permissions(

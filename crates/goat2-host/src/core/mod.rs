@@ -276,6 +276,8 @@ pub struct HostOptions {
     /// engine so `list_computer_use_apps`, `revoke_computer_use_app`, and `host_status.computerUseApps`
     /// are active).
     pub cua_desk: Option<Arc<crate::cua::desk::HostDesk>>,
+    /// Optional live desktop computer-use preview frames hub (`subscribe_preview_frames`).
+    pub preview_frames: Option<Arc<crate::cua::live_frames::LiveFramesHub>>,
     /// Optional home directory override for user-global skill discovery (`~/.gemini/config/skills`,
     /// `~/.codex/skills`, `~/.claude/skills`, `~/.agents/skills`) and `~/Applications`. Defaults
     /// to [crate::skills::default_home_dir]. Tests may override to isolate from the host user's `$HOME`.
@@ -422,6 +424,7 @@ impl HostOptions {
             secret_clock: None,
             app_engine: None,
             cua_desk: None,
+            preview_frames: None,
             skills_home_dir: crate::skills::default_home_dir(),
             desktop_apps_provider: None,
             serves_desktop_apps: None,

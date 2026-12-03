@@ -753,6 +753,47 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         sub_id: String,
     },
+    /// Subscribe to live desktop computer-use preview frames for a thread's active window
+    /// (port of v1 `DesktopFrames.ts` @ `916b5ccc1b2`). Captures only while subscribed and while
+    /// the thread's computer-use window gate is open; unsubscribing stops capture.
+    SubscribePreviewFrames {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        sub_id: String,
+        thread_id: ThreadId,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present_client_frame_id"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 256))]
+        bundle_id: Option<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present_client_frame_id"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 256))]
+        target: Option<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "u32", range(min = 16, max = 480))]
+        max_width: Option<u32>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "u32", range(min = 500, max = 60000))]
+        frame_interval_ms: Option<u32>,
+    },
     /// One-shot read of the multi-window usage ledger snapshot. Answered by `command_result` with
     /// `value.usageLedger` (never deduped or stored).
     QueryUsage {
@@ -7037,6 +7078,13 @@ pub enum HostFrame {
     /// `appearance.theme_set` or `machine.color_set`).
     AppearanceUpdated {
         appearance: Box<crate::ClientAppearanceSettings>,
+    },
+    /// Live desktop computer-use preview frame or unavailability reason for a
+    /// `subscribe_preview_frames` subscription (port of v1 `PreviewSessionFrameEvent` @ `916b5ccc1b2`).
+    PreviewFrame {
+        sub_id: String,
+        thread_id: ThreadId,
+        event: crate::PreviewFrameEvent,
     },
 }
 

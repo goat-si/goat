@@ -9646,6 +9646,107 @@
         }
       ]
     },
+    "PreviewFrameEvent": {
+      "description": "One live desktop preview update on a `subscribe_preview_frames` subscription.\nMatches v1 `PreviewSessionFrameEvent` (`packages/contracts/src/previewSession.ts:159-186`).",
+      "oneOf": [
+        {
+          "properties": {
+            "ageMs": {
+              "description": "How old the pixels were in ms when the host emitted this frame.",
+              "format": "uint64",
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "capturedAt": {
+              "description": "Host wall-clock epoch ms when capture began (before pixels were read).",
+              "format": "uint64",
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "data": {
+              "description": "Base64-encoded JPEG image bytes (decoded <= 256 KiB).",
+              "maxLength": 349528,
+              "minLength": 1,
+              "type": "string"
+            },
+            "height": {
+              "format": "uint32",
+              "maximum": 4096,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "mime": {
+              "$ref": "#/$defs/PreviewFrameMime"
+            },
+            "seq": {
+              "format": "uint64",
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "frame",
+              "type": "string"
+            },
+            "width": {
+              "format": "uint32",
+              "maximum": 480,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "seq",
+            "width",
+            "height",
+            "mime",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/PreviewFrameNoPicture"
+            },
+            "type": {
+              "const": "unavailable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PreviewFrameMime": {
+      "description": "Wire MIME type for live desktop preview frames (v1 `Schema.Literal(\"image/jpeg\")`).",
+      "enum": [
+        "image/jpeg"
+      ],
+      "type": "string"
+    },
+    "PreviewFrameNoPicture": {
+      "description": "Why a desktop computer-use card currently shows no live picture.\nMatches v1 `PreviewSessionNoPicture` (`packages/contracts/src/previewSession.ts:132-143`).",
+      "enum": [
+        "screenRecordingNotGranted",
+        "windowUnknown",
+        "windowGone",
+        "appNotApproved",
+        "private",
+        "paused",
+        "stopped",
+        "unsupported",
+        "captureFailed"
+      ],
+      "type": "string"
+    },
     "Project": {
       "description": "v1 Project (project.ts:158-175). Fields v1 marks `optional(NullOr(..))` read absent or null and are\nwritten absent when unset; `defaultModelSelection` and `deletedAt` are always written (null when unset).\nTimestamps are RFC 3339 UTC. The host drops a deleted project 30 days after `deletedAt` (PRD).",
       "properties": {
@@ -22046,6 +22147,31 @@
       "required": [
         "type",
         "appearance"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Live desktop computer-use preview frame or unavailability reason for a\n`subscribe_preview_frames` subscription (port of v1 `PreviewSessionFrameEvent` @ `916b5ccc1b2`).",
+      "properties": {
+        "event": {
+          "$ref": "#/$defs/PreviewFrameEvent"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "preview_frame",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "threadId",
+        "event"
       ],
       "type": "object"
     }

@@ -63,6 +63,7 @@ struct FrameTarget {
 final class FrameCapture {
   let queue = DispatchQueue(label: "si.goat.goat2.computer-use.frames")
   private var framesId: Int?
+  private var privateModeOverride: Bool?
   private var timers: [String: DispatchSourceTimer] = [:]
   private var busy: Set<String> = []
   private var told: [String: String] = [:]
@@ -85,6 +86,7 @@ final class FrameCapture {
     guard let framesId = params["framesId"] as? Int,
       let list = params["targets"] as? [[String: Any]]
     else { throw HelperError(code: "bad_request", message: "frames needs a framesId and targets.") }
+    let privateMode = params["privateMode"] as? Bool
     let targets = try list.map { object -> FrameTarget in
       guard let target = FrameTarget(object) else {
         throw HelperError(code: "bad_request", message: "A frames target is malformed.")
@@ -94,6 +96,7 @@ final class FrameCapture {
     queue.sync {
       stopOnQueue()
       self.framesId = framesId
+      self.privateModeOverride = privateMode
       for target in targets {
         timers[target.key]?.cancel()
         let source = DispatchSource.makeTimerSource(queue: queue)
@@ -115,6 +118,7 @@ final class FrameCapture {
     busy = []
     told = [:]
     framesId = nil
+    privateModeOverride = nil
   }
 
   private func tick(_ target: FrameTarget, framesId: Int) {
@@ -150,29 +154,35 @@ final class FrameCapture {
           return self.unavailable(target, "windowGone", framesId: framesId)
         }
         if self.goatOwns(pid: target.pid, bundleId: owner.bundleIdentifier)
-          || target.apps.map({ !$0.contains(owner.bundleIdentifier) }) == true
+          || !HelperSafety.isApprovedApp(bundleId: owner.bundleIdentifier, approvedApps: target.apps)
         {
           self.busy.remove(target.key)
           return self.unavailable(target, "appNotApproved", framesId: framesId)
         }
-        // Focus can move into a secret field while the window was looked up.
-        if self.isPrivate(target) {
+        // Focus can move into a secret field or private window while the window was looked up.
+        if self.isPrivate(target, title: window.title, bundleId: owner.bundleIdentifier) {
           self.busy.remove(target.key)
           return self.unavailable(target, "private", framesId: framesId)
         }
-        self.capture(window, target, framesId: framesId)
+        self.capture(window, target, bundleId: owner.bundleIdentifier, framesId: framesId)
       }
     }
   }
 
-  /// A secure text field has focus in the window's app; its windows are not pictured at all.
-  private func isPrivate(_ target: FrameTarget) -> Bool {
-    !HelperSafety.privateModeDisabled
-      && HelperSafety.isPrivate(focusedSecureField(), targetPid: target.pid)
+  private var privateModeEnabled: Bool {
+    HelperSafety.isPrivateModeEnabled(override: privateModeOverride)
+  }
+
+  /// A secure text field has focus in the window's app or the window has a private browsing title.
+  private func isPrivate(_ target: FrameTarget, title: String? = nil, bundleId: String? = nil) -> Bool {
+    guard privateModeEnabled else { return false }
+    if HelperSafety.isPrivate(focusedSecureField(), targetPid: target.pid) { return true }
+    if HelperSafety.isPrivateBrowsingTitle(title, bundleId: bundleId) { return true }
+    return false
   }
 
   @available(macOS 14.0, *)
-  private func capture(_ window: SCWindow, _ target: FrameTarget, framesId: Int) {
+  private func capture(_ window: SCWindow, _ target: FrameTarget, bundleId: String, framesId: Int) {
     // Taken before the pixels are, so a cursor that moves during the capture counts as newer.
     let capturedAt = Int((Date().timeIntervalSince1970 * 1000).rounded(.down))
     captureImage(window, maxWidth: target.maxWidth) { [weak self] image in
@@ -182,9 +192,11 @@ final class FrameCapture {
         // A replaced request's capture neither clears the new one's busy flag nor says anything.
         guard self.framesId == framesId else { return }
         self.busy.remove(target.key)
-        // And once more as it is sent: a secret field focused during the capture drops it.
-        if self.isPrivate(target) { return self.unavailable(target, "private", framesId: framesId) }
-        if let refusal = self.postCaptureWindowRefusal(target) {
+        // And once more as it is sent: a secret field focused or private title during capture drops it.
+        if self.isPrivate(target, title: window.title, bundleId: bundleId) {
+          return self.unavailable(target, "private", framesId: framesId)
+        }
+        if let refusal = self.postCaptureWindowRefusal(target, bundleId: bundleId) {
           return self.unavailable(target, refusal, framesId: framesId)
         }
         guard let image, let data else {
@@ -200,13 +212,15 @@ final class FrameCapture {
     }
   }
 
-  private func postCaptureWindowRefusal(_ target: FrameTarget) -> String? {
+  private func postCaptureWindowRefusal(_ target: FrameTarget, bundleId: String) -> String? {
     guard let windowId = CGWindowID(exactly: target.windowId) else { return "windowGone" }
     let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], windowId) as? [[String: Any]]
     return HelperSafety.postCaptureWindowRefusal(
       windowInfo: list?.first,
       expectedPid: target.pid,
       expectedWindowId: target.windowId,
+      ownerBundleId: bundleId,
+      privateMode: self.privateModeEnabled,
       isOwnedByHost: { ownerPid in
         self.goatOwns(pid: ownerPid, bundleId: nil)
       })

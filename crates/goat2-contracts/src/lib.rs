@@ -44,6 +44,7 @@ pub mod model;
 pub mod panel;
 pub mod peer;
 pub mod phone;
+pub mod preview_frames;
 pub mod probe;
 pub mod project;
 pub mod project_clone;
@@ -127,6 +128,7 @@ pub use phone::{
     AUTH_STANDARD_CLIENT_SCOPES, MAX_PHONE_SCOPES, MAX_PHONES, PhoneCapacity, PhoneInvite,
     PhonePairingOutcome, PhoneRow, PhoneTrustLevel, valid_scope,
 };
+pub use preview_frames::*;
 pub use probe::*;
 pub use project::*;
 pub use project_clone::*;

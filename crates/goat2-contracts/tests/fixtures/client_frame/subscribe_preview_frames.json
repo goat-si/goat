@@ -1,0 +1,9 @@
+{
+  "bundleId": "com.apple.Notes",
+  "frameIntervalMs": 500,
+  "maxWidth": 480,
+  "subId": "pf-1",
+  "target": "Notes",
+  "threadId": "t-1",
+  "type": "subscribe_preview_frames"
+}

@@ -3849,6 +3849,16 @@ Desk ruling: provider commands must start at position zero, following `packages/
 |---|---|---|
 | `apps/web/src/v1/seam/goat2/sidebar/threadDeleteUndoToast.ts`, `apps/web/src/threads/ThreadMode.tsx`, `apps/web/src/v1/seam/hooks/useThreadActionMenu.ts` | `apps/web/src/hooks/showThreadUndoNotice.ts:138-156`, `apps/web/src/hooks/useThreadActions.ts:438-595` | New 5s Undo toast on soft-delete (`toastManager.add` with `actionProps`, matching GOAT 2's branch/side-chat undo toast pattern and v1's 5s undo window); v1 hard-deleted threads without receipts. Existing Delete confirmations are unchanged. |
 | `apps/web/src/settings/ArchivedThreadsPage.tsx`, `apps/web/src/v1/seam/goat2/sidebar/SoftDeletedThreadsShelf.tsx` | `apps/web/src/components/settings/ArchivedThreadsPanel.tsx:90-355`, `apps/server/src/auth/RpcAuthorization.ts:69,95`, `packages/contracts/src/auth.ts:182-201` | Adapted Settings › Archived threads to mount the collapsible 7-day "Recently deleted" restore list below archived threads (Verdict #36), wired to `list_delete_receipts` (`AuthOrchestrationReadScope`), `restore_deleted_thread`, and `purge_delete_receipt` (`AuthOrchestrationOperateScope`) keyed by `receiptId` — allowed for local owner sessions and owner-paired devices (`AuthStandardClientScopes`), refused for MCP agents and mesh peers. |
+### N8 live computer-use pictures in agents-on-screen cards
+
+| GOAT 2 path | GOAT 1 reference (`916b5ccc1b2`) | Notes |
+|---|---|---|
+| `crates/goat2-contracts/src/preview_frames.rs` | `packages/contracts/src/previewSession.ts:116-186` | Ported-to-Rust wire contracts (`PreviewFrameEvent`, `PreviewFrameNoPicture`, `480px`/`500ms`/`256 KiB` limits). |
+| `crates/goat2-host/src/cua/live_frames/mod.rs` | `apps/server/src/preview/DesktopFrames.ts:75-468` | Ported-to-Rust frame gate, target planning, admission/privacy re-check, pacing, and latest-only viewer fan-out. |
+| `crates/goat2-host/src/cua/live_frames/helper_source.rs` | `apps/desktop/src/cua/frameFollower.ts:24-137` | Ported-to-Rust helper `frames` JSON-lines bridge to `apps/desktop/native/computer-use-helper/Frames.swift` plus fake capture source for tests/E2E. |
+| `apps/web/src/v1/seam/goat2/preview-sessions/livePictureSource.ts` | `apps/web/src/components/preview/sessions/PreviewSessionThumbnail.tsx:28-36,225-245`, `apps/web/src/state/previewSessions.ts:25-46` | Adapted `useDocumentVisible` and `useLiveDesktopFrame` to GOAT 2 `HostClient.subscribePreviewFrames` (`480px`/`500ms`). |
+| `apps/web/src/v1/seam/goat2/preview-sessions/PreviewSessionPicture.tsx` | `apps/web/src/components/preview/sessions/PreviewSessionThumbnail.tsx:49-86,171-296` | Adapted live JPEG rendering, Private lock wipe, v1 `NO_PICTURE` refusal copy, 3s stale badge, and dimmed last frame on stop. |
+
 ### Lane N6 — Composer `#` PR mentions & ChangedFilesCard reverted wiring (2026-12-03)
 
 | GOAT 2 adaptation | GOAT 1 reference | Reason |

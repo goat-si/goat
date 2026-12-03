@@ -371,6 +371,201 @@ enum Body {
         len: usize,
         gate: crate::screen::relay::WriteGate,
     },
+    /// Bounded 1-slot latest-only live desktop preview frame (N8): newer frames overwrite
+    /// older unwritten JPEGs in place, and any JPEG whose control-state generation changed
+    /// (Pause, Private, Stop, Revoke, mode narrowing) is dropped unsent right before socket write.
+    PreviewFrame {
+        slot: Arc<PreviewFrameSlot>,
+    },
+}
+
+struct PreviewFrameSlot {
+    state_signal: Arc<crate::cua::live_frames::LiveStateSignal>,
+    private_frame: HostFrame,
+    state: std::sync::Mutex<PreviewFrameSlotState>,
+}
+
+#[derive(Default)]
+struct PreviewFrameSlotState {
+    pending: Option<(HostFrame, u64)>,
+    enqueued: bool,
+    /// True once a `Private` wipe obligation entered this slot (either via `Private` itself or
+    /// carried from `ViewerQueue` alongside a replacement `Frame`) until either `Private` or a
+    /// fresh admissible `Frame` is actually written to the socket (`confirm_written`).
+    undelivered_private: bool,
+    private_epoch: u64,
+}
+
+struct PreviewWriteCommit {
+    slot: Arc<PreviewFrameSlot>,
+    private_epoch: u64,
+}
+
+impl PreviewWriteCommit {
+    fn confirm(self) {
+        let mut st = self.slot.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.private_epoch == self.private_epoch {
+            st.undelivered_private = false;
+        }
+    }
+}
+
+impl std::fmt::Debug for PreviewFrameSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreviewFrameSlot").finish_non_exhaustive()
+    }
+}
+
+enum WriteCancel {
+    Relay(tokio::time::Instant),
+    PreviewGate(Arc<crate::cua::live_frames::LiveStateSignal>, u64),
+}
+
+async fn write_frame_with_cancel<S, E>(
+    sink: &mut S,
+    text: String,
+    cancel: Option<WriteCancel>,
+) -> Result<(), ()>
+where
+    S: futures_util::Sink<Message, Error = E> + Unpin,
+{
+    match cancel {
+        // Expiry wins every poll (biased): a write that becomes ready after the
+        // deadline is abandoned with the connection, never completed late.
+        Some(WriteCancel::Relay(deadline)) => tokio::select! { biased;
+            _ = tokio::time::sleep_until(deadline) => Err(()),
+            sent = sink.send(Message::Text(text.into())) => sent.map_err(|_| ()),
+        },
+        // Gate revocation wins every poll (biased): a backpressured JPEG write whose control-state
+        // generation bumps mid-send is abandoned immediately rather than finishing after Stop,
+        // Pause, Private, or Revoke.
+        Some(WriteCancel::PreviewGate(signal, expected_gen)) => tokio::select! { biased;
+            _ = async {
+                loop {
+                    let notified = signal.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    if signal.generation() != expected_gen {
+                        break;
+                    }
+                    notified.await;
+                }
+            } => Err(()),
+            sent = sink.send(Message::Text(text.into())) => sent.map_err(|_| ()),
+        },
+        None => sink.send(Message::Text(text.into())).await.map_err(|_| ()),
+    }
+}
+
+impl PreviewFrameSlot {
+    fn new(
+        state_signal: Arc<crate::cua::live_frames::LiveStateSignal>,
+        sub_id: String,
+        thread_id: ThreadId,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            state_signal,
+            private_frame: HostFrame::PreviewFrame {
+                sub_id,
+                thread_id,
+                event: goat2_contracts::PreviewFrameEvent::Unavailable {
+                    reason: goat2_contracts::PreviewFrameNoPicture::Private,
+                },
+            },
+            state: std::sync::Mutex::new(PreviewFrameSlotState::default()),
+        })
+    }
+
+    fn is_private_refusal(frame: &HostFrame) -> bool {
+        matches!(
+            frame,
+            HostFrame::PreviewFrame {
+                event: goat2_contracts::PreviewFrameEvent::Unavailable {
+                    reason: goat2_contracts::PreviewFrameNoPicture::Private,
+                },
+                ..
+            }
+        )
+    }
+
+    fn is_refusal(frame: &HostFrame) -> bool {
+        matches!(
+            frame,
+            HostFrame::PreviewFrame {
+                event: goat2_contracts::PreviewFrameEvent::Unavailable { .. },
+                ..
+            }
+        )
+    }
+
+    fn put(&self, frame: HostFrame, gate_gen: u64, carry_private: bool) -> bool {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if carry_private || Self::is_private_refusal(&frame) {
+            st.undelivered_private = true;
+            st.private_epoch = st.private_epoch.saturating_add(1);
+        }
+        // Preserve an undelivered `Private` wipe against subsequent `Paused`/`Stopped`/other
+        // refusals — even if a replacement JPEG temporarily sat in `pending` before `Stop`!
+        if st.undelivered_private && Self::is_refusal(&frame) {
+            st.pending = Some((self.private_frame.clone(), gate_gen));
+        } else {
+            st.pending = Some((frame, gate_gen));
+        }
+        if st.enqueued {
+            false
+        } else {
+            st.enqueued = true;
+            true
+        }
+    }
+
+    fn take_admitted(
+        self: &Arc<Self>,
+    ) -> Option<(String, Option<WriteCancel>, Option<PreviewWriteCommit>)> {
+        let (frame, gate_gen, undelivered_private, private_epoch) = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.enqueued = false;
+            let (frame, gate_gen) = st.pending.take()?;
+            (frame, gate_gen, st.undelivered_private, st.private_epoch)
+        };
+        let is_pixels = matches!(
+            &frame,
+            HostFrame::PreviewFrame {
+                event: goat2_contracts::PreviewFrameEvent::Frame { .. },
+                ..
+            }
+        );
+        if is_pixels && self.state_signal.generation() != gate_gen {
+            // The replacement JPEG was invalidated (Stop/Pause/Private/Revoke) before writing.
+            // If a `Private` wipe obligation was still undelivered, emit `Private` immediately
+            // so the card wipes its pre-private image instead of keeping it in stopped state.
+            if undelivered_private {
+                let text = serde_json::to_string(&self.private_frame)
+                    .ok()
+                    .map(within_frame_cap)?;
+                return Some((
+                    text,
+                    None,
+                    Some(PreviewWriteCommit {
+                        slot: self.clone(),
+                        private_epoch,
+                    }),
+                ));
+            }
+            return None;
+        }
+        let text = serde_json::to_string(&frame).ok().map(within_frame_cap)?;
+        let cancel =
+            is_pixels.then(|| WriteCancel::PreviewGate(self.state_signal.clone(), gate_gen));
+        let commit =
+            (undelivered_private && (is_pixels || Self::is_private_refusal(&frame))).then(|| {
+                PreviewWriteCommit {
+                    slot: self.clone(),
+                    private_epoch,
+                }
+            });
+        Some((text, cancel, commit))
+    }
 }
 impl Outgoing {
     fn text(text: String) -> Self {
@@ -385,6 +580,7 @@ impl Outgoing {
             Body::Text(text) => text.len(),
             Body::Inbox { head, items, tail } => head.len() + items.len() + tail.len(),
             Body::Relay { len, .. } => *len,
+            Body::PreviewFrame { .. } => 0,
         }
     }
     fn is(&self, marker: &str) -> bool {
@@ -399,6 +595,10 @@ impl Outgoing {
         match self.body {
             Body::Text(text) => text,
             Body::Relay { frame, .. } => serde_json::to_string(&frame).unwrap_or_default(),
+            Body::PreviewFrame { slot } => slot
+                .take_admitted()
+                .map(|(text, _, _)| text)
+                .unwrap_or_default(),
             Body::Inbox { head, items, tail } => {
                 let mut text = String::with_capacity(head.len() + items.len() + tail.len());
                 text.push_str(&head);
@@ -1175,6 +1375,83 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     None => error(&tx, Some(sub_id), None, "not_available", "usage ledger is not available on this host"),
                                 }
                             }
+                            ClientFrame::SubscribePreviewFrames {
+                                sub_id,
+                                thread_id,
+                                bundle_id,
+                                target,
+                                max_width,
+                                frame_interval_ms,
+                            } => {
+                                subs.remove(&sub_id);
+                                if max_width == Some(0) || frame_interval_ms == Some(0) {
+                                    error(
+                                        &tx,
+                                        Some(sub_id),
+                                        None,
+                                        "bad_frame",
+                                        "maxWidth and frameIntervalMs must be positive",
+                                    );
+                                    continue;
+                                }
+                                match app.host.preview_frames() {
+                                    Some(hub) => {
+                                        let watch = crate::cua::live_frames::PreviewFrameWatch {
+                                            thread_id: thread_id.clone(),
+                                            bundle_id,
+                                            target,
+                                            ask: crate::cua::live_frames::ViewerAsk::clamped(
+                                                max_width,
+                                                frame_interval_ms,
+                                            ),
+                                        };
+                                        let mut rx = hub.subscribe(watch);
+                                        let slot = PreviewFrameSlot::new(
+                                            rx.state_signal(),
+                                            sub_id.clone(),
+                                            thread_id.clone(),
+                                        );
+                                        let tx = tx.tagged();
+                                        let live = tx.live.clone();
+                                        let id = sub_id.clone();
+                                        let handle = tokio::spawn(async move {
+                                            while let Some((event, gate_gen, carry_private)) =
+                                                rx.next_stamped().await
+                                            {
+                                                let frame = HostFrame::PreviewFrame {
+                                                    sub_id: id.clone(),
+                                                    thread_id: thread_id.clone(),
+                                                    event,
+                                                };
+                                                if slot.put(frame, gate_gen, carry_private) {
+                                                    enqueue(
+                                                        &tx,
+                                                        Outgoing {
+                                                            body: Body::PreviewFrame {
+                                                                slot: slot.clone(),
+                                                            },
+                                                            live: None,
+                                                        },
+                                                    );
+                                                }
+                                            }
+                                        });
+                                        subs.insert(sub_id, Sub::new(handle, None, live));
+                                    }
+                                    None => {
+                                        send(
+                                            &tx,
+                                            HostFrame::PreviewFrame {
+                                                sub_id,
+                                                thread_id,
+                                                event: goat2_contracts::PreviewFrameEvent::Unavailable {
+                                                    reason: goat2_contracts::PreviewFrameNoPicture::Unsupported,
+                                                },
+                                            },
+                                        );
+                                    }
+                                }
+                            }
                             ClientFrame::QueryUsage { req_id, refresh } => {
                                 let host = app.host.clone();
                                 let tx = tx.clone();
@@ -1331,26 +1608,29 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                 if out.is(AFTER_CARDS_SENT) { if !out.retired() { app.host.cards_caught_up(); } continue; }
                 let len=out.len();
                 // An ended subscription's frame is not written; the client never asked for it.
-                if out.retired() { tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); continue; } let text = match out.body {
+                if out.retired() { tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); continue; } let (text, write_cancel, write_commit) = match out.body {
                     // A relay request whose gate refuses is dropped unsent (its cell already ended it).
                     Body::Relay { mut frame, gate, .. } => {
-                        let admitted = gate.admit(&mut frame).and_then(|deadline| serde_json::to_string(&frame).ok().map(|text| (text, deadline)));
-                        match admitted { Some((text, deadline)) => (text, Some(deadline)), None => { tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); continue; } }
+                        let admitted = gate.admit(&mut frame).and_then(|deadline| serde_json::to_string(&frame).ok().map(|text| (text, WriteCancel::Relay(deadline))));
+                        match admitted { Some((text, cancel)) => (text, Some(cancel), None), None => { tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); continue; } }
                     }
-                    body => (Outgoing { body, live: None }.into_text(), None),
+                    // A live preview frame slot pops its single newest event right before writing,
+                    // dropping any JPEG whose control-state generation changed since admission and
+                    // cancelling an in-flight backpressured JPEG write if the gate closes mid-send.
+                    Body::PreviewFrame { slot } => {
+                        match slot.take_admitted() {
+                            Some(triple) => triple,
+                            None => { tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); continue; }
+                        }
+                    }
+                    body => (Outgoing { body, live: None }.into_text(), None, None),
                 };
-                let (text, relay_deadline) = text;
-                // A relay request's write ends by its deadline: one still unwritten then drops the
-                // connection rather than reach the desktop after the cell gave up.
-                let sent = match relay_deadline {
-                    // Expiry wins every poll (biased): a write that becomes ready after the
-                    // deadline is abandoned with the connection, never completed late.
-                    Some(deadline) => tokio::select! { biased;
-                        _ = tokio::time::sleep_until(deadline) => Err(()),
-                        sent = sink.send(Message::Text(text.into())) => sent.map_err(|_| ()),
-                    },
-                    None => sink.send(Message::Text(text.into())).await.map_err(|_| ()),
-                };
+                let sent = write_frame_with_cancel(&mut sink, text, write_cancel).await;
+                if sent.is_ok()
+                    && let Some(commit) = write_commit
+                {
+                    commit.confirm();
+                }
                 tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); if sent.is_err() { break; }
             }
             // An ended subscription's terminal output or workspace frame is not written ([Sub]).
@@ -13183,5 +13463,480 @@ mod tests {
         drop(ws);
         server.abort();
         host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn ws_subscribe_preview_frames_streams_masks_and_unsubscribes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store: Arc<dyn ThreadStore> =
+            Arc::new(crate::store::LaneAStore::open(dir.path()).unwrap().0);
+        let emergency_stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let private_mode = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let signal = crate::cua::live_frames::LiveStateSignal::new();
+        let hub = crate::cua::live_frames::FakeE2eFrameSource::build_hub(
+            emergency_stopped.clone(),
+            private_mode.clone(),
+            signal.clone(),
+        );
+
+        let mut opts = crate::core::HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "secret".into(),
+            dir.path().display().to_string(),
+        );
+        opts.preview_frames = Some(hub.clone());
+        let host = Arc::new(
+            crate::core::Host::open_with_factories(
+                opts,
+                store,
+                std::collections::BTreeMap::new(),
+                crate::stall::StallRecorder::open(dir.path()).unwrap(),
+            )
+            .unwrap(),
+        );
+
+        let listener = super::test_listener();
+        let addr = listener.local_addr().unwrap();
+        let router = router(host.clone());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let url = format!("ws://{addr}/ws");
+        let mut ws = connect(&url).await;
+
+        assert_eq!(read(&mut ws).await["type"], "computer_use_state");
+
+        write(
+            &mut ws,
+            json!({
+                "type": "subscribe_preview_frames",
+                "subId": "pf-1",
+                "threadId": "t-1",
+                "bundleId": "com.apple.Notes",
+                "target": "Notes",
+                "maxWidth": 480,
+                "frameIntervalMs": 500
+            }),
+        )
+        .await;
+
+        let frame1 = read(&mut ws).await;
+        assert_eq!(frame1["type"], "preview_frame", "{frame1}");
+        assert_eq!(frame1["subId"], "pf-1");
+        assert_eq!(frame1["threadId"], "t-1");
+        assert_eq!(frame1["event"]["type"], "frame");
+        assert_eq!(frame1["event"]["mime"], "image/jpeg");
+        assert!(
+            frame1["event"]["data"]
+                .as_str()
+                .is_some_and(|d| d.starts_with("/9j/")),
+            "expected valid JPEG base64: {frame1}"
+        );
+
+        // Privacy mask transition immediately emits Unavailable(private).
+        private_mode.store(true, std::sync::atomic::Ordering::Release);
+        signal.bump();
+        let mut saw_private = false;
+        for _ in 0..4 {
+            let next = read(&mut ws).await;
+            if next["type"] == "preview_frame"
+                && next["event"]["type"] == "unavailable"
+                && next["event"]["reason"] == "private"
+            {
+                saw_private = true;
+                break;
+            }
+        }
+        assert!(saw_private, "expected preview_frame unavailable=private");
+
+        // Unsubscribe drops viewer count back to 0.
+        write(&mut ws, json!({"type": "unsubscribe", "subId": "pf-1"})).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while hub.viewer_count() > 0 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "viewer did not unregister after unsubscribe"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        drop(ws);
+        server.abort();
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn ws_subscribe_preview_frames_without_hub_answers_unsupported() {
+        let dir = tempfile::tempdir().unwrap();
+        let store: Arc<dyn ThreadStore> =
+            Arc::new(crate::store::LaneAStore::open(dir.path()).unwrap().0);
+        let opts = crate::core::HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "secret".into(),
+            dir.path().display().to_string(),
+        );
+        let host = Arc::new(
+            crate::core::Host::open_with_factories(
+                opts,
+                store,
+                std::collections::BTreeMap::new(),
+                crate::stall::StallRecorder::open(dir.path()).unwrap(),
+            )
+            .unwrap(),
+        );
+
+        let listener = super::test_listener();
+        let addr = listener.local_addr().unwrap();
+        let router = router(host.clone());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let url = format!("ws://{addr}/ws");
+        let mut ws = connect(&url).await;
+
+        assert_eq!(read(&mut ws).await["type"], "computer_use_state");
+        write(
+            &mut ws,
+            json!({
+                "type": "subscribe_preview_frames",
+                "subId": "pf-none",
+                "threadId": "t-1"
+            }),
+        )
+        .await;
+        let reply = read(&mut ws).await;
+        assert_eq!(reply["type"], "preview_frame");
+        assert_eq!(reply["subId"], "pf-none");
+        assert_eq!(reply["event"]["type"], "unavailable");
+        assert_eq!(reply["event"]["reason"], "unsupported");
+
+        drop(ws);
+        server.abort();
+        host.shutdown().await;
+    }
+
+    #[test]
+    fn ws_preview_frame_slot_drops_stale_jpeg_on_gate_generation_bump() {
+        let signal = crate::cua::live_frames::LiveStateSignal::new();
+        let slot = PreviewFrameSlot::new(signal.clone(), "pf-1".into(), ThreadId::new("t-1"));
+        let gen0 = signal.generation();
+
+        let frame1 = HostFrame::PreviewFrame {
+            sub_id: "pf-1".into(),
+            thread_id: ThreadId::new("t-1"),
+            event: goat2_contracts::PreviewFrameEvent::Frame {
+                seq: 1,
+                width: 100,
+                height: 80,
+                mime: goat2_contracts::PreviewFrameMime::ImageJpeg,
+                data: "/9j/4AAQ".into(),
+                captured_at: Some(1_000),
+                age_ms: Some(2),
+            },
+        };
+        let frame2 = HostFrame::PreviewFrame {
+            sub_id: "pf-1".into(),
+            thread_id: ThreadId::new("t-1"),
+            event: goat2_contracts::PreviewFrameEvent::Frame {
+                seq: 2,
+                width: 100,
+                height: 80,
+                mime: goat2_contracts::PreviewFrameMime::ImageJpeg,
+                data: "/9j/4AAQ".into(),
+                captured_at: Some(2_000),
+                age_ms: Some(3),
+            },
+        };
+        // First put schedules a wakeup; second put overwrites in place without another wakeup.
+        assert!(slot.put(frame1, gen0, false));
+        assert!(!slot.put(frame2, gen0, false));
+
+        // Synchronous control-state bump (Pause / Private / Revoke) invalidates the queued JPEG
+        // right before socket write, even before any Unavailable event replaces it.
+        let gen1 = signal.bump();
+        assert!(slot.take_admitted().is_none());
+
+        // An Unavailable(Private) refusal is preserved against subsequent Paused/Stopped refusals
+        // AND against slow-writer `Private -> fresh JPEG -> Stop` before the socket writes!
+        let private_refusal = HostFrame::PreviewFrame {
+            sub_id: "pf-1".into(),
+            thread_id: ThreadId::new("t-1"),
+            event: goat2_contracts::PreviewFrameEvent::Unavailable {
+                reason: goat2_contracts::PreviewFrameNoPicture::Private,
+            },
+        };
+        let fresh_jpeg = HostFrame::PreviewFrame {
+            sub_id: "pf-1".into(),
+            thread_id: ThreadId::new("t-1"),
+            event: goat2_contracts::PreviewFrameEvent::Frame {
+                seq: 3,
+                width: 100,
+                height: 80,
+                mime: goat2_contracts::PreviewFrameMime::ImageJpeg,
+                data: "/9j/4AAQ".into(),
+                captured_at: Some(3_000),
+                age_ms: Some(1),
+            },
+        };
+        let stopped_refusal = HostFrame::PreviewFrame {
+            sub_id: "pf-1".into(),
+            thread_id: ThreadId::new("t-1"),
+            event: goat2_contracts::PreviewFrameEvent::Unavailable {
+                reason: goat2_contracts::PreviewFrameNoPicture::Stopped,
+            },
+        };
+
+        // Case A: Private -> fresh JPEG -> Stop (generation bumps before Stopped even arrives):
+        // slot drops the invalidated fresh JPEG and MUST still emit the undelivered Private wipe.
+        assert!(slot.put(private_refusal.clone(), gen1, true));
+        assert!(!slot.put(fresh_jpeg.clone(), gen1, false));
+        let gen2 = signal.bump();
+        let (text, cancel, commit) = slot.take_admitted().expect(
+            "undelivered Private wipe must be emitted when replacement JPEG is invalidated",
+        );
+        assert!(cancel.is_none());
+        assert!(text.contains("\"reason\":\"private\""), "{text}");
+        // Do NOT confirm write yet: if Stopped now enters before confirm, Private is still preserved.
+        assert!(slot.put(stopped_refusal.clone(), gen2, false));
+        let (text2, cancel2, commit2) = slot
+            .take_admitted()
+            .expect("Private must stay preserved until written");
+        assert!(cancel2.is_none());
+        assert!(text2.contains("\"reason\":\"private\""), "{text2}");
+        commit.expect("commit").confirm();
+        commit2.expect("commit2").confirm();
+
+        // Once the wipe is confirmed written, a subsequent Stopped refusal is delivered normally.
+        assert!(slot.put(stopped_refusal, gen2, false));
+        let (text3, _, _) = slot.take_admitted().expect("stopped after wipe confirmed");
+        assert!(text3.contains("\"reason\":\"stopped\""), "{text3}");
+    }
+
+    #[tokio::test]
+    async fn ws_preview_frame_write_cancels_when_gate_closes_mid_send() {
+        use std::pin::Pin;
+        use std::task::{Context, Poll};
+
+        struct StalledSink {
+            started: Arc<tokio::sync::Notify>,
+            completed: Arc<std::sync::atomic::AtomicBool>,
+        }
+
+        impl futures_util::Sink<Message> for StalledSink {
+            type Error = ();
+            fn poll_ready(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), ()>> {
+                self.started.notify_waiters();
+                Poll::Pending
+            }
+            fn start_send(self: Pin<&mut Self>, _item: Message) -> Result<(), ()> {
+                self.completed
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            }
+            fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), ()>> {
+                Poll::Pending
+            }
+            fn poll_close(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), ()>> {
+                Poll::Ready(Ok(()))
+            }
+        }
+
+        // Drive through a real LiveFramesHub so we also verify helper-detected Private (no
+        // control-provider change) bumps LiveStateSignal and cancels a stalled in-flight JPEG.
+        struct HubProvider(Arc<crate::cua::live_frames::LiveStateSignal>);
+        #[async_trait::async_trait]
+        impl crate::cua::live_frames::LiveControlProvider for HubProvider {
+            async fn snapshot(
+                &self,
+                watch: &crate::cua::live_frames::PreviewFrameWatch,
+            ) -> crate::cua::live_frames::LiveControlSnapshot {
+                crate::cua::live_frames::LiveControlSnapshot {
+                    enabled: true,
+                    frames_supported: true,
+                    emergency_stopped: false,
+                    session_locked: false,
+                    paused: false,
+                    secure_input_active: false,
+                    private_mode_enabled: true,
+                    approved_apps: Some(vec!["com.apple.Notes".into()]),
+                    target: Some(crate::cua::live_frames::LiveTargetInfo {
+                        thread_id: watch.thread_id.clone(),
+                        pid: 500,
+                        window_id: 77,
+                        app_id: "com.apple.Notes".into(),
+                        bundle_id: Some("com.apple.Notes".into()),
+                        app_name: Some("Notes".into()),
+                        window_title: Some("Draft".into()),
+                        updated_at_ms: 1_000,
+                    }),
+                    run_active: true,
+                }
+            }
+            fn state_signal(&self) -> Arc<crate::cua::live_frames::LiveStateSignal> {
+                self.0.clone()
+            }
+        }
+
+        struct InjectSource {
+            sink: std::sync::Mutex<
+                Option<
+                    tokio::sync::mpsc::UnboundedSender<crate::cua::live_frames::HelperFrameMessage>,
+                >,
+            >,
+            active: std::sync::Mutex<Option<(u64, String)>>,
+            ready: tokio::sync::Notify,
+        }
+        #[async_trait::async_trait]
+        impl crate::cua::live_frames::FrameCaptureSource for InjectSource {
+            fn supports_frames(&self) -> bool {
+                true
+            }
+            async fn set_targets(
+                &self,
+                frames_id: u64,
+                targets: Vec<crate::cua::live_frames::CaptureTarget>,
+                _private_mode: bool,
+                sink: tokio::sync::mpsc::UnboundedSender<
+                    crate::cua::live_frames::HelperFrameMessage,
+                >,
+            ) -> Result<(), String> {
+                *self.sink.lock().unwrap() = Some(sink);
+                if let Some(first) = targets.first() {
+                    *self.active.lock().unwrap() = Some((frames_id, first.key.clone()));
+                    self.ready.notify_waiters();
+                }
+                Ok(())
+            }
+            async fn stop(&self) {}
+        }
+
+        let signal = crate::cua::live_frames::LiveStateSignal::new();
+        let source = Arc::new(InjectSource {
+            sink: std::sync::Mutex::new(None),
+            active: std::sync::Mutex::new(None),
+            ready: tokio::sync::Notify::new(),
+        });
+        let hub = crate::cua::live_frames::LiveFramesHub::new(
+            Arc::new(HubProvider(signal.clone())),
+            source.clone(),
+        );
+
+        let watch = crate::cua::live_frames::PreviewFrameWatch {
+            thread_id: ThreadId::new("t-1"),
+            bundle_id: Some("com.apple.Notes".into()),
+            target: Some("Notes".into()),
+            ask: crate::cua::live_frames::ViewerAsk::clamped(Some(480), Some(500)),
+        };
+        let ready = source.ready.notified();
+        tokio::pin!(ready);
+        ready.as_mut().enable();
+        let mut sub = hub.subscribe(watch);
+        tokio::time::timeout(Duration::from_secs(2), ready)
+            .await
+            .expect("hub registered target");
+        let (frames_id, key) = source
+            .active
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("active target");
+
+        // Emit a valid JPEG through the hub.
+        let jpeg_b64 = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            [0xFFu8, 0xD8, 0xFF, 0xD9],
+        );
+        source
+            .sink
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .send(crate::cua::live_frames::HelperFrameMessage::Frame {
+                frames_id,
+                key: key.clone(),
+                width: 100,
+                height: 80,
+                data: jpeg_b64,
+                captured_at: Some(1_000),
+            })
+            .unwrap();
+
+        let (event, gate_gen, carry_private) =
+            tokio::time::timeout(Duration::from_secs(2), sub.next_stamped())
+                .await
+                .expect("frame timeout")
+                .expect("frame event");
+        assert!(matches!(
+            event,
+            goat2_contracts::PreviewFrameEvent::Frame { .. }
+        ));
+
+        let slot = PreviewFrameSlot::new(sub.state_signal(), "pf-1".into(), ThreadId::new("t-1"));
+        assert!(slot.put(
+            HostFrame::PreviewFrame {
+                sub_id: "pf-1".into(),
+                thread_id: ThreadId::new("t-1"),
+                event,
+            },
+            gate_gen,
+            carry_private,
+        ));
+        let (text, cancel, _) = slot.take_admitted().expect("admitted frame");
+        assert!(matches!(cancel, Some(WriteCancel::PreviewGate(_, g)) if g == gate_gen));
+
+        let started = Arc::new(tokio::sync::Notify::new());
+        let completed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut sink = StalledSink {
+            started: started.clone(),
+            completed: completed.clone(),
+        };
+        let send_started = started.notified();
+        tokio::pin!(send_started);
+        send_started.as_mut().enable();
+
+        let writer =
+            tokio::spawn(async move { write_frame_with_cancel(&mut sink, text, cancel).await });
+        tokio::time::timeout(Duration::from_secs(2), send_started)
+            .await
+            .expect("sink poll_ready reached");
+
+        // Inject helper-detected Private (e.g. live Private Browsing title in Frames.swift)
+        // through the hub WITHOUT any engine/control change: hub MUST bump LiveStateSignal and
+        // cancel the stalled in-flight JPEG write immediately!
+        source
+            .sink
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .send(crate::cua::live_frames::HelperFrameMessage::Unavailable {
+                frames_id,
+                key,
+                reason: goat2_contracts::PreviewFrameNoPicture::Private,
+            })
+            .unwrap();
+
+        let res = tokio::time::timeout(Duration::from_secs(2), writer)
+            .await
+            .expect("helper-detected Private must cancel stalled JPEG write immediately")
+            .expect("writer join");
+        assert!(
+            res.is_err(),
+            "stalled JPEG write must be abandoned on helper Private"
+        );
+        assert!(
+            !completed.load(std::sync::atomic::Ordering::SeqCst),
+            "stalled sink must never complete a revoked JPEG"
+        );
+
+        let (priv_ev, _, _) = tokio::time::timeout(Duration::from_secs(2), sub.next_stamped())
+            .await
+            .expect("private event timeout")
+            .expect("private event");
+        assert_eq!(
+            priv_ev,
+            goat2_contracts::PreviewFrameEvent::Unavailable {
+                reason: goat2_contracts::PreviewFrameNoPicture::Private,
+            }
+        );
     }
 }

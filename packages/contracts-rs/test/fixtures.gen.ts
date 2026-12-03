@@ -2253,6 +2253,16 @@ export const client_frame__subscribe_phones = {
   "type": "subscribe_phones"
 } satisfies ClientFrame;
 
+export const client_frame__subscribe_preview_frames = {
+  "bundleId": "com.apple.Notes",
+  "frameIntervalMs": 500,
+  "maxWidth": 480,
+  "subId": "pf-1",
+  "target": "Notes",
+  "threadId": "t-1",
+  "type": "subscribe_preview_frames"
+} satisfies ClientFrame;
+
 export const client_frame__subscribe_project_clones = {
   "subId": "clones",
   "type": "subscribe_project_clones"
@@ -5472,6 +5482,32 @@ export const host_frame__phones = {
 export const host_frame__ping = {
   "at": "2026-11-28T10:00:00Z",
   "type": "ping"
+} satisfies HostFrame;
+
+export const host_frame__preview_frame = {
+  "event": {
+    "ageMs": 12,
+    "capturedAt": 1700000000000,
+    "data": "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+    "height": 300,
+    "mime": "image/jpeg",
+    "seq": 1,
+    "type": "frame",
+    "width": 480
+  },
+  "subId": "pf-1",
+  "threadId": "t-1",
+  "type": "preview_frame"
+} satisfies HostFrame;
+
+export const host_frame__preview_frame_unavailable = {
+  "event": {
+    "reason": "private",
+    "type": "unavailable"
+  },
+  "subId": "pf-1",
+  "threadId": "t-1",
+  "type": "preview_frame"
 } satisfies HostFrame;
 
 export const host_frame__project_clones = {

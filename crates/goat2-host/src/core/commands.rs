@@ -3480,6 +3480,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SubscribeAttention { .. }
         | Command::SubscribeSettings { .. }
         | Command::SubscribeUsage { .. }
+        | Command::SubscribePreviewFrames { .. }
         | Command::QueryUsage { .. }
         | Command::SubscribeProjectClones { .. }
         | Command::SubscribeProjects { .. }
@@ -5652,6 +5653,9 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                             ..Default::default()
                         },
                     )?;
+                    if let Some(desk) = host.cua_desk() {
+                        desk.bump_live_frames();
+                    }
                 }
                 let applied = match &model_selection {
                     Some(selection) => Some(
@@ -5664,6 +5668,7 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     None => None,
                 };
                 if runtime_mode.is_some() || follow_up_mode.is_some() {
+                    let runtime_changed = runtime_mode.is_some();
                     change_maybe_serialized(
                         host,
                         &thread_id,
@@ -5674,6 +5679,9 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                         },
                     )
                     .await?;
+                    if runtime_changed && let Some(desk) = host.cua_desk() {
+                        desk.bump_live_frames();
+                    }
                 }
                 if let Some(selection) = applied {
                     crate::bot::registry::update_bot(host, &bot.bot_id, |b| {
@@ -5699,7 +5707,11 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                             ..Default::default()
                         },
                     )?;
+                    if let Some(desk) = host.cua_desk() {
+                        desk.bump_live_frames();
+                    }
                 }
+                let runtime_changed = runtime_mode.is_some();
                 let selection =
                     crate::bot::models::sanitize_selection_options(host, selection, true);
                 ask(host, &thread_id, |reply| Msg::SwitchProvider {
@@ -5710,6 +5722,9 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     reply,
                 })
                 .await?;
+                if runtime_changed && let Some(desk) = host.cua_desk() {
+                    desk.bump_live_frames();
+                }
                 return Ok(thread_value(&thread_id));
             }
             let provider_instance_id = match &model_selection {
@@ -5727,6 +5742,7 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 .is_some()
                 .then(|| sanitized_selection.clone())
                 .flatten();
+            let mode_changed = runtime_mode.is_some() || interaction_mode.is_some();
             let reply = change_maybe_serialized(
                 host,
                 &thread_id,
@@ -5751,6 +5767,9 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 }
                 (reply, _) => reply,
             }?;
+            if mode_changed && let Some(desk) = host.cua_desk() {
+                desk.bump_live_frames();
+            }
             // The bot settings model picker changes the bot's own thread (provider wire, lane
             // P2-M): the profile's default model follows it.
             if let (Some(selection), Some(bot)) = (
@@ -8110,6 +8129,10 @@ impl WsHost for Host {
         &self,
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::ComputerUseControlState>> {
         Some(self.inner.computer_use_state.subscribe())
+    }
+
+    fn preview_frames(&self) -> Option<Arc<crate::cua::live_frames::LiveFramesHub>> {
+        self.inner.opts.preview_frames.clone()
     }
 
     fn watch_inbox(

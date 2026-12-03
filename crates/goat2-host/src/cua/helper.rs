@@ -307,7 +307,7 @@ const MAX_STDERR_LINES: usize = 32;
 
 /// Drains a helper child's stderr into a bounded single-line sanitized diagnostic string so the
 /// pipe never fills and stderr grant-read diagnostics are never silently discarded.
-fn spawn_stderr_drain(
+pub(crate) fn spawn_stderr_drain(
     stderr: Option<tokio::process::ChildStderr>,
 ) -> tokio::task::JoinHandle<Option<String>> {
     tokio::spawn(async move {
@@ -355,7 +355,9 @@ fn spawn_stderr_drain(
     })
 }
 
-async fn finish_stderr_drain(task: tokio::task::JoinHandle<Option<String>>) -> Option<String> {
+pub(crate) async fn finish_stderr_drain(
+    task: tokio::task::JoinHandle<Option<String>>,
+) -> Option<String> {
     match tokio::time::timeout(Duration::from_millis(200), task).await {
         Ok(Ok(diag)) => diag,
         _ => None,
@@ -376,12 +378,22 @@ const COPY_TIMEOUT: Duration = Duration::from_secs(60);
 #[cfg(target_os = "macos")]
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 
-fn helper_command(executable: &Path) -> tokio::process::Command {
+pub(crate) fn helper_command(executable: &Path) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(executable);
     command
         .env_clear()
         .envs(std::env::vars().filter(|(k, _)| {
-            ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG"].contains(&k.as_str())
+            [
+                "PATH",
+                "HOME",
+                "USER",
+                "LOGNAME",
+                "SHELL",
+                "TMPDIR",
+                "LANG",
+                "GOAT2_CUA_PRIVATE_MODE",
+            ]
+            .contains(&k.as_str())
         }))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

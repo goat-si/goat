@@ -533,6 +533,8 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<SidecarOutboundMessage>(&cfg)?;
         export::<SidecarHealthPayload>(&cfg)?;
         export::<ThreadDeleteReceipt>(&cfg)?;
+        export::<PreviewFrameEvent>(&cfg)?;
+        export::<PreviewFrameNoPicture>(&cfg)?;
         export::<DevImportStatus>(&cfg)?;
         export::<DevImportSectionStatus>(&cfg)?;
         export::<DevImportReport>(&cfg)?;
@@ -665,6 +667,11 @@ pub fn render_limits() -> String {
         MEMORY_RECALL_MAX_HITS,
         MEMORY_RECALL_MAX_CHARS,
         MEMORY_HISTORY_GLOBAL_MAX_BYTES,
+        PREVIEW_FRAME_MIN_WIDTH,
+        PREVIEW_FRAME_MAX_WIDTH,
+        PREVIEW_FRAME_MIN_INTERVAL_MS,
+        PREVIEW_FRAME_MAX_BYTES,
+        PREVIEW_FRAME_STALE_MS,
     );
     let tags = LogEvent::TYPE_TAGS
         .iter()

@@ -1002,10 +1002,35 @@ async fn start_inner(
     // (tests) keep none, so app calls there answer computer_use_unavailable as before.
     let cua_desk = std::sync::Arc::new(crate::cua::desk::HostDesk::default());
     let mut cua_engine = None;
+    let mut fake_preview_cua_stop: Option<(
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        std::sync::Arc<crate::cua::live_frames::LiveStateSignal>,
+    )> = None;
+    let fake_preview_enabled = std::env::var("GOAT2_TEST_FAKE_PREVIEW_FRAMES").as_deref()
+        == Ok("1")
+        && std::env::current_exe()
+            .ok()
+            .is_some_and(|exe| crate::cua::driver::enclosing_bundle(&exe).is_none());
+    if fake_preview_enabled {
+        let emergency_stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let private_mode = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+            std::env::var("GOAT2_TEST_FAKE_PREVIEW_PRIVATE").as_deref() == Ok("1"),
+        ));
+        let signal = crate::cua::live_frames::LiveStateSignal::new();
+        opts.preview_frames = Some(crate::cua::live_frames::FakeE2eFrameSource::build_hub(
+            emergency_stopped.clone(),
+            private_mode.clone(),
+            signal.clone(),
+        ));
+        fake_preview_cua_stop = Some((emergency_stopped, signal));
+    }
     if real_engine && crate::cua::status::serves() {
         let engine = std::sync::Arc::new(
             crate::cua::engine::CuaAppEngine::for_host(&data_dir, cua_desk.clone()).await,
         );
+        if opts.preview_frames.is_none() {
+            opts.preview_frames = Some(engine.build_live_frames_hub());
+        }
         cua_engine = Some(engine.clone());
         opts.app_engine = Some(engine);
         opts.cua_desk = Some(cua_desk.clone());
@@ -1031,6 +1056,22 @@ async fn start_inner(
     cua_desk.attach(&host);
     if let (Some(engine), Some(rx)) = (&cua_engine, crate::api::WsHost::watch_settings(&host)) {
         engine.attach_settings(rx);
+    }
+    if let Some((stopped_flag, signal)) = fake_preview_cua_stop
+        && let Some(mut rx) = crate::api::WsHost::watch_computer_use_state(&host)
+    {
+        tokio::spawn(async move {
+            loop {
+                stopped_flag.store(
+                    rx.borrow().emergency_stopped,
+                    std::sync::atomic::Ordering::Release,
+                );
+                signal.bump();
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
     }
     // G36 H3 part 2: the engine's permission guide goes through the attached desktop (the
     // screen relay's C5-44 frames, P3-S); the relay itself refuses when no capable desktop is

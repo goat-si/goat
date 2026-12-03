@@ -1,0 +1,661 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { HostClient } from "../../../../host/client.ts";
+import { demoWorld } from "../../../../host/demoWorld.ts";
+import { FakeHost } from "../../../../host/fakeHost.ts";
+import { memoryStorage } from "../../../../host/outbox.ts";
+import { HostProvider, type HostContextValue } from "../../../../host/HostProvider.tsx";
+import type { PreviewFrameNoPicture } from "@goat2/contracts-rs";
+import { PreviewSessionPicture } from "./PreviewSessionPicture.tsx";
+import { PreviewSessionCards, type PreviewCard } from "./PreviewSessionStack.tsx";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+const JPEG_1 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
+const JPEG_2 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=";
+
+const baseCard: PreviewCard = {
+  id: "card-1",
+  threadId: "t-1",
+  target: "Notes",
+  bundleId: "com.apple.Notes",
+  thread: "Draft",
+  status: "working",
+  kind: "desktop",
+  image: "https://example.test/stale-cell.png",
+};
+
+const flushMicrotasks = async () => {
+  await Promise.resolve();
+  await Promise.resolve();
+};
+
+let cleanup: (() => void) | undefined;
+
+afterEach(() => {
+  cleanup?.();
+  cleanup = undefined;
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+});
+
+async function mountWithFakeHost(initialCards: readonly PreviewCard[] = [baseCard], initialStopped = false) {
+  const fake = new FakeHost(demoWorld(), { connect: "never", runStepMs: 5 });
+  const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+  fake.reconnect();
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  let cards = initialCards;
+  let stopped = initialStopped;
+  const render = () => {
+    root.render(
+      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null } as HostContextValue}>
+        <PreviewSessionCards
+          cards={cards}
+          stopped={stopped}
+          onStop={() => {}}
+          onTakeOver={() => {}}
+          onResume={() => {}}
+        />
+      </HostProvider>,
+    );
+  };
+  await act(async () => {
+    render();
+    await flushMicrotasks();
+  });
+  cleanup = () => {
+    act(() => root.unmount());
+    client.close();
+    container.remove();
+  };
+  return {
+    fake,
+    client,
+    container,
+    async rerender(next: { cards?: readonly PreviewCard[]; stopped?: boolean }) {
+      if (next.cards !== undefined) cards = next.cards;
+      if (next.stopped !== undefined) stopped = next.stopped;
+      await act(async () => {
+        render();
+        await flushMicrotasks();
+      });
+    },
+  };
+}
+
+describe("PreviewSessionPicture live computer-use frames", () => {
+  it("subscribes at v1 cadence (480px/500ms), renders updating JPEGs without mutating HostSnapshot, and unsubscribes cleanly", async () => {
+    const { fake, client, container } = await mountWithFakeHost();
+    const subs = fake.getPreviewFrameSubscriptions();
+    expect(subs).toHaveLength(1);
+    expect(subs[0]).toMatchObject({ threadId: "t-1", bundleId: "com.apple.Notes", target: "Notes" });
+    const sent = fake.received.find((frame) => frame.type === "subscribe_preview_frames");
+    expect(sent).toMatchObject({
+      type: "subscribe_preview_frames",
+      threadId: "t-1",
+      bundleId: "com.apple.Notes",
+      target: "Notes",
+      maxWidth: 480,
+      frameIntervalMs: 500,
+    });
+
+    const snapBefore = client.getSnapshot();
+    await act(async () => {
+      fake.emitPreviewFrame("t-1", {
+        type: "frame",
+        seq: 1,
+        width: 320,
+        height: 200,
+        mime: "image/jpeg",
+        data: JPEG_1,
+        capturedAt: Date.now(),
+        ageMs: 10,
+      });
+      await flushMicrotasks();
+    });
+    // Live frame delivery must NOT trigger global HostSnapshot churn.
+    expect(client.getSnapshot()).toBe(snapBefore);
+    const img1 = container.querySelector<HTMLImageElement>('img[data-live-frame="true"]');
+    expect(img1?.getAttribute("src")).toBe(`data:image/jpeg;base64,${JPEG_1}`);
+
+    await act(async () => {
+      fake.emitPreviewFrame("t-1", {
+        type: "frame",
+        seq: 2,
+        width: 320,
+        height: 200,
+        mime: "image/jpeg",
+        data: JPEG_2,
+        capturedAt: Date.now(),
+        ageMs: 8,
+      });
+      await flushMicrotasks();
+    });
+    expect(container.querySelector<HTMLImageElement>('img[data-live-frame="true"]')?.getAttribute("src")).toBe(
+      `data:image/jpeg;base64,${JPEG_2}`,
+    );
+
+    cleanup?.();
+    cleanup = undefined;
+    expect(fake.getPreviewFrameSubscriptions()).toHaveLength(0);
+  });
+
+  it("wipes live and fallback pictures immediately on private and shows v1 Screen Recording / refusal copy", async () => {
+    const { fake, container } = await mountWithFakeHost();
+    await act(async () => {
+      fake.emitPreviewFrame("t-1", {
+        type: "frame",
+        seq: 1,
+        width: 320,
+        height: 200,
+        mime: "image/jpeg",
+        data: JPEG_1,
+      });
+      await flushMicrotasks();
+    });
+    expect(container.querySelector("img")).not.toBeNull();
+
+    // Secure field focused -> Private lock, zero pixels (neither live nor stale screen-cell fallback).
+    await act(async () => {
+      fake.emitPreviewFrame("t-1", { type: "unavailable", reason: "private" });
+      await flushMicrotasks();
+    });
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.textContent).toContain("Private");
+
+    // Screen Recording grant missing -> exact v1 prompt guidance, zero pixels.
+    await act(async () => {
+      fake.emitPreviewFrame("t-1", { type: "unavailable", reason: "screenRecordingNotGranted" });
+      await flushMicrotasks();
+    });
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.textContent).toContain("Allow Screen Recording for GOAT Computer Use");
+
+    await act(async () => {
+      fake.emitPreviewFrame("t-1", { type: "unavailable", reason: "appNotApproved" });
+      await flushMicrotasks();
+    });
+    expect(container.textContent).toContain("This app is not approved for the agent");
+  });
+
+  it("pauses subscription on hidden document, keeps last live frame dimmed on stop, and marks stale after 3s", async () => {
+    vi.useFakeTimers();
+    const { fake, container, rerender } = await mountWithFakeHost();
+    await act(async () => {
+      fake.emitPreviewFrame("t-1", {
+        type: "frame",
+        seq: 1,
+        width: 320,
+        height: 200,
+        mime: "image/jpeg",
+        data: JPEG_1,
+        ageMs: 12,
+      });
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-live-frame-stale="true"]')).toBeNull();
+
+    // 3s without another frame -> v1 "Picture not updating" badge.
+    await act(async () => {
+      vi.advanceTimersByTime(3_000);
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-live-frame-stale="true"]')?.textContent).toContain("Picture not updating");
+
+    // Fresh frame clears stale badge.
+    await act(async () => {
+      fake.emitPreviewFrame("t-1", {
+        type: "frame",
+        seq: 2,
+        width: 320,
+        height: 200,
+        mime: "image/jpeg",
+        data: JPEG_2,
+        ageMs: 5,
+      });
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-live-frame-stale="true"]')).toBeNull();
+
+    // Stopping while visible unsubscribes and keeps the last live frame dimmed (opacity-50 grayscale).
+    await rerender({ stopped: true });
+    expect(fake.getPreviewFrameSubscriptions()).toHaveLength(0);
+    const dimmed = container.querySelector<HTMLImageElement>('img[data-live-frame="true"]');
+    expect(dimmed?.getAttribute("src")).toBe(`data:image/jpeg;base64,${JPEG_2}`);
+    expect(dimmed?.className).toContain("opacity-50");
+    expect(dimmed?.className).toContain("grayscale");
+
+    // Resuming and receiving a fresh frame, then hiding clears the retained JPEG so stopping before
+    // a new frame arrives never resurrects pre-hide pixels.
+    await rerender({ stopped: false });
+    expect(fake.getPreviewFrameSubscriptions()).toHaveLength(1);
+    await act(async () => {
+      fake.emitPreviewFrame("t-1", {
+        type: "frame",
+        seq: 3,
+        width: 320,
+        height: 200,
+        mime: "image/jpeg",
+        data: JPEG_1,
+        ageMs: 4,
+      });
+      await flushMicrotasks();
+    });
+
+    // Backgrounded document unsubscribes immediately and wipes retained pixels.
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await flushMicrotasks();
+    });
+    expect(fake.getPreviewFrameSubscriptions()).toHaveLength(0);
+
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await flushMicrotasks();
+    });
+    expect(fake.getPreviewFrameSubscriptions()).toHaveLength(1);
+
+    // Stopping before any post-hide frame arrives must NOT resurrect JPEG_1.
+    await rerender({ stopped: true });
+    expect(fake.getPreviewFrameSubscriptions()).toHaveLength(0);
+    expect(container.querySelector('img[data-live-frame="true"]')).toBeNull();
+  });
+
+  it("resubscribes on reconnect and falls back gracefully if an older host sends untagged bad_frame", async () => {
+    const { fake, container } = await mountWithFakeHost([{ ...baseCard, image: undefined }]);
+    expect(fake.getPreviewFrameSubscriptions()).toHaveLength(1);
+
+    await act(async () => {
+      fake.drop();
+      fake.reconnect();
+      await flushMicrotasks();
+    });
+    expect(fake.getPreviewFrameSubscriptions()).toHaveLength(1);
+    await act(async () => {
+      // Exact untagged error shape sent by ws/mod.rs bad_frame_message on older hosts.
+      fake.emit({ type: "error", code: "bad_frame", message: "not a valid subscribe_preview_frames frame" });
+      await flushMicrotasks();
+    });
+    expect(container.textContent).toContain("This computer cannot show a picture");
+  });
+
+  it("renders v1 exact copy for all 8 non-private PreviewFrameNoPicture reasons", async () => {
+    const { fake, container } = await mountWithFakeHost([{ ...baseCard, image: undefined }]);
+    const expected: ReadonlyArray<readonly [Exclude<PreviewFrameNoPicture, "private">, string]> = [
+      ["screenRecordingNotGranted", "Allow Screen Recording for GOAT Computer Use"],
+      ["appNotApproved", "This app is not approved for the agent"],
+      ["windowGone", "The window is closed"],
+      ["windowUnknown", "Waiting for the agent's window"],
+      ["paused", "Paused"],
+      ["stopped", "Stopped"],
+      ["unsupported", "This computer cannot show a picture"],
+      ["captureFailed", "Could not capture the window"],
+    ];
+
+    for (const [reason, copy] of expected) {
+      await act(async () => {
+        fake.emitPreviewFrame("t-1", { type: "unavailable", reason });
+        await flushMicrotasks();
+      });
+      expect(container.querySelector("img")).toBeNull();
+      expect(container.textContent).toContain(copy);
+    }
+  });
+
+  it("shows the stale badge immediately when frame.ageMs > 3000, clears on fresh frame, and hides when stopped or hidden", async () => {
+    vi.useFakeTimers();
+    const { fake, container, rerender } = await mountWithFakeHost();
+
+    // Frame already older than 3s when delivered -> stale badge shows immediately without waiting for timer.
+    await act(async () => {
+      fake.emitPreviewFrame("t-1", {
+        type: "frame",
+        seq: 1,
+        width: 400,
+        height: 200,
+        mime: "image/jpeg",
+        data: JPEG_1,
+        ageMs: 3_001,
+      });
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-live-frame-stale="true"]')?.textContent).toContain("Picture not updating");
+    const fitted = container.querySelector<HTMLDivElement>('[data-fitted-screen="true"]');
+    expect(fitted?.style.aspectRatio).toBe("2 / 1");
+
+    // Stopping hides the stale badge while keeping the last live frame dimmed.
+    await rerender({ stopped: true });
+    expect(container.querySelector('[data-live-frame-stale="true"]')).toBeNull();
+    expect(container.querySelector<HTMLImageElement>('img[data-live-frame="true"]')?.className).toContain("opacity-50");
+
+    // Resuming and delivering a fresh frame (ageMs <= 3000) keeps the stale badge cleared.
+    await rerender({ stopped: false });
+    await act(async () => {
+      fake.emitPreviewFrame("t-1", {
+        type: "frame",
+        seq: 2,
+        width: 320,
+        height: 200,
+        mime: "image/jpeg",
+        data: JPEG_2,
+        ageMs: 3_000,
+      });
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-live-frame-stale="true"]')).toBeNull();
+
+    // Another stale frame -> immediately badged, then hiding the document clears the badge and unsubscribes.
+    await act(async () => {
+      fake.emitPreviewFrame("t-1", {
+        type: "frame",
+        seq: 3,
+        width: 320,
+        height: 200,
+        mime: "image/jpeg",
+        data: JPEG_1,
+        ageMs: 4_500,
+      });
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-live-frame-stale="true"]')?.textContent).toContain("Picture not updating");
+
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-live-frame-stale="true"]')).toBeNull();
+    expect(fake.getPreviewFrameSubscriptions()).toHaveLength(0);
+  });
+
+  it("never leaks fallback card.image or dimmed last live frame when private is followed by stopped or hidden", async () => {
+    const { fake, container, rerender } = await mountWithFakeHost();
+    await act(async () => {
+      fake.emitPreviewFrame("t-1", {
+        type: "frame",
+        seq: 1,
+        width: 320,
+        height: 200,
+        mime: "image/jpeg",
+        data: JPEG_1,
+        ageMs: 10,
+      });
+      await flushMicrotasks();
+    });
+    expect(container.querySelector<HTMLImageElement>('img[data-live-frame="true"]')?.getAttribute("src")).toBe(
+      `data:image/jpeg;base64,${JPEG_1}`,
+    );
+
+    // Private lock wipes live frame and suppresses fallback card.image immediately.
+    await act(async () => {
+      fake.emitPreviewFrame("t-1", { type: "unavailable", reason: "private" });
+      await flushMicrotasks();
+    });
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.textContent).toContain("Private");
+
+    // Transitioning to stopped (both via host-wide stopped prop and card.status === "stopped") must STILL render zero images.
+    await rerender({ stopped: true });
+    expect(fake.getPreviewFrameSubscriptions()).toHaveLength(0);
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.textContent).toContain("Private");
+
+    await rerender({ cards: [{ ...baseCard, status: "stopped" }], stopped: false });
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.textContent).toContain("Private");
+
+    // Returning to active + hidden document before any non-private frame also never leaks card.image.
+    await rerender({ cards: [baseCard], stopped: false });
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await flushMicrotasks();
+    });
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.textContent).toContain("Private");
+
+    // A fresh non-private frame after foregrounding lifts the private lock.
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await flushMicrotasks();
+    });
+    await act(async () => {
+      fake.emitPreviewFrame("t-1", {
+        type: "frame",
+        seq: 2,
+        width: 320,
+        height: 200,
+        mime: "image/jpeg",
+        data: JPEG_2,
+        ageMs: 5,
+      });
+      await flushMicrotasks();
+    });
+    expect(container.querySelector<HTMLImageElement>('img[data-live-frame="true"]')?.getAttribute("src")).toBe(
+      `data:image/jpeg;base64,${JPEG_2}`,
+    );
+  });
+
+  it("resets live event, stale timer, lastLive, and private lock cleanly when card.id changes on the same mounted PreviewSessionPicture", async () => {
+    vi.useFakeTimers();
+    const fake = new FakeHost(demoWorld(), { connect: "never", runStepMs: 5 });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+    fake.reconnect();
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const renderPicture = (card: PreviewCard, stopped = false) => {
+      root.render(
+        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null } as HostContextValue}>
+          <PreviewSessionPicture card={card} stopped={stopped} />
+        </HostProvider>,
+      );
+    };
+    cleanup = () => {
+      act(() => root.unmount());
+      client.close();
+      container.remove();
+    };
+
+    const card1: PreviewCard = { ...baseCard, id: "card-1", image: undefined };
+    // Card 2 shares the same threadId/bundleId/target (e.g. a new run of the same app) with a different card.id.
+    const card2: PreviewCard = { ...baseCard, id: "card-2", image: undefined };
+
+    await act(async () => {
+      renderPicture(card1);
+      await flushMicrotasks();
+    });
+    await act(async () => {
+      fake.emitPreviewFrame("t-1", {
+        type: "frame",
+        seq: 1,
+        width: 320,
+        height: 200,
+        mime: "image/jpeg",
+        data: JPEG_1,
+        ageMs: 10,
+      });
+      await flushMicrotasks();
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(3_000);
+      await flushMicrotasks();
+    });
+    expect(container.querySelector<HTMLImageElement>('img[data-live-frame="true"]')?.getAttribute("src")).toBe(
+      `data:image/jpeg;base64,${JPEG_1}`,
+    );
+    expect(container.querySelector('[data-live-frame-stale="true"]')).not.toBeNull();
+
+    // Switching card.id resets live frame and stale badge immediately so card-1 never flashes on card-2.
+    await act(async () => {
+      renderPicture(card2);
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('img[data-live-frame="true"]')).toBeNull();
+    expect(container.querySelector('[data-live-frame-stale="true"]')).toBeNull();
+    expect(container.textContent).toContain("No preview");
+
+    // Stopping card-2 before it receives its own frame must not show card-1's lastLive either.
+    await act(async () => {
+      renderPicture(card2, true);
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('img[data-live-frame="true"]')).toBeNull();
+  });
+
+  it("never subscribes to desktop preview frames for a browser card (kind: 'browser')", async () => {
+    const browserCard: PreviewCard = {
+      id: "browser-card-1",
+      threadId: "t-browser",
+      target: "example.test",
+      tabId: "tab-1",
+      thread: "Browse",
+      status: "working",
+      kind: "browser",
+      image: "https://example.test/tab.png",
+    };
+    const { fake, container } = await mountWithFakeHost([browserCard]);
+    expect(fake.getPreviewFrameSubscriptions()).toHaveLength(0);
+    expect(fake.received.filter((frame) => frame.type === "subscribe_preview_frames")).toHaveLength(0);
+    expect(container.querySelector("img")?.getAttribute("src")).toBe("https://example.test/tab.png");
+    expect(container.querySelector('img[data-live-frame="true"]')).toBeNull();
+  });
+
+  it("preserves the Private lock wipe across unmount and remount when the card is stopped", async () => {
+    const privateCard: PreviewCard = {
+      ...baseCard,
+      id: "card-private-remount",
+      image: "https://example.test/stale-cell.png",
+    };
+    const fake = new FakeHost(demoWorld(), { connect: "never", runStepMs: 5 });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+    fake.reconnect();
+    const container = document.createElement("div");
+    document.body.append(container);
+    let root = createRoot(container);
+    cleanup = () => {
+      act(() => root.unmount());
+      client.close();
+      container.remove();
+    };
+
+    const renderStopped = (stopped: boolean) => {
+      root.render(
+        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null } as HostContextValue}>
+          <PreviewSessionPicture card={privateCard} stopped={stopped} />
+        </HostProvider>,
+      );
+    };
+
+    await act(async () => {
+      renderStopped(false);
+      await flushMicrotasks();
+    });
+    await act(async () => {
+      fake.emitPreviewFrame("t-1", { type: "unavailable", reason: "private" });
+      await flushMicrotasks();
+    });
+    expect(container.textContent).toContain("Private");
+    expect(container.querySelector("img")).toBeNull();
+
+    // Unmount (e.g. PreviewSessionStack hides when right panel opens), then remount stopped.
+    await act(async () => {
+      root.unmount();
+      await flushMicrotasks();
+    });
+    root = createRoot(container);
+    await act(async () => {
+      renderStopped(true);
+      await flushMicrotasks();
+    });
+
+    // Stopped card does not subscribe, yet MUST NOT leak the stale fallback image after Private.
+    expect(fake.getPreviewFrameSubscriptions()).toHaveLength(0);
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.textContent).toContain("Private");
+  });
+
+  it("wipes lastLive and cached live frame on WS disconnect/teardown so stopped or reconnected card never shows pre-disconnect image", async () => {
+    const cardWithFallback: PreviewCard = {
+      ...baseCard,
+      id: "card-disconnect-wipe",
+      image: "https://example.test/pre-private-fallback.png",
+    };
+    const { fake, container, rerender } = await mountWithFakeHost([cardWithFallback]);
+
+    // Card displays a live JPEG before an undelivered Private + stalled replacement + Stop tears down the WS.
+    await act(async () => {
+      fake.emitPreviewFrame("t-1", {
+        type: "frame",
+        seq: 1,
+        width: 320,
+        height: 200,
+        mime: "image/jpeg",
+        data: JPEG_1,
+        ageMs: 5,
+      });
+      await flushMicrotasks();
+    });
+    expect(container.querySelector<HTMLImageElement>('img[data-live-frame="true"]')?.getAttribute("src")).toBe(
+      `data:image/jpeg;base64,${JPEG_1}`,
+    );
+
+    // Host aborts stalled replacement JPEG on Stop and tears down the WS before any Private frame arrives.
+    await act(async () => {
+      fake.drop();
+      await flushMicrotasks();
+    });
+    expect(container.querySelector("img")).toBeNull();
+
+    // Even after WS reconnects (before any fresh frame arrives), pre-disconnect image MUST NOT reappear.
+    await act(async () => {
+      fake.reconnect();
+      await flushMicrotasks();
+    });
+    expect(fake.getPreviewFrameSubscriptions()).toHaveLength(1);
+    expect(container.querySelector("img")).toBeNull();
+
+    // And when the card becomes stopped, it shows the stopped placeholder — NEVER the pre-disconnect JPEG or fallback.
+    await rerender({ stopped: true });
+    expect(fake.getPreviewFrameSubscriptions()).toHaveLength(0);
+    expect(container.querySelector("img")).toBeNull();
+
+    // Also cover same-tick disconnect + reconnect + stopped transition on a fresh card.
+    const batchedCard: PreviewCard = {
+      ...baseCard,
+      id: "card-disconnect-batched",
+      image: "https://example.test/pre-private-batched.png",
+    };
+    await rerender({ cards: [batchedCard], stopped: false });
+    await act(async () => {
+      fake.emitPreviewFrame("t-1", {
+        type: "frame",
+        seq: 2,
+        width: 320,
+        height: 200,
+        mime: "image/jpeg",
+        data: JPEG_2,
+        ageMs: 5,
+      });
+      await flushMicrotasks();
+    });
+    expect(container.querySelector<HTMLImageElement>('img[data-live-frame="true"]')?.getAttribute("src")).toBe(
+      `data:image/jpeg;base64,${JPEG_2}`,
+    );
+    await act(async () => {
+      fake.drop();
+      fake.reconnect();
+      await flushMicrotasks();
+    });
+    await rerender({ cards: [batchedCard], stopped: true });
+    expect(container.querySelector("img")).toBeNull();
+  });
+});

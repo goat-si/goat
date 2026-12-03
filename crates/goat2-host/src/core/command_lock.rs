@@ -78,6 +78,7 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::SubscribeAttention { .. } => "SubscribeAttention",
         crate::api::Command::SubscribeSettings { .. } => "SubscribeSettings",
         crate::api::Command::SubscribeUsage { .. } => "SubscribeUsage",
+        crate::api::Command::SubscribePreviewFrames { .. } => "SubscribePreviewFrames",
         crate::api::Command::QueryUsage { .. } => "QueryUsage",
         crate::api::Command::SubscribeProjects { .. } => "SubscribeProjects",
         crate::api::Command::SubscribeProjectClones { .. } => "SubscribeProjectClones",

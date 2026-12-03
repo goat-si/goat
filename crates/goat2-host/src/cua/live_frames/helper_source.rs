@@ -1,0 +1,508 @@
+//! Helper-backed frame capture source speaking service-mode JSON lines (`method: "frames"`) with
+//! `GOAT Computer Use.app` (`apps/desktop/native/computer-use-helper/Frames.swift` and
+//! `apps/desktop/src/cua/frameFollower.ts:24-137` @ `916b5ccc1b2`).
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use goat2_contracts::PreviewFrameNoPicture;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::{Notify, mpsc, oneshot};
+
+use super::super::driver::{HelperApp, ProcessGroup};
+use super::super::helper::{
+    HELPER_PROTOCOL_VERSION, finish_stderr_drain, helper_command, spawn_stderr_drain,
+};
+use super::{CaptureTarget, FrameCaptureSource, HelperFrameMessage, parse_no_picture_reason};
+
+/// Max helper stdout JSON line length (1 MiB, matches `helper.rs` & `main.swift`).
+const MAX_HELPER_LINE_BYTES: usize = 1 << 20;
+/// Timeout for helper startup greeting and `frames` RPC acknowledgement.
+const HELPER_RPC_TIMEOUT: Duration = Duration::from_secs(5);
+
+enum RpcReply {
+    Ok,
+    HelperError(String),
+    Closed,
+}
+
+/// Helper-backed capture source speaking service-mode JSON lines (`method: "frames"`) with
+/// `GOAT Computer Use.app` (`apps/desktop/native/computer-use-helper/Frames.swift`).
+pub struct HelperFrameSource {
+    resolve_helper:
+        Arc<dyn Fn() -> futures_util::future::BoxFuture<'static, Option<HelperApp>> + Send + Sync>,
+    session: Arc<tokio::sync::Mutex<Option<RunningHelperFrames>>>,
+    next_rpc_id: AtomicU64,
+    next_session_id: AtomicU64,
+    cancel_gen: Arc<AtomicU64>,
+    cancel_notify: Arc<Notify>,
+    supports_frames: bool,
+}
+
+struct RunningHelperFrames {
+    session_id: u64,
+    stdin: tokio::process::ChildStdin,
+    child: tokio::process::Child,
+    _group: Option<ProcessGroup>,
+    pending: Arc<Mutex<HashMap<String, oneshot::Sender<RpcReply>>>>,
+    sink: Arc<Mutex<Option<mpsc::UnboundedSender<HelperFrameMessage>>>>,
+    in_force_frames_id: Arc<Mutex<Option<u64>>>,
+    intentional_stop: Arc<AtomicBool>,
+    reader_task: tokio::task::JoinHandle<()>,
+    stderr_task: tokio::task::JoinHandle<Option<String>>,
+}
+
+async fn cleanup_failed_start(
+    stdin: Option<tokio::process::ChildStdin>,
+    mut child: tokio::process::Child,
+    stderr_task: tokio::task::JoinHandle<Option<String>>,
+) {
+    drop(stdin);
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    let _ = finish_stderr_drain(stderr_task).await;
+}
+
+impl RunningHelperFrames {
+    async fn shutdown(mut self, stop_frames_id: u64) {
+        self.intentional_stop.store(true, Ordering::Release);
+        *self.in_force_frames_id.lock().expect("in_force") = None;
+        let stop_req = json!({
+            "id": "stop",
+            "method": "frames",
+            "params": {
+                "framesId": stop_frames_id,
+                "targets": [],
+            }
+        });
+        let _ = tokio::time::timeout(Duration::from_millis(500), async {
+            let _ = self
+                .stdin
+                .write_all(format!("{stop_req}\n").as_bytes())
+                .await;
+            let _ = self.stdin.flush().await;
+        })
+        .await;
+        drop(self.stdin);
+        if tokio::time::timeout(Duration::from_secs(1), self.child.wait())
+            .await
+            .is_err()
+        {
+            let _ = self.child.kill().await;
+            let _ = self.child.wait().await;
+        }
+        self.reader_task.abort();
+        let _ = finish_stderr_drain(self.stderr_task).await;
+    }
+
+    async fn reap_after_exit(mut self) {
+        self.intentional_stop.store(true, Ordering::Release);
+        *self.in_force_frames_id.lock().expect("in_force") = None;
+        drop(self.stdin);
+        if tokio::time::timeout(Duration::from_secs(1), self.child.wait())
+            .await
+            .is_err()
+        {
+            let _ = self.child.kill().await;
+            let _ = self.child.wait().await;
+        }
+        self.reader_task.abort();
+        let _ = finish_stderr_drain(self.stderr_task).await;
+    }
+}
+
+impl HelperFrameSource {
+    /// Creates a helper frame source backed by an async resolver returning the verified `HelperApp`.
+    pub fn new<F, Fut>(resolve_helper: F) -> Self
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Option<HelperApp>> + Send + 'static,
+    {
+        Self {
+            resolve_helper: Arc::new(move || Box::pin(resolve_helper())),
+            session: Arc::new(tokio::sync::Mutex::new(None)),
+            next_rpc_id: AtomicU64::new(1),
+            next_session_id: AtomicU64::new(1),
+            cancel_gen: Arc::new(AtomicU64::new(0)),
+            cancel_notify: Arc::new(Notify::new()),
+            supports_frames: cfg!(target_os = "macos"),
+        }
+    }
+
+    #[cfg(all(test, unix))]
+    pub(super) fn with_frames_supported(mut self, supported: bool) -> Self {
+        self.supports_frames = supported;
+        self
+    }
+
+    async fn ensure_started(
+        &self,
+        guard: &mut Option<RunningHelperFrames>,
+        private_mode: bool,
+        sink: mpsc::UnboundedSender<HelperFrameMessage>,
+    ) -> Result<bool, String> {
+        if let Some(running) = guard.as_mut() {
+            if running.child.try_wait().ok().flatten().is_none() {
+                *running.sink.lock().expect("frame sink") = Some(sink);
+                return Ok(true);
+            }
+            if let Some(old) = guard.take() {
+                old.reap_after_exit().await;
+            }
+        }
+
+        let Some(app) = (self.resolve_helper)().await else {
+            return Ok(false);
+        };
+        let mut command = helper_command(&app.executable);
+        command.env(
+            "GOAT2_CUA_PRIVATE_MODE",
+            if private_mode { "1" } else { "0" },
+        );
+        let mut child = command
+            .spawn()
+            .map_err(|e| format!("helper spawn failed: {e}"))?;
+        let group = child.id().map(ProcessGroup);
+        let stderr_task = spawn_stderr_drain(child.stderr.take());
+        let Some(stdin) = child.stdin.take() else {
+            cleanup_failed_start(None, child, stderr_task).await;
+            return Err("helper stdin unavailable".into());
+        };
+        let Some(stdout) = child.stdout.take() else {
+            cleanup_failed_start(Some(stdin), child, stderr_task).await;
+            return Err("helper stdout unavailable".into());
+        };
+
+        let mut lines = BufReader::new(stdout).lines();
+        let hello_line = match tokio::time::timeout(HELPER_RPC_TIMEOUT, lines.next_line()).await {
+            Ok(Ok(Some(line))) => line,
+            Ok(Ok(None)) | Ok(Err(_)) => {
+                cleanup_failed_start(Some(stdin), child, stderr_task).await;
+                return Err("helper exited before hello".into());
+            }
+            Err(_) => {
+                cleanup_failed_start(Some(stdin), child, stderr_task).await;
+                return Err("helper hello timed out".into());
+            }
+        };
+        if hello_line.len() > MAX_HELPER_LINE_BYTES {
+            cleanup_failed_start(Some(stdin), child, stderr_task).await;
+            return Err("helper hello exceeded limit".into());
+        }
+        let Ok(hello) = serde_json::from_str::<Value>(&hello_line) else {
+            cleanup_failed_start(Some(stdin), child, stderr_task).await;
+            return Err("invalid helper hello JSON".into());
+        };
+        if hello.get("type").and_then(Value::as_str) != Some("hello")
+            || hello.get("protocol").and_then(Value::as_u64) != Some(HELPER_PROTOCOL_VERSION)
+            || hello.get("bundleId").and_then(Value::as_str) != Some(app.bundle_id.as_str())
+        {
+            cleanup_failed_start(Some(stdin), child, stderr_task).await;
+            return Err("unexpected helper greeting".into());
+        }
+        // Require `framesPrivacy` alongside `frames`: older helpers (e.g. pinned v1 shared helper)
+        // advertise `frames` without live title privacy checks, `privateMode` RPC support, or
+        // case-insensitive bundle checks and must never receive capture targets.
+        let can_frame = hello
+            .get("features")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| {
+                arr.iter().any(|v| v.as_str() == Some("frames"))
+                    && arr.iter().any(|v| v.as_str() == Some("framesPrivacy"))
+            });
+
+        if !can_frame {
+            // An older helper generation without `frames`: close cleanly without sending an
+            // unsupported RPC (v1 `frameFollower.ts:91-94`).
+            drop(stdin);
+            if tokio::time::timeout(Duration::from_secs(1), child.wait())
+                .await
+                .is_err()
+            {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+            }
+            let _ = finish_stderr_drain(stderr_task).await;
+            return Ok(false);
+        }
+
+        let session_id = self.next_session_id.fetch_add(1, Ordering::Relaxed);
+        let pending: Arc<Mutex<HashMap<String, oneshot::Sender<RpcReply>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let sink_slot: Arc<Mutex<Option<mpsc::UnboundedSender<HelperFrameMessage>>>> =
+            Arc::new(Mutex::new(Some(sink)));
+        let in_force_frames_id: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
+        let intentional_stop = Arc::new(AtomicBool::new(false));
+
+        let reader_pending = pending.clone();
+        let reader_sink = sink_slot.clone();
+        let reader_in_force = in_force_frames_id.clone();
+        let reader_stop = intentional_stop.clone();
+        let reader_session = self.session.clone();
+        let reader_task = tokio::spawn(async move {
+            while let Ok(Some(line)) = lines.next_line().await {
+                if line.len() > MAX_HELPER_LINE_BYTES {
+                    continue;
+                }
+                let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                if let Some(id) = value.get("id").and_then(Value::as_str) {
+                    if let Some(tx) = reader_pending.lock().expect("pending").remove(id) {
+                        if let Some(err) = value.get("error") {
+                            let msg = err
+                                .get("message")
+                                .and_then(Value::as_str)
+                                .unwrap_or("helper error")
+                                .to_owned();
+                            let _ = tx.send(RpcReply::HelperError(msg));
+                        } else {
+                            let _ = tx.send(RpcReply::Ok);
+                        }
+                    }
+                    continue;
+                }
+                let Some(event) = parse_helper_frame_event(&value) else {
+                    continue;
+                };
+                // Immediately drop frames from superseded or stopped requests
+                // (v1 `frameFollower.ts:62-63, 113-114`).
+                if *reader_in_force.lock().expect("in_force") != Some(event.frames_id()) {
+                    continue;
+                }
+                if let Some(tx) = reader_sink.lock().expect("sink").as_ref() {
+                    let _ = tx.send(event);
+                }
+            }
+            for (_, tx) in reader_pending.lock().expect("pending").drain() {
+                let _ = tx.send(RpcReply::Closed);
+            }
+            if !reader_stop.load(Ordering::Acquire) {
+                let exited_frames_id = reader_in_force.lock().expect("in_force").take();
+                if let Some(frames_id) = exited_frames_id
+                    && let Some(tx) = reader_sink.lock().expect("sink").as_ref()
+                {
+                    let _ = tx.send(HelperFrameMessage::SourceExited { frames_id });
+                }
+                tokio::spawn(async move {
+                    let dead = {
+                        let mut guard = reader_session.lock().await;
+                        if guard.as_ref().is_some_and(|r| r.session_id == session_id) {
+                            guard.take()
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(dead) = dead {
+                        dead.reap_after_exit().await;
+                    }
+                });
+            }
+        });
+
+        *guard = Some(RunningHelperFrames {
+            session_id,
+            stdin,
+            child,
+            _group: group,
+            pending,
+            sink: sink_slot,
+            in_force_frames_id,
+            intentional_stop,
+            reader_task,
+            stderr_task,
+        });
+        Ok(true)
+    }
+}
+
+/// Parses one unsolicited stdout event line from `Frames.swift` (`frame` or `frameUnavailable`).
+pub fn parse_helper_frame_event(value: &Value) -> Option<HelperFrameMessage> {
+    let kind = value.get("type").and_then(Value::as_str)?;
+    let frames_id = value.get("framesId").and_then(Value::as_u64)?;
+    let key = value.get("key").and_then(Value::as_str)?.to_owned();
+    if key.is_empty() {
+        return None;
+    }
+    match kind {
+        "frame" => {
+            let width = u32::try_from(value.get("width").and_then(Value::as_u64)?).ok()?;
+            let height = u32::try_from(value.get("height").and_then(Value::as_u64)?).ok()?;
+            let data = value.get("data").and_then(Value::as_str)?.to_owned();
+            let captured_at = value.get("capturedAt").and_then(Value::as_u64);
+            Some(HelperFrameMessage::Frame {
+                frames_id,
+                key,
+                width,
+                height,
+                data,
+                captured_at,
+            })
+        }
+        "frameUnavailable" => {
+            let reason = parse_no_picture_reason(value.get("reason").and_then(Value::as_str)?);
+            Some(HelperFrameMessage::Unavailable {
+                frames_id,
+                key,
+                reason,
+            })
+        }
+        _ => None,
+    }
+}
+
+async fn wait_cancelled(generation: &AtomicU64, notify: &Notify, expected: u64) {
+    loop {
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if generation.load(Ordering::Acquire) != expected {
+            return;
+        }
+        notified.await;
+    }
+}
+
+#[async_trait]
+impl FrameCaptureSource for HelperFrameSource {
+    fn supports_frames(&self) -> bool {
+        self.supports_frames
+    }
+
+    fn cancel_pending(&self) {
+        self.cancel_gen.fetch_add(1, Ordering::AcqRel);
+        self.cancel_notify.notify_waiters();
+    }
+
+    async fn set_targets(
+        &self,
+        frames_id: u64,
+        targets: Vec<CaptureTarget>,
+        private_mode: bool,
+        sink: mpsc::UnboundedSender<HelperFrameMessage>,
+    ) -> Result<(), String> {
+        let my_cancel_gen = self.cancel_gen.load(Ordering::Acquire);
+        let mut guard = self.session.lock().await;
+        if targets.is_empty() {
+            if let Some(running) = guard.take() {
+                running.shutdown(frames_id).await;
+            }
+            return Ok(());
+        }
+        // Supersede any prior request immediately so its in-flight frames drop before the new write.
+        if let Some(running) = guard.as_ref() {
+            *running.in_force_frames_id.lock().expect("in_force") = None;
+        }
+        let can_frame = self
+            .ensure_started(&mut guard, private_mode, sink.clone())
+            .await?;
+        if !can_frame {
+            for target in &targets {
+                let _ = sink.send(HelperFrameMessage::Unavailable {
+                    frames_id,
+                    key: target.key.clone(),
+                    reason: PreviewFrameNoPicture::Unsupported,
+                });
+            }
+            return Ok(());
+        }
+        let (write_result, rpc_id, ack_rx, in_force, pending) = {
+            let running = guard
+                .as_mut()
+                .ok_or_else(|| "helper frames session missing".to_owned())?;
+            let in_force = running.in_force_frames_id.clone();
+            let pending = running.pending.clone();
+            *in_force.lock().expect("in_force") = Some(frames_id);
+            let rpc_id = format!("f-{}", self.next_rpc_id.fetch_add(1, Ordering::Relaxed));
+            let (ack_tx, ack_rx) = oneshot::channel();
+            pending
+                .lock()
+                .expect("pending")
+                .insert(rpc_id.clone(), ack_tx);
+            let req = json!({
+                "id": rpc_id,
+                "method": "frames",
+                "params": {
+                    "framesId": frames_id,
+                    "privateMode": private_mode,
+                    "targets": targets,
+                }
+            });
+            let payload = format!("{req}\n");
+            let write_fut = async {
+                running
+                    .stdin
+                    .write_all(payload.as_bytes())
+                    .await
+                    .map_err(|e| format!("helper stdin write failed: {e}"))?;
+                running
+                    .stdin
+                    .flush()
+                    .await
+                    .map_err(|e| format!("helper stdin flush failed: {e}"))
+            };
+            let write_result = tokio::select! {
+                biased;
+                _ = wait_cancelled(&self.cancel_gen, &self.cancel_notify, my_cancel_gen) => {
+                    Err("helper frames write superseded".to_owned())
+                }
+                res = tokio::time::timeout(HELPER_RPC_TIMEOUT, write_fut) => {
+                    match res {
+                        Ok(inner) => inner,
+                        Err(_) => Err("helper stdin write timed out".to_owned()),
+                    }
+                }
+            };
+            (write_result, rpc_id, ack_rx, in_force, pending)
+        };
+        if let Err(err) = write_result {
+            if let Some(old) = guard.take() {
+                old.reap_after_exit().await;
+            }
+            return Err(err);
+        }
+        tokio::select! {
+            biased;
+            _ = wait_cancelled(&self.cancel_gen, &self.cancel_notify, my_cancel_gen) => {
+                // Request superseded while waiting for helper ack: drop pending waiter and clear
+                // in_force immediately without tearing down the clean pipe so the replacement or
+                // stop request runs without waiting for HELPER_RPC_TIMEOUT.
+                pending.lock().expect("pending").remove(&rpc_id);
+                *in_force.lock().expect("in_force") = None;
+                Err("helper frames request superseded".into())
+            }
+            res = tokio::time::timeout(HELPER_RPC_TIMEOUT, ack_rx) => {
+                match res {
+                    Ok(Ok(RpcReply::Ok)) => Ok(()),
+                    Ok(Ok(RpcReply::HelperError(err))) => {
+                        *in_force.lock().expect("in_force") = None;
+                        Err(err)
+                    }
+                    Ok(Ok(RpcReply::Closed)) => {
+                        if let Some(old) = guard.take() {
+                            old.reap_after_exit().await;
+                        }
+                        Err("helper stdout closed".into())
+                    }
+                    Ok(Err(_)) | Err(_) => {
+                        if let Some(old) = guard.take() {
+                            old.shutdown(0).await;
+                        }
+                        Err("helper frames request did not finish".into())
+                    }
+                }
+            }
+        }
+    }
+
+    async fn stop(&self) {
+        let mut guard = self.session.lock().await;
+        if let Some(running) = guard.take() {
+            running.shutdown(0).await;
+        }
+    }
+}

@@ -3519,6 +3519,51 @@
       "type": "object"
     },
     {
+      "description": "Subscribe to live desktop computer-use preview frames for a thread's active window\n(port of v1 `DesktopFrames.ts` @ `916b5ccc1b2`). Captures only while subscribed and while\nthe thread's computer-use window gate is open; unsubscribing stops capture.",
+      "properties": {
+        "bundleId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "frameIntervalMs": {
+          "format": "uint32",
+          "maximum": 60000,
+          "minimum": 500,
+          "type": "integer"
+        },
+        "maxWidth": {
+          "format": "uint32",
+          "maximum": 480,
+          "minimum": 16,
+          "type": "integer"
+        },
+        "subId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "target": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "subscribe_preview_frames",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    {
       "description": "One-shot read of the multi-window usage ledger snapshot. Answered by `command_result` with\n`value.usageLedger` (never deduped or stored).",
       "properties": {
         "refresh": {

@@ -1,0 +1,1595 @@
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use tokio::sync::Notify;
+
+use super::fake_source::FAKE_JPEG_A;
+use super::*;
+
+fn valid_jpeg_b64() -> String {
+    base64::engine::general_purpose::STANDARD.encode(FAKE_JPEG_A)
+}
+
+fn sample_target() -> LiveTargetInfo {
+    LiveTargetInfo {
+        thread_id: ThreadId::new("t1"),
+        pid: 500,
+        window_id: 77,
+        app_id: "com.apple.Notes".into(),
+        bundle_id: Some("com.apple.Notes".into()),
+        app_name: Some("Notes".into()),
+        window_title: Some("Draft".into()),
+        updated_at_ms: 1000,
+    }
+}
+
+fn open_snapshot() -> LiveControlSnapshot {
+    LiveControlSnapshot {
+        enabled: true,
+        frames_supported: true,
+        emergency_stopped: false,
+        session_locked: false,
+        paused: false,
+        secure_input_active: false,
+        private_mode_enabled: true,
+        approved_apps: Some(vec!["com.apple.Notes".into()]),
+        target: Some(sample_target()),
+        run_active: true,
+    }
+}
+
+fn sample_watch(max_width: Option<u32>, interval_ms: Option<u32>) -> PreviewFrameWatch {
+    PreviewFrameWatch {
+        thread_id: ThreadId::new("t1"),
+        bundle_id: Some("com.apple.Notes".into()),
+        target: Some("Notes".into()),
+        ask: ViewerAsk::clamped(max_width, interval_ms),
+    }
+}
+
+#[test]
+fn frame_gate_enforces_stop_pause_privacy_mask_and_approval_rules() {
+    let mask = DisplayMaskPolicy::default_security(true);
+    let base = open_snapshot();
+    assert!(matches!(
+        frame_gate(&base, &mask),
+        FrameGate::Open {
+            pid: 500,
+            window_id: 77,
+            ..
+        }
+    ));
+
+    let mut stopped = base.clone();
+    stopped.run_active = false;
+    assert_eq!(
+        frame_gate(&stopped, &mask),
+        FrameGate::Closed(PreviewFrameNoPicture::Stopped)
+    );
+
+    let mut paused = base.clone();
+    paused.emergency_stopped = true;
+    assert_eq!(
+        frame_gate(&paused, &mask),
+        FrameGate::Closed(PreviewFrameNoPicture::Paused)
+    );
+
+    let mut locked = base.clone();
+    locked.session_locked = true;
+    assert_eq!(
+        frame_gate(&locked, &mask),
+        FrameGate::Closed(PreviewFrameNoPicture::Paused)
+    );
+
+    let mut secure = base.clone();
+    secure.secure_input_active = true;
+    assert_eq!(
+        frame_gate(&secure, &mask),
+        FrameGate::Closed(PreviewFrameNoPicture::Private)
+    );
+
+    let mut incognito = base.clone();
+    incognito.target.as_mut().unwrap().window_title = Some("Safari - Private Browsing".into());
+    assert_eq!(
+        frame_gate(&incognito, &mask),
+        FrameGate::Closed(PreviewFrameNoPicture::Private)
+    );
+
+    // Password manager / GOAT own bundle excluded by DisplayMaskPolicy even if approved_apps is None.
+    let mut excluded = base.clone();
+    excluded.approved_apps = None;
+    excluded.target.as_mut().unwrap().bundle_id = Some("com.1password.1password".into());
+    assert_eq!(
+        frame_gate(&excluded, &mask),
+        FrameGate::Closed(PreviewFrameNoPicture::AppNotApproved)
+    );
+
+    let mut unapproved = base.clone();
+    unapproved.approved_apps = Some(vec!["com.apple.Calculator".into()]);
+    assert_eq!(
+        frame_gate(&unapproved, &mask),
+        FrameGate::Closed(PreviewFrameNoPicture::AppNotApproved)
+    );
+
+    let mut unknown = base.clone();
+    unknown.target = None;
+    assert_eq!(
+        frame_gate(&unknown, &mask),
+        FrameGate::Closed(PreviewFrameNoPicture::WindowUnknown)
+    );
+}
+
+#[test]
+fn plan_frames_coalesces_viewers_and_clamps_limits() {
+    let mut gates = BTreeMap::new();
+    gates.insert(
+        "k1".into(),
+        FrameGate::Open {
+            pid: 10,
+            window_id: 20,
+            bundle_id: Some("com.apple.Notes".into()),
+            window_title: None,
+            apps: Some(vec!["com.apple.Notes".into()]),
+        },
+    );
+    gates.insert(
+        "k2".into(),
+        FrameGate::Closed(PreviewFrameNoPicture::Paused),
+    );
+
+    let mut asks = BTreeMap::new();
+    asks.insert(
+        "k1".into(),
+        vec![
+            ViewerAsk {
+                max_width: 240,
+                interval_ms: 1000,
+            },
+            ViewerAsk {
+                max_width: 900,
+                interval_ms: 100,
+            },
+        ],
+    );
+    asks.insert(
+        "k2".into(),
+        vec![ViewerAsk {
+            max_width: 320,
+            interval_ms: 500,
+        }],
+    );
+
+    let plan = plan_frames(&gates, &asks);
+    assert_eq!(plan.len(), 1);
+    assert_eq!(plan[0].key, "k1");
+    assert_eq!(plan[0].max_width, 480);
+    assert_eq!(plan[0].interval_ms, 500);
+}
+
+#[test]
+fn admit_frame_rejects_stale_id_changed_gate_invalid_jpeg_and_oversized_payload() {
+    let target = CaptureTarget {
+        key: "k1".into(),
+        pid: 500,
+        window_id: 77,
+        apps: Some(vec!["com.apple.Notes".into()]),
+        max_width: 480,
+        interval_ms: 500,
+    };
+    let gate = FrameGate::Open {
+        pid: 500,
+        window_id: 77,
+        bundle_id: Some("com.apple.Notes".into()),
+        window_title: None,
+        apps: Some(vec!["com.apple.Notes".into()]),
+    };
+    let valid = HelperFrameMessage::Frame {
+        frames_id: 2,
+        key: "k1".into(),
+        width: 320,
+        height: 200,
+        data: valid_jpeg_b64(),
+        captured_at: Some(9_950),
+    };
+    // Stale frames_id dropped.
+    assert_eq!(
+        admit_frame(
+            &valid,
+            3,
+            std::slice::from_ref(&target),
+            Some(&gate),
+            10_000
+        ),
+        None
+    );
+    // SourceExited never produces a frame event via admit_frame.
+    assert_eq!(
+        admit_frame(
+            &HelperFrameMessage::SourceExited { frames_id: 2 },
+            2,
+            std::slice::from_ref(&target),
+            Some(&gate),
+            10_000,
+        ),
+        None
+    );
+    // Valid admitted with age_ms.
+    let ok = admit_frame(
+        &valid,
+        2,
+        std::slice::from_ref(&target),
+        Some(&gate),
+        10_000,
+    )
+    .expect("admitted");
+    assert!(matches!(
+        ok,
+        PreviewFrameEvent::Frame {
+            width: 320,
+            height: 200,
+            captured_at: Some(9_950),
+            age_ms: Some(50),
+            ..
+        }
+    ));
+    // Clock stepped back (captured_at > now_ms) -> treated as unstamped (v1 DesktopFrames.ts:200-204).
+    let future_ts = HelperFrameMessage::Frame {
+        frames_id: 2,
+        key: "k1".into(),
+        width: 320,
+        height: 200,
+        data: valid_jpeg_b64(),
+        captured_at: Some(10_500),
+    };
+    assert!(matches!(
+        admit_frame(
+            &future_ts,
+            2,
+            std::slice::from_ref(&target),
+            Some(&gate),
+            10_000
+        ),
+        Some(PreviewFrameEvent::Frame {
+            captured_at: Some(10_000),
+            age_ms: None,
+            ..
+        })
+    ));
+    // Non-JPEG data rejected as CaptureFailed.
+    let non_jpeg = HelperFrameMessage::Frame {
+        frames_id: 2,
+        key: "k1".into(),
+        width: 320,
+        height: 200,
+        data: base64::engine::general_purpose::STANDARD.encode(b"not-a-jpeg"),
+        captured_at: Some(9_950),
+    };
+    assert_eq!(
+        admit_frame(
+            &non_jpeg,
+            2,
+            std::slice::from_ref(&target),
+            Some(&gate),
+            10_000
+        ),
+        Some(PreviewFrameEvent::Unavailable {
+            reason: PreviewFrameNoPicture::CaptureFailed,
+        })
+    );
+    // Oversized JPEG payload (> 256 KiB) rejected as CaptureFailed.
+    let mut oversized_raw = vec![0xFF, 0xD8];
+    oversized_raw.resize(limits::PREVIEW_FRAME_MAX_BYTES + 1, 0);
+    let oversized = HelperFrameMessage::Frame {
+        frames_id: 2,
+        key: "k1".into(),
+        width: 320,
+        height: 200,
+        data: base64::engine::general_purpose::STANDARD.encode(&oversized_raw),
+        captured_at: Some(9_950),
+    };
+    assert_eq!(
+        admit_frame(
+            &oversized,
+            2,
+            std::slice::from_ref(&target),
+            Some(&gate),
+            10_000
+        ),
+        Some(PreviewFrameEvent::Unavailable {
+            reason: PreviewFrameNoPicture::CaptureFailed,
+        })
+    );
+    // Width over target max_width rejected.
+    let too_wide = HelperFrameMessage::Frame {
+        frames_id: 2,
+        key: "k1".into(),
+        width: 481,
+        height: 300,
+        data: valid_jpeg_b64(),
+        captured_at: Some(9_950),
+    };
+    assert_eq!(
+        admit_frame(
+            &too_wide,
+            2,
+            std::slice::from_ref(&target),
+            Some(&gate),
+            10_000
+        ),
+        Some(PreviewFrameEvent::Unavailable {
+            reason: PreviewFrameNoPicture::CaptureFailed,
+        })
+    );
+    // Height over schema cap rejected.
+    let too_tall = HelperFrameMessage::Frame {
+        frames_id: 2,
+        key: "k1".into(),
+        width: 320,
+        height: PREVIEW_FRAME_MAX_HEIGHT + 1,
+        data: valid_jpeg_b64(),
+        captured_at: Some(9_950),
+    };
+    assert_eq!(
+        admit_frame(
+            &too_tall,
+            2,
+            std::slice::from_ref(&target),
+            Some(&gate),
+            10_000
+        ),
+        Some(PreviewFrameEvent::Unavailable {
+            reason: PreviewFrameNoPicture::CaptureFailed,
+        })
+    );
+    // Narrowed gate drops in-flight frame.
+    let narrowed = FrameGate::Open {
+        pid: 500,
+        window_id: 77,
+        bundle_id: Some("com.apple.Notes".into()),
+        window_title: None,
+        apps: Some(vec![]),
+    };
+    assert_eq!(
+        admit_frame(&valid, 2, &[target], Some(&narrowed), 10_000),
+        None
+    );
+    // Duplicate entries in one app list do not fool same_apps against a wider target list.
+    assert!(!same_apps(
+        Some(&["com.apple.Notes".into(), "com.apple.Notes".into()]),
+        Some(&["com.apple.Notes".into(), "com.apple.TextEdit".into()]),
+    ));
+}
+
+#[test]
+fn pace_enforces_minimum_interval_with_jitter_carry() {
+    let first = pace(1_000, None, 500).expect("first");
+    assert_eq!(first, 1_500);
+    // Too soon -> dropped.
+    assert_eq!(pace(1_499, Some(first), 500), None);
+    // Slightly late -> preserves cadence without halving fps.
+    assert_eq!(pace(1_600, Some(first), 500), Some(2_000));
+    // Very late -> clamps carry to half an interval.
+    assert_eq!(pace(3_000, Some(first), 500), Some(3_250));
+}
+
+struct MockProvider {
+    snap: Mutex<LiveControlSnapshot>,
+    signal: Arc<LiveStateSignal>,
+}
+
+#[async_trait]
+impl LiveControlProvider for MockProvider {
+    async fn snapshot(&self, _watch: &PreviewFrameWatch) -> LiveControlSnapshot {
+        self.snap.lock().expect("mock snap").clone()
+    }
+    fn state_signal(&self) -> Arc<LiveStateSignal> {
+        self.signal.clone()
+    }
+}
+
+struct MockSource {
+    calls: Mutex<Vec<(u64, Vec<CaptureTarget>)>>,
+    sink: Mutex<Option<mpsc::UnboundedSender<HelperFrameMessage>>>,
+    fail_next_calls: AtomicU64,
+    stops: AtomicU64,
+    notify_call: Notify,
+}
+
+impl MockSource {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            calls: Mutex::new(Vec::new()),
+            sink: Mutex::new(None),
+            fail_next_calls: AtomicU64::new(0),
+            stops: AtomicU64::new(0),
+            notify_call: Notify::new(),
+        })
+    }
+
+    fn emit(&self, msg: HelperFrameMessage) {
+        if let Some(tx) = self.sink.lock().expect("sink").as_ref() {
+            let _ = tx.send(msg);
+        }
+    }
+
+    async fn wait_calls(&self, count: usize) -> (u64, Vec<CaptureTarget>) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let notified = self.notify_call.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if let Some(last) = self.calls.lock().expect("calls").get(count - 1).cloned() {
+                    return last;
+                }
+                notified.await;
+            }
+        })
+        .await
+        .expect("timed out waiting for set_targets")
+    }
+}
+
+#[async_trait]
+impl FrameCaptureSource for MockSource {
+    fn supports_frames(&self) -> bool {
+        true
+    }
+    async fn set_targets(
+        &self,
+        frames_id: u64,
+        targets: Vec<CaptureTarget>,
+        _private_mode: bool,
+        sink: mpsc::UnboundedSender<HelperFrameMessage>,
+    ) -> Result<(), String> {
+        *self.sink.lock().expect("sink") = Some(sink);
+        self.calls.lock().expect("calls").push((frames_id, targets));
+        self.notify_call.notify_waiters();
+        let prev = self
+            .fail_next_calls
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_sub(1));
+        if prev.is_ok() {
+            return Err("transient mock error".into());
+        }
+        Ok(())
+    }
+    async fn stop(&self) {
+        self.stops.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[tokio::test]
+async fn hub_delivers_live_frames_masks_private_and_stops_on_unsubscribe() {
+    let signal = LiveStateSignal::new();
+    let provider = Arc::new(MockProvider {
+        snap: Mutex::new(open_snapshot()),
+        signal: signal.clone(),
+    });
+    let source = MockSource::new();
+    let hub = LiveFramesHub::new(provider.clone(), source.clone());
+
+    let mut sub = hub.subscribe(sample_watch(Some(480), Some(500)));
+    let (frames_id, targets) = source.wait_calls(1).await;
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].pid, 500);
+    assert_eq!(targets[0].window_id, 77);
+
+    // Emit frame -> viewer receives seq 1.
+    source.emit(HelperFrameMessage::Frame {
+        frames_id,
+        key: targets[0].key.clone(),
+        width: 320,
+        height: 200,
+        data: valid_jpeg_b64(),
+        captured_at: Some(wall_ms()),
+    });
+    let ev = tokio::time::timeout(Duration::from_secs(2), sub.next())
+        .await
+        .expect("frame timeout")
+        .expect("frame event");
+    assert!(matches!(
+        ev,
+        PreviewFrameEvent::Frame {
+            seq: 1,
+            width: 320,
+            ..
+        }
+    ));
+
+    // Flip to private (secure input) -> hub sends targets: [] and Unavailable(Private).
+    provider.snap.lock().expect("snap").secure_input_active = true;
+    signal.bump();
+    let (_, cleared) = source.wait_calls(2).await;
+    assert!(cleared.is_empty());
+    let ev = tokio::time::timeout(Duration::from_secs(2), sub.next())
+        .await
+        .expect("private timeout")
+        .expect("private event");
+    assert_eq!(
+        ev,
+        PreviewFrameEvent::Unavailable {
+            reason: PreviewFrameNoPicture::Private,
+        }
+    );
+
+    // Reopen -> deliver a fresh non-private frame (clears sticky Private), verify
+    // screenRecordingNotGranted passthrough, then unsubscribe stops capture.
+    provider.snap.lock().expect("snap").secure_input_active = false;
+    signal.bump();
+    let (frames_id_2, reopened) = source.wait_calls(3).await;
+    assert_eq!(reopened.len(), 1);
+    source.emit(HelperFrameMessage::Frame {
+        frames_id: frames_id_2,
+        key: reopened[0].key.clone(),
+        width: 320,
+        height: 200,
+        data: valid_jpeg_b64(),
+        captured_at: Some(wall_ms()),
+    });
+    let ev = tokio::time::timeout(Duration::from_secs(2), sub.next())
+        .await
+        .expect("reopened frame timeout")
+        .expect("reopened frame event");
+    assert!(matches!(ev, PreviewFrameEvent::Frame { seq: 2, .. }));
+    source.emit(HelperFrameMessage::Unavailable {
+        frames_id: frames_id_2,
+        key: reopened[0].key.clone(),
+        reason: PreviewFrameNoPicture::ScreenRecordingNotGranted,
+    });
+    let ev = tokio::time::timeout(Duration::from_secs(2), sub.next())
+        .await
+        .expect("grant timeout")
+        .expect("grant event");
+    assert_eq!(
+        ev,
+        PreviewFrameEvent::Unavailable {
+            reason: PreviewFrameNoPicture::ScreenRecordingNotGranted,
+        }
+    );
+
+    drop(sub);
+    let (_, stopped_targets) = source.wait_calls(4).await;
+    assert!(stopped_targets.is_empty());
+    assert!(source.stops.load(Ordering::SeqCst) >= 1);
+}
+
+#[tokio::test]
+async fn hub_coalesces_multiple_viewers_max_width_and_min_interval() {
+    let signal = LiveStateSignal::new();
+    let provider = Arc::new(MockProvider {
+        snap: Mutex::new(open_snapshot()),
+        signal,
+    });
+    let source = MockSource::new();
+    let hub = LiveFramesHub::new(provider, source.clone());
+
+    let mut sub_a = hub.subscribe(sample_watch(Some(240), Some(1_000)));
+    let (_, t1) = source.wait_calls(1).await;
+    assert_eq!(t1.len(), 1);
+    assert_eq!(t1[0].max_width, 240);
+    assert_eq!(t1[0].interval_ms, 1_000);
+
+    // Second viewer asks for wider + faster -> coalesces to max(max_width), min(interval_ms).
+    let mut sub_b = hub.subscribe(sample_watch(Some(420), Some(600)));
+    let (_, t2) = source.wait_calls(2).await;
+    assert_eq!(t2.len(), 1);
+    assert_eq!(t2[0].max_width, 420);
+    assert_eq!(t2[0].interval_ms, 600);
+
+    // Third viewer asks beyond limits -> clamped to 480px / 500ms.
+    let mut sub_c = hub.subscribe(sample_watch(Some(999), Some(100)));
+    let (frames_id_3, t3) = source.wait_calls(3).await;
+    assert_eq!(t3.len(), 1);
+    assert_eq!(t3[0].max_width, 480);
+    assert_eq!(t3[0].interval_ms, 500);
+
+    // One helper frame fans out to all three viewers.
+    source.emit(HelperFrameMessage::Frame {
+        frames_id: frames_id_3,
+        key: t3[0].key.clone(),
+        width: 480,
+        height: 270,
+        data: valid_jpeg_b64(),
+        captured_at: Some(wall_ms()),
+    });
+    for sub in [&mut sub_a, &mut sub_b, &mut sub_c] {
+        let ev = tokio::time::timeout(Duration::from_secs(2), sub.next())
+            .await
+            .expect("coalesced frame timeout")
+            .expect("coalesced frame event");
+        assert!(matches!(
+            ev,
+            PreviewFrameEvent::Frame {
+                seq: 1,
+                width: 480,
+                ..
+            }
+        ));
+    }
+
+    // Dropping wider/faster viewers narrows target back down to viewer A's ask.
+    drop(sub_c);
+    drop(sub_b);
+    let (_, t_final) = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let notified = source.notify_call.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if let Some(last) = source.calls.lock().expect("calls").last().cloned()
+                && last.1.len() == 1
+                && last.1[0].max_width == 240
+                && last.1[0].interval_ms == 1_000
+            {
+                return last;
+            }
+            notified.await;
+        }
+    })
+    .await
+    .expect("timed out waiting for viewer ask rollback");
+    assert_eq!(t_final[0].max_width, 240);
+    assert_eq!(t_final[0].interval_ms, 1_000);
+}
+
+#[tokio::test]
+async fn hub_drops_in_flight_frame_when_approved_apps_narrowed() {
+    let signal = LiveStateSignal::new();
+    let mut snap = open_snapshot();
+    snap.approved_apps = Some(vec!["com.apple.Notes".into(), "com.apple.TextEdit".into()]);
+    let provider = Arc::new(MockProvider {
+        snap: Mutex::new(snap),
+        signal,
+    });
+    let source = MockSource::new();
+    let hub = LiveFramesHub::new(provider.clone(), source.clone());
+
+    let mut sub = hub.subscribe(sample_watch(Some(480), Some(500)));
+    let (frames_id_1, t1) = source.wait_calls(1).await;
+    assert_eq!(
+        t1[0].apps.as_deref(),
+        Some(
+            &[
+                "com.apple.Notes".to_owned(),
+                "com.apple.TextEdit".to_owned()
+            ][..]
+        )
+    );
+
+    // Narrow approved_apps without waiting for reconcile, then emit an in-flight frame captured
+    // under the wider set: hub must drop it and immediately reconcile with narrowed apps.
+    provider.snap.lock().expect("snap").approved_apps = Some(vec!["com.apple.Notes".into()]);
+    source.emit(HelperFrameMessage::Frame {
+        frames_id: frames_id_1,
+        key: t1[0].key.clone(),
+        width: 320,
+        height: 200,
+        data: valid_jpeg_b64(),
+        captured_at: Some(wall_ms()),
+    });
+
+    let (frames_id_2, t2) = source.wait_calls(2).await;
+    assert!(frames_id_2 > frames_id_1);
+    assert_eq!(t2.len(), 1);
+    assert_eq!(
+        t2[0].apps.as_deref(),
+        Some(&["com.apple.Notes".to_owned()][..])
+    );
+
+    // Emit a fresh frame under the narrowed frames_id (width 200): viewer receives seq 1 width 200,
+    // proving the in-flight width 320 frame from frames_id_1 was dropped.
+    source.emit(HelperFrameMessage::Frame {
+        frames_id: frames_id_2,
+        key: t2[0].key.clone(),
+        width: 200,
+        height: 150,
+        data: valid_jpeg_b64(),
+        captured_at: Some(wall_ms()),
+    });
+    let ev = tokio::time::timeout(Duration::from_secs(2), sub.next())
+        .await
+        .expect("narrowed frame timeout")
+        .expect("narrowed frame event");
+    assert!(matches!(
+        ev,
+        PreviewFrameEvent::Frame {
+            seq: 1,
+            width: 200,
+            ..
+        }
+    ));
+
+    // Narrow further so the bound app is no longer approved -> in-flight frame dropped and viewer
+    // immediately receives AppNotApproved.
+    provider.snap.lock().expect("snap").approved_apps = Some(vec!["com.apple.Calculator".into()]);
+    source.emit(HelperFrameMessage::Frame {
+        frames_id: frames_id_2,
+        key: t2[0].key.clone(),
+        width: 200,
+        height: 150,
+        data: valid_jpeg_b64(),
+        captured_at: Some(wall_ms()),
+    });
+    let ev = tokio::time::timeout(Duration::from_secs(2), sub.next())
+        .await
+        .expect("revoked timeout")
+        .expect("revoked event");
+    assert_eq!(
+        ev,
+        PreviewFrameEvent::Unavailable {
+            reason: PreviewFrameNoPicture::AppNotApproved,
+        }
+    );
+    let (_, cleared) = source.wait_calls(3).await;
+    assert!(cleared.is_empty());
+}
+
+#[tokio::test]
+async fn hub_retries_transient_set_targets_error_and_deduplicates_unavailable() {
+    let signal = LiveStateSignal::new();
+    let provider = Arc::new(MockProvider {
+        snap: Mutex::new(open_snapshot()),
+        signal,
+    });
+    let source = MockSource::new();
+    source.fail_next_calls.store(1, Ordering::SeqCst);
+    let hub = LiveFramesHub::new(provider, source.clone());
+
+    let mut sub = hub.subscribe(sample_watch(Some(480), Some(500)));
+    let (failed_id, _) = source.wait_calls(1).await;
+    let ev = tokio::time::timeout(Duration::from_secs(2), sub.next())
+        .await
+        .expect("capture failed timeout")
+        .expect("capture failed event");
+    assert_eq!(
+        ev,
+        PreviewFrameEvent::Unavailable {
+            reason: PreviewFrameNoPicture::CaptureFailed,
+        }
+    );
+
+    // Late frame tagged with the failed request's id must be dropped (UNSENT semantics).
+    source.emit(HelperFrameMessage::Frame {
+        frames_id: failed_id,
+        key: sample_watch(Some(480), Some(500)).key(),
+        width: 320,
+        height: 200,
+        data: valid_jpeg_b64(),
+        captured_at: Some(wall_ms()),
+    });
+
+    // Retry tick fires within RETRY_MS (1s) and succeeds.
+    let (retry_id, retry_targets) = source.wait_calls(2).await;
+    assert!(retry_id > failed_id);
+    assert_eq!(retry_targets.len(), 1);
+    source.emit(HelperFrameMessage::Frame {
+        frames_id: retry_id,
+        key: retry_targets[0].key.clone(),
+        width: 300,
+        height: 200,
+        data: valid_jpeg_b64(),
+        captured_at: Some(wall_ms()),
+    });
+    let ev = tokio::time::timeout(Duration::from_secs(2), sub.next())
+        .await
+        .expect("recovered frame timeout")
+        .expect("recovered frame event");
+    assert!(matches!(
+        ev,
+        PreviewFrameEvent::Frame {
+            seq: 1,
+            width: 300,
+            ..
+        }
+    ));
+
+    // Repeated identical Unavailable reasons are deduplicated until a different event arrives.
+    source.emit(HelperFrameMessage::Unavailable {
+        frames_id: retry_id,
+        key: retry_targets[0].key.clone(),
+        reason: PreviewFrameNoPicture::ScreenRecordingNotGranted,
+    });
+    let ev = tokio::time::timeout(Duration::from_secs(2), sub.next())
+        .await
+        .expect("unavailable timeout")
+        .expect("unavailable event");
+    assert_eq!(
+        ev,
+        PreviewFrameEvent::Unavailable {
+            reason: PreviewFrameNoPicture::ScreenRecordingNotGranted,
+        }
+    );
+    source.emit(HelperFrameMessage::Unavailable {
+        frames_id: retry_id,
+        key: retry_targets[0].key.clone(),
+        reason: PreviewFrameNoPicture::ScreenRecordingNotGranted,
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), sub.next())
+            .await
+            .is_err(),
+        "duplicate unavailable should be suppressed"
+    );
+    source.emit(HelperFrameMessage::Unavailable {
+        frames_id: retry_id,
+        key: retry_targets[0].key.clone(),
+        reason: PreviewFrameNoPicture::WindowGone,
+    });
+    let ev = tokio::time::timeout(Duration::from_secs(2), sub.next())
+        .await
+        .expect("changed unavailable timeout")
+        .expect("changed unavailable event");
+    assert_eq!(
+        ev,
+        PreviewFrameEvent::Unavailable {
+            reason: PreviewFrameNoPicture::WindowGone,
+        }
+    );
+}
+
+#[cfg(unix)]
+async fn wait_for_file(path: &std::path::Path, label: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !path.exists() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "fake helper did not create {label}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[cfg(unix)]
+fn fake_helper_app(
+    dir: &std::path::Path,
+    script: std::path::PathBuf,
+) -> super::super::driver::HelperApp {
+    super::super::driver::HelperApp {
+        app: dir.to_path_buf(),
+        executable: script,
+        bundle_id: "si.goat.goat2.dev.computer-use".into(),
+        source: super::super::helper::HelperSource::Bundled,
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn helper_frame_source_speaks_v1_frames_protocol_and_stops_cleanly() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ready_file = dir.path().join("ready");
+    let env_file = dir.path().join("private_mode_env");
+    let log_file = dir.path().join("requests.jsonl");
+    let script = dir.path().join("fake-helper.sh");
+    let jpeg = valid_jpeg_b64();
+    let body = format!(
+        r#"#!/bin/sh
+printf '%s' "$GOAT2_CUA_PRIVATE_MODE" > "{env_file}"
+printf '%s\n' '{{"type":"hello","protocol":1,"pid":'"$$"',"bundleId":"si.goat.goat2.dev.computer-use","features":["watch","frames","framesPrivacy","captureCheck"]}}'
+touch "{ready}"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "{log}"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  fid=$(printf '%s' "$line" | sed -n 's/.*"framesId":\([0-9]*\).*/\1/p')
+  printf '{{"id":"%s","result":{{"framesId":%s}}}}\n' "$id" "$fid"
+  case "$line" in
+    *'"targets":[]'*) ;;
+    *)
+      printf '{{"type":"frame","framesId":%s,"key":"t1\\u0000com.apple.Notes\\u0000Notes","width":320,"height":200,"data":"{jpeg}","capturedAt":1700000000000}}\n' "$fid"
+      printf '{{"type":"frameUnavailable","framesId":%s,"key":"t1\\u0000com.apple.Notes\\u0000Notes","reason":"screenRecordingNotGranted"}}\n' "$fid"
+      ;;
+  esac
+done
+"#,
+        env_file = env_file.display(),
+        ready = ready_file.display(),
+        log = log_file.display(),
+        jpeg = jpeg,
+    );
+    super::super::test_script::write_fake_executable(&script, body);
+
+    let app = fake_helper_app(dir.path(), script);
+    let source = HelperFrameSource::new(move || {
+        let app = app.clone();
+        async move { Some(app) }
+    });
+
+    let (sink_tx, mut sink_rx) = mpsc::unbounded_channel();
+    let target = CaptureTarget {
+        key: "t1\0com.apple.Notes\0Notes".into(),
+        pid: 500,
+        window_id: 77,
+        apps: Some(vec!["com.apple.Notes".into()]),
+        max_width: 480,
+        interval_ms: 500,
+    };
+    source
+        .set_targets(1, vec![target], true, sink_tx.clone())
+        .await
+        .expect("set_targets");
+
+    wait_for_file(&ready_file, "ready").await;
+
+    let first = tokio::time::timeout(Duration::from_secs(5), sink_rx.recv())
+        .await
+        .expect("frame timeout")
+        .expect("frame msg");
+    assert!(matches!(
+        first,
+        HelperFrameMessage::Frame {
+            frames_id: 1,
+            width: 320,
+            height: 200,
+            ..
+        }
+    ));
+    let second = tokio::time::timeout(Duration::from_secs(5), sink_rx.recv())
+        .await
+        .expect("unavailable timeout")
+        .expect("unavailable msg");
+    assert_eq!(
+        second,
+        HelperFrameMessage::Unavailable {
+            frames_id: 1,
+            key: "t1\0com.apple.Notes\0Notes".into(),
+            reason: PreviewFrameNoPicture::ScreenRecordingNotGranted,
+        }
+    );
+
+    source
+        .set_targets(2, Vec::new(), false, sink_tx)
+        .await
+        .expect("clear targets");
+    source.stop().await;
+
+    let env_val = std::fs::read_to_string(&env_file).expect("read private_mode_env");
+    assert_eq!(
+        env_val, "1",
+        "helper must receive explicit GOAT2_CUA_PRIVATE_MODE=1"
+    );
+    let logged = std::fs::read_to_string(&log_file).expect("read log");
+    assert!(logged.contains("\"method\":\"frames\""), "{logged}");
+    assert!(logged.contains("\"privateMode\":true"), "{logged}");
+    assert!(logged.contains("\"targets\":[]"), "{logged}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn helper_missing_frames_feature_returns_unsupported_without_hanging() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ready_file = dir.path().join("ready");
+    let log_file = dir.path().join("requests.jsonl");
+    let script = dir.path().join("old-helper.sh");
+    let body = format!(
+        r#"#!/bin/sh
+printf '%s\n' '{{"type":"hello","protocol":1,"pid":'"$$"',"bundleId":"si.goat.goat2.dev.computer-use","features":["watch"]}}'
+touch "{ready}"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "{log}"
+done
+"#,
+        ready = ready_file.display(),
+        log = log_file.display(),
+    );
+    super::super::test_script::write_fake_executable(&script, body);
+
+    let app = fake_helper_app(dir.path(), script);
+    let source = Arc::new(
+        HelperFrameSource::new(move || {
+            let app = app.clone();
+            async move { Some(app) }
+        })
+        .with_frames_supported(true),
+    );
+    let provider = Arc::new(MockProvider {
+        snap: Mutex::new(open_snapshot()),
+        signal: LiveStateSignal::new(),
+    });
+    let hub = LiveFramesHub::new(provider, source);
+
+    let mut sub = hub.subscribe(sample_watch(Some(480), Some(500)));
+    wait_for_file(&ready_file, "ready").await;
+
+    let ev = tokio::time::timeout(Duration::from_secs(5), sub.next())
+        .await
+        .expect("unsupported timeout")
+        .expect("unsupported event");
+    assert_eq!(
+        ev,
+        PreviewFrameEvent::Unavailable {
+            reason: PreviewFrameNoPicture::Unsupported,
+        }
+    );
+    // Older helper must never be sent a `frames` RPC (v1 frameFollower.ts:91-94).
+    let logged = std::fs::read_to_string(&log_file).unwrap_or_default();
+    assert!(logged.is_empty(), "expected no frames RPC, got: {logged}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn helper_unexpected_exit_triggers_capture_failed_and_retry() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let count_file = dir.path().join("launches");
+    let ready1 = dir.path().join("ready1");
+    let ready2 = dir.path().join("ready2");
+    let die_file = dir.path().join("die1");
+    let release2 = dir.path().join("release2");
+    let script = dir.path().join("crashing-helper.sh");
+    let jpeg = valid_jpeg_b64();
+    let body = format!(
+        r#"#!/bin/sh
+n=0
+if [ -f "{count}" ]; then
+  n=$(cat "{count}")
+fi
+n=$((n + 1))
+printf '%s' "$n" > "{count}"
+printf '%s\n' '{{"type":"hello","protocol":1,"pid":'"$$"',"bundleId":"si.goat.goat2.dev.computer-use","features":["watch","frames","framesPrivacy"]}}'
+if [ "$n" -eq 1 ]; then
+  touch "{ready1}"
+else
+  touch "{ready2}"
+fi
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  fid=$(printf '%s' "$line" | sed -n 's/.*"framesId":\([0-9]*\).*/\1/p')
+  printf '{{"id":"%s","result":{{"framesId":%s}}}}\n' "$id" "$fid"
+  case "$line" in
+    *'"targets":[]'*) ;;
+    *)
+      if [ "$n" -eq 1 ]; then
+        printf '{{"type":"frame","framesId":%s,"key":"t1\\u0000com.apple.Notes\\u0000Notes","width":320,"height":200,"data":"{jpeg}","capturedAt":1700000000000}}\n' "$fid"
+        while [ ! -f "{die}" ]; do
+          sleep 0.02
+        done
+        exit 1
+      else
+        while [ ! -f "{release2}" ]; do
+          sleep 0.02
+        done
+        printf '{{"type":"frame","framesId":%s,"key":"t1\\u0000com.apple.Notes\\u0000Notes","width":240,"height":160,"data":"{jpeg}","capturedAt":1700000000000}}\n' "$fid"
+      fi
+      ;;
+  esac
+done
+"#,
+        count = count_file.display(),
+        ready1 = ready1.display(),
+        ready2 = ready2.display(),
+        die = die_file.display(),
+        release2 = release2.display(),
+        jpeg = jpeg,
+    );
+    super::super::test_script::write_fake_executable(&script, body);
+
+    let app = fake_helper_app(dir.path(), script);
+    let source = Arc::new(
+        HelperFrameSource::new(move || {
+            let app = app.clone();
+            async move { Some(app) }
+        })
+        .with_frames_supported(true),
+    );
+    let provider = Arc::new(MockProvider {
+        snap: Mutex::new(open_snapshot()),
+        signal: LiveStateSignal::new(),
+    });
+    let hub = LiveFramesHub::new(provider, source.clone());
+
+    let mut sub = hub.subscribe(sample_watch(Some(480), Some(500)));
+    wait_for_file(&ready1, "ready1").await;
+
+    let ev1 = tokio::time::timeout(Duration::from_secs(5), sub.next())
+        .await
+        .expect("first frame timeout")
+        .expect("first frame event");
+    assert!(matches!(
+        ev1,
+        PreviewFrameEvent::Frame {
+            seq: 1,
+            width: 320,
+            ..
+        }
+    ));
+
+    // Trigger unexpected helper exit (EOF) while capturing.
+    std::fs::write(&die_file, b"exit").expect("trigger unexpected helper exit");
+    let ev_failed = tokio::time::timeout(Duration::from_secs(5), sub.next())
+        .await
+        .expect("capture failed timeout")
+        .expect("capture failed event");
+    assert_eq!(
+        ev_failed,
+        PreviewFrameEvent::Unavailable {
+            reason: PreviewFrameNoPicture::CaptureFailed,
+        }
+    );
+
+    // Hub automatically retries and relaunches the helper, resuming live frame delivery.
+    wait_for_file(&ready2, "ready2").await;
+    std::fs::write(&release2, b"go").expect("release recovery frame");
+    let ev2 = tokio::time::timeout(Duration::from_secs(5), sub.next())
+        .await
+        .expect("recovery frame timeout")
+        .expect("recovery frame event");
+    assert!(matches!(
+        ev2,
+        PreviewFrameEvent::Frame {
+            seq: 2,
+            width: 240,
+            ..
+        }
+    ));
+
+    drop(sub);
+    source.stop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn helper_frame_source_immediately_supersedes_old_frames_id() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ready_file = dir.path().join("ready");
+    let script = dir.path().join("supersede-helper.sh");
+    let jpeg = valid_jpeg_b64();
+    let body = format!(
+        r#"#!/bin/sh
+printf '%s\n' '{{"type":"hello","protocol":1,"pid":'"$$"',"bundleId":"si.goat.goat2.dev.computer-use","features":["watch","frames","framesPrivacy"]}}'
+touch "{ready}"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  fid=$(printf '%s' "$line" | sed -n 's/.*"framesId":\([0-9]*\).*/\1/p')
+  printf '{{"id":"%s","result":{{"framesId":%s}}}}\n' "$id" "$fid"
+  case "$line" in
+    *'"targets":[]'*) ;;
+    *)
+      if [ "$fid" -eq 2 ]; then
+        printf '{{"type":"frame","framesId":1,"key":"t1\\u0000com.apple.Notes\\u0000Notes","width":111,"height":100,"data":"{jpeg}","capturedAt":1700000000000}}\n'
+        printf '{{"type":"frame","framesId":2,"key":"t1\\u0000com.apple.Notes\\u0000Notes","width":222,"height":100,"data":"{jpeg}","capturedAt":1700000000000}}\n'
+      else
+        printf '{{"type":"frame","framesId":%s,"key":"t1\\u0000com.apple.Notes\\u0000Notes","width":111,"height":100,"data":"{jpeg}","capturedAt":1700000000000}}\n' "$fid"
+      fi
+      ;;
+  esac
+done
+"#,
+        ready = ready_file.display(),
+        jpeg = jpeg,
+    );
+    super::super::test_script::write_fake_executable(&script, body);
+
+    let app = fake_helper_app(dir.path(), script);
+    let source = HelperFrameSource::new(move || {
+        let app = app.clone();
+        async move { Some(app) }
+    });
+    let (sink_tx, mut sink_rx) = mpsc::unbounded_channel();
+    let target = CaptureTarget {
+        key: "t1\0com.apple.Notes\0Notes".into(),
+        pid: 500,
+        window_id: 77,
+        apps: Some(vec!["com.apple.Notes".into()]),
+        max_width: 480,
+        interval_ms: 500,
+    };
+
+    source
+        .set_targets(1, vec![target.clone()], true, sink_tx.clone())
+        .await
+        .expect("set_targets 1");
+    wait_for_file(&ready_file, "ready").await;
+    let first = tokio::time::timeout(Duration::from_secs(5), sink_rx.recv())
+        .await
+        .expect("first timeout")
+        .expect("first msg");
+    assert!(matches!(
+        first,
+        HelperFrameMessage::Frame {
+            frames_id: 1,
+            width: 111,
+            ..
+        }
+    ));
+
+    source
+        .set_targets(2, vec![target], true, sink_tx)
+        .await
+        .expect("set_targets 2");
+    let next = tokio::time::timeout(Duration::from_secs(5), sink_rx.recv())
+        .await
+        .expect("second timeout")
+        .expect("second msg");
+    assert!(matches!(
+        next,
+        HelperFrameMessage::Frame {
+            frames_id: 2,
+            width: 222,
+            ..
+        }
+    ));
+
+    source.stop().await;
+}
+
+#[test]
+fn frame_gate_blocks_excluded_app_id_without_bundle_id_and_host_own_pid() {
+    let mask = DisplayMaskPolicy::default_security(true);
+    let mut no_bundle_1pw = open_snapshot();
+    no_bundle_1pw.approved_apps = None;
+    no_bundle_1pw.target.as_mut().unwrap().bundle_id = None;
+    no_bundle_1pw.target.as_mut().unwrap().app_id = "com.1password.1password".into();
+    assert_eq!(
+        frame_gate(&no_bundle_1pw, &mask),
+        FrameGate::Closed(PreviewFrameNoPicture::AppNotApproved)
+    );
+
+    let mut sys_prefs = open_snapshot();
+    sys_prefs.approved_apps = None;
+    sys_prefs.target.as_mut().unwrap().bundle_id = Some("com.apple.systempreferences".into());
+    sys_prefs.target.as_mut().unwrap().app_id = "com.apple.systempreferences".into();
+    assert_eq!(
+        frame_gate(&sys_prefs, &mask),
+        FrameGate::Closed(PreviewFrameNoPicture::AppNotApproved)
+    );
+
+    let mut own_pid = open_snapshot();
+    own_pid.approved_apps = None;
+    own_pid.target.as_mut().unwrap().pid = std::process::id();
+    assert_eq!(
+        frame_gate(&own_pid, &mask),
+        FrameGate::Closed(PreviewFrameNoPicture::AppNotApproved)
+    );
+}
+
+#[tokio::test]
+async fn hub_replays_cached_helper_unavailable_to_late_viewer() {
+    let signal = LiveStateSignal::new();
+    let provider = Arc::new(MockProvider {
+        snap: Mutex::new(open_snapshot()),
+        signal,
+    });
+    let source = MockSource::new();
+    let hub = LiveFramesHub::new(provider, source.clone());
+
+    let watch = PreviewFrameWatch {
+        thread_id: ThreadId::new("t1"),
+        bundle_id: Some("com.apple.Notes".into()),
+        target: Some("Notes".into()),
+        ask: ViewerAsk::clamped(Some(480), Some(500)),
+    };
+    let mut first = hub.subscribe(watch.clone());
+    let (frames_id, targets) = source.wait_calls(1).await;
+    source.emit(HelperFrameMessage::Unavailable {
+        frames_id,
+        key: targets[0].key.clone(),
+        reason: PreviewFrameNoPicture::ScreenRecordingNotGranted,
+    });
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), first.next())
+            .await
+            .expect("first timeout")
+            .expect("first event"),
+        PreviewFrameEvent::Unavailable {
+            reason: PreviewFrameNoPicture::ScreenRecordingNotGranted,
+        }
+    );
+
+    // Second viewer joins with identical target/ask (targets unchanged): gets cached refusal.
+    let mut late = hub.subscribe(watch);
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), late.next())
+            .await
+            .expect("late timeout")
+            .expect("late event"),
+        PreviewFrameEvent::Unavailable {
+            reason: PreviewFrameNoPicture::ScreenRecordingNotGranted,
+        }
+    );
+}
+
+#[test]
+fn plan_frames_preserves_mixed_case_bundle_id_for_approved_lowercase_key() {
+    let mut gates = BTreeMap::new();
+    gates.insert(
+        "k1".into(),
+        FrameGate::Open {
+            pid: 500,
+            window_id: 77,
+            bundle_id: Some("com.apple.Notes".into()),
+            window_title: Some("Draft".into()),
+            apps: Some(vec!["com.apple.notes".into()]),
+        },
+    );
+    let mut asks = BTreeMap::new();
+    asks.insert(
+        "k1".into(),
+        vec![ViewerAsk {
+            max_width: 480,
+            interval_ms: 500,
+        }],
+    );
+    let targets = plan_frames(&gates, &asks);
+    assert_eq!(targets.len(), 1);
+    let apps = targets[0].apps.as_ref().expect("apps allowlist");
+    assert!(
+        apps.contains(&"com.apple.Notes".to_owned()),
+        "exact mixed-case bundle_id must be included for helper compatibility: {apps:?}"
+    );
+    assert!(apps.contains(&"com.apple.notes".to_owned()));
+
+    // admit_frame still matches the lowercase gate apps against the enriched wire apps.
+    let msg = HelperFrameMessage::Frame {
+        frames_id: 1,
+        key: "k1".into(),
+        width: 320,
+        height: 200,
+        data: valid_jpeg_b64(),
+        captured_at: Some(1_000),
+    };
+    assert!(matches!(
+        admit_frame(&msg, 1, &targets, gates.get("k1"), 1_010),
+        Some(PreviewFrameEvent::Frame { .. })
+    ));
+}
+
+#[tokio::test]
+async fn hub_publishes_stop_immediately_while_helper_set_targets_is_hung() {
+    struct HungSource {
+        started: Notify,
+        cancelled: AtomicU64,
+        cancel_notify: Notify,
+    }
+
+    #[async_trait]
+    impl FrameCaptureSource for HungSource {
+        fn supports_frames(&self) -> bool {
+            true
+        }
+        fn cancel_pending(&self) {
+            self.cancelled.fetch_add(1, Ordering::AcqRel);
+            self.cancel_notify.notify_waiters();
+        }
+        async fn set_targets(
+            &self,
+            _frames_id: u64,
+            targets: Vec<CaptureTarget>,
+            _private_mode: bool,
+            _sink: mpsc::UnboundedSender<HelperFrameMessage>,
+        ) -> Result<(), String> {
+            if !targets.is_empty() {
+                self.started.notify_waiters();
+                let before = self.cancelled.load(Ordering::Acquire);
+                loop {
+                    let n = self.cancel_notify.notified();
+                    tokio::pin!(n);
+                    n.as_mut().enable();
+                    if self.cancelled.load(Ordering::Acquire) != before {
+                        return Err("superseded".into());
+                    }
+                    n.await;
+                }
+            }
+            Ok(())
+        }
+        async fn stop(&self) {}
+    }
+
+    let signal = LiveStateSignal::new();
+    let provider = Arc::new(MockProvider {
+        snap: Mutex::new(open_snapshot()),
+        signal: signal.clone(),
+    });
+    let source = Arc::new(HungSource {
+        started: Notify::new(),
+        cancelled: AtomicU64::new(0),
+        cancel_notify: Notify::new(),
+    });
+    let hub = LiveFramesHub::new(provider.clone(), source.clone());
+
+    let started = source.started.notified();
+    tokio::pin!(started);
+    started.as_mut().enable();
+    let mut sub = hub.subscribe(sample_watch(Some(480), Some(500)));
+    tokio::time::timeout(Duration::from_secs(2), started)
+        .await
+        .expect("helper set_targets started");
+
+    // Emergency stop fires while set_targets is still hung: viewer MUST receive Paused
+    // immediately (< 500ms, never waiting for a 5s helper timeout) and pending I/O is cancelled.
+    provider.snap.lock().expect("snap").emergency_stopped = true;
+    signal.bump();
+    let ev = tokio::time::timeout(Duration::from_millis(500), sub.next())
+        .await
+        .expect("stop refusal must not block behind hung helper I/O")
+        .expect("paused event");
+    assert_eq!(
+        ev,
+        PreviewFrameEvent::Unavailable {
+            reason: PreviewFrameNoPicture::Paused,
+        }
+    );
+    assert!(source.cancelled.load(Ordering::Acquire) >= 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn helper_without_frames_privacy_feature_returns_unsupported_without_sending_frames_rpc() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ready_file = dir.path().join("ready");
+    let log_file = dir.path().join("requests.jsonl");
+    let script = dir.path().join("legacy-frames-helper.sh");
+    // Older helper (e.g. pinned v1 shared helper) advertises `frames` without `framesPrivacy`.
+    let body = format!(
+        r#"#!/bin/sh
+printf '%s\n' '{{"type":"hello","protocol":1,"pid":'"$$"',"bundleId":"si.goat.goat2.dev.computer-use","features":["watch","frames","captureCheck"]}}'
+touch "{ready}"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "{log}"
+done
+"#,
+        ready = ready_file.display(),
+        log = log_file.display(),
+    );
+    super::super::test_script::write_fake_executable(&script, body);
+
+    let app = fake_helper_app(dir.path(), script);
+    let source = Arc::new(
+        HelperFrameSource::new(move || {
+            let app = app.clone();
+            async move { Some(app) }
+        })
+        .with_frames_supported(true),
+    );
+    let provider = Arc::new(MockProvider {
+        snap: Mutex::new(open_snapshot()),
+        signal: LiveStateSignal::new(),
+    });
+    let hub = LiveFramesHub::new(provider, source);
+
+    let mut sub = hub.subscribe(sample_watch(Some(480), Some(500)));
+    wait_for_file(&ready_file, "ready").await;
+
+    let ev = tokio::time::timeout(Duration::from_secs(5), sub.next())
+        .await
+        .expect("unsupported timeout")
+        .expect("unsupported event");
+    assert_eq!(
+        ev,
+        PreviewFrameEvent::Unavailable {
+            reason: PreviewFrameNoPicture::Unsupported,
+        }
+    );
+    let logged = std::fs::read_to_string(&log_file).unwrap_or_default();
+    assert!(
+        logged.is_empty(),
+        "helper lacking framesPrivacy must never receive a frames RPC: {logged}"
+    );
+}
+
+#[tokio::test]
+async fn hub_preserves_private_wipe_across_subsequent_paused_and_stopped_refusals() {
+    let signal = LiveStateSignal::new();
+    let provider = Arc::new(MockProvider {
+        snap: Mutex::new(open_snapshot()),
+        signal: signal.clone(),
+    });
+    let source = MockSource::new();
+    let hub = LiveFramesHub::new(provider.clone(), source.clone());
+
+    let mut sub = hub.subscribe(sample_watch(Some(480), Some(500)));
+    let (frames_id, targets) = source.wait_calls(1).await;
+    source.emit(HelperFrameMessage::Frame {
+        frames_id,
+        key: targets[0].key.clone(),
+        width: 320,
+        height: 200,
+        data: valid_jpeg_b64(),
+        captured_at: Some(wall_ms()),
+    });
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(2), sub.next())
+            .await
+            .expect("frame timeout")
+            .expect("frame"),
+        PreviewFrameEvent::Frame { seq: 1, .. }
+    ));
+
+    // Gate enters Private, then immediately flips to Paused and Stopped BEFORE the slow viewer
+    // reads the channel: Private must remain sticky so the card never misses the wipe.
+    provider.snap.lock().expect("snap").secure_input_active = true;
+    signal.bump();
+    let (_, cleared) = source.wait_calls(2).await;
+    assert!(cleared.is_empty());
+
+    {
+        let mut snap = provider.snap.lock().expect("snap");
+        snap.secure_input_active = false;
+        snap.paused = true;
+    }
+    signal.bump();
+    tokio::time::sleep(Duration::from_millis(40)).await;
+
+    {
+        let mut snap = provider.snap.lock().expect("snap");
+        snap.paused = false;
+        snap.run_active = false;
+    }
+    signal.bump();
+    tokio::time::sleep(Duration::from_millis(40)).await;
+
+    let ev = tokio::time::timeout(Duration::from_secs(2), sub.next())
+        .await
+        .expect("private timeout")
+        .expect("private event");
+    assert_eq!(
+        ev,
+        PreviewFrameEvent::Unavailable {
+            reason: PreviewFrameNoPicture::Private,
+        }
+    );
+}
+
+#[tokio::test]
+async fn hub_slow_viewer_private_fresh_jpeg_stop_never_loses_private_wipe() {
+    let signal = LiveStateSignal::new();
+    let provider = Arc::new(MockProvider {
+        snap: Mutex::new(open_snapshot()),
+        signal: signal.clone(),
+    });
+    let source = MockSource::new();
+    let hub = LiveFramesHub::new(provider.clone(), source.clone());
+
+    let mut sub = hub.subscribe(sample_watch(Some(480), Some(500)));
+    let (frames_id_1, targets_1) = source.wait_calls(1).await;
+    source.emit(HelperFrameMessage::Frame {
+        frames_id: frames_id_1,
+        key: targets_1[0].key.clone(),
+        width: 320,
+        height: 200,
+        data: valid_jpeg_b64(),
+        captured_at: Some(wall_ms()),
+    });
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(2), sub.next())
+            .await
+            .expect("frame 1 timeout")
+            .expect("frame 1"),
+        PreviewFrameEvent::Frame { seq: 1, .. }
+    ));
+
+    // Slow viewer does NOT poll while: Private -> reopen + fresh JPEG -> Stop all happen.
+    provider.snap.lock().expect("snap").secure_input_active = true;
+    signal.bump();
+    let (_, cleared) = source.wait_calls(2).await;
+    assert!(cleared.is_empty());
+
+    provider.snap.lock().expect("snap").secure_input_active = false;
+    signal.bump();
+    let (frames_id_3, reopened) = source.wait_calls(3).await;
+    assert_eq!(reopened.len(), 1);
+    source.emit(HelperFrameMessage::Frame {
+        frames_id: frames_id_3,
+        key: reopened[0].key.clone(),
+        width: 320,
+        height: 200,
+        data: valid_jpeg_b64(),
+        captured_at: Some(wall_ms()),
+    });
+    // Wait briefly so deliver() places the fresh JPEG into the viewer queue, then immediately Stop.
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    provider.snap.lock().expect("snap").run_active = false;
+    signal.bump();
+    let (_, stopped) = source.wait_calls(4).await;
+    assert!(stopped.is_empty());
+
+    // Viewer finally polls: MUST receive Unavailable(Private), NEVER Stopped and NEVER the stale JPEG.
+    let (ev, _, carry_private) = tokio::time::timeout(Duration::from_secs(2), sub.next_stamped())
+        .await
+        .expect("private wipe timeout")
+        .expect("private wipe event");
+    assert!(carry_private);
+    assert_eq!(
+        ev,
+        PreviewFrameEvent::Unavailable {
+            reason: PreviewFrameNoPicture::Private,
+        }
+    );
+}

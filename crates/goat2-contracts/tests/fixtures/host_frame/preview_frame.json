@@ -1,0 +1,15 @@
+{
+  "event": {
+    "ageMs": 12,
+    "capturedAt": 1700000000000,
+    "data": "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+    "height": 300,
+    "mime": "image/jpeg",
+    "seq": 1,
+    "type": "frame",
+    "width": 480
+  },
+  "subId": "pf-1",
+  "threadId": "t-1",
+  "type": "preview_frame"
+}
