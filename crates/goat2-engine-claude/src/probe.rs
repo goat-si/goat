@@ -342,7 +342,13 @@ fn parse_auth_status_with_meta(text: &str) -> AuthProbeStatus {
 
 fn env_value(options: &LaunchOptions, key: &str) -> Option<String> {
     let (removed, set) = cli_env(options);
-    if let Some((_, val)) = set.iter().rev().find(|(k, _)| k == key) {
+    if let Some((_, val)) = set.iter().rev().find(|(k, _)| {
+        if cfg!(windows) {
+            k.eq_ignore_ascii_case(key)
+        } else {
+            k == key
+        }
+    }) {
         return Some(val.clone());
     }
     if removed.iter().any(|k| k == key) {
