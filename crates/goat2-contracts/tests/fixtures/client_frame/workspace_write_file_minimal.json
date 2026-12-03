@@ -1,1 +1,1 @@
-{"type": "workspace_write_file", "reqId": "r", "clientRequestId": "c", "cwd": "/work/repo", "relativePath": "notes.md", "contents": ""}
+{"type": "workspace_write_file", "reqId": "r", "clientRequestId": "c", "cwd": "/work/repo", "relativePath": "notes.md", "contents": "", "threadId": "thread-1"}

@@ -36,11 +36,20 @@ async fn host(data: &std::path::Path) -> Host {
 
 fn save(key: &str, cwd: &str, contents: &str, version: Option<&str>) -> ClientFrame {
     let mut frame = serde_json::json!({"type":"workspace_write_file","reqId":format!("r-{key}"),
-        "clientRequestId":key,"cwd":cwd,"relativePath":"notes/a.md","contents":contents});
+        "clientRequestId":key,"cwd":cwd,"threadId":"missing-thread","relativePath":"notes/a.md","contents":contents});
     if let Some(v) = version {
         frame["expectedVersion"] = v.into();
     }
     serde_json::from_value(frame).unwrap()
+}
+
+fn thread_save(key: &str, cwd: &str, thread: &str, path: &str, contents: &str) -> ClientFrame {
+    serde_json::from_value(
+        serde_json::json!({"type":"workspace_write_file", "reqId":key,
+        "clientRequestId":key, "cwd":cwd, "threadId":thread, "relativePath":path,
+        "contents":contents}),
+    )
+    .unwrap()
 }
 
 #[tokio::test]
@@ -56,38 +65,46 @@ async fn a_save_lands_only_in_a_workspace_a_thread_uses_and_honours_its_version(
         .command(save("k0", &cwd_str, "x", None))
         .await
         .unwrap_err();
-    assert_eq!(refused.reason, "workspace_path_outside_root");
+    assert_eq!(refused.reason, "thread_not_found");
     assert!(!cwd.join("notes/a.md").exists());
 
-    host.command(ClientFrame::StartThread {
-        context_records: None,
-        interaction_mode: None,
-        attachments: None,
-        req_id: "r-t".into(),
-        client_request_id: "t".into(),
-        kind: ThreadKind::User,
-        title: Some("t".into()),
-        bot_id: None,
-        parent: None,
-        model_selection: Some(ModelSelection {
-            instance_id: "codex".into(),
-            model: "test-model".into(),
-            options: None,
-        }),
-        runtime_mode: None,
-        cwd: Some(cwd_str.clone()),
-        text: None,
-        mode: None,
-        side_chat_of: None,
-        workspace_strategy: None,
-        machine: None,
-        project_id: None,
-    })
-    .await
-    .unwrap();
+    let started = host
+        .command(ClientFrame::StartThread {
+            context_records: None,
+            interaction_mode: None,
+            attachments: None,
+            req_id: "r-t".into(),
+            client_request_id: "t".into(),
+            kind: ThreadKind::User,
+            title: Some("t".into()),
+            bot_id: None,
+            parent: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "test-model".into(),
+                options: None,
+            }),
+            runtime_mode: None,
+            cwd: Some(cwd_str.clone()),
+            text: None,
+            mode: None,
+            side_chat_of: None,
+            workspace_strategy: None,
+            machine: None,
+            project_id: None,
+        })
+        .await
+        .unwrap();
+    let thread = started.thread_id.unwrap().to_string();
+
+    let save_thread = |key: &str, contents: &str, version: Option<&str>| {
+        let mut frame = serde_json::to_value(save(key, &cwd_str, contents, version)).unwrap();
+        frame["threadId"] = thread.clone().into();
+        serde_json::from_value(frame).unwrap()
+    };
 
     let saved = host
-        .command(save("k1", &cwd_str, "hello", None))
+        .command(save_thread("k1", "hello", None))
         .await
         .unwrap();
     let written = saved.workspace_file_written.unwrap();
@@ -98,7 +115,7 @@ async fn a_save_lands_only_in_a_workspace_a_thread_uses_and_honours_its_version(
     );
     // A retry is the same save: the cached answer, nothing written twice.
     let again = host
-        .command(save("k1", &cwd_str, "hello", None))
+        .command(save_thread("k1", "hello", None))
         .await
         .unwrap();
     assert_eq!(again.deduped, Some(true));
@@ -109,14 +126,14 @@ async fn a_save_lands_only_in_a_workspace_a_thread_uses_and_honours_its_version(
     );
     // The same key with other contents is a conflict.
     let conflict = host
-        .command(save("k1", &cwd_str, "other", None))
+        .command(save_thread("k1", "other", None))
         .await
         .unwrap_err();
     assert_eq!(conflict.reason, "idempotency_conflict");
     // A stale version is refused and leaves the file alone.
     std::fs::write(cwd.join("notes/a.md"), "edited elsewhere").unwrap();
     let stale = host
-        .command(save("k2", &cwd_str, "mine", written.version.as_deref()))
+        .command(save_thread("k2", "mine", written.version.as_deref()))
         .await
         .unwrap_err();
     assert_eq!(stale.reason, "changed_on_disk");
@@ -514,7 +531,7 @@ async fn worktree_thread_authorizes_saves_only_in_its_worktree_not_main_checkout
 
     let (store, _) = LaneAStore::open(data.path()).unwrap();
     let store = Arc::new(store);
-    let make_bot_wt = |id: &str| {
+    let make_bot_wt = |id: &str, path: &str, preparation: Option<&str>| {
         let mut card: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
             "../../goat2-contracts/tests/fixtures/thread_card/example.json"
         ))
@@ -524,11 +541,11 @@ async fn worktree_thread_authorizes_saves_only_in_its_worktree_not_main_checkout
             serde_json::from_value(serde_json::json!({
                 "mode": "worktree",
                 "root": main_str,
-                "worktreePath": wt_str,
+                "worktreePath": path,
                 "branch": "goat2/bot-wt",
                 "baseRef": "main",
                 "managed": true,
-                "preparation": null
+                "preparation": preparation
             }))
             .unwrap();
         store
@@ -553,7 +570,40 @@ async fn worktree_thread_authorizes_saves_only_in_its_worktree_not_main_checkout
             )
             .unwrap();
     };
-    make_bot_wt("thr-bot-wt");
+    make_bot_wt("thr-bot-wt", &wt_str, None);
+    make_bot_wt("thr-preparing", &wt_str, Some("preparing"));
+    make_bot_wt("thr-failed", &wt_str, Some("failed"));
+    let missing_path = wt_path
+        .join("missing-worktree")
+        .to_string_lossy()
+        .into_owned();
+    make_bot_wt("thr-missing-wt", &missing_path, Some("ready"));
+    let mut root_card: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
+        "../../goat2-contracts/tests/fixtures/thread_card/example.json"
+    ))
+    .unwrap();
+    root_card.engine.cwd = main_str.clone();
+    store
+        .create(
+            &goat2_contracts::ThreadId::new("thr-root"),
+            goat2_contracts::ThreadCreated {
+                kind: ThreadKind::User,
+                title: "root".into(),
+                project_id: None,
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                workspace: None,
+                client_request_id: None,
+                request_hash: None,
+                engine: root_card.engine,
+                follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+            },
+        )
+        .unwrap();
 
     let opts = HostOptions {
         idle_stop: Duration::from_secs(30),
@@ -575,23 +625,93 @@ async fn worktree_thread_authorizes_saves_only_in_its_worktree_not_main_checkout
     .unwrap();
     host.start(&[]).await.unwrap();
 
-    // Main checkout is NOT authorized by a worktree-only thread (user or bot).
-    let refused = host
-        .command(save("k-main", &main_str, "oops", None))
-        .await
-        .unwrap_err();
-    assert_eq!(refused.reason, "workspace_path_outside_root");
+    // The supplied root cannot redirect a worktree thread's write.
+    host.command(thread_save(
+        "k-main",
+        &main_str,
+        "thr-bot-wt",
+        "notes/a.md",
+        "worktree",
+    ))
+    .await
+    .unwrap();
     assert!(!main_path.join("notes/a.md").exists());
+    assert_eq!(
+        std::fs::read_to_string(wt_path.join("notes/a.md")).unwrap(),
+        "worktree"
+    );
+    host.command(thread_save(
+        "k-root",
+        &wt_str,
+        "thr-root",
+        "root-only",
+        "root",
+    ))
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(main_path.join("root-only")).unwrap(),
+        "root"
+    );
+    assert!(!wt_path.join("root-only").exists());
 
     // The thread's worktree IS authorized.
     let ok = host
-        .command(save("k-wt", &wt_str, "in worktree", None))
+        .command(thread_save(
+            "k-wt",
+            &wt_str,
+            "thr-bot-wt",
+            "notes/a.md",
+            "in worktree",
+        ))
         .await
         .unwrap();
     assert_eq!(
         ok.workspace_file_written.unwrap().relative_path,
         "notes/a.md"
     );
+    let escaped = host
+        .command(thread_save(
+            "k-escape",
+            &main_str,
+            "thr-bot-wt",
+            "../outside",
+            "x",
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(escaped.reason, "workspace_path_outside_root");
+    let missing = host
+        .command(thread_save(
+            "k-missing",
+            &main_str,
+            "not-a-thread",
+            "a",
+            "x",
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(missing.reason, "thread_not_found");
+    for thread in ["thr-preparing", "thr-failed", "thr-missing-wt"] {
+        let refused = host
+            .command(thread_save(thread, &main_str, thread, "no-write", "x"))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.reason, "not_available");
+    }
+    let mut remote = serde_json::to_value(thread_save(
+        "k-remote", &main_str, "thr-root", "remote", "x",
+    ))
+    .unwrap();
+    remote["machine"] = serde_json::json!({"nodeId":"other-machine", "name":"Other"});
+    let refused = host
+        .command(serde_json::from_value(remote).unwrap())
+        .await
+        .unwrap_err();
+    assert_eq!(refused.reason, "not_available");
+    assert!(!main_path.join("remote").exists());
+    assert!(!main_path.join("no-write").exists());
+    assert!(!wt_path.join("no-write").exists());
     assert_eq!(
         std::fs::read_to_string(wt_path.join("notes/a.md")).unwrap(),
         "in worktree"

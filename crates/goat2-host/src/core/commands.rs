@@ -4077,39 +4077,57 @@ async fn execute_0(host: &Host, frame: Command, arrived: tokio::time::Instant) -
         )
         .await
         .map(|id| thread_value(&id)),
-        // Lane P3-F: a Files tab save, on a blocking thread. Only into a workspace a thread here
-        // uses (v1 `knownWorkspaces.assertContains`, KnownWorkspaces.ts: a project, a managed
-        // worktree or a thread's worktree; GOAT 2 has no project registry yet, so a thread's root or
-        // worktree).
+        // A Files tab save resolves the named thread's workspace on this host. The client-supplied
+        // cwd cannot select a different checkout.
         Command::WorkspaceWriteFile {
-            cwd,
+            cwd: _,
+            thread_id,
+            machine,
             relative_path,
             contents,
             expected_version,
             text_format,
             ..
         } => {
-            // Every thread's existing resolved directory, gated to person-started threads or
-            // threads with a workspace (a bot without a workspace runs from the host's default
-            // folder, often home, and a worker's folder is an agent's choice: neither may open
-            // that folder to saves). Using `resolve_existing_thread_cwd` ensures a worktree thread
-            // (user or bot) authorizes only its live worktree — never the project's main checkout,
-            // and never after the worktree is removed or unreadable.
-            let known: Vec<std::path::PathBuf> = store
-                .cards()
-                .into_iter()
-                .filter(|card| {
-                    card.kind == goat2_contracts::ThreadKind::User || card.workspace.is_some()
-                })
-                .filter_map(|card| {
-                    crate::worktree::wiring::resolve_existing_thread_cwd(&card)
-                        .ok()
-                        .filter(|p| !p.trim().is_empty())
-                })
-                .map(std::path::PathBuf::from)
-                .collect();
+            if let Some(machine) = machine.as_ref() {
+                let local = crate::mcp::remote_dispatch::local_device_id(host).await;
+                if local.as_deref() != Some(machine.node_id.as_str()) {
+                    return Err(Refused::passing(
+                        Reason::NotAvailable,
+                        "Open the thread on its machine to save files.",
+                    ));
+                }
+            }
+            let card = store
+                .card(&thread_id)
+                .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
+            if card.kind != ThreadKind::User && card.workspace.is_none() {
+                return Err(crate::files::file_io::FileFailure::WorkspacePathOutsideRoot
+                    .to_command_error()
+                    .into());
+            }
+            if card.workspace.as_ref().is_some_and(|workspace| {
+                workspace.preparation.is_some()
+                    && workspace.preparation != Some(goat2_contracts::WorktreePreparation::Ready)
+            }) {
+                return Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "The thread workspace is not ready.",
+                ));
+            }
+            let cwd =
+                crate::worktree::wiring::resolve_existing_thread_cwd(&card).map_err(|_| {
+                    Refused::passing(Reason::NotAvailable, "The thread workspace is unavailable.")
+                })?;
+            if cwd.trim().is_empty() {
+                return Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "The thread workspace is unavailable.",
+                ));
+            }
             let written = tokio::task::spawn_blocking(move || {
-                if !crate::files::file_io::known_workspace(cwd.as_str(), &known) {
+                if !crate::files::file_io::known_workspace(&cwd, &[std::path::PathBuf::from(&cwd)])
+                {
                     return Err(crate::files::file_io::FileFailure::WorkspacePathOutsideRoot);
                 }
                 let written = crate::files::file_io::write(
@@ -10291,7 +10309,7 @@ mod dedupe_tests {
         assert!(!format!("{cached:?}").contains("PATH-SENTINEL"));
         let retry: Command =
             serde_json::from_value(serde_json::json!({"type":"workspace_write_file",
-            "reqId":"r","clientRequestId":"k","cwd":"/w","relativePath":"notes/./PATH-SENTINEL.md",
+            "reqId":"r","clientRequestId":"k","cwd":"/w","threadId":"t","relativePath":"notes/./PATH-SENTINEL.md",
             "contents":"x"}))
             .unwrap();
         let replayed = with_saved_path(cached, &retry).unwrap();
@@ -10307,7 +10325,7 @@ mod dedupe_tests {
         let save = |contents: &str| -> Command {
             serde_json::from_value(
                 serde_json::json!({"type":"workspace_write_file","reqId":"r",
-                "clientRequestId":"k","cwd":"/w","relativePath":"a.txt","contents":contents}),
+                "clientRequestId":"k","cwd":"/w","threadId":"t","relativePath":"a.txt","contents":contents}),
             )
             .unwrap()
         };

@@ -4811,7 +4811,7 @@ mod shutdown_tests {
         for i in 0..50 {
             let key = format!("race-{i}");
             let save: goat2_contracts::ClientFrame = serde_json::from_value(serde_json::json!({
-                "type":"workspace_write_file","reqId":"r","clientRequestId":key,"cwd":"/w",
+                "type":"workspace_write_file","reqId":"r","clientRequestId":key,"cwd":"/w","threadId":"t",
                 "relativePath":"a.txt","contents":"x"}))
             .unwrap();
             let (h1, h2) = (host.clone(), host.clone());
@@ -5523,6 +5523,7 @@ mod tool_output_seal_tests {
                         "reqId": format!("r-{key}"),
                         "clientRequestId": key,
                         "cwd": target,
+                        "threadId": tid,
                         "relativePath": "a.txt",
                         "contents": "overwritten\n"
                     }))
@@ -5530,7 +5531,7 @@ mod tool_output_seal_tests {
                 )
                 .await
                 .expect_err("workspace_write_file must refuse when worktree is removed");
-            assert_eq!(write_err.reason, "workspace_path_outside_root");
+            assert_eq!(write_err.reason, "not_available");
         }
 
         // 3. Terminal start is refused.

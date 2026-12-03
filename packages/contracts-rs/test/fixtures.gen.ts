@@ -2625,6 +2625,7 @@ export const client_frame__workspace_write_file_minimal = {
   "cwd": "/work/repo",
   "relativePath": "notes.md",
   "reqId": "r",
+  "threadId": "thread-1",
   "type": "workspace_write_file"
 } satisfies ClientFrame;
 
