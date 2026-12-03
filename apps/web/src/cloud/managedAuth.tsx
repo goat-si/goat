@@ -1,4 +1,4 @@
-import { useClerk } from "@clerk/react";
+import { useClerk, useUser } from "@clerk/react";
 import {
   createCloudAccountService,
   ManagedRelay,
@@ -12,6 +12,7 @@ import {
 import * as Effect from "effect/Effect";
 import { useEffect, type ReactNode } from "react";
 
+import { AccountAvatarContext } from "./accountAvatar";
 import { environmentCatalog } from "../connection/catalog";
 import { runtime } from "../lib/runtime";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -66,5 +67,10 @@ export function ManagedRelayAuthProvider({ children }: { readonly children: Reac
   // account service observes it for as long as this provider is mounted.
   const clerk = useClerk();
   useEffect(() => managedRelayAccountService.attach(clerk), [clerk]);
-  return children;
+  const { user } = useUser();
+  return (
+    <AccountAvatarContext.Provider value={user?.imageUrl ?? null}>
+      {children}
+    </AccountAvatarContext.Provider>
+  );
 }

@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { scopeProjectRef, scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeProjectRef } from "@goat/client-runtime/environment";
 import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
 import {
   ROOM_MESSAGE_LIMIT,
@@ -14,7 +14,6 @@ import {
   type SuperRoomChange,
   type SuperRoomView,
 } from "@goat/contracts";
-import { Link } from "@tanstack/react-router";
 import { useGT, useLocale } from "gt-react";
 import * as Schema from "effect/Schema";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
@@ -23,7 +22,6 @@ import { readRoom, changeRoom } from "./roomCommands";
 import { randomUUID } from "../../lib/utils";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { buildThreadRouteParams } from "../../threadRoutes";
 import { ArrowUpIcon, Settings2Icon } from "../solar";
 import { Popover, PopoverTrigger, PopoverPopup } from "../ui/popover";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
@@ -406,6 +404,40 @@ export default function RoomPanel({ environmentId, projectId, roomId }: Target) 
                   ? calendar.format(Date.parse(value))
                   : "";
               const day = dayLabel(m.postedAt ?? m.activityAt);
+              const trail = (
+                <RoomHandoffTrail
+                  {...(m.author ? { sender: addresses.name(m.author) } : {})}
+                  deliveries={deliveries}
+                  name={addresses.name}
+                  status={status}
+                  environmentId={environmentId}
+                  members={data.members}
+                  disabled={disabled}
+                  onChange={submit}
+                  onJump={jumpTo}
+                  onMention={
+                    data.enabled
+                      ? (handle) => {
+                          if (data.answers) {
+                            startReview([m.seq], handle, "");
+                            return;
+                          }
+                          const mention = "@" + addresses.name(handle) + " ";
+                          if (mention.length + text.length > ROOM_MESSAGE_LIMIT) return;
+                          setPages([]);
+                          setMode("auto");
+                          setText((current) =>
+                            roomMentions(addresses.encode(current), [handle]).length
+                              ? current
+                              : mention + current,
+                          );
+                          request.current = null;
+                        }
+                      : undefined
+                  }
+                />
+              );
+
               const prev = data.messages[index - 1];
               return (
                 <Fragment key={m.seq}>
@@ -423,10 +455,12 @@ export default function RoomPanel({ environmentId, projectId, roomId }: Target) 
                     {parentSeq !== undefined && (
                       <button
                         type="button"
-                        className="mb-1 text-xs text-muted-foreground hover:underline"
-                        onClick={() => jumpTo(parentSeq)}
+                        className="mb-1.5 text-xs text-muted-foreground cursor-pointer rounded-sm underline decoration-muted-foreground/60 underline-offset-4 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                        onClick={() => jumpTo(m.question?.seq ?? parentSeq)}
                       >
-                        {gt("Reply to #{seq}", { seq: m.parentSeq })}
+                        {m.question
+                          ? gt("Reply to #{seq}", { seq: m.question.number })
+                          : gt("Open")}
                       </button>
                     )}
                     {m.reference && (
@@ -435,7 +469,7 @@ export default function RoomPanel({ environmentId, projectId, roomId }: Target) 
                           <button
                             key={seq}
                             type="button"
-                            className="hover:underline"
+                            className="cursor-pointer rounded-sm underline decoration-muted-foreground/60 underline-offset-4 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                             onClick={() => jumpTo(seq)}
                           >
                             {gt("Quoted reply #{seq}", { seq })}
@@ -463,23 +497,6 @@ export default function RoomPanel({ environmentId, projectId, roomId }: Target) 
                         onReview={startReview}
                       />
                     )}
-                    {!m.author &&
-                      data.answers &&
-                      deliveries
-                        .filter((d) => d.retryable)
-                        .map((d) => (
-                          <Button
-                            key={d.handle}
-                            size="xs"
-                            variant="outline"
-                            disabled={disabled}
-                            onClick={() =>
-                              void submit({ kind: "retry", seq: m.seq, handle: d.handle })
-                            }
-                          >
-                            {gt("Retry {member}", { member: addresses.name(d.handle) })}
-                          </Button>
-                        ))}
                     {answers.length >= 2 && (
                       <RoomAnswerComparison
                         answers={answers}
@@ -493,40 +510,10 @@ export default function RoomPanel({ environmentId, projectId, roomId }: Target) 
                         onReview={startReview}
                       />
                     )}
-                    {m.author && deliveries.length > 0 ? (
-                      <RoomHandoffTrail
-                        sender={addresses.name(m.author)}
-                        deliveries={deliveries}
-                        name={addresses.name}
-                        status={status}
-                        environmentId={environmentId}
-                        members={data.members}
-                        disabled={disabled}
-                        onChange={submit}
-                        onJump={jumpTo}
-                        onMention={
-                          data.enabled
-                            ? (handle) => {
-                                if (data.answers) {
-                                  startReview([m.seq], handle, "");
-                                  return;
-                                }
-                                const mention = "@" + addresses.name(handle) + " ";
-                                if (mention.length + text.length > ROOM_MESSAGE_LIMIT) return;
-                                setPages([]);
-                                setMode("auto");
-                                setText((current) =>
-                                  roomMentions(addresses.encode(current), [handle]).length
-                                    ? current
-                                    : mention + current,
-                                );
-                                request.current = null;
-                              }
-                            : undefined
-                        }
-                      />
-                    ) : (
-                      deliveries.length > 0 && (
+                    {deliveries.length > 0 &&
+                      (m.author ? (
+                        trail
+                      ) : (
                         <details className="mt-2 text-xs text-muted-foreground">
                           <summary className="w-fit max-w-full cursor-pointer rounded-sm hover:text-foreground">
                             {[
@@ -546,82 +533,25 @@ export default function RoomPanel({ environmentId, projectId, roomId }: Target) 
                                 .map(([state, count]) => status[state] + " " + count),
                             ].join(" · ")}
                           </summary>
-                          {deliveries.map((d) => {
-                            const resultSeq = d.resultSeq;
-                            const member = data.members.find((r) => r.handle === d.handle);
-                            return (
-                              <div
-                                key={d.handle}
-                                className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
-                              >
-                                <span>
-                                  {resultSeq != null ? (
-                                    <button
-                                      type="button"
-                                      className="underline"
-                                      onClick={() => jumpTo(resultSeq)}
-                                    >
-                                      {addresses.name(d.handle)}
-                                    </button>
-                                  ) : (
-                                    addresses.name(d.handle)
-                                  )}{" "}
-                                  · {status[d.state]}{" "}
-                                  {d.tokens !== null && gt("{count} tokens", { count: d.tokens })}
-                                </span>
-                                {d.detail && <span>{d.detail}</span>}
-                                {member && ["running", "failed"].includes(d.state) && (
-                                  <Link
-                                    to="/$environmentId/$threadId"
-                                    params={buildThreadRouteParams(
-                                      scopeThreadRef(environmentId, member.threadId),
-                                    )}
-                                  >
-                                    {gt("Open thread")}
-                                  </Link>
-                                )}
-                                {d.state === "limited" && data.enabled && (
-                                  <Button
-                                    type="button"
-                                    size="xs"
-                                    variant="outline"
-                                    disabled={
-                                      disabled ||
-                                      text.length + addresses.name(d.handle).length + 2 >
-                                        ROOM_MESSAGE_LIMIT
-                                    }
-                                    onClick={() => {
-                                      setPages([]);
-                                      setText((current) =>
-                                        roomMentions(addresses.encode(current), [d.handle]).length
-                                          ? current
-                                          : "@" + addresses.name(d.handle) + " " + current,
-                                      );
-                                      request.current = null;
-                                    }}
-                                  >
-                                    {gt("Mention @{handle}", { handle: addresses.name(d.handle) })}
-                                  </Button>
-                                )}
-                                {d.retryable && !data.answers && (
-                                  <Button
-                                    size="xs"
-                                    variant="outline"
-                                    disabled={disabled}
-                                    onClick={() =>
-                                      void submit({ kind: "retry", seq: m.seq, handle: d.handle })
-                                    }
-                                  >
-                                    {gt("Retry")}
-                                  </Button>
-                                )}
-                              </div>
-                            );
-                          })}
+                          {trail}
                         </details>
-                      )
-                    )}
+                      ))}
                   </RoomMessageRow>
+                  {deliveries.map(
+                    (d) =>
+                      d.state === "running" &&
+                      d.preview && (
+                        <li key={d.handle} className="ms-10 min-w-0">
+                          <div className="mb-1 flex items-baseline gap-2">
+                            <strong className="text-sm">{addresses.name(d.handle)}</strong>
+                            <span className="text-xs text-muted-foreground">{status.running}</span>
+                          </div>
+                          <div className="whitespace-pre-wrap break-words">
+                            {addresses.format(d.preview)}
+                          </div>
+                        </li>
+                      ),
+                  )}
                 </Fragment>
               );
             })}
@@ -696,7 +626,7 @@ export default function RoomPanel({ environmentId, projectId, roomId }: Target) 
                     <button
                       type="button"
                       key={seq}
-                      className="hover:underline"
+                      className="cursor-pointer rounded-sm underline decoration-muted-foreground/60 underline-offset-4 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                       onClick={() => jumpTo(seq)}
                     >
                       {gt("Quoted reply #{seq}", { seq })}

@@ -1,7 +1,9 @@
 import { providerInstanceInitials } from "@goat/client-runtime/state/provider-instance-display";
 import type { RoomMessage } from "@goat/contracts";
 import { useGT } from "gt-react";
-import type { ReactNode } from "react";
+import { useContext, useState, type ReactNode } from "react";
+import { AccountAvatarContext } from "../../cloud/accountAvatar";
+import { UserRoundIcon } from "../solar";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import { Tooltip, TooltipTrigger, TooltipPopup } from "../ui/tooltip";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
@@ -10,6 +12,28 @@ type RoomAuthorIcon = Pick<
   ProviderInstanceEntry,
   "driverKind" | "accentColor" | "acpRegistryAgentId" | "acpRegistryIconUrl"
 >;
+
+function OwnAvatar() {
+  const url = useContext(AccountAvatarContext);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  return (
+    <span
+      aria-hidden="true"
+      className="mt-0.5 inline-flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-full bg-muted ring-1 ring-inset ring-border"
+    >
+      {url && url !== failedUrl ? (
+        <img
+          alt=""
+          src={url}
+          className="size-full object-cover"
+          onError={() => setFailedUrl(url)}
+        />
+      ) : (
+        <UserRoundIcon className="size-5 text-muted-foreground" />
+      )}
+    </span>
+  );
+}
 
 export function RoomMessageRow({
   message,
@@ -45,14 +69,15 @@ export function RoomMessageRow({
             <li
               data-room-seq={message.seq}
               tabIndex={-1}
-              className="ms-auto w-fit max-w-[90%] min-w-0 rounded-xl bg-muted px-4 py-2.5"
+              className="ms-auto flex w-fit max-w-[90%] min-w-0 items-start gap-2.5"
             />
           }
         >
           <span className="sr-only">
             {name} · {timestamp}
           </span>
-          {children}
+          <div className="min-w-0 rounded-xl bg-muted px-4 py-2.5">{children}</div>
+          <OwnAvatar />
         </TooltipTrigger>
         <TooltipPopup role="tooltip">{timeLabel}</TooltipPopup>
       </Tooltip>

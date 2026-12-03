@@ -23,10 +23,10 @@ export function RoomReplyActions({
   if (!author) return null;
   const others = members.filter((m) => m.handle !== author);
   return (
-    <div className="mt-1 flex flex-wrap gap-1 text-muted-foreground">
+    <div className="mt-2 flex flex-wrap gap-2 text-muted-foreground">
       <Button
         size="xs"
-        variant="ghost"
+        variant="outline"
         disabled={disabled || !members.some((m) => m.handle === author)}
         onClick={() => onReview([message.seq], author, "")}
       >
@@ -34,7 +34,7 @@ export function RoomReplyActions({
       </Button>
       {others.length > 0 && (
         <Popover open={open} onOpenChange={setOpen}>
-          <PopoverTrigger disabled={disabled} render={<Button size="xs" variant="ghost" />}>
+          <PopoverTrigger disabled={disabled} render={<Button size="xs" variant="outline" />}>
             {gt("Ask for review")}
           </PopoverTrigger>
           <PopoverPopup finalFocus={false} width="auto" align="start" padding="compact">

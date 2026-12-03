@@ -12,6 +12,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { lazy, Suspense, useRef, useState } from "react";
 import { serverEnvironment } from "../../state/server";
+import { MessagesSquareIcon } from "../solar";
 import { Button } from "../ui/button";
 
 const RoomPanel = lazy(() => import("./RoomPanel"));
@@ -99,14 +100,19 @@ export function ProjectSuperRoom({ environmentId, projectId }: Target) {
     <>
       <Button
         size="sm"
-        variant="outline"
-        className="pointer-events-auto"
+        variant="ghost-muted"
+        className="pointer-events-auto mt-2"
         disabled={!supported || !allowed || busy}
         onClick={() => void createRoom()}
       >
+        <MessagesSquareIcon aria-hidden="true" className="size-4" />
         {gt("New group chat")}
       </Button>
-      {error && <p role="alert">{error}</p>}
+      {error && (
+        <p role="alert" className="w-full break-words text-center text-xs text-destructive">
+          {error}
+        </p>
+      )}
     </>
   );
 }

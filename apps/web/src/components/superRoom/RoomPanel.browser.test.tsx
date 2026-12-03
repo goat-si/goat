@@ -1,3 +1,4 @@
+import "~/index.css";
 import { page, userEvent } from "vite-plus/test/browser";
 import { EnvironmentId, ProjectId } from "@goat/contracts";
 import { Cause } from "effect";
@@ -251,7 +252,7 @@ it("opens at the latest message, preserves history reading, and follows a succes
     <div data-scroll-test-room="">
       <style>
         {
-          "[data-scroll-test-room] ol { height: 140px; overflow-y: auto } [data-scroll-test-room] li { min-height: 48px }"
+          "[data-scroll-test-room] ol { flex: none; height: 140px; overflow-y: auto } [data-scroll-test-room] li { min-height: 48px }"
         }
       </style>
       <RoomPanel environmentId={EnvironmentId.make("env")} projectId={ProjectId.make("project")} />
@@ -302,10 +303,19 @@ it("keeps delivery details and retries behind the per-message receipt", async ()
   );
   const receipt = screen.getByText("Delivered 1 · Failed 1");
   await expect.element(receipt).toBeVisible();
-  await expect.element(screen.getByText(/42 tokens/)).not.toBeVisible();
+  await expect.element(page.getByText(/42 tokens/)).not.toBeInTheDocument();
   await receipt.click();
-  await expect.element(screen.getByText(/42 tokens/)).toBeVisible();
-  await screen.getByRole("button", { name: "Retry" }).click();
+  await screen
+    .getByRole("group", { name: "Codex · Delivered" })
+    .getByRole("button", { name: "View execution details" })
+    .click();
+  await expect.element(page.getByRole("dialog").getByText(/42 tokens/)).toBeVisible();
+  await page.getByRole("button", { name: "Close" }).click();
+  await screen
+    .getByRole("group", { name: "OpenCode · Failed" })
+    .getByRole("button", { name: "View execution details" })
+    .click();
+  await page.getByRole("dialog").getByRole("button", { name: "Retry" }).click();
   expect(change).toHaveBeenCalledWith(
     expect.objectContaining({
       input: expect.objectContaining({ change: { kind: "retry", seq: 1, handle: "OpenCode" } }),
@@ -354,8 +364,14 @@ it("targets a quoted follow-up without changing the room preference and jumps ba
     label: handle,
     modelSelection: { instanceId: handle, model: "model" },
   }));
-  const question = { seq: 1, author: null, text: "Where is the regression?" };
-  const answer = { seq: 3, parentSeq: 1, author: "builder", text: "See the parser." };
+  const question = { seq: 2, author: null, text: "Where is the regression?" };
+  const answer = {
+    seq: 3,
+    parentSeq: 2,
+    question: { seq: 2, number: 1 },
+    author: "builder",
+    text: "See the parser.",
+  };
   read.mockReset().mockImplementation(async ({ input }) => ({
     _tag: "Success",
     value: {
@@ -389,7 +405,7 @@ it("targets a quoted follow-up without changing the room preference and jumps ba
   await expect.element(mode).toHaveValue("note");
   await screen.getByRole("button", { name: "Reply to #1" }).click();
   await expect.element(screen.getByText(question.text)).toBeVisible();
-  expect(document.activeElement?.getAttribute("data-room-seq")).toBe("1");
+  expect(document.activeElement?.getAttribute("data-room-seq")).toBe("2");
 });
 
 it("broadcasts to four members, follows up on one of two replies, and retries only the failed delivery", async () => {
@@ -435,6 +451,7 @@ it("broadcasts to four members, follows up on one of two replies, and retries on
               seq: 1,
               handle,
               retryable,
+              preview: !answered && handle === "codex" ? "Already public" : undefined,
               resultSeq: answer ? answer.seq : null,
               state: answer
                 ? "done"
@@ -464,8 +481,10 @@ it("broadcasts to four members, follows up on one of two replies, and retries on
   await userEvent.selectOptions(mode, "all");
   await draft.fill(question.text);
   await send.click();
+  await expect.element(screen.getByText("Already public")).toBeVisible();
   answered = true;
   await act(() => vi.advanceTimersByTimeAsync(3000));
+  await expect.element(screen.getByText("Already public")).not.toBeInTheDocument();
   const original = screen.getByRole("listitem").filter({ hasText: question.text });
   await expect.element(original.getByText(/2\/4 replied/)).toBeVisible();
   await screen
@@ -478,12 +497,17 @@ it("broadcasts to four members, follows up on one of two replies, and retries on
   await expect.element(mode).toHaveValue("all");
   failed = true;
   await act(() => vi.advanceTimersByTimeAsync(3000));
-  const retry = original.getByRole("button", { name: "Retry minimax" });
-  await expect.element(retry).toBeVisible();
+
   await original.getByText(/2\/4 replied/).click();
-  await expect.element(original.getByText("Provider timed out")).toBeVisible();
+  await original
+    .getByRole("group", { name: "minimax · Failed" })
+    .getByRole("button", { name: "View execution details" })
+    .click();
+  const dialog = page.getByRole("dialog");
+  const retry = dialog.getByRole("button", { name: "Retry" });
+  await expect.element(dialog.getByText("Provider timed out")).toBeVisible();
   await retry.click();
-  await expect.element(original.getByText("Provider timed out")).not.toBeInTheDocument();
+  await expect.element(dialog.getByText("Provider timed out")).not.toBeInTheDocument();
   const target = (change: object) => ({ environmentId, input: { projectId, roomId, change } });
   expect(change.mock.calls.map(([command]) => command)).toEqual([
     target({ kind: "post", mode: "all", requestId: expect.any(String), text: question.text }),
