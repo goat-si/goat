@@ -390,10 +390,18 @@ export const useEscEmergencyStop: typeof Api.useEscEmergencyStop = useEscEmergen
 
 import { SetupScriptApprovalCard as SetupScriptApprovalCardComp } from "./worktree/SetupScriptApprovalCard.tsx";
 import { SoftDeletedThreadsShelf as SoftDeletedThreadsShelfComp } from "./sidebar/SoftDeletedThreadsShelf.tsx";
+import {
+  notifyDeleteReceiptsChanged as notifyDeleteReceiptsChangedFn,
+  showThreadDeletedUndoToast as showThreadDeletedUndoToastFn,
+  subscribeDeleteReceiptsChanged as subscribeDeleteReceiptsChangedFn,
+} from "./sidebar/threadDeleteUndoToast.ts";
 import { ProviderUpdatesAction as ProviderUpdatesActionComp } from "../components/ProviderUpdatesAction.tsx";
 import { UpdateEverythingDialog as UpdateEverythingDialogComp } from "./updates/UpdateEverythingDialog.tsx";
 export const V1SetupScriptApprovalCard: typeof Api.V1SetupScriptApprovalCard = SetupScriptApprovalCardComp;
 export const V1SoftDeletedThreadsShelf: typeof Api.V1SoftDeletedThreadsShelf = SoftDeletedThreadsShelfComp;
+export const showThreadDeletedUndoToast: typeof Api.showThreadDeletedUndoToast = showThreadDeletedUndoToastFn;
+export const notifyDeleteReceiptsChanged: typeof Api.notifyDeleteReceiptsChanged = notifyDeleteReceiptsChangedFn;
+export const subscribeDeleteReceiptsChanged: typeof Api.subscribeDeleteReceiptsChanged = subscribeDeleteReceiptsChangedFn;
 export const ProviderUpdatesAction: typeof Api.ProviderUpdatesAction = ProviderUpdatesActionComp;
 export const UpdateEverythingDialog: typeof Api.UpdateEverythingDialog = UpdateEverythingDialogComp;
 

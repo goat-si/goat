@@ -3388,8 +3388,9 @@ pub enum ClientFrame {
     /// Delete a thread: cancel its active runs and background subagents, then remove its folder
     /// and card-index row; card subscribers receive `card_removed`. Running work, children,
     /// bots and unarchived state do not prevent a person's deletion. A missing thread is
-    /// `thread_not_found`. MCP agent deletion has its own restrictions. Until P5-T implements
-    /// this operation the real host returns `not_available` through normal deduplication.
+    /// `thread_not_found`. MCP agent deletion has its own restrictions. When 7-day soft-delete
+    /// receipts are enabled (the default), `command_result.value.deleteReceipt` carries the
+    /// recovery receipt so the UI can offer immediate Undo.
     #[serde(deserialize_with = "closed_delete_thread")]
     #[schemars(extend("additionalProperties" = false))]
     DeleteThread {
@@ -3400,6 +3401,54 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+    },
+    /// List non-expired, unrestored 7-day soft-delete recovery receipts on this host (owner
+    /// scope `orchestration:read` per v1 RpcAuthorization.ts; allowed on local UI and
+    /// owner-paired devices, refused for MCP agents and mesh peers). Answered by
+    /// `command_result.value.deleteReceipts`.
+    #[serde(deserialize_with = "closed_list_delete_receipts")]
+    #[schemars(extend("additionalProperties" = false))]
+    ListDeleteReceipts {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+    },
+    /// Restore a soft-deleted thread from its 7-day recovery receipt (owner scope
+    /// `orchestration:operate` per v1 RpcAuthorization.ts; allowed on local UI and
+    /// owner-paired devices, refused for MCP agents and mesh peers). Answered by
+    /// `command_result.value.threadId`; the restored card arrives on `subscribe_cards`.
+    #[serde(deserialize_with = "closed_restore_deleted_thread")]
+    #[schemars(extend("additionalProperties" = false))]
+    RestoreDeletedThread {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        receipt_id: String,
+    },
+    /// Permanently remove a soft-delete recovery receipt and its on-disk snapshot before the
+    /// 7-day retention window expires (owner scope `orchestration:operate` per v1
+    /// RpcAuthorization.ts; allowed on local UI and owner-paired devices, refused for MCP
+    /// agents and mesh peers). Answered by `command_result.value.purgedDeleteReceiptId`.
+    #[serde(deserialize_with = "closed_purge_delete_receipt")]
+    #[schemars(extend("additionalProperties" = false))]
+    PurgeDeleteReceipt {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        receipt_id: String,
     },
     /// Forget a remote machine's identity binding (R-D; R-E's Machines "Forget device"). `nodeId` is a machine row's
     /// MachineRef.nodeId (its R-E device id); forget never moves a device id to another node (that is trust_machine).
@@ -4611,6 +4660,15 @@ impl ClientFrame {
             | Self::DeleteThread {
                 client_request_id, ..
             }
+            | Self::ListDeleteReceipts {
+                client_request_id, ..
+            }
+            | Self::RestoreDeletedThread {
+                client_request_id, ..
+            }
+            | Self::PurgeDeleteReceipt {
+                client_request_id, ..
+            }
             | Self::ForgetMachine {
                 client_request_id, ..
             }
@@ -5521,6 +5579,33 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::OpenCodexSyncResult")]
     pub opencodex_sync: Option<Box<crate::OpenCodexSyncResult>>,
+    /// Soft-delete recovery receipt returned by `delete_thread` when 7-day soft-delete is active.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ThreadDeleteReceipt")]
+    pub delete_receipt: Option<Box<ThreadDeleteReceipt>>,
+    /// Result of `list_delete_receipts`: active, non-expired soft-delete recovery receipts.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Vec<ThreadDeleteReceipt>")]
+    pub delete_receipts: Option<Box<Vec<ThreadDeleteReceipt>>>,
+    /// Result of `purge_delete_receipt`: id of the permanently removed recovery receipt.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub purged_delete_receipt_id: Option<Box<String>>,
     /// Result of `import_from_dev` (owner sessions: local UI or owner-paired Pen device; refused for MCP agents). Absent-only.
     #[serde(
         default,
@@ -5530,6 +5615,50 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::DevImportReport")]
     pub dev_import: Option<crate::DevImportReport>,
+}
+
+/// Wire summary of a 7-day soft-delete recovery receipt for a deleted thread.
+/// Host-internal snapshot paths never cross the wire.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ThreadDeleteReceipt {
+    pub receipt_id: String,
+    pub thread_id: ThreadId,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub title: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::ProjectId")]
+    pub project_id: Option<crate::ProjectId>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub branch: Option<String>,
+    pub deleted_at: String,
+    pub expires_at: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub restored_at: Option<String>,
 }
 
 /// Failure class, v1 `AgentSurfaceErrorCode` (`agentSurface/envelope.ts`). The domain cause goes in
@@ -7355,6 +7484,17 @@ closed_frame!(closed_trust_machine, (String, String, String, String), {
 closed_frame!(closed_delete_thread, (String, String, ThreadId), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
+closed_frame!(closed_list_delete_receipts, (String, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String
+}, |r: Raw| (r.req_id, r.client_request_id));
+closed_frame!(closed_restore_deleted_thread, (String, String, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(deserialize_with = "client_frame_id")] receipt_id: String
+}, |r: Raw| (r.req_id, r.client_request_id, r.receipt_id));
+closed_frame!(closed_purge_delete_receipt, (String, String, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(deserialize_with = "client_frame_id")] receipt_id: String
+}, |r: Raw| (r.req_id, r.client_request_id, r.receipt_id));
 closed_frame!(closed_archive_bot, (String, String, BotId), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, bot_id: BotId
 }, |r: Raw| (r.req_id, r.client_request_id, r.bot_id));

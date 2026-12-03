@@ -819,6 +819,13 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::UnpinThread { .. }
         | ClientFrame::ReorderPinnedThread { .. }
         | ClientFrame::DeleteThread { .. }
+        // Allowed on owner-paired devices per GOAT 1 RpcAuthorization.ts @ 916b5ccc1b2:
+        // - ListDeleteReceipts: AuthOrchestrationReadScope (`orchestration:read`, RpcAuthorization.ts:95)
+        // - RestoreDeletedThread, PurgeDeleteReceipt: AuthOrchestrationOperateScope (`orchestration:operate`, RpcAuthorization.ts:69)
+        // Both are in AuthStandardClientScopes (packages/contracts/src/auth.ts:182-201); narrowing is by pairing trust level.
+        | ClientFrame::ListDeleteReceipts { .. }
+        | ClientFrame::RestoreDeletedThread { .. }
+        | ClientFrame::PurgeDeleteReceipt { .. }
         | ClientFrame::EditQueued { .. }
         | ClientFrame::CancelQueued { .. }
         | ClientFrame::ReorderQueued { .. }

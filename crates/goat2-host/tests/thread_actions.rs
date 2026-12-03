@@ -102,6 +102,13 @@ impl ThreadStore for CountingStore {
         }
         out
     }
+    fn restore_from_staged_dir(
+        &self,
+        id: &ThreadId,
+        staged_dir: &std::path::Path,
+    ) -> StoreResult<ThreadCard> {
+        self.inner.restore_from_staged_dir(id, staged_dir)
+    }
     fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
         let out = self.inner.append(id, events).map(Some);
         self.record(id, &out);
@@ -2500,4 +2507,1277 @@ async fn deleting_a_thread_never_spawns_hc_when_no_core_is_running() {
         "delete_thread must never spawn hc server start when no terminal core is running"
     );
     host.shutdown().await;
+}
+
+#[tokio::test]
+async fn delete_thread_frame_returns_receipt_and_restore_preserves_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let id = start_thread(&t, "undo-hist", Some("Please remember this history")).await;
+    eventually("running", || running(&t, &id)).await;
+    t.fake.finish_turn(&id, "Remembered assistant reply");
+    eventually("idle", || card(&t, &id).status == ThreadStatus::Idle).await;
+
+    let before_lines = t.host.store().read_after(&id, 0).unwrap();
+    assert!(
+        before_lines
+            .iter()
+            .any(|l| matches!(&l.event, LogEvent::InputAccepted(i) if i.text.contains("Please remember this history"))),
+        "user message must exist before delete"
+    );
+    assert!(
+        before_lines.iter().any(|l| {
+            serde_json::to_string(&l.event)
+                .unwrap_or_default()
+                .contains("Remembered assistant reply")
+        }),
+        "assistant message must exist before delete"
+    );
+
+    let del_value = t
+        .host
+        .command(frame(
+            "delete_thread",
+            "del-undo-1",
+            &id,
+            serde_json::json!({}),
+        ))
+        .await
+        .unwrap();
+    assert!(t.host.store().card(&id).is_none());
+    let receipt = del_value
+        .delete_receipt
+        .expect("delete_thread must return soft-delete receipt by default");
+    assert_eq!(receipt.thread_id, id);
+    assert_eq!(receipt.title.as_deref(), Some("undo-hist"));
+    assert!(receipt.restored_at.is_none());
+
+    // Retrying delete_thread with the same clientRequestId replays the exact deleteReceipt.
+    let retry_value = t
+        .host
+        .command(frame(
+            "delete_thread",
+            "del-undo-1",
+            &id,
+            serde_json::json!({}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(retry_value.delete_receipt.as_ref(), Some(&receipt));
+
+    // list_delete_receipts returns the active receipt.
+    let listed = t
+        .host
+        .command(ClientFrame::ListDeleteReceipts {
+            req_id: "r-list-1".into(),
+            client_request_id: "list-1".into(),
+        })
+        .await
+        .unwrap();
+    let receipts = listed.delete_receipts.expect("deleteReceipts present");
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].receipt_id, receipt.receipt_id);
+
+    // Undo via restore_deleted_thread restores the thread and its full log history.
+    let restored = t
+        .host
+        .command(ClientFrame::RestoreDeletedThread {
+            req_id: "r-restore-1".into(),
+            client_request_id: "restore-1".into(),
+            receipt_id: receipt.receipt_id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(restored.thread_id.as_ref(), Some(&id));
+
+    let restored_card = t.host.store().card(&id).expect("restored card exists");
+    assert_eq!(restored_card.title, "undo-hist");
+    let after_lines = t.host.store().read_after(&id, 0).unwrap();
+    assert!(
+        after_lines
+            .iter()
+            .any(|l| matches!(&l.event, LogEvent::InputAccepted(i) if i.text.contains("Please remember this history"))),
+        "restored thread must preserve user message history"
+    );
+    assert!(
+        after_lines.iter().any(|l| {
+            serde_json::to_string(&l.event)
+                .unwrap_or_default()
+                .contains("Remembered assistant reply")
+        }),
+        "restored thread must preserve assistant reply history"
+    );
+
+    // Restored receipt is no longer listed as active.
+    let listed_after = t
+        .host
+        .command(ClientFrame::ListDeleteReceipts {
+            req_id: "r-list-2".into(),
+            client_request_id: "list-2".into(),
+        })
+        .await
+        .unwrap();
+    assert!(
+        listed_after
+            .delete_receipts
+            .expect("deleteReceipts present")
+            .is_empty()
+    );
+    t.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn soft_delete_receipts_survive_reload_and_expired_receipts_are_not_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (keep_id, keep_receipt_id, expire_receipt_id) = {
+        let t = open(dir.path(), 1, None).await;
+        let keep_id = start_thread(&t, "keep-me", Some("Survives reload")).await;
+        eventually("keep running", || running(&t, &keep_id)).await;
+        t.fake.finish_turn(&keep_id, "Keep answer");
+        eventually("keep idle", || {
+            card(&t, &keep_id).status == ThreadStatus::Idle
+        })
+        .await;
+
+        let expire_id = start_thread(&t, "expire-me", Some("Will expire")).await;
+        eventually("expire running", || running(&t, &expire_id)).await;
+        t.fake.finish_turn(&expire_id, "Expire answer");
+        eventually("expire idle", || {
+            card(&t, &expire_id).status == ThreadStatus::Idle
+        })
+        .await;
+
+        let r_keep = t
+            .host
+            .command(frame(
+                "delete_thread",
+                "del-keep",
+                &keep_id,
+                serde_json::json!({}),
+            ))
+            .await
+            .unwrap()
+            .delete_receipt
+            .unwrap();
+        let r_exp = t
+            .host
+            .command(frame(
+                "delete_thread",
+                "del-exp",
+                &expire_id,
+                serde_json::json!({}),
+            ))
+            .await
+            .unwrap()
+            .delete_receipt
+            .unwrap();
+        t.host.shutdown().await;
+        (keep_id, r_keep.receipt_id, r_exp.receipt_id)
+    };
+
+    // Backdate expire_receipt_id past its 7-day retention window on disk before host reload.
+    let mut stored = goat2_host::thread_actions::read_delete_receipts(dir.path()).unwrap();
+    for item in &mut stored {
+        if item.receipt_id == expire_receipt_id {
+            item.expires_at = format_ms(now_ms() - 5_000);
+        }
+    }
+    goat2_host::thread_actions::write_delete_receipts(dir.path(), &stored).unwrap();
+
+    // Reopen a fresh host (simulating reload/restart).
+    let t2 = open(dir.path(), 1, None).await;
+    let listed = t2
+        .host
+        .command(ClientFrame::ListDeleteReceipts {
+            req_id: "r-reload-list".into(),
+            client_request_id: "reload-list".into(),
+        })
+        .await
+        .unwrap()
+        .delete_receipts
+        .unwrap();
+    assert_eq!(listed.len(), 1, "expired receipt must not be listed");
+    assert_eq!(listed[0].receipt_id, keep_receipt_id);
+
+    // Restoring the expired receipt fails closed.
+    let exp_err = t2
+        .host
+        .command(ClientFrame::RestoreDeletedThread {
+            req_id: "r-exp-restore".into(),
+            client_request_id: "exp-restore".into(),
+            receipt_id: expire_receipt_id,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(exp_err.reason, "invalid_request");
+
+    // Restoring the surviving receipt after reload brings back card + message history.
+    t2.host
+        .command(ClientFrame::RestoreDeletedThread {
+            req_id: "r-keep-restore".into(),
+            client_request_id: "keep-restore".into(),
+            receipt_id: keep_receipt_id,
+        })
+        .await
+        .unwrap();
+    assert_eq!(t2.host.store().card(&keep_id).unwrap().title, "keep-me");
+    let lines = t2.host.store().read_after(&keep_id, 0).unwrap();
+    assert!(lines.iter().any(
+        |l| matches!(&l.event, LogEvent::InputAccepted(i) if i.text.contains("Survives reload"))
+    ));
+    t2.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn purge_delete_receipt_command_permanently_removes_receipt_and_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let id = start_thread(&t, "purge-me", None).await;
+    let receipt = t
+        .host
+        .command(frame(
+            "delete_thread",
+            "del-purge",
+            &id,
+            serde_json::json!({}),
+        ))
+        .await
+        .unwrap()
+        .delete_receipt
+        .unwrap();
+    let snapshot_dir = dir.path().join("deleted-threads").join(&receipt.receipt_id);
+    assert!(snapshot_dir.is_dir());
+
+    let purged = t
+        .host
+        .command(ClientFrame::PurgeDeleteReceipt {
+            req_id: "r-purge".into(),
+            client_request_id: "purge-1".into(),
+            receipt_id: receipt.receipt_id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        purged
+            .purged_delete_receipt_id
+            .as_deref()
+            .map(String::as_str),
+        Some(receipt.receipt_id.as_str())
+    );
+    assert!(
+        !snapshot_dir.exists(),
+        "snapshot folder must be deleted on purge"
+    );
+
+    let listed = t
+        .host
+        .command(ClientFrame::ListDeleteReceipts {
+            req_id: "r-list-after-purge".into(),
+            client_request_id: "list-after-purge".into(),
+        })
+        .await
+        .unwrap()
+        .delete_receipts
+        .unwrap();
+    assert!(listed.is_empty());
+
+    let err = t
+        .host
+        .command(ClientFrame::RestoreDeletedThread {
+            req_id: "r-restore-purged".into(),
+            client_request_id: "restore-purged".into(),
+            receipt_id: receipt.receipt_id,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.reason, "invalid_request");
+    t.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn peer_and_mcp_surfaces_refuse_soft_delete_recovery_commands() {
+    use futures_util::{SinkExt, StreamExt};
+    use goat2_host::api::McpHost;
+    use goat2_host::engine::fake::FakeCall;
+    use goat2_host::ws::WsOptions;
+    use goat2_host::ws::peer::{
+        PEER_CARDS_PATH, Peer, PeerAccess, peer_io, peer_router, serve_peers,
+    };
+    use std::future::IntoFuture;
+    use tokio_tungstenite::tungstenite::Message;
+
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    t.host.set_machine(goat2_contracts::MachineRef {
+        node_id: "self-node".into(),
+        name: "Self".into(),
+    });
+    let host = t.host.clone();
+    let fake = t.fake.clone();
+
+    // 1. Peer WebSocket (/mesh/cards) refuses all three person-only soft-delete commands.
+    let access = PeerAccess::new("self-node");
+    access.set_members(
+        ["peer-1".to_string(), "self-node".to_string()]
+            .into_iter()
+            .collect::<BTreeSet<_>>(),
+    );
+    let router = peer_router(Arc::new(host.clone()), access, WsOptions::default());
+    let (streams_tx, streams_rx) = tokio::sync::mpsc::channel(4);
+    let server = tokio::spawn(serve_peers(streams_rx, router));
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    streams_tx
+        .send((
+            peer_io(Vec::new(), server_io),
+            Peer {
+                node_id: "peer-1".into(),
+                name: "Peer 1".into(),
+            },
+        ))
+        .await
+        .unwrap();
+    let (mut ws, _) =
+        tokio_tungstenite::client_async(format!("ws://peer.local{PEER_CARDS_PATH}"), client_io)
+            .await
+            .unwrap();
+
+    for payload in [
+        serde_json::json!({"type":"list_delete_receipts","reqId":"p1","clientRequestId":"pc1"}),
+        serde_json::json!({"type":"restore_deleted_thread","reqId":"p2","clientRequestId":"pc2","receiptId":"del_1"}),
+        serde_json::json!({"type":"purge_delete_receipt","reqId":"p3","clientRequestId":"pc3","receiptId":"del_1"}),
+    ] {
+        ws.send(Message::Text(payload.to_string().into()))
+            .await
+            .unwrap();
+        let reply = loop {
+            let msg = ws.next().await.unwrap().unwrap();
+            if let Message::Text(txt) = msg {
+                let v: serde_json::Value = serde_json::from_str(&txt).unwrap();
+                if v["type"] == "ping" || v["type"] == "mesh_hello" {
+                    continue;
+                }
+                break v;
+            }
+        };
+        assert_eq!(
+            reply["type"], "error",
+            "peer must refuse {payload}: {reply}"
+        );
+        assert_eq!(reply["code"], "bad_frame", "peer refusal code: {reply}");
+    }
+    drop(ws);
+    drop(streams_tx);
+    server.abort();
+
+    // 2. MCP agent surface refuses any soft-delete recovery path via goat_call.
+    let agent_thread = host
+        .command(ClientFrame::StartThread {
+            context_records: None,
+            interaction_mode: None,
+            attachments: None,
+            machine: None,
+            req_id: "r-mcp-caller".into(),
+            client_request_id: "mcp-caller".into(),
+            kind: ThreadKind::User,
+            title: Some("mcp-caller".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "test-model".into(),
+                options: None,
+            }),
+            runtime_mode: None,
+            cwd: Some("/tmp".into()),
+            text: Some("hello".into()),
+            mode: None,
+            workspace_strategy: None,
+            project_id: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let token = loop {
+        if let Some(tok) = fake.calls().into_iter().rev().find_map(|c| match c {
+            FakeCall::Start {
+                thread_id,
+                mcp_token,
+                ..
+            } if thread_id == agent_thread => Some(mcp_token),
+            _ => None,
+        }) {
+            break tok;
+        }
+        assert!(Instant::now() < deadline, "MCP token never minted");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let mcp: Arc<dyn McpHost> = Arc::new(host.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mcp_server =
+        tokio::spawn(axum::serve(listener, goat2_host::mcp::router(mcp)).into_future());
+    let http = reqwest::Client::new();
+    let mcp_url = format!("http://{addr}/mcp");
+    for path in [
+        "list_delete_receipts",
+        "restore_deleted_thread",
+        "purge_delete_receipt",
+        "thread.list_delete_receipts",
+        "thread.restore_deleted",
+    ] {
+        let resp: serde_json::Value = http
+            .post(&mcp_url)
+            .bearer_auth(&token)
+            .header("Accept", "application/json, text/event-stream")
+            .json(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "goat_call",
+                    "arguments": { "path": path, "args": {} }
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let structured = &resp["result"]["structuredContent"];
+        assert_eq!(
+            structured["status"], "error",
+            "MCP must refuse {path}, got {resp}"
+        );
+    }
+    mcp_server.abort();
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn restore_preserves_original_epoch_so_fork_inherited_history_stays_intact() {
+    use futures_util::{SinkExt, StreamExt};
+    use goat2_host::ws::router;
+    use std::future::IntoFuture;
+    use tokio_tungstenite::tungstenite::Message;
+
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let source_id = start_thread(&t, "fork-source", Some("Original source prompt")).await;
+    eventually("source running", || running(&t, &source_id)).await;
+    t.fake.finish_turn(&source_id, "Original source answer");
+    eventually("source idle", || {
+        card(&t, &source_id).status == ThreadStatus::Idle
+    })
+    .await;
+
+    let original_epoch = card(&t, &source_id).epoch.clone();
+    let original_seq = card(&t, &source_id).applied_seq;
+
+    let fork_id = t
+        .host
+        .command(ClientFrame::ForkThread {
+            req_id: "r-fork".into(),
+            client_request_id: "fork-undo-test".into(),
+            thread_id: source_id.clone(),
+            parent: None,
+            run_id: None,
+            title: Some("Forked child".into()),
+            worktree: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+
+    // Soft-delete the source thread, then Undo via restore_deleted_thread.
+    let receipt = t
+        .host
+        .command(frame(
+            "delete_thread",
+            "del-fork-src",
+            &source_id,
+            serde_json::json!({}),
+        ))
+        .await
+        .unwrap()
+        .delete_receipt
+        .unwrap();
+    assert!(t.host.store().card(&source_id).is_none());
+
+    t.host
+        .command(ClientFrame::RestoreDeletedThread {
+            req_id: "r-restore-src".into(),
+            client_request_id: "restore-fork-src".into(),
+            receipt_id: receipt.receipt_id,
+        })
+        .await
+        .unwrap();
+
+    let restored_source = card(&t, &source_id);
+    assert_eq!(
+        restored_source.epoch, original_epoch,
+        "restore must preserve original log epoch for existing forks"
+    );
+    assert_eq!(
+        restored_source.applied_seq, original_seq,
+        "restore must preserve original log sequence boundaries"
+    );
+
+    // Reopen the fork over live WS with includeInherited: true and verify inherited history resolves intact.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = router(Arc::new(t.host.clone()));
+    let server = tokio::spawn(axum::serve(listener, app).into_future());
+    let (mut ws, _) =
+        tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token={}", t.host.ui_token()))
+            .await
+            .unwrap();
+    ws.send(Message::Text(
+        serde_json::json!({
+            "type": "read_page",
+            "reqId": "p-fork",
+            "threadId": fork_id.as_str(),
+            "before": 100,
+            "limit": 50,
+            "includeInherited": true
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let page = loop {
+        let msg = ws.next().await.unwrap().unwrap();
+        if let Message::Text(txt) = msg {
+            let v: serde_json::Value = serde_json::from_str(&txt).unwrap();
+            if v["type"] == "page" && v["reqId"] == "p-fork" {
+                break v;
+            }
+        }
+    };
+    assert_eq!(
+        page["inheritedHistory"]["status"], "resolved",
+        "fork inherited history must resolve after source restore: {page}"
+    );
+    let page_json = page.to_string();
+    assert!(
+        page_json.contains("Original source prompt")
+            && page_json.contains("Original source answer"),
+        "inherited history must contain original source messages: {page}"
+    );
+    drop(ws);
+    server.abort();
+    t.host.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn purge_delete_receipt_fails_closed_when_snapshot_cannot_be_removed_and_stays_retryable() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let id = start_thread(&t, "purge-fail", Some("Keep until removed")).await;
+    eventually("running", || running(&t, &id)).await;
+    t.fake.finish_turn(&id, "Done");
+    eventually("idle", || card(&t, &id).status == ThreadStatus::Idle).await;
+
+    let receipt = t
+        .host
+        .command(frame(
+            "delete_thread",
+            "del-purge-fail",
+            &id,
+            serde_json::json!({}),
+        ))
+        .await
+        .unwrap()
+        .delete_receipt
+        .unwrap();
+    let snapshot_dir = dir.path().join("deleted-threads").join(&receipt.receipt_id);
+    assert!(snapshot_dir.is_dir());
+
+    // Make snapshot_dir read-only so unlinking files inside it fails on Unix (unless running as root).
+    let mut ro = std::fs::metadata(&snapshot_dir).unwrap().permissions();
+    ro.set_mode(0o500);
+    std::fs::set_permissions(&snapshot_dir, ro).unwrap();
+
+    let failed = t
+        .host
+        .command(ClientFrame::PurgeDeleteReceipt {
+            req_id: "r-purge-fail-1".into(),
+            client_request_id: "purge-fail-1".into(),
+            receipt_id: receipt.receipt_id.clone(),
+        })
+        .await;
+
+    // Restore write permission immediately so tempdir cleanup always succeeds.
+    let mut rw = std::fs::metadata(&snapshot_dir).unwrap().permissions();
+    rw.set_mode(0o700);
+    std::fs::set_permissions(&snapshot_dir, rw).unwrap();
+
+    assert!(
+        failed.is_err(),
+        "purge_delete_receipt must fail closed when snapshot removal fails"
+    );
+    assert!(snapshot_dir.is_dir(), "snapshot must remain on disk");
+    let listed = t
+        .host
+        .command(ClientFrame::ListDeleteReceipts {
+            req_id: "r-list-retry".into(),
+            client_request_id: "list-retry".into(),
+        })
+        .await
+        .unwrap()
+        .delete_receipts
+        .unwrap();
+    assert_eq!(
+        listed.len(),
+        1,
+        "failed purge must keep receipt in ledger for retry"
+    );
+
+    // Retrying after permissions are restored removes both snapshot and receipt cleanly.
+    t.host
+        .command(ClientFrame::PurgeDeleteReceipt {
+            req_id: "r-purge-retry-2".into(),
+            client_request_id: "purge-retry-2".into(),
+            receipt_id: receipt.receipt_id.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(!snapshot_dir.exists());
+    let listed_after = t
+        .host
+        .command(ClientFrame::ListDeleteReceipts {
+            req_id: "r-list-after".into(),
+            client_request_id: "list-after".into(),
+        })
+        .await
+        .unwrap()
+        .delete_receipts
+        .unwrap();
+    assert!(listed_after.is_empty());
+    t.host.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn delete_undo_delete_purge_leaves_zero_snapshots_on_disk() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let id = start_thread(&t, "cycle-thr", Some("Sensitive conversation payload")).await;
+    eventually("running", || running(&t, &id)).await;
+    t.fake.finish_turn(&id, "Sensitive reply");
+    eventually("idle", || card(&t, &id).status == ThreadStatus::Idle).await;
+
+    // 1. Delete #1 -> receipt r1 with snap1 on disk.
+    let r1 = t
+        .host
+        .command(frame(
+            "delete_thread",
+            "del-cycle-1",
+            &id,
+            serde_json::json!({}),
+        ))
+        .await
+        .unwrap()
+        .delete_receipt
+        .unwrap();
+    let snap1 = dir.path().join("deleted-threads").join(&r1.receipt_id);
+    assert!(snap1.is_dir(), "first delete snapshot should exist");
+
+    // 2. Undo (restore r1) -> thread live again AND consumed snapshot snap1 retired immediately.
+    t.host
+        .command(ClientFrame::RestoreDeletedThread {
+            req_id: "r-undo-1".into(),
+            client_request_id: "undo-cycle-1".into(),
+            receipt_id: r1.receipt_id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(card(&t, &id).id, id);
+    assert!(
+        matches!(
+            std::fs::symlink_metadata(&snap1),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound
+        ),
+        "Undo must retire the consumed snapshot immediately"
+    );
+
+    // 3. Simulate a case where snap1 survived Undo (e.g. transient I/O error left snapshot_purged=false
+    //    and snap1 temporarily unremovable), then Delete #2 -> Delete permanently on r2:
+    //    permanent delete must clean BOTH snap1 and snap2 (failing closed while snap1 cannot be deleted).
+    std::fs::create_dir_all(&snap1).unwrap();
+    std::fs::write(snap1.join("leftover.txt"), "old copy").unwrap();
+    let mut receipts = goat2_host::thread_actions::read_delete_receipts(dir.path()).unwrap();
+    for item in &mut receipts {
+        if item.receipt_id == r1.receipt_id {
+            item.snapshot_purged = false;
+        }
+    }
+    goat2_host::thread_actions::write_delete_receipts(dir.path(), &receipts).unwrap();
+    let mut ro = std::fs::metadata(&snap1).unwrap().permissions();
+    ro.set_mode(0o500);
+    std::fs::set_permissions(&snap1, ro).unwrap();
+
+    let r2 = t
+        .host
+        .command(frame(
+            "delete_thread",
+            "del-cycle-2",
+            &id,
+            serde_json::json!({}),
+        ))
+        .await
+        .unwrap()
+        .delete_receipt
+        .unwrap();
+    let snap2 = dir.path().join("deleted-threads").join(&r2.receipt_id);
+    assert!(snap2.is_dir(), "second delete snapshot should exist");
+
+    // While snap1 is unremovable: permanent delete of r2 must fail closed and leave snap2 intact.
+    let blocked = t
+        .host
+        .command(ClientFrame::PurgeDeleteReceipt {
+            req_id: "r-purge-blocked".into(),
+            client_request_id: "purge-cycle-blocked".into(),
+            receipt_id: r2.receipt_id.clone(),
+        })
+        .await;
+    let mut rw = std::fs::metadata(&snap1).unwrap().permissions();
+    rw.set_mode(0o700);
+    std::fs::set_permissions(&snap1, rw).unwrap();
+    assert!(
+        blocked.is_err(),
+        "permanent delete must fail closed when a prior retired snapshot cannot be removed"
+    );
+    assert!(
+        snap2.is_dir(),
+        "failed purge on older retired snapshot must leave active snapshot intact for retry"
+    );
+
+    // Once permissions allow removal, retry permanent delete of r2: zero copies remain on disk.
+    t.host
+        .command(ClientFrame::PurgeDeleteReceipt {
+            req_id: "r-purge-final".into(),
+            client_request_id: "purge-cycle-final".into(),
+            receipt_id: r2.receipt_id.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        std::fs::symlink_metadata(&snap1),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+    ));
+    assert!(matches!(
+        std::fs::symlink_metadata(&snap2),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+    ));
+    let remaining_dirs: Vec<_> = std::fs::read_dir(dir.path().join("deleted-threads"))
+        .unwrap()
+        .collect();
+    assert!(
+        remaining_dirs.is_empty(),
+        "Delete -> Undo -> Delete -> Delete permanently must leave zero snapshots on disk"
+    );
+    assert!(
+        goat2_host::thread_actions::read_delete_receipts(dir.path())
+            .unwrap()
+            .is_empty()
+    );
+    t.host.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn purge_and_expiry_fail_closed_when_ancestor_dir_is_inaccessible() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestorePerms(std::path::PathBuf);
+    impl Drop for RestorePerms {
+        fn drop(&mut self) {
+            if let Ok(meta) = std::fs::metadata(&self.0) {
+                let mut perms = meta.permissions();
+                perms.set_mode(0o755);
+                let _ = std::fs::set_permissions(&self.0, perms);
+            }
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let id = start_thread(&t, "inaccessible-thr", Some("Hidden by chmod 000")).await;
+    eventually("running", || running(&t, &id)).await;
+    t.fake.finish_turn(&id, "Done");
+    eventually("idle", || card(&t, &id).status == ThreadStatus::Idle).await;
+
+    let receipt = t
+        .host
+        .command(frame(
+            "delete_thread",
+            "del-inaccessible",
+            &id,
+            serde_json::json!({}),
+        ))
+        .await
+        .unwrap()
+        .delete_receipt
+        .unwrap();
+    let deleted_root = dir.path().join("deleted-threads");
+    let snap = deleted_root.join(&receipt.receipt_id);
+    assert!(snap.is_dir());
+
+    // Make the ancestor deleted-threads directory completely inaccessible (000).
+    // Path::exists() would return false here, so symlink_metadata must treat PermissionDenied
+    // as an error rather than absence.
+    let _guard = RestorePerms(deleted_root.clone());
+    let mut no_access = std::fs::metadata(&deleted_root).unwrap().permissions();
+    no_access.set_mode(0o000);
+    std::fs::set_permissions(&deleted_root, no_access).unwrap();
+
+    let purge_err = t
+        .host
+        .command(ClientFrame::PurgeDeleteReceipt {
+            req_id: "r-purge-000".into(),
+            client_request_id: "purge-000".into(),
+            receipt_id: receipt.receipt_id.clone(),
+        })
+        .await;
+    assert!(
+        purge_err.is_err(),
+        "purge must fail closed when ancestor dir is inaccessible (must not treat EACCES as NotFound)"
+    );
+    assert_eq!(
+        goat2_host::thread_actions::read_delete_receipts(dir.path())
+            .unwrap()
+            .len(),
+        1,
+        "failed purge on inaccessible ancestor must retain the receipt"
+    );
+
+    // Backdate expires_at past now while deleted-threads is still 000:
+    // expiry sweep must retain the cleanup record instead of dropping it before removal succeeds.
+    let mut all = goat2_host::thread_actions::read_delete_receipts(dir.path()).unwrap();
+    all[0].expires_at = "2020-01-01T00:00:00Z".into();
+    goat2_host::thread_actions::write_delete_receipts(dir.path(), &all).unwrap();
+
+    let pruned_while_locked = t
+        .host
+        .prune_expired_delete_receipts(chrono_future_ms())
+        .unwrap();
+    assert_eq!(
+        pruned_while_locked, 0,
+        "expiry must not drop receipt while snapshot removal is blocked"
+    );
+    assert_eq!(
+        goat2_host::thread_actions::read_delete_receipts(dir.path())
+            .unwrap()
+            .len(),
+        1,
+        "expired receipt with unremoved snapshot must remain persisted for retry"
+    );
+    // Active shelf listing must still hide expired receipts even when retained for cleanup retry.
+    let listed = t
+        .host
+        .command(ClientFrame::ListDeleteReceipts {
+            req_id: "r-list-expired-retained".into(),
+            client_request_id: "list-expired-retained".into(),
+        })
+        .await
+        .unwrap()
+        .delete_receipts
+        .unwrap();
+    assert!(
+        listed.is_empty(),
+        "expired receipt retained for cleanup retry must not appear in active list"
+    );
+
+    // Restore permissions and verify expiry sweep now deletes the snapshot and drops the record.
+    drop(_guard);
+    let pruned_after_unlock = t
+        .host
+        .prune_expired_delete_receipts(chrono_future_ms())
+        .unwrap();
+    assert_eq!(pruned_after_unlock, 1);
+    assert!(matches!(
+        std::fs::symlink_metadata(&snap),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+    ));
+    assert!(
+        goat2_host::thread_actions::read_delete_receipts(dir.path())
+            .unwrap()
+            .is_empty()
+    );
+    t.host.shutdown().await;
+}
+
+fn chrono_future_ms() -> i64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    now + 10 * 24 * 60 * 60 * 1_000
+}
+
+#[tokio::test]
+async fn interrupted_restore_after_index_commit_reconciles_on_startup_and_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let id = start_thread(&t, "crash-after-index", Some("Crash window message")).await;
+    eventually("running", || running(&t, &id)).await;
+    t.fake.finish_turn(&id, "Crash window reply");
+    eventually("idle", || card(&t, &id).status == ThreadStatus::Idle).await;
+
+    let receipt = t
+        .host
+        .command(frame(
+            "delete_thread",
+            "del-crash-window",
+            &id,
+            serde_json::json!({}),
+        ))
+        .await
+        .unwrap()
+        .delete_receipt
+        .unwrap();
+    let snap = dir.path().join("deleted-threads").join(&receipt.receipt_id);
+
+    // Perform a real restore so the thread is live in cards.sqlite, then simulate a crash
+    // right before thread-delete-receipts.json was updated (restored_at=None, restore_in_progress=true,
+    // and snapshot still on disk).
+    t.host
+        .restore_deleted_thread(&receipt.receipt_id)
+        .await
+        .unwrap();
+    std::fs::create_dir_all(&snap).unwrap();
+    std::fs::write(snap.join("leftover.json"), "{}").unwrap();
+    let mut persisted = goat2_host::thread_actions::read_delete_receipts(dir.path()).unwrap();
+    assert_eq!(persisted.len(), 1);
+    persisted[0].restored_at = None;
+    persisted[0].restore_in_progress = true;
+    persisted[0].snapshot_purged = false;
+    goat2_host::thread_actions::write_delete_receipts(dir.path(), &persisted).unwrap();
+
+    // Case A: Direct retry reconciles idempotently and returns the live card without refusing.
+    let retried = t
+        .host
+        .restore_deleted_thread(&receipt.receipt_id)
+        .await
+        .unwrap();
+    assert_eq!(retried.id, id);
+    assert!(
+        t.host
+            .list_active_delete_receipts()
+            .await
+            .unwrap()
+            .is_empty(),
+        "retried interrupted restore must not leave live thread listed as deleted"
+    );
+    assert!(matches!(
+        std::fs::symlink_metadata(&snap),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+    ));
+
+    // Case B: Simulate the same crash window across a host restart and verify startup
+    // reconciliation clears the stale active receipt and retires its snapshot automatically.
+    std::fs::create_dir_all(&snap).unwrap();
+    std::fs::write(snap.join("leftover-restart.json"), "{}").unwrap();
+    let mut persisted = goat2_host::thread_actions::read_delete_receipts(dir.path()).unwrap();
+    persisted[0].restored_at = None;
+    persisted[0].restore_in_progress = true;
+    persisted[0].snapshot_purged = false;
+    goat2_host::thread_actions::write_delete_receipts(dir.path(), &persisted).unwrap();
+    t.host.shutdown().await;
+    drop(t);
+
+    let t2 = open(dir.path(), 2, None).await;
+    assert!(
+        t2.host.store().card(&id).is_some(),
+        "restored thread must remain live after restart"
+    );
+    let active_after_restart = t2.host.list_active_delete_receipts().await.unwrap();
+    assert!(
+        active_after_restart.is_empty(),
+        "startup reconciliation must not list a live restored thread as deleted"
+    );
+    assert!(matches!(
+        std::fs::symlink_metadata(&snap),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+    ));
+    let ledger = goat2_host::thread_actions::read_delete_receipts(dir.path()).unwrap();
+    assert_eq!(ledger.len(), 1);
+    assert!(!ledger[0].restore_in_progress);
+    assert!(ledger[0].restored_at.is_some());
+    assert!(ledger[0].snapshot_purged);
+    t2.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn interrupted_delete_reconciles_on_startup_and_purge_removes_duplicate_active_receipts() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let id = start_thread(&t, "interrupted-del", Some("Keep or purge cleanly")).await;
+    eventually("running", || running(&t, &id)).await;
+    t.fake.finish_turn(&id, "Reply");
+    eventually("idle", || card(&t, &id).status == ThreadStatus::Idle).await;
+
+    // Part A: Simulate a crash right after soft-delete persisted the receipt (delete_in_progress=true)
+    // and before the live thread was removed from the store.
+    let orphaned_snap = dir
+        .path()
+        .join("deleted-threads")
+        .join("del-orphaned-crash");
+    std::fs::create_dir_all(&orphaned_snap).unwrap();
+    std::fs::write(orphaned_snap.join("restore-bundle.json"), "{}").unwrap();
+    let orphan_receipt = goat2_host::thread_actions::ThreadDeleteReceipt {
+        receipt_id: "del-orphaned-crash".into(),
+        thread_id: id.clone(),
+        title: Some("Keep or purge cleanly".into()),
+        project_id: None,
+        workspace_root: None,
+        worktree_path: None,
+        branch: None,
+        deleted_at: "2099-01-01T00:00:00Z".into(),
+        expires_at: "2099-01-08T00:00:00Z".into(),
+        snapshot_dir: orphaned_snap.to_string_lossy().into_owned(),
+        restored_at: None,
+        delete_in_progress: true,
+        restore_in_progress: false,
+        snapshot_purged: false,
+    };
+    goat2_host::thread_actions::write_delete_receipts(dir.path(), &[orphan_receipt]).unwrap();
+    t.host.shutdown().await;
+    drop(t);
+
+    // Reopen host: startup reconciliation must roll back the orphaned delete receipt and remove
+    // its snapshot while the live thread remains intact.
+    let t2 = open(dir.path(), 2, None).await;
+    assert!(
+        t2.host.store().card(&id).is_some(),
+        "live thread must remain intact after rolling back interrupted delete"
+    );
+    assert!(
+        t2.host
+            .list_active_delete_receipts()
+            .await
+            .unwrap()
+            .is_empty(),
+        "interrupted delete must not leave an active receipt for a live thread"
+    );
+    assert!(matches!(
+        std::fs::symlink_metadata(&orphaned_snap),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+    ));
+    assert!(
+        goat2_host::thread_actions::read_delete_receipts(dir.path())
+            .unwrap()
+            .is_empty()
+    );
+
+    // Part B: Even if two active unrestored receipts exist for the same thread (e.g. from an
+    // older ledger before delete_in_progress), Delete permanently on either removes BOTH
+    // snapshots and BOTH receipts, leaving zero copies on disk.
+    let r2 = t2
+        .host
+        .command(frame(
+            "delete_thread",
+            "del-real",
+            &id,
+            serde_json::json!({}),
+        ))
+        .await
+        .unwrap()
+        .delete_receipt
+        .unwrap();
+    let snap2 = dir.path().join("deleted-threads").join(&r2.receipt_id);
+    let legacy_snap = dir.path().join("deleted-threads").join("del-legacy-dup");
+    std::fs::create_dir_all(&legacy_snap).unwrap();
+    std::fs::write(legacy_snap.join("restore-bundle.json"), "{}").unwrap();
+    let mut receipts = goat2_host::thread_actions::read_delete_receipts(dir.path()).unwrap();
+    let mut dup = receipts[0].clone();
+    dup.receipt_id = "del-legacy-dup".into();
+    dup.snapshot_dir = legacy_snap.to_string_lossy().into_owned();
+    receipts.insert(0, dup);
+    goat2_host::thread_actions::write_delete_receipts(dir.path(), &receipts).unwrap();
+
+    t2.host
+        .command(ClientFrame::PurgeDeleteReceipt {
+            req_id: "r-purge-dup".into(),
+            client_request_id: "purge-dup".into(),
+            receipt_id: r2.receipt_id.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        std::fs::symlink_metadata(&snap2),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+    ));
+    assert!(matches!(
+        std::fs::symlink_metadata(&legacy_snap),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+    ));
+    assert!(
+        goat2_host::thread_actions::read_delete_receipts(dir.path())
+            .unwrap()
+            .is_empty(),
+        "permanent delete must account for every receipt of the target thread"
+    );
+    t2.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn concurrent_list_during_in_progress_delete_preserves_snapshot_and_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let id = start_thread(&t, "concurrent-list-del", Some("Concurrent Race Payload")).await;
+    eventually("running", || running(&t, &id)).await;
+    t.fake.finish_turn(&id, "Concurrent Race Reply");
+    eventually("idle", || card(&t, &id).status == ThreadStatus::Idle).await;
+
+    let reached = Arc::new(tokio::sync::Barrier::new(2));
+    let release = Arc::new(tokio::sync::Barrier::new(2));
+    goat2_host::thread_actions::set_delete_after_receipt_pause(
+        id.clone(),
+        Some((reached.clone(), release.clone())),
+    );
+
+    let host_for_del = t.host.clone();
+    let id_for_del = id.clone();
+    let del_task = tokio::spawn(async move {
+        host_for_del
+            .command(frame(
+                "delete_thread",
+                "del-paused-race",
+                &id_for_del,
+                serde_json::json!({}),
+            ))
+            .await
+    });
+
+    // Wait until delete_thread_with_receipt has committed `delete_in_progress = true` and
+    // released RECEIPTS_LOCK, while the live card STILL exists in the store.
+    reached.wait().await;
+    assert!(
+        t.host.store().card(&id).is_some(),
+        "live thread must still exist while delete is paused after receipt persistence"
+    );
+    let in_flight_ledger = goat2_host::thread_actions::read_delete_receipts(dir.path()).unwrap();
+    assert_eq!(in_flight_ledger.len(), 1);
+    assert!(in_flight_ledger[0].delete_in_progress);
+    let in_flight_snap = std::path::PathBuf::from(&in_flight_ledger[0].snapshot_dir);
+    assert!(in_flight_snap.is_dir());
+
+    // Run list_active_delete_receipts (the exact path invoked after read admission releases the
+    // command lock in core/commands.rs) concurrently while delete is paused in that exact window.
+    let listed_mid_delete = t.host.list_active_delete_receipts().await.unwrap();
+    assert!(
+        listed_mid_delete.is_empty(),
+        "in-progress delete receipt must stay hidden until live card removal completes"
+    );
+    assert!(
+        in_flight_snap.is_dir(),
+        "concurrent list_delete_receipts must NOT erase the snapshot of an in-progress delete"
+    );
+    assert_eq!(
+        goat2_host::thread_actions::read_delete_receipts(dir.path())
+            .unwrap()
+            .len(),
+        1,
+        "concurrent list_delete_receipts must NOT drop the receipt of an in-progress delete"
+    );
+
+    // Release the delete and confirm it finishes with a usable, restorable Undo receipt.
+    release.wait().await;
+    let receipt = del_task
+        .await
+        .unwrap()
+        .unwrap()
+        .delete_receipt
+        .expect("delete_thread must return receipt");
+    assert!(t.host.store().card(&id).is_none());
+    assert!(in_flight_snap.is_dir());
+
+    let listed_after_delete = t
+        .host
+        .command(ClientFrame::ListDeleteReceipts {
+            req_id: "r-list-after-del".into(),
+            client_request_id: "list-after-del".into(),
+        })
+        .await
+        .unwrap()
+        .delete_receipts
+        .unwrap();
+    assert_eq!(listed_after_delete.len(), 1);
+    assert_eq!(listed_after_delete[0].receipt_id, receipt.receipt_id);
+
+    // Undo restores the thread cleanly with intact history.
+    let restored = t
+        .host
+        .command(ClientFrame::RestoreDeletedThread {
+            req_id: "r-undo-after-race".into(),
+            client_request_id: "undo-after-race".into(),
+            receipt_id: receipt.receipt_id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(restored.thread_id, Some(id.clone()));
+    assert_eq!(card(&t, &id).id, id);
+
+    // Also verify that if a delete's finalization write transiently failed (leaving
+    // `delete_in_progress = true` on disk after the live thread is gone and the active guard
+    // has dropped), the very next ListDeleteReceipts reconciles it without requiring a restart.
+    let r_after = t
+        .host
+        .command(frame(
+            "delete_thread",
+            "del-transient-finalize-fail",
+            &id,
+            serde_json::json!({}),
+        ))
+        .await
+        .unwrap()
+        .delete_receipt
+        .unwrap();
+    let mut persisted = goat2_host::thread_actions::read_delete_receipts(dir.path()).unwrap();
+    for item in &mut persisted {
+        if item.receipt_id == r_after.receipt_id {
+            item.delete_in_progress = true;
+        }
+    }
+    goat2_host::thread_actions::write_delete_receipts(dir.path(), &persisted).unwrap();
+
+    let listed_reconciled = t
+        .host
+        .command(ClientFrame::ListDeleteReceipts {
+            req_id: "r-list-reconcile-finalize".into(),
+            client_request_id: "list-reconcile-finalize".into(),
+        })
+        .await
+        .unwrap()
+        .delete_receipts
+        .unwrap();
+    assert_eq!(
+        listed_reconciled.len(),
+        1,
+        "list_delete_receipts must finalize a completed delete whose active guard is gone"
+    );
+    assert_eq!(listed_reconciled[0].receipt_id, r_after.receipt_id);
+    let ledger_after_list = goat2_host::thread_actions::read_delete_receipts(dir.path()).unwrap();
+    assert!(
+        !ledger_after_list
+            .iter()
+            .find(|r| r.receipt_id == r_after.receipt_id)
+            .unwrap()
+            .delete_in_progress,
+        "reconciled receipt must persist delete_in_progress = false"
+    );
+    t.host.shutdown().await;
 }

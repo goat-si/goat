@@ -1655,9 +1655,9 @@ export interface V1SetupScriptApprovalCardProps {
 }
 export declare const V1SetupScriptApprovalCard: ComponentType<V1SetupScriptApprovalCardProps>;
 
-/** Collapsible 7-day soft-deleted threads restore shelf for sidebar integration. */
+/** Collapsible 7-day soft-deleted threads restore list (Settings › Archived threads). */
 export interface V1SoftDeletedThreadReceipt {
-  readonly receiptId?: string | undefined;
+  readonly receiptId: string;
   readonly threadId: string;
   readonly title?: string | null | undefined;
   readonly projectName?: string | null | undefined;
@@ -1672,12 +1672,24 @@ export interface V1SoftDeletedThreadsShelfProps {
   readonly nowMs?: number | undefined;
   readonly defaultExpanded?: boolean | undefined;
   readonly loading?: boolean | undefined;
-  readonly pendingThreadId?: string | null | undefined;
+  readonly pendingReceiptId?: string | null | undefined;
+  readonly pendingAction?: "restore" | "delete" | null | undefined;
   readonly error?: string | null | undefined;
-  readonly onRestore: (threadId: string) => void;
-  readonly onDeletePermanently: (threadId: string) => void;
+  readonly onRetry?: (() => void) | undefined;
+  readonly onDismissError?: (() => void) | undefined;
+  readonly onRestore: (receiptId: string) => void;
+  readonly onDeletePermanently: (receiptId: string) => void;
 }
 export declare const V1SoftDeletedThreadsShelf: ComponentType<V1SoftDeletedThreadsShelfProps>;
+export interface ShowThreadDeletedUndoToastInput {
+  readonly client: Pick<import("../../../host/client.ts").HostClient, "command">;
+  readonly receipt: import("../../../host/wire.ts").ThreadDeleteReceipt;
+  readonly title?: string | null | undefined;
+  readonly onRestored?: ((threadId: string) => void) | undefined;
+}
+export declare function showThreadDeletedUndoToast(input: ShowThreadDeletedUndoToastInput): string;
+export declare function notifyDeleteReceiptsChanged(): void;
+export declare function subscribeDeleteReceiptsChanged(listener: () => void): () => void;
 
 /** GOAT 1 parity Fleet Update modal trigger and dialog (`App & servers` | `Runtimes`). */
 export type FleetUpdateTab = "app_and_servers" | "runtimes";

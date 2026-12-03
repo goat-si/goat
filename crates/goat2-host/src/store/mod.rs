@@ -174,6 +174,18 @@ pub trait ThreadStore: Send + Sync + 'static {
     fn delete_seq(&self, id: &ThreadId) -> (Option<u64>, StoreResult<()>) {
         (None, self.delete(id))
     }
+    /// Atomically restore a soft-deleted thread from a staged directory under `threads/`,
+    /// preserving original log epoch, sequence boundaries, timestamps, and thread files.
+    fn restore_from_staged_dir(
+        &self,
+        _id: &ThreadId,
+        _staged_dir: &std::path::Path,
+    ) -> StoreResult<ThreadCard> {
+        Err(StoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "staged thread restore is not supported by this store",
+        )))
+    }
     fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch>;
     /// Last written seq.
     fn last_seq(&self, id: &ThreadId) -> Option<u64>;
@@ -483,6 +495,16 @@ impl ThreadStore for LaneAStore {
         let lines = self.store.read(id, None)?.lines;
         let fold = self.store.fold(id)?.unwrap_or_default();
         Ok(Appended { lines, card, fold })
+    }
+
+    fn restore_from_staged_dir(
+        &self,
+        id: &ThreadId,
+        staged_dir: &std::path::Path,
+    ) -> StoreResult<ThreadCard> {
+        let lock = self.write_lock(id);
+        let _write = lock.lock().expect("write");
+        self.store.restore_thread_dir(id, staged_dir)
     }
 
     fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {

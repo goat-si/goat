@@ -2,23 +2,37 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ThreadCard } from "../host/wire.ts";
+import type { ThreadCard, ThreadDeleteReceipt } from "../host/wire.ts";
 import { ArchivedThreadsMain } from "./ArchivedThreadsPage.tsx";
 
-const mocked = vi.hoisted(() => ({
-  command: vi.fn(),
-  cards: {} as Record<string, ThreadCard>,
-  projects: [] as Array<{ id: string; title: string }>,
-}));
+const mocked = vi.hoisted(() => {
+  const command = vi.fn();
+  return {
+    command,
+    client: { command },
+    toastAdd: vi.fn(() => "toast-1"),
+    toastClose: vi.fn(),
+    cards: {} as Record<string, ThreadCard>,
+    projects: [] as Array<{ id: string; title: string }>,
+  };
+});
 
 vi.mock("../host/HostProvider.tsx", () => ({
-  useClient: () => ({ command: mocked.command }),
+  useClient: () => mocked.client,
   useHostSelector: (selector: (s: { state: { cards: Record<string, ThreadCard> } }) => unknown) =>
     selector({ state: { cards: mocked.cards } }),
 }));
 
 vi.mock("../host/useHostProjects.ts", () => ({
   useHostProjects: () => ({ projects: mocked.projects, unavailable: null }),
+}));
+
+vi.mock("../v1/components/ui/toast.tsx", () => ({
+  toastManager: {
+    add: mocked.toastAdd,
+    close: mocked.toastClose,
+  },
+  stackedThreadToast: (input: unknown) => input,
 }));
 
 function makeArchivedCard(id: string, title: string, archivedAt: string): ThreadCard {
@@ -30,6 +44,18 @@ function makeArchivedCard(id: string, title: string, archivedAt: string): Thread
     archivedAt,
     engine: { cwd: "/workspace/app" },
   } as unknown as ThreadCard;
+}
+
+function makeReceipt(overrides: Partial<ThreadDeleteReceipt> = {}): ThreadDeleteReceipt {
+  return {
+    receiptId: "del_1",
+    threadId: "t-del-1",
+    title: "Recoverable thread",
+    projectId: "p1",
+    deletedAt: "2026-12-03T06:00:00Z",
+    expiresAt: new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString(),
+    ...overrides,
+  };
 }
 
 function mountPage(props?: { readonly onDeleted?: (threadId: string) => void }) {
@@ -53,6 +79,14 @@ function mountPage(props?: { readonly onDeleted?: (threadId: string) => void }) 
 
 beforeEach(() => {
   mocked.command.mockReset();
+  mocked.toastAdd.mockClear();
+  mocked.toastClose.mockClear();
+  mocked.command.mockImplementation(async (body: { type: string }) => {
+    if (body.type === "list_delete_receipts") {
+      return { ok: true, value: { deleteReceipts: [] } };
+    }
+    return { ok: true, value: {} };
+  });
   mocked.projects = [{ id: "p1", title: "GOAT Web" }];
   mocked.cards = {
     "t-1": makeArchivedCard("t-1", "Old refactor thread", "2026-11-30T03:00:00Z"),
@@ -68,13 +102,16 @@ afterEach(() => {
 describe("ArchivedThreadsMain delete & unarchive actions", () => {
   it("requires inline confirmation before sending delete_thread and supports Cancel", async () => {
     const view = mountPage();
+    await act(async () => {
+      await Promise.resolve();
+    });
     const deleteBtn = view.container.querySelector<HTMLButtonElement>('button[aria-label="Delete Old refactor thread"]');
     expect(deleteBtn).not.toBeNull();
 
     act(() => {
       deleteBtn?.click();
     });
-    expect(mocked.command).not.toHaveBeenCalled();
+    expect(mocked.command).not.toHaveBeenCalledWith(expect.objectContaining({ type: "delete_thread" }));
 
     const confirmBtn = view.container.querySelector<HTMLButtonElement>('button[aria-label="Confirm delete Old refactor thread"]');
     const cancelBtn = view.container.querySelector<HTMLButtonElement>('button[aria-label="Cancel delete Old refactor thread"]');
@@ -84,15 +121,20 @@ describe("ArchivedThreadsMain delete & unarchive actions", () => {
     act(() => {
       cancelBtn?.click();
     });
-    expect(mocked.command).not.toHaveBeenCalled();
+    expect(mocked.command).not.toHaveBeenCalledWith(expect.objectContaining({ type: "delete_thread" }));
     expect(view.container.querySelector('button[aria-label="Confirm delete Old refactor thread"]')).toBeNull();
     expect(view.container.querySelector('button[aria-label="Delete Old refactor thread"]')).not.toBeNull();
 
     view.unmount();
   });
 
-  it("sends delete_thread on Confirm delete, invokes onDeleted, and clears confirmation on success", async () => {
-    mocked.command.mockResolvedValue({ ok: true });
+  it("sends delete_thread on Confirm delete, invokes onDeleted, shows Undo toast, and clears confirmation on success", async () => {
+    const receipt = makeReceipt({ receiptId: "del_t1", threadId: "t-1", title: "Old refactor thread" });
+    mocked.command.mockImplementation(async (body: { type: string }) => {
+      if (body.type === "delete_thread") return { ok: true, value: { threadId: "t-1", deleteReceipt: receipt } };
+      if (body.type === "list_delete_receipts") return { ok: true, value: { deleteReceipts: [] } };
+      return { ok: true, value: {} };
+    });
     const onDeleted = vi.fn();
     const view = mountPage({ onDeleted });
 
@@ -107,9 +149,14 @@ describe("ArchivedThreadsMain delete & unarchive actions", () => {
       await Promise.resolve();
     });
 
-    expect(mocked.command).toHaveBeenCalledTimes(1);
     expect(mocked.command).toHaveBeenCalledWith({ type: "delete_thread", threadId: "t-1" });
     expect(onDeleted).toHaveBeenCalledWith("t-1");
+    expect(mocked.toastAdd).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Deleted Old refactor thread",
+        timeout: 5000,
+      }),
+    );
     expect(view.container.querySelector('[role="alert"]')).toBeNull();
     expect(view.container.querySelector('button[aria-label="Confirm delete Old refactor thread"]')).toBeNull();
 
@@ -119,11 +166,22 @@ describe("ArchivedThreadsMain delete & unarchive actions", () => {
   it("keeps the first row disabled while a second delete is started concurrently", async () => {
     let resolveFirst!: (v: { ok: boolean }) => void;
     let resolveSecond!: (v: { ok: boolean }) => void;
-    mocked.command
-      .mockImplementationOnce(() => new Promise((r) => { resolveFirst = r; }))
-      .mockImplementationOnce(() => new Promise((r) => { resolveSecond = r; }));
+    let deleteCall = 0;
+    mocked.command.mockImplementation((body: { type: string }) => {
+      if (body.type === "list_delete_receipts") {
+        return Promise.resolve({ ok: true, value: { deleteReceipts: [] } });
+      }
+      deleteCall += 1;
+      return new Promise((r) => {
+        if (deleteCall === 1) resolveFirst = r;
+        else resolveSecond = r;
+      });
+    });
 
     const view = mountPage();
+    await act(async () => {
+      await Promise.resolve();
+    });
 
     act(() => {
       view.container.querySelector<HTMLButtonElement>('button[aria-label="Delete Old refactor thread"]')?.click();
@@ -153,8 +211,14 @@ describe("ArchivedThreadsMain delete & unarchive actions", () => {
   });
 
   it("shows an error alert banner when delete_thread fails", async () => {
-    mocked.command.mockResolvedValue({ ok: false, error: { message: "Host refused delete" } });
+    mocked.command.mockImplementation(async (body: { type: string }) => {
+      if (body.type === "list_delete_receipts") return { ok: true, value: { deleteReceipts: [] } };
+      return { ok: false, error: { message: "Host refused delete" } };
+    });
     const view = mountPage();
+    await act(async () => {
+      await Promise.resolve();
+    });
 
     const deleteBtn = view.container.querySelector<HTMLButtonElement>('button[aria-label="Delete Old refactor thread"]');
     act(() => {
@@ -174,8 +238,10 @@ describe("ArchivedThreadsMain delete & unarchive actions", () => {
   });
 
   it("sends archive_thread { archived: false } when clicking Unarchive", async () => {
-    mocked.command.mockResolvedValue({ ok: true });
     const view = mountPage();
+    await act(async () => {
+      await Promise.resolve();
+    });
 
     const unarchiveBtn = view.container.querySelector<HTMLButtonElement>('button[aria-label="Unarchive Legacy build fix"]');
     expect(unarchiveBtn).not.toBeNull();
@@ -185,9 +251,132 @@ describe("ArchivedThreadsMain delete & unarchive actions", () => {
       await Promise.resolve();
     });
 
-    expect(mocked.command).toHaveBeenCalledTimes(1);
     expect(mocked.command).toHaveBeenCalledWith({ type: "archive_thread", threadId: "t-2", archived: false });
+    view.unmount();
+  });
+});
 
+describe("ArchivedThreadsMain Recently deleted restore list", () => {
+  it("loads soft-delete receipts on mount, shows days left and project title, and restores by receiptId", async () => {
+    const receipt = makeReceipt({ receiptId: "del_restore_1", threadId: "t-gone", title: "Deleted feature" });
+    let activeReceipts: ThreadDeleteReceipt[] = [receipt];
+    mocked.command.mockImplementation(async (body: { type: string; receiptId?: string }) => {
+      if (body.type === "list_delete_receipts") {
+        return { ok: true, value: { deleteReceipts: [...activeReceipts] } };
+      }
+      if (body.type === "restore_deleted_thread") {
+        activeReceipts = activeReceipts.filter((r) => r.receiptId !== body.receiptId);
+        return { ok: true, value: { threadId: "t-gone" } };
+      }
+      return { ok: true, value: {} };
+    });
+
+    const view = mountPage();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(mocked.command).toHaveBeenCalledWith({ type: "list_delete_receipts" });
+    expect(view.container.querySelector('[data-soft-deleted-item="del_restore_1"]')?.textContent).toContain("Deleted feature");
+    expect(view.container.querySelector('[data-soft-deleted-retention="del_restore_1"]')?.textContent).toContain("GOAT Web");
+    expect(view.container.querySelector('[data-soft-deleted-retention="del_restore_1"]')?.textContent).toContain("days left");
+
+    await act(async () => {
+      view.container.querySelector<HTMLButtonElement>('[data-soft-deleted-restore="del_restore_1"]')?.click();
+      await Promise.resolve();
+    });
+
+    expect(mocked.command).toHaveBeenCalledWith({
+      type: "restore_deleted_thread",
+      receiptId: "del_restore_1",
+    });
+    expect(view.container.querySelector('[data-soft-deleted-item="del_restore_1"]')).toBeNull();
+    view.unmount();
+  });
+
+  it("permanently removes a receipt via purge_delete_receipt after inline confirmation", async () => {
+    const receipt = makeReceipt({ receiptId: "del_purge_1", threadId: "t-purge", title: "Throwaway thread" });
+    let activeReceipts: ThreadDeleteReceipt[] = [receipt];
+    mocked.command.mockImplementation(async (body: { type: string; receiptId?: string }) => {
+      if (body.type === "list_delete_receipts") {
+        return { ok: true, value: { deleteReceipts: [...activeReceipts] } };
+      }
+      if (body.type === "purge_delete_receipt") {
+        activeReceipts = activeReceipts.filter((r) => r.receiptId !== body.receiptId);
+        return { ok: true, value: { purgedDeleteReceiptId: body.receiptId } };
+      }
+      return { ok: true, value: {} };
+    });
+
+    const view = mountPage();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      view.container.querySelector<HTMLButtonElement>('[data-soft-deleted-delete="del_purge_1"]')?.click();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      view.container.querySelector<HTMLButtonElement>('[data-soft-deleted-confirm-delete="del_purge_1"]')?.click();
+      await Promise.resolve();
+    });
+
+    expect(mocked.command).toHaveBeenCalledWith({
+      type: "purge_delete_receipt",
+      receiptId: "del_purge_1",
+    });
+    expect(view.container.querySelector('[data-soft-deleted-item="del_purge_1"]')).toBeNull();
+    view.unmount();
+  });
+
+  it("ignores stale overlapping list_delete_receipts responses so a restored row is never reintroduced", async () => {
+    const receipt = makeReceipt({ receiptId: "del_race_1", threadId: "t-race", title: "Race thread" });
+    let resolveStaleList!: (value: { ok: true; value: { deleteReceipts: ThreadDeleteReceipt[] } }) => void;
+    let listCalls = 0;
+    mocked.command.mockImplementation((body: { type: string; receiptId?: string }) => {
+      if (body.type === "list_delete_receipts") {
+        listCalls += 1;
+        if (listCalls === 1) {
+          return Promise.resolve({ ok: true, value: { deleteReceipts: [receipt] } });
+        }
+        if (listCalls === 2) {
+          return new Promise((resolve) => {
+            resolveStaleList = resolve;
+          });
+        }
+        return Promise.resolve({ ok: true, value: { deleteReceipts: [] } });
+      }
+      if (body.type === "restore_deleted_thread") {
+        return Promise.resolve({ ok: true, value: { threadId: "t-race" } });
+      }
+      return Promise.resolve({ ok: true, value: {} });
+    });
+
+    const view = mountPage();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(view.container.querySelector('[data-soft-deleted-item="del_race_1"]')).not.toBeNull();
+
+    // Trigger an overlapping refresh (call #2) that hangs while user restores the row.
+    const { notifyDeleteReceiptsChanged } = await import("../v1/seam/goat2/sidebar/threadDeleteUndoToast.ts");
+    act(() => {
+      notifyDeleteReceiptsChanged();
+    });
+
+    await act(async () => {
+      view.container.querySelector<HTMLButtonElement>('[data-soft-deleted-restore="del_race_1"]')?.click();
+      await Promise.resolve();
+    });
+    expect(view.container.querySelector('[data-soft-deleted-item="del_race_1"]')).toBeNull();
+
+    // Now the stale call #2 resolves with the old list containing del_race_1: it MUST be ignored.
+    await act(async () => {
+      resolveStaleList({ ok: true, value: { deleteReceipts: [receipt] } });
+      await Promise.resolve();
+    });
+    expect(view.container.querySelector('[data-soft-deleted-item="del_race_1"]')).toBeNull();
     view.unmount();
   });
 });

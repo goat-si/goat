@@ -121,6 +121,27 @@ impl ThreadStore for SearchingStore {
         self.indexed(id, &Delivered::new(), self.inner.create(id, created))
     }
 
+    fn restore_from_staged_dir(
+        &self,
+        id: &ThreadId,
+        staged_dir: &std::path::Path,
+    ) -> StoreResult<ThreadCard> {
+        let card = self.inner.restore_from_staged_dir(id, staged_dir)?;
+        if let (Ok(lines), Some(fold)) = (self.inner.read_after(id, 0), self.inner.fold(id)) {
+            self.index.appended(
+                &*self.inner,
+                id,
+                &Appended {
+                    card: card.clone(),
+                    fold,
+                    lines,
+                },
+                &Delivered::new(),
+            );
+        }
+        Ok(card)
+    }
+
     fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
         let delivered = self.delivered(id, Some(&events));
         self.indexed(id, &delivered, self.inner.append(id, events))

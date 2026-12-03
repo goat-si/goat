@@ -1546,6 +1546,17 @@
             "null"
           ]
         },
+        "deleteReceipt": {
+          "$ref": "#/$defs/ThreadDeleteReceipt",
+          "description": "Soft-delete recovery receipt returned by `delete_thread` when 7-day soft-delete is active."
+        },
+        "deleteReceipts": {
+          "description": "Result of `list_delete_receipts`: active, non-expired soft-delete recovery receipts.",
+          "items": {
+            "$ref": "#/$defs/ThreadDeleteReceipt"
+          },
+          "type": "array"
+        },
         "desktopApps": {
           "$ref": "#/$defs/DesktopAppsListing",
           "description": "Result of zero-prompt `list_desktop_apps` for the `@` picker; absent-only."
@@ -1941,6 +1952,10 @@
         },
         "pullRequestList": {
           "$ref": "#/$defs/PullRequestListResult"
+        },
+        "purgedDeleteReceiptId": {
+          "description": "Result of `purge_delete_receipt`: id of the permanently removed recovery receipt.",
+          "type": "string"
         },
         "registryPrepare": {
           "anyOf": [
@@ -16709,6 +16724,42 @@
       "required": [
         "epoch",
         "seq"
+      ],
+      "type": "object"
+    },
+    "ThreadDeleteReceipt": {
+      "description": "Wire summary of a 7-day soft-delete recovery receipt for a deleted thread.\nHost-internal snapshot paths never cross the wire.",
+      "properties": {
+        "branch": {
+          "type": "string"
+        },
+        "deletedAt": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "type": "string"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "receiptId": {
+          "type": "string"
+        },
+        "restoredAt": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "receiptId",
+        "threadId",
+        "deletedAt",
+        "expiresAt"
       ],
       "type": "object"
     },

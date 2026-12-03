@@ -26,6 +26,8 @@ use crate::syncgroup::SyncGroup;
 const THREADS_DIR: &str = "threads";
 const CARD_FILE: &str = "card.json";
 const LOCK_FILE: &str = "store.lock";
+const RESTORE_INTENT_PREFIX: &str = ".restore-intent-";
+const RESTORE_STAGING_PREFIX: &str = ".restore-staging-";
 /// How long `Store::open` waits for a held `store.lock` before it reports `Locked`.
 pub const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 const LOCK_POLL: std::time::Duration = std::time::Duration::from_millis(10);
@@ -1031,6 +1033,8 @@ impl Store {
             }
         }
 
+        store.reconcile_restore_intents(&mut report)?;
+
         let t = Instant::now();
         for id in to_recover {
             store.recover_startup(&id, &mut report)?;
@@ -1170,6 +1174,11 @@ impl Store {
 
     fn thread_dir(&self, id: &ThreadId) -> PathBuf {
         self.threads_dir().join(id.as_str())
+    }
+
+    fn restore_intent_path(&self, id: &ThreadId) -> PathBuf {
+        self.threads_dir()
+            .join(format!("{RESTORE_INTENT_PREFIX}{}", id.as_str()))
     }
 
     fn faults(&self) -> Faults {
@@ -1345,9 +1354,104 @@ impl Store {
         Ok(())
     }
 
-    /// Remove every leftover `.trash-*` folder once the renames that made them are durable. A
-    /// crash after a delete dropped its row, or a same-id create after a delete whose rename sync
-    /// failed, leaves trash no row points at. A failed sync keeps the trash for a later start.
+    /// Reconcile any durable `.restore-intent-<id>` markers left by a crash during
+    /// `restore_thread_dir`. If the folder was renamed into `threads/<id>` before `cards.sqlite`
+    /// recorded its row, finish indexing it (or roll back an incomplete/corrupt folder so the
+    /// delete receipt remains retryable).
+    fn reconcile_restore_intents(&self, report: &mut StartupReport) -> Result<()> {
+        let mut entries: Vec<_> =
+            fs::read_dir(self.threads_dir())?.collect::<std::io::Result<_>>()?;
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let Some(id_str) = name.strip_prefix(RESTORE_INTENT_PREFIX) else {
+                continue;
+            };
+            let intent_path = entry.path();
+            if validate_thread_id(id_str).is_err() {
+                let _ = fs::remove_file(&intent_path);
+                continue;
+            }
+            let id = ThreadId::new(id_str);
+            if self.slot(&id).is_some() {
+                let _ = fs::remove_file(&intent_path);
+                if self.opts.fsync {
+                    let _ = sync_dir(&self.threads_dir());
+                }
+                continue;
+            }
+            let dir = self.thread_dir(&id);
+            if self.probe(&dir)?.is_none() {
+                let _ = fs::remove_file(&intent_path);
+                if self.opts.fsync {
+                    let _ = sync_dir(&self.threads_dir());
+                }
+                continue;
+            }
+            // The staged folder was renamed into place before a crash prevented index upsert.
+            // Sync threads/ first so the rename is durable, then finish indexing or roll back.
+            self.sync_threads_dir()?;
+            let rollback_unindexed = || -> Result<()> {
+                let trash = self.threads_dir().join(format!(
+                    ".trash-restore-{}-{}",
+                    id.as_str(),
+                    new_uuid()
+                ));
+                if fs::rename(&dir, &trash).is_ok() {
+                    self.sync_threads_dir()?;
+                    let _ = fs::remove_dir_all(&trash);
+                } else {
+                    let _ = fs::remove_dir_all(&dir);
+                }
+                let _ = fs::remove_file(&intent_path);
+                if self.opts.fsync {
+                    let _ = sync_dir(&self.threads_dir());
+                }
+                Ok(())
+            };
+
+            let (card, fold, health) = match self.replay_folder(&id) {
+                Ok(Some(state)) => state,
+                Ok(None) | Err(StoreError::CorruptLog { .. }) => {
+                    rollback_unindexed()?;
+                    continue;
+                }
+                Err(err) => return Err(err),
+            };
+            let tail = match log::verify_tail(&dir.join(LOG_FILE), self.opts.fsync) {
+                Ok(tail) => tail,
+                Err(TailError::Io(err)) => return Err(err.into()),
+                Err(_) => {
+                    rollback_unindexed()?;
+                    continue;
+                }
+            };
+            let mut slot = self.new_slot(id.clone(), card, fold, health);
+            slot.header_end = tail.header_end;
+            slot.len = tail.len;
+            slot.synced_len = 0;
+            if self.opts.fsync {
+                sync_tree(&dir)?;
+            }
+            self.persist_durable(&mut slot)?;
+            self.insert_slot(slot);
+            report.repaired.push(Repaired {
+                thread_id: id.to_string(),
+                repair: "reconciled interrupted restore".into(),
+            });
+            let _ = fs::remove_file(&intent_path);
+            if self.opts.fsync {
+                let _ = sync_dir(&self.threads_dir());
+            }
+        }
+        Ok(())
+    }
+
+    /// Remove every leftover `.trash-*` and `.restore-staging-*` folder once the renames that
+    /// made them are durable. A crash after a delete dropped its row, a same-id create after a
+    /// delete whose rename sync failed, or an interrupted restore staging copy leaves folders no
+    /// row points at. A failed sync keeps the trash for a later start.
     fn sweep_trash(&self) -> Result<()> {
         let mut trash = Vec::new();
         for entry in fs::read_dir(self.threads_dir())? {
@@ -1355,7 +1459,7 @@ impl Store {
             if entry
                 .file_name()
                 .to_str()
-                .is_some_and(|n| n.starts_with(".trash-"))
+                .is_some_and(|n| n.starts_with(".trash-") || n.starts_with(RESTORE_STAGING_PREFIX))
             {
                 trash.push(entry.path());
             }
@@ -1626,7 +1730,7 @@ impl Store {
         for entry in entries {
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
-            if name.starts_with(".trash-") {
+            if name.starts_with(".trash-") || name.starts_with(".restore-staging-") {
                 let _ = fs::remove_dir_all(entry.path());
                 continue;
             }
@@ -2020,6 +2124,14 @@ impl Store {
         self.write_cache(slot)
     }
 
+    /// Durable variant of [`Self::persist`] used when committing a restore before unlinking its
+    /// `.restore-intent-*` marker: syncs the log, syncs `card.json`, and commits the SQLite index
+    /// row with `PRAGMA synchronous=FULL`.
+    fn persist_durable(&self, slot: &mut Slot) -> Result<()> {
+        self.sync_log(slot)?;
+        self.write_cache_inner(slot, true)
+    }
+
     /// Sync the log up to its current length. A failure poisons the thread: the outcome of the
     /// last write is uncertain until a reopen checks the actual tail.
     fn sync_log(&self, slot: &mut Slot) -> Result<()> {
@@ -2049,6 +2161,10 @@ impl Store {
 
     /// Write card.json and the index row (the log must already be synced through appliedSeq).
     fn write_cache(&self, slot: &mut Slot) -> Result<()> {
+        self.write_cache_inner(slot, false)
+    }
+
+    fn write_cache_inner(&self, slot: &mut Slot, durable: bool) -> Result<()> {
         if self.faults().fail_cache_writes {
             return Err(StoreError::Io(injected("card.json write")));
         }
@@ -2057,12 +2173,22 @@ impl Store {
             "cache write before native agents were restored"
         );
         let doc = card_doc(&slot.card, &slot.fold)?;
-        atomic_write(&slot.dir.join(CARD_FILE), doc.as_bytes(), false)?;
+        atomic_write(
+            &slot.dir.join(CARD_FILE),
+            doc.as_bytes(),
+            durable && self.opts.fsync,
+        )?;
         let active = needs_startup_check(&slot.fold, &slot.card);
         {
             let mut shared = lock(&self.shared);
             let row = index_doc(&slot.card, &slot.fold)?;
-            shared.index.upsert(&[(&slot.card, active, active, row)])?;
+            if durable {
+                shared
+                    .index
+                    .upsert_durable(&[(&slot.card, active, active, row)])?;
+            } else {
+                shared.index.upsert(&[(&slot.card, active, active, row)])?;
+            }
             // Through put, never a plain overwrite: the slot's card can be behind the held
             // one (a parent republished for a child's change keeps its slot card), so the held
             // cardSeq must not go down, the counts are derived again and the thread's summary
@@ -2206,6 +2332,131 @@ impl Store {
             lock(&self.shared).put(&mut installed.card, &installed.fold, true);
         }
         Ok(installed.card.clone())
+    }
+
+    /// Atomically restore a soft-deleted thread from a fully staged directory (on the same
+    /// filesystem under `threads/.restore-staging-*`), preserving the original log epoch,
+    /// sequence numbers, timestamps, blobs, and attachments before publishing the card.
+    ///
+    /// Persists a durable `.restore-intent-<id>` marker before renaming into `threads/<id>` so a
+    /// crash between rename and index commit is reconciled on startup or retry, and rolls back
+    /// cleanly on any post-rename error including directory sync failure.
+    pub fn restore_thread_dir(&self, id: &ThreadId, staged_dir: &Path) -> Result<ThreadCard> {
+        validate_thread_id(id.as_str())?;
+        let _guard = self.reserve_create(id);
+        if self.slot(id).is_some() {
+            return Err(StoreError::ThreadExists(id.to_string()));
+        }
+        let dir = self.thread_dir(id);
+        let intent_path = self.restore_intent_path(id);
+        if self.probe(&dir)?.is_some() {
+            // If an earlier interrupted restore left an unindexed folder paired with a restore
+            // intent marker (and no live slot/index row), clear it so retry can publish cleanly.
+            if self.probe(&intent_path)?.is_some() {
+                let trash = self.threads_dir().join(format!(
+                    ".trash-restore-{}-{}",
+                    id.as_str(),
+                    new_uuid()
+                ));
+                fs::rename(&dir, &trash)?;
+                self.sync_threads_dir()?;
+                let _ = fs::remove_dir_all(&trash);
+            } else {
+                return Err(StoreError::ThreadExists(id.to_string()));
+            }
+        }
+        // Verify the staged log is readable and intact, and durably sync the entire staged tree
+        // (log, sealed segments, blobs, attachments, nested dirs) BEFORE publishing into threads/<id>.
+        let staged_log = staged_dir.join(LOG_FILE);
+        log::verify_tail(&staged_log, self.opts.fsync).map_err(|e| tail_error(id, e))?;
+        if self.opts.fsync {
+            sync_tree(staged_dir)?;
+        }
+
+        // Write a durable restore intent marker before renaming staged_dir into threads/<id>.
+        atomic_write(&intent_path, id.as_str().as_bytes(), self.opts.fsync)?;
+        if self.opts.fsync {
+            sync_dir(&self.threads_dir())?;
+        }
+        if let Err(err) = fs::rename(staged_dir, &dir) {
+            let _ = fs::remove_file(&intent_path);
+            if self.opts.fsync {
+                let _ = sync_dir(&self.threads_dir());
+            }
+            return Err(err.into());
+        }
+
+        let rollback = || {
+            let trash =
+                self.threads_dir()
+                    .join(format!(".trash-restore-{}-{}", id.as_str(), new_uuid()));
+            if fs::rename(&dir, &trash).is_ok() {
+                if self.opts.fsync {
+                    let _ = sync_dir(&self.threads_dir());
+                }
+                let _ = fs::remove_dir_all(&trash);
+            } else {
+                let _ = fs::remove_dir_all(&dir);
+            }
+            let _ = fs::remove_file(&intent_path);
+            if self.opts.fsync {
+                let _ = sync_dir(&self.threads_dir());
+            }
+        };
+
+        if let Err(err) = self.sync_threads_dir() {
+            rollback();
+            return Err(err);
+        }
+
+        let (card, fold, health) = match self.replay_folder(id) {
+            Ok(Some(state)) => state,
+            Ok(None) => {
+                rollback();
+                return Err(StoreError::CorruptLog {
+                    thread: id.to_string(),
+                    detail: "restored log has no thread.created line".into(),
+                });
+            }
+            Err(err) => {
+                rollback();
+                return Err(err);
+            }
+        };
+        let tail = match log::verify_tail(&dir.join(LOG_FILE), self.opts.fsync) {
+            Ok(tail) => tail,
+            Err(err) => {
+                rollback();
+                return Err(tail_error(id, err));
+            }
+        };
+
+        let mut slot = self.new_slot(id.clone(), card, fold, health);
+        slot.header_end = tail.header_end;
+        slot.len = tail.len;
+        slot.synced_len = 0;
+        if let Err(err) = self.persist_durable(&mut slot) {
+            rollback();
+            return Err(err);
+        }
+
+        let entry = Arc::new(Mutex::new(slot));
+        let mut installed = lock(&entry);
+        self.slots
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(id.clone(), entry.clone());
+        {
+            let installed = &mut *installed;
+            lock(&self.shared).put(&mut installed.card, &installed.fold, true);
+        }
+        let card = installed.card.clone();
+        drop(installed);
+        let _ = fs::remove_file(&intent_path);
+        if self.opts.fsync {
+            let _ = sync_dir(&self.threads_dir());
+        }
+        Ok(card)
     }
 
     /// Append events to a thread. Assigns seq and time, validates, moves large item fields to
@@ -4251,6 +4502,27 @@ pub mod testing {
     }
 }
 
+/// Recursively fsync every regular file and subdirectory bottom-up so a restored thread tree
+/// (log, sealed segments, blobs, attachments, uploads) is durable before rename and before the
+/// host retires its recovery snapshot.
+fn sync_tree(dir: &Path) -> std::io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let ft = entry.file_type()?;
+        if ft.is_dir() {
+            sync_tree(&path)?;
+        } else if ft.is_file() {
+            #[cfg(unix)]
+            let file = File::open(&path)?;
+            #[cfg(not(unix))]
+            let file = fs::OpenOptions::new().write(true).open(&path)?;
+            file.sync_all()?;
+        }
+    }
+    sync_dir(dir)
+}
+
 /// A row startup must reopen: a run is active, or an input was admitted to start a run that may
 /// never have started (settlement withdraws it).
 fn needs_startup_check(fold: &Fold, card: &ThreadCard) -> bool {
@@ -4284,6 +4556,226 @@ mod tests {
         assert_eq!(
             segment_read_decompressed_cap(101, 200),
             Some(100 * MAX_RECOVERY_LINE_BYTES)
+        );
+    }
+
+    fn test_created(title: &str) -> ThreadCreated {
+        ThreadCreated {
+            kind: ThreadKind::User,
+            title: title.into(),
+            project_id: Some(ProjectId::new("proj-1")),
+            bot_id: None,
+            side_chat_of: None,
+            forked_from: None,
+            engine_ref: None,
+            workspace: None,
+            client_request_id: None,
+            request_hash: None,
+            parent: None,
+            launched_by: None,
+            engine: EngineConfig {
+                interaction_mode: None,
+                provider_instance_id: ProviderInstanceId::new("codex"),
+                model_selection: ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "gpt-5".into(),
+                    options: None,
+                },
+                runtime_mode: RuntimeMode::FullAccess,
+                cwd: "/work".into(),
+            },
+            follow_up_mode: FollowUpMode::Steer,
+        }
+    }
+
+    fn copy_dir_for_test(src: &Path, dst: &Path) {
+        fs::create_dir_all(dst).unwrap();
+        for entry in fs::read_dir(src).unwrap() {
+            let entry = entry.unwrap();
+            let target = dst.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_dir_for_test(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), &target).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn restore_dir_sync_error_rolls_back_and_allows_retry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (store, _) = Store::open(tmp.path(), StoreOptions::default()).unwrap();
+        let id = ThreadId::new("thr-restore-sync-rollback");
+        let original = store
+            .create_thread(Some(id.clone()), test_created("Before delete"))
+            .unwrap();
+
+        let backup = tmp.path().join("backup-thread");
+        copy_dir_for_test(&tmp.path().join(THREADS_DIR).join(id.as_str()), &backup);
+        store.delete_thread(&id).unwrap();
+        assert!(store.card(&id).unwrap().is_none());
+
+        // Inject directory sync failure right after rename into threads/<id>.
+        let staged1 = tmp
+            .path()
+            .join(THREADS_DIR)
+            .join(format!("{RESTORE_STAGING_PREFIX}attempt1"));
+        copy_dir_for_test(&backup, &staged1);
+        testing::set_faults(
+            &store,
+            Faults {
+                fail_delete_dir_sync: true,
+                ..Faults::default()
+            },
+        );
+        let err = store.restore_thread_dir(&id, &staged1).unwrap_err();
+        assert!(err.to_string().contains("threads directory sync"), "{err}");
+        assert!(
+            store.card(&id).unwrap().is_none(),
+            "failed restore must not publish card"
+        );
+        assert!(
+            !tmp.path().join(THREADS_DIR).join(id.as_str()).exists(),
+            "dir-sync error after rename must roll back threads/<id>"
+        );
+        assert!(
+            !store.restore_intent_path(&id).exists(),
+            "dir-sync rollback must remove .restore-intent marker"
+        );
+
+        // Clearing the fault and retrying succeeds cleanly and preserves original epoch.
+        testing::set_faults(&store, Faults::default());
+        let staged2 = tmp
+            .path()
+            .join(THREADS_DIR)
+            .join(format!("{RESTORE_STAGING_PREFIX}attempt2"));
+        copy_dir_for_test(&backup, &staged2);
+        let restored = store.restore_thread_dir(&id, &staged2).unwrap();
+        assert_eq!(restored.epoch, original.epoch);
+        assert_eq!(restored.title, "Before delete");
+        assert!(!store.restore_intent_path(&id).exists());
+    }
+
+    #[test]
+    fn startup_reconciles_interrupted_restore_intent_without_index_rebuild() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (store, _) = Store::open(tmp.path(), StoreOptions::default()).unwrap();
+        let id = ThreadId::new("thr-restore-crash-mid-index");
+        let original = store
+            .create_thread(Some(id.clone()), test_created("Crash Window Thread"))
+            .unwrap();
+
+        let backup = tmp.path().join("backup-thread");
+        copy_dir_for_test(&tmp.path().join(THREADS_DIR).join(id.as_str()), &backup);
+        store.delete_thread(&id).unwrap();
+        drop(store);
+
+        // Simulate a crash right after rename(staged, threads/<id>) and before cards.sqlite upsert:
+        // threads/<id> and .restore-intent-<id> exist on disk, while cards.sqlite has no row.
+        let thread_dir = tmp.path().join(THREADS_DIR).join(id.as_str());
+        copy_dir_for_test(&backup, &thread_dir);
+        let intent_path = tmp
+            .path()
+            .join(THREADS_DIR)
+            .join(format!("{RESTORE_INTENT_PREFIX}{}", id.as_str()));
+        fs::write(&intent_path, id.as_str()).unwrap();
+        let leftover_staging = tmp
+            .path()
+            .join(THREADS_DIR)
+            .join(format!("{RESTORE_STAGING_PREFIX}stale"));
+        fs::create_dir_all(&leftover_staging).unwrap();
+
+        // Normal startup (IndexOutcome::Loaded) must reconcile the intent into cards.sqlite.
+        let (reopened, report) = Store::open(tmp.path(), StoreOptions::default()).unwrap();
+        assert!(
+            matches!(report.index, IndexOutcome::Loaded),
+            "reconcile must happen on normal startup load, got {:?}",
+            report.index
+        );
+        let card = reopened
+            .card(&id)
+            .unwrap()
+            .expect("normal startup must index thread from restore intent");
+        assert_eq!(card.epoch, original.epoch);
+        assert_eq!(card.title, "Crash Window Thread");
+        assert!(
+            !intent_path.exists(),
+            "restore intent marker must be cleaned after reconciliation"
+        );
+        assert!(
+            !leftover_staging.exists(),
+            "normal startup sweep must remove leftover .restore-staging-* directories"
+        );
+    }
+
+    #[test]
+    fn restore_syncs_log_and_keeps_intent_until_durable_index_commit_succeeds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (store, _) = Store::open(tmp.path(), StoreOptions::default()).unwrap();
+        let id = ThreadId::new("thr-restore-durable-sync");
+        let original = store
+            .create_thread(Some(id.clone()), test_created("Durable Restore Thread"))
+            .unwrap();
+
+        let backup = tmp.path().join("backup-thread");
+        copy_dir_for_test(&tmp.path().join(THREADS_DIR).join(id.as_str()), &backup);
+        // Include a nested blobs file so sync_tree exercises nested files + dirs.
+        fs::create_dir_all(backup.join("blobs")).unwrap();
+        fs::write(backup.join("blobs").join("payload.bin"), b"durable-blob").unwrap();
+        store.delete_thread(&id).unwrap();
+
+        // 1. Live restore must NOT skip sync_log by pre-setting synced_len = tail.len:
+        //    injecting fail_log_syncs must fail and roll back cleanly.
+        let staged = tmp
+            .path()
+            .join(THREADS_DIR)
+            .join(format!("{RESTORE_STAGING_PREFIX}log-sync-fail"));
+        copy_dir_for_test(&backup, &staged);
+        testing::set_faults(
+            &store,
+            Faults {
+                fail_log_syncs: true,
+                ..Faults::default()
+            },
+        );
+        let err = store.restore_thread_dir(&id, &staged).unwrap_err();
+        assert!(err.to_string().contains("log sync"), "{err}");
+        assert!(store.card(&id).unwrap().is_none());
+        assert!(!tmp.path().join(THREADS_DIR).join(id.as_str()).exists());
+        assert!(!store.restore_intent_path(&id).exists());
+        testing::set_faults(&store, Faults::default());
+        drop(store);
+
+        // 2. Startup reconciliation must NOT unlink .restore-intent-<id> when persist_durable fails.
+        let thread_dir = tmp.path().join(THREADS_DIR).join(id.as_str());
+        copy_dir_for_test(&backup, &thread_dir);
+        let intent_path = tmp
+            .path()
+            .join(THREADS_DIR)
+            .join(format!("{RESTORE_INTENT_PREFIX}{}", id.as_str()));
+        fs::write(&intent_path, id.as_str()).unwrap();
+
+        let mut fail_opts = StoreOptions::default();
+        fail_opts.faults.fail_cache_writes = true;
+        assert!(Store::open(tmp.path(), fail_opts).is_err());
+        assert!(
+            intent_path.exists(),
+            "intent marker must survive failed durable index commit on startup"
+        );
+
+        // 3. Subsequent clean open reconciles durably and removes intent marker.
+        let (reopened, report) = Store::open(tmp.path(), StoreOptions::default()).unwrap();
+        assert!(matches!(report.index, IndexOutcome::Loaded));
+        let card = reopened.card(&id).unwrap().expect("reconciled thread");
+        assert_eq!(card.epoch, original.epoch);
+        assert!(!intent_path.exists());
+        assert!(
+            tmp.path()
+                .join(THREADS_DIR)
+                .join(id.as_str())
+                .join("blobs")
+                .join("payload.bin")
+                .is_file()
         );
     }
 }

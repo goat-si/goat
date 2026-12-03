@@ -14,6 +14,10 @@ import {
   threadConfirmationPrompt,
   type ThreadConfirmationAction,
 } from "../../../threads/threadConfirmations.ts";
+import {
+  notifyDeleteReceiptsChanged,
+  showThreadDeletedUndoToast,
+} from "../goat2/sidebar/threadDeleteUndoToast.ts";
 import { requestCustomSnooze } from "../../components/CustomSnoozeDialog";
 import {
   threadActionRequiresOperate,
@@ -311,16 +315,42 @@ export function useThreadActionMenu(input: {
             track(
               (async () => {
                 if (!(await confirmIfNeeded("delete", card.title))) return;
-                const ok = await runHostCommand(
-                  client,
-                  { type: "delete_thread", threadId: card.id },
-                  "Failed to delete thread",
-                );
-                if (ok) {
+                if (!client) {
+                  failureToast("Failed to delete thread", NOT_CONNECTED_DETAIL);
+                  return;
+                }
+                const wasActive = currentPalettePort()?.activeThreadId === card.id;
+                try {
+                  const res = await client.command({ type: "delete_thread", threadId: card.id });
+                  if (!res.ok) {
+                    failureToast(
+                      "Failed to delete thread",
+                      res.error?.message ?? "The host did not accept that action.",
+                    );
+                    return;
+                  }
                   const activePort = currentPalettePort();
                   if (activePort?.activeThreadId === card.id) {
                     activePort.openNewThread();
                   }
+                  notifyDeleteReceiptsChanged();
+                  if (res.value?.deleteReceipt) {
+                    showThreadDeletedUndoToast({
+                      client,
+                      receipt: res.value.deleteReceipt,
+                      title: card.title,
+                      onRestored: (restoredId) => {
+                        if (wasActive) {
+                          currentPalettePort()?.openThread(restoredId);
+                        }
+                      },
+                    });
+                  }
+                } catch (err) {
+                  failureToast(
+                    "Failed to delete thread",
+                    err instanceof Error ? err.message : "The host did not accept that action.",
+                  );
                 }
               })(),
             );

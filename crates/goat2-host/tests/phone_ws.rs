@@ -562,6 +562,25 @@ async fn denied_local_only_frames_return_not_authorized_without_executing() {
     assert_eq!(res["error"]["code"], "permission_denied");
     assert_eq!(res["error"]["reason"], "not_authorized");
 
+    // 2a. Soft-delete recovery commands are allowed on owner-paired devices under
+    //     AuthStandardClientScopes (AuthOrchestrationReadScope / AuthOrchestrationOperateScope,
+    //     matching GOAT 1 RpcAuthorization.ts:69,95). Revoked/unpaired phones stay denied.
+    ws.send(Message::text(
+        json!({
+            "type": "list_delete_receipts",
+            "reqId": "req-list-del",
+            "clientRequestId": "cid-list-del"
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let res = next_json(&mut ws).await.unwrap();
+    assert_eq!(res["type"], "command_result", "{res}");
+    assert_eq!(res["reqId"], "req-list-del");
+    assert_eq!(res["ok"], true, "{res}");
+    assert!(res["value"]["deleteReceipts"].is_array(), "{res}");
+
     // 2b. A save with an unknown thread must not create a file.
     let workspace_root = h.data_dir.join("ws-deny-test");
     std::fs::create_dir_all(&workspace_root).unwrap();

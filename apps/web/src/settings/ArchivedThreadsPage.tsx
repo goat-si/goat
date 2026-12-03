@@ -2,12 +2,21 @@
 // (components/settings/ArchivedThreadsPanel.tsx at 916b5ccc1b2): the archived threads grouped by project, newest archive
 // first (:120-127), each with Unarchive (archive_thread {archived: false}) and confirmed Delete (delete_thread). The
 // host keeps archived cards in the card feed, so the list is the cards with archivedAt.
-import { useState } from "react";
-import type { ThreadCard } from "../host/wire.ts";
+// Also mounts the 7-day "Recently deleted" restore list (Verdict #36, UX-P5-SAFETY-DOCK) backed by
+// person-only list_delete_receipts / restore_deleted_thread / purge_delete_receipt commands.
+import { useEffect, useRef, useState } from "react";
+import type { ThreadCard, ThreadDeleteReceipt } from "../host/wire.ts";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
-import { useWebLocale, useWebT } from "../i18n/index.ts";
+import { useWebLocale, useWebT, webT as translateWeb } from "../i18n/index.ts";
+import {
+  notifyDeleteReceiptsChanged,
+  showThreadDeletedUndoToast,
+  subscribeDeleteReceiptsChanged,
+  V1SoftDeletedThreadsShelf,
+  type V1SoftDeletedThreadReceipt,
+} from "@v1/surfaces";
 
 const DANGER = "var(--goat2-danger, #D83A3A)";
 const DANGER_BORDER = "var(--goat2-danger-border, #F2C9C9)";
@@ -23,7 +32,7 @@ export function archivedGroups(
   const groups = new Map<string, { key: string; label: string; threads: ThreadCard[] }>();
   const archived = Object.values(cards)
     .filter((c) => c.kind !== "bot" && c.archivedAt !== null)
-    .toSorted((a, b) => b.archivedAt!.localeCompare(a.archivedAt!) || b.id.localeCompare(a.id));
+    .toSorted((a, b) => (b.archivedAt ?? "").localeCompare(a.archivedAt ?? "") || b.id.localeCompare(a.id));
   for (const c of archived) {
     const key = c.projectId !== null ? "project:" + c.projectId : "folder:" + c.engine.cwd;
     const label = c.projectId !== null
@@ -41,11 +50,82 @@ export function ArchivedThreadsMain(props: { readonly onDeleted?: (threadId: str
   const locale = useWebLocale();
   const webT = useWebT();
   const cards = useHostSelector((s) => s.state.cards, Object.is);
+  const hostConnected = useHostSelector((s) => s.connection === undefined || s.connection === "open", Object.is);
   const { projects } = useHostProjects();
   const [error, setError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingIds, setDeletingIds] = useState<ReadonlySet<string>>(() => new Set());
-  const groups = archivedGroups(cards, new Map(projects.map((p) => [p.id as string, p.title])));
+
+  // Recently deleted (7-day soft-delete recovery receipts).
+  const [deleteReceipts, setDeleteReceipts] = useState<ReadonlyArray<ThreadDeleteReceipt>>([]);
+  const [loadingDeleted, setLoadingDeleted] = useState(true);
+  const [deletedError, setDeletedError] = useState<string | null>(null);
+  const [pendingReceipt, setPendingReceipt] = useState<{
+    readonly receiptId: string;
+    readonly action: "restore" | "delete";
+  } | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const loadSeqRef = useRef(0);
+  const hasLoadedRef = useRef(false);
+
+  // ratchet-allow react-effect-hooks -- fetch and subscribe to soft-delete recovery receipts on mount and reconnect
+  useEffect(() => {
+    if (!hostConnected) return;
+    let active = true;
+    const loadReceipts = () => {
+      const seq = ++loadSeqRef.current;
+      if (!hasLoadedRef.current) setLoadingDeleted(true);
+      setDeletedError(null);
+      void client.command({ type: "list_delete_receipts" }).then(
+        (r) => {
+          if (!active || seq !== loadSeqRef.current) return;
+          hasLoadedRef.current = true;
+          setLoadingDeleted(false);
+          if (!r.ok) {
+            setDeletedError(
+              translateWeb("settings.archived.errorLoadDeleted", {
+                reason: r.error?.message ?? translateWeb("settings.archived.errorGeneric"),
+              }),
+            );
+            return;
+          }
+          setDeleteReceipts(r.value?.deleteReceipts ?? []);
+        },
+        () => {
+          if (!active || seq !== loadSeqRef.current) return;
+          hasLoadedRef.current = true;
+          setLoadingDeleted(false);
+          setDeletedError(
+            translateWeb("settings.archived.errorLoadDeleted", {
+              reason: translateWeb("settings.archived.errorGeneric"),
+            }),
+          );
+        },
+      );
+    };
+    loadReceipts();
+    const unsubscribe = subscribeDeleteReceiptsChanged(loadReceipts);
+    return () => {
+      active = false;
+      loadSeqRef.current += 1;
+      unsubscribe();
+    };
+  }, [client, hostConnected, refreshTick]);
+
+  const projectTitleMap = new Map(projects.map((p) => [p.id as string, p.title]));
+  const groups = archivedGroups(cards, projectTitleMap);
+  const shelfReceipts: V1SoftDeletedThreadReceipt[] = deleteReceipts.map((r) => ({
+    receiptId: r.receiptId,
+    threadId: r.threadId,
+    title: r.title ?? null,
+    projectId: r.projectId ?? null,
+    projectName: r.projectId ? projectTitleMap.get(r.projectId) ?? null : null,
+    branch: r.branch ?? null,
+    deletedAt: r.deletedAt,
+    expiresAt: r.expiresAt,
+    restoredAt: r.restoredAt ?? null,
+  }));
+
   const removeDeletingId = (threadId: string) => {
     setDeletingIds((current) => {
       if (!current.has(threadId)) return current;
@@ -67,7 +147,7 @@ export function ArchivedThreadsMain(props: { readonly onDeleted?: (threadId: str
       }
     });
   };
-  const confirmDelete = (threadId: string) => {
+  const confirmDelete = (threadId: string, title: string) => {
     if (deletingIds.has(threadId)) return;
     setError(null);
     setDeletingIds((current) => {
@@ -84,6 +164,14 @@ export function ArchivedThreadsMain(props: { readonly onDeleted?: (threadId: str
       } else {
         setConfirmDeleteId((current) => (current === threadId ? null : current));
         props.onDeleted?.(threadId);
+        if (r.value?.deleteReceipt) {
+          showThreadDeletedUndoToast({
+            client,
+            receipt: r.value.deleteReceipt,
+            title,
+          });
+        }
+        notifyDeleteReceiptsChanged();
       }
     }).catch(() => {
       removeDeletingId(threadId);
@@ -92,6 +180,67 @@ export function ArchivedThreadsMain(props: { readonly onDeleted?: (threadId: str
       }));
     });
   };
+
+  const restoreDeleted = (receiptId: string) => {
+    if (pendingReceipt !== null) return;
+    setDeletedError(null);
+    setPendingReceipt({ receiptId, action: "restore" });
+    void client.command({ type: "restore_deleted_thread", receiptId }).then(
+      (r) => {
+        setPendingReceipt(null);
+        if (!r.ok) {
+          setDeletedError(
+            webT("settings.archived.errorRestoreDeleted", {
+              reason: r.error?.message ?? webT("settings.archived.errorGeneric"),
+            }),
+          );
+          return;
+        }
+        loadSeqRef.current += 1;
+        setDeleteReceipts((prev) => prev.filter((item) => item.receiptId !== receiptId));
+        notifyDeleteReceiptsChanged();
+      },
+      () => {
+        setPendingReceipt(null);
+        setDeletedError(
+          webT("settings.archived.errorRestoreDeleted", {
+            reason: webT("settings.archived.errorGeneric"),
+          }),
+        );
+      },
+    );
+  };
+
+  const purgeDeleted = (receiptId: string) => {
+    if (pendingReceipt !== null) return;
+    setDeletedError(null);
+    setPendingReceipt({ receiptId, action: "delete" });
+    void client.command({ type: "purge_delete_receipt", receiptId }).then(
+      (r) => {
+        setPendingReceipt(null);
+        if (!r.ok) {
+          setDeletedError(
+            webT("settings.archived.errorPurgeDeleted", {
+              reason: r.error?.message ?? webT("settings.archived.errorGeneric"),
+            }),
+          );
+          return;
+        }
+        loadSeqRef.current += 1;
+        setDeleteReceipts((prev) => prev.filter((item) => item.receiptId !== receiptId));
+        notifyDeleteReceiptsChanged();
+      },
+      () => {
+        setPendingReceipt(null);
+        setDeletedError(
+          webT("settings.archived.errorPurgeDeleted", {
+            reason: webT("settings.archived.errorGeneric"),
+          }),
+        );
+      },
+    );
+  };
+
   return (
     <div data-settings-page="archived" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
       <div style={{ display: "flex", flexDirection: "column", gap: 16, maxWidth: 1180, paddingBlock: 28, paddingInline: 36, width: "100%", boxSizing: "border-box" }}>
@@ -126,7 +275,7 @@ export function ArchivedThreadsMain(props: { readonly onDeleted?: (threadId: str
                       </button>
                       {isConfirming ? (
                         <>
-                          <button type="button" disabled={isDeleting} onClick={() => confirmDelete(c.id)} aria-label={webT("settings.archived.confirmDeleteAria", { title: c.title })}
+                          <button type="button" disabled={isDeleting} onClick={() => confirmDelete(c.id, c.title)} aria-label={webT("settings.archived.confirmDeleteAria", { title: c.title })}
                             style={{ border: `1px solid ${DANGER}`, borderRadius: 6, background: DANGER, cursor: isDeleting ? "default" : "pointer", flexShrink: 0, opacity: isDeleting ? 0.6 : 1, paddingBlock: 4, paddingInline: 10, ...text(12, PRIMARY_INK, 500) }}>
                             {isDeleting ? webT("settings.archived.deleting") : webT("settings.archived.deletePermanently")}
                           </button>
@@ -148,6 +297,18 @@ export function ArchivedThreadsMain(props: { readonly onDeleted?: (threadId: str
             </section>
           );
         })}
+
+        <V1SoftDeletedThreadsShelf
+          receipts={shelfReceipts}
+          loading={loadingDeleted}
+          pendingReceiptId={pendingReceipt?.receiptId ?? null}
+          pendingAction={pendingReceipt?.action ?? null}
+          error={deletedError}
+          onRetry={() => setRefreshTick((tick) => tick + 1)}
+          onDismissError={() => setDeletedError(null)}
+          onRestore={restoreDeleted}
+          onDeletePermanently={purgeDeleted}
+        />
       </div>
     </div>
   );

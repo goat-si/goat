@@ -530,6 +530,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<SidecarEventEnvelope>(&cfg)?;
         export::<SidecarOutboundMessage>(&cfg)?;
         export::<SidecarHealthPayload>(&cfg)?;
+        export::<ThreadDeleteReceipt>(&cfg)?;
         export::<DevImportStatus>(&cfg)?;
         export::<DevImportSectionStatus>(&cfg)?;
         export::<DevImportReport>(&cfg)?;

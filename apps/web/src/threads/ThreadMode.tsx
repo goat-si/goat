@@ -68,6 +68,7 @@ import { INITIAL_COMPUTER_USE_STATE, newId, type HostClient } from "../host/clie
 import { shortcutActionToast } from "@v1/surfaces";
 import { isDesktopComputerUseCursor } from "../host/agentCursor.ts";
 import { pushSidebarUndo } from "../v1/seam/components/sidebar/sidebarUndoStore.ts";
+import { notifyDeleteReceiptsChanged, showThreadDeletedUndoToast } from "@v1/surfaces";
 import { parseStandaloneComposerSlashCommand } from "../v1/seam/composer-logic.ts";
 import { interactionModeAvailable } from "./planMode.ts";
 import { forkOperation } from "@v1/surfaces";
@@ -540,6 +541,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   };
   const deleteThread = (threadId: string) => {
     const title = snap.cards[threadId]?.title ?? "this thread";
+    const wasSelected = ui.threadId === threadId;
     runWithThreadConfirmation({
       action: "delete",
       key: threadId,
@@ -554,6 +556,17 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           if (!r.ok) { setSidebarError("Failed to delete thread: " + (r.error?.message ?? "the host did not take this.")); return; }
           // Decided on the view as it is when the host answers: a thread opened meanwhile stays open.
           setUi((s) => (s.threadId === threadId ? { threadId: null } : {}));
+          notifyDeleteReceiptsChanged();
+          if (r.value?.deleteReceipt) {
+            showThreadDeletedUndoToast({
+              client,
+              receipt: r.value.deleteReceipt,
+              title,
+              onRestored: (restoredId) => {
+                if (wasSelected) open(restoredId);
+              },
+            });
+          }
         });
       },
     });

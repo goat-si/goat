@@ -1253,6 +1253,7 @@ fn is_reserved_read_command(frame: &Command) -> bool {
     matches!(
         frame,
         Command::ListWorktrees { .. }
+            | Command::ListDeleteReceipts { .. }
             | Command::GetMachineNewThreadOptions { .. }
             | Command::ListComputerUseApps { .. }
             | Command::ListDesktopApps { .. }
@@ -1335,6 +1336,19 @@ async fn handle_read_command(host: &Host, key: String, frame: Command) -> Comman
         let status = crate::worktree::restore::get_thread_workspace_status(host, thread_id).await;
         return Ok(CommandValue {
             thread_workspace_status: Some(Box::new(status)),
+            ..CommandValue::default()
+        });
+    }
+    if matches!(frame, Command::ListDeleteReceipts { .. }) {
+        crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
+        let receipts = host
+            .list_active_delete_receipts()
+            .await
+            .map_err(|refusal| command_error(refusal.code, refusal.message))?;
+        return Ok(CommandValue {
+            delete_receipts: Some(Box::new(
+                receipts.into_iter().map(|r| r.to_wire()).collect(),
+            )),
             ..CommandValue::default()
         });
     }
@@ -3397,6 +3411,9 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::StopThread { .. } => 3,
         Command::ArchiveThread { .. }
         | Command::DeleteThread { .. }
+        | Command::ListDeleteReceipts { .. }
+        | Command::RestoreDeletedThread { .. }
+        | Command::PurgeDeleteReceipt { .. }
         | Command::PinThread { .. }
         | Command::RegenerateThreadTitle { .. }
         | Command::ReorderPinnedThread { .. }
@@ -5450,8 +5467,32 @@ async fn execute_4(host: &Host, frame: Command, arrived: tokio::time::Instant) -
         } => organize(host, &thread_id, OrganizeOp::SetAutoSettle { enabled }).await,
         // P5-T: lane C C5-4 delete_thread, a person's delete (v1 thread.delete, ThreadDeletion.ts).
         Command::DeleteThread { thread_id, .. } => {
-            host.delete_thread(&thread_id).await?;
-            Ok(thread_value(&thread_id))
+            let receipt = host.delete_thread_maybe_receipt(&thread_id).await?;
+            Ok(CommandValue {
+                thread_id: Some(thread_id),
+                delete_receipt: receipt.map(|r| Box::new(r.to_wire())),
+                ..CommandValue::default()
+            })
+        }
+        Command::ListDeleteReceipts { .. } => {
+            let receipts = host.list_active_delete_receipts().await?;
+            Ok(CommandValue {
+                delete_receipts: Some(Box::new(
+                    receipts.into_iter().map(|r| r.to_wire()).collect(),
+                )),
+                ..CommandValue::default()
+            })
+        }
+        Command::RestoreDeletedThread { receipt_id, .. } => {
+            let card = host.restore_deleted_thread(&receipt_id).await?;
+            Ok(thread_value(&card.id))
+        }
+        Command::PurgeDeleteReceipt { receipt_id, .. } => {
+            host.purge_delete_receipt(&receipt_id).await?;
+            Ok(CommandValue {
+                purged_delete_receipt_id: Some(Box::new(receipt_id)),
+                ..CommandValue::default()
+            })
         }
         Command::PinThread {
             thread_id,

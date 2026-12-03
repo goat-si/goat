@@ -263,6 +263,15 @@ impl Index {
         self.write_rows(rows, false)
     }
 
+    /// Write card rows in one durable transaction (`synchronous=FULL`) so the row survives power
+    /// loss before the caller unlinks a durable intent marker.
+    pub fn upsert_durable(&mut self, rows: &[(&ThreadCard, bool, bool, String)]) -> Result<()> {
+        self.set_sync(true)?;
+        let result = self.write_rows(rows, false);
+        self.set_sync(false)?;
+        result
+    }
+
     /// Write the rebuilt rows and, when every folder was indexed, the completion marker, in one
     /// durable transaction. Without the marker the next start rebuilds again.
     pub fn finish_rebuild(

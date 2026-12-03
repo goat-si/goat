@@ -7686,7 +7686,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "Delete a thread: cancel its active runs and background subagents, then remove its folder\nand card-index row; card subscribers receive `card_removed`. Running work, children,\nbots and unarchived state do not prevent a person's deletion. A missing thread is\n`thread_not_found`. MCP agent deletion has its own restrictions. Until P5-T implements\nthis operation the real host returns `not_available` through normal deduplication.",
+      "description": "Delete a thread: cancel its active runs and background subagents, then remove its folder\nand card-index row; card subscribers receive `card_removed`. Running work, children,\nbots and unarchived state do not prevent a person's deletion. A missing thread is\n`thread_not_found`. MCP agent deletion has its own restrictions. When 7-day soft-delete\nreceipts are enabled (the default), `command_result.value.deleteReceipt` carries the\nrecovery receipt so the UI can offer immediate Undo.",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
@@ -7711,6 +7711,96 @@
         "reqId",
         "clientRequestId",
         "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "List non-expired, unrestored 7-day soft-delete recovery receipts on this host (owner\nscope `orchestration:read` per v1 RpcAuthorization.ts; allowed on local UI and\nowner-paired devices, refused for MCP agents and mesh peers). Answered by\n`command_result.value.deleteReceipts`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "list_delete_receipts",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Restore a soft-deleted thread from its 7-day recovery receipt (owner scope\n`orchestration:operate` per v1 RpcAuthorization.ts; allowed on local UI and\nowner-paired devices, refused for MCP agents and mesh peers). Answered by\n`command_result.value.threadId`; the restored card arrives on `subscribe_cards`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "receiptId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "restore_deleted_thread",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "receiptId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Permanently remove a soft-delete recovery receipt and its on-disk snapshot before the\n7-day retention window expires (owner scope `orchestration:operate` per v1\nRpcAuthorization.ts; allowed on local UI and owner-paired devices, refused for MCP\nagents and mesh peers). Answered by `command_result.value.purgedDeleteReceiptId`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "receiptId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "purge_delete_receipt",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "receiptId"
       ],
       "type": "object"
     },

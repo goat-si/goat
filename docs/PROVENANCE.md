@@ -3842,6 +3842,12 @@ Desk ruling: provider commands must start at position zero, following `packages/
 |---|---|---|
 | `apps/web/src/v1/components/chat/TimelineWorkEntryRow.tsx` | `apps/web/src/components/chat/TimelineWorkEntryRow.tsx:236` and `:285` @ `916b5ccc1b2` | Owner-requested skip-only recovery for a typed setup-script refusal, in the existing preparation failure row. |
 
+### N2 7-day soft-delete recovery & delete undo toast (`UX-P5-SAFETY-DOCK`, Verdict #36)
+
+| GOAT 2 path | GOAT 1 (`916b5ccc1b2`) reference | Treatment |
+|---|---|---|
+| `apps/web/src/v1/seam/goat2/sidebar/threadDeleteUndoToast.ts`, `apps/web/src/threads/ThreadMode.tsx`, `apps/web/src/v1/seam/hooks/useThreadActionMenu.ts` | `apps/web/src/hooks/showThreadUndoNotice.ts:138-156`, `apps/web/src/hooks/useThreadActions.ts:438-595` | New 5s Undo toast on soft-delete (`toastManager.add` with `actionProps`, matching GOAT 2's branch/side-chat undo toast pattern and v1's 5s undo window); v1 hard-deleted threads without receipts. Existing Delete confirmations are unchanged. |
+| `apps/web/src/settings/ArchivedThreadsPage.tsx`, `apps/web/src/v1/seam/goat2/sidebar/SoftDeletedThreadsShelf.tsx` | `apps/web/src/components/settings/ArchivedThreadsPanel.tsx:90-355`, `apps/server/src/auth/RpcAuthorization.ts:69,95`, `packages/contracts/src/auth.ts:182-201` | Adapted Settings › Archived threads to mount the collapsible 7-day "Recently deleted" restore list below archived threads (Verdict #36), wired to `list_delete_receipts` (`AuthOrchestrationReadScope`), `restore_deleted_thread`, and `purge_delete_receipt` (`AuthOrchestrationOperateScope`) keyed by `receiptId` — allowed for local owner sessions and owner-paired devices (`AuthStandardClientScopes`), refused for MCP agents and mesh peers. |
 ### Lane N6 — Composer `#` PR mentions & ChangedFilesCard reverted wiring (2026-12-03)
 
 | GOAT 2 adaptation | GOAT 1 reference | Reason |

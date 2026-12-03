@@ -20,7 +20,7 @@ pub mod title_prompt;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -574,6 +574,60 @@ const RESTORE_BUNDLE_VERSION: u32 = 1;
 
 pub(super) static RECEIPTS_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
+static ACTIVE_RECEIPT_OPS: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+type DeletePauseBarriers = (Arc<tokio::sync::Barrier>, Arc<tokio::sync::Barrier>);
+
+static DELETE_AFTER_RECEIPT_PAUSE: LazyLock<Mutex<HashMap<ThreadId, DeletePauseBarriers>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Test hook: pauses `delete_thread_with_receipt` for `thread_id` immediately after committing
+/// the `delete_in_progress = true` receipt and releasing `RECEIPTS_LOCK`, before removing the
+/// live thread from the store.
+#[doc(hidden)]
+pub fn set_delete_after_receipt_pause(thread_id: ThreadId, pause: Option<DeletePauseBarriers>) {
+    let mut map = DELETE_AFTER_RECEIPT_PAUSE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    match pause {
+        Some(barriers) => {
+            map.insert(thread_id, barriers);
+        }
+        None => {
+            map.remove(&thread_id);
+        }
+    }
+}
+
+struct ActiveReceiptGuard(String);
+
+impl ActiveReceiptGuard {
+    fn enter(receipt_id: String) -> Self {
+        ACTIVE_RECEIPT_OPS
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(receipt_id.clone());
+        Self(receipt_id)
+    }
+}
+
+impl Drop for ActiveReceiptGuard {
+    fn drop(&mut self) {
+        ACTIVE_RECEIPT_OPS
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&self.0);
+    }
+}
+
+fn is_receipt_op_active(receipt_id: &str) -> bool {
+    ACTIVE_RECEIPT_OPS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .contains(receipt_id)
+}
+
 static PROMOTE_LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -584,6 +638,10 @@ fn promote_lock_for(workspace_root: &Path) -> Arc<tokio::sync::Mutex<()>> {
     map.entry(key)
         .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
         .clone()
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Durable 7-day soft-delete recovery receipt recorded when a thread is deleted.
@@ -607,6 +665,34 @@ pub struct ThreadDeleteReceipt {
     pub snapshot_dir: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restored_at: Option<String>,
+    /// Durable delete-intent flag set when the receipt is committed BEFORE removing the live
+    /// thread from the store, and cleared once the live thread is removed. Allows startup and
+    /// reconciliation to roll back an interrupted delete whose thread is still live.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub delete_in_progress: bool,
+    /// Durable restore-intent flag set before publishing the restored thread into the store and
+    /// cleared once `restored_at` is persisted (or rolled back on failure).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub restore_in_progress: bool,
+    /// Set once a restored receipt's on-disk snapshot directory has been confirmed removed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub snapshot_purged: bool,
+}
+
+impl ThreadDeleteReceipt {
+    /// Converts an internal host receipt into the wire contract summary, omitting host-local paths.
+    pub fn to_wire(&self) -> goat2_contracts::ThreadDeleteReceipt {
+        goat2_contracts::ThreadDeleteReceipt {
+            receipt_id: self.receipt_id.clone(),
+            thread_id: self.thread_id.clone(),
+            title: self.title.clone(),
+            project_id: self.project_id.clone(),
+            branch: self.branch.clone(),
+            deleted_at: self.deleted_at.clone(),
+            expires_at: self.expires_at.clone(),
+            restored_at: self.restored_at.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -716,45 +802,326 @@ fn validate_snapshot_dir(data_dir: &Path, snapshot_dir: &str) -> Result<PathBuf,
     Ok(real_candidate)
 }
 
-fn remove_snapshot_safely(data_dir: &Path, snapshot_dir: &str) {
-    let candidate = PathBuf::from(snapshot_dir);
-    if !candidate.exists() {
-        return;
+fn remove_snapshot_checked(
+    data_dir: &Path,
+    snapshot_dir: &str,
+    receipt_id: &str,
+) -> Result<(), Refusal> {
+    if snapshot_dir.trim().is_empty() {
+        return Err(Refusal::new(
+            Reason::NotAllowed,
+            format!(
+                "Recovery snapshot path for delete receipt \"{receipt_id}\" is invalid: snapshot path cannot be empty"
+            ),
+        ));
     }
-    match validate_snapshot_dir(data_dir, snapshot_dir) {
-        Ok(real_cand) => {
-            let _ = std::fs::remove_dir_all(&real_cand);
+    let candidate = PathBuf::from(snapshot_dir);
+    if !candidate.is_absolute()
+        || candidate
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(Refusal::new(
+            Reason::NotAllowed,
+            format!(
+                "Recovery snapshot path for delete receipt \"{receipt_id}\" is invalid: path must be absolute without '..'"
+            ),
+        ));
+    }
+    // Treat ONLY ErrorKind::NotFound as absence; permission or other metadata errors fail closed.
+    match std::fs::symlink_metadata(&candidate) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(Refusal::new(
+                    Reason::NotAllowed,
+                    format!(
+                        "Recovery snapshot path for delete receipt \"{receipt_id}\" is invalid: refusing symlink"
+                    ),
+                ));
+            }
         }
-        Err(reason) => {
-            tracing::warn!(
-                snapshot_dir,
-                reason,
-                "refusing to delete snapshot outside deleted-threads directory"
-            );
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => {
+            return Err(Refusal::new(
+                Reason::Internal,
+                format!("could not inspect recovery snapshot for \"{receipt_id}\": {err}"),
+            ));
         }
+    }
+    let real_cand = validate_snapshot_dir(data_dir, snapshot_dir).map_err(|reason| {
+        Refusal::new(
+            Reason::NotAllowed,
+            format!(
+                "Recovery snapshot path for delete receipt \"{receipt_id}\" is invalid: {reason}"
+            ),
+        )
+    })?;
+    std::fs::remove_dir_all(&real_cand).map_err(|err| {
+        Refusal::new(
+            Reason::Internal,
+            format!("could not remove recovery snapshot for \"{receipt_id}\": {err}"),
+        )
+    })?;
+    match std::fs::symlink_metadata(&real_cand) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(_) => Err(Refusal::new(
+            Reason::Internal,
+            format!("recovery snapshot for \"{receipt_id}\" still exists after removal"),
+        )),
+        Err(err) => Err(Refusal::new(
+            Reason::Internal,
+            format!("could not confirm removal of recovery snapshot for \"{receipt_id}\": {err}"),
+        )),
     }
 }
 
-/// Prunes expired soft-delete recovery receipts past `expires_at`, deleting their snapshot folders.
+fn copy_dir_contained(root: &Path, src: &Path, dst: &Path) -> Result<(), (Reason, String)> {
+    let real_src = std::fs::canonicalize(src).map_err(|err| {
+        (
+            Reason::Internal,
+            format!("could not resolve {}: {err}", src.display()),
+        )
+    })?;
+    if !real_src.starts_with(root) {
+        return Err((
+            Reason::NotAllowed,
+            format!(
+                "snapshot path {} escapes its snapshot directory",
+                src.display()
+            ),
+        ));
+    }
+    std::fs::create_dir_all(dst).map_err(|err| {
+        (
+            Reason::Internal,
+            format!(
+                "could not create staging directory {}: {err}",
+                dst.display()
+            ),
+        )
+    })?;
+    for entry in std::fs::read_dir(&real_src).map_err(|err| {
+        (
+            Reason::Internal,
+            format!(
+                "could not read snapshot directory {}: {err}",
+                real_src.display()
+            ),
+        )
+    })? {
+        let entry = entry.map_err(|err| {
+            (
+                Reason::Internal,
+                format!("could not read snapshot entry: {err}"),
+            )
+        })?;
+        let path = entry.path();
+        let meta = std::fs::symlink_metadata(&path).map_err(|err| {
+            (
+                Reason::Internal,
+                format!("could not stat snapshot entry {}: {err}", path.display()),
+            )
+        })?;
+        if meta.file_type().is_symlink() {
+            return Err((
+                Reason::NotAllowed,
+                format!(
+                    "refusing symlink {} inside recovery snapshot",
+                    path.display()
+                ),
+            ));
+        }
+        let real_entry = std::fs::canonicalize(&path).map_err(|err| {
+            (
+                Reason::Internal,
+                format!("could not resolve snapshot entry {}: {err}", path.display()),
+            )
+        })?;
+        if !real_entry.starts_with(root) {
+            return Err((
+                Reason::NotAllowed,
+                format!(
+                    "snapshot entry {} escapes its snapshot directory",
+                    path.display()
+                ),
+            ));
+        }
+        let target = dst.join(entry.file_name());
+        if meta.file_type().is_dir() {
+            copy_dir_contained(root, &real_entry, &target)?;
+        } else if meta.file_type().is_file() {
+            let mut src_file = std::fs::File::open(&real_entry).map_err(|err| {
+                (
+                    Reason::Internal,
+                    format!("could not open snapshot file {}: {err}", path.display()),
+                )
+            })?;
+            let mut dst_file = std::fs::File::create(&target).map_err(|err| {
+                (
+                    Reason::Internal,
+                    format!("could not create staged file {}: {err}", target.display()),
+                )
+            })?;
+            std::io::copy(&mut src_file, &mut dst_file).map_err(|err| {
+                (
+                    Reason::Internal,
+                    format!("could not copy snapshot file {}: {err}", path.display()),
+                )
+            })?;
+            dst_file.sync_all().map_err(|err| {
+                (
+                    Reason::Internal,
+                    format!("could not sync staged file {}: {err}", target.display()),
+                )
+            })?;
+        }
+    }
+    #[cfg(unix)]
+    std::fs::File::open(dst)
+        .and_then(|dir| dir.sync_all())
+        .map_err(|err| {
+            (
+                Reason::Internal,
+                format!("could not sync staging directory {}: {err}", dst.display()),
+            )
+        })?;
+    Ok(())
+}
+
+/// Prunes expired soft-delete recovery receipts past `expires_at` ONLY after confirming their
+/// snapshot folders are removed, and retries cleanup of any restored receipts whose snapshots
+/// were not yet confirmed purged. Any receipt whose snapshot cannot be removed is retained in
+/// the ledger so later sweeps retry until removal succeeds.
 pub fn prune_expired_delete_receipts(data_dir: &Path, now_ms: i64) -> std::io::Result<usize> {
     let receipts = read_delete_receipts(data_dir)?;
+    if receipts.is_empty() {
+        return Ok(0);
+    }
     let mut kept = Vec::with_capacity(receipts.len());
-    let mut expired = Vec::new();
-    for receipt in receipts {
+    let mut pruned = 0usize;
+    let mut changed = false;
+    for mut receipt in receipts {
         if is_receipt_expired(&receipt, now_ms) {
-            expired.push(receipt);
+            match remove_snapshot_checked(data_dir, &receipt.snapshot_dir, &receipt.receipt_id) {
+                Ok(()) => {
+                    pruned += 1;
+                    changed = true;
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        receipt_id = %receipt.receipt_id,
+                        reason = %err.message,
+                        "retaining expired delete receipt until snapshot removal succeeds"
+                    );
+                    kept.push(receipt);
+                }
+            }
+        } else if receipt.restored_at.is_some() && !receipt.snapshot_purged {
+            if remove_snapshot_checked(data_dir, &receipt.snapshot_dir, &receipt.receipt_id).is_ok()
+            {
+                receipt.snapshot_purged = true;
+                changed = true;
+            }
+            kept.push(receipt);
         } else {
             kept.push(receipt);
         }
     }
-    if expired.is_empty() {
-        return Ok(0);
+    if changed {
+        write_delete_receipts(data_dir, &kept)?;
     }
-    write_delete_receipts(data_dir, &kept)?;
-    for receipt in &expired {
-        remove_snapshot_safely(data_dir, &receipt.snapshot_dir);
+    Ok(pruned)
+}
+
+/// Reconciles durable delete/restore intents and retired-snapshot cleanup records against the
+/// live store for any receipt that does NOT have an active in-process operation guard in
+/// `ACTIVE_RECEIPT_OPS`.
+///
+/// Active in-flight delete/restore transactions hold an `ActiveReceiptGuard` until they finish
+/// (including finalization/rollback), so runtime callers never mistake a live operation for a
+/// crashed one, while any durable intent left behind after a crash or transient finalization
+/// write error reconciles immediately once the guard is gone.
+fn reconcile_delete_receipts_locked(
+    data_dir: &Path,
+    store: &dyn crate::store::ThreadStore,
+    cell_journals: &crate::screen::journal::CellJournalStore,
+) -> std::io::Result<()> {
+    let receipts = read_delete_receipts(data_dir)?;
+    if receipts.is_empty() {
+        return Ok(());
     }
-    Ok(expired.len())
+    let now = now_ms();
+    let mut changed = false;
+    let mut kept = Vec::with_capacity(receipts.len());
+    for mut receipt in receipts {
+        if receipt.delete_in_progress {
+            if is_receipt_op_active(&receipt.receipt_id) {
+                kept.push(receipt);
+                continue;
+            }
+            if store.card(&receipt.thread_id).is_some() {
+                // Host crashed (or rolled back with a transient write error) after persisting the
+                // receipt and before removing the live thread. Roll back the interrupted delete:
+                // remove its snapshot and drop the orphaned receipt once removal is confirmed.
+                if remove_snapshot_checked(data_dir, &receipt.snapshot_dir, &receipt.receipt_id)
+                    .is_ok()
+                {
+                    changed = true;
+                    continue;
+                }
+                kept.push(receipt);
+                continue;
+            }
+            // The live thread is already gone and no delete guard is active (crash or transient
+            // finalization write error): finalize the receipt so Recently deleted shows it.
+            receipt.delete_in_progress = false;
+            changed = true;
+        }
+        if receipt.restore_in_progress {
+            if is_receipt_op_active(&receipt.receipt_id) {
+                kept.push(receipt);
+                continue;
+            }
+            receipt.restore_in_progress = false;
+            if store.card(&receipt.thread_id).is_some() {
+                if receipt.restored_at.is_none() {
+                    receipt.restored_at = Some(format_ms(now));
+                }
+                let _ = cell_journals.unfence_thread(receipt.thread_id.as_str());
+                if !receipt.snapshot_purged
+                    && remove_snapshot_checked(data_dir, &receipt.snapshot_dir, &receipt.receipt_id)
+                        .is_ok()
+                {
+                    receipt.snapshot_purged = true;
+                }
+            }
+            changed = true;
+        } else if receipt.restored_at.is_some()
+            && !receipt.snapshot_purged
+            && remove_snapshot_checked(data_dir, &receipt.snapshot_dir, &receipt.receipt_id).is_ok()
+        {
+            receipt.snapshot_purged = true;
+            changed = true;
+        }
+        kept.push(receipt);
+    }
+    if changed {
+        write_delete_receipts(data_dir, &kept)?;
+    }
+    Ok(())
+}
+
+/// Reconciles interrupted delete/restore intents and pending retired-snapshot cleanups on host
+/// startup (when no delete/restore commands are in flight).
+pub(crate) fn reconcile_delete_receipts_on_startup(
+    data_dir: &Path,
+    store: &dyn crate::store::ThreadStore,
+    cell_journals: &crate::screen::journal::CellJournalStore,
+) {
+    let _guard = RECEIPTS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    if let Err(err) = reconcile_delete_receipts_locked(data_dir, store, cell_journals) {
+        tracing::warn!(%err, "could not reconcile delete receipts on startup");
+    }
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
@@ -1341,15 +1708,23 @@ impl Host {
 
     /// Delete a thread. When [`SOFT_DELETE_RECEIPTS_ENV`] is enabled, delegates to
     /// [`Host::delete_thread_with_receipt`] to persist a 7-day recovery snapshot; otherwise
-    /// performs a direct hard delete so deleting a thread immediately removes its folder and
-    /// never blocks on recovery-receipt storage before the restore/purge UI lands.
+    /// performs a direct hard delete so deleting a thread immediately removes its folder.
     pub async fn delete_thread(&self, id: &ThreadId) -> Result<(), Refusal> {
+        self.delete_thread_maybe_receipt(id).await.map(|_| ())
+    }
+
+    /// Delete a thread and return its 7-day soft-delete recovery receipt when soft-delete receipts
+    /// are enabled (`None` when `GOAT2_SOFT_DELETE_RECEIPTS` opts out to hard delete).
+    pub async fn delete_thread_maybe_receipt(
+        &self,
+        id: &ThreadId,
+    ) -> Result<Option<ThreadDeleteReceipt>, Refusal> {
         if is_soft_delete_receipts_enabled() {
             Box::pin(self.delete_thread_with_receipt(id))
                 .await
-                .map(|_| ())
+                .map(Some)
         } else {
-            Box::pin(self.delete_thread_hard(id)).await
+            Box::pin(self.delete_thread_hard(id)).await.map(|()| None)
         }
     }
 
@@ -1478,7 +1853,16 @@ impl Host {
         let data_dir = self.inner.opts.data_dir.clone();
         let snapshot_dir = data_dir.join(DELETED_THREADS_DIR).join(&receipt_id);
 
-        let lines = self.inner.store.read_after(id, 0).unwrap_or_default();
+        let lines = match self.inner.store.read_after(id, 0) {
+            Ok(lines) => lines,
+            Err(err) => {
+                self.retire_actor(id, &actor);
+                return Err(Refusal::new(
+                    Reason::Internal,
+                    format!("could not read thread history before soft-delete: {err}"),
+                ));
+            }
+        };
         let mut events: Vec<LogEvent> = lines.into_iter().map(|line| line.event).collect();
         if !events
             .iter()
@@ -1490,7 +1874,7 @@ impl Host {
             );
         }
 
-        let receipt = ThreadDeleteReceipt {
+        let mut receipt = ThreadDeleteReceipt {
             receipt_id: receipt_id.clone(),
             thread_id: id.clone(),
             title: (!card.title.is_empty()).then(|| card.title.clone()),
@@ -1505,7 +1889,14 @@ impl Host {
             expires_at: format_ms(expires_ms),
             snapshot_dir: snapshot_dir.to_string_lossy().into_owned(),
             restored_at: None,
+            delete_in_progress: true,
+            restore_in_progress: false,
+            snapshot_purged: false,
         };
+
+        // Mark this receipt as actively deleting for the full duration of the delete transaction
+        // so concurrent reads/purges never mistake `delete_in_progress` for a crashed delete.
+        let _active_delete_guard = ActiveReceiptGuard::enter(receipt_id.clone());
 
         // Run blocking filesystem snapshot copy and fail-closed receipt persistence off the async runtime.
         let persist_result = {
@@ -1548,10 +1939,20 @@ impl Host {
                     }
                 };
                 let mut kept = Vec::with_capacity(existing.len() + 1);
-                let mut expired = Vec::new();
-                for item in existing {
+                for mut item in existing {
                     if is_receipt_expired(&item, deleted_ms) {
-                        expired.push(item);
+                        if remove_snapshot_checked(&data_dir, &item.snapshot_dir, &item.receipt_id)
+                            .is_err()
+                        {
+                            kept.push(item);
+                        }
+                    } else if item.restored_at.is_some() && !item.snapshot_purged {
+                        if remove_snapshot_checked(&data_dir, &item.snapshot_dir, &item.receipt_id)
+                            .is_ok()
+                        {
+                            item.snapshot_purged = true;
+                        }
+                        kept.push(item);
                     } else {
                         kept.push(item);
                     }
@@ -1560,9 +1961,6 @@ impl Host {
                 if let Err(err) = write_delete_receipts(&data_dir, &kept) {
                     let _ = std::fs::remove_dir_all(&snapshot_dir);
                     return Err(format!("could not persist soft-delete receipt: {err}"));
-                }
-                for item in &expired {
-                    remove_snapshot_safely(&data_dir, &item.snapshot_dir);
                 }
                 Ok(())
             })
@@ -1575,6 +1973,15 @@ impl Host {
             return Err(Refusal::new(Reason::Internal, message));
         }
 
+        let delete_pause = DELETE_AFTER_RECEIPT_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(id);
+        if let Some((reached, release)) = delete_pause {
+            reached.wait().await;
+            release.wait().await;
+        }
+
         // The deleted actor still holds the id (and refuses everything) through the store delete,
         // so a concurrent command never spawns a replacement for a card that still exists.
         if let Err(error) = self.inner.cell_journals.begin_thread_delete(id.as_str()) {
@@ -1584,8 +1991,15 @@ impl Host {
                 let _guard = RECEIPTS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
                 if let Ok(mut receipts) = read_delete_receipts(&data_dir) {
                     receipts.retain(|r| r.receipt_id != receipt_id);
-                    if write_delete_receipts(&data_dir, &receipts).is_ok() {
-                        remove_snapshot_safely(&data_dir, &rollback_snapshot);
+                    if write_delete_receipts(&data_dir, &receipts).is_ok()
+                        && let Err(rm_err) =
+                            remove_snapshot_checked(&data_dir, &rollback_snapshot, &receipt_id)
+                    {
+                        tracing::warn!(
+                            receipt_id = %receipt_id,
+                            reason = %rm_err.message,
+                            "could not remove rollback snapshot directory"
+                        );
                     }
                 }
             })
@@ -1605,6 +2019,26 @@ impl Host {
         // The host's other state for the thread goes only once its card is gone; after a failed
         // delete the thread is still there, and a fresh actor may already be using it.
         if seq.is_some() || result.is_ok() {
+            // Live card is now removed from the store: clear durable delete_in_progress intent.
+            receipt.delete_in_progress = false;
+            let finalize_data_dir = data_dir.clone();
+            let finalize_receipt_id = receipt_id.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                let _guard = RECEIPTS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+                if let Ok(mut receipts) = read_delete_receipts(&finalize_data_dir) {
+                    let mut updated = false;
+                    for item in &mut receipts {
+                        if item.receipt_id == finalize_receipt_id && item.delete_in_progress {
+                            item.delete_in_progress = false;
+                            updated = true;
+                        }
+                    }
+                    if updated {
+                        let _ = write_delete_receipts(&finalize_data_dir, &receipts);
+                    }
+                }
+            })
+            .await;
             self.inner.project_scripts.stop_all_for_thread(id).await;
             self.forget_thread(id);
             let terminals = self.inner.terminals.clone();
@@ -1655,7 +2089,15 @@ impl Host {
                             );
                         }
                     }
-                    remove_snapshot_safely(&data_dir, &rollback_snapshot);
+                    if let Err(rm_err) =
+                        remove_snapshot_checked(&data_dir, &rollback_snapshot, &receipt_id)
+                    {
+                        tracing::warn!(
+                            receipt_id = %receipt_id,
+                            reason = %rm_err.message,
+                            "could not remove rollback snapshot directory"
+                        );
+                    }
                 })
                 .await;
                 Err(Refusal::new(
@@ -1666,22 +2108,184 @@ impl Host {
         }
     }
 
-    /// Lists non-expired soft-delete recovery receipts after pruning expired entries.
+    /// Lists non-expired soft-delete recovery receipts after retrying retired-snapshot cleanup
+    /// and pruning expired entries whose snapshots are confirmed removed.
     pub fn list_delete_receipts(&self) -> Result<Vec<ThreadDeleteReceipt>, Refusal> {
         let _guard = RECEIPTS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let data_dir = &self.inner.opts.data_dir;
-        prune_expired_delete_receipts(data_dir, now_ms()).map_err(|err| {
+        reconcile_delete_receipts_locked(
+            data_dir,
+            self.inner.store.as_ref(),
+            &self.inner.cell_journals,
+        )
+        .map_err(|err| {
+            Refusal::new(
+                Reason::Internal,
+                format!("could not reconcile delete receipts: {err}"),
+            )
+        })?;
+        let now = now_ms();
+        prune_expired_delete_receipts(data_dir, now).map_err(|err| {
             Refusal::new(
                 Reason::Internal,
                 format!("could not prune delete receipts: {err}"),
             )
         })?;
-        read_delete_receipts(data_dir).map_err(|err| {
+        read_delete_receipts(data_dir)
+            .map(|receipts| {
+                receipts
+                    .into_iter()
+                    .filter(|r| !is_receipt_expired(r, now) && !r.delete_in_progress)
+                    .collect()
+            })
+            .map_err(|err| {
+                Refusal::new(
+                    Reason::Internal,
+                    format!("could not read delete receipts: {err}"),
+                )
+            })
+    }
+
+    /// Lists non-expired, unrestored soft-delete recovery receipts sorted newest first,
+    /// performing blocking filesystem I/O off the async runtime.
+    pub async fn list_active_delete_receipts(&self) -> Result<Vec<ThreadDeleteReceipt>, Refusal> {
+        let host = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut receipts: Vec<ThreadDeleteReceipt> = host
+                .list_delete_receipts()?
+                .into_iter()
+                .filter(|r| {
+                    r.restored_at.is_none() && !r.restore_in_progress && !r.delete_in_progress
+                })
+                .collect();
+            receipts.sort_by(|a, b| {
+                b.deleted_at
+                    .cmp(&a.deleted_at)
+                    .then_with(|| b.receipt_id.cmp(&a.receipt_id))
+            });
+            Ok(receipts)
+        })
+        .await
+        .map_err(|err| {
+            Refusal::new(
+                Reason::Internal,
+                format!("list task failed for delete receipts: {err}"),
+            )
+        })?
+    }
+
+    /// Permanently removes a soft-delete recovery receipt and its on-disk snapshot before
+    /// the 7-day retention window expires, performing blocking filesystem I/O off the async
+    /// runtime.
+    pub async fn purge_delete_receipt(&self, receipt_id: &str) -> Result<(), Refusal> {
+        let host = self.clone();
+        let receipt_id = receipt_id.to_owned();
+        tokio::task::spawn_blocking(move || host.purge_delete_receipt_blocking(&receipt_id))
+            .await
+            .map_err(|err| {
+                Refusal::new(
+                    Reason::Internal,
+                    format!("purge task failed for delete receipt: {err}"),
+                )
+            })?
+    }
+
+    fn purge_delete_receipt_blocking(&self, receipt_id: &str) -> Result<(), Refusal> {
+        let _guard = RECEIPTS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let data_dir = &self.inner.opts.data_dir;
+        reconcile_delete_receipts_locked(
+            data_dir,
+            self.inner.store.as_ref(),
+            &self.inner.cell_journals,
+        )
+        .map_err(|err| {
+            Refusal::new(
+                Reason::Internal,
+                format!("could not reconcile delete receipts: {err}"),
+            )
+        })?;
+        let now = now_ms();
+        let receipts = read_delete_receipts(data_dir).map_err(|err| {
             Refusal::new(
                 Reason::Internal,
                 format!("could not read delete receipts: {err}"),
             )
-        })
+        })?;
+        let Some(pos) = receipts.iter().position(|r| r.receipt_id == receipt_id) else {
+            return Err(Refusal::new(
+                Reason::InvalidRequest,
+                format!("Delete receipt \"{receipt_id}\" was not found."),
+            ));
+        };
+        if receipts[pos].delete_in_progress
+            || receipts[pos].restore_in_progress
+            || is_receipt_op_active(receipt_id)
+        {
+            return Err(refuse(format!(
+                "Delete receipt \"{receipt_id}\" has an operation currently in progress."
+            )));
+        }
+        if receipts[pos].restored_at.is_some() {
+            return Err(refuse(format!(
+                "Delete receipt \"{receipt_id}\" has already been restored."
+            )));
+        }
+        let target_thread_id = receipts[pos].thread_id.clone();
+
+        // Refuse if any sibling receipt for the same thread is currently in an active delete or
+        // restore transaction, so purge never races an in-flight operation.
+        if receipts.iter().enumerate().any(|(idx, item)| {
+            idx != pos
+                && item.thread_id == target_thread_id
+                && (item.delete_in_progress
+                    || item.restore_in_progress
+                    || is_receipt_op_active(&item.receipt_id))
+        }) {
+            return Err(refuse(format!(
+                "Another delete or restore is currently in progress for thread {target_thread_id}."
+            )));
+        }
+
+        // Fail-closed remove snapshots for EVERY sibling receipt belonging to the same thread
+        // FIRST (restored, expired, interrupted-delete, or duplicate active), then remove and
+        // verify the target snapshot itself, BEFORE updating the ledger. That way permanent
+        // deletion never reports success while any copy of the conversation remains on disk,
+        // and a failure on an older copy leaves the target receipt intact for retry.
+        for (idx, item) in receipts.iter().enumerate() {
+            if idx != pos && item.thread_id == target_thread_id {
+                remove_snapshot_checked(data_dir, &item.snapshot_dir, &item.receipt_id)?;
+            }
+        }
+        remove_snapshot_checked(data_dir, &receipts[pos].snapshot_dir, receipt_id)?;
+
+        let mut kept = Vec::with_capacity(receipts.len().saturating_sub(1));
+        for (idx, mut item) in receipts.into_iter().enumerate() {
+            if idx == pos || item.thread_id == target_thread_id {
+                // Target and all sibling snapshots for this permanently deleted thread are now
+                // confirmed removed above; drop their ledger entries too.
+                continue;
+            }
+            if is_receipt_expired(&item, now) {
+                if remove_snapshot_checked(data_dir, &item.snapshot_dir, &item.receipt_id).is_err()
+                {
+                    kept.push(item);
+                }
+            } else if item.restored_at.is_some() && !item.snapshot_purged {
+                if remove_snapshot_checked(data_dir, &item.snapshot_dir, &item.receipt_id).is_ok() {
+                    item.snapshot_purged = true;
+                }
+                kept.push(item);
+            } else {
+                kept.push(item);
+            }
+        }
+        write_delete_receipts(data_dir, &kept).map_err(|err| {
+            Refusal::new(
+                Reason::Internal,
+                format!("could not update delete receipts: {err}"),
+            )
+        })?;
+        Ok(())
     }
 
     /// Looks up a single non-expired soft-delete recovery receipt by id.
@@ -1736,6 +2340,75 @@ impl Host {
                 format!("Delete receipt \"{receipt_id}\" was not found."),
             ));
         };
+
+        // Refuse if this receipt is currently being deleted or restored by another in-flight call.
+        if is_receipt_op_active(receipt_id) {
+            return Err(refuse(format!(
+                "Delete receipt \"{receipt_id}\" has an operation currently in progress."
+            )));
+        }
+
+        // Reconcile an interrupted delete on this receipt before restoring: if the live thread
+        // still exists, roll back the orphaned delete receipt; if the live thread is gone,
+        // finalize the receipt as active and proceed.
+        if receipts[pos].delete_in_progress {
+            if self.inner.store.card(&receipts[pos].thread_id).is_some() {
+                if remove_snapshot_checked(data_dir, &receipts[pos].snapshot_dir, receipt_id)
+                    .is_ok()
+                {
+                    receipts.remove(pos);
+                    let _ = write_delete_receipts(data_dir, &receipts);
+                }
+                return Err(Refusal::new(
+                    Reason::InvalidRequest,
+                    format!("Delete receipt \"{receipt_id}\" was not found."),
+                ));
+            }
+            receipts[pos].delete_in_progress = false;
+            write_delete_receipts(data_dir, &receipts).map_err(|err| {
+                Refusal::new(
+                    Reason::Internal,
+                    format!("could not finalize delete receipt: {err}"),
+                )
+            })?;
+        }
+        let _active_restore_guard = ActiveReceiptGuard::enter(receipt_id.to_owned());
+
+        // Reconcile an interrupted restore of this receipt before rejecting an existing live card:
+        // if the host crashed after committing the card index but before updating the receipt,
+        // retry completes receipt finalization and returns the restored card idempotently.
+        if receipts[pos].restore_in_progress {
+            if let Some(live_card) = self.inner.store.card(&receipts[pos].thread_id) {
+                receipts[pos].restore_in_progress = false;
+                if receipts[pos].restored_at.is_none() {
+                    receipts[pos].restored_at = Some(format_ms(now));
+                }
+                if !receipts[pos].snapshot_purged
+                    && remove_snapshot_checked(data_dir, &receipts[pos].snapshot_dir, receipt_id)
+                        .is_ok()
+                {
+                    receipts[pos].snapshot_purged = true;
+                }
+                write_delete_receipts(data_dir, &receipts).map_err(|err| {
+                    Refusal::new(
+                        Reason::Internal,
+                        format!("Thread restored but failed to update delete receipt: {err}"),
+                    )
+                })?;
+                let _ = self
+                    .inner
+                    .cell_journals
+                    .unfence_thread(live_card.id.as_str());
+                return Ok(live_card);
+            }
+            receipts[pos].restore_in_progress = false;
+            write_delete_receipts(data_dir, &receipts).map_err(|err| {
+                Refusal::new(
+                    Reason::Internal,
+                    format!("could not clear interrupted restore intent: {err}"),
+                )
+            })?;
+        }
         let receipt = receipts[pos].clone();
 
         if receipt.restored_at.is_some() {
@@ -1826,65 +2499,130 @@ impl Host {
             ));
         }
 
-        let mut events_iter = bundle.events.into_iter();
-        let created = match events_iter.next() {
-            Some(LogEvent::ThreadCreated(created)) => *created,
-            _ => fallback_thread_created_from_card(&bundle.card),
-        };
-        let replay_events: Vec<LogEvent> = events_iter
-            .filter(|event| !matches!(event, LogEvent::ThreadCreated(_) | LogEvent::Checkpoint(_)))
-            .collect();
-
-        self.create(&receipt.thread_id, created).map_err(|err| {
-            Refusal::new(
-                Reason::Internal,
-                format!("Could not recreate thread {}: {err}", receipt.thread_id),
-            )
-        })?;
-
-        // Restore any thread blobs if present in the snapshot.
-        let snapshot_blobs = snapshot_dir.join("thread-files").join("blobs");
-        if snapshot_blobs.is_dir() {
-            let live_blobs = data_dir
-                .join("threads")
-                .join(receipt.thread_id.as_str())
-                .join("blobs");
-            if let Err(err) = copy_dir_recursive(&snapshot_blobs, &live_blobs) {
-                let _ = self.delete_published(&receipt.thread_id);
-                return Err(Refusal::new(
-                    Reason::Internal,
-                    format!("Could not restore thread blobs: {err}"),
-                ));
-            }
-        }
-
-        if !replay_events.is_empty()
-            && let Err(err) = self.append(&receipt.thread_id, replay_events)
-        {
-            let _ = self.delete_published(&receipt.thread_id);
-            return Err(Refusal::new(
-                Reason::Internal,
-                format!("Could not replay restored thread events: {err}"),
-            ));
-        }
-
-        let restored_card = self.inner.store.card(&receipt.thread_id).ok_or_else(|| {
-            Refusal::new(
-                Reason::Internal,
-                format!(
-                    "Restored thread {} did not appear in store.",
-                    receipt.thread_id
-                ),
-            )
-        })?;
-
-        receipts[pos].restored_at = Some(format_ms(now));
+        // Persist durable restore intent BEFORE publishing into the thread store so a crash
+        // between index commit and receipt update reconciles cleanly on startup or retry.
+        receipts[pos].restore_in_progress = true;
         write_delete_receipts(data_dir, &receipts).map_err(|err| {
             Refusal::new(
                 Reason::Internal,
-                format!("Thread restored but failed to update delete receipt: {err}"),
+                format!("could not persist restore intent for \"{receipt_id}\": {err}"),
             )
         })?;
+
+        let clear_restore_intent = |receipts: &mut [ThreadDeleteReceipt]| {
+            receipts[pos].restore_in_progress = false;
+            let _ = write_delete_receipts(data_dir, receipts);
+        };
+
+        // Stage the full original thread folder (goat.jsonl, sealed segments, blobs/, assets.json,
+        // uploads/) inside threads/.restore-staging-* and publish it via a single atomic rename
+        // so original log epoch, sequence boundaries (fork inherited history), timestamps, and
+        // attachments stay intact and an interrupted restore never strands a partial live thread.
+        let snapshot_files = snapshot_dir.join("thread-files");
+        let restored_card = if snapshot_files.join("goat.jsonl").exists() {
+            let threads_dir = data_dir.join("threads");
+            if let Err(err) = std::fs::create_dir_all(&threads_dir) {
+                clear_restore_intent(&mut receipts);
+                return Err(Refusal::new(
+                    Reason::Internal,
+                    format!("Could not prepare threads directory for restore: {err}"),
+                ));
+            }
+            let staging_dir = threads_dir.join(format!(
+                ".restore-staging-{}-{}",
+                receipt.thread_id.as_str(),
+                uuid::Uuid::new_v4().simple()
+            ));
+            if let Err((reason, msg)) =
+                copy_dir_contained(&snapshot_dir, &snapshot_files, &staging_dir)
+            {
+                let _ = std::fs::remove_dir_all(&staging_dir);
+                clear_restore_intent(&mut receipts);
+                return Err(Refusal::new(reason, msg));
+            }
+            match self
+                .inner
+                .store
+                .restore_from_staged_dir(&receipt.thread_id, &staging_dir)
+            {
+                Ok(card) => card,
+                Err(err) => {
+                    let _ = std::fs::remove_dir_all(&staging_dir);
+                    clear_restore_intent(&mut receipts);
+                    return Err(Refusal::new(
+                        Reason::Internal,
+                        format!("Could not restore thread {}: {err}", receipt.thread_id),
+                    ));
+                }
+            }
+        } else {
+            // Fallback only for synthetic snapshots without thread-files/goat.jsonl.
+            let mut events_iter = bundle.events.into_iter();
+            let created = match events_iter.next() {
+                Some(LogEvent::ThreadCreated(created)) => *created,
+                _ => fallback_thread_created_from_card(&bundle.card),
+            };
+            let replay_events: Vec<LogEvent> = events_iter
+                .filter(|event| match event {
+                    LogEvent::ThreadCreated(_) | LogEvent::Checkpoint(_) => false,
+                    LogEvent::ChildStarted(cs) => self
+                        .inner
+                        .store
+                        .card(&cs.child_thread_id)
+                        .and_then(|c| c.parent)
+                        .is_some_and(|p| p.thread_id == receipt.thread_id),
+                    _ => true,
+                })
+                .collect();
+            if let Err(err) = self.create(&receipt.thread_id, created) {
+                clear_restore_intent(&mut receipts);
+                return Err(Refusal::new(
+                    Reason::Internal,
+                    format!("Could not recreate thread {}: {err}", receipt.thread_id),
+                ));
+            }
+            if !replay_events.is_empty()
+                && let Err(err) = self.append(&receipt.thread_id, replay_events)
+            {
+                let _ = self.delete_published(&receipt.thread_id);
+                clear_restore_intent(&mut receipts);
+                return Err(Refusal::new(
+                    Reason::Internal,
+                    format!("Could not replay restored thread events: {err}"),
+                ));
+            }
+            match self.inner.store.card(&receipt.thread_id) {
+                Some(card) => card,
+                None => {
+                    clear_restore_intent(&mut receipts);
+                    return Err(Refusal::new(
+                        Reason::Internal,
+                        format!(
+                            "Restored thread {} did not appear in store.",
+                            receipt.thread_id
+                        ),
+                    ));
+                }
+            }
+        };
+
+        receipts[pos].restore_in_progress = false;
+        receipts[pos].restored_at = Some(format_ms(now));
+        // Retire the consumed snapshot immediately; if removal transiently fails, `snapshot_purged`
+        // remains false so startup, sweeps, and any later permanent delete retry cleanup.
+        if remove_snapshot_checked(data_dir, &receipts[pos].snapshot_dir, receipt_id).is_ok() {
+            receipts[pos].snapshot_purged = true;
+        }
+        if let Err(err) = write_delete_receipts(data_dir, &receipts) {
+            let _ = self
+                .inner
+                .cell_journals
+                .unfence_thread(receipt.thread_id.as_str());
+            return Err(Refusal::new(
+                Reason::Internal,
+                format!("Thread restored but failed to update delete receipt: {err}"),
+            ));
+        }
 
         self.inner
             .cell_journals

@@ -731,6 +731,7 @@ export type * from "./ThreadCard.ts";
 export type * from "./ThreadChanged.ts";
 export type * from "./ThreadCreated.ts";
 export type * from "./ThreadCursor.ts";
+export type * from "./ThreadDeleteReceipt.ts";
 export type * from "./ThreadEnvMode.ts";
 export type * from "./ThreadEnvModeKnown.ts";
 export type * from "./ThreadFence.ts";

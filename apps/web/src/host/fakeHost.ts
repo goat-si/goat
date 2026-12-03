@@ -26,7 +26,7 @@ import { FakeFleetUpdateController, type FleetUpdateCheckResult } from "./fleetU
 import type { ComposerSkillEntry } from "../composer/composerCatalogTypes.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
 import type {
-  BotProfile, CheckpointRevertResult, ClientFrame, CommandResult, CommandValue, DesktopAppsListing, DevImportReport, DevImportStatus, GlobalSkillEntry, HostFrame, HostSettings, LogLine, McpSecretSlot, McpServerConfig, ThreadCard, TurnItem, UsageLedgerAggregate, UsageLedgerBucket, UsageLedgerSnapshot,
+  BotProfile, CheckpointRevertResult, ClientFrame, CommandResult, CommandValue, DesktopAppsListing, DevImportReport, DevImportStatus, GlobalSkillEntry, HostFrame, HostSettings, LogLine, McpSecretSlot, McpServerConfig, ThreadCard, ThreadDeleteReceipt, TurnItem, UsageLedgerAggregate, UsageLedgerBucket, UsageLedgerSnapshot,
 } from "./wire.ts";
 
 type FakeCommandFrame = Extract<ClientFrame, { reqId: string; clientRequestId: string }>;
@@ -246,6 +246,8 @@ let nextFakeForgeScope = 0;
 export class FakeHost implements Transport {
   // Cursor tokens are opaque in the fake; a stable token is assigned to each complete lineage.
   private lineageTokens = new Map<string, string>();
+  private deleteReceipts = new Map<string, { receipt: ThreadDeleteReceipt; snapshot: FakeThread }>();
+  private deleteReceiptCounter = 0;
   private inheritedHistory(threadId: string, cursor?: InheritedHistoryCursor, limit = 500, budget = 256 * 1024): InheritedHistory | undefined {
     const target = this.world.threads[threadId];
     if (!target?.card.forkedFrom) {
@@ -1941,8 +1943,64 @@ export class FakeHost implements Transport {
       case "delete_thread": {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
+        const deletedMs = Date.parse(now);
+        const expiresAt = new Date((Number.isFinite(deletedMs) ? deletedMs : Date.now()) + 7 * 24 * 60 * 60 * 1000).toISOString();
+        const receiptId = `del-fake-${++this.deleteReceiptCounter}`;
+        const receipt: ThreadDeleteReceipt = {
+          receiptId,
+          threadId: t.card.id,
+          ...(t.card.title ? { title: t.card.title } : {}),
+          ...(t.card.projectId ? { projectId: t.card.projectId } : {}),
+          ...(t.card.workspace?.branch ? { branch: t.card.workspace.branch } : {}),
+          deletedAt: now,
+          expiresAt,
+        };
+        this.deleteReceipts.set(receiptId, {
+          receipt,
+          snapshot: { card: { ...t.card }, lines: [...t.lines], ...(t.assets ? { assets: { ...t.assets } } : {}) },
+        });
         this.removeThread(frame.threadId);
-        return this.ok({ threadId: frame.threadId });
+        return this.ok({ threadId: frame.threadId, deleteReceipt: receipt });
+      }
+      case "list_delete_receipts": {
+        const nowMs = Date.parse(now);
+        const active: ThreadDeleteReceipt[] = [];
+        for (const [id, entry] of this.deleteReceipts) {
+          const expMs = Date.parse(entry.receipt.expiresAt);
+          if (Number.isFinite(nowMs) && Number.isFinite(expMs) && nowMs > expMs) {
+            this.deleteReceipts.delete(id);
+            continue;
+          }
+          if (!entry.receipt.restoredAt) active.push(entry.receipt);
+        }
+        active.sort((a, b) => b.deletedAt.localeCompare(a.deletedAt) || b.receiptId.localeCompare(a.receiptId));
+        return this.ok({ deleteReceipts: active });
+      }
+      case "restore_deleted_thread": {
+        const entry = this.deleteReceipts.get(frame.receiptId);
+        if (!entry) return this.fail("invalid_request", `Delete receipt "${frame.receiptId}" was not found.`);
+        if (entry.receipt.restoredAt) return this.fail("not_allowed", `Delete receipt "${frame.receiptId}" has already been restored.`);
+        const nowMs = Date.parse(now);
+        const expMs = Date.parse(entry.receipt.expiresAt);
+        if (Number.isFinite(nowMs) && Number.isFinite(expMs) && nowMs > expMs) {
+          this.deleteReceipts.delete(frame.receiptId);
+          return this.fail("not_allowed", `Delete receipt "${frame.receiptId}" has expired and can no longer be restored.`);
+        }
+        if (this.world.threads[entry.receipt.threadId]) {
+          return this.fail("not_allowed", `Thread ${entry.receipt.threadId} already exists and cannot be overwritten by restore.`);
+        }
+        const restoredCard: ThreadCard = { ...entry.snapshot.card, cardSeq: ++cardSeqCounter };
+        this.world.threads[restoredCard.id] = { card: restoredCard, lines: [...entry.snapshot.lines], ...(entry.snapshot.assets ? { assets: { ...entry.snapshot.assets } } : {}) };
+        entry.receipt = { ...entry.receipt, restoredAt: now };
+        for (const subId of this.cardSubs) this.emit({ type: "card_changed", subId, card: restoredCard });
+        return this.ok({ threadId: restoredCard.id });
+      }
+      case "purge_delete_receipt": {
+        const entry = this.deleteReceipts.get(frame.receiptId);
+        if (!entry) return this.fail("invalid_request", `Delete receipt "${frame.receiptId}" was not found.`);
+        if (entry.receipt.restoredAt) return this.fail("not_allowed", `Delete receipt "${frame.receiptId}" has already been restored.`);
+        this.deleteReceipts.delete(frame.receiptId);
+        return this.ok({ purgedDeleteReceiptId: frame.receiptId });
       }
       case "create_project":
       case "update_project":

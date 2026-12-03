@@ -1225,6 +1225,11 @@ impl Host {
         cell_journals
             .reconcile_fences(|thread| store.card(&ThreadId::new(thread)).is_some())
             .map_err(|e| crate::store::StoreError::Io(std::io::Error::other(e)))?;
+        crate::thread_actions::reconcile_delete_receipts_on_startup(
+            &opts.data_dir,
+            store.as_ref(),
+            &cell_journals,
+        );
         let sandbox_probe = Arc::new(crate::screen::win_sandbox::SandboxProbeState::new());
         let held_queues = load_held_queues(&opts.data_dir);
         let pen_links: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>> =

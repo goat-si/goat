@@ -1227,6 +1227,12 @@ export const client_frame__list_computer_use_apps = {
   "type": "list_computer_use_apps"
 } satisfies ClientFrame;
 
+export const client_frame__list_delete_receipts = {
+  "clientRequestId": "example",
+  "reqId": "example",
+  "type": "list_delete_receipts"
+} satisfies ClientFrame;
+
 export const client_frame__list_desktop_apps = {
   "clientRequestId": "c",
   "reqId": "r",
@@ -1736,6 +1742,13 @@ export const client_frame__pull_request_list = {
   "type": "pull_request_list"
 } satisfies ClientFrame;
 
+export const client_frame__purge_delete_receipt = {
+  "clientRequestId": "example",
+  "receiptId": "example",
+  "reqId": "example",
+  "type": "purge_delete_receipt"
+} satisfies ClientFrame;
+
 export const client_frame__query_usage = {
   "refresh": true,
   "reqId": "req-usage-1",
@@ -1833,6 +1846,13 @@ export const client_frame__restore_bot = {
   "clientRequestId": "example",
   "reqId": "example",
   "type": "restore_bot"
+} satisfies ClientFrame;
+
+export const client_frame__restore_deleted_thread = {
+  "clientRequestId": "example",
+  "receiptId": "example",
+  "reqId": "example",
+  "type": "restore_deleted_thread"
 } satisfies ClientFrame;
 
 export const client_frame__resume_computer_use = {

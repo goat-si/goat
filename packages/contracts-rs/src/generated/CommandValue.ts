@@ -68,6 +68,7 @@ import type { StopAgentResult } from "./StopAgentResult.ts";
 import type { StorageCleanupReport } from "./StorageCleanupReport.ts";
 import type { SubagentActivity } from "./SubagentActivity.ts";
 import type { TerminalSummary } from "./TerminalSummary.ts";
+import type { ThreadDeleteReceipt } from "./ThreadDeleteReceipt.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { ThreadPullRequestStatus } from "./ThreadPullRequestStatus.ts";
 import type { ThreadSearchResults } from "./ThreadSearchResults.ts";
@@ -373,6 +374,18 @@ fleetUpdateApply?: FleetUpdateApplyResult,
  * Result of `opencodex_sync`.
  */
 opencodexSync?: OpenCodexSyncResult,
+/**
+ * Soft-delete recovery receipt returned by `delete_thread` when 7-day soft-delete is active.
+ */
+deleteReceipt?: ThreadDeleteReceipt,
+/**
+ * Result of `list_delete_receipts`: active, non-expired soft-delete recovery receipts.
+ */
+deleteReceipts?: Array<ThreadDeleteReceipt>,
+/**
+ * Result of `purge_delete_receipt`: id of the permanently removed recovery receipt.
+ */
+purgedDeleteReceiptId?: string,
 /**
  * Result of `import_from_dev` (owner sessions: local UI or owner-paired Pen device; refused for MCP agents). Absent-only.
  */
