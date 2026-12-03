@@ -71,6 +71,33 @@ pub fn list(dir: &Path, remove_partials: bool) -> io::Result<Vec<Segment>> {
     Ok(out)
 }
 
+/// List segments only when the directory itself fits a bounded recovery probe.
+pub fn list_bounded(dir: &Path, max_entries: usize) -> io::Result<Option<Vec<Segment>>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Some(Vec::new())),
+        Err(error) => return Err(error),
+    };
+    let mut out = Vec::new();
+    for (index, entry) in entries.enumerate() {
+        if index >= max_entries {
+            return Ok(None);
+        }
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if let Some((first, last)) = parse_name(name) {
+            out.push(Segment {
+                first,
+                last,
+                path: entry.path(),
+            });
+        }
+    }
+    out.sort_by_key(|segment| (segment.first, segment.last));
+    Ok(Some(out))
+}
+
 /// How the segments relate to the hot file, whose first line has seq `hot_first`.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Layout {

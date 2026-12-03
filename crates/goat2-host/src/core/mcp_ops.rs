@@ -10966,6 +10966,7 @@ mod paging_tests {
 
     fn card(id: &str, updated_at: &str) -> ThreadCard {
         ThreadCard {
+            has_delivered_conversation: None,
             interaction_mode: Default::default(),
             id: ThreadId::from(id),
             kind: ThreadKind::Worker,

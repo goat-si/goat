@@ -324,6 +324,8 @@ struct Slot {
     /// startup small, so a slot loaded from an index row restores it from card.json (or a replay)
     /// before it folds a line or writes its cache.
     native_loaded: bool,
+    /// A legacy unknown is scanned at most once per process, never on every card read.
+    conversation_backfill_checked: bool,
     subs: Vec<SyncSender<ThreadUpdate>>,
 }
 
@@ -1219,6 +1221,7 @@ impl Store {
             last_checkpoint: None,
             compacting: false,
             native_loaded: true,
+            conversation_backfill_checked: false,
             subs: Vec::new(),
         }
     }
@@ -1875,7 +1878,13 @@ impl Store {
             // The cache does not belong to this log, or its native agent history is not at hand:
             // replay the whole log.
             match self.replay_folder(&slot.id)? {
-                Some((card, fold, health)) => {
+                Some((mut card, fold, health)) => {
+                    if card.epoch == slot.card.epoch
+                        && card.applied_seq >= slot.card.applied_seq
+                        && slot.card.has_delivered_conversation == Some(true)
+                    {
+                        card.has_delivered_conversation = Some(true);
+                    }
                     let card_seq = slot.card.card_seq;
                     slot.card = card;
                     slot.card.card_seq = card_seq;
@@ -1944,7 +1953,12 @@ impl Store {
             };
             if let LogEvent::Checkpoint(cp) = &line.event {
                 let card_seq = slot.card.card_seq;
+                let known_conversation = slot.card.epoch == cp.card.epoch
+                    && slot.card.has_delivered_conversation == Some(true);
                 slot.card = cp.card.clone();
+                if known_conversation {
+                    slot.card.has_delivered_conversation = Some(true);
+                }
                 strip_wire_only(&mut slot.card);
                 slot.card.card_seq = card_seq;
                 slot.fold = cp.fold.clone();
@@ -2009,7 +2023,121 @@ impl Store {
                 Err(e) => return Err(e),
             }
         }
-        slot.check_health()
+        slot.check_health()?;
+        if !slot.conversation_backfill_checked
+            && !slot.compacting
+            && slot.card.has_delivered_conversation.is_none()
+        {
+            if let Some(value) = self.bounded_conversation_backfill(slot)? {
+                slot.card.has_delivered_conversation = Some(value);
+                {
+                    let Slot { card, fold, .. } = slot;
+                    lock(&self.shared).put(card, fold, true);
+                }
+                if let Err(error) = self.persist(slot) {
+                    slot.stale = true;
+                    slot.cache_error = Some(error.to_string());
+                    return Err(error);
+                }
+            }
+            slot.conversation_backfill_checked = true;
+        }
+        Ok(())
+    }
+
+    /// Replay at most 1 MiB of retained history once per process. If any part cannot be
+    /// reconstructed inside the bound, leave the projection unknown rather than guessing.
+    fn bounded_conversation_backfill(&self, slot: &Slot) -> Result<Option<bool>> {
+        const LIMIT: usize = 1024 * 1024;
+        if slot.compacting || slot.len == 0 || slot.len > LIMIT as u64 {
+            return Ok(None);
+        }
+        let file = self.open_log_read(&slot.log_path())?;
+        let mut hot = Vec::new();
+        let mut unknown = false;
+        log::scan_forward(&file, slot.header_end, slot.len, |_, raw| -> Result<bool> {
+            match line::decode(raw) {
+                Ok(Parsed::Event(line)) => hot.push(line),
+                _ => {
+                    unknown = true;
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        })?;
+        if unknown || hot.is_empty() {
+            return Ok(None);
+        }
+        let Some(listed) = segment::list_bounded(&slot.dir, 512)? else {
+            return Ok(None);
+        };
+        let segments = match segment::check(listed, hot[0].seq) {
+            Ok(segment::Layout::Tiled(segments)) if segments.len() <= 128 => segments,
+            _ => return Ok(None),
+        };
+        let mut used = slot.len as usize;
+        let mut old = Vec::new();
+        let mut exceeded = false;
+        for segment in &segments {
+            let result = segment::for_each_line_bounded(
+                segment,
+                Some(LIMIT),
+                None,
+                |detail| StoreError::CorruptLog {
+                    thread: slot.id.to_string(),
+                    detail,
+                },
+                |raw| -> Result<bool> {
+                    used = used.saturating_add(raw.len() + 1);
+                    if used > LIMIT {
+                        exceeded = true;
+                        return Ok(false);
+                    }
+                    match line::decode(raw) {
+                        Ok(Parsed::Event(line)) => old.push(line),
+                        _ => {
+                            unknown = true;
+                            return Ok(false);
+                        }
+                    }
+                    Ok(true)
+                },
+            );
+            if exceeded || unknown {
+                return Ok(None);
+            }
+            if let Err(error) = result {
+                // A single line larger than the probe budget is a valid reason for unknown.
+                if matches!(&error, StoreError::CorruptLog { detail, .. } if detail.starts_with("line exceeds "))
+                {
+                    return Ok(None);
+                }
+                return Err(error);
+            }
+        }
+        old.extend(hot);
+        if old
+            .iter()
+            .enumerate()
+            .any(|(index, line)| line.seq != index as u64 + 1)
+            || old
+                .last()
+                .is_none_or(|line| line.seq != slot.card.applied_seq)
+        {
+            return Ok(None);
+        }
+        let Some(first) = old.first() else {
+            return Ok(None);
+        };
+        let LogEvent::ThreadCreated(created) = &first.event else {
+            return Ok(None);
+        };
+        let (mut card, mut fold) =
+            fold::initial(&slot.id, created, &slot.card.epoch, first.seq, &first.at);
+        for line in old.iter().skip(1) {
+            fold::apply(&mut card, &mut fold, line);
+        }
+        Ok(card.has_delivered_conversation)
     }
 
     /// Write card.json and the index row for the slot's current state, after syncing the log.

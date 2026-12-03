@@ -650,6 +650,10 @@
           "$ref": "#/$defs/HandoffPending",
           "description": "A provider move whose handoff has not settled (G16): derived from `Fold.pendingHandoff`,\npersisted with the card so the host finds every pending handoff at start without reading\nfolds. Absent when none; null is invalid."
         },
+        "hasDeliveredConversation": {
+          "description": "Whether a non-compaction user input is known to have reached the engine. `false` means\nthe known history has none; absent means it predates this projection, exceeds the bounded\nrecovery probe, or cannot be reconstructed. Absence is not an empty conversation.",
+          "type": "boolean"
+        },
         "id": {
           "$ref": "#/$defs/ThreadId"
         },

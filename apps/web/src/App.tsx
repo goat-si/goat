@@ -1087,7 +1087,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
   const workspaceCommands = useV1ProviderCommands(activeProvider, providerCwd);
   const fenced = bot.card?.fenced !== undefined && bot.card?.fenced !== null;
   const locale = useWebLocale();
-  const compactDisabledReason = !hasCompactableConversation(view, bot.card ?? null) ? webTForLocale("context.startBotFirst", undefined, locale)
+  const compactDisabledReason = !hasCompactableConversation(view, bot.card ?? null) ? webTForLocale(bot.card && bot.card.hasDeliveredConversation === undefined ? "context.historyUnknown" : "context.startBotFirst", undefined, locale)
     : snap.connection !== "open" ? webTForLocale("context.offline", undefined, locale)
     : modelChangePending(bot.threadId) ? webTForLocale("context.waitModel", undefined, locale)
     : editing !== null ? webTForLocale("context.finishEditing", undefined, locale)
@@ -1184,7 +1184,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
     const expanded = trimComposerMessage(composer.buildSubmitPayload(snapshot.text));
     const sentAttachments = uploads.attachments;
     if (isPlainCompactCommand(expanded, sentAttachments, snapshot.contextRecords) && !hasCompactableConversation(view, bot.card ?? null)) {
-      setError(webTForLocale("context.startBotFirst", undefined, locale));
+      setError(webTForLocale(bot.card && bot.card.hasDeliveredConversation === undefined ? "context.historyUnknown" : "context.startBotFirst", undefined, locale));
       return;
     }
     const outgoingText = appendSnapShotContextToMessage(expanded, uploads.items);

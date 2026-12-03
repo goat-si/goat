@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -55,6 +55,18 @@ async function hostReady(child: ChildProcess): Promise<string> {
   } finally { lines.close(); child.stdout.resume(); }
 }
 
+async function openContextPopover(page: import("@playwright/test").Page) {
+  const ring = page.locator("[data-context-usage-ring] button");
+  const popover = page.locator("[data-context-usage-popover]");
+  await expect(async () => {
+    await ring.hover();
+    await ring.focus();
+    await ring.click();
+    await expect(popover).toBeVisible({ timeout: 2000 });
+    await expect(popover.locator("[data-context-compact-button]")).toBeVisible({ timeout: 2000 });
+  }).toPass({ timeout: 20_000 });
+}
+
 async function stopHost(child: ChildProcess, recordPath: string) {
   const exited = child.exitCode !== null || child.signalCode !== null ? Promise.resolve() : once(child, "exit").then(() => {});
   child.stdin?.end();
@@ -93,11 +105,13 @@ test("compact availability tracks real host history and queues behind an active 
   mkdirSync(scratchRoot, { recursive: true });
   const recordPath = resolve(scratchRoot, "codex.jsonl");
   const release = resolve(scratchRoot, "release");
+  const nativeHold = resolve(scratchRoot, "native-hold");
+  const nativeRelease = resolve(scratchRoot, "native-release");
   const host = spawn(hostBin, [], {
     cwd: repo, detached: true, stdio: ["pipe", "pipe", "ignore"],
     env: { ...process.env, GOAT2_DATA_DIR: resolve(scratchRoot, "data"), GOAT2_HOST_PORT: "0", GOAT2_HOST_TOKEN: token,
       GOAT2_ENGINE: "codex", GOAT2_CODEX_BIN: resolve(repo, "apps/web/e2e/compact-availability.fake-codex.cjs"),
-      GOAT2_DEV_ALLOWED_ORIGINS: webOrigin, COMPACT_RELEASE: release,
+      GOAT2_DEV_ALLOWED_ORIGINS: webOrigin, COMPACT_RELEASE: release, COMPACT_NATIVE_HOLD: nativeHold, COMPACT_NATIVE_RELEASE: nativeRelease,
       DF3_CODEX_RECORD: recordPath, DF3_CODEX_TEMPLATE: resolve(repo, "crates/goat2-engine-codex/tests/fixtures/codex-0.167.0/basic.json") },
   });
   let socket: WebSocket | undefined;
@@ -124,11 +138,34 @@ test("compact availability tracks real host history and queues behind an active 
     await expect(page.getByRole("alert")).toContainText("Start the thread first");
     await expect(input).toHaveText("/compact");
     await expect(page.locator('[data-composer-item-id$=":compact"]')).toHaveCount(0);
-    await page.locator("[data-context-usage-ring] button").click();
+    await openContextPopover(page);
     await expect(page.locator("[data-context-compact-button]")).toBeDisabled();
     await expect(page.locator("[data-context-usage-popover]")).toContainText("Start the thread first");
     expect(browserCommands).not.toContain("start_thread");
     expect(browserCommands).not.toContain("send_input");
+    writeFileSync(nativeHold, "hold\n");
+    const emptyStarted = await wire.command({ type: "start_thread", reqId: "empty-start", clientRequestId: "empty-start", kind: "user", title: "COMPACT_EMPTY", cwd: scratchRoot,
+      modelSelection: { instanceId: "codex", model: "gpt-6-luna" }, runtimeMode: "full-access", text: "/compact" });
+    const emptyId = emptyStarted.value?.threadId;
+    if (!emptyId) throw new Error("Host did not return empty thread id");
+    await expect.poll(() => existsSync(recordPath) && readFileSync(recordPath, "utf8").includes('"method":"native-held"'), { timeout: 10_000 }).toBe(true);
+    wire.send({ type: "subscribe_thread", subId: "empty-thread", threadId: emptyId, after: null });
+    await wire.take((frame) => frame.type === "thread_caught_up" && frame.subId === "empty-thread");
+    await wire.command({ type: "send_input", reqId: "empty-queued", clientRequestId: "empty-queued", threadId: emptyId, text: "cancelled question", mode: "followup" });
+    const emptyQueued = await wire.take((frame) => frame.type === "thread_event" && frame.subId === "empty-thread" && frame.line?.type === "input.accepted" && frame.line.text === "cancelled question");
+    const emptyInputId = emptyQueued.line?.inputId;
+    if (!emptyInputId) throw new Error("Queued input omitted its id");
+    await wire.command({ type: "cancel_queued", reqId: "empty-cancel", clientRequestId: "empty-cancel", threadId: emptyId, inputId: emptyInputId });
+    await wire.take((frame) => frame.type === "thread_event" && frame.subId === "empty-thread" && frame.line?.type === "input.changed" && frame.line.inputId === emptyInputId && frame.line.cancelled === true);
+    await page.getByText("COMPACT_EMPTY", { exact: true }).first().click();
+    await input.fill("/comp");
+    await expect(page.locator('[data-composer-item-id$=":compact"]')).toHaveCount(0);
+    await openContextPopover(page);
+    await expect(page.locator("[data-context-compact-button]")).toBeDisabled();
+    await expect(page.locator("[data-context-usage-popover]")).toContainText("Start the thread first");
+    unlinkSync(nativeHold);
+    writeFileSync(nativeRelease, "release\n");
+    await wire.take((frame) => frame.type === "card_changed" && frame.card?.id === emptyId && frame.card.status === "idle" && frame.card.latestRunOutcome === "completed");
     const started = await wire.command({ type: "start_thread", reqId: "start", clientRequestId: "start", kind: "user", title: "COMPACT_PROOF", cwd: scratchRoot,
       modelSelection: { instanceId: "codex", model: "gpt-6-luna" }, runtimeMode: "full-access", text: "DF3_FIRST_QUESTION" });
     const threadId = started.value?.threadId;
@@ -143,7 +180,7 @@ test("compact availability tracks real host history and queues behind an active 
     await expect(page.getByText("DF3_FIRST_ANSWER", { exact: true })).toBeVisible();
     await input.fill("/comp");
     await expect(page.locator('[data-composer-item-id$=":compact"]')).toBeVisible();
-    await page.locator("[data-context-usage-ring] button").click();
+    await openContextPopover(page);
     await expect(page.locator("[data-context-compact-button]")).toBeEnabled();
     await wire.command({ type: "send_input", reqId: "hold", clientRequestId: "hold", threadId, text: "COMPACT_HOLD", mode: "followup" });
     await expect.poll(() => readFileSync(recordPath, "utf8").includes('"method":"held"'), { timeout: 10_000 }).toBe(true);
@@ -160,13 +197,13 @@ test("compact availability tracks real host history and queues behind an active 
     await page.locator('[data-composer-item-id$=":compact"]').click();
     await input.press("Enter");
     await wire.take((frame) => frame.type === "thread_event" && frame.subId === "compact-thread" && frame.line?.type === "input.accepted" && frame.line.text === "/compact");
-    await page.locator("[data-context-usage-ring] button").click();
+    await openContextPopover(page);
     await page.locator("[data-context-compact-button]").click();
     const accepted = await wire.take((frame) => frame.type === "thread_event" && frame.subId === "compact-thread" && frame.line?.type === "input.accepted" && frame.line.text === "/compact");
     expect(accepted.line?.type).toBe("input.accepted");
-    expect(readFileSync(recordPath, "utf8")).not.toContain('"method":"thread/compact/start"');
+    expect(readFileSync(recordPath, "utf8").split("\n").filter((line) => line.includes('"method":"thread/compact/start"')).length).toBe(1);
     writeFileSync(release, "release\n");
-    await expect.poll(() => readFileSync(recordPath, "utf8").split("\n").filter((line) => line.includes('"method":"thread/compact/start"')).length, { timeout: 20_000 }).toBe(2);
+    await expect.poll(() => readFileSync(recordPath, "utf8").split("\n").filter((line) => line.includes('"method":"thread/compact/start"')).length, { timeout: 20_000 }).toBe(3);
   } finally {
     socket?.close();
     await stopHost(host, recordPath);

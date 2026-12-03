@@ -2113,6 +2113,7 @@
   "voice.cancel": "Cancel voice recording (Escape)",
   "voice.confirm": "Confirm voice text",
   "context.startFirst": "Start the thread first.",
+  "context.historyUnknown": "Conversation history is unavailable. Send a message first.",
   "context.waitTurn": "Wait for the current turn to finish.",
   "context.offline": "Not connected to the host.",
   "context.waitModel": "Wait for the model change to finish.",

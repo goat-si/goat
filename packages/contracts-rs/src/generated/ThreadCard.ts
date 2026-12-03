@@ -32,6 +32,12 @@ import type { TitleSource } from "./TitleSource.ts";
  */
 export type ThreadCard = {
 /**
+ * Whether a non-compaction user input is known to have reached the engine. `false` means
+ * the known history has none; absent means it predates this projection, exceeds the bounded
+ * recovery probe, or cannot be reconstructed. Absence is not an empty conversation.
+ */
+hasDeliveredConversation?: boolean,
+/**
  * Effective host-projected mode; not a durable thread setting.
  */
 interactionMode?: ProviderInteractionMode, titleRegeneration?: TitleRegeneration, lastTitleRegeneration?: LastTitleRegeneration,

@@ -17,6 +17,57 @@ fn iso(at: &str) -> Option<goat2_contracts::IsoDateTime> {
     goat2_contracts::serde_util::is_rfc3339(at).then(|| goat2_contracts::IsoDateTime(at.to_owned()))
 }
 
+// A compact control has no prompt payload. Unknown drivers cannot prove that a slash token
+// was ordinary text, so retain unknown rather than claiming a conversation.
+fn ordinary_input(card: &ThreadCard, text: &str, structured: bool) -> Option<bool> {
+    if structured {
+        return Some(true);
+    }
+    if text.trim().is_empty() {
+        return Some(false);
+    }
+    let codex_token = |value: &str| {
+        value
+            .get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("/compact"))
+            && value
+                .get(8..)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\n', '\t', '\r']))
+    };
+    let pi_token = |value: &str| {
+        value
+            .trim()
+            .strip_prefix("/compact")
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+    };
+    match card.engine_ref.as_ref().map(|r| &r.driver) {
+        Some(EngineDriver::Codex) => Some(!codex_token(text)),
+        Some(EngineDriver::Pi | EngineDriver::Omo) => Some(!pi_token(text)),
+        _ if codex_token(text) || pi_token(text) => None,
+        _ => Some(true),
+    }
+}
+
+fn note_delivery(card: &mut ThreadCard, input: Option<&QueuedInput>, delivered_as: &DeliveredAs) {
+    if card.has_delivered_conversation == Some(true) {
+        return;
+    }
+    let ordinary = input.and_then(|input| {
+        ordinary_input(
+            card,
+            &input.text,
+            !input.attachments.is_empty() || !input.context_records.is_empty(),
+        )
+    });
+    match ordinary {
+        Some(true) if *delivered_as == DeliveredAs::Turn => {
+            card.has_delivered_conversation = Some(true)
+        }
+        Some(false) => {}
+        _ => card.has_delivered_conversation = None,
+    }
+}
+
 /// Card and fold right after `thread.created` (seq 1).
 pub fn initial(
     id: &ThreadId,
@@ -26,6 +77,12 @@ pub fn initial(
     at: &str,
 ) -> (ThreadCard, Fold) {
     let mut card = ThreadCard {
+        has_delivered_conversation: if created.forked_from.is_some() || created.engine_ref.is_some()
+        {
+            None
+        } else {
+            Some(false)
+        },
         interaction_mode: Default::default(),
         title_regeneration: None,
         last_title_regeneration: None,
@@ -478,6 +535,7 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                 } else {
                     take_queued(fold, &e.input_id)
                 };
+                note_delivery(card, taken.as_ref(), &e.delivered_as);
                 // An accepted steer is kept until the next run.started: the engine can still
                 // cancel it, and then it comes back as a followup (owner decision 2026-11-29).
                 if e.delivered_as == DeliveredAs::Steer
@@ -566,10 +624,35 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
         LogEvent::RunAccepted(e) => {
             if is_active(fold, &e.run_id) {
                 fold.active_run_reached_engine = true;
+                // Older logs can contain run.accepted without the later delivery record. Until
+                // that record (or a completed user item) proves the payload, do not call such
+                // a history empty.
+                if card.has_delivered_conversation == Some(false)
+                    && fold
+                        .queued_inputs
+                        .iter()
+                        .filter(|q| fold.active_run_input_ids.contains(&q.input_id))
+                        .any(|q| {
+                            ordinary_input(
+                                card,
+                                &q.text,
+                                !q.attachments.is_empty() || !q.context_records.is_empty(),
+                            ) != Some(false)
+                        })
+                {
+                    card.has_delivered_conversation = None;
+                }
             }
         }
         LogEvent::ItemCompleted(e) => {
             fold.counters.items += 1;
+            if let TurnItemBody::UserMessage {
+                text, attachments, ..
+            } = &e.item.body
+                && ordinary_input(card, text, !attachments.is_empty()) == Some(true)
+            {
+                card.has_delivered_conversation = Some(true);
+            }
             // The handoff item of the pending move settles it (ready or failed); one with
             // another id only records its own item.
             if let TurnItemBody::Handoff {

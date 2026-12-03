@@ -188,6 +188,7 @@ impl World {
                     options: None,
                 };
                 cards.push(ThreadCard {
+                    has_delivered_conversation: None,
                     interaction_mode: None,
                     handoff_pending: None,
                     id: thread_id(m, n),
