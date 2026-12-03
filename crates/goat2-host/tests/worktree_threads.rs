@@ -218,6 +218,58 @@ fn turns(t: &T, id: &ThreadId) -> Vec<Vec<String>> {
 }
 
 #[tokio::test]
+async fn concurrent_duplicate_starts_prepare_one_real_worktree() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let root = dir.path().join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    std::fs::write(root.join("README.md"), "hello\n").unwrap();
+    git(&root, &["add", "README.md"]);
+    git(&root, &["commit", "-q", "-m", "init"]);
+    let t = open(&data).await;
+    let frame: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "start_thread", "reqId": "first", "clientRequestId": "worktree-concurrent",
+        "kind": "user", "title": "worktree concurrent", "cwd": root,
+        "modelSelection": {"instanceId": "codex", "model": "test-model"},
+        "text": "do work",
+        "workspaceStrategy": {"type": "worktree", "baseRef": "main", "startFromOrigin": false}
+    }))
+    .unwrap();
+    let (first, second) = tokio::join!(t.host.command(frame.clone()), t.host.command(frame));
+    let first = first.unwrap();
+    let second = second.unwrap();
+    assert_eq!(first.thread_id, second.thread_id);
+    assert!(first.deduped == Some(true) || second.deduped == Some(true));
+    let id = first.thread_id.unwrap();
+    eventually("real worktree prepared", 30, || {
+        preparation(&t, &id) == Some(WorktreePreparation::Ready)
+    })
+    .await;
+    assert_eq!(
+        t.host
+            .store()
+            .cards()
+            .iter()
+            .filter(|card| card.title == "worktree concurrent")
+            .count(),
+        1
+    );
+    let card = t.host.store().card(&id).unwrap();
+    let path = PathBuf::from(card.workspace.unwrap().worktree_path.unwrap());
+    assert!(path.join(".git").is_file());
+    let worktrees = git(&root, &["worktree", "list", "--porcelain"]);
+    assert_eq!(
+        worktrees
+            .lines()
+            .filter(|line| line.starts_with("worktree "))
+            .count(),
+        2
+    );
+    t.host.shutdown().await;
+}
+
+#[tokio::test]
 async fn delayed_duplicate_start_replays_one_thread_and_real_worktree() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");

@@ -12,6 +12,68 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum PullRequestListState {
+    All,
+    Open,
+    Closed,
+    Merged,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum PullRequestInvolvement {
+    All,
+    Reviewing,
+    Authored,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestListCursor {
+    #[schemars(regex(pattern = crate::serde_util::RFC3339_PATTERN))]
+    pub updated_before: String,
+    pub delivered: u32,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Vec<NonZeroU32>", length(max = 128))]
+    pub seen_at: Option<Vec<u32>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String", length(min = 1, max = 4096))]
+    pub resume_after: Option<String>,
+    #[schemars(regex(pattern = r"^[0-9a-f]{64}$"))]
+    pub scope_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestListResult {
+    pub scope_id: String,
+    pub host: String,
+    pub repository: String,
+    pub items: Vec<PullRequestSummary>,
+    pub truncated: bool,
+    pub continues: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "PullRequestListCursor")]
+    pub next_cursor: Option<PullRequestListCursor>,
+}
+
 crate::open_enum! {
     /// v1 `PullRequestState`.
     pub enum PullRequestState {

@@ -6,9 +6,18 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import ts from "typescript";
 
-export const MAX_FILE_LINES = 1000;
+import {
+  CODE_FILE_PATTERN, DECLARATION_FILE_PATTERN, MAX_FILE_LINES, analyzePlaceholderSource, analyzeRustSource, countLines,
+  isBudgetedFile, isProductionApp, isProductionRust, isTestCode, isWebCode,
+  normalizeRepoPath, scriptKindFor,
+} from "./ratchet-source.ts";
+export { MAX_FILE_LINES, analyzePlaceholderSource, analyzeRustSource, countLines,
+  isBudgetedFile, isTestCode, isWebCode, normalizeRepoPath } from "./ratchet-source.ts";
 
 export const RATCHET_IDS = [
+  "rust-file-lines-over-1000",
+  "rust-unimplemented-macros",
+  "unwired-stub-placeholders",
   "file-lines-over-1000",
   "non-null-assertions",
   "casts-to-any",
@@ -19,6 +28,7 @@ export const RATCHET_IDS = [
   "raw-resize-observer",
   "unscoped-css-has",
   "suppression-without-reason",
+  "raw-engine-cwd-reads",
 ] as const;
 
 export type RatchetId = (typeof RATCHET_IDS)[number];
@@ -50,6 +60,9 @@ export interface RatchetEvaluation {
 }
 
 export const RATCHET_DESCRIPTIONS: Readonly<Record<RatchetId, string>> = {
+  "rust-file-lines-over-1000": "Production Rust files exceeding 1000 lines",
+  "rust-unimplemented-macros": "Rust todo! and unimplemented! outside tests",
+  "unwired-stub-placeholders": "Unwired placeholder text and null snapshots",
   "file-lines-over-1000": "Authored TS/JS files exceeding 1000 lines (goat/code-budget)",
   "non-null-assertions": "Non-null assertions (x!) outside tests (goat/code-budget)",
   "casts-to-any": "Casts to any (x as any / <any>x) across authored files (goat/code-budget)",
@@ -60,52 +73,8 @@ export const RATCHET_DESCRIPTIONS: Readonly<Record<RatchetId, string>> = {
   "raw-resize-observer": "Raw new ResizeObserver(...) calls in apps/web (goat/no-raw-resize-observer)",
   "unscoped-css-has": "Unanchored Tailwind :has(...) variants in apps/web (goat/no-unscoped-has)",
   "suppression-without-reason": "Lint/TS suppression directives without a reason (goat/require-suppression-reason)",
+  "raw-engine-cwd-reads": "Raw engine.cwd reads in goat2-host/web outside the resolver and explicit allowlist",
 };
-
-const CODE_FILE_PATTERN = /\.[cm]?[jt]sx?$/u;
-const DECLARATION_FILE_PATTERN = /\.d\.[cm]?ts$/u;
-const TEST_CODE_PATTERN =
-  /(?:\.(?:test|spec)\.[cm]?[jt]sx?$)|(?:(?:^|\/)(?:test|tests|testUtils|testing|__tests__)\/)/u;
-const GENERATED_PATTERN =
-  /(?:(?:^|\/)_?generated\/)|(?:\.(?:gen|generated|graphql)\.[cm]?[jt]sx?$)/u;
-const IGNORED_DIRS_PATTERN =
-  /(?:^|\/)(?:dist|dist-electron|node_modules|build|coverage|\.vite-plus)\//u;
-const AUTHORED_ROOT_PATTERN =
-  /^(?:apps\/(?:web|desktop|engine-helper|forge-helper|browser-helper)|packages|scripts)\//u;
-
-export function normalizeRepoPath(filePath: string): string {
-  return filePath.replaceAll("\\", "/").replace(/^\.\//u, "");
-}
-
-export function isTestCode(filePath: string): boolean {
-  return TEST_CODE_PATTERN.test(normalizeRepoPath(filePath));
-}
-
-export function isWebCode(filePath: string): boolean {
-  return normalizeRepoPath(filePath).startsWith("apps/web/");
-}
-
-export function isBudgetedFile(filePath: string): boolean {
-  const file = normalizeRepoPath(filePath);
-  if (!CODE_FILE_PATTERN.test(file) || DECLARATION_FILE_PATTERN.test(file)) return false;
-  if (!AUTHORED_ROOT_PATTERN.test(file)) return false;
-  if (IGNORED_DIRS_PATTERN.test(file) || GENERATED_PATTERN.test(file)) return false;
-  // Verbatim-lifted v1 trees are verified by scripts/v1-lift.py --check / manifest.json;
-  // apps/web/src/v1/seam/** is GOAT 2 authored and stays in scope.
-  if (file.startsWith("packages/v1/") || file.startsWith("apps/forge-helper/v1/")) return false;
-  if (file.startsWith("apps/web/src/v1/") && !file.startsWith("apps/web/src/v1/seam/")) {
-    return false;
-  }
-  return true;
-}
-
-export function countLines(text: string): number {
-  let lines = 0;
-  for (let index = text.indexOf("\n"); index !== -1; index = text.indexOf("\n", index + 1)) {
-    lines++;
-  }
-  return text.length > 0 && !text.endsWith("\n") ? lines + 1 : lines;
-}
 
 const EFFECT_HOOKS = new Set(["useEffect", "useLayoutEffect", "useInsertionEffect"]);
 const MANUAL_MEMO_HOOKS = new Set(["useCallback", "useMemo"]);
@@ -297,16 +266,6 @@ function isRawResizeObserverCallee(expr: ts.Expression): boolean {
     );
   }
   return false;
-}
-
-function scriptKindFor(filePath: string): ts.ScriptKind {
-  const lower = filePath.toLowerCase();
-  if (lower.endsWith(".tsx")) return ts.ScriptKind.TSX;
-  if (lower.endsWith(".jsx")) return ts.ScriptKind.JSX;
-  if (lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".cjs")) {
-    return ts.ScriptKind.JS;
-  }
-  return ts.ScriptKind.TS;
 }
 
 interface ScannedComment {
@@ -598,13 +557,14 @@ export function listBudgetedRepoFiles(repoRoot: string): string[] {
   );
   const unique = new Set<string>();
   for (const entry of raw.split("\0")) {
-    if (entry.length === 0 || !isBudgetedFile(entry)) continue;
+    if (entry.length === 0 || !(isBudgetedFile(entry) || isProductionRust(entry) || isProductionApp(entry))) continue;
     try {
       if (NodeFS.statSync(NodePath.join(repoRoot, entry)).isFile()) {
         unique.add(entry);
       }
-    } catch {
-      // Skip paths deleted or inaccessible in the working tree.
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      // A tracked deletion is not part of the working tree.
     }
   }
   return [...unique].sort();
@@ -615,6 +575,9 @@ export function measureRepoRatchets(
   files: readonly string[] = listBudgetedRepoFiles(repoRoot),
 ): Readonly<Record<RatchetId, RatchetFinding[]>> {
   const byRatchet: Record<RatchetId, RatchetFinding[]> = {
+    "rust-file-lines-over-1000": [],
+    "rust-unimplemented-macros": [],
+    "unwired-stub-placeholders": [],
     "file-lines-over-1000": [],
     "non-null-assertions": [],
     "casts-to-any": [],
@@ -625,15 +588,216 @@ export function measureRepoRatchets(
     "raw-resize-observer": [],
     "unscoped-css-has": [],
     "suppression-without-reason": [],
+    "raw-engine-cwd-reads": [],
   };
 
   for (const file of files) {
     const text = NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8");
-    for (const finding of analyzeSource(file, text)) {
+    const findings = file.endsWith(".rs") ? analyzeRustSource(file, text) : [
+      ...(isBudgetedFile(file) ? analyzeSource(file, text) : []),
+      ...analyzePlaceholderSource(file, text),
+    ];
+    for (const finding of findings) {
       byRatchet[finding.ratchet].push(finding);
     }
   }
+  byRatchet["raw-engine-cwd-reads"].push(...measureRawEngineCwdReads(repoRoot));
   return byRatchet;
+}
+
+const ENGINE_CWD_PATTERN = /\bengine\??\.cwd\b/u;
+
+/**
+ * Explicit allowlist of non-test files permitted to reference `engine.cwd`, capped by exact
+ * occurrence count so even allowlisted files cannot quietly add a new raw `engine.cwd` read.
+ */
+export const ENGINE_CWD_ALLOWLIST: Readonly<
+  Record<string, { readonly maxMatches: number; readonly reason: string }>
+> = {
+  "crates/goat2-host/src/worktree/wiring.rs": {
+    maxMatches: 3,
+    reason: "resolver engine_in_workspace, initial workspace creation, and cleanup project-root discovery",
+  },
+  "crates/goat2-host/src/core/actor.rs": {
+    maxMatches: 6,
+    reason: "reads resolved EngineConfig produced by engine_in_workspace(&card), never raw card.engine.cwd",
+  },
+  "crates/goat2-host/src/core/commands.rs": {
+    maxMatches: 1,
+    reason: "first-message workspace retry compares against initial_workspace(card.engine.cwd, strategy)",
+  },
+  "crates/goat2-host/src/core/mcp_ops.rs": {
+    maxMatches: 1,
+    reason: "memory_remember keys shared project memory by project root rather than transient worktree",
+  },
+  "crates/goat2-host/src/mcp/part5_ops.rs": {
+    maxMatches: 4,
+    reason: "worktree inventory/creation/cleanup explicitly resolve the repository root (w.root fallback engine.cwd)",
+  },
+  "apps/web/src/host/threadCwd.ts": {
+    maxMatches: 1,
+    reason: "web thread cwd resolver fallback for non-worktree cards",
+  },
+  "apps/web/src/host/client.ts": {
+    maxMatches: 1,
+    reason: "legacy-worktree fail-closed save guard matching card.engine.cwd",
+  },
+  "apps/web/src/v1/seam/state/entities.ts": {
+    maxMatches: 1,
+    reason: "quietCardKeyOf change-detection tuple tracking both engineCwd and effectiveCwd",
+  },
+  "apps/web/src/threads/threadProject.ts": {
+    maxMatches: 1,
+    reason: "project breadcrumb title fallback when card has no registered project",
+  },
+  "apps/web/src/settings/ArchivedThreadsPage.tsx": {
+    maxMatches: 2,
+    reason: "archived threads grouping by project folder when projectId is null",
+  },
+  "apps/web/src/v1/seam/goat2/sidebar/ThreadSidebarList.tsx": {
+    maxMatches: 2,
+    reason: "sidebar fallback project group synthesis when projectId is null",
+  },
+  "apps/web/src/v1/seam/goat2/sidebar/cardShell.ts": {
+    maxMatches: 1,
+    reason: "sidebar fallback project id when projectId is null",
+  },
+  "apps/web/src/v1/seam/goat2/details/V1ThreadDetailsPopover.tsx": {
+    maxMatches: 1,
+    reason: "project lookup by workspaceRoot when card.projectId is null",
+  },
+  "apps/web/src/v1/seam/goat2/palette/search.ts": {
+    maxMatches: 2,
+    reason: "projectNameOf lookup by workspaceRoot when card.projectId is null",
+  },
+  "apps/web/src/v1/seam/goat2/terminal/projectScripts.tsx": {
+    maxMatches: 1,
+    reason: "threadProjectScriptsOf project lookup by workspaceRoot when card.projectId is null",
+  },
+};
+
+function isRustOrWebProductionFile(file: string): boolean {
+  const norm = normalizeRepoPath(file);
+  if (norm.startsWith("crates/goat2-host/src/") && norm.endsWith(".rs")) {
+    if (norm.endsWith("_tests.rs") || norm.endsWith("/tests.rs") || norm === "crates/goat2-host/src/engine/fake.rs") {
+      return false;
+    }
+    return true;
+  }
+  if (norm.startsWith("apps/web/src/") && CODE_FILE_PATTERN.test(norm) && !DECLARATION_FILE_PATTERN.test(norm)) {
+    if (isTestCode(norm) || norm.startsWith("apps/web/src/v1/") && !norm.startsWith("apps/web/src/v1/seam/")) {
+      return false;
+    }
+    if (norm === "apps/web/src/host/fakeHost.ts" || norm === "apps/web/src/host/demoWorld.ts") {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+export function scanRawEngineCwdInText(file: string, text: string): RatchetFinding[] {
+  const norm = normalizeRepoPath(file);
+  const lines = text.split(/\r?\n/u);
+  const matches: Array<{ line: number; detail: string }> = [];
+  const isRust = norm.endsWith(".rs");
+  let inRustTestBlock = false;
+  let rustTestOpened = false;
+  let rustTestBraceDepth = 0;
+  let inBlockComment = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i] ?? "";
+    const trimmed = raw.trim();
+    if (
+      isRust &&
+      !inRustTestBlock &&
+      /^#\[cfg\(.*\btest\b.*\)\]/u.test(trimmed) &&
+      !/not\s*\(\s*test\s*\)/u.test(trimmed)
+    ) {
+      const next = lines[i + 1]?.trim() ?? "";
+      if (/^(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*(?:\{|$)/u.test(next) && !next.endsWith(";")) {
+        inRustTestBlock = true;
+        rustTestOpened = false;
+        rustTestBraceDepth = 0;
+        continue;
+      }
+    }
+    if (inRustTestBlock) {
+      for (const ch of raw) {
+        if (ch === "{") {
+          rustTestBraceDepth++;
+          rustTestOpened = true;
+        } else if (ch === "}") {
+          rustTestBraceDepth--;
+        }
+      }
+      if (rustTestOpened && rustTestBraceDepth <= 0) {
+        inRustTestBlock = false;
+        rustTestOpened = false;
+        rustTestBraceDepth = 0;
+      }
+      continue;
+    }
+
+    // Strip simple line/block comments so doc comments explaining the rule do not trip the ratchet.
+    let code = raw;
+    if (inBlockComment) {
+      const end = code.indexOf("*/");
+      if (end === -1) continue;
+      code = code.slice(end + 2);
+      inBlockComment = false;
+    }
+    const blockStart = code.indexOf("/*");
+    if (blockStart !== -1) {
+      const blockEnd = code.indexOf("*/", blockStart + 2);
+      if (blockEnd === -1) {
+        code = code.slice(0, blockStart);
+        inBlockComment = true;
+      } else {
+        code = code.slice(0, blockStart) + code.slice(blockEnd + 2);
+      }
+    }
+    const lineComment = code.indexOf("//");
+    if (lineComment !== -1) code = code.slice(0, lineComment);
+
+    if (ENGINE_CWD_PATTERN.test(code)) {
+      matches.push({ line: i + 1, detail: code.trim().slice(0, 100) });
+    }
+  }
+
+  const allowed = ENGINE_CWD_ALLOWLIST[norm];
+  const limit = allowed?.maxMatches ?? 0;
+  if (matches.length <= limit) return [];
+  return matches.slice(limit).map((m) => ({
+    ratchet: "raw-engine-cwd-reads" as const,
+    file: norm,
+    line: m.line,
+    detail: allowed
+      ? `${m.detail} (exceeds allowlist cap ${limit} for ${norm})`
+      : `${m.detail} (use ThreadCard::resolved_cwd / resolve_existing_thread_cwd / effectiveThreadCwd)`,
+  }));
+}
+
+export function measureRawEngineCwdReads(repoRoot: string): RatchetFinding[] {
+  const raw = NodeChildProcess.execFileSync(
+    "git",
+    ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "crates/goat2-host/src", "apps/web/src"],
+    { cwd: repoRoot, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+  );
+  const findings: RatchetFinding[] = [];
+  for (const entry of raw.split("\0")) {
+    if (entry.length === 0 || !isRustOrWebProductionFile(entry)) continue;
+    const full = NodePath.join(repoRoot, entry);
+    try {
+      if (!NodeFS.statSync(full).isFile()) continue;
+      const text = NodeFS.readFileSync(full, "utf8");
+      findings.push(...scanRawEngineCwdInText(entry, text));
+    } catch {
+      // Skip paths deleted or inaccessible in the working tree.
+    }
+  }
+  return findings;
 }
 
 export function evaluateRatchets(
@@ -664,7 +828,7 @@ export function formatRatchetReport(
 ): string {
   const lines: string[] = [];
   const nameWidth = Math.max(...evaluations.map((item) => item.id.length), 10);
-  lines.push(`GOAT 2 Ratchets (${scannedFiles} authored TS/JS files scanned)`);
+  lines.push(`GOAT 2 Ratchets (${scannedFiles} source files scanned)`);
   lines.push("");
   for (const item of evaluations) {
     const tag =

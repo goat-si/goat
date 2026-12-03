@@ -6,6 +6,43 @@ import AuthenticationServices
         func check(_ value: Bool, _ message: String) {
             if !value { fatalError(message) }
         }
+        check(computePresentationAnchorFrame(screenVisibleFrame: NSRect(x: 100, y: 50, width: 1200, height: 800))
+            == NSRect(x: 460, y: 330, width: 480, height: 240), "centered anchor")
+        check(computePresentationAnchorFrame(screenVisibleFrame: NSRect(x: -50, y: 20, width: 200, height: 100))
+            == NSRect(x: -50, y: 20, width: 200, height: 100), "small screen anchor")
+        check(computePresentationAnchorFrame(screenVisibleFrame: .zero)
+            == NSRect(x: 400, y: 280, width: 480, height: 240), "empty screen fallback")
+        func snapshot(os: Int = 13, provider: Bool = true, controller: Bool = true,
+                      signed: Bool = true, team: String? = "SECRET_TEAM",
+                      entitlements: [String: Any] = ["com.apple.developer.web-browser.public-key-credential": true],
+                      profile: Bool = true) -> ProbeRuntimeSnapshot {
+            ProbeRuntimeSnapshot(osVersion: OperatingSystemVersion(majorVersion: os, minorVersion: 0, patchVersion: 0),
+                hasPlatformProviderClass: provider, hasAuthorizationControllerClass: controller,
+                isCodeSigned: signed, teamIdentifier: team, entitlements: entitlements, hasProvisioningProfile: profile)
+        }
+        func checkProbe(_ input: ProbeRuntimeSnapshot, _ expected: String?) {
+            let result = evaluateProbe(input)
+            let checks = result["checks"] as! [String: Bool]
+            check(result["status"] as? String == "ok", "probe status")
+            check(result["supportsAssertion"] as? Bool == (expected == nil), "assert capability")
+            check(result["supportsRegistration"] as? Bool == (expected == nil), "registration capability")
+            if let expected = expected {
+                check(checks[expected] == false, "failed check \(expected)")
+                let reason = result["unavailableReason"] as? String ?? ""
+                check(!reason.isEmpty && !reason.contains("SECRET_TEAM") && !reason.contains("SECRET_ENTITLEMENT"), "safe reason")
+            } else { check(result["unavailableReason"] is NSNull, "supported reason") }
+        }
+        checkProbe(snapshot(), nil)
+        checkProbe(snapshot(entitlements: ["com.apple.developer.associated-domains": ["webcredentials:example.com"], "com.apple.application-identifier": "TEAM.app"]), nil)
+        checkProbe(snapshot(os: 12), "osSupported")
+        checkProbe(snapshot(provider: false), "authenticationServicesAvailable")
+        checkProbe(snapshot(controller: false), "authenticationServicesAvailable")
+        checkProbe(snapshot(signed: false), "signedWithTeam")
+        checkProbe(snapshot(team: "   "), "signedWithTeam")
+        checkProbe(snapshot(entitlements: ["secret": "SECRET_ENTITLEMENT"]), "passkeyEntitlementPresent")
+        checkProbe(snapshot(entitlements: ["com.apple.developer.associated-domains": ["webcredentials:  "], "com.apple.application-identifier": "SECRET_ENTITLEMENT"]), "passkeyEntitlementPresent")
+        checkProbe(snapshot(entitlements: ["com.apple.developer.associated-domains": ["webcredentials:example.com"], "com.apple.application-identifier": " "]), "passkeyEntitlementPresent")
+        checkProbe(snapshot(profile: false), "provisioningProfilePresent")
         let challengeData = Data(repeating: 7, count: 32)
         let challenge = encode64(challengeData)
         let userId = encode64(Data(repeating: 9, count: 16))
@@ -64,9 +101,16 @@ import AuthenticationServices
         check(try parseRequest(makeAssert()).rpId == "example.com", "valid assert request")
         check(try parseRequest(makeRegister()).operation == "register", "valid register request")
         check(failure(try makeAssert("example.com", "https://evil-example.com")) == "origin_rp_id_mismatch", "mismatch")
-        for host in ["EXAMPLE.com", "example.com.", "127.0.0.1", "localhost", "-a.com"] {
+        for host in ["EXAMPLE.com", "example.com.", "127.0.0.1", "::1", "-a.com", "co.uk", "com", "github.io", "foo.ck", "app.localhost"] {
             check(failure(try makeAssert(host)) == "invalid_request", "invalid host \(host)")
         }
+        for (rp, origin) in [("www.ck", "https://www.ck"), ("localhost", "http://localhost:3000"), ("localhost", "https://localhost"), ("example.co.uk", "https://sub.example.co.uk"), ("user.github.io", "https://user.github.io")] {
+            check(failure(try makeAssert(rp, origin)) == "none", "valid \(rp) \(origin)")
+        }
+        for origin in ["https://app.localhost", "http://app.localhost:3000", "https://127.0.0.1", "https://[::1]"] {
+            check(failure(try makeAssert("localhost", origin)) == "invalid_request", "invalid origin \(origin)")
+        }
+        check(failure(try makeAssert("localhost", "https://example.com")) == "origin_rp_id_mismatch", "localhost mismatch")
         for origin in [
             "http://example.com",
             "https://user@example.com",
@@ -116,6 +160,10 @@ import AuthenticationServices
             ),
             "reject wrong clientData origin"
         )
+
+        let localData = try JSONSerialization.data(withJSONObject: ["type": "webauthn.get", "challenge": challenge, "origin": "http://localhost:3000"])
+        check(verifyClientDataJson(localData, expectedOperation: "assert", expectedOrigin: "http://localhost:3000", expectedChallenge: challengeData), "localhost client data")
+        check(!verifyClientDataJson(localData, expectedOperation: "assert", expectedOrigin: "https://localhost:3000", expectedChallenge: challengeData), "localhost scheme mismatch")
 
         let credId = Data([1, 2, 3, 4])
         check(verifyAllowedCredential(credId, allowedB64url: []), "empty allow list accepts")

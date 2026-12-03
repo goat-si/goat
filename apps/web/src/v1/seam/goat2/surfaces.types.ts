@@ -735,8 +735,22 @@ export declare const V1ThreadTimeline: ComponentType<{
   history?: { readonly hasOlder: boolean; readonly loading: boolean; readonly error?: string | null; readonly onLoadOlder: () => void } | undefined;
   cwd?: string | undefined;
   awaitingUser?: "approval" | "input" | null;
-  /** Outbox messages not logged yet, drawn as v1 optimistic user messages. */
-  pending?: ReadonlyArray<{ readonly id: string; readonly text: string; readonly createdAt: string }>;
+  /** Outbox messages not logged yet, drawn as v1 optimistic user messages with inline delivery status. */
+  pending?: ReadonlyArray<{
+    readonly id: string;
+    readonly isClientRequestId?: boolean | undefined;
+    readonly text: string;
+    readonly createdAt: string;
+    readonly attachments?: ReadonlyArray<import("@goat2/contracts-rs").ChatAttachment | import("@goat2/contracts-rs").ChatAttachmentInput> | undefined;
+    readonly outbox?: {
+      readonly status: import("../../../host/outbox.ts").OutboxStatus;
+      readonly error: string | null;
+      readonly connected: boolean;
+      readonly onRetry?: (() => void) | undefined;
+      readonly onCopyToComposer?: (() => void) | undefined;
+      readonly onDiscard?: (() => void) | undefined;
+    } | undefined;
+  }>;
   /** The host admitted an input to start the next run that no run carries yet: show the Working row. */
   starting?: boolean;
   /** The host stopped writing this thread (card.fenced): no live run, no Working row. */
@@ -906,7 +920,7 @@ export declare const V1ThreadComposer: ComponentType<{
 export declare function createV1ThreadChipInsertion(
   threadId: string,
   title: string,
-  host?: string | null,
+  machineOrHost?: import("@goat2/contracts-rs").MachineRef | string | null,
 ): V1ComposerChipInsertion;
 
 /** Expands composer capability markdown chips into GOAT 1 `<goat_context version="1">` payloads. */
@@ -959,7 +973,7 @@ export type V1ComposerChipInsertion =
   | { readonly type: "composer-skill"; readonly attrs: { readonly name: string; readonly label: string; readonly source: string } }
   | { readonly type: "composer-model"; readonly attrs: { readonly instanceId: string; readonly model: string; readonly label: string; readonly source: string } }
   | { readonly type: "composer-tab"; readonly attrs: { readonly tabId: string; readonly title: string; readonly url: string; readonly source: string; readonly isPullRequest?: boolean; readonly mentionId?: string } }
-  | { readonly type: "composer-thread"; readonly attrs: { readonly threadId: string; readonly title: string; readonly source: string } }
+  | { readonly type: "composer-thread"; readonly attrs: { readonly threadId: string; readonly host?: string | undefined; readonly machineName?: string | undefined; readonly title: string; readonly source: string } }
   | { readonly type: "composer-app"; readonly attrs: { readonly bundleId: string; readonly name: string; readonly bundlePath?: string | undefined; readonly iconUrl?: string | undefined; readonly windowId: string; readonly windowTitle: string; readonly label: string; readonly source: string } }
   | { readonly type: "composer-capability"; readonly attrs: { readonly capability: "browser" | "computer-use"; readonly contextId: "capability_browser" | "capability_computer-use"; readonly label: "Browser" | "Computer"; readonly source: string } };
 
@@ -1046,6 +1060,7 @@ export declare const V1ComposerEditor: import("react").ForwardRefExoticComponent
     readonly value: string;
     readonly placeholder: string;
     readonly ariaLabel?: string;
+    readonly title?: string | undefined;
     readonly disabled?: boolean;
     readonly isRunning?: boolean;
     readonly enableInlineChips?: boolean;
@@ -1085,6 +1100,8 @@ export declare const V1ComposerTriggerMenu: ComponentType<{
 /** Unified composer trigger orchestration hook (@ / # / $ / /, W5-S2 + Web-S2/S3). */
 export declare function useV1ComposerTriggers(input: {
   readonly cwd: string | null;
+  readonly pullRequestCwd?: string | null;
+  readonly remoteThread?: boolean;
   readonly threadId: string | null;
   readonly providers?: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null;
   readonly sideChatAvailable: boolean;
@@ -1425,6 +1442,8 @@ export declare function installStorageCleanupSettingsWrite(write: ((patch: impor
 export declare function installWorkspaceRestorePort(port: {
   status(threadId: string): Promise<import("../../../host/wire.ts").CommandResult>;
   restore(threadId: string, mode: import("@goat2/contracts-rs").WorkspaceRestoreMode): Promise<import("../../../host/wire.ts").CommandResult>;
+  isOpen?: () => boolean;
+  subscribeOpen?: (listener: () => void) => () => void;
 } | null): void;
 export declare const WorkspaceRestoreBanner: ComponentType<{ threadId: string; worktreePath: string; runKey: string }>;
 export declare const V1WorktreeCleanupNotice: ComponentType;
@@ -1615,8 +1634,6 @@ export interface UpdateEverythingDialogProps {
     snapshot: import("../../../host/fleetUpdateRpc.ts").FleetUpdateCheckResult,
     counts: { readonly appAndServers: number; readonly runtimes: number; readonly total: number },
   ) => void;
-  readonly checkingMorePollMs?: number;
-  readonly maxCheckingMorePolls?: number;
 }
 export declare const ProviderUpdatesAction: ComponentType<ProviderUpdatesActionProps>;
 export declare const UpdateEverythingDialog: ComponentType<UpdateEverythingDialogProps>;

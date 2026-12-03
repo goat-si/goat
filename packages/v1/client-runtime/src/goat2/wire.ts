@@ -16,7 +16,58 @@ export class Goat2SubscriptionError extends Data.TaggedError("Goat2SubscriptionE
 export class Goat2ReadError extends Data.TaggedError("Goat2ReadError")<{ code: string; message: string }> {}
 
 // Recognized host variants; unknown types are counted but never dispatched.
-export const HOST_TYPES: ReadonlySet<string> = new Set(["agent_cursor", "appearance_updated", "attention", "bot_changed", "bot_removed", "card_changed", "card_removed", "cards_caught_up", "cards_reset", "close_permission_guide", "command_result", "computer_use_state", "error", "fleet", "fleet_delta", "fleet_summary", "host_status", "inbox", "item_started", "memory_status", "mesh_hello", "page", "phone_pairing", "phone_pairing_ended", "phones", "ping", "projects", "providers", "pull_request_changed", "screen_tab_request", "settings", "show_permission_guide", "storage_cleanup_report", "terminal_exited", "terminal_output", "text_append", "thread_caught_up", "thread_event", "thread_event_batch", "thread_reset", "thread_usage", "usage", "vcs_diff", "vcs_patch", "workspace_changed", "workspace_watching"] satisfies HostFrame["type"][]);
+// Every HostFrame variant must be listed: a missing key is a type error (an unlisted frame type is
+// counted as unknown and never dispatched). phone_hello is the handshake, handled before dispatch.
+const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> = {
+  agent_cursor: true,
+  appearance_updated: true,
+  attention: true,
+  bot_changed: true,
+  bot_removed: true,
+  card_changed: true,
+  card_removed: true,
+  cards_caught_up: true,
+  cards_reset: true,
+  close_permission_guide: true,
+  command_result: true,
+  computer_use_state: true,
+  error: true,
+  fleet: true,
+  fleet_delta: true,
+  fleet_summary: true,
+  host_status: true,
+  inbox: true,
+  item_started: true,
+  memory_status: true,
+  mesh_hello: true,
+  page: true,
+  phone_pairing: true,
+  phone_pairing_ended: true,
+  phones: true,
+  ping: true,
+  project_clones: true,
+  projects: true,
+  providers: true,
+  pull_request_changed: true,
+  screen_tab_request: true,
+  settings: true,
+  show_permission_guide: true,
+  storage_cleanup_report: true,
+  terminal_exited: true,
+  terminal_output: true,
+  text_append: true,
+  thread_caught_up: true,
+  thread_event: true,
+  thread_event_batch: true,
+  thread_reset: true,
+  thread_usage: true,
+  usage: true,
+  vcs_diff: true,
+  vcs_patch: true,
+  workspace_changed: true,
+  workspace_watching: true,
+};
+export const HOST_TYPES: ReadonlySet<string> = new Set(Object.keys(HOST_TYPE_FLAGS));
 export type ComputerUseStateFrame = Extract<HostFrame, { type: "computer_use_state" }>;
 type Failure = Goat2WireError | Goat2WireClosedError;
 type Request = { receive: (frame: HostFrame) => void; close: (error: Goat2WireClosedError) => void };

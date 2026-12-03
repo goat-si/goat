@@ -1,0 +1,146 @@
+import ts from "typescript";
+import type { RatchetFinding, RatchetId } from "./ratchets.ts";
+
+export const MAX_FILE_LINES = 1000;
+
+export const CODE_FILE_PATTERN = /\.[cm]?[jt]sx?$/u;
+export const DECLARATION_FILE_PATTERN = /\.d\.[cm]?ts$/u;
+const TEST_CODE_PATTERN =
+  /(?:\.(?:test|spec)\.[cm]?[jt]sx?$)|(?:(?:^|\/)(?:test|tests|testUtils|testing|__tests__)\/)/u;
+export const GENERATED_PATTERN =
+  /(?:(?:^|\/)_?generated\/)|(?:\.(?:gen|generated|graphql)\.[cm]?[jt]sx?$)/u;
+export const IGNORED_DIRS_PATTERN =
+  /(?:^|\/)(?:dist|dist-electron|node_modules|build|coverage|\.vite-plus)\//u;
+const AUTHORED_ROOT_PATTERN =
+  /^(?:apps\/(?:web|desktop|engine-helper|forge-helper|browser-helper)|packages|scripts)\//u;
+
+export function normalizeRepoPath(filePath: string): string {
+  return filePath.replaceAll("\\", "/").replace(/^\.\//u, "");
+}
+
+export function isTestCode(filePath: string): boolean {
+  return TEST_CODE_PATTERN.test(normalizeRepoPath(filePath));
+}
+
+export function isWebCode(filePath: string): boolean {
+  return normalizeRepoPath(filePath).startsWith("apps/web/");
+}
+
+export function isBudgetedFile(filePath: string): boolean {
+  const file = normalizeRepoPath(filePath);
+  if (!CODE_FILE_PATTERN.test(file) || DECLARATION_FILE_PATTERN.test(file)) return false;
+  if (!AUTHORED_ROOT_PATTERN.test(file)) return false;
+  if (IGNORED_DIRS_PATTERN.test(file) || GENERATED_PATTERN.test(file)) return false;
+  // Verbatim-lifted v1 trees are verified by scripts/v1-lift.py --check / manifest.json;
+  // apps/web/src/v1/seam/** is GOAT 2 authored and stays in scope.
+  if (file.startsWith("packages/v1/") || file.startsWith("apps/forge-helper/v1/")) return false;
+  if (file.startsWith("apps/web/src/v1/") && !file.startsWith("apps/web/src/v1/seam/")) {
+    return false;
+  }
+  return true;
+}
+
+export function countLines(text: string): number {
+  let lines = 0;
+  for (let index = text.indexOf("\n"); index !== -1; index = text.indexOf("\n", index + 1)) {
+    lines++;
+  }
+  return text.length > 0 && !text.endsWith("\n") ? lines + 1 : lines;
+}
+
+export function scriptKindFor(filePath: string): ts.ScriptKind {
+  const lower = filePath.toLowerCase();
+  if (lower.endsWith(".tsx")) return ts.ScriptKind.TSX;
+  if (lower.endsWith(".jsx")) return ts.ScriptKind.JSX;
+  if (lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".cjs")) {
+    return ts.ScriptKind.JS;
+  }
+  return ts.ScriptKind.TS;
+}
+
+// Mask Rust comments and literals without changing offsets or line numbers. Nested block
+// comments and raw strings are common in Rust source and must not look like macros.
+function maskRust(text: string, keepStrings = false): string {
+  const out = text.split("");
+  const blank = (a: number, b: number) => { for (let k = a; k < b; k++) if (text[k] !== "\n") out[k] = " "; };
+  for (let i = 0; i < text.length;) {
+    const start = i;
+    if (text.startsWith("//", i)) { i = text.indexOf("\n", i); if (i < 0) i = text.length; blank(start, i); continue; }
+    if (text.startsWith("/*", i)) {
+      i += 2; let depth = 1;
+      while (i < text.length && depth) { if (text.startsWith("/*", i)) { depth++; i += 2; } else if (text.startsWith("*/", i)) { depth--; i += 2; } else i++; }
+      if (depth) throw new Error("unterminated Rust block comment");
+      blank(start, i); continue;
+    }
+    const raw = /^(?:b|c)?r(#{0,255})"/u.exec(text.slice(i));
+    if (raw) {
+      const end = '"' + raw[1]; const close = text.indexOf(end, i + raw[0].length);
+      if (close < 0) throw new Error("unterminated Rust raw string");
+      i = close + end.length; if (!keepStrings) blank(start, i); continue;
+    }
+    if (text[i] === '"' || ((text[i] === 'b' || text[i] === 'c') && text[i + 1] === '"')) {
+      if (text[i] !== '"') i++;
+      i++; let closed = false;
+      while (i < text.length) { if (text[i] === "\\") i += 2; else if (text[i++] === '"') { closed = true; break; } }
+      if (!closed) throw new Error("unterminated Rust string");
+      if (!keepStrings) blank(start, i); continue;
+    }
+    // A character literal, unlike a lifetime, has a closing apostrophe.
+    const ch = /^(?:b)?'(?:\\.|[^'\\\n])'/u.exec(text.slice(i));
+    if (ch) { i += ch[0].length; blank(start, i); continue; }
+    i++;
+  }
+  return out.join("");
+}
+
+function rustProductionMask(text: string, keepStrings = false): string {
+  const code = maskRust(text);
+  const out = maskRust(text, keepStrings).split("");
+  const cfg = /#\s*\[\s*(?:cfg\s*\(\s*test\s*\)|(?:\w+::)*test)\s*\]\s*(?:(?:#\s*\[[^\]]*\]\s*)*)(?:(?:pub(?:\s*\([^)]*\))?\s+)?(?:async\s+)?(?:mod|fn)\s+\w+[^;{]*)([;{])/gu;
+  for (const m of code.matchAll(cfg)) {
+    let end = (m.index ?? 0) + m[0].length;
+    if (m[1] === "{") { let depth = 1; while (end < code.length && depth) { if (code[end] === "{") depth++; else if (code[end] === "}") depth--; end++; } if (depth) throw new Error("unterminated Rust test item"); }
+    for (let i = m.index ?? 0; i < end; i++) if (text[i] !== "\n") out[i] = " ";
+  }
+  return out.join("");
+}
+
+const PLACEHOLDER = /\b(?:not available yet|coming soon)\b/giu;
+function addMatches(findings: RatchetFinding[], file: string, text: string, pattern: RegExp, ratchet: RatchetId): void {
+  for (const m of text.matchAll(pattern)) findings.push({ ratchet, file, line: (text.slice(0, m.index).match(/\n/gu)?.length ?? 0) + 1, detail: m[0] });
+}
+export function analyzeRustSource(file: string, text: string): RatchetFinding[] {
+  if (!isProductionRust(file)) return [];
+  const findings: RatchetFinding[] = [];
+  const lines = countLines(text);
+  if (lines > MAX_FILE_LINES) findings.push({ ratchet: "rust-file-lines-over-1000", file, line: lines, detail: `${lines} lines (> ${MAX_FILE_LINES})` });
+  addMatches(findings, file, rustProductionMask(text), /\b(?:todo|unimplemented)\s*!/gu, "rust-unimplemented-macros");
+  addMatches(findings, file, rustProductionMask(text, true), PLACEHOLDER, "unwired-stub-placeholders");
+  return findings;
+}
+export function isProductionRust(file: string): boolean {
+  return /^crates\/.*\.rs$/u.test(file) && !isTestCode(file) && !/(?:^|\/)tests?\.rs$/u.test(file) && !/(?:^|\/)(?:target|generated|_generated|build|examples|benches)\//u.test(file) && !/(?:_test|_tests|\.test)\.rs$/u.test(file);
+}
+export function isProductionApp(file: string): boolean {
+  return /^(?:apps|crates)\//u.test(file) && CODE_FILE_PATTERN.test(file) && !DECLARATION_FILE_PATTERN.test(file) && !isTestCode(file) && !IGNORED_DIRS_PATTERN.test(file) && !GENERATED_PATTERN.test(file);
+}
+export function analyzePlaceholderSource(file: string, text: string): RatchetFinding[] {
+  if (!isProductionApp(file)) return [];
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindFor(file));
+  const diagnostics = (source as ts.SourceFile & { parseDiagnostics: readonly ts.Diagnostic[] }).parseDiagnostics;
+  const diagnostic = diagnostics[0];
+  if (diagnostic) throw new Error(`${file}: parse error: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, " ")}`);
+  const findings: RatchetFinding[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isJsxText(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
+      const start = node.getStart(source);
+      const part = text.slice(start, node.end);
+      for (const m of part.matchAll(PLACEHOLDER)) findings.push({ ratchet: "unwired-stub-placeholders", file, line: source.getLineAndCharacterOfPosition(start + (m.index ?? 0)).line + 1, detail: m[0] });
+    }
+    if (ts.isJsxAttribute(node) && node.name.getText(source) === "snapshot" && node.initializer && ts.isJsxExpression(node.initializer) && node.initializer.expression?.kind === ts.SyntaxKind.NullKeyword) findings.push({ ratchet: "unwired-stub-placeholders", file, line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1, detail: "snapshot={null}" });
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return findings;
+}
+

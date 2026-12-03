@@ -63,6 +63,7 @@ pub mod scheduled_tasks;
 pub mod screen;
 pub mod search;
 pub mod secrets;
+mod send_trace;
 pub mod server;
 pub mod settings;
 pub mod skills;

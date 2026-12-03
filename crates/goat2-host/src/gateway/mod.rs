@@ -1,8 +1,227 @@
 //! External gateway primitives: read-only guest share links and authenticated inbound webhooks.
 
+mod outbox;
 pub mod share_links;
 pub mod store;
 pub mod webhooks;
+
+use crate::core::Host;
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use goat2_contracts::{GuestShareCreateInput, LogEvent, TurnItemBody, WebhookIngressConfig};
+use serde::Deserialize;
+use serde_json::json;
+use std::{collections::BTreeMap, sync::Arc};
+
+#[derive(Clone)]
+struct GatewayHttp {
+    host: Host,
+    token: String,
+    webhooks: Arc<webhooks::WebhookIngressGateway>,
+    shares: Arc<share_links::GuestShareService>,
+}
+
+fn authorized(headers: &HeaderMap, token: &str) -> bool {
+    headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .is_some_and(|v| crate::util::token_eq(v, token))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RegisterWebhook {
+    config: WebhookIngressConfig,
+    secret: String,
+}
+
+/// Construct the production gateway and its public ingress and authenticated administration.
+pub(crate) fn production(
+    host: &Host,
+    token: String,
+) -> Result<(Router, Arc<store::GatewayStore>), String> {
+    let data = &host.options().data_dir;
+    let secrets = crate::secrets::FileSecretStore::open(data.join("secrets"))
+        .map_err(|e| e.kind().to_owned())?;
+    let key =
+        share_links::GuestShareSigningKey::from_secret_store(&secrets, "gateway-share-signing")
+            .map_err(|_| "gateway signing key unavailable".to_owned())?;
+    let db = Arc::new(
+        store::GatewayStore::open_with_secrets(data.join("gateway.sqlite"), secrets)
+            .map_err(|e| e.kind().to_owned())?,
+    );
+    let clock: share_links::ClockFn = Arc::new(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64)
+    });
+    let webhooks = Arc::new(
+        webhooks::WebhookIngressGateway::with_store(clock.clone(), db.clone())
+            .map_err(|e| e.to_string())?
+            .with_approval_values(host.inner.approval_values.clone()),
+    );
+    let shares = Arc::new(
+        share_links::GuestShareService::with_store(key, clock, db.clone())
+            .map_err(|e| e.to_string())?
+            .with_approval_values(host.inner.approval_values.clone()),
+    );
+    let state = GatewayHttp {
+        host: host.clone(),
+        token,
+        webhooks,
+        shares,
+    };
+    let router = Router::new()
+        .route("/api/gateway/webhooks", post(register))
+        .route("/api/gateway/shares", post(issue_share))
+        .route("/api/gateway/shares/{share_id}/revoke", post(revoke_share))
+        .route("/v1/hooks/{webhook_id}", post(ingress))
+        .route("/s/{token}", get(read_share))
+        .layer(axum::extract::DefaultBodyLimit::max(
+            webhooks::MAX_PAYLOAD_BYTES_CAP as usize,
+        ))
+        .with_state(state);
+    Ok((router, db))
+}
+
+async fn register(
+    State(s): State<GatewayHttp>,
+    headers: HeaderMap,
+    Json(input): Json<RegisterWebhook>,
+) -> Response {
+    if !authorized(&headers, &s.token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match webhooks::WebhookSecret::new(input.secret.into_bytes()).and_then(|secret| {
+        s.webhooks
+            .register_endpoint(webhooks::WebhookEndpoint::new(input.config, secret))
+    }) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(_) => StatusCode::BAD_REQUEST.into_response(),
+    }
+}
+
+async fn ingress(
+    State(s): State<GatewayHttp>,
+    peer: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    Path(id): Path<String>,
+    uri: axum::http::Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let mut values = BTreeMap::new();
+    for (name, value) in &headers {
+        if name.as_str().starts_with("x-goat-internal-") {
+            return StatusCode::BAD_REQUEST.into_response();
+        }
+        let Ok(value) = value.to_str() else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        if values.insert(name.to_string(), value.to_owned()).is_some() {
+            return StatusCode::BAD_REQUEST.into_response();
+        }
+    }
+    values.insert("x-goat-internal-path".into(), uri.path().to_owned());
+    values.insert(
+        "x-goat-internal-query".into(),
+        uri.query().unwrap_or_default().to_owned(),
+    );
+    let mut request = webhooks::InboundWebhookRequest::new(id, values, body.to_vec());
+    request.source_ip =
+        peer.map(|axum::Extension(axum::extract::ConnectInfo(addr))| addr.ip().to_string());
+    let service = s.webhooks.clone();
+    match tokio::task::spawn_blocking(move || service.verify_delivery(&request)).await {
+        Ok(Ok(decision)) => (
+            StatusCode::from_u16(webhooks::WebhookIngressGateway::http_status_for_verdict(
+                decision.verdict,
+            ))
+            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            Json(decision),
+        )
+            .into_response(),
+        Ok(Err(webhooks::WebhookGatewayError::UnknownEndpoint)) => {
+            StatusCode::NOT_FOUND.into_response()
+        }
+        _ => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+async fn issue_share(
+    State(s): State<GatewayHttp>,
+    headers: HeaderMap,
+    Json(input): Json<GuestShareCreateInput>,
+) -> Response {
+    if !authorized(&headers, &s.token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if s.host.inner.store.card(&input.thread_id).is_none() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    match s.shares.issue(input) {
+        Ok((token, record)) => {
+            Json(json!({"token": token.as_str(), "share": record})).into_response()
+        }
+        Err(_) => StatusCode::BAD_REQUEST.into_response(),
+    }
+}
+
+async fn revoke_share(
+    State(s): State<GatewayHttp>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if !authorized(&headers, &s.token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match s.shares.revoke(&id) {
+        Ok(record) => Json(record).into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn read_share(State(s): State<GatewayHttp>, Path(token): Path<String>) -> Response {
+    let Ok(verified) = s.shares.verify_token(&token) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let id = verified.thread_id.clone();
+    let Some(card) = s.host.inner.store.card(&id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(lines) = s.host.inner.store.read_after(&id, 0) else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let mut items = Vec::new();
+    for line in lines {
+        if let LogEvent::ItemCompleted(completed) = line.event {
+            let (role, text) = match completed.item.body {
+                TurnItemBody::UserMessage { text, .. } => ("user", text),
+                TurnItemBody::AssistantMessage { text, .. } => ("assistant", text),
+                _ => continue,
+            };
+            let created_at_ms = chrono::DateTime::parse_from_rfc3339(&line.at)
+                .map_or(0, |at| at.timestamp_millis().max(0) as u64);
+            items.push(share_links::RawShareMessage {
+                id: completed.item.id.to_string(),
+                role: role.into(),
+                text,
+                seq: line.seq,
+                created_at_ms,
+            });
+        }
+    }
+    Json(
+        s.shares
+            .render_redacted_view(&verified, &card.title, &items),
+    )
+    .into_response()
+}
 
 #[cfg(test)]
 mod tests;

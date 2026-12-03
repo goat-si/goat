@@ -128,6 +128,32 @@ const response = (request: Incoming, title = "Pull request 7", extra: Record<str
   throw new Error(`Unexpected request: ${request.query.slice(0, 60)}`);
 };
 
+test("GitHub list uses the admitted credential and retains the scope on an empty page", async () => {
+  const h = harness((request) => {
+    if (request.url === "https://api.github.com/user") return { body: { id: 123, login: "fixture-viewer" } };
+    if (request.query.includes("PullRequestSearch")) return { body: { data: { search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } };
+    if (request.query.includes("PullRequestList")) return { body: { data: { repository: { pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } } };
+    throw new Error("unexpected list request");
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const page = await adapter.listPullRequests!({ cwd: key.cwd, host: key.host, repository: key.repository, scopeId: "scope", state: "all", involvement: "all", limit: 20 }, credential("synthetic-list"), signal());
+    assert.equal(page.scopeId, "scope");
+    assert.deepEqual(page.items, []);
+    assert.ok(h.requests.every((request) => request.authorization === "Bearer synthetic-list"));
+  } finally { await h.runtime.dispose(); }
+});
+
+test("GitHub list distinguishes authentication and permission failures", async () => {
+  for (const [status, code] of [[401, "unauthenticated"], [403, "forbidden"]] as const) {
+    const h = harness(() => ({ status, body: { message: "synthetic failure" } }));
+    try {
+      const adapter = await makeGitHubAdapter(h.runtime);
+      await assert.rejects(adapter.listPullRequests!({ cwd: key.cwd, host: key.host, repository: key.repository, scopeId: "scope", state: "all", involvement: "all", limit: 20 }, credential("synthetic"), signal()), { code });
+    } finally { await h.runtime.dispose(); }
+  }
+});
+
 test("recorded GitHub bot comments and review pass through the activity driver", async () => {
   // Public storytold/deckcraft#2582 GraphQL responses, captured 2026-12-03. Only the
   // authenticated viewer login in the review-thread response was replaced for privacy.

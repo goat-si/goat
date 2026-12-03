@@ -5,7 +5,7 @@ import { effectiveThreadCwd } from "./threadCwd.ts";
 // pretends an engine ran: a demo run answers that no engine is connected.
 import type { StorageCleanupReport } from "./wire.ts";
 import { fakeWorktreeInventory, fakeRemoveWorktree } from "./fakeWorktreeInventory.ts";
-import type { ProjectCloneSnapshot, WorktreeInventory } from "@goat2/contracts-rs";
+import type { ProjectCloneSnapshot, WorktreeInventory, PullRequestSummary, CommandError } from "@goat2/contracts-rs";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { ATTACHMENT_UPLOAD_URL_TTL_MS, ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENT_FILE_MAX_BYTES, REPLAY_MAX_BYTES, isKnownTurnItem, type InheritedHistory, type InheritedHistoryCursor, type InheritedHistorySegment } from "@goat2/contracts-rs";
 import type { AgentCursorSnapshot, AttachmentUploadRequest, ChatAttachment, ClientAppearanceSettings, ComputerUsePermissions, EnvironmentThemeRecord, FleetSnapshot, ManagedSecretEntry, PhoneInvite, PhoneRow, Project, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
@@ -43,6 +43,7 @@ export interface FakeThread {
   assets?: Record<string, { mime: string; body: string }>;
 }
 export interface FakeWorld {
+  forgePullRequests?: { host: string; repository: string; items: PullRequestSummary[]; error?: CommandError };
   epoch: string;
   workspaceRestoreScene?: boolean;
   cleanupPreview?: { requiresConfirmation: boolean };
@@ -232,6 +233,8 @@ export function defaultFakeHostSettings(overrides?: Partial<HostSettings>): Host
   };
 }
 
+let nextFakeForgeScope = 0;
+
 export class FakeHost implements Transport {
   // Cursor tokens are opaque in the fake; a stable token is assigned to each complete lineage.
   private lineageTokens = new Map<string, string>();
@@ -291,6 +294,7 @@ export class FakeHost implements Transport {
       }
     }
   }
+  private readonly forgeScopes = new Map<string, string>();
   private restoredWorktrees = new Set<string>();
   private worktreeInventory: WorktreeInventory | null = null;
   private appearance: ClientAppearanceSettings = { themeMode: "system", customThemes: [] };
@@ -464,13 +468,15 @@ export class FakeHost implements Transport {
       pressure: { level: "ok", since, reasons: [], loadPerCore: null, eventLoopDelayMs: null },
       disk: this.diskUsageSceneLevel !== null ? { level: this.diskUsageSceneLevel, since, availableBytes: 20_000_000_000, totalBytes: 100_000_000_000 } : { level: "ok", since, availableBytes: 0, totalBytes: 0 },
       admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
+      ...(this.world.forgePullRequests ? { forge: true } : {}),
       ...(this.phonesServed ? { phones: { max: 8 } } : {}),
       ...(this.keepAwakeSupported ? { keepAwakeWhileAgentsWork: true } : {}),
       ...(this.computerUsePermissionsFixture !== null ? { computerUsePermissions: true } : {}),
       ...(this.computerUseAppsByThread !== null ? { computerUseApps: true } : {}),
       ...(this.desktopAppsListing !== null ? { desktopApps: true } : {}),
       ...(this.appearanceSyncSupported ? { appearanceSync: true } : {}),
-      ...(this.managedSecrets !== null ? { secrets: true } : {}) } as HostFrame);
+      ...(this.managedSecrets !== null ? { secrets: true } : {}),
+      remoteThreadContext: true } as HostFrame);
   }
   private managedSecrets: ManagedSecretEntry[] | null = null;
   private managedSecretSeq = 0;
@@ -1594,8 +1600,28 @@ export class FakeHost implements Transport {
       case "git_create_branch":
       case "git_checkout_branch":
       case "git_delete_branch":
+        return this.fail("not_available", "Forge and Git actions are not available in this demo.");
+      case "pull_request_list": {
+        const scene = this.world.forgePullRequests;
+        if (!scene) return this.fail("not_available", "Forge and Git actions are not available in this demo.");
+        if (scene.error) return { type: "command_result", ok: false, error: scene.error };
+        if (frame.cursor || frame.involvement !== "all") return this.fail("not_available", "This list filter is not available in this demo.");
+        const key = `${scene.host.toLowerCase()}/${scene.repository.toLowerCase()}`;
+        let scopeId = this.forgeScopes.get(key);
+        if (!scopeId) { scopeId = `fake:${(++nextFakeForgeScope).toString(16).padStart(8, "0")}`; this.forgeScopes.set(key, scopeId); }
+        const query = frame.query?.trim().toLowerCase() ?? "";
+        const matches = scene.items.filter((item) => (!query || item.title.toLowerCase().includes(query) || String(item.number).includes(query)) && (frame.state === "all" || item.state === frame.state));
+        return this.ok({ pullRequestList: { scopeId, host: scene.host, repository: scene.repository, items: matches.slice(0, frame.limit), truncated: matches.length > frame.limit, continues: false } });
+      }
+      case "pull_request_get": {
+        const scene = this.world.forgePullRequests;
+        if (!scene) return this.fail("not_available", "Forge and Git actions are not available in this demo.");
+        if (scene.error) return { type: "command_result", ok: false, error: scene.error };
+        const item = scene.items.find((pr) => pr.host === frame.pullRequest.host && pr.repository === frame.pullRequest.repository && pr.number === frame.pullRequest.number);
+        return item ? this.ok({ pullRequest: item }) : { type: "command_result", ok: false, error: { code: "not_found", reason: "not_found", message: "Pull request not found.", retryable: false } };
+      }
       case "forge_providers":
-      case "pull_request_get":
+      case "thread_pull_request":
         return this.fail("not_available", "Forge and Git actions are not available in this demo.");
       case "respond_worktree_cleanup_preview": {
         if (!this.cleanupServed) return this.fail("not_available", "storage cleanup is not available on this host yet");

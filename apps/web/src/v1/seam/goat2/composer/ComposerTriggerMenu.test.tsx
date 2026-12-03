@@ -80,6 +80,29 @@ const SAMPLE_PROVIDERS = [
   },
 ] as unknown as ServerProviderEntry[];
 
+it.each([
+  ["no_repository", "No repository origin found."],
+  ["authentication_required", "Sign in to search pull requests."],
+  ["forbidden", "You don't have access to these pull requests."],
+  ["not_available", "Pull request search is unavailable."],
+  ["rate_limited", "Pull request search is rate limited."],
+  ["payload_too_large", "Pull request list is too large. Narrow your search."],
+  ["transport", "Couldn't search pull requests."],
+])("shows the %s PR search state", async (reason, text) => {
+  vi.useFakeTimers();
+  const port = { listPullRequests: async () => { throw Object.assign(new Error("fixture"), { reason }); }, getPullRequest: vi.fn() };
+  function Harness() {
+    const source = useComposerTriggerSources({ trigger: { kind: "pull-request", query: "search", rangeStart: 0, rangeEnd: 7, pmFrom: 0, pmTo: 7, hasTrailingSpace: false }, cwd: "/repo", threadId: null, sideChatAvailable: false, canFork: false, pullRequestPort: port });
+    return createElement(ComposerTriggerMenu, { open: true, triggerKind: "pull-request", items: source.items, highlightedIndex: 0, isLoading: source.isLoading, emptyMessage: source.emptyMessage, errorText: source.errorText, onHighlightIndex: () => {}, onSelect: () => {}, onDismiss: () => {} });
+  }
+  try {
+    act(() => root.render(createElement(Harness)));
+    expect(document.body.textContent).toContain("Searching");
+    await act(async () => vi.advanceTimersByTimeAsync(180));
+    expect(document.body.textContent).toContain(text);
+  } finally { vi.useRealTimers(); }
+});
+
 const SAMPLE_CARDS = {
   "t-active": {
     id: "t-active",

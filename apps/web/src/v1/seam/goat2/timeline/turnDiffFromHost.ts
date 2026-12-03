@@ -16,9 +16,11 @@ export function turnDiffFromHost(summary: TurnDiffSummary, list: DiffList): Turn
   const files = list.files.map((file) => {
     const old = previous.get(file.path);
     const binary = file.binary === true || (file.binary === undefined && old?.binary === true);
+    const unknownZero = file.binary === undefined && file.additions === 0 && file.deletions === 0 &&
+      file.changeType !== "rename-pure" && (old?.additions === undefined || old.deletions === undefined);
     return binary
       ? { path: file.path, kind: file.changeType ?? "modified", binary: true, additions: undefined, deletions: undefined }
-      : { path: file.path, kind: file.changeType ?? "modified", additions: file.additions, deletions: file.deletions };
+      : { path: file.path, kind: file.changeType ?? "modified", additions: unknownZero ? undefined : file.additions, deletions: unknownZero ? undefined : file.deletions };
   });
   const complete = files.every((file) => !file.binary && file.additions !== undefined && file.deletions !== undefined);
   return { ...summary, files, filesTotal: { count: list.totals.count, additions: complete ? list.totals.additions : undefined, deletions: complete ? list.totals.deletions : undefined } };
@@ -63,8 +65,7 @@ function readDiff(client: HostClient, key: string, threadId: string, runId: stri
   while (entries.size > CACHE_LIMIT) entries.delete(entries.keys().next().value!);
   void promise.then((list) => {
     if (entries.get(key) !== entry) return;
-    if ((list.state === "ready" && list.scope === "turn" && list.runId === runId) ||
-        list.state === "not_repository" || list.state === "no_checkpoint" || list.state === "unavailable") {
+    if (list.state === "ready" && list.scope === "turn" && list.runId === runId) {
       entries.set(key, { list });
     } else entries.delete(key);
   }, () => { if (entries.get(key) === entry) entries.delete(key); });
@@ -83,10 +84,13 @@ export function useTurnDiffFromHost(turnSummary: TurnDiffSummary, threadId: stri
     },
   );
   const key = `${threadId}\0${turnSummary.runId}\0${epoch}\0${cwd ?? ""}`;
-  const [result, setResult] = useState<{ client: HostClient; key: string; list: DiffList } | null>(null);
+  const identity = `${threadId}\0${turnSummary.runId}\0${cwd ?? ""}`;
   const cached = client && threadId ? clientCache(client).get(key) : undefined;
+  const [result, setResult] = useState<{ client: HostClient; key: string; identity: string; list: DiffList } | null>(() =>
+    client && cached && "list" in cached ? { client, key, identity, list: cached.list } : null,
+  );
   const hostDiff = cached && "list" in cached ? cached.list :
-    result?.client === client && result.key === key ? result.list : null;
+    result?.client === client && (result.key === key || (result.identity === identity && result.list.state === "ready")) ? result.list : null;
   // ratchet-allow react-effect-hooks -- read this completed turn's authoritative file list and retry a pending checkpoint
   useEffect(() => {
     if (!client || !threadId || isGitRepo === false) return;
@@ -105,7 +109,7 @@ export function useTurnDiffFromHost(turnSummary: TurnDiffSummary, threadId: stri
         if (!live) return;
         if (retryAfterReconnect) { retryAfterReconnect = false; read(); return; }
         if (list.state === "waiting_for_checkpoint") timer = setTimeout(read, 2000);
-        else { settled = true; setResult({ client, key, list }); }
+        else { settled = true; setResult({ client, key, identity, list }); }
       }, (error: unknown) => {
         pending = false;
         if (live && retryAfterReconnect) { retryAfterReconnect = false; read(); }
@@ -126,6 +130,6 @@ export function useTurnDiffFromHost(turnSummary: TurnDiffSummary, threadId: stri
       connection = next;
     });
     return () => { live = false; unsubscribe(); if (timer) clearTimeout(timer); };
-  }, [client, threadId, turnSummary.runId, key, isGitRepo]);
+  }, [client, threadId, turnSummary.runId, key, identity, isGitRepo]);
   return hostDiff ? turnDiffFromHost(turnSummary, hostDiff) : turnSummary;
 }

@@ -6,6 +6,8 @@ import type {
   OpenCodexSyncResult,
 } from "../../../../host/fleetUpdateRpc.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { fleetUpdateProbe } from "../../../../host/fleetUpdateProbe.ts";
+import type { FleetUpdateCheckAnswer } from "../../../../host/fleetUpdateRpc.ts";
 import { useWebT } from "../../../../i18n/index.ts";
 import { RefreshCwIcon, XIcon } from "../../../components/solar";
 import { Button } from "../../../components/ui/button";
@@ -43,10 +45,6 @@ export interface UpdateEverythingDialogProps {
     snapshot: FleetUpdateCheckResult,
     counts: { readonly appAndServers: number; readonly runtimes: number; readonly total: number },
   ) => void;
-  /** Interval in ms for background polling while `checkingMore` is true (default 2500ms). */
-  readonly checkingMorePollMs?: number;
-  /** Optional maximum consecutive silent polls with `checkingMore: true` before stopping. */
-  readonly maxCheckingMorePolls?: number;
 }
 
 type OpenCodexSyncState =
@@ -56,8 +54,6 @@ type OpenCodexSyncState =
   | { readonly status: "failed"; readonly message: string };
 
 const TAB_ORDER: ReadonlyArray<FleetUpdateTab> = ["app_and_servers", "runtimes"];
-const DEFAULT_CHECKING_MORE_POLL_MS = 2_500;
-const DEFAULT_MAX_CHECKING_MORE_POLLS = Infinity;
 
 export function UpdateEverythingDialog({
   open,
@@ -65,8 +61,6 @@ export function UpdateEverythingDialog({
   initialTab,
   initialCheck = null,
   onSnapshotChange,
-  checkingMorePollMs = DEFAULT_CHECKING_MORE_POLL_MS,
-  maxCheckingMorePolls = DEFAULT_MAX_CHECKING_MORE_POLLS,
 }: UpdateEverythingDialogProps) {
   const client = useOptionalHostClient();
   const t = useWebT();
@@ -83,7 +77,6 @@ export function UpdateEverythingDialog({
   const [loadingCheck, setLoadingCheck] = useState<boolean>(false);
   const [checkError, setCheckError] = useState<string | null>(null);
   const [pollStopped, setPollStopped] = useState<boolean>(false);
-  const [pollTick, setPollTick] = useState<number>(0);
   const [unsupported, setUnsupported] = useState<boolean>(false);
   const [isApplying, setIsApplying] = useState<boolean>(false);
   const [applyError, setApplyError] = useState<string | null>(null);
@@ -94,7 +87,7 @@ export function UpdateEverythingDialog({
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const checkSeqRef = useRef<number>(0);
   const applyingRef = useRef<boolean>(false);
-  const consecutivePollsRef = useRef<number>(0);
+  const forcedCheckRef = useRef(false);
   const checkRef = useRef<FleetUpdateCheckResult | null>(check);
   const rowProgressRef = useRef<RowProgressMap>(rowProgress);
   const userPickedTabRef = useRef<boolean>(userPickedTab);
@@ -114,8 +107,8 @@ export function UpdateEverythingDialog({
   const runCheck = async (opts?: { readonly force?: boolean; readonly silent?: boolean; readonly hosts?: ReadonlyArray<string> }) => {
     if (!client) return;
     const seq = ++checkSeqRef.current;
+    if (opts?.force) forcedCheckRef.current = true;
     if (!opts?.silent) {
-      consecutivePollsRef.current = 0;
       setPollStopped(false);
       setLoadingCheck(true);
       setCheckError(null);
@@ -133,8 +126,13 @@ export function UpdateEverythingDialog({
         setRowProgress(cleaned);
       }
     }
-    const answer = await client.fleetUpdateCheck(opts?.force ? { force: true, ...(opts.hosts ? { hosts: opts.hosts } : {}) } : undefined);
+    const answer = await fleetUpdateProbe(client).request(opts?.force ? { force: true, ...(opts.hosts ? { hosts: opts.hosts } : {}) } : undefined);
     if (seq !== checkSeqRef.current) return;
+    forcedCheckRef.current = false;
+    applyAnswer(answer, opts);
+  };
+
+  const applyAnswer = (answer: FleetUpdateCheckAnswer, opts?: { readonly silent?: boolean; readonly hosts?: ReadonlyArray<string> }) => {
     setLoadingCheck(false);
 
     if (!answer.ok) {
@@ -175,47 +173,30 @@ export function UpdateEverythingDialog({
     if (!userPickedTabRef.current) {
       setActiveTab(resolveDefaultActiveTab(nextCheck, rowProgressRef.current));
     }
-    if (nextCheck.checkingMore) {
-      if (opts?.silent) {
-        consecutivePollsRef.current += 1;
-        if (consecutivePollsRef.current >= maxCheckingMorePolls) {
-          setPollStopped(true);
-        } else {
-          setPollTick((tick) => tick + 1);
-        }
-      } else {
-        setPollStopped(false);
-        setPollTick((tick) => tick + 1);
-      }
-    } else {
-      consecutivePollsRef.current = 0;
-      setPollStopped(false);
-    }
+    setPollStopped(client ? fleetUpdateProbe(client).getSnapshot().stopped : false);
     publishSnapshot(nextCheck, rowProgressRef.current);
   };
 
-  // ratchet-allow react-effect-hooks -- Synchronize fleet_update_check with host when modal opens
+  // ratchet-allow react-effect-hooks -- Synchronize the open dialog with the connection-scoped fleet probe.
   useEffect(() => {
     if (!open || !client) return;
-    let active = true;
-    void (async () => {
-      if (!active) return;
-      await runCheck({ silent: checkRef.current !== null });
-    })();
+    const probe = fleetUpdateProbe(client);
+    let last = probe.getSnapshot().answer;
+    const unsubscribe = probe.subscribe(() => {
+      const state = probe.getSnapshot();
+      setPollStopped(state.stopped);
+      if (state.answer && state.answer !== last) {
+        last = state.answer;
+        if (!forcedCheckRef.current) applyAnswer(state.answer, { silent: true });
+      }
+    });
+    void runCheck({ silent: checkRef.current !== null });
     return () => {
-      active = false;
+      unsubscribe();
       checkSeqRef.current += 1;
+      forcedCheckRef.current = false;
     };
   }, [open, client]);
-
-  // ratchet-allow react-effect-hooks -- Poll fleet_update_check while checkingMore is true so streaming host results appear live
-  useEffect(() => {
-    if (!open || !client || !check?.checkingMore || pollStopped || loadingCheck) return;
-    const timer = setTimeout(() => {
-      void runCheck({ silent: true });
-    }, checkingMorePollMs);
-    return () => clearTimeout(timer);
-  }, [open, client, check?.checkingMore, pollTick, pollStopped, checkingMorePollMs, loadingCheck]);
 
   const tabCounts = countFleetUpdateTabs(check, rowProgress);
   const selectedCount = countSelectedActionable(check, selectedIds, rowProgress);

@@ -316,7 +316,7 @@ pub fn parse_raw_numstat(output: &[u8]) -> Vec<DiffFileStat> {
             previous_path: file.previous_path,
             additions: file.additions,
             deletions: file.deletions,
-            binary: file.binary.then_some(true),
+            binary: Some(file.binary),
         })
         .collect()
 }
@@ -456,7 +456,7 @@ mod unit {
             ]
         );
         assert_eq!(files[0].previous_path.as_deref(), Some("a.txt"));
-        assert_eq!(files[0].binary, None);
+        assert_eq!(files[0].binary, Some(false));
         let binary = parse_raw_numstat(
             b":000000 100644 0000 aaaa A\0img.png\0-\t-\timg.png\x000\t0\tempty.txt\0",
         );
@@ -470,7 +470,7 @@ mod unit {
                 .find(|f| f.path == "empty.txt")
                 .unwrap()
                 .binary,
-            None
+            Some(false)
         );
     }
 }

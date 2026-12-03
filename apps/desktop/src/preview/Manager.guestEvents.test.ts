@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
 import type { PreviewNavStatus } from "./Manager.ts";
+import { FIRST_PAINT_CHANNEL, REQUEST_PAINT_CHANNEL } from "./GuestProtocol.ts";
 import { calls, flush, makeListenedWebContents, makeTestManager, makeTestPreviewWebContents } from "../test-fixtures/previewTestkit.ts";
 
 describe("PreviewManager guest events", () => {
@@ -70,7 +71,7 @@ describe("PreviewManager guest events", () => {
     await manager.createTab("tab_stall");
     await manager.registerWebview("tab_stall", 42);
     assert.equal(states.at(-1)?.unresponsive, false);
-    guest.listeners.get("did-start-loading")!();
+    guest.listeners.get("did-start-navigation")!({ isMainFrame: true, isSameDocument: false } as never);
     clock.advance(9_999);
     assert.equal(states.at(-1)?.slowLoading, false);
     clock.advance(1);
@@ -86,6 +87,71 @@ describe("PreviewManager guest events", () => {
     assert.equal(states.at(-1)?.slowLoading, false);
     await manager.destroy();
   });
+  it("clears canceled provisional navigation and ignores iframe-only loads", async () => {
+    const { manager, setFromId, clock } = makeTestManager();
+    const guest = makeListenedWebContents();
+    let loadingMain = false;
+    Object.assign(guest.webContents, { isLoadingMainFrame: () => loadingMain });
+    setFromId(() => guest.webContents);
+    const states: Array<{ slowLoading?: boolean; unresponsive?: boolean }> = [];
+    manager.subscribeStateChanges((_id, state) => states.push(state));
+    await manager.createTab("tab_canceled_paint");
+    await manager.registerWebview("tab_canceled_paint", 42);
+    const start = () => guest.listeners.get("did-start-navigation")!({ isMainFrame: true, isSameDocument: false } as never);
+    const fail = (main: boolean) => guest.listeners.get("did-fail-provisional-load")!(
+      {} as never, -3 as never, "ERR_ABORTED" as never, "https://example.com" as never, main as never,
+    );
+    start();
+    clock.advance(10_000);
+    assert.equal(states.at(-1)?.slowLoading, true);
+    fail(false);
+    assert.equal(states.at(-1)?.slowLoading, true);
+    fail(true);
+    assert.equal(states.at(-1)?.slowLoading, false);
+    guest.listeners.get("did-start-navigation")!({ isMainFrame: false, isSameDocument: false } as never);
+    guest.listeners.get("did-start-loading")!();
+    clock.advance(15_000);
+    assert.equal(states.at(-1)?.slowLoading, false);
+    assert.equal(states.at(-1)?.unresponsive, false);
+
+    // A canceled predecessor must not cancel a newer load that is already in progress.
+    start();
+    loadingMain = true;
+    fail(true);
+    clock.advance(10_000);
+    assert.equal(states.at(-1)?.slowLoading, true);
+    loadingMain = false;
+    guest.listeners.get("did-stop-loading")!();
+    assert.equal(states.at(-1)?.slowLoading, false);
+    clock.advance(15_000);
+    assert.equal(states.at(-1)?.slowLoading, false);
+    await manager.destroy();
+  });
+  it("clears an unpainted completed main frame and a crashed renderer", async () => {
+    const { manager, setFromId, clock } = makeTestManager();
+    const guest = makeListenedWebContents();
+    setFromId(() => guest.webContents);
+    const states: Array<{ slowLoading?: boolean }> = [];
+    manager.subscribeStateChanges((_id, state) => states.push(state));
+    await manager.createTab("tab_finished_paint");
+    await manager.registerWebview("tab_finished_paint", 42);
+    const start = () => guest.listeners.get("did-start-navigation")!({ isMainFrame: true, isSameDocument: false } as never);
+    start();
+    clock.advance(10_000);
+    assert.equal(states.at(-1)?.slowLoading, true);
+    guest.listeners.get("did-frame-finish-load")!({} as never, false as never);
+    assert.equal(states.at(-1)?.slowLoading, true);
+    guest.listeners.get("did-frame-finish-load")!({} as never, true as never);
+    assert.equal(states.at(-1)?.slowLoading, false);
+    start();
+    clock.advance(10_000);
+    assert.equal(states.at(-1)?.slowLoading, true);
+    guest.listeners.get("render-process-gone")!();
+    assert.equal(states.at(-1)?.slowLoading, false);
+    clock.advance(15_000);
+    assert.equal(states.at(-1)?.slowLoading, false);
+    await manager.destroy();
+  });
   it("arms the slow-load notice when loading began before guest registration", async () => {
     const { manager, setFromId, clock } = makeTestManager();
     const guest = makeListenedWebContents();
@@ -97,10 +163,97 @@ describe("PreviewManager guest events", () => {
     await manager.prepareWebview(guest.webContents as never);
     guest.listeners.get("did-start-loading")?.();
 
+    clock.advance(6_000);
     await manager.registerWebview("tab_initially_loading", 42);
+    clock.advance(3_999);
+    assert.equal(states.at(-1)?.slowLoading, false);
+    clock.advance(1);
+    assert.equal(states.at(-1)?.slowLoading, true);
+    assert.equal(states.at(-1)?.unresponsive, false);
+    await manager.destroy();
+  });
+  it("clears on paint even with a slow subresource, then tracks a new main-frame navigation", async () => {
+    const { manager, setFromId, clock } = makeTestManager();
+    const guest = makeListenedWebContents();
+    let url = "https://example.com/one";
+    Object.assign(guest.webContents, { getURL: () => url });
+    setFromId(() => guest.webContents);
+    const states: Array<{ slowLoading?: boolean; unresponsive?: boolean }> = [];
+    manager.subscribeStateChanges((_id, state) => states.push(state));
+    await manager.createTab("tab_paint");
+    await manager.prepareWebview(guest.webContents as never);
+    await manager.registerWebview("tab_paint", 42);
+    const start = () => guest.listeners.get("did-start-navigation")!({ isMainFrame: true, isSameDocument: false } as never);
+    const commit = () => guest.listeners.get("did-navigate")!({} as never, url as never);
+    const request = () => calls(guest.webContents.send).filter(([channel]) => channel === REQUEST_PAINT_CHANNEL).at(-1)![1] as number;
+    const paint = (token: number, senderFrame: unknown = guest.webContents.mainFrame) =>
+      guest.ipcListeners.get(FIRST_PAINT_CHANNEL)!({ senderFrame } as never, { name: "first-contentful-paint", request: token } as never);
+
+    start();
+    commit();
+    const firstRequest = request();
+    clock.advance(500);
+    paint(firstRequest);
+    // did-stop-loading is deliberately absent: a subresource is still loading.
+    clock.advance(15_000);
+    assert.equal(states.at(-1)?.slowLoading, false);
+    assert.equal(states.at(-1)?.unresponsive, false);
+
+    url = "https://example.com/two";
+    start();
+    commit();
+    const secondRequest = request();
+    paint(firstRequest); // A queued report from the previous document must not clear this load.
+    paint(secondRequest, {}); // Nor may a subframe report paint for the main frame.
     clock.advance(10_000);
     assert.equal(states.at(-1)?.slowLoading, true);
     assert.equal(states.at(-1)?.unresponsive, false);
+    paint(secondRequest);
+    assert.equal(states.at(-1)?.slowLoading, false);
+    start(); // Reloading the same URL is a new document, too.
+    commit();
+    const reloadRequest = request();
+    paint(secondRequest);
+    clock.advance(10_000);
+    assert.equal(states.at(-1)?.slowLoading, true);
+    paint(reloadRequest);
+    assert.equal(states.at(-1)?.slowLoading, false);
+    await manager.destroy();
+    assert.ok(calls(guest.webContents.ipc.off).some(([channel]) => channel === FIRST_PAINT_CHANNEL));
+  });
+  it("retains a paint received before registration and requests buffered paint", async () => {
+    const { manager, setFromId, clock } = makeTestManager();
+    const guest = makeListenedWebContents();
+    setFromId(() => guest.webContents);
+    const states: Array<{ slowLoading?: boolean }> = [];
+    manager.subscribeStateChanges((_id, state) => states.push(state));
+    await manager.createTab("tab_early_paint");
+    await manager.prepareWebview(guest.webContents as never);
+    guest.listeners.get("did-start-navigation")!({ isMainFrame: true, isSameDocument: false } as never);
+    guest.listeners.get("did-navigate")!({} as never, "https://example.com" as never);
+    const token = calls(guest.webContents.send).filter(([channel]) => channel === REQUEST_PAINT_CHANNEL).at(-1)![1];
+    guest.ipcListeners.get(FIRST_PAINT_CHANNEL)!({ senderFrame: guest.webContents.mainFrame } as never,
+      { name: "first-paint", request: token } as never);
+    await manager.registerWebview("tab_early_paint", 42);
+    clock.advance(15_000);
+    assert.equal(states.at(-1)?.slowLoading, false);
+    assert.ok(calls(guest.webContents.send).some(([channel]) => channel === REQUEST_PAINT_CHANNEL));
+    await manager.destroy();
+  });
+  it("cancels a pending paint watchdog when a guest is closed", async () => {
+    const { manager, setFromId, clock } = makeTestManager();
+    const guest = makeListenedWebContents();
+    setFromId(() => guest.webContents);
+    const states: Array<{ slowLoading?: boolean }> = [];
+    manager.subscribeStateChanges((_id, state) => states.push(state));
+    await manager.createTab("tab_cleanup_paint");
+    await manager.registerWebview("tab_cleanup_paint", 42);
+    guest.listeners.get("did-start-navigation")!({ isMainFrame: true, isSameDocument: false } as never);
+    await manager.closeTab("tab_cleanup_paint");
+    const count = states.length;
+    clock.advance(20_000);
+    assert.equal(states.length, count);
+    assert.ok(calls(guest.webContents.ipc.off).some(([channel]) => channel === FIRST_PAINT_CHANNEL));
     await manager.destroy();
   });
   // v1 :237.

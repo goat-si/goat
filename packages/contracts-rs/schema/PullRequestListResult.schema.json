@@ -1,0 +1,304 @@
+{
+  "$defs": {
+    "PullRequestActor": {
+      "description": "v1 `PullRequestActor`.",
+      "properties": {
+        "avatarUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "isBot": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "login": {
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "login"
+      ],
+      "type": "object"
+    },
+    "PullRequestChecksState": {
+      "anyOf": [
+        {
+          "enum": [
+            "passing",
+            "failing",
+            "pending"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestListCursor": {
+      "additionalProperties": false,
+      "properties": {
+        "delivered": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "resumeAfter": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        },
+        "scopeHash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "seenAt": {
+          "items": {
+            "format": "uint32",
+            "maximum": 4294967295,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
+        "updatedBefore": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "updatedBefore",
+        "delivered",
+        "scopeHash"
+      ],
+      "type": "object"
+    },
+    "PullRequestMergeability": {
+      "anyOf": [
+        {
+          "enum": [
+            "mergeable",
+            "conflicting",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestReviewDecision": {
+      "anyOf": [
+        {
+          "enum": [
+            "approved",
+            "changes-requested",
+            "review-required"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestState": {
+      "anyOf": [
+        {
+          "enum": [
+            "open",
+            "closed",
+            "merged"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestSummary": {
+      "description": "One pull request as the chip, tab header and list show it: v1 `ThreadPullRequestKey` + url +\n`ThreadPullRequestSnapshot`.",
+      "properties": {
+        "additions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestActor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "baseBranch": {
+          "type": "string"
+        },
+        "changedFiles": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "checksState": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestChecksState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "deletions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "headBranch": {
+          "type": "string"
+        },
+        "host": {
+          "description": "The forge host, e.g. `github.com`.",
+          "type": "string"
+        },
+        "isDraft": {
+          "type": "boolean"
+        },
+        "mergeability": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestMergeability"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "number": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "rebaseRequired": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "repository": {
+          "description": "`owner/name`.",
+          "type": "string"
+        },
+        "reviewDecision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestReviewDecision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/PullRequestState"
+        },
+        "syncedAt": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "repository",
+        "number",
+        "url",
+        "state",
+        "title",
+        "headBranch",
+        "baseBranch",
+        "isDraft",
+        "syncedAt"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "continues": {
+      "type": "boolean"
+    },
+    "host": {
+      "type": "string"
+    },
+    "items": {
+      "items": {
+        "$ref": "#/$defs/PullRequestSummary"
+      },
+      "type": "array"
+    },
+    "nextCursor": {
+      "$ref": "#/$defs/PullRequestListCursor"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "scopeId": {
+      "type": "string"
+    },
+    "truncated": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "scopeId",
+    "host",
+    "repository",
+    "items",
+    "truncated",
+    "continues"
+  ],
+  "title": "PullRequestListResult",
+  "type": "object"
+}

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useWebT } from "../../../../i18n/index.ts";
 import { ComposerVoiceButton, transcribeSpeechAudio } from "../../components/chat/ComposerVoiceButton.tsx";
 import { encodeMonoPcm16Wav, uint8ArrayToBase64 } from "../../../packages/contracts/src/voiceWav.ts";
 
@@ -12,6 +13,7 @@ type Phase = "idle" | "starting" | "listening" | "transcribing";
 const MAX_RECORDING_MS = 5 * 60 * 1000;
 
 export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: ComposerVoiceConfig) {
+  const t = useWebT();
   const [phase, setPhase] = useState<Phase>("idle");
   const [error, setError] = useState<string | null>(null);
   const generation = useRef(0);
@@ -79,7 +81,7 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
     setPhase("starting");
     try {
       if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
-        throw new Error("Microphone recording is not available in this browser.");
+        throw new Error(t("voice.unavailable"));
       }
       const captured = await navigator.mediaDevices.getUserMedia({ audio: true });
       if (generation.current !== current) {
@@ -96,7 +98,7 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
         generation.current++;
         release();
         setPhase("idle");
-        setError("Microphone recording failed. Please try again.");
+        setError(t("voice.recordFailed"));
       };
       active.onstop = () => {
         if (generation.current !== current) return;
@@ -109,21 +111,21 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
         void (async () => {
           let context: AudioContext | null = null;
           try {
-            if (!chunks.length) throw new Error("No audio was captured. Check your microphone and try again.");
+            if (!chunks.length) throw new Error(t("voice.noAudio"));
             const audio = await new Blob(chunks, { type: active.mimeType }).arrayBuffer();
             if (generation.current !== current) return;
             context = new AudioContext();
             const decoded = await context.decodeAudioData(audio);
             if (generation.current !== current) return;
             const length = Math.min(decoded.length, Math.floor(decoded.sampleRate * MAX_RECORDING_MS / 1000));
-            if (!length || !decoded.numberOfChannels) throw new Error("No audio was captured. Check your microphone and try again.");
+            if (!length || !decoded.numberOfChannels) throw new Error(t("voice.noAudio"));
             const mono = new Float32Array(length);
             for (let channel = 0; channel < decoded.numberOfChannels; channel++) {
               const samples = decoded.getChannelData(channel);
               for (let i = 0; i < length; i++) mono[i] = (mono[i] ?? 0) + (samples[i] ?? 0) / decoded.numberOfChannels;
             }
             const wav = encodeMonoPcm16Wav([mono], decoded.sampleRate);
-            if (!wav) throw new Error("No audio was captured. Check your microphone and try again.");
+            if (!wav) throw new Error(t("voice.noAudio"));
             const result = await transcribeSpeechAudio({
               // This JSON helper sends raw mono PCM16; the host's separate WAV form also exists.
               audioBase64: uint8ArrayToBase64(wav.bytes.subarray(44)),
@@ -134,12 +136,12 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
             if (!result.ok) throw new Error(result.message);
             if (disabledNow.current) return;
             if (result.text.trim()) transcript.current(result.text);
-            else throw new Error("No speech was recognized. Please try again.");
+            else throw new Error(t("voice.noSpeech"));
             setPhase("idle");
           } catch (cause) {
             if (generation.current !== current) return;
             setPhase("idle");
-            setError(cause instanceof Error ? cause.message : "Voice transcription failed.");
+            setError(cause instanceof Error ? cause.message : t("voice.transcriptionFailed"));
           } finally {
             if (context) void context.close();
           }
@@ -154,15 +156,15 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
       if (generation.current !== current) return;
       release();
       setPhase("idle");
-      setError(cause instanceof Error ? cause.message : "Could not start the microphone.");
+      setError(cause instanceof Error ? cause.message : t("voice.startFailed"));
     }
   };
 
   return <span data-composer-voice-control="" className="relative inline-flex items-center gap-1">
     {phase === "idle" ? <ComposerVoiceButton disabled={disabled ?? false} onClick={() => void start()} /> : <>
-      <span role="status" className="shrink-0 rounded-full bg-accent px-2 py-1 text-xs tabular-nums text-muted-foreground">{phase === "starting" ? "Preparing microphone…" : phase === "listening" ? "Listening…" : "Transcribing…"}</span>
-      <button type="button" aria-label="Cancel voice recording (Escape)" onClick={cancel} className="flex size-7 items-center justify-center rounded-full text-base text-muted-foreground hover:bg-accent">×</button>
-      {phase === "listening" ? <button type="button" aria-label="Confirm voice text" onClick={() => {
+      <span role="status" className="shrink-0 rounded-full bg-accent px-2 py-1 text-xs tabular-nums text-muted-foreground">{phase === "starting" ? t("voice.preparing") : phase === "listening" ? t("voice.listening") : t("voice.transcribing")}</span>
+      <button type="button" aria-label={t("voice.cancel")} onClick={cancel} className="flex size-7 items-center justify-center rounded-full text-base text-muted-foreground hover:bg-accent">×</button>
+      {phase === "listening" ? <button type="button" aria-label={t("voice.confirm")} onClick={() => {
         const active = recorder.current;
         if (active && active.state !== "inactive") {
           setPhase("transcribing");

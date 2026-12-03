@@ -139,6 +139,9 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
     await expect(row).toBeVisible();
     await row.click();
     const card = page.locator("[data-changed-files-card]");
+    await expect(card).toBeVisible({ timeout: 30_000 });
+    await expect(card).toHaveAttribute("data-changed-files-state", "collapsed");
+    await card.locator("[data-changed-files-header] button").first().click();
     await expect(card.locator('[data-changed-file-row="file2.txt"]')).toBeVisible({ timeout: 30_000 });
     const details = page.locator("[data-thread-details-panel]");
     if (!(await details.isVisible())) {

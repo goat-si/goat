@@ -1,14 +1,14 @@
 // GOAT 2 seam for v1 apps/web/src/components/ProviderUpdatesAction.tsx:
 // Triggers the GOAT 1 parity Fleet Update modal (`UpdateEverythingDialog`).
 // Fail-closed hidden across all entry points until the connected host confirms `fleet_update_check` support.
-import { useEffect, useState, useSyncExternalStore } from "react";
-import type { FleetUpdateCheckResult } from "../../../host/fleetUpdateRpc.ts";
+import { useState, useSyncExternalStore } from "react";
+import { fleetUpdateProbe, type FleetProbeSnapshot } from "../../../host/fleetUpdateProbe.ts";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
-import type { ConnectionState } from "../../../host/transport.ts";
 import { useWebT } from "../../../i18n/index.ts";
 import { SettingsRow } from "../../components/settings/settingsLayout";
 import { CircleArrowUpIcon } from "../../components/solar";
 import { Button } from "../../components/ui/button";
+import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "../../components/ui/tooltip";
 import { cn } from "../../lib/utils";
 import { UpdateEverythingDialog } from "../goat2/updates/UpdateEverythingDialog.tsx";
 import { countFleetUpdateMachines, type FleetUpdateTab } from "../goat2/updates/updateEverything.logic.ts";
@@ -27,8 +27,8 @@ export interface ProviderUpdatesActionProps {
 }
 
 const NOOP_SUBSCRIBE = () => () => {};
-const DISCONNECTED: ConnectionState = "closed";
-const CHECKING_MORE_POLL_MS = 2_500;
+const EMPTY: FleetProbeSnapshot = { answer: null, settled: null, checking: false, stopped: false, capability: "unknown", displayedCount: null };
+const getEmpty = () => EMPTY;
 
 export function ProviderUpdatesAction({
   variant = "button",
@@ -41,45 +41,17 @@ export function ProviderUpdatesAction({
   const client = useOptionalHostClient();
   const t = useWebT();
 
-  const connection = useSyncExternalStore(
-    client ? client.subscribe : NOOP_SUBSCRIBE,
-    client ? () => client.getSnapshot().connection : () => DISCONNECTED,
-    () => DISCONNECTED,
+  const probe = client ? fleetUpdateProbe(client) : null;
+  const shared = useSyncExternalStore(
+    probe ? (autoCheck ? (variant === "sidebar" ? probe.subscribeAuto : probe.subscribeView) : probe.subscribe) : NOOP_SUBSCRIBE,
+    probe ? probe.getSnapshot : getEmpty,
+    getEmpty,
   );
 
   const [open, setOpen] = useState<boolean>(defaultOpen);
-  const [snapshot, setSnapshot] = useState<FleetUpdateCheckResult | null>(null);
-  const [totalCount, setTotalCount] = useState<number | null>(null);
-  const [capability, setCapability] = useState<"unknown" | "supported" | "unsupported">("unknown");
-
-  // ratchet-allow react-effect-hooks -- Probe fleet_update_check when host connection opens to gate UI fail-closed and track live badge count
-  useEffect(() => {
-    if (!autoCheck || !client || connection !== "open" || open) return;
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const probe = async () => {
-      const answer = await client.fleetUpdateCheck();
-      if (cancelled) return;
-      if (!answer.ok) {
-        if (answer.unsupported) {
-          setCapability("unsupported");
-          setSnapshot(null);
-          setTotalCount(null);
-        }
-        return;
-      }
-      setCapability("supported");
-      setSnapshot(answer.value);
-      const count = countFleetUpdateMachines(answer.value, {});
-      if (count !== null) setTotalCount(count);
-      if (answer.value.checkingMore) timer = setTimeout(() => { void probe(); }, CHECKING_MORE_POLL_MS);
-    };
-    void probe();
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [autoCheck, client, connection, open]);
+  const snapshot = shared.answer?.ok ? shared.answer.value : shared.settled;
+  const totalCount = shared.displayedCount ?? countFleetUpdateMachines(shared.settled, {});
+  const capability = shared.capability;
 
   if (!client) {
     return null;
@@ -91,7 +63,7 @@ export function ProviderUpdatesAction({
     return null;
   }
 
-  if (variant === "sidebar" && totalCount === 0 && !open) {
+  if (variant === "sidebar" && (totalCount === null || totalCount === 0) && !open) {
     return null;
   }
 
@@ -102,7 +74,7 @@ export function ProviderUpdatesAction({
 
   const label =
     variant === "sidebar"
-      ? totalCount === null ? t("fleetUpdates.trigger.openModal") : t("fleetUpdates.trigger.updateCount", { count: totalCount })
+      ? t("fleetUpdates.trigger.availableCount", { count: totalCount ?? 0 })
       : variant === "machines"
         ? totalCount !== null && totalCount > 0
           ? t("fleetUpdates.trigger.machinesButtonCount", { count: totalCount })
@@ -117,11 +89,7 @@ export function ProviderUpdatesAction({
       onOpenChange={handleOpenChange}
       {...(initialTab !== undefined ? { initialTab } : {})}
       initialCheck={snapshot}
-      onSnapshotChange={(nextSnapshot, counts) => {
-        setCapability("supported");
-        setSnapshot(nextSnapshot);
-        setTotalCount(counts.total);
-      }}
+      onSnapshotChange={(_nextSnapshot, counts) => probe?.setDisplayedCount(counts.total)}
     />
   );
 
@@ -154,24 +122,19 @@ export function ProviderUpdatesAction({
   return (
     <>
       {variant === "sidebar" ? (
-        <div className={cn("px-2 pb-1.5", className)} data-fleet-update-sidebar-trigger="">
-          <Button
+        totalCount !== null && totalCount > 0 && <TooltipProvider delay={0}><Tooltip>
+          <TooltipTrigger render={<button
             type="button"
-            size="xs"
-            variant="outline"
-            className="w-full justify-between gap-2 text-xs font-medium"
+            aria-label={label}
+            className={cn("inline-flex items-center justify-center outline-hidden ring-ring transition-colors focus-visible:ring-2 focus-visible:ring-inset size-10 shrink-0 rounded-lg cursor-pointer bg-sidebar-control-surface text-sidebar-foreground hover:bg-accent gap-1 text-xs font-medium tabular-nums", className)}
             onClick={() => handleOpenChange(true)}
             data-fleet-update-trigger="sidebar"
-          >
-            <span className="inline-flex items-center gap-1.5">
-              <CircleArrowUpIcon className="size-3.5 text-update-foreground" aria-hidden />
-              <span>{label}</span>
-            </span>
-            {totalCount !== null && <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-update-surface px-1.5 py-0.25 text-[11px] font-medium tabular-nums text-update-foreground">
-              {totalCount}
-            </span>}
-          </Button>
-        </div>
+          />}>
+            <CircleArrowUpIcon className="size-4" aria-hidden />
+            <span aria-hidden="true">{totalCount}</span>
+          </TooltipTrigger>
+          <TooltipPopup side="right">{label}</TooltipPopup>
+        </Tooltip></TooltipProvider>
       ) : (
         <Button
           type="button"

@@ -147,7 +147,6 @@
       "type": "string"
     },
     "MemorySemanticStatus": {
-      "description": "Live status for local semantic search (`hotchpotch/bekko-embedding-v1-a8m`).",
       "properties": {
         "downloadPercent": {
           "format": "uint8",
@@ -173,6 +172,12 @@
           "minimum": 0,
           "type": "integer"
         },
+        "lastBuiltAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "modelId": {
           "type": "string"
         },
@@ -190,6 +195,16 @@
         },
         "state": {
           "$ref": "#/$defs/MemorySemanticState"
+        },
+        "vectorBuild": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemoryVectorBuildStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -360,6 +375,55 @@
       "required": [
         "tombstoneId",
         "totalDevices"
+      ],
+      "type": "object"
+    },
+    "MemoryVectorBuildStatus": {
+      "description": "Live status for local semantic search (`hotchpotch/bekko-embedding-v1-a8m`).",
+      "properties": {
+        "chunks": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "durationMs": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "items": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "outcome": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason",
+        "provider",
+        "items",
+        "chunks",
+        "outcome"
       ],
       "type": "object"
     }

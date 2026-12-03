@@ -163,6 +163,24 @@ function makeProps(overrides: Partial<MemoryConfigureTabProps> = {}): MemoryConf
 }
 
 describe("MemoryConfigureTab", () => {
+  it("shows the last successful build time in the status row, or unknown for old indexes", () => {
+    setWebLocaleForTest("en");
+    const detail = makeDetail();
+    const { container } = render(<MemoryConfigureTab {...makeProps({ detail })} />);
+    expect(container.querySelector("[data-memory-last-built]")?.textContent).toContain("Unknown");
+    const built = render(<MemoryConfigureTab {...makeProps({ detail: { ...detail, semantic: { ...detail.semantic, lastBuiltAt: new Date().toISOString() } } })} />);
+    expect(built.container.querySelector("[data-memory-last-built]")?.textContent).not.toContain("Unknown");
+  });
+  it("shows the host's vector build status and failure", () => {
+    setWebLocaleForTest("en");
+    const detail = makeDetail();
+    const { container } = render(<MemoryConfigureTab {...makeProps({
+      detail: { ...detail, semantic: { ...detail.semantic, vectorBuild: {
+        reason: "changed_files", provider: "bekko", outcome: "failed", items: 2, chunks: 7, durationMs: 12, error: "embedding failed",
+      } } },
+    })} />);
+    expect(container.querySelector("[data-memory-vector-build]")?.textContent).toContain("failed · files changed · bekko · 2 files · 7 sections · 12 ms · embedding failed");
+  });
   it("localizes the device table headings in Korean", () => {
     setWebLocaleForTest("ko");
     const { container } = render(<MemoryConfigureTab {...makeProps()} />);

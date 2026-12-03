@@ -4,7 +4,7 @@
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { useEffect, useId, useState, useSyncExternalStore } from "react";
 import type { EnvironmentId, ThreadId } from "@goat/contracts";
-import { isKnownTurnItem } from "@goat2/contracts-rs";
+import { isKnownTurnItem, type TurnItem } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import type { LogLine } from "../../../../host/wire.ts";
 import { useWebT, webT, type WebTranslationKey } from "../../../../i18n/index.ts";
@@ -36,6 +36,11 @@ export interface ComputerUseHistorySectionProps {
 
 const CUA_TOOL_PATTERN =
   /^(?:(?:mcp[-_]{1,2})?goat(?:__|[-_.:/ ]|\s*·\s*)|goat-\S+_)?(?:goat_)?(?:screen[._]run|preview[._].+)|^cua[-_]driver[.:/_]/iu;
+
+export function isComputerUseHistoryItem(item: TurnItem): boolean {
+  return isKnownTurnItem(item) && (item.type === "screen_cell" ||
+    (item.type === "dynamic_tool" && typeof item.toolName === "string" && CUA_TOOL_PATTERN.test(item.toolName)));
+}
 
 const NO_SUBSCRIBE = () => () => {};
 const EMPTY_LINES: ReadonlyArray<LogLine> = [];
@@ -92,7 +97,7 @@ export function extractComputerUseHistory(
     } else if (
       item.type === "dynamic_tool" &&
       typeof item.toolName === "string" &&
-      CUA_TOOL_PATTERN.test(item.toolName) &&
+      isComputerUseHistoryItem(item) &&
       !associated.has(item.id)
     ) {
       const start = item.startedAt ? Date.parse(item.startedAt) : Number.NaN;

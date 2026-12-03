@@ -1,6 +1,7 @@
 // Pure diagnostics derivation and strict allowlist redaction for Settings › Developer (#6D).
 // Built exclusively from safe scalars, enums, and aggregate counts — NEVER accepts or forwards
 // prompts, messages, credentials, auth tokens, emails, file paths, or raw error messages.
+import { readSendTrace, type SendTraceEvent } from "../../../host/sendTrace.ts";
 
 export type DeveloperConnectionStatus = "connected" | "connecting" | "disconnected" | "demo";
 export type DeveloperTransportState = "open" | "connecting" | "closed";
@@ -108,6 +109,7 @@ export interface RedactedDiagnosticSnapshot {
     readonly projectsAvailable: boolean;
   };
   readonly providers: DeveloperProviderSummary;
+  readonly sendTrace: readonly SendTraceEvent[];
   readonly telemetryScope: {
     readonly clientLive: true;
     readonly hostProcessTelemetry: "planned_p6_h";
@@ -356,6 +358,7 @@ export function buildRedactedDiagnosticSnapshot(
       projectsAvailable: Boolean(data.store.projectsAvailable),
     },
     providers,
+    sendTrace: readSendTrace(),
     telemetryScope: {
       clientLive: true,
       hostProcessTelemetry: "planned_p6_h",

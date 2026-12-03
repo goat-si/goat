@@ -208,10 +208,10 @@ describe("UpdateEverythingDialog", () => {
     const app = makeApp();
     const runtime = makeRuntime({ hostId: "local", hostName: "MacBook Pro" });
     const { transport } = await mountOpenDialog(makeCheck({ checkingMore: true, appAndServers: [app] }), {
-      checkingMorePollMs: 50, onSnapshotChange,
+      onSnapshotChange,
     });
     expect(onSnapshotChange).not.toHaveBeenCalled();
-    await act(async () => { await vi.advanceTimersByTimeAsync(60); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), makeCheck({ appAndServers: [app], runtimes: [runtime] })); });
     await flushMicrotasks();
     expect(onSnapshotChange).toHaveBeenLastCalledWith(expect.anything(), { appAndServers: 1, runtimes: 1, total: 1 });
@@ -293,7 +293,7 @@ describe("UpdateEverythingDialog", () => {
     vi.useFakeTimers();
     const { transport } = await mountOpenDialog(
       makeCheck({ checkingMore: true, appAndServers: [makeApp(), makeServer()], runtimes: [makeRuntime()] }),
-      { checkingMorePollMs: 50 },
+      {},
     );
     const dialog = getDialog();
 
@@ -304,7 +304,7 @@ describe("UpdateEverythingDialog", () => {
     act(() => { getRowCheckbox("server:studio-mac").click(); });
     expect(dialog.querySelector("[data-fleet-update-apply]")?.textContent).toBe("Update 2");
 
-    await act(async () => { await vi.advanceTimersByTimeAsync(60); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     expect(transport.framesOf("fleet_update_check")).toHaveLength(2);
 
     act(() => {
@@ -608,12 +608,12 @@ describe("UpdateEverythingDialog", () => {
     vi.useFakeTimers();
     const { transport } = await mountOpenDialog(
       makeCheck({ checkingMore: true, appAndServers: [makeApp()], runtimes: [makeRuntime()] }),
-      { checkingMorePollMs: 50 },
+      {},
     );
     const dialog = getDialog();
     expect(dialog.querySelector("[data-fleet-checking-more]")).not.toBeNull();
 
-    await act(async () => { await vi.advanceTimersByTimeAsync(60); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     expect(transport.framesOf("fleet_update_check")).toHaveLength(2);
     act(() => {
       transport.replyError(transport.lastReqId("fleet_update_check"), {
@@ -643,7 +643,7 @@ describe("UpdateEverythingDialog", () => {
       appAndServers: [makeApp()],
       timedOutHosts: ["slow-box"],
       errors: [{ host: "slow-box", error: "Slow Box did not answer in 30 s" }],
-    }), { checkingMorePollMs: 50 });
+    }), {});
     const dialog = getDialog();
     const timeout = dialog.querySelector('[data-fleet-timeout="slow-box"]');
     expect(timeout?.textContent).toContain("Slow Box did not answer in 30 s");
@@ -661,45 +661,19 @@ describe("UpdateEverythingDialog", () => {
     expect(dialog.querySelector('[data-fleet-row="slow-box:server"]')?.textContent).toContain("Slow Box");
   });
 
-  it("polls past repeated identical checkedAt and stops cleanly at maxCheckingMorePolls cap", async () => {
-    vi.useFakeTimers();
-    const sameSnapshot = makeCheck({ checkingMore: true, appAndServers: [makeApp()] });
-    const { transport } = await mountOpenDialog(sameSnapshot, {
-      checkingMorePollMs: 50,
-      maxCheckingMorePolls: 2,
-    });
-    const dialog = getDialog();
-    expect(dialog.querySelector("[data-fleet-checking-more]")).not.toBeNull();
-
-    // Poll 1 returns identical checkedAt -> polling continues
-    await act(async () => { await vi.advanceTimersByTimeAsync(60); });
-    expect(transport.framesOf("fleet_update_check")).toHaveLength(2);
-    act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), sameSnapshot); });
-    await flushMicrotasks();
-    expect(dialog.querySelector("[data-fleet-checking-more]")).not.toBeNull();
-
-    // Poll 2 hits maxCheckingMorePolls cap (2) -> stops cleanly
-    await act(async () => { await vi.advanceTimersByTimeAsync(60); });
-    expect(transport.framesOf("fleet_update_check")).toHaveLength(3);
-    act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), sameSnapshot); });
-    await flushMicrotasks();
-    expect(dialog.querySelector("[data-fleet-checking-more]")).toBeNull();
-
-    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
-    expect(transport.framesOf("fleet_update_check")).toHaveLength(3);
-  });
-
-  it("keeps polling by default while a large fleet is still checking", async () => {
+  it("stops after the three bounded checkingMore retries", async () => {
     vi.useFakeTimers();
     const snapshot = makeCheck({ checkingMore: true, appAndServers: [makeApp()] });
-    const { transport } = await mountOpenDialog(snapshot, { checkingMorePollMs: 50 });
-    for (let i = 0; i < 21; i += 1) {
-      await act(async () => { await vi.advanceTimersByTimeAsync(60); });
+    const { transport } = await mountOpenDialog(snapshot);
+    for (const delay of [5000, 15000, 60000]) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(delay); });
       act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), snapshot); });
       await flushMicrotasks();
     }
-    expect(transport.framesOf("fleet_update_check")).toHaveLength(22);
-    expect(getDialog().querySelector("[data-fleet-checking-more]")).not.toBeNull();
+    expect(transport.framesOf("fleet_update_check")).toHaveLength(4);
+    expect(getDialog().querySelector("[data-fleet-checking-more]")).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+    expect(transport.framesOf("fleet_update_check")).toHaveLength(4);
   });
 
   it("shows Still running + Check status without Retry on unknown_outcome and renders Skipped for ok skipped items", async () => {
@@ -755,38 +729,21 @@ describe("UpdateEverythingDialog", () => {
     expect(dialog.querySelector('[data-fleet-row="server:studio-mac"] [data-row-status="succeeded"]')?.textContent).toContain("Updated");
   });
 
-  it("ignores a stale fleet_update_check response resolving after a newer force check", async () => {
+  it("queues a force check behind an in-flight check", async () => {
     const { transport } = mountWithHost(
-      <UpdateEverythingDialog open={true} onOpenChange={vi.fn()} initialCheck={makeCheck({ checkedAt: "2026-12-02T11:00:00.000Z" })} />,
+      <UpdateEverythingDialog open={true} onOpenChange={vi.fn()} initialCheck={makeCheck()} />,
     );
     const dialog = getDialog();
-    const staleReqId = transport.reqIdAt("fleet_update_check", 0);
-
-    // Trigger a newer force: true check while the first silent check is still in flight
     act(() => { dialog.querySelector<HTMLButtonElement>('[data-fleet-empty="app_and_servers"] button')?.click(); });
+    expect(transport.framesOf("fleet_update_check")).toHaveLength(1);
+    act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), makeCheck({ appAndServers: [makeApp({ id: "app:stale" })] })); });
+    await flushMicrotasks();
     expect(transport.framesOf("fleet_update_check")).toHaveLength(2);
     expect(transport.framesOf("fleet_update_check")[1]?.["force"]).toBe(true);
-    const freshReqId = transport.reqIdAt("fleet_update_check", 1);
-
-    // Newer check resolves first
-    act(() => {
-      transport.replyOk(freshReqId, makeCheck({
-        checkedAt: "2026-12-02T12:05:00.000Z",
-        appAndServers: [makeServer({ id: "server:fresh", hostId: "fresh", hostName: "fresh-host" })],
-      }));
-    });
-    await flushMicrotasks();
-    expect(dialog.querySelector('[data-fleet-row="server:fresh"]')?.textContent).toContain("fresh-host");
-    expect(getTab("app_and_servers").querySelector("[data-fleet-tab-count]")?.textContent).toBe("1");
-
-    // Earlier stale check resolves afterwards and must be ignored
-    act(() => {
-      transport.replyOk(staleReqId, makeCheck({ appAndServers: [makeApp({ id: "app:stale", hostName: "Stale Mac" })] }));
-    });
-    await flushMicrotasks();
-    expect(dialog.querySelector('[data-fleet-row="server:fresh"]')?.textContent).toContain("fresh-host");
     expect(dialog.querySelector('[data-fleet-row="app:stale"]')).toBeNull();
-    expect(getTab("app_and_servers").querySelector("[data-fleet-tab-count]")?.textContent).toBe("1");
+    act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), makeCheck({ appAndServers: [makeServer()] })); });
+    await flushMicrotasks();
+    expect(dialog.querySelector('[data-fleet-row="server:studio-mac"]')).not.toBeNull();
   });
 
   it("closes cleanly on Escape keydown and Cancel button click", async () => {
@@ -840,22 +797,18 @@ describe("ProviderUpdatesAction trigger variants", () => {
     const trigger = () => container.querySelector<HTMLButtonElement>('[data-fleet-update-trigger="sidebar"]');
     act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), { checkedAt: "", checkingMore: true, appAndServers: [local], runtimes: [] }); });
     await flushMicrotasks();
-    expect(trigger()?.textContent).toBe("Check updates");
-    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    expect(trigger()).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), { checkedAt: "", checkingMore: false, appAndServers: [local], runtimes: [], timedOutHosts: ["remote"], errors: [{ host: "remote", error: "timeout" }] }); });
     await flushMicrotasks();
-    expect(trigger()?.textContent).toContain("Update 1");
+    expect(trigger()?.textContent).toBe("1");
     await act(async () => { trigger()?.click(); await Promise.resolve(); });
     act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), { checkedAt: "", checkingMore: false, appAndServers: [local, remote], runtimes: [] }); });
     await flushMicrotasks();
-    expect(trigger()?.textContent).toContain("Update 2");
+    expect(trigger()?.textContent).toBe("2");
     act(() => { document.querySelector<HTMLButtonElement>("[data-fleet-update-close]")?.click(); });
     await flushMicrotasks();
-    const duplicateAddress = { ...remote, id: "peer:remote:server" };
-    const runtime = { id: "ssh:remote:codex", host: "remote", machineLabel: "Remote", runtime: "codex", kind: "provider_cli", openCodexRole: null, currentVersion: "1", availableVersion: "2", updateAvailable: true, selectable: true };
-    act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), { checkedAt: "", checkingMore: false, appAndServers: [local, remote, duplicateAddress], runtimes: [runtime] }); });
-    await flushMicrotasks();
-    expect(trigger()?.textContent).toContain("Update 3");
+    expect(transport.framesOf("fleet_update_check")).toHaveLength(3);
   });
   it("waits for the initial fleet round and counts distinct actionable machines", async () => {
     vi.useFakeTimers();
@@ -864,10 +817,9 @@ describe("ProviderUpdatesAction trigger variants", () => {
     act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), partial); });
     await flushMicrotasks();
     const trigger = () => container.querySelector<HTMLButtonElement>('[data-fleet-update-trigger="sidebar"]');
-    expect(trigger()?.textContent).toContain("Check updates");
-    expect(trigger()?.textContent).not.toMatch(/\d/);
+    expect(trigger()).toBeNull();
 
-    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     expect(transport.framesOf("fleet_update_check")).toHaveLength(2);
     const settled = makeCheck({
       appAndServers: [makeApp(), makeServer(), makePrepare()],
@@ -875,7 +827,7 @@ describe("ProviderUpdatesAction trigger variants", () => {
     });
     act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), settled); });
     await flushMicrotasks();
-    expect(trigger()?.textContent).toContain("Update 2");
+    expect(trigger()?.textContent).toBe("2");
   });
 
   it("fails closed across all entry points before confirmation and when unsupported, then renders on ok check", async () => {
@@ -904,7 +856,7 @@ describe("ProviderUpdatesAction trigger variants", () => {
       { variant: "button" as const, snapshot: makeCheck(), text: "Check updates" },
       { variant: "machines" as const, snapshot: makeCheck(), text: "Updates" },
       { variant: "settingsRow" as const, snapshot: makeCheck(), text: "Check updates" },
-      { variant: "sidebar" as const, snapshot: makeFullSnapshot(), text: "Update 3" },
+      { variant: "sidebar" as const, snapshot: makeFullSnapshot(), text: "3" },
     ];
     for (const entry of cases) {
       const mounted = mountWithHost(<ProviderUpdatesAction variant={entry.variant} />);
@@ -936,46 +888,60 @@ describe("ProviderUpdatesAction trigger variants", () => {
 
     const pill = container.querySelector<HTMLButtonElement>('[data-fleet-update-trigger="sidebar"]');
     expect(pill).not.toBeNull();
-    expect(pill?.textContent).toContain("Update 3");
+    expect(pill?.textContent).toBe("3");
+    expect(pill?.getAttribute("aria-label")).toBe("Updates available: 3");
 
     await act(async () => { pill?.click(); await Promise.resolve(); });
     expect(document.querySelector("[data-fleet-update-dialog]")).not.toBeNull();
   });
 
-  it("retains the settled count through partial and failed refreshes, and stops on refusal", async () => {
+  it("retains the settled count through a partial refresh", async () => {
     vi.useFakeTimers();
     const { transport, container } = mountWithHost(<ProviderUpdatesAction variant="sidebar" />);
     act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), makeCheck({ appAndServers: [makeApp()] })); });
     await flushMicrotasks();
     const trigger = () => container.querySelector<HTMLButtonElement>('[data-fleet-update-trigger="sidebar"]');
-    expect(trigger()?.textContent).toContain("Update 1");
+    expect(trigger()?.textContent).toBe("1");
     await act(async () => { trigger()?.click(); await Promise.resolve(); });
     act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), makeCheck({ checkingMore: true })); });
     await flushMicrotasks();
-    expect(trigger()?.textContent).toContain("Update 1");
-    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    expect(trigger()?.textContent).toBe("1");
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), makeCheck({ appAndServers: [makeApp()], timedOutHosts: ["remote"] })); });
     await flushMicrotasks();
-    expect(trigger()?.textContent).toContain("Update 1");
+    expect(trigger()?.textContent).toBe("1");
     act(() => { document.querySelector<HTMLButtonElement>("[data-fleet-update-close]")?.click(); });
     await flushMicrotasks();
-    expect(transport.framesOf("fleet_update_check")).toHaveLength(4);
-    act(() => { transport.replyError(transport.lastReqId("fleet_update_check"), { code: "not_available", reason: "unsupported", message: "Not supported.", retryable: false }); });
-    await flushMicrotasks();
-    expect(trigger()).toBeNull();
+    expect(transport.framesOf("fleet_update_check")).toHaveLength(3);
+    expect(trigger()?.textContent).toBe("1");
     const requests = transport.framesOf("fleet_update_check").length;
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     expect(transport.framesOf("fleet_update_check")).toHaveLength(requests);
   });
 
-  it("cancels partial-round polling on unmount", async () => {
+  it("shares one check across five rail remounts and an open dialog", async () => {
     vi.useFakeTimers();
-    const { transport } = mountWithHost(<ProviderUpdatesAction variant="sidebar" />);
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryOutbox(), cache: null, demo: null });
+    transport.open();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    cleanups.push(() => client.close());
+    cleanups.push(() => { act(() => root.unmount()); container.remove(); });
+    const render = (show: boolean, dialog = false) => act(() => root.render(
+      <V1I18n><HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+        {show && <ProviderUpdatesAction variant="sidebar" />}
+        {dialog && <UpdateEverythingDialog open={true} onOpenChange={vi.fn()} />}
+      </HostProvider></V1I18n>,
+    ));
+    for (let i = 0; i < 5; i++) { render(true); render(false); }
+    render(true, true);
+    expect(transport.framesOf("fleet_update_check")).toHaveLength(1);
     act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), makeCheck({ checkingMore: true })); });
     await flushMicrotasks();
-    resetMountedRoots();
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-    expect(transport.framesOf("fleet_update_check")).toHaveLength(1);
+    expect(transport.framesOf("fleet_update_check")).toHaveLength(2);
   });
 
   it("keeps the first incomplete round neutral after a host error or failed poll", async () => {
@@ -983,13 +949,13 @@ describe("ProviderUpdatesAction trigger variants", () => {
     const { transport, container } = mountWithHost(<ProviderUpdatesAction variant="sidebar" />);
     act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), makeCheck({ checkingMore: true, appAndServers: [makeApp()] })); });
     await flushMicrotasks();
-    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), makeCheck({ checkingMore: true, errors: [{ host: "remote", error: "unreachable" }] })); });
     await flushMicrotasks();
-    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
     act(() => { transport.replyError(transport.lastReqId("fleet_update_check"), { code: "internal", reason: "failed", message: "Failed", retryable: true }); });
     await flushMicrotasks();
-    expect(container.querySelector('[data-fleet-update-trigger="sidebar"]')?.textContent).toBe("Check updates");
+    expect(container.querySelector('[data-fleet-update-trigger="sidebar"]')).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     expect(transport.framesOf("fleet_update_check")).toHaveLength(3);
   });

@@ -169,6 +169,10 @@ fn configure_tokenizer(tokenizer_path: &Path) -> Result<(Tokenizer, u32, u32), M
 }
 
 impl BekkoInferenceBackend for OrtBekkoInferenceBackend {
+    fn execution_provider(&self) -> Option<&str> {
+        Some("CPU")
+    }
+
     fn load(&self, model_path: &Path, tokenizer_path: &Path) -> Result<u64, MemoryError> {
         let model_len = validate_regular_non_symlink(model_path)?;
         let tokenizer_len = validate_regular_non_symlink(tokenizer_path)?;

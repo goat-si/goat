@@ -124,6 +124,29 @@ describe("MacPasskeyExecutor & env helpers", () => {
     assert.equal(await new MacPasskeyExecutor({ platform: "linux" }).probe(), false);
   });
 
+  it("fails closed before probing and enforces partial and unavailable capabilities", async () => {
+    const dir = makeTempDir();
+    const helper = join(dir, "capabilities.mjs");
+    const marker = join(dir, "ceremony");
+    const writeHelper = (assertion: boolean, registration: boolean) => writeFileSync(helper,
+      `#!${process.execPath}\nimport { writeFileSync } from "node:fs";\nif (process.argv[2] === "--probe") { console.log(JSON.stringify({status:"ok",version:1,helper:"goat2-passkey-helper",platform:"mac_os",supportsAssertion:${assertion},supportsRegistration:${registration},requiresUserPresence:true,unavailableReason:"<b>Denied</b>"})); } else { writeFileSync(${JSON.stringify(marker)}, "spawned"); }\n`, {mode: 0o755});
+    writeHelper(false, false);
+    const executor = new MacPasskeyExecutor({ platform: "darwin", env: { GOAT2_PASSKEY_HELPER: helper } });
+    assert.equal(executor.status().available, false);
+    assert.match(executor.status().unavailableReason ?? "", /not been probed/);
+    await assert.rejects(() => executor.execute(SAMPLE_REQUEST, new AbortController().signal),
+      (error: unknown) => error instanceof PasskeyBridgeError && error.code === "bridge_unavailable" && error.detail === "Denied");
+    assert.equal(existsSync(marker), false);
+    writeHelper(true, false);
+    assert.equal(await executor.probe(), true);
+    assert.equal(executor.status().supportsAssertion, true);
+    assert.equal(executor.status().supportsRegistration, false);
+    const registration = { ...SAMPLE_REQUEST, operation: "register" } as unknown as MacPasskeyBridgeRequest;
+    await assert.rejects(() => executor.execute(registration, new AbortController().signal),
+      (error: unknown) => error instanceof PasskeyBridgeError && error.code === "bridge_unavailable");
+    assert.equal(existsSync(marker), false);
+  });
+
   it("executes a configured helper without shell interpolation, strips bridge token from helper env, and validates output", async () => {
     const dir = makeTempDir();
     const helperPath = join(dir, "helper.mjs");
@@ -136,6 +159,7 @@ describe("MacPasskeyExecutor & env helpers", () => {
       helperPath,
       [
         `#!${process.execPath}`,
+        `if (process.argv[2] === "--probe") { console.log(JSON.stringify({status:"ok",version:1,helper:"goat2-passkey-helper",platform:"mac_os",supportsAssertion:true,supportsRegistration:true,requiresUserPresence:true})); process.exit(0); }`,
         `let data = "";`,
         `process.stdin.setEncoding("utf8");`,
         `process.stdin.on("data", (chunk) => { data += chunk; });`,
@@ -179,7 +203,7 @@ describe("MacPasskeyExecutor & env helpers", () => {
         GOAT2_PASSKEY_BRIDGE_TOKEN: "must-not-leak-to-helper",
       },
     });
-    assert.equal(executor.status().available, true);
+    assert.equal(executor.status().available, false);
 
     const ok = await executor.execute(SAMPLE_REQUEST, new AbortController().signal);
     assert.equal(ok.operation, "assertion");
@@ -232,6 +256,7 @@ describe("MacPasskeyExecutor & env helpers", () => {
       helperPath,
       [
         `#!${process.execPath}`,
+        `if (process.argv[2] === "--probe") { console.log(JSON.stringify({status:"ok",version:1,helper:"goat2-passkey-helper",platform:"mac_os",supportsAssertion:true,supportsRegistration:true,requiresUserPresence:true})); process.exit(0); }`,
         `import { writeFileSync } from "node:fs";`,
         `process.on("SIGTERM", () => { /* intentionally ignore SIGTERM */ });`,
         `process.stdin.resume();`,
@@ -298,6 +323,7 @@ describe("MacPasskeyExecutor & env helpers", () => {
       helperPath,
       [
         `#!${process.execPath}`,
+        `if (process.argv[2] === "--probe") { console.log(JSON.stringify({status:"ok",version:1,helper:"goat2-passkey-helper",platform:"mac_os",supportsAssertion:true,supportsRegistration:true,requiresUserPresence:true})); process.exit(0); }`,
         `process.stdin.resume();`,
         `process.stdin.on("end", () => {`,
         `  process.stdout.write(JSON.stringify({`,

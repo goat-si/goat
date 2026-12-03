@@ -1,4 +1,4 @@
-import type { PullRequestActor, PullRequestSummary } from "@goat2/contracts-rs";
+import type { PullRequestActor, PullRequestSummary, PullRequestListCursor, PullRequestListResult, PullRequestListState, PullRequestInvolvement } from "@goat2/contracts-rs";
 import { AsyncLocalStorage } from "node:async_hooks";
 
 export const PROTOCOL_VERSION = 1;
@@ -145,6 +145,18 @@ export interface PullRequestKey {
   readonly number: number;
 }
 
+export interface PullRequestListKey {
+  readonly cwd: string;
+  readonly host: string;
+  readonly repository: string;
+  readonly scopeId: string;
+  readonly query?: string;
+  readonly state: PullRequestListState;
+  readonly involvement: PullRequestInvolvement;
+  readonly limit: number;
+  readonly cursor?: PullRequestListCursor;
+}
+
 /** One admitted identity and its exact value. The value is non-enumerable at runtime. */
 export interface CredentialSnapshot {
   readonly provider: string;
@@ -259,6 +271,7 @@ export interface ForgeDriver {
   dispose?(): Promise<void>;
   // The context is per call, never captured in a driver or shared global state.
   getPullRequest(key: PullRequestKey, signal: AbortSignal, context: ForgeRequestContext): Promise<PullRequestSummary>;
+  listPullRequests?(key: PullRequestListKey, signal: AbortSignal, context: ForgeRequestContext): Promise<PullRequestListResult>;
   // Optional for existing injected WP1 drivers; absent operations return unavailable.
   getPullRequestDetail?(key: PullRequestKey, signal: AbortSignal, context: ForgeRequestContext): Promise<PullRequestDetail>;
   getPullRequestActivity?(key: PullRequestKey, signal: AbortSignal, context: ForgeRequestContext): Promise<PullRequestActivity>;
@@ -266,11 +279,13 @@ export interface ForgeDriver {
 }
 
 export type ErrorCode = "bad_request" | "unavailable" | "not_found" | "transport" | "cancelled" | "busy" |
-  "payload_too_large" | "origin_viewer_unavailable" | "rate_limited";
+  "payload_too_large" | "origin_viewer_unavailable" | "rate_limited" | "unauthenticated" | "forbidden";
 
 const MESSAGES: Record<ErrorCode, string> = {
   bad_request: "Invalid request",
   unavailable: "Forge driver unavailable",
+  unauthenticated: "Authentication required",
+  forbidden: "Forge access forbidden",
   not_found: "Pull request not found",
   transport: "Forge request failed",
   cancelled: "Forge request cancelled",

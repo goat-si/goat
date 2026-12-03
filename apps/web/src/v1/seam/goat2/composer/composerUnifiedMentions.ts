@@ -2,12 +2,14 @@
 // Skills + Computer Use Apps/Windows + Open Browser Tabs + Workspace Files + Threads + Models.
 import type {
   GlobalSkillEntry,
+  MachineRef,
   ServerProviderEntry,
   ServerProviderModel,
   ThreadCard,
 } from "@goat2/contracts-rs";
 import { threadKeyParts } from "../../../../host/threadIdentity.ts";
 import type { PaletteThreadSearchMatch } from "../palette/search.ts";
+import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
 import type {
   ComposerSkillEntry,
   ComputerUseTargets,
@@ -84,6 +86,7 @@ export interface UnifiedThreadItem {
   readonly category: "Threads" | "Recent";
   readonly threadId: string;
   readonly host?: string | undefined;
+  readonly machine?: MachineRef | undefined;
   readonly title: string;
   readonly label: string;
   readonly description: string;
@@ -493,13 +496,14 @@ export function buildUnifiedAtMentionItems(
       if (card.archivedAt) continue;
       if (card.sideChatOf) continue;
       const title = card.title?.trim() || card.id;
-      const cwdBase = card.engine?.cwd ? basenameForChipPath(card.engine.cwd) : "";
+      const cardCwd = effectiveThreadCwd(card);
+      const cwdBase = cardCwd ? basenameForChipPath(cardCwd) : "";
       const threadItem: UnifiedThreadItem = {
         id: card.machine ? `thread:${card.machine.nodeId}:${card.id}` : `thread:${card.id}`,
         kind: "thread",
         category: "Threads",
         threadId: card.id,
-        ...(card.machine ? { host: card.machine.nodeId } : {}),
+        ...(card.machine ? { host: card.machine.nodeId, machine: card.machine } : {}),
         title,
         label: title,
         description: card.machine ? `Thread · ${card.machine.name.trim() || card.machine.nodeId}` : cwdBase || "Thread",
@@ -507,7 +511,7 @@ export function buildUnifiedAtMentionItems(
       const updatedMs = card.updatedAt ? Date.parse(card.updatedAt) : NaN;
       const inCurrentProject = Boolean(
         (activeProjectId && card.projectId === activeProjectId) ||
-          (input.cwd && card.engine?.cwd === input.cwd),
+          (input.cwd && (cardCwd === input.cwd || card.workspace?.root === input.cwd)),
       );
       candidates.push({
         id: threadItem.id,
@@ -530,10 +534,13 @@ export function buildUnifiedAtMentionItems(
     if (seenThreads.has(key) || (match.threadId === activeRawThreadId && match.host === activeHost) || match.archived || match.kind === "bot" || match.kind === "worker" || match.sideChat === true || match.source !== "title") continue;
     seenThreads.add(key);
     const title = match.title.trim() || match.threadId;
+    const hostLabel = match.host ? match.hostName?.trim() || machineNameByHost.get(match.host) || match.host : undefined;
     const threadItem: UnifiedThreadItem = {
       id: match.host ? `thread:${match.host}:${match.threadId}` : `thread:${match.threadId}`, kind: "thread", category: "Threads",
-      threadId: match.threadId, ...(match.host ? { host: match.host } : {}), title, label: title,
-      description: match.host ? `Thread · ${match.hostName?.trim() || machineNameByHost.get(match.host) || match.host}` : "Thread",
+      threadId: match.threadId,
+      ...(match.host ? { host: match.host, machine: { nodeId: match.host, name: hostLabel || match.host } } : {}),
+      title, label: title,
+      description: hostLabel ? `Thread · ${hostLabel}` : "Thread",
     };
     const updatedMs = Date.parse(match.updatedAt);
     const activeProjectId = input.threadId ? input.cards?.[input.threadId]?.projectId : null;

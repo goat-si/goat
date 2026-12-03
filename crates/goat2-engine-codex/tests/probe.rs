@@ -640,7 +640,7 @@ fn script(name: &str, body: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("goat2-probe-bin-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("codex");
-    test_script::write_script(&path, &body);
+    test_script::write_script(&path, body);
     path
 }
 

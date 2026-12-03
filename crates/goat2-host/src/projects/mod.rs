@@ -16,6 +16,8 @@
 
 pub mod auto_pull;
 pub mod clone;
+pub(crate) mod clone_cleanup;
+pub mod clone_policy;
 pub mod clone_tracker;
 pub mod commands;
 pub mod frames;
@@ -44,6 +46,8 @@ pub use service::{
     infer_project_title_from_path,
 };
 
+#[cfg(test)]
+mod clone_policy_tests;
 #[cfg(test)]
 mod clone_race_tests;
 #[cfg(test)]

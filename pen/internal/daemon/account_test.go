@@ -912,3 +912,77 @@ func TestSetLockOnNewlyFoundedMeshWritesExplicitRecordAndSecondCallIsNoOp(t *tes
 		t.Fatalf("second lock on wrote extra record(s): count=%d, want %d", got, afterFirst)
 	}
 }
+
+func TestUnbindClearsLocalAccountAndPersistsAcrossRestart(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	a := founder(t, ctx, rs, "unbind-test", nil)
+	f := loginFake(t)
+	bindTo(t, a, f, f.Key())
+	a.d.SetLocalAccountState(&LocalAccountState{AccountID: testSub, EntitlementRaw: []byte("test-token")})
+	for i := 0; i < 2; i++ {
+		var reply map[string]any
+		if err := Call(a.st, Request{Op: "account-unbind"}, &reply); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if a.d.entitlementToken() != "" {
+		t.Fatal("entitlement still cached")
+	}
+	for _, name := range []string{accountStateFile, entitlementTokenFile} {
+		if _, err := os.Stat(a.st.Path(name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s remains: %v", name, err)
+		}
+	}
+	restarted, err := New(Options{Store: a.st, HostKeyGlob: "none", KnownHosts: "none", ZeroRelayAnonymous: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restarted.entitlementToken() != "" || restarted.allowRelayUplinks() {
+		t.Fatal("restart restored entitlement or allowed relay")
+	}
+}
+
+func TestReplicatedUnbindClearsTokenBeforeRestart(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	a := founder(t, ctx, rs, "founder", nil)
+	b := joiner(t, ctx, rs, a.invite(t, time.Minute), "replica")
+	f := loginFake(t)
+	bindTo(t, a, f, f.Key())
+	if _, err := b.d.mesh().Merge(a.d.mesh().Records()); err != nil {
+		t.Fatal(err)
+	}
+	b.d.viewChanged()
+	if b.d.view().Account == nil {
+		t.Fatal("binding did not replicate")
+	}
+	b.d.opt.ZeroRelayAnonymous = true
+	b.d.SetLocalAccountState(&LocalAccountState{AccountID: testSub, EntitlementRaw: []byte("test-token")})
+	if _, err := a.d.mesh().Append(a.id, mesh.TypeAccount, time.Now().UnixMilli(), mesh.Fields{Bind: nil}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.d.mesh().Merge(a.d.mesh().Records()); err != nil {
+		t.Fatal(err)
+	}
+	b.d.viewChanged()
+	if b.d.entitlementToken() != "" || b.d.allowRelayUplinks() {
+		t.Fatal("replicated unbind retained relay entitlement")
+	}
+	for _, name := range []string{accountStateFile, entitlementTokenFile} {
+		if _, err := os.Stat(b.st.Path(name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s remains: %v", name, err)
+		}
+	}
+	restarted, err := New(Options{Store: b.st, HostKeyGlob: "none", KnownHosts: "none", ZeroRelayAnonymous: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restarted.entitlementToken() != "" || restarted.allowRelayUplinks() {
+		t.Fatal("restart restored entitlement")
+	}
+}

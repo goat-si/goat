@@ -16,6 +16,7 @@ export interface TurnDiffTreeDirectoryNode {
 export interface TurnDiffTreeFileNode {
   kind: "file";
   binary?: boolean;
+  changeKind?: string;
   name: string;
   path: string;
   stat: TurnDiffStat | null;
@@ -132,6 +133,7 @@ export function buildTurnDiffTree(files: ReadonlyArray<TurnDiffFileChange>): Tur
     currentDirectory.files.push({
       kind: "file",
       ...(file.binary ? { binary: true } : {}),
+      ...(file.kind ? { changeKind: file.kind } : {}),
       name: fileName,
       path: filePath,
       stat,

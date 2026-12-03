@@ -19,6 +19,10 @@ SEAM = os.path.join(OUT, "seam")
 INVENTORY = os.path.join(ROOT, "docs/v1-lift-inventory.md")
 WEB = os.path.join(ROOT, "apps/web")
 BASE_UI = os.path.join(WEB, "node_modules/@base-ui/react")
+# Portal exports in @base-ui/react 1.9.0, from its published index.parts.d.mts files.
+# Keep this pinned to the lockfile so a dependency update cannot silently skip detection.
+BASE_UI_PORTAL_VERSION = "1.9.0"
+BASE_UI_PORTAL_PARTS = frozenset({"alert-dialog", "autocomplete", "combobox", "context-menu", "dialog", "drawer", "menu", "navigation-menu", "popover", "preview-card", "select", "toast", "tooltip"})
 
 def base_ui_portal_part(spec):
     """'@base-ui/react/<part>' whose parts render a Portal: lifted files reach it through seam/base-ui/<part>.ts,
@@ -26,7 +30,15 @@ def base_ui_portal_part(spec):
     m = re.fullmatch(r"@base-ui/react/([a-z-]+)", spec)
     if not m: return None
     parts = os.path.join(BASE_UI, m.group(1), "index.parts.d.mts")
-    return m.group(1) if os.path.exists(parts) and re.search(r"\bPortal\b", open(parts).read()) else None
+    if os.path.exists(parts):
+        return m.group(1) if re.search(r"\bPortal\b", open(parts).read()) else None
+    if os.path.isdir(BASE_UI):
+        return None
+    lock = open(os.path.join(ROOT, "pnpm-lock.yaml")).read()
+    versions = set(re.findall(r"'@base-ui/react@([^'(:]+)", lock))
+    if versions != {BASE_UI_PORTAL_VERSION}:
+        sys.exit("v1-lift: update the pinned Base UI portal exports or install dependencies")
+    return m.group(1) if m.group(1) in BASE_UI_PORTAL_PARTS else None
 
 CSS_URL_RE = re.compile(r"""url\(\s*["']?(\.{1,2}/[^"')]+)["']?\s*\)""")
 
@@ -126,7 +138,10 @@ def resolve_seam(base, spec):
     It resolves as a bridge, so the generated re-export carries it like any other."""
     cand = "apps/web/src/" + spec[2:] if spec.startswith("~/") else os.path.normpath(os.path.join(os.path.dirname(base), spec))
     for ext in [".ts", ".tsx"]:
-        if cand + ext not in FILES and os.path.isfile(os.path.join(SEAM, mirror(cand + ext))): return cand + ext
+        target = mirror(cand + ext)
+        if target.startswith("seam/"): target = target[len("seam/"):]
+        if cand + ext not in FILES and os.path.isfile(os.path.join(SEAM, target)):
+            return "apps/web/src/" + target
     return None
 
 # Side-effect imports (import "x";) count too: TypeScript does not resolve them, so only this scan catches a missing one.

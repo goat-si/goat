@@ -31,6 +31,7 @@
     "@goat2/runtime-stamp": "workspace:*",
     "@goat2/usage-model": "workspace:*",
     "@legendapp/list": "3.3.5",
+    "@noble/hashes": "2.4.0",
     "@pierre/diffs": "1.7.0-beta.3",
     "@pierre/trees": "1.0.0-beta.6",
     "@tiptap/core": "^3.31.3",

@@ -14,13 +14,15 @@ import { QueuedMessages } from "./QueuedMessages.tsx";
 import { RAIL_WIDTH, SharedTitlebarControls, TITLEBAR_CONTROLS_LEFT, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
 import { threadKey, threadKeyParts } from "../host/threadIdentity.ts";
-import { collapseV1CapabilityContextForDraft, confirmDialog, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, getThreadConfirmations, hasActiveComputerUseStrip, isConfirmDialogActive, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, openCommandPalette, openThreadPullRequest, prepareThreadShells, previewAnnotations, ProviderUpdatesAction, resetNewThreadWorkspace, reviewComments as lineComments, SidebarResizeHandle, sideChat, ThreadComputerUseStrip, ThreadHeaderBreadcrumb, ThreadSidebarHeader, ThreadSidebarList, toggleThreadDiffPanel, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1GitActionsControl, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadPrChip, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline } from "@v1/surfaces";
+import { collapseV1CapabilityContextForDraft, confirmDialog, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, getThreadConfirmations, hasActiveComputerUseStrip, isConfirmDialogActive, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, openCommandPalette, openThreadPullRequest, prepareThreadShells, previewAnnotations, resetNewThreadWorkspace, reviewComments as lineComments, SidebarResizeHandle, sideChat, ThreadComputerUseStrip, ThreadHeaderBreadcrumb, ThreadSidebarHeader, ThreadSidebarList, toggleThreadDiffPanel, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1GitActionsControl, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadPrChip, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline } from "@v1/surfaces";
+import { pullRequestSearchContext } from "../composer/pullRequestSearchContext.ts";
 import type { AgentCursorPhase, ChatAttachmentInput, ComposerContextRecord, RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import { threadProjectLabel } from "./threadProject.ts";
 import type { ThreadCard, TurnItem } from "../host/wire.ts";
 import { cardsSettled, FENCED_TEXT, preparationFailed, type TranscriptEntry, type WorkStep } from "../host/store.ts";
+import { buildPendingTimelineMessages, hasActiveOutboxEntries } from "../host/pendingTimeline.ts";
 import { plannedProps } from "../planned/Planned.tsx";
 import { SETTINGS_COMPUTER_USE_PATH, SETTINGS_PROJECTS_PATH } from "../settings/SettingsMode.tsx";
 import { appendSnapShotContextToMessage } from "../desktop/snapShot.ts";
@@ -559,9 +561,6 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         <div style={{ height: 40, flexShrink: 0 }} aria-hidden="true" />
         {(!snap.cardsCaughtUp || snap.fromCache) && <P.UpdatingLine text={snap.connection === "closed" ? "Not connected to GOAT host" : "Updating"} />}
         {sidebarError && <div role="alert" data-sidebar-error="" style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, lineHeight: "16px", padding: "0 12px 6px" }}>{sidebarError}</div>}
-        <V1Boundary>
-          <ProviderUpdatesAction variant="sidebar" autoCheck />
-        </V1Boundary>
       </>}
       search={<V1Boundary data-thread-sidebar-header="" style={{ padding: 8 }}>
         {/* v1's top row (SidebarThreadHeader): search, the project filter (when there are projects) and new thread. */}
@@ -951,13 +950,35 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     computerUseState: s.computerUseState ?? INITIAL_COMPUTER_USE_STATE,
   }));
   const desktopCursor = useDesktopAgentCursor(client, card?.id ?? null);
-  const outbox = useMemo(() => (card ? snap.outbox.filter((o) => o.target.threadId === card.id) : []), [snap.outbox, card?.id]);
+  const outbox = useMemo(
+    () =>
+      card
+        ? snap.outbox.filter(
+            (o) =>
+              o.target.threadId === card.id &&
+              (!o.target.machine || !card.machine || o.target.machine.nodeId === card.machine.nodeId) &&
+              !thread.acceptedClientRequestIds.has(o.clientRequestId),
+          )
+        : [],
+    [snap.outbox, card?.id, card?.machine?.nodeId, thread.acceptedClientRequestIds],
+  );
+  const copyOutboxToComposerRef = useRef<(text: string) => void>(() => {});
   // Unlogged messages (outbox) and messages the host admitted to start the next run render as v1's optimistic user
   // message; only inputs the host reports waiting go to the Queued banner (v1 queued_turn, composerTurnPlan.ts:47-50).
-  const pending = useMemo(() => [
-    ...(fenced ? [] : thread.starting).map((s) => ({ id: s.clientRequestId, text: s.text, createdAt: s.at })),
-    ...outbox.map((o) => ({ id: o.clientRequestId, text: o.text, createdAt: o.createdAt })),
-  ], [outbox, thread.starting, fenced]);
+  const pending = useMemo(
+    () =>
+      buildPendingTimelineMessages({
+        starting: thread.starting,
+        outbox,
+        fenced,
+        connection: snap.connection,
+        onRetry: (id) => client.resend(id),
+        onCopyToComposer: (o) => copyOutboxToComposerRef.current(o.text),
+        onDiscard: (id) => client.discard(id),
+      }),
+    [outbox, thread.starting, fenced, snap.connection, client],
+  );
+  const hasActiveOutbox = hasActiveOutboxEntries(snap.connection, outbox);
   const uncertainStop = useRef<{ body: string; key: string } | null>(null);
   const run = async (body: Parameters<typeof client.command>[0], clientRequestId?: string) => {
     setError(null);
@@ -1075,6 +1096,18 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     ...(onOpenComputerUseSettings ? { onOpenComputerUseSettings } : {}),
     locale,
   });
+  copyOutboxToComposerRef.current = (rawText: string) => {
+    const collapsed = collapseV1CapabilityContextForDraft(rawText);
+    if (editing !== null) {
+      setEditing(null);
+      setEditingBlocks("");
+      setEditingDraft("");
+    }
+    dock.onInput(collapsed);
+    requestAnimationFrame(() => {
+      inputRef.current?.focusAtEnd();
+    });
+  };
   const showCuaStrip = hasActiveComputerUseStrip({
     emergencyStopped: snap.computerUseState.emergencyStopped,
     cursorPhase: desktopCursor?.phase ?? null,
@@ -1266,6 +1299,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
   const contextModelName = resolveContextWindowModelDisplayName(engineSelection, providerEntries);
   const triggers = useV1ComposerTriggers({
     cwd: effectiveThreadCwd(card) ?? newTarget.cwd ?? null,
+    ...pullRequestSearchContext(card, newTarget.cwd ?? null),
     threadId: card?.id ?? null,
     providers: providerEntries,
     providerDriver: activeProviderDriver,
@@ -1295,13 +1329,13 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     : modelPending ? "The main thread's model change is still being applied."
     : dock.active === "approval" && snap.connection !== "open" ? "Not connected: the main thread's approval cannot be declined yet."
     : null;
-  const compactDisabledReason = !card ? "Start the thread first."
-    : running ? "Wait for the current turn to finish."
-    : snap.connection !== "open" ? "Not connected to the host."
-    : modelPending ? "Wait for the model change to finish."
-    : editing !== null ? "Finish editing the queued message first."
-    : dock.active !== null ? "Answer the pending request first."
-    : fenced || prepFailed ? "This thread cannot accept input right now."
+  const compactDisabledReason = !card ? webT("context.startFirst", undefined, locale)
+    : running ? webT("context.waitTurn", undefined, locale)
+    : snap.connection !== "open" ? webT("context.offline", undefined, locale)
+    : modelPending ? webT("context.waitModel", undefined, locale)
+    : editing !== null ? webT("context.finishEditing", undefined, locale)
+    : dock.active !== null ? webT("context.answerRequest", undefined, locale)
+    : fenced || prepFailed ? webT("context.cannotAccept", undefined, locale)
     : null;
   const compaction = useManualCompaction({
     threadId: card?.id ?? null,
@@ -1321,7 +1355,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
   useEffect(() => {
     if (!publishes) return;
     return publishMainComposer(card?.id ?? NEW_THREAD_COMPOSER, {
-      blocked: card ? followUpBlocked : "Start the thread first.",
+      blocked: card ? followUpBlocked : webT("context.startFirst", undefined, locale),
       send: (text, options) =>
         cardRef.current
           ? followUpRef.current(
@@ -1423,9 +1457,10 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
       .map((ref) => {
         const host = ref.environmentId?.trim();
         const remoteHost = host && host !== "goat2-local" ? host : undefined;
-        const lookupKey = remoteHost ? threadKey(ref.threadId, { nodeId: remoteHost }) : ref.threadId;
-        const title = ref.title?.trim() || cards[lookupKey]?.title || cards[ref.threadId]?.title || ref.threadId;
-        return createV1ThreadChipInsertion(ref.threadId, title, remoteHost);
+        const targetCard = remoteHost ? cards[threadKey(ref.threadId, { nodeId: remoteHost })] : cards[ref.threadId];
+        const title = ref.title?.trim() || targetCard?.title || ref.threadId;
+        const machine = remoteHost ? (targetCard?.machine ?? { nodeId: remoteHost, name: remoteHost }) : undefined;
+        return createV1ThreadChipInsertion(ref.threadId, title, machine);
       });
     if (chips.length > 0) inputRef.current?.insertChips(chips);
   };
@@ -1458,28 +1493,9 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
             cwd={effectiveThreadCwd(card) ?? undefined} awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null}
             history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, error: view.pageError ?? null, onLoadOlder: () => client.readOlder(viewId!) }}
             pending={pending}
-            starting={!fenced && !prepFailed && thread.starting.length > 0}
+            starting={!fenced && !prepFailed && (thread.starting.length > 0 || hasActiveOutbox)}
             // P5-W: a failed workspace preparation's Retry re-prepares the run without a new message (retry_thread).
-            onRetryWorkspacePreparation={retryPreparation}
-            // The outbox's own status (no v1 counterpart): one quiet line per unlogged message under v1's rows.
-            footer={<div className="mx-auto flex w-full max-w-3xl flex-col gap-1 px-5 pb-3">{outbox.map((o) => (
-              // One line at any width (P3-T, right panel open): the message and the status give way (truncated, full text on
-              // hover); Resend and Delete never wrap.
-              <div key={o.clientRequestId} data-outbox={o.status} className="flex min-w-0 justify-end gap-2 text-muted-foreground text-xs">
-                {(() => {
-                  const label = o.text ? summarizeContext(o.text) : (o.attachments?.map((a) => a.name).join(", ") ?? "");
-                  return <span className="min-w-8 max-w-60 shrink truncate" title={o.text || label}>{label}</span>;
-                })()}
-                {(() => {
-                  const status = o.status === "unconfirmed" ? "Not confirmed" : o.status === "failed" ? "Not sent · " + (o.error ?? "") : snap.connection === "open" ? "Sent" : "Sent · starts when the host connects";
-                  return <span className="min-w-0 truncate" title={status}>{status}</span>;
-                })()}
-                {(o.status === "unconfirmed" || o.status === "failed") && <>
-                  <button type="button" className="shrink-0 whitespace-nowrap underline" onClick={() => client.resend(o.clientRequestId)}>Resend</button>
-                  <button type="button" className="shrink-0 whitespace-nowrap underline" onClick={() => client.discard(o.clientRequestId)}>Delete</button>
-                </>}
-              </div>
-            ))}</div>} />
+            onRetryWorkspacePreparation={retryPreparation} />
           </div>
         </V1Boundary>
       ) : card ? (
@@ -1541,7 +1557,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
           triggerMenu={<V1ComposerTriggerMenu open={triggers.open} triggerKind={triggers.trigger?.kind ?? null} items={triggers.items} highlightedIndex={triggers.highlightedIndex} isLoading={triggers.isLoading} emptyMessage={triggers.emptyMessage} errorText={triggers.errorText} onHighlightIndex={triggers.setHighlightedIndex} onSelect={triggers.selectItem} onDismiss={triggers.dismiss} />}
           stashBadge={!editing && dock.active !== "question" && composer.stashEntries.length > 0 ? <V1ComposerStashBadge count={composer.stashEntries.length} menuOpen={composer.stashMenuOpen} onToggleMenu={() => composer.setStashMenuOpen((open) => !open)} /> : null}
           stashMenu={!editing && dock.active !== "question" && composer.stashMenuOpen ? <V1ComposerStashMenu entries={composer.stashEntries} shortcutLabel={composer.stashShortcutLabel} onRestore={composer.restoreStashEntry} onDelete={composer.deleteStashEntry} onClose={() => composer.setStashMenuOpen(false)} /> : null}
-          input={<>{card && reviewComments.length > 0 && <lineComments.Chips threadId={card.id} comments={reviewComments} />}{card && browserAnnotations.length > 0 && <previewAnnotations.Chips threadId={card.id} annotations={browserAnnotations} />}<V1ComposerEditor ref={inputRef} value={editing !== null ? editingDraft : draft} placeholder={dock.placeholder ?? "Ask anything. @ files, $ skills, / commands"} ariaLabel="Message" disabled={dock.inputDisabled} isRunning={runningPrimary && editing === null && dock.active !== "question"} largePastes={editing !== null ? [] : composer.largePastes}
+          input={<>{card && reviewComments.length > 0 && <lineComments.Chips threadId={card.id} comments={reviewComments} />}{card && browserAnnotations.length > 0 && <previewAnnotations.Chips threadId={card.id} annotations={browserAnnotations} />}<V1ComposerEditor ref={inputRef} value={editing !== null ? editingDraft : draft} placeholder={dock.placeholder ?? "Ask anything. @ files, $ skills, / commands"} ariaLabel="Message" title={card?.machine ? "Pull request search is unavailable for threads on another machine." : undefined} disabled={dock.inputDisabled} isRunning={runningPrimary && editing === null && dock.active !== "question"} largePastes={editing !== null ? [] : composer.largePastes}
             {...(editing === null ? { contextRecords: composer.contextRecords, onContextRecordsChange: composer.setContextRecords } : {})}
             onChange={editing !== null ? setEditingDraft : dock.onInput} onSubmit={(opts) => void submit(opts)}
             onTriggerEvent={triggers.onTriggerEvent} onEditorKeyDown={triggers.onEditorKeyDown}

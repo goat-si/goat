@@ -9,6 +9,7 @@ import { useNewThreadDraft } from "../newThreadDraft";
 // - $ Skills & / Slash commands: shared reactive globalSkillsFeed + composerSkillSlashSources.ts
 // - # Pull requests: pluggable source slot with honest empty state until P3-G WS frames land
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
 import type {
   GlobalSkillEntry,
   ProjectSearchEntriesInput,
@@ -63,6 +64,7 @@ import {
 import { useHostSettingsFeed } from "../hostSettingsFeed.ts";
 import { resolveHostThreadSearcher, usePaletteRemoteThreadSearch } from "../palette/search.ts";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel.tsx";
+import { useComposerPullRequestSource, type ComposerPullRequestPort, type ComposerPullRequestSuggestion } from "./useComposerPullRequestSource.ts";
 import { basenameForChipPath } from "./composerChipNodes.tsx";
 import {
   buildUnifiedAtMentionItems,
@@ -108,12 +110,7 @@ export interface WorkspacePathSearchPort {
   }): Promise<WorkspacePathSearchResult>;
 }
 
-export interface ComposerPullRequestSuggestion {
-  readonly number: number;
-  readonly title: string;
-  readonly url: string;
-  readonly state?: "open" | "draft" | "merged" | "closed";
-}
+export type { ComposerPullRequestPort, ComposerPullRequestSuggestion } from "./useComposerPullRequestSource.ts";
 
 export type ComposerTriggerItem =
   | UnifiedMentionItem
@@ -148,7 +145,7 @@ const MAX_THREAD_RESULTS = 6;
 const MAX_MODEL_RESULTS = 8;
 
 export const PULL_REQUESTS_UNCONNECTED_MESSAGE =
-  "Pull requests aren't connected to the composer yet";
+  "Pull request search is unavailable.";
 
 interface CachedHostWorkspaceSearch {
   readonly entries: ReadonlyArray<WorkspacePathEntry>;
@@ -438,7 +435,8 @@ export function buildThreadMentionItems(
     if (card.sideChatOf) continue;
 
     const title = card.title?.trim() || card.id;
-    const cwdBase = card.engine?.cwd ? basenameForChipPath(card.engine.cwd) : "";
+    const cardCwd = effectiveThreadCwd(card);
+    const cwdBase = cardCwd ? basenameForChipPath(cardCwd) : "";
     const score = scoreWeightedFields(q, [
       {
         value: title,
@@ -478,7 +476,7 @@ export function buildThreadMentionItems(
         kind: "thread",
         category: "Threads",
         threadId: card.id,
-        ...(card.machine ? { host: card.machine.nodeId } : {}),
+        ...(card.machine ? { host: card.machine.nodeId, machine: card.machine } : {}),
         title,
         label: title,
         description: card.machine ? `Thread · ${card.machine.name.trim() || card.machine.nodeId}` : cwdBase || "Thread",
@@ -625,6 +623,7 @@ function useOptionalHostCards(
 export interface UseComposerTriggerSourcesInput {
   readonly trigger: ComposerTrigger | null;
   readonly cwd: string | null;
+  readonly pullRequestCwd?: string | null | undefined;
   readonly threadId: string | null;
   readonly providers?: ReadonlyArray<ServerProviderEntry> | null | undefined;
   readonly sideChatAvailable: boolean;
@@ -642,6 +641,7 @@ export interface UseComposerTriggerSourcesInput {
   readonly pathSearchPort?: WorkspacePathSearchPort | undefined;
   /** Optional pluggable pull request suggestions slot (ready for P3-G WS frames). */
   readonly pullRequests?: ReadonlyArray<ComposerPullRequestSuggestion> | null | undefined;
+  readonly pullRequestPort?: ComposerPullRequestPort | undefined;
   /** Optional overrides for deterministic unit/component tests. */
   readonly cardsOverride?: Readonly<Record<string, ThreadCard>> | null | undefined;
   readonly globalSkillsOverride?: ReadonlyArray<GlobalSkillEntry> | null | undefined;
@@ -671,7 +671,7 @@ function defaultEmptyMessage(
       return hasPullRequestSource
         ? query.trim()
           ? `No pull requests matching "#${query.trim()}"`
-          : "No open pull requests"
+          : "No pull requests found"
         : PULL_REQUESTS_UNCONNECTED_MESSAGE;
     case "slash-command":
       return query.trim()
@@ -698,6 +698,7 @@ export function useComposerTriggerSources(
   const {
     trigger,
     cwd,
+    pullRequestCwd = cwd,
     threadId,
     providers,
     sideChatAvailable,
@@ -709,6 +710,7 @@ export function useComposerTriggerSources(
     deliveredBuiltInSkills,
     pathSearchPort,
     pullRequests,
+    pullRequestPort,
     cardsOverride,
     globalSkillsOverride,
     composerSkillsOverride,
@@ -720,6 +722,7 @@ export function useComposerTriggerSources(
   } = input;
 
   const client = useOptionalHostClient();
+  const { activePrPort, prQuery, currentPr, effectivePullRequests } = useComposerPullRequestSource({ trigger, pullRequestCwd, pullRequests, pullRequestPort });
   const cards = useOptionalHostCards(cardsOverride, trigger?.kind === "path");
   const threadMachine = useRemoteThreadMachine(threadId);
   const draft = useNewThreadDraft();
@@ -940,7 +943,7 @@ export function useComposerTriggerSources(
           deliveredBuiltInSkills,
         });
       case "pull-request":
-        return buildPullRequestItems(pullRequests, trigger.query);
+        return buildPullRequestItems(effectivePullRequests, trigger.query);
     }
   }, [
     trigger,
@@ -968,6 +971,7 @@ export function useComposerTriggerSources(
     showSkillsInSlashMenu,
     expandedOtherHarnesses,
     pullRequests,
+    effectivePullRequests,
     mentionUsageSnapshot,
   ]);
 
@@ -981,14 +985,14 @@ export function useComposerTriggerSources(
       : needsComputerUseTargets && computerUseFeed.loading;
 
   const isLoading =
-    !(machine && isPathTrigger) && ((shouldSearchFiles && pathLoading) || (needsSkills && skillsLoading) || cuaLoading || threadSearch.loading);
+    !(machine && isPathTrigger) && ((shouldSearchFiles && pathLoading) || (needsSkills && skillsLoading) || cuaLoading || threadSearch.loading || (prQuery !== null && pullRequests === undefined && currentPr.loading));
 
   const emptyMessage = machine && isPathTrigger ? remoteSurfaceMessage("File search", machine) : defaultEmptyMessage(
     trigger?.kind ?? null,
     trigger?.query ?? "",
-    pullRequests !== undefined && pullRequests !== null,
+    effectivePullRequests !== null && (pullRequests !== undefined || activePrPort !== null),
     showSkillsInSlashMenu,
   );
 
-  return { items, isLoading, emptyMessage, errorText: !machine && threadSearch.failed ? "Couldn't search threads." : undefined };
+  return { items, isLoading, emptyMessage: prQuery !== null && !pullRequestCwd ? "Open a repository to search pull requests." : emptyMessage, errorText: prQuery !== null ? (pullRequests === undefined ? currentPr.error : undefined) : !machine && threadSearch.failed ? "Couldn't search threads." : undefined };
 }

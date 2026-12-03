@@ -291,6 +291,20 @@ export class PasskeyBridgeServer {
   async start(): Promise<PasskeyBridgeConnection | null> {
     if (this.#disposed || this.#socketPath === null) return null;
     if (this.#listening) return this.getConnection();
+    try {
+      await this.#executor.probe?.();
+    } catch {
+      this.#log?.("passkey helper probe failed");
+      this.#emitState();
+      return null;
+    }
+    const execStatus = this.#executor.status();
+    if (!execStatus.available) {
+      this.#log?.(execStatus.unavailableReason ?? "passkey helper unavailable");
+      this.#emitState();
+      return null;
+    }
+    if (this.#disposed) return null;
     const socketPath = this.#socketPath;
 
     const dir = dirname(socketPath);
@@ -538,6 +552,19 @@ export class PasskeyBridgeServer {
         }
       }
       failRequest({ code: bridgeErr.code, detail: bridgeErr.detail }, requestId);
+      return;
+    }
+
+    const execStatus = this.#executor.status();
+    if (!execStatus.available || (payload.operation === "assert" && !execStatus.supportsAssertion) ||
+        (payload.operation === "register" && !execStatus.supportsRegistration)) {
+      const timestamp = this.#now().toISOString();
+      const detail = execStatus.unavailableReason ?? "macOS passkey helper does not support this operation";
+      this.#promptState = { requestId, operation: payload.operation, rpId: payload.request.rpId,
+        origin: payload.request.origin, phase: "unavailable", requiresUserPresence: true,
+        startedAt: timestamp, settledAt: timestamp, detail };
+      this.#emitState();
+      failRequest({ code: "bridge_unavailable", detail }, requestId);
       return;
     }
 

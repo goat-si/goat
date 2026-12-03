@@ -3,6 +3,7 @@
 // while providing instant local fuzzy search over HostState.cards and honest offline/error fallback.
 import { useEffect, useRef, useState } from "react";
 import type { Project, ThreadCard, ThreadKindKnown } from "@goat2/contracts-rs";
+import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
 import { threadKey } from "../../../../host/threadIdentity.ts";
 
 export const DEFAULT_REMOTE_SEARCH_DEBOUNCE_MS = 160;
@@ -281,7 +282,7 @@ export function searchLocalThreads(
       const matched = scoreFields(normQuery, [
         { text: title, weight: 1.5 },
         { text: projectName, weight: 1.1 },
-        { text: card.engine.cwd, weight: 0.7 },
+        { text: effectiveThreadCwd(card) ?? "", weight: 0.7 },
         { text: statusLabel, weight: 0.9 },
         { text: card.status, weight: 0.8 },
         { text: card.latestAnswerExcerpt, weight: 0.85 },

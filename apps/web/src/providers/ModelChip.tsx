@@ -235,6 +235,15 @@ export function ModelChip({ selection, onChange, onSwitchNow = null, label, disa
   const localEntries = useProviderEntries();
   const entries = (entriesOverride === undefined ? localEntries : entriesOverride) ?? [];
   const [open, setOpen] = useState(false);
+  const [effortOpen, setEffortOpen] = useState(false);
+  const effortRef = useRef<HTMLButtonElement>(null);
+  const focusEffortSlider = useRef((input: HTMLInputElement | null) => {
+    if (input) queueMicrotask(() => {
+      if (input.isConnected && document.activeElement === effortRef.current) input.focus();
+    });
+  }).current;
+  const effortPopupRef = useRef<HTMLDivElement>(null);
+  const restoreEffortFocus = useRef(false);
   const [deferredSelection, setDeferredSelection] = useState<Selection | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   const popupRef = useRef<HTMLDivElement | null>(null);
@@ -297,11 +306,16 @@ export function ModelChip({ selection, onChange, onSwitchNow = null, label, disa
     }
   }, [openRequestNonce, off]);
   useEffect(() => {
-    if (!open) return;
-    const close = (e: MouseEvent) => { const target = e.target as Node; if (!ref.current?.contains(target) && !popupRef.current?.contains(target)) setOpen(false); };
+    if (!applying && restoreEffortFocus.current) {
+      restoreEffortFocus.current = false;
+      if (document.activeElement === document.body && !off) effortRef.current?.focus();
+    }
+    if (!open && !effortOpen) return;
+    const close = (e: MouseEvent) => { const target = e.target as Node; if (!ref.current?.contains(target) && !popupRef.current?.contains(target) && !effortPopupRef.current?.contains(target)) { setOpen(false); setEffortOpen(false); } };
     const onKey = (e: KeyboardEvent) => {
       if (isImeComposingEvent(e)) return;
-      if (e.key === "Escape") { setOpen(false); return; }
+      if (e.key === "Escape") { if (effortOpen) { setEffortOpen(false); if (effortRef.current?.disabled && applying) restoreEffortFocus.current = true; else effortRef.current?.focus(); } else setOpen(false); return; }
+      if (effortOpen) return;
       if ((e.key !== "ArrowDown" && e.key !== "ArrowUp") || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
       // Search is not auto-focused on open; let ArrowDown/ArrowUp from the trigger (or body) enter the pickable model list.
       const activeEl = document.activeElement;
@@ -316,7 +330,7 @@ export function ModelChip({ selection, onChange, onSwitchNow = null, label, disa
     document.addEventListener("mousedown", close);
     document.addEventListener("keydown", onKey);
     return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", onKey); };
-  }, [open]);
+  }, [open, effortOpen, applying, off]);
   const entry = entries.find((e) => e.instanceId === selection.instanceId);
   const model = findCatalogModel(entry?.probe.models, selection.model);
   const short = model ? resolveModelShortName(model, entry?.driver) ?? model.name : selection.model;
@@ -359,19 +373,24 @@ export function ModelChip({ selection, onChange, onSwitchNow = null, label, disa
   return (
     <div ref={ref} data-model-chip="" style={{ position: "relative", display: "flex", alignItems: "center", gap: composer ? 2 : 8, minWidth: 0, flexShrink: 1 }}>
       <button type="button" aria-label={`${label} model: ${selection.model}`} aria-haspopup="dialog" aria-expanded={open} disabled={off}
-        onClick={() => setOpen((o) => !o)} style={{ all: "unset", cursor: off ? "default" : "pointer", opacity: off ? 0.6 : 1, display: "flex", ...shrinkBox }}>
+        onClick={() => { setEffortOpen(false); setOpen((o) => !o); }} style={{ all: "unset", cursor: off ? "default" : "pointer", opacity: off ? 0.6 : 1, display: "flex", ...shrinkBox }}>
         <span style={{ ...frame, ...shrinkBox }}>
           {logo}<span data-model-chip-label="" title={shown} style={nameStyle}>{shown}</span>
           {tierChoice ? <span data-model-chip-speed={tierChoice.key} title={tierChoice.label} style={{ display: "flex", flexShrink: 0 }}><Bolt ultra={tierChoice.key === "ultrafast"} size={12} color={INK} /></span> : null}
         </span>
       </button>
       {composer && reasoning && effortChoices.length > 1 ? (
-        <select aria-label={`${label} reasoning effort`} data-model-effort="" disabled={off}
-          value={effortChoices[resolveEffortStepIndex(reasoning, typeof optionValue(selection, reasoning) === "string" ? optionValue(selection, reasoning) as string : null)]?.id ?? ""}
-          onChange={(event) => handlePick(withOption(selection, reasoning.id, event.currentTarget.value))}
-          style={{ background: "transparent", border: 0, color: "inherit", font: "inherit", cursor: off ? "default" : "pointer", maxWidth: 120 }}>
-          {effortChoices.map((choice) => <option key={choice.id} value={choice.id}>{choice.label}</option>)}
-        </select>
+        <>
+          <button ref={effortRef} type="button" data-model-effort="" aria-label={`${label} reasoning effort`} aria-haspopup="dialog" aria-expanded={effortOpen}
+            disabled={off || applying} title={applying ? t("modelChip.effort.pending") : undefined}
+            onClick={() => { setOpen(false); setEffortOpen((value) => !value); }}
+            style={{ all: "unset", ...text(13, INK, 500), borderRadius: 8, cursor: off || applying ? "default" : "pointer", height: 28, paddingInline: 8, whiteSpace: "nowrap", opacity: off || applying ? 0.6 : 1 }}>
+            {translateTrait(effort ?? "", t)}
+          </button>
+          {effortOpen && onChange ? <AnchoredPopup anchor={effortRef} popupRef={effortPopupRef} placement={{ side: "top", align: "end", gap: 8 }} zIndex={30} data-effort-popup="">
+            <ComposerEffortLayer selection={selection} model={model} reasoning={reasoning} disabled={off || applying === true} focusSlider={focusEffortSlider} onPick={handlePick} />
+          </AnchoredPopup> : null}
+        </>
       ) : null}
       {applying ? <span role="status" style={{ ...text(12, FAINT), whiteSpace: "nowrap" }}>Applying model…</span> : null}
       {!applying && !error && deferredSelection && deferredShort ? (
@@ -459,6 +478,51 @@ export function ModelChip({ selection, onChange, onSwitchNow = null, label, disa
       ) : null}
     </div>
   );
+}
+
+// Adapted from GOAT 1 TraitsPicker.tsx:834-877 and parity commit 03da6becb52.
+function translateTrait(label: string, t: ReturnType<typeof useWebT>): string {
+  const keys: Record<string, Parameters<typeof webT>[0]> = {
+    minimal: "modelChip.effort.minimal", low: "modelChip.effort.low", medium: "modelChip.effort.medium",
+    normal: "modelChip.effort.normal", high: "modelChip.effort.high", xhigh: "modelChip.effort.xhigh", "x-high": "modelChip.effort.xhigh",
+    "extra high": "modelChip.effort.xhigh", standard: "modelChip.effort.standard", fast: "modelChip.effort.fast",
+    ultrafast: "modelChip.effort.ultrafast",
+  };
+  const key = keys[label.toLowerCase()];
+  return key ? t(key) : label;
+}
+
+function ComposerEffortLayer({ selection: given, model, reasoning, disabled, focusSlider, onPick }: {
+  selection: Selection; model: ServerProviderModel | undefined; reasoning: SelectDescriptor; disabled: boolean; focusSlider: (input: HTMLInputElement | null) => void; onPick: (s: Selection) => void;
+}) {
+  const t = useWebT();
+  const selection = persisted(given, model);
+  const steps = selectableProviderOptionChoices(reasoning);
+  const current = optionValue(selection, reasoning);
+  const selected = resolveEffortStepIndex(reasoning, typeof current === "string" ? current : null);
+  const [draft, setDraft] = useState<number | null>(null);
+  const index = draft ?? selected;
+  const tier = descriptorsOf(model).find((d): d is SelectDescriptor => d.type === "select" && d.id === "serviceTier");
+  const fast = descriptorsOf(model).find((d) => d.type === "boolean" && d.id === "fastMode");
+  const thumb = 32;
+  return <div role="dialog" aria-label={t("modelChip.effort.reasoning")} data-effort-layer="" style={{ backgroundColor: "var(--goat2-popover, #FFFFFF)", borderRadius: 14, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px, var(--goat2-shadow-popover, #0000001A 0px 12px 32px)", boxSizing: "border-box", display: "flex", flexDirection: "column", gap: 12, padding: 12, width: "min(256px, calc(100vw - 16px))" }}>
+    <div aria-live="polite" style={{ fontFamily: FONT, fontSize: 16, color: INK, fontWeight: 600, textAlign: "center" }}>{translateTrait(steps[index]?.label ?? "", t)}</div>
+    <SliderPrimitive.Root value={index} min={0} max={steps.length - 1} step={1} thumbAlignment="edge"
+      onValueChange={(value) => { if (!disabled) setDraft(value as number); }}
+      onValueCommitted={(value) => { const next = value as number; setDraft(null); if (!disabled && next !== selected && steps[next]) onPick(withOption(selection, reasoning.id, steps[next].id)); }} style={{ width: "100%" }}>
+      <SliderPrimitive.Control style={{ alignItems: "center", cursor: "pointer", display: "flex", height: 32, position: "relative", touchAction: "none", userSelect: "none", width: "100%" }}>
+        <SliderPrimitive.Track style={{ backgroundColor: "var(--goat2-effort-track, #0D0D0D14)", borderRadius: 99, height: 32, overflow: "hidden", position: "relative", width: "100%" }}>
+          <span aria-hidden="true" style={{ backgroundColor: INK, borderRadius: 99, bottom: 0, left: 0, position: "absolute", top: 0, width: `calc(${thumb}px + (100% - ${thumb}px) * ${effortStepFraction(index, steps.length)})` }} />
+          {steps.map((step, i) => <span key={step.id} aria-hidden="true" style={{ backgroundColor: i < index ? "var(--goat2-effort-dot-active, #FFFFFFB3)" : "var(--goat2-effort-dot-idle, #5D5D5D80)", borderRadius: 99, height: 4, left: `calc(16px + (100% - 32px) * ${effortStepFraction(i, steps.length)})`, position: "absolute", top: "50%", transform: "translate(-50%, -50%)", width: 4 }} />)}
+          <SliderPrimitive.Thumb inputRef={focusSlider} aria-disabled={disabled || undefined} getAriaLabel={() => t("modelChip.effort.reasoning")} getAriaValueText={(_f, value) => translateTrait(steps[value]?.label ?? "", t)} style={{ backgroundColor: "var(--goat2-effort-thumb, #FFFFFF)", borderRadius: 99, boxShadow: "var(--goat2-shadow-effort-thumb)", height: thumb, width: thumb }} />
+        </SliderPrimitive.Track>
+      </SliderPrimitive.Control>
+    </SliderPrimitive.Root>
+    {tier && selectableProviderOptionChoices(tier).length > 1 ? <div><div style={text(12, MUTED, 500)}>{t("modelChip.effort.serviceTier")}</div><div role="group" aria-label={t("modelChip.effort.serviceTier")} style={{ backgroundColor: "var(--goat2-surface-muted, #ECECEC66)", borderRadius: 8, display: "flex", gap: 2, padding: 2 }}>
+      {selectableProviderOptionChoices(tier).map((choice) => <button key={choice.id} type="button" disabled={disabled} aria-pressed={optionValue(selection, tier) === choice.id} onClick={() => onPick(withOption(selection, tier.id, choice.id))} style={{ all: "unset", ...text(12, INK, 500), cursor: disabled ? "default" : "pointer", flex: 1, textAlign: "center", padding: 5, borderRadius: 6, ...(optionValue(selection, tier) === choice.id ? { backgroundColor: "var(--goat2-popover, #FFFFFF)", boxShadow: "var(--goat2-shadow-effort-thumb)" } : {}) }}>{translateTrait(choice.label, t)}</button>)}
+    </div></div> : null}
+    {fast ? <div style={{ alignItems: "center", display: "flex", justifyContent: "space-between" }}><span style={text(12, MUTED, 500)}>{t("modelChip.effort.fastMode")}</span><button type="button" role="switch" aria-label={t("modelChip.effort.fastMode")} aria-checked={optionValue(selection, fast) === true} disabled={disabled} onClick={() => onPick(withOption(selection, fast.id, optionValue(selection, fast) !== true))} style={{ background: optionValue(selection, fast) === true ? INK : "var(--goat2-input-border, #DFDFDF)", border: 0, borderRadius: 99, height: 16, width: 26 }}><span style={{ background: "white", borderRadius: 99, display: "block", height: 12, width: 12, transform: optionValue(selection, fast) === true ? "translateX(10px)" : "none" }} /></button></div> : null}
+  </div>;
 }
 
 const EFFORT = 27; // track width and thumb size (proposal image at 2x: 54px)

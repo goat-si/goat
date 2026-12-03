@@ -943,17 +943,12 @@ impl Host {
             .store
             .cards()
             .into_iter()
-            .flat_map(|card| {
-                let person = card.kind == ThreadKind::User;
-                let workspace = card
-                    .workspace
-                    .map(|w| std::iter::once(w.root).chain(w.worktree_path));
-                person
-                    .then_some(card.engine.cwd)
-                    .into_iter()
-                    .chain(workspace.into_iter().flatten())
+            .filter(|card| card.kind == ThreadKind::User || card.workspace.is_some())
+            .filter_map(|card| {
+                crate::worktree::wiring::resolve_existing_thread_cwd(&card)
+                    .ok()
+                    .filter(|p| !p.trim().is_empty())
             })
-            .filter(|p| !p.is_empty())
             .map(std::path::PathBuf::from)
             .collect();
         let root = if let Some(project) = project {

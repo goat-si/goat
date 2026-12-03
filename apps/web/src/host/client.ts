@@ -8,6 +8,7 @@ import type { ProjectCloneSnapshot, SourceControlCloneProtocol } from "@goat2/co
 import { goat2PerfHook } from "./perfHook.ts";
 import { apply, botRows, clearEndedThreadTransient, presentFenced, dropToolOutput, emptyState, emptyThread, isEndedCardStatus, isToolOutputFrame, type HostState, type ThreadView } from "./store.ts";
 import { Outbox, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
+import { recordCardsReset, recordSendTrace, sendTraceDigest } from "./sendTrace.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
 import type { ClientFrame, CommandBody, CommandResult, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard, ThreadId, UsageLedgerSnapshot } from "./wire.ts";
@@ -362,7 +363,7 @@ export class HostClient {
   private usagePending = new Map<string, { resolve: (snapshot: UsageLedgerSnapshot | null) => void; timer: ReturnType<typeof setTimeout> }>();
   private readonly hostStatusFeed = new HostStatusFeed((frame) => this.send(frame), () => "host-status-" + (++this.subCounter));
   private workspaceFilesThreadScope = false;
-  private readonly hostCapability = new HostCapabilityFeed((frame) => this.send(frame), () => `host-status-${++this.subCounter}`);
+  private readonly hostCapability = new HostCapabilityFeed(this.hostStatusFeed);
   /** In-flight forward-compatible read reqIds settled immediately if an older host replies with unscoped `bad_frame`. */
   private readonly forwardReadReqIds = new Set<string>();
   /** In-flight appearance read/update reqIds isolated so an unsupported appearance `bad_frame` never fails concurrent skill/app reads. */
@@ -372,7 +373,7 @@ export class HostClient {
   private readonly pullRequestWatches = new Set<PullRequestWatch>();
   private readonly pullRequestSubs = new Map<string, PullRequestWatch>();
   /** Paired phones (lane R-E, phones.ts): subscribed only while host_status says the host serves phones. */
-  private readonly phonesFeed = new PhonesFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`);
+  private readonly phonesFeed = new PhonesFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed);
   /** Live memory status feed (MS-H subscribe_memory -> memory_status). */
   private readonly memoryFeed = new MemoryStatusFeedController((frame) => this.send(frame), () => `memory-${++this.subCounter}`);
   /** Per-machine `open_machine` status & error tracking, keyed by `machine.nodeId`. */
@@ -416,6 +417,9 @@ export class HostClient {
   /** Whether the connected host injects external MCP servers into engine sessions (W4-3 Slice 2). */
   private lastExternalMcpInjectionEnabled = false;
   readonly outbox: Outbox;
+  private outboxSending = false;
+  private outboxLastSendEnd = 0;
+  getOutboxLastSendEnd = () => this.outboxLastSendEnd;
   private readonly cache: CacheStorage | null;
   private static readonly DEFAULT_COMMAND_TIMEOUT_MS = 15000;
   commandTimeoutMs = HostClient.DEFAULT_COMMAND_TIMEOUT_MS;
@@ -438,20 +442,30 @@ export class HostClient {
       // remote card can never stand in for a local thread with the same id.
       state.cards = Object.fromEntries(Object.entries(cached.cards).map(([key, card]) => [card.machine && key === card.id ? threadKey(card.id, card.machine) : key, card]));
       state.bots = cached.bots;
+      const cachedAcceptedIds = new Set<string>();
       for (const [threadId, lines] of Object.entries(cached.lines ?? {})) {
         const card = cached.cards[threadId];
         const last = lines.at(-1);
         const replayRule = cached.replayRules?.[threadId];
+        for (const line of lines) {
+          if (line.type === "input.accepted" && line.clientRequestId) cachedAcceptedIds.add(line.clientRequestId);
+        }
         state.threads[threadId] = { ...emptyThread(threadId, null), lines, hasOlder: (lines[0]?.seq ?? 1) > 1,
           cursor: card && last ? { epoch: card.epoch, seq: last.seq } : null, ...(replayRule === undefined ? {} : { replayRule }) };
       }
+      if (cachedAcceptedIds.size > 0) this.outbox.onAccepted(cachedAcceptedIds);
       // Cached transcripts are closed threads too: newest by card time are kept, the rest dropped (and not re-saved).
       const byAge = Object.keys(state.threads).sort((a, b) => (cached.cards[a]?.updatedAt ?? "").localeCompare(cached.cards[b]?.updatedAt ?? ""));
       for (const id of byAge.slice(0, Math.max(0, byAge.length - CLOSED_THREADS_KEPT))) delete state.threads[id];
       this.closedThreads = byAge.slice(-CLOSED_THREADS_KEPT);
     }
     this.snapshot = { state, connection: transport.state, everConnected: transport.state === "open", disconnectCount: 0, intentionallyClosed: false, fromCache: cached !== null, outbox: this.outbox.list(), demo: opts.demo, usageLedger: null, computerUseState: INITIAL_COMPUTER_USE_STATE };
-    this.outbox.subscribe(() => this.set({ outbox: this.outbox.list() }));
+    this.outbox.subscribe(() => {
+      const sending = this.outbox.list().some((entry) => entry.status === "sending");
+      if (this.outboxSending && !sending) this.outboxLastSendEnd = Date.now();
+      this.outboxSending = sending;
+      this.set({ outbox: this.outbox.list() });
+    });
     this.hostStatusFeed.watch((status) => {
       this.workspaceFilesThreadScope = (status as (HostStatus & { workspaceFilesThreadScope?: boolean }) | null)?.workspaceFilesThreadScope === true;
     });
@@ -544,6 +558,8 @@ export class HostClient {
     return this.snapshot;
   };
   subscribe = (cb: () => void) => { this.listeners.add(cb); return () => { this.listeners.delete(cb); }; };
+  private connectionListeners = new Set<() => void>();
+  subscribeConnection = (cb: () => void) => { this.connectionListeners.add(cb); return () => { this.connectionListeners.delete(cb); }; };
   /** Watches the cards, woken from the host frames themselves (a microtask), never from an animation frame: Chromium
    * runs no animation frames for a hidden or covered window, and the readers that must act while the app is in the
    * background (P5-N notifications and the dock badge, S19) would otherwise hear nothing until the person comes back.
@@ -665,6 +681,7 @@ export class HostClient {
         ? (prev.disconnectCount ?? 0) + 1
         : (prev.disconnectCount ?? 0);
     this.set({ connection: s, everConnected, disconnectCount, intentionallyClosed: this.intentionallyClosed });
+    if (s !== prev.connection) for (const cb of this.connectionListeners) cb();
     if (s === "open") {
       const cardsSubId = `cards-${++this.subCounter}`;
       let state = { ...this.snapshot.state, cardsSubId, cardsCaughtUp: false };
@@ -696,7 +713,6 @@ export class HostClient {
       if (this.usageWatchers > 0) this.subscribeUsage();
       this.phonesFeed.onOpen();
       this.memoryFeed.onOpen();
-      this.hostCapability.onOpen();
       this.hostStatusFeed.onOpen();
       this.machineInterest.onOpen();
       if (this.settingsWatchers.size > 0) this.subscribeSettings();
@@ -715,7 +731,6 @@ export class HostClient {
       this.usagePending.clear();
       this.phonesFeed.onClosed();
       this.memoryFeed.onClosed();
-      this.hostCapability.onClosed();
       this.hostStatusFeed.onClosed();
       this.machineInterest.onClosed();
       this.resetMachineOpenStates();
@@ -1109,7 +1124,6 @@ export class HostClient {
     if (frame.type === "thread_reset" && this.snapshot.state.threads[frame.threadId]?.subId === frame.subId) {
       this.clearThreadAgentCursorsInternal(frame.threadId);
     }
-    if (this.hostCapability.onFrame(frame)) return;
     if (this.hostStatusFeed.onFrame(frame)) return;
     if (this.phonesFeed.onFrame(frame)) return;
     if (this.memoryFeed.onFrame(frame)) return;
@@ -1142,6 +1156,7 @@ export class HostClient {
       return;
     }
     if (frame.type === "cards_reset" && frame.subId === this.snapshot.state.cardsSubId) {
+      recordCardsReset((this.snapshot.state.cardsResets ?? 0) + 1, frame.machine?.nodeId ?? null);
       goat2PerfHook()?.("cards_reset");
       // Only a full reset replaces the cached view; a machine's reset leaves the local cards as they are.
       if (this.snapshot.fromCache && !frame.machine) this.set({ fromCache: false });
@@ -1319,12 +1334,19 @@ export class HostClient {
 
   /** Where an outbox entry can go now: its thread, or null while that thread is fenced (lane C C5-3: the host takes
    * nothing for it until GOAT restarts, so the message waits in the outbox). */
-  private sendTarget = (t: OutboxTarget): string | null => {
+  private sendTarget = (t: OutboxTarget, clientRequestId: string): string | null => {
     const threadId = this.resolveTarget(t);
-    return threadId !== null && this.snapshot.state.cards[threadId]?.fenced ? null : threadId;
+    const fenced = threadId !== null && Boolean(this.snapshot.state.cards[threadId]?.fenced);
+    recordSendTrace({ clientRequestId, stage: "target_fence", targetResolved: threadId !== null, targetFenced: fenced });
+    return fenced ? null : threadId;
   };
 
   private flushOutbox() {
+    const machinesReplaying = this.snapshot.state.machinesReplaying ?? [];
+    const machinesReplayingDigests = machinesReplaying.slice(0, 100).map(sendTraceDigest);
+    for (const entry of this.outbox.list()) {
+      if (entry.status === "queued") recordSendTrace({ clientRequestId: entry.clientRequestId, stage: "flush_gate", connectionOpen: this.snapshot.connection === "open", cardsCaughtUp: this.snapshot.state.cardsCaughtUp, machinesReplayingCount: machinesReplaying.length, machinesReplayingDigests });
+    }
     if (this.snapshot.connection !== "open" || !this.snapshot.state.cardsCaughtUp) return;
     this.outbox.flush(this.sendTarget, (f) => this.send(f));
   }
@@ -1359,7 +1381,8 @@ export class HostClient {
       return Promise.resolve({ type: "command_result", reqId, ok: false, error: { code: "unavailable", reason: "not_connected", message: "Not connected to the host.", retryable: true } });
     }
     const retain = options?.retainWhileConnected === true || body.type === "fork_thread" || body.type === "start_thread";
-    const readOnly = options?.readOnly === true;
+    // This read also goes through the generic command path in the thread details panel.
+    const readOnly = options?.readOnly === true || body.type === "list_computer_use_apps";
     const effectiveTimeoutMs =
       options?.timeoutMs !== undefined && this.commandTimeoutMs === HostClient.DEFAULT_COMMAND_TIMEOUT_MS
         ? options.timeoutMs
@@ -2192,6 +2215,8 @@ export class HostClient {
   watchKeepAwakeCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "keepAwakeWhileAgentsWork"); }
   /** True when the host advertises forge + git-actions support on `host_status.forge` (S12 / P3-G). */
   watchForgeCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "forge"); }
+  /** True when the host resolves remote `@thread` composer context records via cross-host peer reads. */
+  watchRemoteThreadContextCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "remoteThreadContext"); }
   /** Live `subscribe_pull_request` / `pull_request_changed` subscription (P3-G / S12). */
   subscribePullRequest(
     input: {
@@ -2746,6 +2771,10 @@ export class HostClient {
   }
 
   /** Read a pull request summary and optional detail/checks (P3-G / S12). */
+  pullRequestList(input: Omit<CommandBody<"pull_request_list">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    return this.command({ type: "pull_request_list", ...input }, clientRequestId);
+  }
+
   pullRequestGet(
     input: Omit<CommandBody<"pull_request_get">, "type">,
     clientRequestId = newId(),

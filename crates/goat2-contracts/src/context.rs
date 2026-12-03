@@ -81,6 +81,17 @@ pub enum ComposerContextRecord {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         title: Option<String>,
+        /// Origin machine of a remote mentioned thread (same [`crate::MachineRef`] identity carried
+        /// by remote `ThreadCard`s since L1 S2). Absent for local threads; additive so older hosts
+        /// ignore it cleanly.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::MachineRef")]
+        machine: Option<crate::MachineRef>,
     },
 }
 
@@ -227,10 +238,21 @@ pub fn validate_composer_context_records(records: &[ComposerContextRecord]) -> R
                 validate_optional_label("windowTitle", window_title.as_deref(), index)?;
             }
             ComposerContextRecord::Thread {
-                thread_id, title, ..
+                thread_id,
+                title,
+                machine,
+                ..
             } => {
                 validate_required_field("threadId", thread_id, index)?;
                 validate_optional_label("title", title.as_deref(), index)?;
+                if let Some(machine) = machine {
+                    if !crate::machine::valid_id(&machine.node_id) {
+                        return Err(format!("contextRecords[{index}].machine.nodeId is invalid"));
+                    }
+                    if crate::machine::clean(&machine.name).is_none() {
+                        return Err(format!("contextRecords[{index}].machine.name is invalid"));
+                    }
+                }
             }
         }
         if let Some(existing) = seen.insert(mention_id, record)
@@ -348,6 +370,7 @@ mod tests {
                     mention_id: "thr_1".into(),
                     thread_id: "thread-abc".into(),
                     title: Some("Fix parser".into()),
+                    machine: None,
                 },
                 json!({
                     "kind": "thread",
@@ -358,9 +381,31 @@ mod tests {
             ),
             (
                 ComposerContextRecord::Thread {
+                    mention_id: "thr_remote".into(),
+                    thread_id: "thread-abc".into(),
+                    title: Some("Studio thread".into()),
+                    machine: Some(crate::MachineRef {
+                        node_id: "mac-studio-1".into(),
+                        name: "Mac Studio".into(),
+                    }),
+                },
+                json!({
+                    "kind": "thread",
+                    "mentionId": "thr_remote",
+                    "threadId": "thread-abc",
+                    "title": "Studio thread",
+                    "machine": {
+                        "nodeId": "mac-studio-1",
+                        "name": "Mac Studio",
+                    },
+                }),
+            ),
+            (
+                ComposerContextRecord::Thread {
                     mention_id: "thr_min".into(),
                     thread_id: "thread-xyz".into(),
                     title: None,
+                    machine: None,
                 },
                 json!({
                     "kind": "thread",
@@ -396,9 +441,21 @@ mod tests {
             mention_id: "ctx_2".into(),
             thread_id: "thr-2".into(),
             title: Some(String::new()),
+            machine: None,
+        };
+        let remote_thread = ComposerContextRecord::Thread {
+            mention_id: "ctx_3".into(),
+            thread_id: "thr-2".into(),
+            title: Some("Remote copy".into()),
+            machine: Some(crate::MachineRef {
+                node_id: "studio-1".into(),
+                name: "Mac Studio".into(),
+            }),
         };
         assert!(validate_composer_context_records(&[]).is_ok());
-        assert!(validate_composer_context_records(&[tab.clone(), tab, thread]).is_ok());
+        assert!(
+            validate_composer_context_records(&[tab.clone(), tab, thread, remote_thread]).is_ok()
+        );
     }
 
     #[test]
@@ -408,6 +465,7 @@ mod tests {
                 mention_id: format!("m_{i}"),
                 thread_id: format!("t-{i}"),
                 title: None,
+                machine: None,
             })
             .collect();
         assert!(validate_composer_context_records(&records).is_err());
@@ -457,6 +515,33 @@ mod tests {
                 mention_id: "m1".into(),
                 thread_id: "x".repeat(MAX_CONTEXT_FIELD_CHARS + 1),
                 title: None,
+                machine: None,
+            }])
+            .is_err()
+        );
+
+        // Invalid machine ref on remote thread record
+        assert!(
+            validate_composer_context_records(&[ComposerContextRecord::Thread {
+                mention_id: "m1".into(),
+                thread_id: "t-1".into(),
+                title: None,
+                machine: Some(crate::MachineRef {
+                    node_id: "bad node id".into(),
+                    name: "Mac Studio".into(),
+                }),
+            }])
+            .is_err()
+        );
+        assert!(
+            validate_composer_context_records(&[ComposerContextRecord::Thread {
+                mention_id: "m1".into(),
+                thread_id: "t-1".into(),
+                title: None,
+                machine: Some(crate::MachineRef {
+                    node_id: "studio-1".into(),
+                    name: "   ".into(),
+                }),
             }])
             .is_err()
         );
@@ -568,5 +653,36 @@ mod tests {
             browser_instance_id: None,
         };
         assert!(validate_composer_context_records(&[a, b]).is_err());
+    }
+
+    #[test]
+    fn thread_machine_is_absent_only_and_open_for_old_hosts() {
+        // Explicit `machine: null` is refused on deserialization (absent-only contract).
+        let null_machine = json!({
+            "kind": "thread",
+            "mentionId": "thr_1",
+            "threadId": "t-1",
+            "machine": null,
+        });
+        assert!(serde_json::from_value::<ComposerContextRecord>(null_machine).is_err());
+
+        // Unknown additive fields on ComposerContextRecord are ignored cleanly so older hosts
+        // deserialize records from newer clients without failing.
+        let with_unknown = json!({
+            "kind": "thread",
+            "mentionId": "thr_1",
+            "threadId": "t-1",
+            "futureField": { "x": 1 },
+        });
+        let decoded: ComposerContextRecord = serde_json::from_value(with_unknown).unwrap();
+        assert_eq!(
+            decoded,
+            ComposerContextRecord::Thread {
+                mention_id: "thr_1".into(),
+                thread_id: "t-1".into(),
+                title: None,
+                machine: None,
+            }
+        );
     }
 }

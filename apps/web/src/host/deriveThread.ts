@@ -15,7 +15,11 @@ export type TranscriptEntry = TranscriptUser | TranscriptBot | TranscriptWork | 
 export { askAnswer } from "./askAnswer.ts";
 
 /** An input the host admitted to start the next run; clientRequestId keys its row like the outbox row it replaces. */
-export interface StartingInput extends QueuedInput { clientRequestId: string; at: string }
+export interface StartingInput extends QueuedInput {
+  clientRequestId: string;
+  hasClientRequestId?: boolean;
+  at: string;
+}
 
 export interface DerivedThread {
   entries: TranscriptEntry[];
@@ -280,7 +284,14 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
         out.acceptedClientRequestIds.add(line.clientRequestId);
         if (!queueById.has(line.inputId)) {
           if (line.startsRun === true) starting.add(line.inputId);
-          queuePush({ inputId: line.inputId, text: line.text, mode: line.mode, source: line.from, ...(line.attachments ? { attachments: line.attachments } : {}) });
+          queuePush({
+            inputId: line.inputId,
+            text: line.text,
+            mode: line.mode,
+            source: line.from,
+            ...(line.attachments ? { attachments: line.attachments } : {}),
+            ...(line.contextRecords ? { contextRecords: line.contextRecords } : {}),
+          });
         }
         break;
       }
@@ -545,7 +556,12 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
     if (delivered.has(q.inputId)) continue;
     if (starting.has(q.inputId)) {
       const a = accepted.get(q.inputId);
-      out.starting.push({ ...q, clientRequestId: a?.clientRequestId || q.inputId, at: a?.at ?? "" });
+      out.starting.push({
+        ...q,
+        clientRequestId: a?.clientRequestId || q.inputId,
+        ...(a?.clientRequestId ? { hasClientRequestId: true } : {}),
+        at: a?.at ?? "",
+      });
     } else {
       out.queued.push(q);
     }

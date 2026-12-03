@@ -124,8 +124,39 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
     expect(vcsDiff).toHaveBeenCalledTimes(1);
     act(() => useCheckpointRollbackStore.setState({ diffEpochByThread: { "cache-thread": 1 } }));
     expect(vcsDiff).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toBe("cached.txt");
     await act(async () => { resolve(list); });
     act(() => useCheckpointRollbackStore.getState().resetForTests());
+  });
+
+  it.each(["unavailable", "not_repository"] as const)("retries %s on remount and caches ready", async (state) => {
+    const t = "2026-11-30T00:00:00.000Z";
+    const projected = projectGoat2Lines("t", [
+      makeLine(1, t, { type: "run.started", runId: "retry-remount", inputIds: [], generation: 1, engineRef: null }),
+      makeLine(2, t, { type: "item.completed", runId: "retry-remount", engineLocator: null, item: makeItem("t", "retry-remount", "edit", t, { type: "file_change", fileName: "projected.txt", additions: 1, deletions: 0 }) }),
+      makeLine(3, t, { type: "run.finished", runId: "retry-remount", outcome: "completed" }),
+    ]);
+    const summary = toTimelineTurnDiffSummaries(deriveTurnDiffSummaries(projected.visibleTurnItems, projected.runs))[0]!;
+    const base = { scope: "turn" as const, runId: "retry-remount", files: [{ path: "ready.txt", previousPath: null, additions: 1, deletions: 0 }], totals: { count: 1, additions: 1, deletions: 0 }, turns: [] };
+    let resolve!: (value: typeof base & { state: "ready" }) => void;
+    const vcsDiff = vi.fn().mockResolvedValueOnce({ ...base, state }).mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+    const client = { vcsDiff, getSnapshot: () => ({ connection: "open" }), subscribe: () => () => {}, setDocumentHidden: () => {} } as unknown as HostClient;
+    const value = { client, now: () => new Date(), desktop: false, build: null };
+    function Reader() { return <span>{useTurnDiffFromHost(summary, "retry-remount-thread").files[0]?.path}</span>; }
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    cleanup = () => act(() => root.unmount());
+    await act(async () => { root.render(<HostProvider value={value}><Reader /></HostProvider>); });
+    act(() => root.render(<HostProvider value={value} />));
+    act(() => root.render(<HostProvider value={value}><Reader /></HostProvider>));
+    expect(container.textContent).toBe("projected.txt");
+    expect(vcsDiff).toHaveBeenCalledTimes(2);
+    await act(async () => { resolve({ ...base, state: "ready" }); });
+    expect(container.textContent).toBe("ready.txt");
+    act(() => root.render(<HostProvider value={value} />));
+    act(() => root.render(<HostProvider value={value}><Reader /></HostProvider>));
+    expect(container.textContent).toBe("ready.txt");
+    expect(vcsDiff).toHaveBeenCalledTimes(2);
   });
 
   it("retries pending checkpoints and caches the ready response", async () => {
@@ -227,7 +258,7 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
     expect(summaries.map((summary) => [summary.runId, summary.checkpointTurnCount])).toEqual([["r-old", 7]]);
     const entries = deriveTimelineEntriesFromVisibleTurnItems({ visibleTurnItems: projected.visibleTurnItems, optimisticMessages: [] });
     const mapping = deriveRevertTurnCountByUserMessageId({ timelineEntries: entries, checkpoints: toTimelineTurnDiffSummaries(summaries), threadStartCheckpointAvailable: true });
-    expect(mapping.get("next-user" as never)).toBe(7);
+    expect(mapping.get("req:next-user" as never)).toBe(7);
   });
   it("derives TurnDiffSummary entries per run from completed file_change items", () => {
     const t0 = "2026-11-30T00:00:00.000Z";
@@ -306,12 +337,13 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
       makeLine(3, t, { type: "run.finished", runId: "r", outcome: "completed" }),
     ]);
     const summary = toTimelineTurnDiffSummaries(deriveTurnDiffSummaries(projected.visibleTurnItems, projected.runs))[0]!;
-    const list = { scope: "turn" as const, state: "ready" as const, runId: "r", files: [{ path: "a.ts", previousPath: null, additions: 8, deletions: 3 }, { path: "image.bin", previousPath: null, additions: 0, deletions: 0, binary: true }, { path: "empty.txt", previousPath: null, additions: 0, deletions: 0 }], totals: { count: 2, additions: 8, deletions: 3 }, turns: [] };
+    const list = { scope: "turn" as const, state: "ready" as const, runId: "r", files: [{ path: "a.ts", previousPath: null, additions: 8, deletions: 3 }, { path: "image.bin", previousPath: null, additions: 0, deletions: 0, binary: true }, { path: "empty.txt", previousPath: null, additions: 0, deletions: 0, binary: false }, { path: "legacy.bin", previousPath: null, additions: 0, deletions: 0 }], totals: { count: 4, additions: 8, deletions: 3 }, turns: [] };
     const updated = turnDiffFromHost(summary, list);
     expect(updated.files[0]).toMatchObject({ path: "a.ts", additions: 8, deletions: 3 });
     expect(updated.files[1]).toMatchObject({ path: "image.bin", additions: undefined, deletions: undefined });
     expect(updated.files[2]).toMatchObject({ path: "empty.txt", additions: 0, deletions: 0 });
-    expect(updated.filesTotal).toEqual({ count: 2, additions: undefined, deletions: undefined });
+    expect(updated.files[3]).toMatchObject({ additions: undefined, deletions: undefined });
+    expect(updated.filesTotal).toEqual({ count: 4, additions: undefined, deletions: undefined });
     expect(turnDiffFromHost(summary, { ...list, runId: "other" })).toBe(summary);
   });
 
@@ -337,15 +369,60 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
     expect(directory?.kind === "directory" && directory.children.map((node) => node.name)).toEqual(["components", "state"]);
   });
 
-  it("caps the preview at 200 files and links the remainder to the full diff", () => {
+  it("caps the expanded preview at 20 files and shows 'Show all N files' to open the Changes panel", () => {
     const openDiff = vi.fn();
-    const files = Array.from({ length: 205 }, (_, index) => ({ path: `file-${index}.txt`, kind: "update", additions: 1, deletions: 0 }));
-    const host = render(createElement(ChangedFilesCard, { runId: RunId.make("r-preview"), files, totals: { count: 205, additions: 205, deletions: 0 }, allDirectoriesExpanded: false, resolvedTheme: "light", onToggleAllDirectories: vi.fn(), onOpenTurnDiff: openDiff }));
-    expect(host.querySelectorAll("[data-changed-file-row]")).toHaveLength(200);
-    const more = [...host.querySelectorAll("button")].find((button) => button.textContent?.includes("5 more files in the full diff"));
-    expect(more).toBeDefined();
-    act(() => more!.click());
+    const files = Array.from({ length: 25 }, (_, index) => ({ path: `file-${index}.txt`, kind: "update", additions: 1, deletions: 0 }));
+    const host = render(createElement(ChangedFilesCard, { runId: RunId.make("r-preview"), files, totals: { count: 25, additions: 25, deletions: 0 }, allDirectoriesExpanded: false, resolvedTheme: "light", onToggleAllDirectories: vi.fn(), onOpenTurnDiff: openDiff }));
+    expect(host.querySelector('[data-changed-files-state="collapsed"]')).not.toBeNull();
+    expect(host.querySelectorAll("[data-changed-file-row]")).toHaveLength(0);
+    act(() => host.querySelector<HTMLButtonElement>('[data-changed-files-header] button')!.click());
+    expect(host.querySelectorAll("[data-changed-file-row]")).toHaveLength(20);
+    const showAll = host.querySelector<HTMLButtonElement>('[data-changed-files-show-all="r-preview"]');
+    expect(showAll?.textContent).toBe("Show all 25 files");
+    act(() => showAll!.click());
     expect(openDiff).toHaveBeenCalledWith("r-preview", "file-0.txt");
+  });
+
+  it("resets expansion to collapsed when switched to another run and renders Deleted/Renamed/Reverted labels", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    cleanup = () => { act(() => root.unmount()); container.remove(); };
+    const files = [
+      { path: "old.ts", kind: "deleted", additions: 0, deletions: 5 },
+      { path: "moved.ts", kind: "rename-pure", additions: 0, deletions: 0 },
+      { path: "img.png", kind: "added", binary: true },
+    ];
+    act(() => root.render(createElement(ChangedFilesCard, {
+      runId: RunId.make("r-a"),
+      files,
+      totals: { count: 3, additions: 0, deletions: 5 },
+      allDirectoriesExpanded: true,
+      resolvedTheme: "light",
+      onToggleAllDirectories: vi.fn(),
+      onOpenTurnDiff: vi.fn(),
+      reverted: true,
+    })));
+    expect(container.textContent).toContain("3 files changed · Reverted");
+    expect(container.querySelector('[data-changed-files-state="collapsed"]')).not.toBeNull();
+    act(() => container.querySelector<HTMLButtonElement>('[data-changed-files-toggle="r-a"]')!.click());
+    expect(container.querySelector('[data-changed-files-state="tree"]')).not.toBeNull();
+    const statuses = [...container.querySelectorAll("[data-changed-file-status]")].map((el) => el.textContent);
+    expect(statuses).toEqual(["Renamed", "Deleted"]);
+    expect(container.querySelector("[data-changed-file-binary]")?.textContent).toBe("Binary");
+
+    // Switching runId (e.g. thread switch or recycled row) must start collapsed again.
+    act(() => root.render(createElement(ChangedFilesCard, {
+      runId: RunId.make("r-b"),
+      files,
+      totals: { count: 3, additions: 0, deletions: 5 },
+      allDirectoriesExpanded: true,
+      resolvedTheme: "light",
+      onToggleAllDirectories: vi.fn(),
+      onOpenTurnDiff: vi.fn(),
+    })));
+    expect(container.querySelector('[data-changed-files-state="collapsed"]')).not.toBeNull();
+    expect(container.querySelectorAll("[data-changed-file-row]")).toHaveLength(0);
   });
 
   it("retains counts supplied independently of an omitted patch", () => {
@@ -364,6 +441,9 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
       totals: { count: 2 }, allDirectoriesExpanded: false, resolvedTheme: "light",
       onToggleAllDirectories: vi.fn(), onOpenTurnDiff: vi.fn(),
     }));
+    expect(host.querySelector('[data-changed-files-state="collapsed"]')).not.toBeNull();
+    expect(host.querySelectorAll('[data-changed-file-row]')).toHaveLength(0);
+    act(() => host.querySelector<HTMLButtonElement>('[data-changed-files-header] button')!.click());
     expect(host.querySelector("[data-changed-file-binary]")?.textContent).toBe("Binary");
     const rows = [...host.querySelectorAll("[data-changed-file-row]")];
     expect(rows.find((row) => row.textContent?.includes("empty.txt"))?.textContent).toContain("+0");
@@ -386,7 +466,13 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
       }),
     );
 
-    expect(host.textContent).toContain("2 changed files");
+    expect(host.textContent).toContain("2 files changed");
+    const toggle = host.querySelector<HTMLButtonElement>('[data-changed-files-header] button')!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(host.querySelectorAll('[data-changed-file-row]')).toHaveLength(0);
+    act(() => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector('[data-changed-files-state="tree"]')).not.toBeNull();
     expect(host.querySelector('[data-changed-file-row="README.md"]')).not.toBeNull();
     const fileBtn = host.querySelector<HTMLButtonElement>('[data-changed-file-row="src/app.ts"]');
     expect(fileBtn).not.toBeNull();
@@ -396,6 +482,9 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
     const openAll = host.querySelector<HTMLButtonElement>('[data-open-turn-diff="r-1"]');
     act(() => openAll!.click());
     expect(onOpenTurnDiff).toHaveBeenCalledTimes(2);
+    act(() => toggle.click());
+    expect(host.querySelector('[data-changed-files-state="collapsed"]')).not.toBeNull();
+    expect(host.querySelectorAll('[data-changed-file-row]')).toHaveLength(0);
   });
 
   it("FileChangeInlineDiff loads host vcs_diff/vcs_patch fallback and calls onOpenTurnDiff", async () => {
@@ -492,6 +581,7 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
     );
 
     expect(host.querySelector('[data-changed-file-row="src/a.ts"]')).toBeNull();
+    act(() => host.querySelector<HTMLButtonElement>('[data-changed-files-header] button')!.click());
     const src = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.includes("src"));
     act(() => src!.click());
     expect(host.querySelector('[data-changed-file-row="src/a.ts"]')).not.toBeNull();
@@ -640,18 +730,20 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
         createElement(ChangedFilesCard, {
           runId: RunId.make("r-i18n"),
           files,
-          totals: { count: 205 },
+          totals: { count: 25 },
           allDirectoriesExpanded: true,
           resolvedTheme: "light",
           onToggleAllDirectories: vi.fn(),
           onOpenTurnDiff: vi.fn(),
+          reverted: true,
         }),
       );
-      expect(host.textContent).toContain("변경된 파일 205개");
+      expect(host.textContent).toContain("파일 25개 변경됨 · 되돌림");
+      act(() => host.querySelector<HTMLButtonElement>('[data-changed-files-header] button')!.click());
       expect(host.querySelector('button[aria-label="모든 폴더 접기"]')).not.toBeNull();
       expect(host.querySelector('button[aria-label="변경 내용 열기"]')).not.toBeNull();
       expect(host.querySelector("[data-changed-file-binary]")?.textContent).toBe("바이너리");
-      expect(host.textContent).toContain("전체 변경 내용에 파일 203개 더 있음");
+      expect(host.textContent).toContain("파일 25개 모두 보기");
       const card = host.querySelector("[data-changed-files-card]")!;
       expect(card.innerHTML).not.toMatch(/\btext-(?:2|3)xs\b/);
       for (const row of card.querySelectorAll<HTMLButtonElement>("[data-changed-file-row], button[aria-expanded]")) {

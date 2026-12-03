@@ -20,6 +20,7 @@ import { ThreadFindTimelineContext } from "./ThreadFindProvider";
 import { MarkdownFindContext } from "./markdownFindContext";
 import { useChatCanvas } from "./ChatCanvasContext";
 import { WorkLogBlock } from "./WorkLog";
+import { UserMessageTurnMemory, TurnMemoryViewContext, timelineMemoryKey, createTurnMemoryViewScheduler, selectTimelineMemoryKeys, useOptionalHostClient, useTimelineThreadId } from "./TurnMemoryDetails";
 import type { WorktreeSetupSnapshot } from "@goat/contracts";
 import { deriveTimelineMinimapItems } from "./timelineMinimapItems";
 import {
@@ -367,6 +368,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const canvas = useChatCanvas();
   const contentInsetEndAdjustment = resolveTimelineEndInset(composerInsetEnd, canvas);
   const listIdentityKey = displayThreadKey ?? routeThreadKey;
+  const memoryClient = useOptionalHostClient();
+  const memoryThreadId = useTimelineThreadId();
+  const memoryScheduler = useMemo(() => memoryClient ? createTurnMemoryViewScheduler(memoryClient) : null, [memoryClient]);
+  const memoryViewRef = useRef<{ scheduler: NonNullable<typeof memoryScheduler>; identity: string; threadId: string } | null>(null);
   // Snapshot restore positions on identity changes; ongoing scroll writes must not move them.
   // Find open at the opening is part of the snapshot: opening find later
   // announces its own navigation (threadFindStore's announceOpening).
@@ -849,9 +854,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const refreshMinimap = useStableCallback(() => {
     const state = listRef.current?.getState?.();
     if (restoringThreadPosition || state?.data !== rows) return;
-    if (!state || minimapItems.length === 0) {
-      return;
-    }
+    if (!state) return;
     const firstBufferedIndex = state.startBuffered;
     const firstBufferedRow: HTMLElement | undefined =
       firstBufferedIndex == null ? undefined : state.elementAtIndex(firstBufferedIndex);
@@ -866,6 +869,14 @@ const ConversationTimeline = memo(function ConversationTimeline({
           firstBufferedRow.getBoundingClientRect().top
         : state.scroll;
     const visibleRange = resolveTimelineMinimapVisibleRange({ ...state, scroll });
+    if (memoryScheduler && memoryClient) {
+      const bufferedRange = resolveTimelineMinimapVisibleRange({
+        ...state, scroll: scroll - state.scrollLength, scrollLength: state.scrollLength * 3,
+      });
+      memoryScheduler.updateVisible(selectTimelineMemoryKeys(rows, visibleRange, bufferedRange,
+        (row) => timelineMemoryKey(row, memoryClient, memoryThreadId)));
+    }
+    if (minimapItems.length === 0) return;
     // Long threads share a strip between items; it is in view if any of them is.
     const stripsInView = new Map<HTMLSpanElement, boolean>();
     for (const [index, item] of minimapItems.entries()) {
@@ -919,8 +930,18 @@ const ConversationTimeline = memo(function ConversationTimeline({
   });
   // oxlint-disable-next-line goat/react-effect-budget -- restored positions can settle without a scroll event
   useLayoutEffect(() => {
-    if (!restoringThreadPosition) scheduleMinimapRefresh();
-  }, [restoringThreadPosition, scheduleMinimapRefresh]);
+    const previous = memoryViewRef.current;
+    if (previous && (previous.scheduler !== memoryScheduler || previous.identity !== listIdentityKey || previous.threadId !== memoryThreadId)) {
+      previous.scheduler.endView();
+      memoryViewRef.current = null;
+    }
+    if (!memoryViewRef.current && memoryScheduler && memoryThreadId && listRef.current) {
+      memoryScheduler.beginView(memoryThreadId);
+      memoryViewRef.current = { scheduler: memoryScheduler, identity: listIdentityKey, threadId: memoryThreadId };
+    }
+    if (restoringThreadPosition) memoryScheduler?.updateVisible([]);
+    else scheduleMinimapRefresh();
+  }, [listIdentityKey, memoryScheduler, memoryThreadId, restoringThreadPosition, scheduleMinimapRefresh]);
   // The measurement the last remember wrote, so a follow release can rewrite
   // it without reading render state from a listener.
   const lastRememberedRef = useRef<{
@@ -1155,6 +1176,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
   );
   const setTimelineList = useStableCallback((list: LegendListRef | null) => {
     listRef.current = list;
+    if (list && memoryScheduler && memoryThreadId && !memoryViewRef.current) {
+      memoryScheduler.beginView(memoryThreadId);
+      memoryViewRef.current = { scheduler: memoryScheduler, identity: listIdentityKey, threadId: memoryThreadId };
+    }
     const scrollNode: HTMLElement | null = list?.getScrollableNode() ?? null;
     setTimelineScrollNode(scrollNode);
     registerTimeline?.(scrollNode);
@@ -1189,6 +1214,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
       .listen("totalSize", () => scheduleContentSizeChanged());
     scheduleContentSizeChanged();
     return () => {
+      memoryViewRef.current?.scheduler.endView();
+      memoryViewRef.current = null;
       stopListeningToContentSize?.();
       stopPreservingReadingPosition?.();
       stopRememberingRelease?.();
@@ -1273,9 +1300,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
           className="chat-content-lane overflow-x-clip"
           data-timeline-root="true"
         >
-          <AudioPreviewUnmountContext value={onAudioUnmount}>
-            <TimelineRowContent row={item} />
-          </AudioPreviewUnmountContext>
+          <TurnMemoryViewContext value={memoryScheduler}>
+            <AudioPreviewUnmountContext value={onAudioUnmount}>
+              <TimelineRowContent row={item} />
+            </AudioPreviewUnmountContext>
+          </TurnMemoryViewContext>
         </div>
       </div>
     </TimelineRowCtx>
@@ -1470,7 +1499,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       {row.kind === "turn-fold" ? <TurnFoldTimelineRow key={row.id} row={row} /> : null}
       {row.kind === "attempt-fold" ? <AttemptFoldTimelineRow row={row} /> : null}
       {row.kind === "context-compaction" ? <ContextCompactionTimelineRow row={row} /> : null}
-      {row.kind === "message" && row.message.role === "user" ? <UserMessageRow row={row} /> : null}
+      {row.kind === "message" && row.message.role === "user" ? <><UserMessageRow row={row} />{row.showMemoryWork ? <UserMessageTurnMemory row={row} /> : null}</> : null}
       {isAssistantMessage || row.kind === "sent-message" ? (
         <AssistantTimelineRow row={row} />
       ) : null}
@@ -1517,6 +1546,7 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
         />
       </div>
       {loading ? <WorkHistorySkeleton /> : null}
+      {row.expanded && row.memoryUserRow ? <UserMessageTurnMemory row={row.memoryUserRow} /> : null}
     </div>
   );
 }

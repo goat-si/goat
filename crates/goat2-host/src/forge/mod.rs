@@ -48,6 +48,33 @@ pub struct PullRequestRef {
     pub number: NonZeroU32,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PullRequestListRef {
+    pub cwd: PathBuf,
+    pub host: String,
+    pub repository: String,
+    pub query: Option<String>,
+    pub state: goat2_contracts::PullRequestListState,
+    pub involvement: goat2_contracts::PullRequestInvolvement,
+    pub limit: u8,
+    pub cursor: Option<goat2_contracts::PullRequestListCursor>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum RequestKey {
+    Single(PullRequestRef),
+    List(PullRequestListRef),
+}
+
+impl RequestKey {
+    fn host(&self) -> &str {
+        match self {
+            Self::Single(r) => &r.host,
+            Self::List(r) => &r.host,
+        }
+    }
+}
+
 pub type ForgeBackendError = Box<dyn Error + Send + Sync + 'static>;
 
 /// Compatibility backend for the credential-free WP1 fake helper only. Real adapters must use
@@ -83,6 +110,16 @@ pub trait ForgeBackend: Send + Sync + 'static {
 /// any bytes leave the process. Rotation after that write is an in-flight request; the service
 /// fences its completion. Never reread ambient credentials or substitute another account.
 pub trait ScopedForgeBackend: Send + Sync + 'static {
+    fn dispatch_list(
+        &self,
+        _request: &PullRequestListRef,
+        _context: &ExecutionContext,
+        _identity: &CredentialIdentity,
+        _value: Option<&SecretValue>,
+        _fence: DispatchFence,
+    ) -> Result<BoxFuture<'static, Result<ForgeRead, ForgeBackendError>>, ForgeBackendError> {
+        Err(Box::new(ForgeError::Unavailable))
+    }
     /// Compatibility seam for adapters that initiate summary dispatch synchronously.
     fn dispatch(
         &self,
@@ -145,6 +182,7 @@ pub enum ForgeRead {
     Detail(PullRequestDetail),
     Activity(PullRequestActivity),
     Providers(Vec<ForgeProviderStatus>),
+    List(goat2_contracts::PullRequestListResult),
 }
 
 /// Machine/host execution identity selected by the caller; it must distinguish execution contexts
@@ -160,6 +198,7 @@ pub enum ForgeOperation {
     PullRequestDetail,
     PullRequestActivity,
     ProviderStatus,
+    PullRequestList,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -173,6 +212,14 @@ pub enum ForgeError {
     Invalidated,
     #[error("forge driver unavailable")]
     Unavailable,
+    #[error("forge authentication required")]
+    Unauthenticated,
+    #[error("forge access forbidden")]
+    Forbidden,
+    #[error("invalid forge request")]
+    BadRequest,
+    #[error("no repository origin found")]
+    NoRepository,
     #[error("pull request not found")]
     NotFound,
     #[error("pull request read cancelled")]
@@ -215,7 +262,7 @@ enum ReadScope {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct ReadKey {
-    request: PullRequestRef,
+    request: RequestKey,
     scope: ReadScope,
 }
 impl ReadKey {
@@ -255,7 +302,7 @@ enum SurfaceScope {
     },
 }
 struct Surface {
-    request: PullRequestRef,
+    request: RequestKey,
     scope: SurfaceScope,
     closed: watch::Sender<bool>,
 }
@@ -308,7 +355,7 @@ impl ForgeService {
             matches!(self.backend, Backend::Fake(_)),
             "fake surfaces require a fake backend"
         );
-        self.open(request, SurfaceScope::Fake)
+        self.open(RequestKey::Single(request), SurfaceScope::Fake)
     }
     /// Open a credential-scoped surface. The source is read only after the lease is admitted.
     pub fn open_scoped_surface(
@@ -325,9 +372,12 @@ impl ForgeService {
         {
             return Err(ForgeError::Unavailable);
         }
-        Ok(self.open(request, SurfaceScope::Credential { context, source }))
+        Ok(self.open(
+            RequestKey::Single(request),
+            SurfaceScope::Credential { context, source },
+        ))
     }
-    fn open(&self, request: PullRequestRef, scope: SurfaceScope) -> SurfaceId {
+    fn open(&self, request: RequestKey, scope: SurfaceScope) -> SurfaceId {
         let id = SurfaceId(
             NEXT_SURFACE_ID
                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
@@ -375,7 +425,9 @@ impl ForgeService {
     }
     /// Invalidates every credential scope for this exact PR and prevents stale completions.
     pub fn invalidate(&self, request: &PullRequestRef) {
-        invalidate_matching(&self.state, |key| &key.request == request);
+        invalidate_matching(&self.state, |key| {
+            key.request == RequestKey::Single(request.clone())
+        });
     }
 
     /// Acquire identity only after lease admission and before consulting cache or flights.
@@ -418,7 +470,7 @@ impl ForgeService {
         if !matches!(self.backend, Backend::Fake(_)) {
             return Err(ForgeError::Unavailable);
         }
-        let lease = self.open_fresh(request, SurfaceScope::Fake)?;
+        let lease = self.open_fresh(RequestKey::Single(request), SurfaceScope::Fake)?;
         let id = lease.id;
         self.read_operation(id, operation, true).await
     }
@@ -438,13 +490,36 @@ impl ForgeService {
         {
             return Err(ForgeError::Unavailable);
         }
-        let lease = self.open_fresh(request, SurfaceScope::Credential { context, source })?;
+        let lease = self.open_fresh(
+            RequestKey::Single(request),
+            SurfaceScope::Credential { context, source },
+        )?;
         let id = lease.id;
         self.read_operation(id, operation, true).await
     }
+    pub async fn read_list_scoped(
+        &self,
+        request: PullRequestListRef,
+        context: ExecutionContext,
+        source: Arc<dyn CredentialSource>,
+    ) -> ReadResult {
+        if !self.is_scoped()
+            || context.operation != ForgeOperation::PullRequestList
+            || context.execution.trim().is_empty()
+            || !valid_repository(&request.repository)
+        {
+            return Err(ForgeError::Unavailable);
+        }
+        let lease = self.open_fresh(
+            RequestKey::List(request),
+            SurfaceScope::Credential { context, source },
+        )?;
+        self.read_operation(lease.id, ForgeOperation::PullRequestList, true)
+            .await
+    }
     fn open_fresh(
         &self,
-        request: PullRequestRef,
+        request: RequestKey,
         scope: SurfaceScope,
     ) -> Result<FreshLease, ForgeError> {
         let admission = {
@@ -494,7 +569,7 @@ impl ForgeService {
                     _ = closed.changed() => return Err(ForgeError::SurfaceClosed),
                     snapshot = source.snapshot() => snapshot.map_err(map_credential_error)?,
                 };
-                if !request_matches_origin(&request, snapshot.identity().origin()) {
+                if !request_matches_origin(request.host(), snapshot.identity().origin()) {
                     return Err(ForgeError::Unavailable);
                 }
                 (
@@ -511,12 +586,15 @@ impl ForgeService {
         let request = if operation == ForgeOperation::ProviderStatus
             && matches!(scope, SurfaceScope::Credential { .. })
         {
-            PullRequestRef {
+            let RequestKey::Single(request) = request else {
+                return Err(ForgeError::Unavailable);
+            };
+            RequestKey::Single(PullRequestRef {
                 cwd: request.cwd,
                 host: String::new(),
                 repository: String::new(),
                 number: NonZeroU32::MIN,
-            }
+            })
         } else {
             request
         };
@@ -715,23 +793,28 @@ impl ForgeService {
                     let ReadScope::Fake(operation) = key.scope else {
                         return Err(ForgeError::Unavailable);
                     };
+                    let RequestKey::Single(request) = &key.request else {
+                        return Err(ForgeError::Unavailable);
+                    };
                     match operation {
                         ForgeOperation::PullRequestSummary => backend
-                            .read_pull_request(&key.request)
+                            .read_pull_request(request)
                             .await
                             .map(ForgeRead::Summary),
-                        ForgeOperation::PullRequestDetail => backend
-                            .read_detail(&key.request)
-                            .await
-                            .map(ForgeRead::Detail),
+                        ForgeOperation::PullRequestDetail => {
+                            backend.read_detail(request).await.map(ForgeRead::Detail)
+                        }
                         ForgeOperation::PullRequestActivity => backend
-                            .read_activity(&key.request)
+                            .read_activity(request)
                             .await
                             .map(ForgeRead::Activity),
                         ForgeOperation::ProviderStatus => backend
-                            .read_providers(&key.request)
+                            .read_providers(request)
                             .await
                             .map(ForgeRead::Providers),
+                        ForgeOperation::PullRequestList => {
+                            Err(Box::new(ForgeError::Unavailable) as ForgeBackendError)
+                        }
                     }
                     .map_err(map_backend_error)
                 }
@@ -752,9 +835,9 @@ impl ForgeService {
                             if generation.load(Ordering::SeqCst) {
                                 return Err(ForgeError::Invalidated);
                             }
-                            backend
-                                .dispatch_operation(
-                                    &key.request,
+                            match &key.request {
+                                RequestKey::Single(request) => backend.dispatch_operation(
+                                    request,
                                     &context,
                                     snapshot.identity(),
                                     snapshot.value(),
@@ -763,8 +846,20 @@ impl ForgeService {
                                         state: state.clone(),
                                         invalidated: generation.clone(),
                                     },
-                                )
-                                .map_err(map_backend_error)
+                                ),
+                                RequestKey::List(request) => backend.dispatch_list(
+                                    request,
+                                    &context,
+                                    snapshot.identity(),
+                                    snapshot.value(),
+                                    DispatchFence {
+                                        snapshot: snapshot.clone(),
+                                        state: state.clone(),
+                                        invalidated: generation.clone(),
+                                    },
+                                ),
+                            }
+                            .map_err(map_backend_error)
                         })
                         .map_err(map_credential_error)??;
                     let result = dispatch.await.map_err(map_backend_error)?;
@@ -774,6 +869,7 @@ impl ForgeService {
                             | (ForgeOperation::PullRequestDetail, ForgeRead::Detail(_))
                             | (ForgeOperation::PullRequestActivity, ForgeRead::Activity(_))
                             | (ForgeOperation::ProviderStatus, ForgeRead::Providers(_))
+                            | (ForgeOperation::PullRequestList, ForgeRead::List(_))
                     ) {
                         return Err(ForgeError::Transport);
                     }
@@ -893,15 +989,14 @@ fn valid_repository(repository: &str) -> bool {
             .split('/')
             .all(|part| !part.is_empty() && part != "." && part != ".." && part == part.trim())
 }
-fn request_matches_origin(request: &PullRequestRef, origin: &str) -> bool {
-    if request.host.contains(['/', '@', '?', '#', '\\']) || request.host.trim() != request.host {
+fn request_matches_origin(host: &str, origin: &str) -> bool {
+    if host.contains(['/', '@', '?', '#', '\\']) || host.trim() != host {
         return false;
     }
     let Ok(origin_url) = url::Url::parse(origin) else {
         return false;
     };
-    let Ok(authority) = url::Url::parse(&format!("{}://{}/", origin_url.scheme(), request.host))
-    else {
+    let Ok(authority) = url::Url::parse(&format!("{}://{}/", origin_url.scheme(), host)) else {
         return false;
     };
     authority.origin().ascii_serialization() == origin

@@ -1875,10 +1875,12 @@ async fn handle_skill_list(host: &Host, caller: &Caller, args: Value) -> Surface
     let disabled_global_skills = settings.disabled_global_skills.clone();
     let disabled_built_in_skills = settings.disabled_built_in_skills.clone();
 
-    let caller_cwd = host
-        .store()
-        .card(&caller.thread_id)
-        .and_then(|card| (!card.engine.cwd.is_empty()).then(|| PathBuf::from(card.engine.cwd)));
+    let caller_cwd = host.store().card(&caller.thread_id).and_then(|card| {
+        crate::worktree::wiring::resolve_existing_thread_cwd(&card)
+            .ok()
+            .filter(|p| !p.trim().is_empty())
+            .map(PathBuf::from)
+    });
     let skills = host.inner.skills.clone();
     let home_dir = host.inner.opts.skills_home_dir.clone();
     let global_skills_dir = skills.dir().to_string_lossy().into_owned();

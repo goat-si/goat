@@ -221,7 +221,7 @@ done
 fn fake_pi(profile: PiProfile, mode: &str) -> (PiFactory, PathBuf, ProviderTarget) {
     let dir = scratch_dir(&format!("pi-{mode}"));
     let script = dir.join("fake-pi");
-    test_script::write_script(&script, &FAKE_PI_SCRIPT);
+    test_script::write_script(&script, FAKE_PI_SCRIPT);
     let factory = PiFactory::new(profile).with_binary(&script);
     let target = ProviderTarget {
         instance_id: ProviderInstanceId::new(match profile {

@@ -23,6 +23,7 @@ import type { ContentStreamKind, LineOf, LogLine, RequestOpened, TurnItem } from
 import { askAnswer } from "../../../../host/askAnswer.ts";
 import { upgradeLegacyContextMessage } from "../../../packages/shared/src/composerContextLegacy.ts";
 import { extractCapabilityContextForDisplay } from "../composer/composerCapabilityContext.ts";
+import { userMessageIdForRequest } from "./outboxTimeline.tsx";
 import {
   createComputerUseHistoryTracker,
   cuaHistoryEntryAttachmentId,
@@ -97,19 +98,23 @@ function shownAsRow(item: TurnItem): item is TurnItemKnown {
 }
 
 function withExtractedCapabilityContext<T extends Record<string, unknown>>(item: T): T {
-  if (item["context"] !== undefined && item["context"] !== null) return item;
+  const existingContext = item["context"] as
+    | { readonly version?: number; readonly records?: ReadonlyArray<unknown> }
+    | null
+    | undefined;
+  if (existingContext) return item;
   const text = typeof item["text"] === "string" ? item["text"] : "";
   const extracted = extractCapabilityContextForDisplay(text);
-  if (!extracted) return item;
-  const upgradedLegacy = upgradeLegacyContextMessage(extracted.text);
-  const records =
-    upgradedLegacy.records.length > 0
-      ? [...extracted.records, ...upgradedLegacy.records]
-      : [...extracted.records];
+  const afterCapability = extracted ? extracted.text : text;
+  const upgradedLegacy = upgradeLegacyContextMessage(afterCapability);
+  const combined: unknown[] = [];
+  if (extracted) combined.push(...extracted.records);
+  if (upgradedLegacy.records.length > 0) combined.push(...upgradedLegacy.records);
+  if (combined.length === 0) return item;
   return {
     ...item,
-    text: upgradedLegacy.records.length > 0 ? upgradedLegacy.text : extracted.text,
-    context: { version: 1, records },
+    text: upgradedLegacy.records.length > 0 ? upgradedLegacy.text : afterCapability,
+    context: { version: 1, records: combined },
   };
 }
 
@@ -264,7 +269,17 @@ export function projectGoat2Lines(
 ): ProjectedLines {
   const input = { lines };
   const order: Encoded[] = [];
-  const accepted = new Map<string, { text: string; at: string; from: string; childThreadId?: string | undefined; attachments?: readonly ChatAttachment[] | undefined }>();
+  const accepted = new Map<
+    string,
+    {
+      text: string;
+      at: string;
+      from: string;
+      clientRequestId?: string | undefined;
+      childThreadId?: string | undefined;
+      attachments?: readonly ChatAttachment[] | undefined;
+    }
+  >();
   const shown = new Set<string>();
   // Engine echoes of a person's message (user_message items), by messageId, in case the echo comes first.
   const echoed = new Set<string>();
@@ -418,7 +433,7 @@ export function projectGoat2Lines(
         type: "user_message",
         createdBy: a.from === "child" ? "agent" : "user",
         creationSource: "web",
-        messageId: inputId,
+        messageId: a.clientRequestId ? userMessageIdForRequest(a.clientRequestId) : inputId,
         inputIntent: intent,
         text: a.text,
         attachments: attachmentMetadata(a.attachments ?? []),
@@ -464,6 +479,7 @@ export function projectGoat2Lines(
           text: line.text,
           at: line.at,
           from: line.from.kind,
+          clientRequestId: line.clientRequestId || undefined,
           childThreadId: line.from.kind === "child" ? line.from.threadId : undefined,
           attachments: line.attachments,
         });
@@ -535,6 +551,11 @@ export function projectGoat2Lines(
           }
           if (shown.has(item.messageId) && !echoed.has(item.messageId)) break;
           echoed.add(item.messageId);
+          if (acceptedInput?.clientRequestId) {
+            const rewritten = { ...item, messageId: userMessageIdForRequest(acceptedInput.clientRequestId) };
+            place(keyed(fromTurnItem(rewritten), owners, line.runId, owners.claim(item.id, line.runId)));
+            break;
+          }
         }
         if (isKnownTurnItem(item) && item.type === "workspace_preparation") {
           replacePreparation();

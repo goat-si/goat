@@ -3,6 +3,7 @@
 // `ContextWindowMeter.logic.ts` (@916b5ccc1b2), styled with neutral Paper design tokens so it renders cleanly in
 // both ThreadMode and BotChat without [data-v1] CSS dependencies.
 import { useEffect, useRef, useState } from "react";
+import { useWebT } from "../i18n/index.ts";
 import { AnchoredPopup } from "../popup/AnchoredPopup.tsx";
 import type { ThreadTokenUsageSnapshot } from "../host/wire.ts";
 
@@ -101,6 +102,7 @@ export function ContextUsageRing(props: {
   readonly compactDisabledReason?: string | null | undefined;
   readonly compactError?: string | null | undefined;
 }) {
+  const t = useWebT();
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLSpanElement | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -125,7 +127,7 @@ export function ContextUsageRing(props: {
     return cancelClose;
   }, [open]);
   const summary = summarizeContextUsage(props.usage, props.fallbackMaxTokens);
-  const unreported = props.unreportedMessage ?? "No usage reported yet";
+  const unreported = props.unreportedMessage ?? t("context.unreported");
 
   const radius = 9.75;
   const circumference = 2 * Math.PI * radius;
@@ -134,10 +136,10 @@ export function ContextUsageRing(props: {
 
   const ariaLabel =
     summary === null
-      ? `Context window: ${unreported}`
+      ? t("context.ariaUnreported", { value: unreported })
       : summary.maxTokens !== null && summary.formattedUsedPercentage
-        ? `Context window ${summary.formattedUsedPercentage} used`
-        : `Context window ${formatContextTokens(summary.usedTokens)} tokens used`;
+        ? t("context.ariaPercent", { value: summary.formattedUsedPercentage })
+        : t("context.ariaTokens", { value: formatContextTokens(summary.usedTokens) });
 
   // DESIGN.md tokens: neutral ink / muted / track; warning state only uses --goat2-danger (#D83A3A) with text label.
   const trackStroke = summary === null ? "var(--goat2-faint, #8A8A90)" : "var(--goat2-ring-track, #DCDCE0)";
@@ -195,7 +197,7 @@ export function ContextUsageRing(props: {
         <AnchoredPopup anchor={anchor} placement={RING_POPOVER_PLACEMENT} zIndex={50}>
         <div
           role={props.onCompact ? "dialog" : "tooltip"}
-          aria-label={props.onCompact ? "Context window" : undefined}
+          aria-label={props.onCompact ? t("context.title") : undefined}
           onMouseEnter={cancelClose}
           onMouseLeave={closeLater}
           onFocus={cancelClose}
@@ -217,52 +219,52 @@ export function ContextUsageRing(props: {
           }}
         >
           <div style={{ textAlign: "center", lineHeight: "20px", fontVariantNumeric: "tabular-nums" }}>
-          <div style={{ color: "var(--goat2-muted, #5E5E64)" }}>Context window:</div>
+          <div style={{ color: "var(--goat2-muted, #5E5E64)" }}>{t("context.title")}:</div>
           {summary === null ? (
             <div style={{ fontWeight: 500 }}>{unreported}</div>
           ) : summary.maxTokens !== null && summary.formattedUsedPercentage ? (
             <>
               <div style={{ fontWeight: 600, color: summary.overloaded ? "var(--goat2-danger, #D83A3A)" : "var(--goat2-ink, #111113)", fontVariantNumeric: "tabular-nums" }}>
-                {summary.formattedUsedPercentage} used ({summary.formattedRemainingPercentage} left)
+                {t("context.percent", { used: summary.formattedUsedPercentage, remaining: summary.formattedRemainingPercentage ?? "" })}
               </div>
               <div style={{ color: "var(--goat2-muted, #5E5E64)", fontVariantNumeric: "tabular-nums" }}>
-                {formatContextTokens(summary.usedTokens)} / {formatContextTokens(summary.maxTokens)} tokens used
+                {t("context.tokenPair", { used: formatContextTokens(summary.usedTokens), max: formatContextTokens(summary.maxTokens) })}
               </div>
             </>
           ) : (
             <div style={{ fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
-              {formatContextTokens(summary.usedTokens)} tokens used
+              {t("context.tokens", { value: formatContextTokens(summary.usedTokens) })}
             </div>
           )}
           </div>
           {summary?.totalProcessedTokens !== null && summary !== null ? (
-            <div style={{ display: "flex", justifyContent: "space-between", gap: 12, marginTop: 6, paddingTop: 6, borderTop: "1px solid var(--goat2-border, #ECECEE)", color: "var(--goat2-muted, #5E5E64)", fontSize: 11, fontVariantNumeric: "tabular-nums" }}>
-              <span>Total processed</span>
+            <div style={{ display: "flex", justifyContent: "space-between", gap: 12, marginTop: 6, paddingTop: 6, borderTop: "1px solid var(--goat2-border, #ECECEE)", color: "var(--goat2-muted, #5E5E64)", fontSize: 12, fontVariantNumeric: "tabular-nums" }}>
+              <span>{t("context.processed")}</span>
               <span>{formatContextTokens(summary.totalProcessedTokens)}</span>
             </div>
           ) : null}
           {summary?.costLabel ? (
-            <div style={{ display: "flex", justifyContent: "space-between", gap: 12, marginTop: 2, color: "var(--goat2-muted, #5E5E64)", fontSize: 11, fontVariantNumeric: "tabular-nums" }}>
-              <span>Cost</span>
+            <div style={{ display: "flex", justifyContent: "space-between", gap: 12, marginTop: 2, color: "var(--goat2-muted, #5E5E64)", fontSize: 12, fontVariantNumeric: "tabular-nums" }}>
+              <span>{t("context.cost")}</span>
               <span>{summary.costLabel}</span>
             </div>
           ) : null}
           {summary?.compactsAutomatically ? (
-            <div style={{ marginTop: 6, color: "var(--goat2-faint, #8A8A90)", fontSize: 11, lineHeight: "15px" }}>
+            <div style={{ marginTop: 6, color: "var(--goat2-faint, #8A8A90)", fontSize: 12, lineHeight: "15px" }}>
               {summary.autoCompactThreshold
-                ? `Compacts automatically at about ${summary.autoCompactThreshold.toLocaleString("en-US")} tokens.`
+                ? t("context.autoThreshold", { value: summary.autoCompactThreshold.toLocaleString() })
                 : props.modelName
-                  ? `Context for ${props.modelName} compacts automatically when needed.`
-                  : "Context compacts automatically when needed."}
+                  ? t("context.autoModel", { model: props.modelName })
+                  : t("context.auto")}
             </div>
           ) : null}
           {props.onCompact ? <div style={{ marginTop: 8 }}>
             <button type="button" data-context-compact-button disabled={props.compactDisabled || props.compactBusy} onClick={props.onCompact} style={{ alignItems: "center", background: "transparent", border: "1px solid var(--goat2-border, #ECECEE)", borderRadius: 6, color: "var(--goat2-ink, #111113)", cursor: "pointer", display: "flex", fontSize: 12, fontWeight: 500, gap: 6, height: 26, justifyContent: "center", opacity: props.compactDisabled || props.compactBusy ? 0.55 : 1, width: "100%" }}>
               <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3v5H3m13-5v5h5M8 21v-5H3m13 5v-5h5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
-              {props.compactBusy ? "Compacting…" : "Compact context"}
+              {props.compactBusy ? t("context.compacting") : t("context.compact")}
             </button>
-            {props.compactDisabled && props.compactDisabledReason ? <div style={{ color: "var(--goat2-faint, #8A8A90)", fontSize: 11, lineHeight: "15px", marginTop: 4 }}>{props.compactDisabledReason}</div> : null}
-            {props.compactError ? <div role="alert" style={{ color: "var(--goat2-danger, #D83A3A)", fontSize: 11, lineHeight: "15px", marginTop: 4 }}>{props.compactError}</div> : null}
+            {props.compactDisabled && props.compactDisabledReason ? <div style={{ color: "var(--goat2-faint, #8A8A90)", fontSize: 12, lineHeight: "15px", marginTop: 4 }}>{props.compactDisabledReason}</div> : null}
+            {props.compactError ? <div role="alert" style={{ color: "var(--goat2-danger, #D83A3A)", fontSize: 12, lineHeight: "15px", marginTop: 4 }}>{props.compactError}</div> : null}
           </div> : null}
         </div>
         </AnchoredPopup>

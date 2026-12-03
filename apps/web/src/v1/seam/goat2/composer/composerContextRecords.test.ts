@@ -6,10 +6,11 @@ import { Editor } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import type { ComposerContextRecord } from "@goat2/contracts-rs";
 import { HostClient } from "../../../../host/client.ts";
+import { HostCapabilityFeed } from "../../../../host/computerUsePermissions.ts";
 import { demoWorld } from "../../../../host/demoWorld.ts";
 import { FakeHost } from "../../../../host/fakeHost.ts";
 import { memoryStorage, Outbox } from "../../../../host/outbox.ts";
-import type { ClientFrame } from "../../../../host/wire.ts";
+import type { ClientFrame, HostFrame } from "../../../../host/wire.ts";
 import {
   COMPOSER_CHIP_EXTENSIONS,
   createAppChipAttrs,
@@ -20,12 +21,14 @@ import {
   createThreadChipAttrs,
 } from "./composerChipNodes.tsx";
 import {
+  areContextRecordsEqual,
   extractContextRecordsFromMarkdown,
   extractContextRecordsFromTipTapDoc,
   MAX_COMPOSER_CONTEXT_RECORDS,
   MAX_CONTEXT_LABEL_CHARS,
   mergeContextRecords,
   pruneStaleTabContextRecords,
+  sanitizeContextRecord,
 } from "./composerContextRecords.ts";
 import {
   __resetComposerDraftStoreForTests,
@@ -480,5 +483,72 @@ describe("composerContextRecords (S4-03)", () => {
     }
 
     fakeHost.close();
+  });
+
+  it("carries MachineRef on remote @thread records, keeps same-id local and remote threads distinct, and tracks remoteThreadContext capability", () => {
+    const localAttrs = createThreadChipAttrs("t-shared", "Local Deploy");
+    const remoteAttrs = createThreadChipAttrs("t-shared", "Remote Deploy", {
+      nodeId: "mac-studio-1",
+      name: "Mac Studio",
+    });
+    expect(remoteAttrs.host).toBe("mac-studio-1");
+    expect(remoteAttrs.machineName).toBe("Mac Studio");
+    expect(remoteAttrs.source).toBe("[Thread: Remote Deploy](thread:mac-studio-1:t-shared)");
+
+    const extracted = extractContextRecordsFromTipTapDoc({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "composer-thread", attrs: localAttrs },
+            { type: "text", text: " vs " },
+            { type: "composer-thread", attrs: remoteAttrs },
+          ],
+        },
+      ],
+    });
+    expect(extracted).toEqual([
+      { kind: "thread", mentionId: "thread_1", threadId: "t-shared", title: "Local Deploy" },
+      {
+        kind: "thread",
+        mentionId: "thread_2",
+        threadId: "t-shared",
+        title: "Remote Deploy",
+        machine: { nodeId: "mac-studio-1", name: "Mac Studio" },
+      },
+    ]);
+
+    // Markdown rehydration preserves machineName from saved contextRecords and keeps local vs remote distinct.
+    const markdown = `${localAttrs.source} vs ${remoteAttrs.source}`;
+    const rehydrated = createChipEditor(markdown, { tabRecords: extracted });
+    expect(extractContextRecordsFromTipTapDoc(rehydrated.state.doc)).toEqual(extracted);
+    rehydrated.destroy();
+
+    expect(extractContextRecordsFromMarkdown(markdown, extracted)).toEqual(extracted);
+    expect(
+      areContextRecordsEqual(extracted, [
+        { kind: "thread", mentionId: "thread_1", threadId: "t-shared", title: "Local Deploy" },
+        {
+          kind: "thread",
+          mentionId: "thread_2",
+          threadId: "t-shared",
+          title: "Remote Deploy",
+          machine: { nodeId: "mac-mini-2", name: "Mac Mini" },
+        },
+      ]),
+    ).toBe(false);
+    expect(sanitizeContextRecord(extracted[1])).toEqual(extracted[1]);
+
+    // HostCapabilityFeed tracks host_status.remoteThreadContext (absent on old hosts -> false).
+    const seenCap: Array<boolean | null> = [];
+    const feed = new HostCapabilityFeed(() => {}, () => "sub-rtc");
+    feed.onOpen();
+    const stop = feed.watch((enabled) => seenCap.push(enabled), "remoteThreadContext");
+    feed.onFrame({ type: "host_status", subId: "sub-rtc" } as HostFrame);
+    feed.onFrame({ type: "host_status", subId: "sub-rtc", remoteThreadContext: true } as HostFrame);
+    feed.onClosed();
+    expect(seenCap).toEqual([null, false, true, null]);
+    stop();
   });
 });

@@ -313,6 +313,22 @@ pub enum MemorySemanticState {
 /// Live status for local semantic search (`hotchpotch/bekko-embedding-v1-a8m`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+pub struct MemoryVectorBuildStatus {
+    pub reason: String,
+    pub provider: String,
+    pub items: u32,
+    pub chunks: u32,
+    pub outcome: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub duration_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct MemorySemanticStatus {
     pub enabled: bool,
     pub state: MemorySemanticState,
@@ -322,6 +338,12 @@ pub struct MemorySemanticStatus {
     pub download_percent: Option<u8>,
     pub indexed_chunks: u32,
     pub stale_files: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_built_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub vector_build: Option<MemoryVectorBuildStatus>,
     #[serde(with = "crate::serde_util::safe_u64")]
     #[ts(as = "u64")]
     #[schemars(with = "u64")]
@@ -340,6 +362,8 @@ impl Default for MemorySemanticStatus {
             download_percent: None,
             indexed_chunks: 0,
             stale_files: 0,
+            last_built_at: None,
+            vector_build: None,
             ram_bytes: 0,
             error: None,
         }

@@ -2,6 +2,7 @@ import Foundation
 import AppKit
 import AuthenticationServices
 import Dispatch
+import Security
 
 func emit(_ object: [String: Any]) {
     guard
@@ -11,21 +12,49 @@ func emit(_ object: [String: Any]) {
     FileHandle.standardOutput.write(Data((line + "\n").utf8))
 }
 
+func collectRuntimeProbeSnapshot() -> ProbeRuntimeSnapshot {
+    var code: SecCode?
+    var staticCode: SecStaticCode?
+    var infoRef: CFDictionary?
+    let signed = SecCodeCopySelf(SecCSFlags(), &code) == errSecSuccess && code != nil &&
+        SecCodeCopyStaticCode(code!, SecCSFlags(), &staticCode) == errSecSuccess && staticCode != nil &&
+        SecCodeCopySigningInformation(staticCode!, SecCSFlags(rawValue: kSecCSSigningInformation), &infoRef) == errSecSuccess && infoRef != nil
+    let info = infoRef as? [String: Any] ?? [:]
+    var hasProfile = false
+    if var current = Bundle.main.executableURL?.resolvingSymlinksInPath() {
+        for _ in 0..<3 {
+            current.deleteLastPathComponent()
+            if current.lastPathComponent == "Contents" {
+                let profile = current.appendingPathComponent("embedded.provisionprofile")
+                if let attributes = try? FileManager.default.attributesOfItem(atPath: profile.path),
+                   attributes[.type] as? FileAttributeType == .typeRegular,
+                   (attributes[.size] as? NSNumber)?.intValue ?? 0 > 0,
+                   FileManager.default.isReadableFile(atPath: profile.path) {
+                    hasProfile = true
+                }
+                break
+            }
+        }
+    }
+    return ProbeRuntimeSnapshot(osVersion: ProcessInfo.processInfo.operatingSystemVersion,
+        hasPlatformProviderClass: NSClassFromString("ASAuthorizationPlatformPublicKeyCredentialProvider") != nil,
+        hasAuthorizationControllerClass: NSClassFromString("ASAuthorizationController") != nil,
+        isCodeSigned: signed, teamIdentifier: info[kSecCodeInfoTeamIdentifier as String] as? String,
+        entitlements: info[kSecCodeInfoEntitlementsDict as String] as? [String: Any] ?? [:],
+        hasProvisioningProfile: hasProfile)
+}
+
 if CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "--probe" {
-    emit([
-        "status": "ok",
-        "version": 1,
-        "helper": "goat2-passkey-helper",
-        "platform": "mac_os",
-        "supportsAssertion": true,
-        "supportsRegistration": true,
-        "requiresUserPresence": true,
-    ])
+    emit(evaluateProbe(collectRuntimeProbeSnapshot()))
     exit(0)
 }
 if CommandLine.arguments.count != 1 {
     emit(errorEnvelope(BridgeFailure("invalid_request", "Invalid arguments")))
     exit(1)
+}
+
+private final class PresentationAnchorWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
 }
 
 final class Runner: NSObject, ASAuthorizationControllerDelegate, ASAuthorizationControllerPresentationContextProviding {
@@ -37,13 +66,22 @@ final class Runner: NSObject, ASAuthorizationControllerDelegate, ASAuthorization
     private var finished = false
 
     override init() {
-        self.window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1, height: 1),
+        self.window = PresentationAnchorWindow(
+            contentRect: computePresentationAnchorFrame(screenVisibleFrame:
+                (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)),
             styleMask: [.borderless],
             backing: .buffered,
             defer: false
         )
         super.init()
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.alphaValue = 0.0
+        window.hasShadow = false
+        window.ignoresMouseEvents = true
+        window.isReleasedWhenClosed = false
+        window.level = .floating
+        window.collectionBehavior = [.moveToActiveSpace, .transient]
     }
 
     func installSignalHandlers() {
@@ -63,6 +101,7 @@ final class Runner: NSObject, ASAuthorizationControllerDelegate, ASAuthorization
         finished = true
         timer?.cancel()
         emit(result)
+        window.orderOut(nil)
         exit(exitCode)
     }
 
@@ -72,6 +111,7 @@ final class Runner: NSObject, ASAuthorizationControllerDelegate, ASAuthorization
         timer?.cancel()
         controller?.cancel()
         emit(errorEnvelope(failure))
+        window.orderOut(nil)
         exit(0)
     }
 
@@ -98,18 +138,33 @@ final class Runner: NSObject, ASAuthorizationControllerDelegate, ASAuthorization
 
         let request: ASAuthorizationRequest
         if ceremony.operation == "assert" {
-            let assertion = provider.createCredentialAssertionRequest(challenge: ceremony.challenge)
+            let assertion: ASAuthorizationPlatformPublicKeyCredentialAssertionRequest
+            if #available(macOS 13.5, *) {
+                let clientData = ASPublicKeyCredentialClientData(challenge: ceremony.challenge, origin: ceremony.origin,
+                    topOrigin: ceremony.origin, crossOrigin: .sameOriginWithAncestors)
+                assertion = provider.createCredentialAssertionRequest(clientData: clientData)
+            } else {
+                assertion = provider.createCredentialAssertionRequest(challenge: ceremony.challenge)
+            }
             assertion.userVerificationPreference = verification
             assertion.allowedCredentials = (ceremony.request["allowCredentialIdsB64url"] as? [String] ?? [])
                 .compactMap { decode64($0, min: 1, max: 1024) }
                 .map { ASAuthorizationPlatformPublicKeyCredentialDescriptor(credentialID: $0) }
             request = assertion
         } else {
-            let registration = provider.createCredentialRegistrationRequest(
-                challenge: ceremony.challenge,
-                name: ceremony.request["userName"] as! String,
-                userID: decode64(ceremony.request["userIdB64url"], min: 1, max: 64)!
-            )
+            guard let userName = ceremony.request["userName"] as? String,
+                  let userID = decode64(ceremony.request["userIdB64url"], min: 1, max: 64) else {
+                finish(errorEnvelope(BridgeFailure("invalid_request", "Invalid registration fields")), exitCode: 1)
+                return
+            }
+            let registration: ASAuthorizationPlatformPublicKeyCredentialRegistrationRequest
+            if #available(macOS 13.5, *) {
+                let clientData = ASPublicKeyCredentialClientData(challenge: ceremony.challenge, origin: ceremony.origin,
+                    topOrigin: ceremony.origin, crossOrigin: .sameOriginWithAncestors)
+                registration = provider.createCredentialRegistrationRequest(clientData: clientData, name: userName, userID: userID)
+            } else {
+                registration = provider.createCredentialRegistrationRequest(challenge: ceremony.challenge, name: userName, userID: userID)
+            }
             registration.displayName = ceremony.request["userDisplayName"] as? String
             registration.userVerificationPreference = verification
             switch ceremony.request["attestation"] as? String {
@@ -124,6 +179,11 @@ final class Runner: NSObject, ASAuthorizationControllerDelegate, ASAuthorization
         controller.delegate = self
         controller.presentationContextProvider = self
         self.controller = controller
+        if let screen = NSScreen.main ?? NSScreen.screens.first {
+            window.setFrame(computePresentationAnchorFrame(screenVisibleFrame: screen.visibleFrame), display: false)
+        }
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
         controller.performRequests()
     }
 

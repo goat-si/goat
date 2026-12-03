@@ -152,9 +152,20 @@ pub struct CloneError {
     pub effect: CloneEffect,
 }
 
+#[cfg(test)]
+pub(crate) use super::clone_policy::validate_ws_clone_destination_with_policy;
+pub(crate) use super::clone_policy::{
+    CASE_INSENSITIVE_PATHS, path_components_equal, validate_clone_path_with_policy_struct,
+};
+pub use super::clone_policy::{
+    ClonePathPolicy, canonicalize_with_nonexistent_tail, check_hard_denylist,
+    default_clone_allowed_roots, validate_ws_clone_destination,
+    validate_ws_clone_destination_with_policy_struct,
+};
+
 impl CloneError {
     /// A refusal before any effect.
-    fn new(detail: impl Into<String>) -> Self {
+    pub(crate) fn new(detail: impl Into<String>) -> Self {
         Self {
             detail: detail.into(),
             reason: ProjectCloneFailureReason::CloneFailed,
@@ -171,12 +182,12 @@ impl CloneError {
         }
     }
 
-    fn with_reason(mut self, reason: ProjectCloneFailureReason) -> Self {
+    pub(crate) fn with_reason(mut self, reason: ProjectCloneFailureReason) -> Self {
         self.reason = reason;
         self
     }
 
-    fn with_effect(mut self, effect: CloneEffect) -> Self {
+    pub(crate) fn with_effect(mut self, effect: CloneEffect) -> Self {
         self.effect = effect;
         self
     }
@@ -445,7 +456,7 @@ fn normalize_destination(raw: &str, home: Option<&Path>) -> Result<PathBuf, Clon
 
 /// v1 prepareDestination (SourceControlRepositoryService.ts:260-298), read-only part: an existing destination must
 /// be an empty folder. `true` when the destination already exists.
-fn check_destination(destination: &Path) -> Result<bool, CloneError> {
+pub(crate) fn check_destination(destination: &Path) -> Result<bool, CloneError> {
     match std::fs::read_dir(destination) {
         Ok(mut entries) => {
             if entries.next().is_some() {
@@ -470,7 +481,7 @@ fn check_destination(destination: &Path) -> Result<bool, CloneError> {
 }
 
 /// A destination's folder identity (device and inode) once its clone runs.
-type FolderId = (u64, u64);
+pub(crate) type FolderId = (u64, u64);
 
 /// One held destination.
 struct ClaimEntry {
@@ -546,6 +557,7 @@ pub struct ClonePermit {
     claim: std::sync::Arc<Claim>,
     remote_url: String,
     https_fallback: Option<String>,
+    policy: Option<ClonePathPolicy>,
 }
 
 /// Only the destination: the URLs may carry credentials.
@@ -600,7 +612,7 @@ const GROUP_EXIT_WARN: Duration = Duration::from_secs(30);
 /// The destination folder as opened under the claims lock. git is started inside this very folder (Unix: `fchdir` to
 /// the handle before exec) and clones into `.`, so no rename above it, before or after the spawn, can point git at
 /// another folder than the one whose identity the claim pinned.
-struct PinnedFolder {
+pub(crate) struct PinnedFolder {
     #[cfg(not(unix))]
     path: PathBuf,
     #[cfg(unix)]
@@ -608,12 +620,24 @@ struct PinnedFolder {
 }
 
 impl PinnedFolder {
-    /// Open the folder and read its identity from the handle itself.
-    fn open(path: &Path) -> std::io::Result<(Self, Option<FolderId>)> {
+    /// Wrap an already-opened and verified directory descriptor (from `open_pinned_destination`).
+    #[cfg(unix)]
+    pub(crate) fn from_owned_fd(fd: std::os::fd::OwnedFd) -> Self {
+        Self {
+            handle: std::fs::File::from(fd),
+        }
+    }
+
+    /// Open the folder without following a final symlink (`O_NOFOLLOW | O_DIRECTORY`) and read its
+    /// identity from the handle itself.
+    pub(crate) fn open(path: &Path) -> std::io::Result<(Self, Option<FolderId>)> {
         #[cfg(unix)]
         {
-            use std::os::unix::fs::MetadataExt;
-            let handle = std::fs::File::open(path)?;
+            use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+            let handle = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .open(path)?;
             let meta = handle.metadata()?;
             if !meta.is_dir() {
                 return Err(std::io::Error::other(
@@ -1002,7 +1026,7 @@ fn is_progress(line: &str) -> bool {
 /// Admit a clone without any side effect (P5-M admits before it answers with an operation handle): the
 /// destination is resolved and checked read-only, the URL is required, and the destination is claimed in this host.
 /// Every error is `CloneEffect::None`. A second admission for the same destination while a permit holds it is refused.
-pub fn admit_clone(
+pub(super) fn admit_clone(
     input: &ProjectCloneInput,
     home: Option<&Path>,
 ) -> Result<ClonePermit, CloneError> {
@@ -1052,7 +1076,27 @@ pub fn admit_clone(
         claim,
         remote_url,
         https_fallback,
+        policy: None,
     })
+}
+
+/// Admit a clone bound to a [`ClonePathPolicy`]: at execution time the allowed root is pinned
+/// first and each relative path component is created/opened beneath it with `O_NOFOLLOW`, verified
+/// by handle, and checked against the hard denylist on the pinned realpath.
+pub fn admit_clone_with_policy(
+    input: &ProjectCloneInput,
+    policy: ClonePathPolicy,
+) -> Result<ClonePermit, CloneError> {
+    let dest =
+        validate_ws_clone_destination_with_policy_struct(input.destination_path.as_str(), &policy)?;
+    let normalized_input = ProjectCloneInput {
+        destination_path: ProjectText::parse(&dest.to_string_lossy())
+            .map_err(|_| CloneError::new("Invalid destination."))?,
+        ..input.clone()
+    };
+    let mut permit = admit_clone(&normalized_input, policy.home.as_deref())?;
+    permit.policy = Some(policy);
+    Ok(permit)
 }
 
 /// Run an admitted clone (v1 cloneRepository, SourceControlRepositoryService.ts:450-483). The destination is checked
@@ -1070,37 +1114,100 @@ pub async fn execute_admitted_clone(
         .map_err(|(error, _)| error)
 }
 
+pub(crate) async fn execute_admitted_clone_with_cleanup_handle(
+    permit: ClonePermit,
+    options: CloneOptions,
+) -> Result<
+    (
+        ProjectCloneResult,
+        Option<super::clone_cleanup::PinnedCleanupHandle>,
+    ),
+    (
+        CloneError,
+        Option<super::clone_cleanup::PinnedCleanupHandle>,
+    ),
+> {
+    let mut created = false;
+    let mut cancel = None;
+    let mut cleanup_handle = None;
+    match execute_clone_inner(
+        permit,
+        options,
+        &mut cancel,
+        &mut created,
+        &mut cleanup_handle,
+    )
+    .await
+    {
+        Ok(result) => Ok((result, cleanup_handle)),
+        Err(error) => Err((error, cleanup_handle)),
+    }
+}
+
 pub async fn execute_admitted_clone_with_cancel(
     permit: ClonePermit,
     options: CloneOptions,
     mut cancel: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> Result<(ProjectCloneResult, bool), (CloneError, bool)> {
     let mut created = false;
-    let result = execute_clone_inner(permit, options, &mut cancel, &mut created).await;
+    let mut cleanup_handle = None;
+    let result = execute_clone_inner(
+        permit,
+        options,
+        &mut cancel,
+        &mut created,
+        &mut cleanup_handle,
+    )
+    .await;
     result
         .map(|result| (result, created))
         .map_err(|error| (error, created))
 }
 
 pub(crate) async fn execute_ws_clone_with_cleanup(
-    permit: ClonePermit,
+    mut permit: ClonePermit,
     options: CloneOptions,
     cancel: tokio::sync::watch::Receiver<bool>,
     roots: Vec<PathBuf>,
     data: PathBuf,
     named: PathBuf,
 ) -> Result<(ProjectCloneResult, bool), (CloneError, bool)> {
+    let policy = permit.policy.clone().unwrap_or_else(|| {
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from);
+        let worktrees = crate::worktree::directory::managed_worktrees_directories(
+            "",
+            &[],
+            &data.join("worktrees"),
+            home.as_deref(),
+        );
+        ClonePathPolicy::new(home, roots.clone(), data.clone(), named.clone(), worktrees)
+    });
+    permit.policy = Some(policy.clone());
     let claim = permit.claim.clone();
-    let destination = permit.destination.clone();
-    let result = execute_admitted_clone_with_cancel(permit, options, Some(cancel)).await;
-    if let Err((error, created)) = &result
+    let mut created = false;
+    let mut cancel_opt = Some(cancel);
+    let mut cleanup_handle = None;
+    let result = execute_clone_inner(
+        permit,
+        options,
+        &mut cancel_opt,
+        &mut created,
+        &mut cleanup_handle,
+    )
+    .await
+    .map(|r| (r, created))
+    .map_err(|e| (e, created));
+    if let Err((error, _)) = &result
         && error.effect != CloneEffect::None
+        && let Some(handle) = cleanup_handle
     {
-        let expected = claimed().get(&claim.0).and_then(|entry| entry.running);
-        let created = *created;
+        #[cfg(test)]
+        super::clone_race_tests::pause_at(handle.real_path(), "before_cleanup");
         let cleanup = tokio::task::spawn_blocking(move || {
             let _claim = claim;
-            discard_pinned_partial_clone(&destination, created, &roots, &data, &named, expected)
+            handle.discard(&policy)
         })
         .await;
         if !matches!(cleanup, Ok(Ok(()))) {
@@ -1115,44 +1222,70 @@ async fn execute_clone_inner(
     options: CloneOptions,
     cancel: &mut Option<tokio::sync::watch::Receiver<bool>>,
     created: &mut bool,
+    cleanup_handle: &mut Option<super::clone_cleanup::PinnedCleanupHandle>,
 ) -> Result<ProjectCloneResult, CloneError> {
     let ClonePermit {
-        destination,
+        mut destination,
         claim,
         remote_url,
         https_fallback,
+        policy,
     } = permit;
+    #[cfg(test)]
+    super::clone_race_tests::pause_at(&destination, "before_create");
     let folder = {
-        // Under the claims lock: recheck against the other claims as the disk is now, make the destination folder,
-        // open it and pin the opened folder's identity, so no later spelling of it (a rename above it included) is
-        // admitted, and git later works in exactly that folder.
+        // Under the claims lock: recheck against the other claims as the disk is now, make/open
+        // the destination folder, and pin the opened folder's identity. When a `ClonePathPolicy`
+        // is present (all WS and MCP clones), pin the allowed root first and walk/create each
+        // component beneath it with `openat(O_NOFOLLOW | O_DIRECTORY)` + `mkdirat`, verify
+        // containment by handle (`fstat` `..` walk + kernel realpath), and re-run the hard
+        // denylist on the pinned realpath so a parent symlink swap cannot escape the root.
         let mut claims = claimed();
         if conflicts(&claims, Some(claim.0), &destination) {
             return Err(in_progress(&destination));
         }
-        let existed = check_destination(&destination)?;
-        if !existed {
-            let parent = destination
-                .parent()
-                .ok_or_else(|| CloneError::new("Choose a destination path before cloning."))?;
-            std::fs::create_dir_all(parent).map_err(|e| CloneError::unknown(e.to_string()))?;
-            std::fs::create_dir(&destination).map_err(|e| CloneError::unknown(e.to_string()))?;
-            *created = true;
-        }
-        let effect = if existed {
-            CloneEffect::None
+        let (folder, running, effect, pending_cleanup) = if let Some(policy) = &policy {
+            let pinned = super::clone_policy::open_pinned_destination(&destination, policy)?;
+            *created = pinned.created;
+            destination = pinned.real_path;
+            let effect = if pinned.created {
+                CloneEffect::Unknown
+            } else {
+                CloneEffect::None
+            };
+            (pinned.folder, pinned.id, effect, Some(pinned.cleanup))
         } else {
-            CloneEffect::Unknown
+            let existed = check_destination(&destination)?;
+            if !existed {
+                let parent = destination
+                    .parent()
+                    .ok_or_else(|| CloneError::new("Choose a destination path before cloning."))?;
+                std::fs::create_dir_all(parent).map_err(|e| CloneError::unknown(e.to_string()))?;
+                std::fs::create_dir(&destination)
+                    .map_err(|e| CloneError::unknown(e.to_string()))?;
+                *created = true;
+            }
+            let effect = if existed {
+                CloneEffect::None
+            } else {
+                CloneEffect::Unknown
+            };
+            let (folder, running) = PinnedFolder::open(&destination)
+                .map_err(|e| CloneError::new(e.to_string()).with_effect(effect))?;
+            (folder, running, effect, None)
         };
-        let (folder, running) = PinnedFolder::open(&destination)
-            .map_err(|e| CloneError::new(e.to_string()).with_effect(effect))?;
         if running.is_some()
             && claims
                 .iter()
                 .any(|(id, other)| *id != claim.0 && other.running == running)
         {
+            if let Some(handle) = pending_cleanup {
+                handle.remove_empty_created_leaf();
+                return Err(in_progress(&destination).with_effect(CloneEffect::None));
+            }
             return Err(in_progress(&destination).with_effect(effect));
         }
+        *cleanup_handle = pending_cleanup;
         if let Some(entry) = claims.get_mut(&claim.0) {
             entry.running = running;
         }
@@ -1197,8 +1330,9 @@ async fn execute_clone_inner(
     })
 }
 
-/// Admit and run in one call (v1 cloneRepository).
-pub async fn clone_repository(
+/// Admit and run in one call (test helper; production callers use `admit_clone_with_policy`).
+#[cfg(test)]
+pub(super) async fn clone_repository(
     input: &ProjectCloneInput,
     home: Option<&Path>,
     options: CloneOptions,
@@ -1323,301 +1457,36 @@ pub fn validate_and_normalize_ws_clone_url(
     })
 }
 
-/// Canonicalize the closest existing ancestor without accepting missing symlinks or traversal.
-pub fn canonicalize_with_nonexistent_tail(path: &Path) -> Result<PathBuf, String> {
-    use std::path::Component;
-    if !path.is_absolute()
-        || path
-            .to_string_lossy()
-            .split('/')
-            .any(|part| part == "." || part == "..")
-        || path
-            .components()
-            .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
-    {
-        return Err("Path must be absolute and contain no traversal.".into());
-    }
-    let mut ancestor = path;
-    let mut tail = Vec::new();
-    loop {
-        match std::fs::symlink_metadata(ancestor) {
-            Ok(_) => {
-                let mut result = std::fs::canonicalize(ancestor).map_err(|e| e.to_string())?;
-                for part in tail.iter().rev() {
-                    result.push(part);
-                }
-                return Ok(result);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                tail.push(
-                    ancestor
-                        .file_name()
-                        .ok_or_else(|| "No existing ancestor.".to_owned())?
-                        .to_os_string(),
-                );
-                ancestor = ancestor
-                    .parent()
-                    .ok_or_else(|| "No existing ancestor.".to_owned())?;
-            }
-            Err(e) => return Err(e.to_string()),
-        }
-    }
-}
-
-pub fn default_clone_allowed_roots(
-    named_projects_root: &Path,
-    home: Option<&Path>,
-) -> Vec<PathBuf> {
-    let mut roots = vec![named_projects_root.to_path_buf()];
-    if let Some(home) = home
-        && !roots.iter().any(|r| r == home)
-    {
-        roots.push(home.to_path_buf());
-    }
-    roots
-}
-
-pub(crate) const CASE_INSENSITIVE_PATHS: bool = cfg!(any(target_os = "macos", windows));
-
-fn component_equal(a: &std::ffi::OsStr, b: &std::ffi::OsStr, insensitive: bool) -> bool {
-    if insensitive {
-        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
-    } else {
-        a == b
-    }
-}
-
-pub(crate) fn path_components_equal(a: &Path, b: &Path, insensitive: bool) -> bool {
-    let a: Vec<_> = a.components().collect();
-    let b: Vec<_> = b.components().collect();
-    a.len() == b.len()
-        && a.iter()
-            .zip(b.iter())
-            .all(|(a, b)| component_equal(a.as_os_str(), b.as_os_str(), insensitive))
-}
-
-fn path_is_same_or_within(dest: &Path, root: &Path, insensitive: bool) -> bool {
-    let mut d = dest.components();
-    root.components().all(|r| {
-        d.next()
-            .is_some_and(|c| component_equal(c.as_os_str(), r.as_os_str(), insensitive))
-    })
-}
-
-fn path_is_strictly_within(dest: &Path, root: &Path, insensitive: bool) -> bool {
-    path_is_same_or_within(dest, root, insensitive)
-        && !path_components_equal(dest, root, insensitive)
-}
-
-fn resolve_case_conflicting_existing_path(
-    path: &Path,
-    insensitive: bool,
-) -> std::io::Result<PathBuf> {
-    if !insensitive {
-        return Ok(path.to_path_buf());
-    }
-    let mut result = PathBuf::new();
-    for component in path.components() {
-        if let std::path::Component::Normal(name) = component {
-            let exact = result.join(name);
-            if std::fs::symlink_metadata(&exact).is_ok() {
-                result = exact;
-                continue;
-            }
-            match std::fs::read_dir(&result) {
-                Ok(entries) => {
-                    let mut found = None;
-                    for entry in entries {
-                        let entry = entry?;
-                        if component_equal(&entry.file_name(), name, true) {
-                            found = Some(entry.path());
-                            break;
-                        }
-                    }
-                    result = found.unwrap_or(exact);
-                }
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                    ) =>
-                {
-                    result = exact
-                }
-                Err(e) => return Err(e),
-            }
-        } else {
-            result.push(component.as_os_str());
-        }
-    }
-    Ok(result)
-}
-
-fn canonicalize_for_policy(path: &Path, insensitive: bool) -> Result<PathBuf, String> {
-    let resolved =
-        resolve_case_conflicting_existing_path(path, insensitive).map_err(|e| e.to_string())?;
-    canonicalize_with_nonexistent_tail(&resolved)
-}
-
-pub fn validate_ws_clone_destination(
-    raw: &str,
-    home: Option<&Path>,
-    allowed_roots: &[PathBuf],
-    data_dir: &Path,
-    named_projects_root: &Path,
-) -> Result<PathBuf, CloneError> {
-    validate_ws_clone_destination_with_policy(
-        raw,
-        home,
-        allowed_roots,
-        data_dir,
-        named_projects_root,
-        CASE_INSENSITIVE_PATHS,
-    )
-}
-
-pub(crate) fn validate_ws_clone_destination_with_policy(
-    raw: &str,
-    home: Option<&Path>,
-    allowed_roots: &[PathBuf],
-    data_dir: &Path,
-    named_projects_root: &Path,
-    insensitive: bool,
-) -> Result<PathBuf, CloneError> {
-    let dest = validate_clone_path_with_policy(
-        raw,
-        home,
-        allowed_roots,
-        data_dir,
-        named_projects_root,
-        insensitive,
-    )?;
-    check_destination(&dest)?;
-    Ok(dest)
-}
-
-pub(crate) fn validate_clone_path(
-    raw: &str,
-    home: Option<&Path>,
-    allowed_roots: &[PathBuf],
-    data_dir: &Path,
-    named_projects_root: &Path,
-) -> Result<PathBuf, CloneError> {
-    validate_clone_path_with_policy(
-        raw,
-        home,
-        allowed_roots,
-        data_dir,
-        named_projects_root,
-        CASE_INSENSITIVE_PATHS,
-    )
-}
-
-fn validate_clone_path_with_policy(
-    raw: &str,
-    home: Option<&Path>,
-    allowed_roots: &[PathBuf],
-    data_dir: &Path,
-    named_projects_root: &Path,
-    insensitive: bool,
-) -> Result<PathBuf, CloneError> {
-    let allowed = allowed_roots
-        .iter()
-        .map(|root| root.display().to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let invalid = || {
-        CloneError::new(format!("Destination is not permitted. Allowed roots: {allowed}. Within hidden home and Library folders, use an explicit allowed root or the projects folder; host data outside the projects folder is excluded."))
-            .with_reason(ProjectCloneFailureReason::DestinationOutsideAllowedRoots)
-    };
-    if raw.trim().is_empty() || raw.chars().any(char::is_control) || raw.starts_with('-') {
-        return Err(invalid());
-    }
-    let path = if raw == "~" {
-        home.ok_or_else(invalid)?.to_path_buf()
-    } else if let Some(rest) = raw.strip_prefix("~/") {
-        home.ok_or_else(invalid)?.join(rest)
-    } else {
-        PathBuf::from(raw)
-    };
-    if !path.is_absolute()
-        || path.components().any(|c| {
-            matches!(
-                c,
-                std::path::Component::ParentDir | std::path::Component::CurDir
-            )
-        })
-        || std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink())
-    {
-        return Err(invalid());
-    }
-    let dest = canonicalize_for_policy(&path, insensitive).map_err(|_| invalid())?;
-    let mut permitted = false;
-    let mut canonical_roots = Vec::new();
-    for root in allowed_roots {
-        let root = canonicalize_for_policy(root, insensitive).map_err(|_| invalid())?;
-        permitted |= path_is_strictly_within(&dest, &root, insensitive);
-        canonical_roots.push(root);
-    }
-    let data = canonicalize_for_policy(data_dir, insensitive).map_err(|_| invalid())?;
-    let named = canonicalize_for_policy(named_projects_root, insensitive).map_err(|_| invalid())?;
-    if !permitted
-        || (path_is_same_or_within(&dest, &data, insensitive)
-            && !path_is_strictly_within(&dest, &named, insensitive))
-    {
-        return Err(invalid());
-    }
-    if let Some(home) = home {
-        let home = canonicalize_for_policy(home, insensitive).map_err(|_| invalid())?;
-        if path_is_strictly_within(&dest, &home, insensitive) {
-            let first = dest
-                .components()
-                .nth(home.components().count())
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let hidden = first.starts_with('.') || first.eq_ignore_ascii_case("library");
-            let explicit = canonical_roots.iter().any(|root| {
-                path_is_strictly_within(root, &home, insensitive)
-                    && path_is_strictly_within(&dest, root, insensitive)
-            });
-            if hidden && !path_is_strictly_within(&dest, &named, insensitive) && !explicit {
-                return Err(invalid());
-            }
-        }
-    }
-    Ok(dest)
-}
-
 /// Explicitly discard only a clone-owned folder or contents, after validating its path again.
-pub fn discard_partial_clone(
+#[cfg(test)]
+pub(super) fn discard_partial_clone(
     destination: &Path,
     created_by_clone: bool,
     allowed_roots: &[PathBuf],
     data_dir: &Path,
     named_projects_root: &Path,
 ) -> Result<(), CloneError> {
-    discard_pinned_partial_clone(
-        destination,
-        created_by_clone,
-        allowed_roots,
-        data_dir,
-        named_projects_root,
+    let policy = ClonePathPolicy::new(
         None,
-    )
+        allowed_roots.to_vec(),
+        data_dir.to_path_buf(),
+        named_projects_root.to_path_buf(),
+        Vec::new(),
+    );
+    discard_pinned_partial_clone_with_policy(destination, created_by_clone, &policy, None)
 }
 
-fn discard_pinned_partial_clone(
+#[cfg(any(test, not(unix)))]
+pub(super) fn discard_pinned_partial_clone_with_policy(
     destination: &Path,
     created_by_clone: bool,
-    allowed_roots: &[PathBuf],
-    data_dir: &Path,
-    named_projects_root: &Path,
+    policy: &ClonePathPolicy,
     expected: Option<FolderId>,
 ) -> Result<(), CloneError> {
     let raw = destination
         .to_str()
         .ok_or_else(|| CloneError::new("Invalid destination."))?;
-    let path = validate_clone_path(raw, None, allowed_roots, data_dir, named_projects_root)?;
+    let path = validate_clone_path_with_policy_struct(raw, policy)?;
     if expected.is_some() && path.exists() && folder_id(&path) != expected {
         return Err(CloneError::new(
             "Refusing to remove a replaced clone destination.",
@@ -1766,17 +1635,14 @@ mod cleanup_identity_tests {
         std::fs::create_dir_all(path.join(".git")).unwrap();
         std::fs::write(path.join("keep"), "keep").unwrap();
         let roots = vec![tmp.path().to_path_buf()];
-        assert!(
-            discard_pinned_partial_clone(
-                &path,
-                true,
-                &roots,
-                &tmp.path().join("data"),
-                &tmp.path().join("data/projects"),
-                expected
-            )
-            .is_err()
+        let policy = ClonePathPolicy::new(
+            None,
+            roots,
+            tmp.path().join("data"),
+            tmp.path().join("data/projects"),
+            Vec::new(),
         );
+        assert!(discard_pinned_partial_clone_with_policy(&path, true, &policy, expected).is_err());
         assert!(path.join("keep").exists());
     }
 }

@@ -1,6 +1,7 @@
 import { RemoteSurfaceNotice } from "../remote/RemoteSurfaceNotice";
 import { effectiveThreadCwd, effectiveWritableThreadCwd } from "../../../../host/threadCwd.ts";
 import { PreviewSessionStack } from "../preview-sessions/PreviewSessionStack.tsx";
+import { AgentScreenCardsToggle } from "../preview-sessions/AgentScreenCardsToggle.tsx";
 // Started-thread adaptation of v1 ChatView.tsx:1016-1026, ThreadDetailsPanel.tsx:159-278 and
 // ThreadDetailsCard.tsx @7514fe58d14. The header toggle and canvas card share v1's handle, anchor,
 // presentation and rightPanelStore visibility; the lifted card owns layout, density and motion.
@@ -183,7 +184,9 @@ function Details({ card, threadId, agents, density }: {
       ))}
     </ThreadDetailsSection>
     {offersGit && <ThreadDetailsSection headingId="thread-details-version-control-heading" title="Version Control" showHeading={false} separated={density === "full"}>
-      {card.machine ? <RemoteSurfaceNotice surface="Version control" machine={card.machine} /> : <>{showBranch ? <BranchToolbar layout="panel" panelSection="branch" {...toolbar} /> : null}
+      {card.machine ? <RemoteSurfaceNotice surface="Version control" machine={card.machine} /> : writable.disabledReason ? (
+        <div className="mx-2 my-1 text-xs text-muted-foreground" role="status">{writable.disabledReason}</div>
+      ) : <>{showBranch ? <BranchToolbar layout="panel" panelSection="branch" {...toolbar} /> : null}
       <GitActionsControl displayMode="panel" compact={density !== "full"} gitCwd={writable.cwd} workspaceMutationId={null}
         onStatusChange={setGitSnapshot}
         onOpenProjectSettings={project ? () => { void navigate({ to: "/settings/projects", search: { projectId: project.id } }); } : undefined}
@@ -192,8 +195,9 @@ function Details({ card, threadId, agents, density }: {
         onOpenPullRequest={(summary) => openThreadPullRequest(threadId, summary)} /></>}
     </ThreadDetailsSection>}
     {density !== "essential" ? <StartedThreadLimits card={card} /> : null}
-    <ComputerUseAppsSection threadId={threadId} />
-    <ComputerUseHistorySection environmentId={GOAT2_ENVIRONMENT_ID} threadId={id} hideWithoutPermission />
+    {/* Computer-use grants and history live on the machine that runs the thread; this host has none for a remote one. */}
+    {card.machine ? null : <><ComputerUseAppsSection threadId={threadId} />
+    <ComputerUseHistorySection environmentId={GOAT2_ENVIRONMENT_ID} threadId={id} hideWithoutPermission /></>}
     {/* PRD part3/sidebar.md: Workspace -> Version Control -> usage -> input history -> Agents -> Automations. */}
     {density === "full" ? agents : null}
     {density === "full" ? <ThreadAutomationsPanel environmentId={GOAT2_ENVIRONMENT_ID} threadId={id} /> : null}
@@ -212,7 +216,7 @@ export function V1StartedThreadCanvas({ threadId, card, agents, children }: Star
   const { anchor, handle, onPresentationChange } = useStartedThreadDetails();
   return <V1Boundary data-started-thread-canvas="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}>
     <ChatCanvas composerOverlayElement={null}>
-      <PreviewSessionStack onOpenThread={(id) => window.dispatchEvent(new CustomEvent("goat2-open-find-thread", { detail: id }))} />
+      <PreviewSessionStack threadId={threadId} onOpenThread={(id) => window.dispatchEvent(new CustomEvent("goat2-open-find-thread", { detail: id }))} />
       {children}
       <ThreadDetailsCard threadRef={startedThreadRef(threadId)} anchor={anchor} handle={handle} onPresentationChange={onPresentationChange}>
         {(density) => <ThreadDetailsCloseContext value={() => closeStartedThreadPopover(threadId)}>
@@ -231,6 +235,7 @@ export function V1ThreadDetailsPopover({ threadId, card }: StartedThreadDetailsP
   const terminalDrawer = useThreadTerminalDrawer(threadId, effectiveWritableThreadCwd(card).cwd);
   const rightPanel = useThreadRightPanel(threadId);
   return <V1Boundary data-thread-details-toggle="" style={{ display: "flex", alignItems: "center" }}>
+    <AgentScreenCardsToggle threadId={threadId} />
     <span ref={(element) => { anchor.current = element?.closest("[data-chat-header]") ?? element; }} style={{ display: "contents" }}>
       <PanelLayoutControls showThreadPanelControl showTerminalControl={false} showRightPanelControl={false}
         terminalAvailable={terminalDrawer.available} terminalOpen={terminalDrawer.open}

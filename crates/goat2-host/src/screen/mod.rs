@@ -13,6 +13,7 @@ pub mod test_support;
 pub mod win_sandbox;
 
 pub use binding_hints::{
-    AppBindingHint, ScreenBindingHints, TabBindingHint, WindowBindingHint,
-    format_context_records_for_prompt,
+    AppBindingHint, ResolvedRemoteThreadContext, ScreenBindingHints, TabBindingHint,
+    WindowBindingHint, format_context_records_for_prompt,
+    format_context_records_for_prompt_with_threads,
 };

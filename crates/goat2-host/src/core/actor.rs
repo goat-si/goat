@@ -573,6 +573,7 @@ pub enum Msg {
         id: String,
     },
     Input(NewInput, Reply<InputAck>),
+    TracedInput(NewInput, Reply<InputAck>, crate::send_trace::SendTrace),
     /// A host-internal wake (a lost child result found at restart): queued like a child's
     /// report, also while the session's terminal UI holds the thread, so it is never lost.
     Wake(NewInput, Reply<InputAck>),
@@ -703,7 +704,7 @@ impl std::fmt::Debug for Msg {
         f.write_str(match self {
             Msg::AcquireForkHead { .. } => "acquire_fork_head",
             Msg::ReleaseForkHead { .. } => "release_fork_head",
-            Msg::Input(..) => "input",
+            Msg::Input(..) | Msg::TracedInput(..) => "input",
             Msg::Wake(..) => "wake",
             Msg::CancelWatchWakes(..) => "cancel_watch_wakes",
             Msg::OpenTui(..) => "open_tui",
@@ -1271,10 +1272,21 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         while let Some(msg) = rx.recv().await {
             let started = Instant::now();
             let label = format!("{msg:?}");
+            let trace = match &msg {
+                Msg::TracedInput(_, _, trace) => Some(trace.clone()),
+                _ => None,
+            };
             // Boxed: handle's state machine is large in debug builds; inline it would sit in this
             // task future, which tokio::spawn copies on the spawning stack (the deep command path
             // that first spawns a thread's actor overflowed the 2 MiB test stack).
-            Box::pin(actor.handle(msg)).await;
+            if let Some(trace) = trace {
+                trace.mark("mailbox_dequeue");
+                crate::send_trace::ACTIVE
+                    .scope(trace, Box::pin(actor.handle(msg)))
+                    .await;
+            } else {
+                Box::pin(actor.handle(msg)).await;
+            }
             // A start that did not become a run (an engine start error, an unstarted run) lets its
             // workspace hold go here, whatever path set the phase back (lane E P3).
             if matches!(actor.phase, Phase::Idle | Phase::WaitingPermit) {
@@ -1321,7 +1333,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
 fn refuse_deleted(msg: Msg) {
     let gone = || Refusal::new(Reason::ThreadNotFound, "thread not found");
     match msg {
-        Msg::Input(_, reply) => drop(reply.send(Err(gone()))),
+        Msg::Input(_, reply) | Msg::TracedInput(_, reply, _) => drop(reply.send(Err(gone()))),
         Msg::SwitchProvider { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::Stop {
             reply: Some(reply), ..
@@ -1893,7 +1905,7 @@ impl Actor {
                     self.maybe_start();
                 }
             }
-            Msg::Input(input, reply) => {
+            Msg::Input(input, reply) | Msg::TracedInput(input, reply, _) => {
                 let result = match self.check_tui_free().await {
                     Ok(()) => self.accept(input).await,
                     Err(refusal) => Err(refusal),
@@ -1954,6 +1966,8 @@ impl Actor {
                 follow_up_mode,
                 reply,
             } => {
+                #[cfg(test)]
+                super::commands::pause_test_memory(&format!("switch-pause:{}", self.id)).await;
                 let result = Box::pin(self.switch_provider(
                     selection,
                     defer_if_busy,
@@ -2733,6 +2747,7 @@ impl Actor {
                 ));
             }
             self.write_accepted(&pre, &accepted, automatic, title_candidate)?;
+            crate::send_trace::mark("write_accepted_done");
         }
         if releases_hold {
             self.set_held(false);
@@ -4704,10 +4719,33 @@ impl Actor {
         let active_source = active_driver
             .as_deref()
             .and_then(crate::skills::skill_source_for_driver);
-        let pairs: Vec<(QueuedInput, String)> = batch
+        let trusted_record_slices: Vec<&[goat2_contracts::ComposerContextRecord]> = batch
             .iter()
             .zip(inputs.iter())
-            .map(|(q, eng)| (q.clone(), eng.text.clone()))
+            .map(|(q, _)| {
+                if is_trusted_context_input(q) {
+                    q.context_records.as_slice()
+                } else {
+                    &[]
+                }
+            })
+            .collect();
+        let resolved_remote_threads =
+            crate::mcp::remote_dispatch::resolve_remote_thread_contexts_for_batch(
+                &self.host,
+                &self.id,
+                &trusted_record_slices,
+            )
+            .await;
+        let pairs: Vec<(
+            QueuedInput,
+            String,
+            std::collections::HashMap<String, crate::screen::ResolvedRemoteThreadContext>,
+        )> = batch
+            .iter()
+            .zip(inputs.iter())
+            .zip(resolved_remote_threads)
+            .map(|((q, eng), resolved)| (q.clone(), eng.text.clone(), resolved))
             .collect();
         let transformed = tokio::task::spawn_blocking(move || {
             let effective_cwd =
@@ -4728,7 +4766,7 @@ impl Actor {
             };
             pairs
                 .into_iter()
-                .map(|(q, eng_text)| {
+                .map(|(q, eng_text, resolved_threads)| {
                     let prefix_len = if eng_text.ends_with(&q.text) {
                         eng_text.len() - q.text.len()
                     } else {
@@ -4749,8 +4787,10 @@ impl Actor {
                     let with_context = if allow_skills
                         && !q.context_records.is_empty()
                         && let Some(block) =
-                            crate::screen::format_context_records_for_prompt(&q.context_records)
-                    {
+                            crate::screen::format_context_records_for_prompt_with_threads(
+                                &q.context_records,
+                                &resolved_threads,
+                            ) {
                         if with_skills.is_empty() {
                             block
                         } else {

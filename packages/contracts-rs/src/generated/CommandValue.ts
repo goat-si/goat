@@ -56,6 +56,7 @@ import type { ProjectSearchEntriesResult } from "./ProjectSearchEntriesResult.ts
 import type { ProviderAuthState } from "./ProviderAuthState.ts";
 import type { ProviderInstallState } from "./ProviderInstallState.ts";
 import type { PullRequestDetail } from "./PullRequestDetail.ts";
+import type { PullRequestListResult } from "./PullRequestListResult.ts";
 import type { PullRequestSummary } from "./PullRequestSummary.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { RunId } from "./RunId.ts";
@@ -160,7 +161,7 @@ gitDeleteBranch?: GitDeleteBranchResult,
 /**
  * Result of `forge_providers` (P3-G). Absent-only; null is invalid.
  */
-forgeProviders?: Array<ForgeProviderStatus>,
+forgeProviders?: Array<ForgeProviderStatus>, pullRequestList?: PullRequestListResult,
 /**
  * Result of `pull_request_get` (P3-G). Absent-only; null is invalid.
  */

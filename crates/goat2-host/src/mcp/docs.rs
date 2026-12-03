@@ -367,16 +367,10 @@ fn invalid_params(message: impl Into<String>) -> SurfaceResult {
 /// Resolves the caller's workspace root directory from their thread card, if any.
 pub(crate) fn caller_workspace_root(host: &Host, caller: &Caller) -> Option<PathBuf> {
     let card = host.store().card(&caller.thread_id)?;
-    let raw = card
-        .workspace
-        .as_ref()
-        .and_then(|ws| {
-            ws.worktree_path
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| (!ws.root.trim().is_empty()).then_some(ws.root.as_str()))
-        })
-        .or_else(|| (!card.engine.cwd.trim().is_empty()).then_some(card.engine.cwd.as_str()))?;
+    let raw = crate::worktree::wiring::resolve_existing_thread_cwd(&card).ok()?;
+    if raw.trim().is_empty() {
+        return None;
+    }
     let path = PathBuf::from(raw);
     path.is_dir().then_some(path)
 }

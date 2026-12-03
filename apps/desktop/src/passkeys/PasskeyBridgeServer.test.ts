@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { createConnection } from "node:net";
 import { dirname, join } from "node:path";
 import { afterEach, describe, it } from "node:test";
+import { validatePasskeyOriginAndPolicy, validatePasskeyRpId } from "./policy.ts";
 import { MAX_UNIX_SOCKET_PATH_BYTES, PasskeyBridgeServer } from "./PasskeyBridgeServer.ts";
 import {
   MAC_PASSKEY_BRIDGE_VERSION,
@@ -14,6 +15,24 @@ import {
   type MacPasskeyBridgeWireRequest,
   type MacPasskeyBridgeWireResponse,
 } from "./types.ts";
+
+describe("passkey domain policy", () => {
+  it("enforces PSL, origin scope and localhost rules", () => {
+    for (const rp of ["com", "co.uk", "org.uk", "github.io", "pages.dev", "foo.ck", "app.localhost", "127.0.0.1", "::1"]) {
+      assert.throws(() => validatePasskeyRpId(rp), { code: "invalid_request" }, rp);
+    }
+    for (const [rp, origin] of [["www.ck", "https://www.ck"], ["localhost", "http://localhost:3000"], ["localhost", "https://localhost"], ["example.com", "https://app.example.com"], ["example.co.uk", "https://sub.example.co.uk"], ["user.github.io", "https://user.github.io"]] as const) {
+      assert.equal(validatePasskeyRpId(rp), rp);
+      assert.equal(validatePasskeyOriginAndPolicy(origin, rp), origin);
+    }
+    for (const [rp, origin] of [["example.com", "https://evil-example.com"], ["a.example.com", "https://b.example.com"], ["sub.example.com", "https://example.com"], ["localhost", "https://example.com"]] as const) {
+      assert.throws(() => validatePasskeyOriginAndPolicy(origin, rp), { code: "origin_rp_id_mismatch" });
+    }
+    for (const origin of ["https://app.localhost", "http://app.localhost:3000", "http://example.com", "https://127.0.0.1", "https://[::1]", "https://example.com/a/.."]) {
+      assert.throws(() => validatePasskeyOriginAndPolicy(origin, "localhost"), { code: "invalid_request" }, origin);
+    }
+  });
+});
 
 const tempDirs: string[] = [];
 
@@ -128,6 +147,40 @@ function makeReadyExecutor(
 }
 
 describe("PasskeyBridgeServer", () => {
+  it("does not bind a socket when probing reports unavailable", async () => {
+    const runtimeDir = join(makeTempDir(), "rt");
+    let probed = false;
+    const executor: MacNativePasskeyExecutor = {
+      probe: async () => { probed = true; return false; },
+      status: () => ({ available: false, platform: "mac_os", supportsAssertion: false,
+        supportsRegistration: false, requiresUserPresence: true, unavailableReason: "No profile" }),
+      execute: async () => { throw new Error("unexpected ceremony"); },
+    };
+    const server = new PasskeyBridgeServer({ executor, runtimeDir });
+    assert.equal(await server.start(), null);
+    assert.equal(probed, true);
+    assert.equal(server.getConnection(), null);
+    assert.equal(existsSync(runtimeDir), false);
+    server.dispose();
+  });
+
+  it("rejects unsupported operations before starting a ceremony", async () => {
+    let calls = 0;
+    const executor: MacNativePasskeyExecutor = {
+      ...makeReadyExecutor(async () => { calls++; throw new Error("unexpected ceremony"); }),
+      status: () => ({ available: true, platform: "mac_os", supportsAssertion: true,
+        supportsRegistration: false, requiresUserPresence: true, unavailableReason: null }),
+    };
+    const server = new PasskeyBridgeServer({ executor, runtimeDir: join(makeTempDir(), "rt") });
+    const conn = await server.start();
+    assert.ok(conn);
+    const response = await sendLine(conn.socketPath, JSON.stringify(sampleRegisterWireRequest("partial", conn.authToken)) + "\n");
+    assert.equal(response.status, "error");
+    if (response.status === "error") assert.equal(response.error.code, "bridge_unavailable");
+    assert.equal(calls, 0);
+    assert.equal(server.getState().activePrompt?.phase, "unavailable");
+    server.dispose();
+  });
   it("creates an owner-only Unix socket (0700 dir / 0600 sock) and completes assertion & registration", async () => {
     const dir = makeTempDir();
     const runtimeDir = join(dir, "rt");

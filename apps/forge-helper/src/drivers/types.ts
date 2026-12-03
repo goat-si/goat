@@ -1,8 +1,9 @@
 import type { PullRequestSummary } from "@goat2/contracts-rs";
 
 import type {
-  CredentialSnapshot, ForgeProviderStatus, PullRequestActivity, PullRequestDetail, PullRequestKey, Pause,
+  CredentialSnapshot, ForgeProviderStatus, PullRequestActivity, PullRequestDetail, PullRequestKey, PullRequestListKey, Pause,
 } from "../protocol.ts";
+import type { PullRequestListResult } from "@goat2/contracts-rs";
 import type { ProviderRuntime } from "./runtime.ts";
 
 export interface ProviderStatusRequest {
@@ -25,6 +26,7 @@ export interface ProviderAdapter {
   restorePauses?(credential: CredentialSnapshot, pauses: ReadonlyArray<Pause>, signal: AbortSignal): Promise<void>;
   status(request: ProviderStatusRequest, signal: AbortSignal): Promise<ForgeProviderStatus>;
   getPullRequest(key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<PullRequestSummary>;
+  listPullRequests?(key: PullRequestListKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<PullRequestListResult>;
   getPullRequestDetail(key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<PullRequestDetail>;
   getPullRequestActivity?(key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<PullRequestActivity>;
 }

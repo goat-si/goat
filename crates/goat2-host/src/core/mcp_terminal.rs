@@ -133,9 +133,22 @@ fn permit_for(host: &Host, caller: &Caller) -> Result<TerminalPermit, SurfaceRes
     if card.archived_at.is_some() {
         return Err(denied("The calling thread is archived."));
     }
-    let root = card
-        .resolved_cwd_option()
-        .ok_or_else(|| invalid("The calling thread has no workspace directory."))?;
+    let root = crate::worktree::wiring::resolve_existing_thread_cwd(&card)
+        .map_err(|err| {
+            SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "worktree_missing",
+                err.to_string(),
+                false,
+            )
+        })
+        .and_then(|cwd| {
+            if cwd.trim().is_empty() {
+                Err(invalid("The calling thread has no workspace directory."))
+            } else {
+                Ok(cwd)
+            }
+        })?;
     let owner = format!("thread:{}", caller.thread_id.as_str());
     let env = workspace_env(card.workspace, &host.inner.opts.data_dir);
     Ok(TerminalPermit { owner, root, env })

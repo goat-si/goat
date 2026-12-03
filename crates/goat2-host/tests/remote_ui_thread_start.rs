@@ -236,6 +236,27 @@ async fn remote_ui_start_creates_thread_on_peer() {
     assert_eq!(input.client_request_id, "peer-a:ui:ui-start");
 }
 
+#[tokio::test]
+async fn remote_start_in_a_project_the_peer_lost_names_the_machine() {
+    let peer_a = make_peer("peer-a", &["peer-b"], FakeScript::default()).await;
+    let peer_b = make_peer("peer-b", &["peer-a"], FakeScript::default()).await;
+    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
+    dialer.register("peer-b", "peer-b", peer_b.streams.clone());
+    peer_a.host.set_peer_dialer(dialer);
+    let mut frame = start("peer-b", "lost-project", "hello");
+    if let ClientFrame::StartThread { project_id, .. } = &mut frame {
+        *project_id = Some(serde_json::from_value(serde_json::json!("project-gone")).unwrap());
+    }
+    let error = peer_a.host.command(frame).await.unwrap_err();
+    assert_eq!(error.reason, "project_not_found");
+    assert!(
+        error.message.contains("no longer has that project"),
+        "{}",
+        error.message
+    );
+    assert!(!error.message.contains("project-gone"), "{}", error.message);
+}
+
 fn start(target: &str, key: &str, text: &str) -> ClientFrame {
     ClientFrame::StartThread {
         interaction_mode: None,

@@ -8051,6 +8051,29 @@ async fn a_start_requested_after_shutdown_began_never_launches_an_engine() {
     );
 }
 
+#[tokio::test]
+async fn a_start_during_shutdown_replays_the_recorded_card() {
+    let t = setup_with(manual(), |_| {}).await;
+    let held = start_user_thread(&t, "held-dedupe", Some("go")).await;
+    eventually("running", || running(&t, &held)).await;
+    t.fake.hang_shutdown(&held);
+    let host = t.host.clone();
+    let shutdown = tokio::spawn(async move { host.shutdown().await });
+    eventually("shutdown under way", || shut_down(&t, &held)).await;
+
+    let first = start_user_thread(&t, "late-dedupe", Some("go")).await;
+    let retry = start_user_thread(&t, "late-dedupe", Some("go")).await;
+    assert_eq!(first, retry);
+    assert!(t.host.store().card(&first).is_some());
+    assert!(
+        !t.fake
+            .calls()
+            .iter()
+            .any(|call| matches!(call, FakeCall::Start { thread_id, .. } if thread_id == &first))
+    );
+    shutdown.await.unwrap();
+}
+
 // Lane R-L, final review a3d3d2f7ab finding 2: starts admitted before shutdown are inside it: one
 // launching when shutdown begins is shut down when it finishes, one waiting for a start slot never
 // launches, and shutdown returns within its budget.

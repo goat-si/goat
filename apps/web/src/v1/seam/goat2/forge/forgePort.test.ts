@@ -92,6 +92,21 @@ function makeHarness() {
 }
 
 describe("HostCapabilityFeed forge gating and real @goat2/contracts-rs forge wire frames", () => {
+  it("coalesces identical list reads and preserves a structured rate limit", async () => {
+    const h = makeHarness(); h.open();
+    const port = createHostForgePort(h.client);
+    const stop = port.subscribe(() => {});
+    const sub = h.sent.find((f) => f.type === "subscribe_host_status");
+    if (sub?.type === "subscribe_host_status") h.emit({ type: "host_status", subId: sub.subId, forge: true } as HostFrame);
+    const input = { cwd: "/repo", state: "all" as const, involvement: "all" as const, limit: 20 };
+    const a = port.listPullRequests(input); const b = port.listPullRequests({ limit: 20, involvement: "all", state: "all", cwd: "/repo" });
+    const frames = h.sent.filter((f) => f.type === "pull_request_list");
+    expect(frames).toHaveLength(1);
+    if (frames[0]?.type === "pull_request_list") h.emit({ type: "command_result", reqId: frames[0].reqId, ok: false, error: { code: "resource_exhausted", reason: "rate_limited", message: "rate limit", retryable: true, details: { retryAt: 123 } } });
+    await expect(a).rejects.toMatchObject({ code: "resource_exhausted", reason: "rate_limited", retryable: true, details: { retryAt: 123 } });
+    await expect(b).rejects.toMatchObject({ reason: "rate_limited" });
+    stop();
+  });
   it("tracks host_status.forge natively and resets on disconnect", () => {
     const sent: ClientFrame[] = [];
     const feed = new HostCapabilityFeed((frame) => sent.push(frame), () => "sub-forge");

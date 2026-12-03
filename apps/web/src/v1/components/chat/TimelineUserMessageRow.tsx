@@ -1,5 +1,6 @@
 import { copyMessageSnapshot } from "./copySnapshot";
-import { UserMessageTurnMemory } from "./TurnMemoryDetails";
+import { useWebT } from "~/i18n/index";
+import { useTimelineCopyToComposer } from "../../seam/goat2/timeline/threadContext";
 import { UserVideoAttachment } from "./UserVideoAttachment";
 import { InlineAudioPreview } from "../files/InlineAudioPreview";
 import { TimelineSentByLabel, type SentBySender } from "./TimelineSentByLabel";
@@ -23,6 +24,7 @@ import { isFileAttachment, isImageAttachment, isVideoAttachment } from "../../ty
 import ChatMarkdown from "../ChatMarkdown";
 import {
   CalendarClockIcon,
+  CopyIcon,
   DownloadIcon,
   EyeIcon,
   type IconComponent,
@@ -68,7 +70,6 @@ import { WorkflowOpeningBlock } from "./WorkflowOpeningBlock";
 import { useTallEnoughToFold } from "./useTallEnoughToFold";
 import { TimelineCheckpointPendingContext } from "../../state/checkpointPendingContext";
 import { useTimelineThreadId } from "../../state/checkpointPendingContext";
-import { useWebT } from "../../../i18n/index";
 import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
 import {
   MESSAGE_HEADING_LEVEL,
@@ -92,7 +93,6 @@ export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mes
         <ModelSwitchRow environmentId={ctx.activeThreadEnvironmentId} modelSwitch={modelSwitch} />
       ) : null}
       <UserMessageContent row={row} />
-      <UserMessageTurnMemory row={row} />
     </>
   );
 }
@@ -190,6 +190,7 @@ function AutomationMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mess
             <div className="flex items-center gap-0.5">
               <RevertUserMessageButton turnCount={revertTurnCount} messageId={row.message.id} sourceThreadId={row.projectedItem?.sourceThreadId} />
               <MessageCopyButton text={text} variant="ghost" />
+              <CopyToComposerButton row={row} />
               {promptLink !== null && (
                 <MessageCopyButton
                   text={promptLink}
@@ -764,6 +765,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
                   variant="ghost"
                 />
               )}
+              <CopyToComposerButton row={row} />
               {promptLink !== null && (
                 <MessageCopyButton
                   text={promptLink}
@@ -777,6 +779,35 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
         </div>
       ) : null}
     </div>
+  );
+}
+
+function CopyToComposerButton({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
+  const t = useWebT();
+  const onCopyToComposer = useTimelineCopyToComposer();
+  const pending = use(TimelineCheckpointPendingContext);
+  if (!onCopyToComposer || row.message.role !== "user" || row.revertTurnCount !== undefined || !row.message.text.trim()) {
+    return null;
+  }
+  const label = t(pending === "checking" || pending === "error" ? "rollback.checkpoints.copyPrompt" : "timeline.copyToComposer");
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost-muted"
+            data-copy-to-composer=""
+            aria-label={label}
+            onClick={() => onCopyToComposer(row.message.text)}
+          />
+        }
+      >
+        <CopyIcon className="size-3" />
+      </TooltipTrigger>
+      <TooltipPopup><p>{pending === "error" ? t("rollback.checkpoints.failed") : pending === "checking" ? t("rollback.checkpoints.checking") : label}</p></TooltipPopup>
+    </Tooltip>
   );
 }
 

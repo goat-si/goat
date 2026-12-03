@@ -2,6 +2,7 @@
 // Entries are keyed by clientRequestId and persisted before anything is sent. Never resent automatically.
 import type { ChatAttachmentInput, ComposerContextRecord, MachineRef } from "@goat2/contracts-rs";
 import type { ClientFrame, CommandResult, InputModeKnown } from "./wire.ts";
+import { recordSendTrace } from "./sendTrace.ts";
 
 export type OutboxStatus = "queued" | "sending" | "confirmed" | "unconfirmed" | "failed";
 export interface OutboxTarget { botId?: string; threadId?: string; machine?: MachineRef }
@@ -57,8 +58,9 @@ export class Outbox {
   list(): readonly OutboxEntry[] { return this.entries; }
   subscribe(cb: () => void) { this.listeners.add(cb); return () => { this.listeners.delete(cb); }; }
 
-  private persist() {
+  private persist(afterSave?: () => void) {
     this.storage.save(this.entries);
+    afterSave?.();
     for (const cb of this.listeners) cb();
   }
   private update(id: string, f: (e: OutboxEntry) => OutboxEntry | null) {
@@ -92,15 +94,17 @@ export class Outbox {
       createdAt: this.now(),
     };
     this.entries = [...this.entries, entry];
-    this.persist();
+    recordSendTrace({ clientRequestId: entry.clientRequestId, stage: "outbox_before_persist" });
+    this.persist(() => recordSendTrace({ clientRequestId: entry.clientRequestId, stage: "outbox_after_persist" }));
     return entry;
   }
 
   /** Send every queued entry whose target resolves to a thread. Each entry is persisted as sending first. */
-  flush(resolveThread: (t: OutboxTarget) => string | null, send: (f: ClientFrame) => void) {
+  flush(resolveThread: (t: OutboxTarget, clientRequestId: string) => string | null, send: (f: ClientFrame) => void) {
     for (const e of [...this.entries]) {
       if (e.status !== "queued") continue;
-      const threadId = resolveThread(e.target);
+      const threadId = resolveThread(e.target, e.clientRequestId);
+      recordSendTrace({ clientRequestId: e.clientRequestId, stage: "target_gate", targetResolved: threadId !== null });
       if (!threadId) continue;
       this.sendEntry(e, threadId, send);
     }
@@ -145,10 +149,10 @@ export class Outbox {
   }
 
   /** Explicit Resend: same clientRequestId (the host dedupes), new reqId. */
-  resend(id: string, connected: boolean, resolveThread: (t: OutboxTarget) => string | null, send: (f: ClientFrame) => void) {
+  resend(id: string, connected: boolean, resolveThread: (t: OutboxTarget, clientRequestId: string) => string | null, send: (f: ClientFrame) => void) {
     const e = this.entries.find((x) => x.clientRequestId === id);
     if (!e || (e.status !== "unconfirmed" && e.status !== "failed")) return;
-    const threadId = resolveThread(e.target);
+    const threadId = resolveThread(e.target, e.clientRequestId);
     if (!connected || !threadId) { this.update(id, (x) => ({ ...x, status: "queued", error: null })); return; }
     this.sendEntry(e, threadId, send);
   }

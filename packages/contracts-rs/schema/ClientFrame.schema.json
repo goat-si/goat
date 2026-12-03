@@ -549,6 +549,10 @@
               "const": "thread",
               "type": "string"
             },
+            "machine": {
+              "$ref": "#/$defs/MachineRef",
+              "description": "Origin machine of a remote mentioned thread (same [`crate::MachineRef`] identity carried\nby remote `ThreadCard`s since L1 S2). Absent for local threads; additive so older hosts\nignore it cleanly."
+            },
             "mentionId": {
               "type": "string"
             },
@@ -778,6 +782,27 @@
           "type": "string"
         }
       ]
+    },
+    "MachineRef": {
+      "properties": {
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029][^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$",
+          "type": "string"
+        },
+        "nodeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "name"
+      ],
+      "type": "object"
     },
     "McpAppRequestBody": {
       "description": "One app request, v1 `McpAppCallToolInput` / `McpAppToolInfoInput` / `McpAppReadResourceInput` /\n`McpAppUpdateModelContextInput` without the shared `threadId` / `itemId` target, which the\nframe carries. The host checks the v1 rules (non-blank `name` and `uri`; the producing tool\ncall restricts each app to its source server).",
@@ -1555,6 +1580,63 @@
         }
       ],
       "description": "v1 `ProviderOptionSelectionValue`: a trimmed string or a boolean."
+    },
+    "PullRequestInvolvement": {
+      "enum": [
+        "all",
+        "reviewing",
+        "authored"
+      ],
+      "type": "string"
+    },
+    "PullRequestListCursor": {
+      "additionalProperties": false,
+      "properties": {
+        "delivered": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "resumeAfter": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        },
+        "scopeHash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "seenAt": {
+          "items": {
+            "format": "uint32",
+            "maximum": 4294967295,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
+        "updatedBefore": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "updatedBefore",
+        "delivered",
+        "scopeHash"
+      ],
+      "type": "object"
+    },
+    "PullRequestListState": {
+      "enum": [
+        "all",
+        "open",
+        "closed",
+        "merged"
+      ],
+      "type": "string"
     },
     "PullRequestRef": {
       "additionalProperties": false,
@@ -5950,6 +6032,69 @@
         "type",
         "reqId",
         "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cursor": {
+          "$ref": "#/$defs/PullRequestListCursor"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "host": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "involvement": {
+          "$ref": "#/$defs/PullRequestInvolvement"
+        },
+        "limit": {
+          "format": "uint8",
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "query": {
+          "pattern": "^\\s*(?:\\S(?:[\\s\\S]{0,198}\\S)?)?\\s*$",
+          "type": "string"
+        },
+        "repository": {
+          "maxLength": 2048,
+          "pattern": "^[^/]+/[^/]+$",
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/PullRequestListState"
+        },
+        "type": {
+          "const": "pull_request_list",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "state",
+        "involvement",
+        "limit"
       ],
       "type": "object"
     },

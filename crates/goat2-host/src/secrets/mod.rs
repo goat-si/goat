@@ -15,6 +15,7 @@ pub mod authenticator;
 pub mod blocked_hosts;
 pub mod one_password;
 pub mod passkeys;
+mod public_suffix;
 /// The single redaction ruleset (crates/goat2-secret-redaction over packages/secret-redaction).
 pub use goat2_secret_redaction as redact;
 pub mod approval_values;

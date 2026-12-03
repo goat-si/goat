@@ -138,12 +138,7 @@ where
             .workspace
             .as_ref()
             .map(|ws| ws.mode.as_str().to_owned());
-        let has_workspace = card.workspace.as_ref().is_some_and(|ws| {
-            ws.worktree_path
-                .as_deref()
-                .is_some_and(|p| !p.trim().is_empty())
-                || !ws.root.trim().is_empty()
-        }) || !card.engine.cwd.trim().is_empty();
+        let has_workspace = card.resolved_cwd_option().is_some();
         let mut obj = serde_json::Map::new();
         obj.insert("hasWorkspace".into(), json!(has_workspace));
         if let Some(m) = mode {

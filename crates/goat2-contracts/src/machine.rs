@@ -256,7 +256,7 @@ crate::open_enum! { pub enum FleetAlertKind { Connection => "connection", Unread
 crate::open_enum! { pub enum FleetAlertTone { Destructive => "destructive", Warning => "warning", Muted => "muted", } }
 crate::open_enum! { pub enum FleetAlertActionKind { Retry => "retry", Compact => "compact", CleanUp => "clean_up", MemorySettings => "memory_settings", Storage => "storage", CloudMachines => "cloud_machines", } }
 
-fn clean(value: &str) -> Option<&str> {
+pub(crate) fn clean(value: &str) -> Option<&str> {
     let v = value.trim_matches(crate::serde_util::is_ecmascript_whitespace);
     if v.is_empty()
         || v.encode_utf16().count() > 256

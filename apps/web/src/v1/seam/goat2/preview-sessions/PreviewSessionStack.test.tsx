@@ -60,3 +60,11 @@ it("makes controls focusable and Escape collapses without invoking actions", asy
   expect(expand.getAttribute("aria-expanded")).toBe("false");
   expect(stop).not.toHaveBeenCalled(); expect(take).not.toHaveBeenCalled();
 });
+
+it("shows the v1 no-frame state and the last screen-cell image", async () => {
+  await act(async () => root.render(<PreviewSessionCards {...props} />));
+  expect(container.textContent).toContain("No preview");
+  await act(async () => root.render(<PreviewSessionCards {...props} cards={[{ ...card, image: "https://example.test/screen.png" }]} />));
+  expect(container.querySelector("img")?.getAttribute("src")).toBe("https://example.test/screen.png");
+  expect(container.textContent).not.toContain("No preview");
+});

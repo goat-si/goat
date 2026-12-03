@@ -10,12 +10,7 @@ import { deriveThreadCached } from "./HostProvider.tsx";
 import type { ClientFrame, CommandBody, HostFrame } from "./wire.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
 
-const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
-const setup = (connect: "open" | "never" = "open", world = demoWorld()) => {
-  const fake = new FakeHost(world, { connect, runStepMs: 5 });
-  const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
-  return { fake, client };
-};
+import { setup, tick } from "./client.test-utils.ts";
 
 describe("client + fake host", () => {
   it("starts a thread in a new worktree, on a recorded branch or in an existing worktree, as P5-W's host does", async () => {

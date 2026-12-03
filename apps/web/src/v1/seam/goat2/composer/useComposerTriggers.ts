@@ -45,6 +45,7 @@ import {
   useComposerTriggerSources,
   normalizePathSearchQuery,
   type ComposerPullRequestSuggestion,
+  type ComposerPullRequestPort,
   type ComposerTriggerItem,
   type WorkspacePathSearchPort,
 } from "./useComposerTriggerSources.ts";
@@ -58,6 +59,8 @@ export function isPathSuggestionCurrent(target: ComposerPathSearchTarget | null 
 
 export interface UseComposerTriggersInput {
   readonly cwd: string | null;
+  readonly pullRequestCwd?: string | null | undefined;
+  readonly remoteThread?: boolean | undefined;
   readonly threadId: string | null;
   readonly providers?: ReadonlyArray<ServerProviderEntry> | null | undefined;
   readonly sideChatAvailable: boolean;
@@ -80,6 +83,7 @@ export interface UseComposerTriggersInput {
   /** Optional pluggable ports / overrides for testing or future WS sources. */
   readonly pathSearchPort?: WorkspacePathSearchPort | undefined;
   readonly pullRequests?: ReadonlyArray<ComposerPullRequestSuggestion> | null | undefined;
+  readonly pullRequestPort?: ComposerPullRequestPort | undefined;
   readonly cardsOverride?: Readonly<Record<string, ThreadCard>> | null | undefined;
   readonly globalSkillsOverride?: ReadonlyArray<GlobalSkillEntry> | null | undefined;
   readonly composerSkillsOverride?: ReadonlyArray<ComposerSkillEntry> | null | undefined;
@@ -109,6 +113,8 @@ const EMPTY_EXPANDED_HARNESSES: ReadonlySet<SkillSourceKind> = new Set();
 export function useComposerTriggers(input: UseComposerTriggersInput): UseComposerTriggersResult {
   const {
     cwd,
+    pullRequestCwd,
+    remoteThread = false,
     threadId,
     providers,
     sideChatAvailable,
@@ -128,6 +134,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     deliveredBuiltInSkills,
     pathSearchPort,
     pullRequests,
+    pullRequestPort,
     cardsOverride,
     globalSkillsOverride,
     composerSkillsOverride,
@@ -139,7 +146,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
 
   const client = useOptionalHostClient();
   const triggerState = useComposerTriggerState<EditorTriggerMatch>(null);
-  const activeTrigger = suspended ? null : triggerState.trigger;
+  const activeTrigger = suspended || (remoteThread && triggerState.trigger?.kind === "pull-request") ? null : triggerState.trigger;
   const open = activeTrigger !== null;
 
   const [expandedOtherHarnesses, setExpandedOtherHarnesses] = useState<ReadonlySet<SkillSourceKind>>(
@@ -149,6 +156,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
   const { items, isLoading, emptyMessage, errorText } = useComposerTriggerSources({
     trigger: activeTrigger,
     cwd,
+    pullRequestCwd: remoteThread ? null : pullRequestCwd,
     threadId,
     providers,
     sideChatAvailable,
@@ -161,6 +169,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     ...(deliveredBuiltInSkills !== undefined ? { deliveredBuiltInSkills } : {}),
     ...(pathSearchPort ? { pathSearchPort } : {}),
     ...(pullRequests !== undefined ? { pullRequests } : {}),
+    ...(pullRequestPort ? { pullRequestPort } : {}),
     ...(cardsOverride !== undefined ? { cardsOverride } : {}),
     ...(globalSkillsOverride !== undefined ? { globalSkillsOverride } : {}),
     ...(composerSkillsOverride !== undefined ? { composerSkillsOverride } : {}),
@@ -355,10 +364,11 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
           recordMentionPick(item.id, latchQuery);
           editor?.replaceTriggerWithChip(current, {
             type: "composer-thread",
-            attrs: createThreadChipAttrs(item.threadId, item.title, item.host),
+            attrs: createThreadChipAttrs(item.threadId, item.title, item.machine ?? item.host),
           });
           break;
         case "pull-request":
+          if (current.kind !== "pull-request" || !stateRef.current.items.includes(item)) return;
           editor?.replaceTriggerWithChip(current, {
             type: "composer-tab",
             attrs: createTabChipAttrs(`pr-${item.number}`, `#${item.number} ${item.title}`, item.url, {
