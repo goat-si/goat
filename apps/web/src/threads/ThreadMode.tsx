@@ -1295,13 +1295,13 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     : modelPending ? "The main thread's model change is still being applied."
     : dock.active === "approval" && snap.connection !== "open" ? "Not connected: the main thread's approval cannot be declined yet."
     : null;
-  const compactDisabledReason = !card ? "Start the thread first."
-    : running ? "Wait for the current turn to finish."
-    : snap.connection !== "open" ? "Not connected to the host."
-    : modelPending ? "Wait for the model change to finish."
-    : editing !== null ? "Finish editing the queued message first."
-    : dock.active !== null ? "Answer the pending request first."
-    : fenced || prepFailed ? "This thread cannot accept input right now."
+  const compactDisabledReason = !card ? webT("context.startFirst", undefined, locale)
+    : running ? webT("context.waitTurn", undefined, locale)
+    : snap.connection !== "open" ? webT("context.offline", undefined, locale)
+    : modelPending ? webT("context.waitModel", undefined, locale)
+    : editing !== null ? webT("context.finishEditing", undefined, locale)
+    : dock.active !== null ? webT("context.answerRequest", undefined, locale)
+    : fenced || prepFailed ? webT("context.cannotAccept", undefined, locale)
     : null;
   const compaction = useManualCompaction({
     threadId: card?.id ?? null,
@@ -1321,7 +1321,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
   useEffect(() => {
     if (!publishes) return;
     return publishMainComposer(card?.id ?? NEW_THREAD_COMPOSER, {
-      blocked: card ? followUpBlocked : "Start the thread first.",
+      blocked: card ? followUpBlocked : webT("context.startFirst", undefined, locale),
       send: (text, options) =>
         cardRef.current
           ? followUpRef.current(
