@@ -22,6 +22,7 @@ import { hotShellSnapshotAtom } from "../../state/threads";
 import { defaultHotShellKvStore } from "../../persistence/hot-shell-store";
 import { fleetMachineIsOnline, fleetMachineSortRank, useFleetUiState } from "../fleet/fleetModel";
 import { useFleetMachines } from "../fleet/useFleetMachines";
+import { parseRemoteMachineKey } from "../fleet/threadMachine";
 import { LibraryMachineSheet } from "./LibraryMachineSheet";
 import { MobileBotLibrary } from "../goat-bot/MobileBotLibrary";
 import { MobileBotMemory } from "../goat-bot/MobileBotMemory";
@@ -147,15 +148,27 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
       String(a.environmentId).localeCompare(String(b.environmentId)),
   );
   const candidate = override?.shared === sharedId ? override.id : sharedId;
-  const activeEnvironment =
-    environments.find((env) => env.environmentId === candidate) ??
-    environments.find((env) => env.environmentId === lastMachine) ??
-    environments.find((env) => env.environmentId === orderedMachines[0]?.environmentId) ??
-    null;
-  const effectiveEnvId = activeEnvironment?.environmentId ?? null;
+  // A remote machine is reached through the paired host; the phone cannot browse its files or memory,
+  // so Library names it and says so instead of showing another machine's data.
+  const remoteMachine =
+    candidate !== null && parseRemoteMachineKey(candidate) !== null
+      ? (fleetMachines.find((machine) => machine.environmentId === candidate) ?? null)
+      : null;
+  const activeEnvironment = remoteMachine
+    ? null
+    : (environments.find((env) => env.environmentId === candidate) ??
+      environments.find((env) => env.environmentId === lastMachine) ??
+      orderedMachines
+        .map((machine) => environments.find((env) => env.environmentId === machine.environmentId))
+        .find((env) => env !== undefined) ??
+      null);
+  const effectiveEnvId = remoteMachine?.environmentId ?? activeEnvironment?.environmentId ?? null;
+  const chosenMachineLabel = remoteMachine?.label ?? activeEnvironment?.environmentLabel ?? null;
 
   const chooseMachine = (id: EnvironmentId) => {
     setOverride({ shared: sharedId, id });
+    // Only a browsable machine counts as Library's last-used one; a remote pick must not erase it.
+    if (parseRemoteMachineKey(id) !== null) return;
     setLastMachine(id);
     try {
       defaultHotShellKvStore.setStringSync(LIBRARY_MACHINE_KEY, id);
@@ -201,7 +214,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
     ? segment === "files"
       ? "Mac Studio"
       : "juns"
-    : (activeEnvironment?.environmentLabel ?? gt("No machine"));
+    : (chosenMachineLabel ?? gt("No machine"));
   const pathLabel =
     segment === "memory"
       ? `${demoEnabled || supportsBotNotes ? "~/.goat/memory" : "~/.goat2/memory"} · ${machineLabel}`
@@ -359,18 +372,18 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
         <Text numberOfLines={1} className="min-w-0 flex-1 text-[13px] text-foreground-muted">
           {pathLabel}
         </Text>
-        {environments.length === 1 && activeEnvironment ? (
+        {orderedMachines.length <= 1 && chosenMachineLabel !== null ? (
           <View testID="library-machine-pill">
-            <Chip label={activeEnvironment.environmentLabel} glass />
+            <Chip label={chosenMachineLabel} glass />
           </View>
         ) : (
           <Pressable
             testID="library-machine-pill"
             accessibilityRole="button"
             accessibilityLabel={
-              activeEnvironment
+              chosenMachineLabel !== null
                 ? gt("Library machine, {machine}. Double tap to change.", {
-                    machine: activeEnvironment.environmentLabel,
+                    machine: chosenMachineLabel,
                   })
                 : gt("Pair machine")
             }
@@ -378,7 +391,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
             className="min-h-[44px] justify-center"
           >
             <Chip
-              label={activeEnvironment?.environmentLabel ?? gt("Pair machine")}
+              label={chosenMachineLabel ?? gt("Pair machine")}
               trailingIcon="chevron.down"
               glass
             />
@@ -490,6 +503,10 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
                   Projects opened on {activeEnvironment.environmentLabel} will appear here.
                 </Text>
               </View>
+            ) : remoteMachine ? (
+              <Text className="text-sm text-foreground-muted">
+                {gt("Files are not available for this machine.")}
+              </Text>
             ) : (
               renderPairMachineCard(
                 gt("Pair a machine to browse files"),
@@ -560,6 +577,10 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
                   />
                 ) : null}
               </>
+            ) : remoteMachine ? (
+              <Text className="text-sm text-foreground-muted">
+                {gt("Memory is not available for this machine.")}
+              </Text>
             ) : (
               renderPairMachineCard(
                 gt("Memory lives on your machine"),

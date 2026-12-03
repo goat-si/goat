@@ -33,37 +33,94 @@ const time = (at: string | null | undefined, fallback: number) => {
   return Number.isNaN(parsed) ? fallback : parsed;
 };
 
-/** Tool row id -> the thumbnails of the completed cell it ran, from the thread's log lines. */
-export function screenCellImagesByToolItem(lines: ReadonlyArray<LogLine>): ReadonlyMap<string, ReadonlyArray<ScreenCellImageRef>> {
-  const calls: { id: string; runId: string | null; start: number; end: number }[] = [];
-  const cells: { runId: string | null; start: number; end: number; images: ReadonlyArray<ScreenCellImageRef> }[] = [];
+type CompletedLine = Extract<LogLine, { type: "item.completed" }>;
+type ScreenCell = Extract<CompletedLine["item"], { type: "screen_cell" }>;
+type DynamicTool = Extract<CompletedLine["item"], { type: "dynamic_tool" }>;
+
+/** Collapse by item type and id, preserving the order of the latest log occurrences. */
+export function latestCompletedItems(lines: ReadonlyArray<LogLine>): CompletedLine[] {
+  const latest = new Map<string, CompletedLine>();
   for (const line of lines) {
     if (line.type !== "item.completed" || !isKnownTurnItem(line.item)) continue;
+    const key = JSON.stringify([line.item.type, line.item.id]);
+    latest.delete(key);
+    latest.set(key, line);
+  }
+  return [...latest.values()];
+}
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown> : null;
+}
+
+// Only the result/error envelope is host-authored. Never inspect its user-controlled value.
+function explicitCellId(item: DynamicTool): string | null {
+  if (item.outputOmitted) return null;
+  const output = record(item.output);
+  if (!output) return null;
+  const outer = record(output.structuredContent) ?? record(output.result) ?? output;
+  const envelope = outer.status === "ok" ? record(outer.value) : outer;
+  if (!envelope) return null;
+  const error = record(envelope.error);
+  const id = envelope.cellId ?? error?.cellId;
+  return typeof id === "string" && id.length > 0 ? id : null;
+}
+
+/** Screen-run tool id -> cell. Ambiguous candidates in either direction remain unmatched. */
+export function screenCellAssociations(lines: ReadonlyArray<LogLine>): ReadonlyMap<string, ScreenCell> {
+  const calls: { item: DynamicTool; run: string | null; start: number; end: number; explicit: string | null }[] = [];
+  const cells: { item: ScreenCell; run: string | null; start: number; end: number }[] = [];
+  for (const line of latestCompletedItems(lines)) {
     const item = line.item;
-    const runId = item.runId ?? line.runId ?? null;
+    if (!isKnownTurnItem(item)) continue;
+    const run = item.runId ?? line.runId ?? null;
     if (item.type === "dynamic_tool" && item.toolName != null && SCREEN_RUN_TOOL.test(item.toolName)) {
-      calls.push({ id: item.id, runId, start: time(item.startedAt, -Infinity), end: time(item.completedAt ?? item.updatedAt, Infinity) });
-    } else if (item.type === "screen_cell" && item.cellStatus === "completed" && item.images.length > 0) {
-      const end = time(item.completedAt ?? item.updatedAt, Number.NaN);
-      if (Number.isNaN(end)) continue;
-      cells.push({ runId, start: time(item.startedAt, end), end, images: item.images.slice(0, SCREEN_CELL_MAX_IMAGES) });
+      calls.push({ item, run, start: time(item.startedAt, -Infinity), end: time(item.completedAt ?? item.updatedAt, Infinity), explicit: explicitCellId(item) });
+    } else if (item.type === "screen_cell") {
+      const end = time(item.completedAt, Number.NaN);
+      cells.push({ item, run, start: time(item.startedAt, end), end });
     }
   }
-  const out = new Map<string, ReadonlyArray<ScreenCellImageRef>>();
-  for (const cell of cells) {
-    let best: (typeof calls)[number] | undefined;
-    for (const call of calls) {
-      // One goat_screen_run call runs exactly one cell (v1 too), so a call that already has its cell is skipped.
-      if (call.runId !== cell.runId || out.has(call.id) || call.start > cell.start || call.end < cell.end) continue;
-      if (best === undefined || call.start > best.start) best = call;
+  // Claude omits tool start timestamps. In that case the previous screen call's end is the
+  // earliest this sequential call could have started; without it every later call encloses
+  // every earlier cell and the one-to-one guard incorrectly drops all of them.
+  const previousEnd = new Map<string, number>();
+  const boundedCalls = calls.map((call) => {
+    const start = call.start === -Infinity && call.run !== null
+      ? previousEnd.get(call.run) ?? -Infinity
+      : call.start;
+    if (call.run !== null) previousEnd.set(call.run, call.end);
+    return { ...call, start };
+  });
+  const candidates = boundedCalls.map((call) => cells.filter((cell) => {
+    if (call.run === null || call.run !== cell.run) return false;
+    if (call.explicit !== null) return cell.item.id === call.explicit;
+    return Number.isFinite(cell.end) && call.start <= cell.start && call.end >= cell.end;
+  }));
+  const out = new Map<string, ScreenCell>();
+  candidates.forEach((matches, index) => {
+    const cell = matches[0];
+    if (matches.length === 1 && cell && candidates.filter((other) => other.includes(cell)).length === 1) {
+      out.set(boundedCalls[index]!.item.id, cell.item);
     }
-    if (best !== undefined) out.set(best.id, cell.images);
+  });
+  return out;
+}
+
+type CellImages = { images: ReadonlyArray<ScreenCellImageRef>; cellStatus: string };
+export function screenCellImagesByToolItem(lines: ReadonlyArray<LogLine>): ReadonlyMap<string, CellImages> {
+  const out = new Map<string, CellImages>();
+  for (const [id, cell] of screenCellAssociations(lines)) {
+    if (["completed", "failed", "deadline", "stopped", "resource_exhausted"].includes(cell.cellStatus) && cell.images.length > 0) {
+      out.set(id, { images: cell.images.slice(0, SCREEN_CELL_MAX_IMAGES), cellStatus: cell.cellStatus });
+    }
   }
   return out;
 }
 
-const NONE: ReadonlyMap<string, ReadonlyArray<ScreenCellImageRef>> = new Map();
-export const ScreenCellImagesContext = createContext<ReadonlyMap<string, ReadonlyArray<ScreenCellImageRef>>>(NONE);
+const NONE: ReadonlyMap<string, CellImages> = new Map();
+export const ScreenCellImagesContext = createContext<ReadonlyMap<string, CellImages>>(NONE);
 
 function skeletonAspectRatio(image: ScreenCellImageRef): string {
   const width = image.width > 0 ? image.width : 4;
@@ -74,7 +131,8 @@ function skeletonAspectRatio(image: ScreenCellImageRef): string {
 /** The thumbnails under a goat_screen_run row; nothing for any other row. */
 export function ScreenCellThumbnails({ itemId }: { itemId: string | undefined }) {
   const t = useWebT();
-  const images = use(ScreenCellImagesContext).get(itemId ?? "") ?? [];
+  const cell = use(ScreenCellImagesContext).get(itemId ?? "");
+  const images = cell?.images ?? [];
   const client = useOptionalHostClient();
   const threadId = useTimelineThreadId();
   const resources: AssetResource[] = images.map((image, index) => ({
@@ -304,7 +362,12 @@ export function ScreenCellThumbnails({ itemId }: { itemId: string | undefined })
 
   return (
     <>
-      <div className="flex flex-wrap items-start gap-2 px-0.5 pt-1" data-screen-cell-thumbnails="">
+      <div className="flex flex-wrap items-start gap-2 px-0.5 pt-1" data-screen-cell-thumbnails="" data-cell-status={cell?.cellStatus}>
+        {cell && cell.cellStatus !== "completed" ? (
+          <span className="w-full text-xs font-medium text-destructive" role="status">
+            {t(cell.cellStatus === "stopped" ? "computerUse.history.status.stopped" : "computerUse.history.status.failed")}
+          </span>
+        ) : null}
         {images.map((image, index) => {
           const { isResolving, safeSrc, hasError } = resolveImage(image, index);
           const attempt = retryCounts[image.attachmentId] ?? 0;

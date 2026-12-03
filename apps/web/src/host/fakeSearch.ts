@@ -23,6 +23,9 @@ function bestHit(thread: FakeThread, needle: string, titlesOnly: boolean): Threa
     status: card.status,
     updatedAt: card.updatedAt,
     archived: Boolean(card.archivedAt),
+    kind: card.kind,
+    ...(card.sideChatOf ? { sideChat: true } : {}),
+    ...(card.machine ? { host: card.machine.nodeId, hostName: card.machine.name } : {}),
   };
   if (!titlesOnly) {
     for (const line of [...thread.lines].reverse()) {

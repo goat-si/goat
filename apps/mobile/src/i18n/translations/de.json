@@ -1,4 +1,6 @@
 {
+  "5aec39a4f29af9f7": "Dateien sind für diesen Computer nicht verfügbar.",
+  "a5d6d6aff21f8d40": "Der Speicher ist für diesen Computer nicht verfügbar.",
   "fb905b3823736278": "{model}, {period}",
   "11a5a798041da0a8": "{tokens} tokens",
   "ed6bb7819c246893": "Daily usage by model isn't available yet. This shows the total for the period.",
@@ -594,5 +596,17 @@
   "33b29a0f59128a96": "Undo",
   "12271592bf300d10": "To restore it later, open GOAT on {Machine}.",
   "335ddaadbbc03af1": "your computer",
-  "87b1d9acf4699374": "A file with that name exists again; nothing was overwritten."
+  "87b1d9acf4699374": "A file with that name exists again; nothing was overwritten.",
+  "5a4f7d8ee5321cab": "Will restore {name} when reconnected",
+  "94c34028fbbd3993": "Memory restore interrupted",
+  "bd2d39c082e63a5a": "Memory restore notice unavailable",
+  "f03ba3d32ace5fd5": "Could not read the interrupted restore notice. Restart GOAT to try again.",
+  "1ea81fa422c7ba5b": "Could not cancel the restore. Please try again.",
+  "73580494927d415e": "Could not queue the restore without a device ID.",
+  "2fef440dec3cd3fc": "Restored {name}",
+  "575d8c8073d6cde4": "The restore finished, but its saved notice could not be cleared. Restarting GOAT may show an outdated notice.",
+  "f08f4745e624fe6b": "Could not queue the restore. Please try again.",
+  "6f73c105173ddaeb": "Could not restore the file. Open Memory settings to try again.",
+  "ce5d4a400a68b860": "Could not restore this file. Please try again.",
+  "d12f191a8addc390": "GOAT closed before the restore of {name} was confirmed. Check {machine} and remove it again if needed."
 }

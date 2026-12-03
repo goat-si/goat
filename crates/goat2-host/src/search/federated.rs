@@ -18,7 +18,7 @@ use futures_util::SinkExt;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use goat2_contracts::{
     MachineRef, ProjectId, THREAD_SEARCH_PROJECT_IDS_MAX, THREAD_SEARCH_QUERY_MAX_CHARS, ThreadId,
-    ThreadSearchSource, ThreadStatus,
+    ThreadKind, ThreadSearchSource, ThreadStatus,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
@@ -154,6 +154,10 @@ pub struct PeerSearchHit {
     pub message_created_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ThreadKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side_chat: Option<bool>,
 }
 
 impl From<SearchMatch> for PeerSearchHit {
@@ -170,6 +174,8 @@ impl From<SearchMatch> for PeerSearchHit {
             message_id: m.message_id,
             message_created_at: m.message_created_at,
             run_id: m.run_id,
+            kind: m.kind,
+            side_chat: m.side_chat,
         }
     }
 }
@@ -188,7 +194,10 @@ impl From<PeerSearchHit> for SearchMatch {
             message_id: h.message_id,
             message_created_at: h.message_created_at,
             run_id: h.run_id,
+            kind: h.kind,
+            side_chat: h.side_chat,
             host: None,
+            host_name: None,
         }
     }
 }
@@ -291,6 +300,7 @@ pub struct PeerDescriptor {
 pub struct PeerSearchOutput {
     pub peer_id: String,
     pub device_id: String,
+    pub host_name: Option<String>,
     pub results: SearchResults,
 }
 
@@ -524,6 +534,12 @@ impl PeerSearchClient for PenPeerSearchClient {
             ));
         }
 
+        let host_name = response
+            .machine
+            .as_ref()
+            .map(|m| m.name.trim())
+            .filter(|n| !n.is_empty())
+            .map(str::to_owned);
         let payload = response.results.ok_or_else(|| {
             PeerSearchError::Unavailable("peer search response omitted results".into())
         })?;
@@ -536,11 +552,13 @@ impl PeerSearchClient for PenPeerSearchClient {
         let mut results = SearchResults::from(payload);
         for hit in &mut results.matches {
             hit.host = Some(host_id.clone());
+            hit.host_name = host_name.clone();
         }
 
         Ok(PeerSearchOutput {
             peer_id: peer.peer_id.clone(),
             device_id: peer.device_id.clone(),
+            host_name,
             results,
         })
     }
@@ -750,6 +768,7 @@ fn merge_federated_results(
         .into_iter()
         .map(|mut hit| {
             hit.host = None;
+            hit.host_name = None;
             hit
         })
         .collect();
@@ -769,6 +788,13 @@ fn merge_federated_results(
                     progress_indexed = progress_indexed.saturating_add(p.indexed);
                     progress_total = progress_total.saturating_add(p.total);
                 }
+                let host_name = output
+                    .host_name
+                    .map(|n| n.trim().to_owned())
+                    .filter(|n| !n.is_empty())
+                    .or_else(|| {
+                        (!peer.name.trim().is_empty()).then(|| peer.name.trim().to_owned())
+                    });
                 let host_id = if !output.device_id.is_empty() {
                     output.device_id
                 } else {
@@ -776,6 +802,7 @@ fn merge_federated_results(
                 };
                 for mut hit in output.results.matches {
                     hit.host = Some(host_id.clone());
+                    hit.host_name = host_name.clone();
                     peer_hits.push((host_id.clone(), hit));
                 }
             }
@@ -921,6 +948,9 @@ mod tests {
             message_id: is_message.then(|| "m1".to_owned()),
             message_created_at: is_message.then(|| updated_at.to_owned()),
             run_id: None,
+            kind: None,
+            side_chat: None,
+            host_name: None,
             host: None,
         }
     }
@@ -1033,6 +1063,7 @@ mod tests {
                     Ok(PeerSearchOutput {
                         peer_id: peer.peer_id.clone(),
                         device_id: peer.device_id.clone(),
+                        host_name: None,
                         results: results.clone(),
                     })
                 }
@@ -1171,6 +1202,15 @@ mod tests {
             .map(|m| m.host.as_deref())
             .collect();
         assert_eq!(page1_hosts, vec![Some("dev-a"), Some("dev-b"), None]);
+        assert_eq!(
+            page1.results.matches[0].host_name.as_deref(),
+            Some("Mac Studio")
+        );
+        assert_eq!(
+            page1.results.matches[1].host_name.as_deref(),
+            Some("Linux Box")
+        );
+        assert_eq!(page1.results.matches[2].host_name, None);
         assert!(
             client.peak_active.load(Ordering::SeqCst) >= 2,
             "peers should be queried concurrently"
@@ -1197,6 +1237,31 @@ mod tests {
         // 5. local-msg ("Deploy notes", prefix tier 2, 10:00)
         // 6. peer-b-msg (message match, tier 0, 15:00)
         assert_eq!(page2_ids, vec!["peer-a-prefix", "local-msg", "peer-b-msg"]);
+    }
+
+    #[test]
+    fn peer_hit_metadata_round_trips_and_old_peers_are_accepted() {
+        let mut original = make_hit(
+            "peer",
+            "deploy",
+            "2026-12-01T12:00:00Z",
+            ThreadSearchSource::Title,
+            "deploy",
+        );
+        original.kind = Some(ThreadKind::Worker);
+        original.side_chat = Some(true);
+        let value = serde_json::to_value(PeerSearchHit::from(original)).unwrap();
+        let decoded: SearchMatch = serde_json::from_value::<PeerSearchHit>(value.clone())
+            .unwrap()
+            .into();
+        assert_eq!(decoded.kind, Some(ThreadKind::Worker));
+        assert_eq!(decoded.side_chat, Some(true));
+        let mut old = value;
+        old.as_object_mut().unwrap().remove("kind");
+        old.as_object_mut().unwrap().remove("sideChat");
+        let decoded: SearchMatch = serde_json::from_value::<PeerSearchHit>(old).unwrap().into();
+        assert_eq!(decoded.kind, None);
+        assert_eq!(decoded.side_chat, None);
     }
 
     #[tokio::test]

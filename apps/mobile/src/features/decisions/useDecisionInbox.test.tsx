@@ -1356,6 +1356,23 @@ it("supports a direct empty route and Home fallback", async () => {
   expect(navigate).toHaveBeenCalledWith("Home", undefined);
 });
 
+it("names the remote Mac and answers its approval using the scoped thread", async () => {
+  const threadId = ThreadId.make("goat2-remote:peer-1:thread");
+  fixture.threadShell = { source: { remoteMachine: { nodeId: "peer-1", name: "Mac Studio" } } as EnvironmentThreadShell["source"] };
+  await mount([approval(envA, threadId)], <DecisionsRouteScreen />);
+  expect(container.textContent).toContain("Mac Studio");
+  await click("Allow once");
+  expect(fixture.approval).toHaveBeenCalledWith({ environmentId: envA, input: { threadId, requestId, decision: "accept" } });
+});
+
+it("submits a remote question using the scoped thread", async () => {
+  const threadId = ThreadId.make("goat2-remote:peer-1:thread");
+  await mount([userInput(envA, [question], threadId)], <DecisionsRouteScreen />);
+  await click("OneFirst");
+  await click("Submit answers");
+  expect(fixture.userInput).toHaveBeenCalledWith(expect.objectContaining({ environmentId: envA, input: expect.objectContaining({ threadId, requestId }) }));
+});
+
 it("rejects retained question callbacks after its advertised fields change", async () => {
   const qa = userInput();
   await mount([qa]);

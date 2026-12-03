@@ -97,6 +97,41 @@ function makeTurnItem(body: Record<string, unknown>): TurnItem {
 }
 
 describe("GOAT 2 command methods", () => {
+  it("returns the host identity for a side chat and sends its prompt to that thread", async () => {
+    const host = makeHostDouble({ command: (frame) => frame.type === "start_thread"
+      ? { type: "command_result", ok: true, value: { threadId: "host-side" } }
+      : { type: "command_result", ok: true } });
+    const result = await run(scoped((host, wire) => Effect.gen(function* () {
+      const createdSide = yield* dispatchGoat2Command(wire, {
+        ...created, type: "thread.create", commandId: cid("create-side"), threadId: tid("client-uuid"),
+        projectId: ProjectId.make("project"), title: "Side chat: Parent",
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+        runtimeMode: "full-access", interactionMode: "default", branch: null, worktreePath: null,
+        sideChatOf: tid("parent"),
+      });
+      expect(createdSide).toMatchObject({ threadId: "host-side" });
+      yield* dispatchGoat2Command(wire, makeDispatchMessage({
+        threadId: createdSide.threadId!, text: "question", commandId: cid("send-side"),
+      }));
+      return host.sent;
+    }), host));
+    expect(result).toEqual([
+      expect.objectContaining({ type: "start_thread", sideChatOf: "parent" }),
+      expect.objectContaining({ type: "send_input", threadId: "host-side", text: "question" }),
+    ]);
+  });
+
+  it("refuses a side-chat creation reply without a host thread id", async () => {
+    const result = await run(scoped((_host, wire) => Effect.flip(dispatchGoat2Command(wire, {
+      ...created, type: "thread.create", commandId: cid("missing-side"), threadId: tid("client-uuid"),
+      projectId: ProjectId.make("project"), title: "Side chat: Parent",
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+      runtimeMode: "full-access", interactionMode: "default", branch: null, worktreePath: null,
+      sideChatOf: tid("parent"),
+    }))));
+    expect(result).toMatchObject({ message: "Host did not return a created threadId" });
+  });
+
   it("uses each thread card's default mode for phone start while preserving explicit queue and steer", async () => {
     const sent = await run(scoped((host, wire) => Effect.gen(function* () {
       for (const [threadId, followUpMode] of [["human", "steer"], ["worker", "steer"], ["bot", "followup"], ["collect", "collect"]] as const) {
@@ -122,6 +157,44 @@ describe("GOAT 2 command methods", () => {
     }), host));
     expect(result.error).toBeInstanceOf(OrchestrationV2DispatchCommandError);
     expect(result.sent).toEqual([expect.objectContaining({ type: "send_input", mode: "steer" })]);
+  });
+
+  it("refuses an answer with attached files instead of resolving it with the text alone", async () => {
+    const result = await run(scoped((host, wire) => Effect.gen(function* () {
+      const error = yield* Effect.flip(dispatchGoat2Command(wire, {
+        type: "runtime-request.respond",
+        threadId: tid("t-1"),
+        commandId: cid("answer-with-file"),
+        requestId: reqId("r-q"),
+        answers: { q1: "see the screenshot" },
+        attachmentsByQuestionId: {
+          q1: [{ type: "image", id: "upload-1", name: "shot.png", mimeType: "image/png", sizeBytes: 10 }],
+        },
+      } as Parameters<typeof dispatchGoat2Command>[1]));
+      return { error, sent: host.sent };
+    })));
+    expect(result.error).toBeInstanceOf(OrchestrationV2DispatchCommandError);
+    expect(String((result.error as Error).message)).toContain("send the file as a normal message in this thread");
+    expect(result.sent).toEqual([]);
+  });
+
+  it("routes remote send, stop and answers, and rejects unsupported remote actions", async () => {
+    const remoteId = tid("goat2-remote:peer-1:thread-1");
+    const result = await run(scoped((host, wire) => Effect.gen(function* () {
+      yield* dispatchGoat2Command(wire, makeDispatchMessage({ threadId: remoteId, commandId: cid("remote-send") }));
+      yield* dispatchGoat2Command(wire, { type: "thread.stop", threadId: remoteId, commandId: cid("remote-stop") });
+      yield* dispatchGoat2Command(wire, { type: "runtime-request.respond", threadId: remoteId, commandId: cid("remote-approve"), requestId: reqId(), decision: "acceptForSession" });
+      yield* dispatchGoat2Command(wire, { type: "runtime-request.respond", threadId: remoteId, commandId: cid("remote-answer"), requestId: reqId(), answers: { q: "yes" } });
+      const unsupported = yield* Effect.flip(dispatchGoat2Command(wire, { type: "thread.archive", threadId: remoteId, commandId: cid("remote-archive") }));
+      return { sent: host.sent, unsupported };
+    })));
+    expect(result.sent).toMatchObject([
+      { type: "send_input", threadId: "thread-1", machine: { nodeId: "peer-1" } },
+      { type: "stop_thread", threadId: "thread-1", machine: { nodeId: "peer-1" } },
+      { type: "resolve_request", threadId: "thread-1", machine: { nodeId: "peer-1" }, outcome: "acceptForSession" },
+      { type: "resolve_request", threadId: "thread-1", machine: { nodeId: "peer-1" }, outcome: "answered" },
+    ]);
+    expect(result.unsupported).toMatchObject({ detail: "unsupported", message: "This action is unavailable on a remote thread." });
   });
 
   it("maps message.dispatch modes, deliveryIntent overrides, attachments, and defer_start workspaceStrategy", async () => {

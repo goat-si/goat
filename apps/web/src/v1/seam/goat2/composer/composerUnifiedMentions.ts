@@ -82,6 +82,7 @@ export interface UnifiedThreadItem {
   readonly kind: "thread";
   readonly category: "Threads" | "Recent";
   readonly threadId: string;
+  readonly host?: string | undefined;
   readonly title: string;
   readonly label: string;
   readonly description: string;
@@ -470,6 +471,12 @@ export function buildUnifiedAtMentionItems(
     }
   }
 
+  const threadKey = (host: string | undefined, id: string) => host ? `${host}:${id}` : `local:${id}`;
+  const activeHost = input.threadId ? input.cards?.[input.threadId]?.machine?.nodeId : undefined;
+  const machineNameByHost = new Map<string, string>();
+  for (const card of Object.values(input.cards ?? {})) {
+    if (card.machine?.name.trim()) machineNameByHost.set(card.machine.nodeId, card.machine.name.trim());
+  }
   // 4. Threads (excluding active thread, bots, archived, side chats)
   if (input.cards) {
     const activeProjectId =
@@ -477,20 +484,21 @@ export function buildUnifiedAtMentionItems(
         ? input.cards[input.threadId]?.projectId ?? null
         : null;
     for (const card of Object.values(input.cards)) {
-      if (card.id === input.threadId) continue;
-      if (card.kind === "bot") continue;
+      if (card.id === input.threadId && card.machine?.nodeId === activeHost) continue;
+      if (card.kind === "bot" || card.kind === "worker" || card.parent != null) continue;
       if (card.archivedAt) continue;
       if (card.sideChatOf) continue;
       const title = card.title?.trim() || card.id;
       const cwdBase = card.engine?.cwd ? basenameForChipPath(card.engine.cwd) : "";
       const threadItem: UnifiedThreadItem = {
-        id: `thread:${card.id}`,
+        id: card.machine ? `thread:${card.machine.nodeId}:${card.id}` : `thread:${card.id}`,
         kind: "thread",
         category: "Threads",
         threadId: card.id,
+        ...(card.machine ? { host: card.machine.nodeId } : {}),
         title,
         label: title,
-        description: cwdBase || "Thread",
+        description: card.machine ? `Thread · ${card.machine.name.trim() || card.machine.nodeId}` : cwdBase || "Thread",
       };
       const updatedMs = card.updatedAt ? Date.parse(card.updatedAt) : NaN;
       const inCurrentProject = Boolean(
@@ -512,14 +520,16 @@ export function buildUnifiedAtMentionItems(
   }
 
   // Cards remain authoritative for duplicates and their existing ranking and exclusions.
-  const seenThreads = new Set(Object.keys(input.cards ?? {}));
+  const seenThreads = new Set(Object.values(input.cards ?? {}).map((card) => threadKey(card.machine?.nodeId, card.id)));
   for (const match of input.searchedThreads ?? []) {
-    if (seenThreads.has(match.threadId) || match.threadId === input.threadId || match.archived || match.source !== "title") continue;
-    seenThreads.add(match.threadId);
+    const key = threadKey(match.host, match.threadId);
+    if (seenThreads.has(key) || (match.threadId === input.threadId && match.host === activeHost) || match.archived || match.kind === "bot" || match.kind === "worker" || match.sideChat === true || match.source !== "title") continue;
+    seenThreads.add(key);
     const title = match.title.trim() || match.threadId;
     const threadItem: UnifiedThreadItem = {
-      id: `thread:${match.threadId}`, kind: "thread", category: "Threads",
-      threadId: match.threadId, title, label: title, description: "Thread",
+      id: match.host ? `thread:${match.host}:${match.threadId}` : `thread:${match.threadId}`, kind: "thread", category: "Threads",
+      threadId: match.threadId, ...(match.host ? { host: match.host } : {}), title, label: title,
+      description: match.host ? `Thread · ${match.hostName?.trim() || machineNameByHost.get(match.host) || match.host}` : "Thread",
     };
     const updatedMs = Date.parse(match.updatedAt);
     const activeProjectId = input.threadId ? input.cards?.[input.threadId]?.projectId : null;

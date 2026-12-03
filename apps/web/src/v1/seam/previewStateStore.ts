@@ -13,6 +13,7 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
 export interface DesktopPreviewOverlay {
+  slowLoading?: boolean;
   unresponsive: boolean;
   responsivenessKnown: boolean;
   capturing: boolean;

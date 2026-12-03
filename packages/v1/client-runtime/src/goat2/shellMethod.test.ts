@@ -11,8 +11,8 @@ describe("GOAT 2 shell method", () => {
   });
 });
 
-import { Effect, Fiber, Option, Queue, Stream, SubscriptionRef } from "effect";
-import { EnvironmentId, ORCHESTRATION_V2_WS_METHODS } from "@goat/contracts";
+import { Effect, Fiber, Option, Queue, Schema, Stream, SubscriptionRef } from "effect";
+import { EnvironmentId, OrchestrationV2ThreadShellJson, ORCHESTRATION_V2_WS_METHODS } from "@goat/contracts";
 import { Goat2PenConnectionTarget, AVAILABLE_CONNECTION_STATE, type PreparedConnection } from "../connection/model.ts";
 import * as Supervisor from "../connection/supervisor.ts";
 import * as Persistence from "../platform/persistence.ts";
@@ -33,6 +33,7 @@ import {
 } from "./shellMethod.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 import { getGoat2ThreadFollowUpMode } from "./threadRegistry.ts";
+import { wireThread } from "./remoteThreadIdentity.ts";
 
 const at = "2026-11-01T00:00:00Z";
 const hostWithSnapshot = () => makeHostDouble({ subscriptions: {
@@ -42,6 +43,88 @@ const hostWithSnapshot = () => makeHostDouble({ subscriptions: {
 } });
 
 describe("GOAT 2 shell stream", () => {
+  it("exposes a remote card's request hint without inventing a request id", async () => {
+    const machine = { nodeId: "peer-1", name: "Mac Studio" };
+    const host = makeHostDouble({ subscriptions: {
+      subscribe_cards: [{ type: "card_changed", card: { ...card("same"), machine, status: "needs_you", openAsks: 3, needsYou: { kind: "usage_limit", summary: "Latest request" } } }, { type: "cards_caught_up", cursor: { epoch: "e", cardSeq: 1 } }],
+      subscribe_projects: [{ type: "projects", projects: [] }],
+      subscribe_inbox: [{ type: "inbox", items: [] }],
+    } });
+    const snapshot = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket);
+      return yield* subscribeGoat2Shell(wire, {}, { includeRemote: true }).pipe(
+        Stream.filter((entry) => entry.kind === "snapshot"), Stream.runHead, Effect.map(Option.getOrThrow),
+      );
+    })));
+    expect(snapshot).toMatchObject({ kind: "snapshot", snapshot: { threads: [
+      { id: "goat2-remote:peer-1:same", remoteMachine: machine, remoteNeedsYou: true, remoteOpenAsks: 3, pendingRuntimeRequest: null },
+    ] } });
+    if (snapshot.kind !== "snapshot") throw new Error("expected snapshot");
+    const thread = snapshot.snapshot.threads[0]!;
+    const encoded = Schema.encodeSync(OrchestrationV2ThreadShellJson)(thread);
+    expect(Schema.decodeUnknownSync(OrchestrationV2ThreadShellJson)(encoded).remoteOpenAsks).toBe(3);
+    const { remoteOpenAsks: _count, ...oldThread } = encoded;
+    expect(Schema.decodeUnknownSync(OrchestrationV2ThreadShellJson)(oldThread).remoteOpenAsks).toBeUndefined();
+  });
+  it("preserves the request hint from a peer without openAsks", async () => {
+    const machine = { nodeId: "peer-1", name: "Mac Studio" };
+    const host = makeHostDouble({ subscriptions: {
+      subscribe_cards: [{ type: "card_changed", card: { ...card("old"), machine, status: "needs_you", needsYou: { kind: "question", summary: "Question" } } }, { type: "cards_caught_up", cursor: { epoch: "e", cardSeq: 1 } }],
+      subscribe_projects: [{ type: "projects", projects: [] }],
+      subscribe_inbox: [{ type: "inbox", items: [] }],
+    } });
+    const snapshot = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket);
+      return yield* subscribeGoat2Shell(wire, {}, { includeRemote: true }).pipe(
+        Stream.filter((entry) => entry.kind === "snapshot"), Stream.runHead, Effect.map(Option.getOrThrow),
+      );
+    })));
+    expect(snapshot).toMatchObject({ kind: "snapshot", snapshot: { threads: [
+      { id: "goat2-remote:peer-1:old", remoteNeedsYou: true },
+    ] } });
+    if (snapshot.kind !== "snapshot") throw new Error("expected snapshot");
+    expect(snapshot.snapshot.threads[0]?.remoteOpenAsks).toBeUndefined();
+  });
+  it("receives a remote card after the session raises fleet interest", async () => {
+    let fleetSub = "";
+    let cardsSub = "";
+    let fleetReady!: () => void;
+    const fleetSubscribed = new Promise<void>((resolve) => { fleetReady = resolve; });
+    const machine = { nodeId: "remote", name: "Remote" };
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_cards: [{ type: "cards_caught_up", cursor: { epoch: "epoch", cardSeq: 0 } }],
+        subscribe_projects: [{ type: "projects", projects: [] }],
+        subscribe_inbox: [{ type: "inbox", items: [] }],
+      },
+      onSend: (frame, { push }) => {
+        if (frame.type === "subscribe_fleet") { fleetSub = frame.subId; fleetReady(); }
+        if (frame.type === "subscribe_cards") {
+          cardsSub = frame.subId;
+          push({ type: "fleet", subId: fleetSub, snapshot: { machines: [{ status: { machine, state: "online" } }] } });
+        }
+        if (frame.type === "set_machine_interest" && frame.level === "visible") {
+          push({ type: "card_changed", subId: cardsSub, card: { ...card("remote-thread"), machine } });
+        }
+      },
+    });
+    const remote = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const target = new Goat2PenConnectionTarget({ environmentId: EnvironmentId.make("machine"), label: "Machine", connectionId: "pen", nodeId: "pen-node", noisePub: "key", relays: [], phoneKeyRef: "ref" });
+      const session = yield* makeGoat2RpcSession({ environmentId: target.environmentId, label: target.label, target, httpBaseUrl: "http://pen.invalid", socketUrl: "ws://pen.invalid/ws", httpAuthorization: null }, host.socket, { subscribeProvidersOnConnect: false });
+      yield* session.ready;
+      yield* Effect.promise(() => fleetSubscribed);
+      return yield* session.client[ORCHESTRATION_V2_WS_METHODS.subscribeShell]({}).pipe(
+        Stream.filter((item) =>
+          (item.kind === "thread.updated" && item.thread.remoteMachine?.nodeId === "remote") ||
+          (item.kind === "snapshot" && item.snapshot.threads.some((thread) => thread.remoteMachine?.nodeId === "remote")),
+        ),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow),
+      );
+    })));
+    expect(JSON.stringify(remote)).toContain('"remoteMachine":{"nodeId":"remote","name":"Remote"}');
+    expect(host.sent.filter((frame) => frame.type === "set_machine_interest")).toMatchObject([{ machine, level: "visible" }]);
+  });
   it("normalizes whitespace folder names", () => {
     const c = card("spaces");
     const snap = projectShellSnapshot([{ ...c, engine: { ...c.engine, cwd: "   " } }], [], "host");
@@ -628,12 +711,13 @@ describe("GOAT 2 shell stream", () => {
           const remoteAdded = yield* Queue.take(q);
 
           yield* Fiber.interrupt(fiber);
-          return { sub, initial, resetItems, remoteFolderAdded, remoteAdded };
+          return { sub, initial, resetItems, remoteFolderAdded, remoteAdded, target: wireThread(encodeRemoteMachineThreadId("remote-1", "shared-id"), wire) };
         }),
       ).pipe(Effect.timeout("10 seconds")),
     );
 
     const remoteSharedId = encodeRemoteMachineThreadId("remote-1", "shared-id");
+    expect(outcome.target).toEqual({ threadId: "shared-id", machine: remoteMachine });
     const remoteThread1Id = encodeRemoteMachineThreadId("remote-1", "remote-thread-1");
     const remoteThread2Id = encodeRemoteMachineThreadId("remote-1", "remote-thread-2");
     expect(decodeRemoteMachineThreadId(remoteThread2Id)).toEqual({
@@ -653,7 +737,7 @@ describe("GOAT 2 shell stream", () => {
           expect.objectContaining({ id: "local-1" }),
           expect.objectContaining({ id: "local-2" }),
           expect.objectContaining({ id: "shared-id", title: "Local Shared" }),
-          expect.objectContaining({ id: remoteSharedId, title: "Remote Shared" }),
+          expect.objectContaining({ id: remoteSharedId, title: "Remote Shared", remoteMachine }),
           expect.objectContaining({ id: remoteThread1Id }),
         ]),
       },
@@ -677,7 +761,6 @@ describe("GOAT 2 shell stream", () => {
     expect(persistedCursors.at(-1)).toEqual({
       epoch: "ep-hub",
       cardSeq: 11,
-      remotes: [{ nodeId: "remote-1", epoch: "ep-r1", cardSeq: 5 }],
     });
   });
 
@@ -743,6 +826,7 @@ describe("GOAT 2 shell stream", () => {
         ).pipe(Effect.timeout("10 seconds")),
       );
       expect(savedCursors.get("env-cold-shell")).toEqual({ epoch: "ep-cold", cardSeq: 2 });
+      expect(host1.sent.find((frame) => frame.type === "subscribe_cards")).toMatchObject({ includeRemote: true });
       expect(savedBaselines.get("env-cold-shell")?.cursor).toEqual({ epoch: "ep-cold", cardSeq: 2 });
       expect(savedBaselines.get("env-cold-shell")?.realProjects).toBeUndefined();
 

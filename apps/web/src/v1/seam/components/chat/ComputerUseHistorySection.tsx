@@ -11,6 +11,7 @@ import { useWebT, webT, type WebTranslationKey } from "../../../../i18n/index.ts
 import { ChevronDownIcon, ClockIcon, HistoryIcon } from "../../../components/solar";
 import { ThreadDetailsSection } from "../../../components/chat/ThreadDetailsSection";
 import { Badge } from "../../../components/ui/badge";
+import { latestCompletedItems, screenCellAssociations } from "../../goat2/timeline/screenCellThumbnails.tsx";
 import { cn } from "../../../lib/utils";
 
 export interface ComputerUseHistoryItem {
@@ -47,7 +48,7 @@ function normalizeActionLabel(raw: string): string {
 
 function normalizeCellStatus(status: string): ComputerUseHistoryItem["status"] {
   if (status === "completed") return "completed";
-  if (status === "failed" || status === "timed_out") return "failed";
+  if (status === "failed" || status === "timed_out" || status === "deadline" || status === "resource_exhausted") return "failed";
   if (status === "stopped" || status === "cancelled") return "stopped";
   return "running";
 }
@@ -75,8 +76,9 @@ export function extractComputerUseHistory(
   lines: ReadonlyArray<LogLine>,
 ): ReadonlyArray<ComputerUseHistoryItem> {
   const items: ComputerUseHistoryItem[] = [];
-  for (const line of lines) {
-    if (line.type !== "item.completed" || !isKnownTurnItem(line.item)) continue;
+  const associated = screenCellAssociations(lines);
+  for (const line of latestCompletedItems(lines)) {
+    if (!isKnownTurnItem(line.item)) continue;
     const item = line.item;
     if (item.type === "screen_cell") {
       items.push({
@@ -90,7 +92,8 @@ export function extractComputerUseHistory(
     } else if (
       item.type === "dynamic_tool" &&
       typeof item.toolName === "string" &&
-      CUA_TOOL_PATTERN.test(item.toolName)
+      CUA_TOOL_PATTERN.test(item.toolName) &&
+      !associated.has(item.id)
     ) {
       const start = item.startedAt ? Date.parse(item.startedAt) : Number.NaN;
       const end = item.completedAt ? Date.parse(item.completedAt) : Number.NaN;

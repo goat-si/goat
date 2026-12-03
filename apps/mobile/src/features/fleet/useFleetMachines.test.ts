@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { RegistryContext } from "@effect/atom-react";
+import { FleetInterestSession } from "@goat/client-runtime/goat2/fleet-interest";
 import {
   EnvironmentId,
   ProjectId,
@@ -116,14 +117,36 @@ import {
   resetHotShellStoreForTests,
 } from "../../persistence/hot-shell-store";
 import { MAX_LIVE_MACHINES } from "../../state/steadyShells";
-import type { FleetMachineSummary } from "./fleetModel";
+import { buildFleetMachineSummaries, selectFleetMachine, type FleetMachineSummary } from "./fleetModel";
+import { remoteMachineKey } from "./threadMachine";
 import {
   applyHotShellSummariesToNonLiveMachines,
   createBoundedFleetThreadShellsAtom,
+  fleetSnapshotEnvironments,
   useFleetMachines,
 } from "./useFleetMachines";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+it("lists fleet peers even without cards and uses their own online states", () => {
+  const environmentId = EnvironmentId.make("paired");
+  const machines = buildFleetMachineSummaries(fleetSnapshotEnvironments(
+    [
+      { environmentId, label: "Paired", connectionState: "connected" },
+      { environmentId: remoteMachineKey(environmentId, "b"), label: "Stale", connectionState: "connected" },
+    ],
+    [{ environmentId, localNodeId: "paired", machines: [
+      { status: { machine: { nodeId: "paired", name: "Paired" }, state: "online" } },
+      { status: { machine: { nodeId: "a", name: "Alpha" }, state: "online" } },
+      { status: { machine: { nodeId: "b", name: "Beta" }, state: "offline" } },
+    ] }],
+  ));
+  expect(machines).toMatchObject([
+    { label: "Paired", status: "online" },
+    { label: "Beta", status: "offline" },
+    { label: "Alpha", status: "online" },
+  ]);
+});
 
 function makeWireThreadShell(input: {
   readonly id: string;
@@ -189,6 +212,28 @@ describe("useFleetMachines bounded fan-in", () => {
     mocks.threadIndexByEnv.clear();
     mocks.workspaceEnvironments = [];
     resetHotShellStoreForTests();
+  });
+
+  it("reacts to live fleet snapshots without needing a remote thread", () => {
+    const registry = AtomRegistry.make();
+    const environmentId = EnvironmentId.make("paired");
+    mocks.workspaceEnvironments = [{ environmentId, environmentLabel: "Paired", connectionState: "connected", isEnabled: true }];
+    let rendered: ReadonlyArray<FleetMachineSummary> = [];
+    function Probe() { rendered = useFleetMachines(); return null; }
+    const root = createRoot(document.createElement("div"));
+    const interests: string[] = [];
+    const fleet = new FleetInterestSession("paired", "paired", {
+      openMachine: () => {},
+      setMachineInterest: (machine, level) => interests.push(`${machine.nodeId}:${level}`),
+    });
+    act(() => { root.render(createElement(RegistryContext.Provider, { value: registry }, createElement(Probe))); });
+    act(() => { fleet.update([{ status: { machine: { nodeId: "remote", name: "Remote" }, state: "online" } }]); });
+    expect(rendered).toMatchObject([{ label: "Paired", status: "online" }, { label: "Remote", status: "online" }]);
+    act(() => { selectFleetMachine(remoteMachineKey(environmentId, "remote")); });
+    expect(interests).toEqual(["remote:visible", "remote:focus"]);
+    act(() => { fleet.update([{ status: { machine: { nodeId: "remote", name: "Remote" }, state: "offline" } }]); });
+    expect(rendered[1]).toMatchObject({ label: "Remote", status: "offline" });
+    act(() => { selectFleetMachine(null); fleet.close(); root.unmount(); });
   });
 
   it("caps thread-index fan-in strictly at MAX_LIVE_MACHINES (3) even when 30 machines exist", () => {

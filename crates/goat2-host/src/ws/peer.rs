@@ -37,6 +37,8 @@ pub const MESH_MIN_PROTOCOL: u32 = 1;
 pub const MESH_CAP_REMOTE_DISPATCH: &str = "remote_dispatch/1";
 /// Peer accepts `callerThreadTitle` and `launchedBy` on `PeerRpcBody::LaunchThread`.
 pub const MESH_CAP_REMOTE_DISPATCH_LINEAGE: &str = "remote_dispatch.lineage/1";
+/// Peer accepts the sender runtime mode on remote thread sends.
+pub const MESH_CAP_REMOTE_SEND_MODE: &str = "remote_dispatch.send_mode/1";
 pub const MESH_CAP_UI_START_THREAD: &str = "ui_start_thread/1";
 pub const MESH_CAP_UI_THREAD_CONTROL: &str = "ui_thread_control/1";
 pub const MESH_CAP_MEMORY_SYNC: &str = goat2_mesh::memory_sync::MESH_CAP_MEMORY_SYNC;
@@ -47,12 +49,13 @@ pub const MESH_CAP_MUX: &str = "mux/1";
 pub const MESH_CAP_SEARCH_THREADS: &str = "search_threads/1";
 /// Peer serves this host's thread views without forwarding to another machine.
 pub const MESH_CAP_UI_THREAD_VIEW: &str = "ui_thread_view/1";
-pub const MESH_CAPABILITIES: [&str; 11] = [
+pub const MESH_CAPABILITIES: [&str; 12] = [
     "cards",
     "host_status",
     "usage",
     MESH_CAP_REMOTE_DISPATCH,
     MESH_CAP_REMOTE_DISPATCH_LINEAGE,
+    MESH_CAP_REMOTE_SEND_MODE,
     MESH_CAP_UI_START_THREAD,
     MESH_CAP_UI_THREAD_CONTROL,
     MESH_CAP_MEMORY_SYNC,
@@ -417,6 +420,7 @@ pub enum PeerCapability {
     ReadHostStatus,
     ReadUsage,
     RemoteDispatch,
+    RemoteThreads,
     MemorySync,
     SearchThreads,
     ControlRaft,
@@ -688,6 +692,7 @@ impl PeerAccess {
                 PeerRole::Voter,
                 PeerCapability::ReadUsage
                 | PeerCapability::RemoteDispatch
+                | PeerCapability::RemoteThreads
                 | PeerCapability::MemorySync
                 | PeerCapability::SearchThreads
                 | PeerCapability::ReadThreads
@@ -703,6 +708,7 @@ impl PeerAccess {
                 PeerRole::Worker,
                 PeerCapability::ReadUsage
                 | PeerCapability::MemorySync
+                | PeerCapability::RemoteThreads
                 | PeerCapability::SearchThreads
                 | PeerCapability::ControlRaft
                 | PeerCapability::ReadThreads
@@ -717,6 +723,7 @@ impl PeerAccess {
                 | PeerCapability::SearchThreads
                 | PeerCapability::ControlRaft
                 | PeerCapability::RemoteDispatch
+                | PeerCapability::RemoteThreads
                 | PeerCapability::ReadThreads
                 | PeerCapability::ControlThreads,
             ) => true,
@@ -1607,10 +1614,11 @@ async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
                         };
                         let host = app.host.clone();
                         let peer = peer.clone();
+                        let access = app.access.clone();
                         let tx = out_tx.clone();
                         let handle = tokio::spawn(async move {
                             let _permit = permit;
-                            let resp = host.handle_peer_rpc(&peer, req).await;
+                            let resp = host.handle_peer_rpc_with_access(&peer, req, &access).await;
                             let encoded = match serde_json::to_string(&resp) {
                                 Ok(s) if s.len() <= goat2_contracts::limits::HOST_FRAME_MAX_BYTES => s,
                                 Ok(_) => serde_json::to_string(&PeerRpcResponse::err(

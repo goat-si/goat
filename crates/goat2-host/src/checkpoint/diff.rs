@@ -82,6 +82,7 @@ pub struct TurnDiffFile {
     pub previous_path: Option<String>,
     pub additions: u32,
     pub deletions: u32,
+    pub binary: bool,
 }
 
 /// v1 `parseTurnDiffFilesFromNumstat` (`Diffs.ts:8-35`): `--numstat -z` records, renames as
@@ -125,11 +126,13 @@ pub fn parse_numstat(numstat: &[u8]) -> Vec<TurnDiffFile> {
         if path.is_empty() {
             continue;
         }
+        let binary = a == "-" || d == "-";
         files.push(TurnDiffFile {
             path,
             previous_path,
-            additions,
-            deletions,
+            binary,
+            additions: if binary { 0 } else { additions },
+            deletions: if binary { 0 } else { deletions },
         });
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
@@ -313,6 +316,7 @@ pub fn parse_raw_numstat(output: &[u8]) -> Vec<DiffFileStat> {
             previous_path: file.previous_path,
             additions: file.additions,
             deletions: file.deletions,
+            binary: file.binary.then_some(true),
         })
         .collect()
 }
@@ -385,6 +389,13 @@ mod unit {
         assert_eq!(files.len(), 3);
         assert_eq!(files[0].path, "img.png");
         assert_eq!((files[0].additions, files[0].deletions), (0, 0));
+        assert!(files[0].binary);
+        assert!(!files[1].binary);
+        let mixed = parse_numstat(b"-\t9\tmixed.bin\0");
+        assert_eq!(
+            (mixed[0].binary, mixed[0].additions, mixed[0].deletions),
+            (true, 0, 0)
+        );
         assert_eq!(files[1].path, "new.rs");
         assert_eq!(files[1].previous_path.as_deref(), Some("old.rs"));
         assert_eq!(files[2].path, "src/b.rs");
@@ -398,6 +409,7 @@ mod unit {
             previous_path: Some("b".into()),
             additions: 1,
             deletions: 0,
+            binary: false,
         };
         assert!(!is_git_import(&file, None));
         let mut authored = HashSet::new();
@@ -414,6 +426,7 @@ mod unit {
                 previous_path: None,
                 additions: 1,
                 deletions: 0,
+                binary: false,
             })
             .collect();
         let batches = batch_file_paths(&files);
@@ -443,5 +456,21 @@ mod unit {
             ]
         );
         assert_eq!(files[0].previous_path.as_deref(), Some("a.txt"));
+        assert_eq!(files[0].binary, None);
+        let binary = parse_raw_numstat(
+            b":000000 100644 0000 aaaa A\0img.png\0-\t-\timg.png\x000\t0\tempty.txt\0",
+        );
+        assert_eq!(
+            binary.iter().find(|f| f.path == "img.png").unwrap().binary,
+            Some(true)
+        );
+        assert_eq!(
+            binary
+                .iter()
+                .find(|f| f.path == "empty.txt")
+                .unwrap()
+                .binary,
+            None
+        );
     }
 }
