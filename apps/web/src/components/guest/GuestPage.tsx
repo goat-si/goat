@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import {
   EnvironmentId,
   GUEST_MESSAGE_MAX_LENGTH,
@@ -207,7 +208,7 @@ export function GuestPage() {
   return (
     <div className="flex h-dvh flex-col bg-background text-foreground">
       {access === "checking" ? (
-        <Notice title="Connecting..." />
+        <GuestLinkNotice state="connecting" />
       ) : access === "name" && credential !== null ? (
         <NameForm
           credential={credential}
@@ -220,10 +221,7 @@ export function GuestPage() {
       ) : access === "session" && shareId !== null ? (
         <GuestSession shareId={shareId} />
       ) : (
-        <Notice
-          title="This link has ended or is not valid"
-          detail="Ask the owner for a new link. Each link works in one browser."
-        />
+        <GuestLinkNotice state="invalid" />
       )}
     </div>
   );
@@ -260,10 +258,10 @@ function GuestSession({ shareId }: { readonly shareId: string }) {
   }, [shareId]);
 
   if (stream.ended || (rejected && stream.view !== null)) {
-    return <Notice title="This link has ended" detail="The owner stopped sharing this thread." />;
+    return <GuestLinkNotice state="ended" />;
   }
   if (stream.view !== null) {
-    if (stream.projection === null) return <Notice title="Connecting..." />;
+    if (stream.projection === null) return <GuestLinkNotice state="connecting" />;
     return (
       <GuestThread
         view={stream.view}
@@ -272,16 +270,24 @@ function GuestSession({ shareId }: { readonly shareId: string }) {
       />
     );
   }
-  if (!rejected) return <Notice title="Connecting..." />;
-  return (
-    <Notice
-      title="This link has ended or is not valid"
-      detail="Ask the owner for a new link. Each link works in one browser."
-    />
-  );
+  if (!rejected) return <GuestLinkNotice state="connecting" />;
+  return <GuestLinkNotice state="invalid" />;
 }
 
-function Notice({ title, detail }: { readonly title: string; readonly detail?: string }) {
+function GuestLinkNotice({ state }: { readonly state: "connecting" | "invalid" | "ended" }) {
+  const gt = useGT();
+  const title =
+    state === "connecting"
+      ? gt("Connecting...")
+      : state === "ended"
+        ? gt("This link has ended")
+        : gt("This link has ended or is not valid");
+  const detail =
+    state === "ended"
+      ? gt("The owner stopped sharing this thread.")
+      : state === "invalid"
+        ? gt("Ask the owner for a new link. Each link works in one browser.")
+        : null;
   return (
     <div className="m-auto flex max-w-sm flex-col gap-1 p-6 text-center">
       <p className="text-sm font-medium">{title}</p>

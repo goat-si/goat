@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import {
   Select,
   SelectItem,
@@ -15,6 +16,7 @@ export function NoteChoice(props: {
   compact?: boolean;
   onChange: (value: string) => void;
 }) {
+  const gt = useGT();
   return (
     <label className={props.compact ? "flex" : "grid gap-1.5 text-sm"}>
       <span className={props.compact ? "sr-only" : undefined}>{props.label}</span>
@@ -31,7 +33,7 @@ export function NoteChoice(props: {
           size={props.compact ? "compact" : "default"}
         >
           <SelectValue>
-            {props.options.find((option) => option.value === props.value)?.label ?? "Choose…"}
+            {props.options.find((option) => option.value === props.value)?.label ?? gt("Choose…")}
           </SelectValue>
         </SelectTrigger>
         <SelectPopup>

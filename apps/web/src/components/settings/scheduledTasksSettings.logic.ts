@@ -106,6 +106,23 @@ type Translate = (source: string, values?: Record<string, string | number>) => s
 const sourceText: Translate = (source, values) =>
   source.replace(/\{(\w+)\}/gu, (match, key: string) => String(values?.[key] ?? match));
 
+export function localizedWebhookFilters(drafts: ReadonlyArray<WebhookFilterDraft>, gt: Translate) {
+  return parseWebhookFilterDrafts(drafts, {
+    limit: (max) => gt("Use at most {max} filters.", { max }),
+    invalid: (number, op) =>
+      op === "exists"
+        ? gt("Filter {number} needs a path under body, headers or query.", { number })
+        : op === "in"
+          ? gt(
+              "Filter {number} needs a path under body, headers or query, and at least one value.",
+              { number },
+            )
+          : gt("Filter {number} needs a path under body, headers or query, and a value.", {
+              number,
+            }),
+  });
+}
+
 export function webhookDraftErrors(draft: DraftState, gt: Translate = sourceText) {
   if (draft.scheduleMode !== "webhook") return [];
   if (parseMaxDeliveryAge(draft.maxDeliveryAgeMinutes) === undefined)

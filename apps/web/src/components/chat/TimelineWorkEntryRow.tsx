@@ -1,3 +1,5 @@
+import { providerErrorPresentation } from "@goat/client-runtime/work-log/provider-error";
+import { useGT } from "gt-react";
 import { WorkLogDetails, WorkLogRow } from "./WorkLog";
 import {
   getQuestionAnswerPreview,
@@ -233,6 +235,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const { workEntry, workspaceRoot, displayLabel } = props;
   const ctx = use(TimelineRowCtx);
   const { threadRef, onImageExpand, timestampFormat } = ctx;
+  const gt = useGT();
   const { retryableWorkspacePreparationRunIds, onRetryWorkspacePreparation } = ctx;
   const threadTarget = useThreadReadTarget(workEntry, ctx.activeThreadEnvironmentId);
   const createdThread =
@@ -278,8 +281,10 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       ? `${formatUpcomingTimestamp(resetAt, timestampFormat, undefined, timeZone)} (${timeZone})`
       : null;
     const label = warning
-      ? `Usage limit reached.${resetTime ? ` Retry after ${resetTime}.` : ""}`
-      : workEntry.label;
+      ? resetTime
+        ? gt("Usage limit reached. Retry after {time}.", { time: resetTime })
+        : gt("Usage limit reached.")
+      : providerErrorPresentation(failureItem, gt).label;
     const retryRunId =
       failureItem.runId !== null &&
       retryableWorkspacePreparationRunIds.has(failureItem.runId) &&
@@ -356,6 +361,8 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const computerUse = computerUseRun(workEntry.projectedItem?.item);
   // A pid-only call names its app in its observation's output, which the wire item carries.
   const wireItem = workEntry.projectedItem?.item;
+  const providerLabel =
+    wireItem?.type === "error" ? providerErrorPresentation(wireItem, gt).label : null;
   const observedApp =
     computerUse && wireItem?.type === "dynamic_tool"
       ? computerUseObservedApp(wireItem.output)
@@ -377,6 +384,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         : "Thought"
       : questionHeading ||
         (computerUse?.summary ??
+          providerLabel ??
           displayLabel ??
           // Like Codex: verb and file name; the tooltip keeps every full path.
           (workEntry.projectedItem?.item.type === "file_change"

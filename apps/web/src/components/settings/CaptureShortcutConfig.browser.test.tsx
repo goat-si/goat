@@ -1,3 +1,5 @@
+import { getTranslationsSnapshot, GTProvider } from "gt-react";
+import { initializeI18n } from "~/i18n/initializeI18n";
 import {
   DEFAULT_CLIENT_SETTINGS,
   type DesktopCaptureConfigPreview,
@@ -48,8 +50,8 @@ function setup() {
   return { [Symbol.dispose]: () => platform.mockRestore() };
 }
 
-async function renderConfig(desktop: "niri" | "hyprland" = "niri") {
-  const state: DesktopSnapShotState = {
+function captureState(desktop: "niri" | "hyprland"): DesktopSnapShotState {
+  return {
     mode: "portal",
     linuxBackend: desktop,
     shortcut: DEFAULT_CLIENT_SETTINGS.snapShotShortcut,
@@ -60,6 +62,11 @@ async function renderConfig(desktop: "niri" | "hyprland" = "niri") {
     shortcutConfigPath: preview.path,
     shortcutBinding: "manual binding",
   };
+}
+
+async function renderConfig(desktop: "niri" | "hyprland" = "niri") {
+  const state = captureState(desktop);
+
   const screen = await render(<CaptureShortcutConfig state={state} onComplete={complete} />);
   const { container } = screen;
   const button = (label: string) =>
@@ -119,4 +126,41 @@ it("withdraws a stale diff and requires another read instead of retrying its wri
   expect(screen.button("Review changes")).toBeDefined();
   expect(screen.diff()).toBeNull();
   expect(complete).not.toHaveBeenCalled();
+});
+
+it("keeps recording a capture shortcut when the language changes", async () => {
+  using _env = setup();
+  using _locale = {
+    [Symbol.dispose]() {
+      initializeI18n(() => {});
+    },
+  };
+  const view = async (locale: string) => (
+    <GTProvider locale={locale} translations={await getTranslationsSnapshot(locale)}>
+      <CaptureShortcutConfig state={captureState("niri")} onComplete={complete} />
+    </GTProvider>
+  );
+  await using screen = await render(await view("en"));
+  await userEvent.click(screen.getByRole("button", { name: /Record snapshot shortcut/ }));
+  for (const [locale, label] of [
+    ["en", "Review changes"],
+    ["de", "Änderungen prüfen"],
+    ["es", "Revisar cambios"],
+    ["fr", "Vérifier les modifications"],
+    ["ja", "変更を確認"],
+    ["ko", "변경 사항 검토"],
+    ["pt-BR", "Revisar alterações"],
+    ["ru", "Проверить изменения"],
+    ["zh", "检查更改"],
+  ] as const) {
+    await screen.rerender(await view(locale));
+    await expect.element(screen.getByRole("button", { name: label })).toBeVisible();
+    await expect
+      .element(screen.container.querySelector<HTMLButtonElement>("[data-keybinding-capture]"))
+      .toHaveAttribute("aria-pressed", "true");
+  }
+  await userEvent.keyboard("{Escape}");
+  await expect
+    .element(screen.container.querySelector<HTMLButtonElement>("[data-keybinding-capture]"))
+    .toHaveAttribute("aria-pressed", "false");
 });

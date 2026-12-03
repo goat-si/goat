@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ProviderDriverKind } from "@goat/contracts";
 import { InfoIcon } from "~/components/solar";
@@ -20,6 +21,7 @@ export function MultipleAccountsNote({
   readonly environmentId: EnvironmentId;
   readonly driver: ProviderDriverKind;
 }) {
+  const gt = useGT();
   const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId));
   const guidance = ACCOUNT_GUIDANCE.get(driver);
   if (
@@ -34,15 +36,16 @@ export function MultipleAccountsNote({
       <InfoIcon aria-hidden />
       <AlertDescription>
         <p>
-          GOAT supports separate {guidance.name} accounts. Before adding another, check which
-          account is already signed in and keep each account's sign-in separate. Adding an account
-          does not increase another account's usage limits.{" "}
+          {gt(
+            "GOAT supports separate {provider} accounts. Before adding another, check which account is already signed in and keep each account's sign-in separate. Adding an account does not increase another account's usage limits.",
+            { provider: guidance.name },
+          )}{" "}
           <a
             href={`https://trygoat.ai/docs/user/${guidance.guide}`}
             target="_blank"
             rel="noreferrer"
           >
-            Multi-account guidance
+            {gt("Multi-account guidance")}
           </a>
         </p>
       </AlertDescription>

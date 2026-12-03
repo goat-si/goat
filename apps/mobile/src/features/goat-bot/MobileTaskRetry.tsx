@@ -1,3 +1,4 @@
+import { useGT } from "../../i18n/I18nProvider";
 import { useAtomValue } from "@effect/atom-react";
 import { retryRefusalText } from "@goat/client-runtime/goatBot";
 import {
@@ -19,6 +20,7 @@ export function MobileTaskRetry(props: {
   /** Offline the button stays, closed, and any problem it showed stays with it. */
   readonly disabled?: boolean;
 }) {
+  const gt = useGT();
   const canRetry = useAtomValue(channelEnvironment.retryTask.permissionAtom(props.environmentId));
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -44,7 +46,11 @@ export function MobileTaskRetry(props: {
     }
     if (isAtomCommandInterrupted(result)) return;
     const failure = squashAtomCommandFailure(result);
-    setProblem(`Couldn't retry: ${failure instanceof Error ? failure.message : String(failure)}`);
+    setProblem(
+      gt("Could not retry: {error}", {
+        error: failure instanceof Error ? failure.message : String(failure),
+      }),
+    );
   };
   return (
     <View className="gap-1">
@@ -55,7 +61,7 @@ export function MobileTaskRetry(props: {
         onPress={() => void run()}
         className="min-h-[44px] justify-center"
       >
-        <Text className="text-foreground">Retry</Text>
+        <Text className="text-foreground">{gt("Retry")}</Text>
       </Pressable>
       {problem !== null ? (
         <Text accessibilityRole="alert" className="text-danger-foreground">

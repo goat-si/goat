@@ -1,3 +1,4 @@
+import { msg, useGT, useLocale, useMessages } from "gt-react";
 import { useAtomValue } from "@effect/atom-react";
 import {
   type AtomCommandResult,
@@ -37,7 +38,7 @@ import {
   formatAutoStop,
 } from "./CloudMachinesSettings.logic";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
-import { searchableSetting } from "./settingsSearch";
+import { useTranslatedSearchableSetting } from "./useTranslatedSearchableSetting";
 
 type CommandResult = AtomCommandResult<unknown, unknown>;
 
@@ -58,25 +59,30 @@ export function CloudMachinesSettings({
 }: {
   readonly environmentId: EnvironmentId;
 }) {
+  const gt = useGT();
   const listed = useAtomValue(serverEnvironment.cloudMachines({ environmentId, input: {} }));
   const canChange = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
   const value = Option.getOrNull(AsyncResult.value(listed));
-  const { id, title } = searchableSetting("cloud-machines");
+  const setting = useTranslatedSearchableSetting();
+  const { id, title } = setting("cloud-machines");
   const summary =
     value === null
       ? null
       : !value.configured && value.machines.length === 0
-        ? "Not set up"
-        : `${value.machines.length} ${value.machines.length === 1 ? "machine" : "machines"}`;
+        ? gt("Not set up")
+        : gt("{count, plural, one {# machine} other {# machines}}", {
+            count: value.machines.length,
+          });
   return (
     <FoldedSettingsSection id={id} title={title} summary={summary}>
       <p className="px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
-        Create Boat machines that this computer's GOAT server can reach over SSH. Boat bills each
-        machine while it runs.
+        {gt(
+          "Create Boat machines that this computer's GOAT server can reach over SSH. Boat bills each machine while it runs.",
+        )}
       </p>
       {AsyncResult.isFailure(listed) && value === null ? (
         <p className="px-3 pb-2.5 text-xs text-destructive sm:px-4">
-          Could not load cloud machines from this server.
+          {gt("Could not load cloud machines from this server.")}
         </p>
       ) : null}
       {value === null ? null : value.configured ? (
@@ -86,7 +92,7 @@ export function CloudMachinesSettings({
       )}
       {!canChange ? (
         <p className="px-3 pb-2.5 text-xs text-muted-foreground sm:px-4">
-          Changing cloud machines needs permission to change this server's settings.
+          {gt("Changing cloud machines needs permission to change this server's settings.")}
         </p>
       ) : null}
       {value?.unconfirmedCreates ? (
@@ -119,6 +125,7 @@ function ConnectBoatForm({
   readonly environmentId: EnvironmentId;
   readonly disabled: boolean;
 }) {
+  const gt = useGT();
   const configure = useAtomCommand(serverEnvironment.configureCloudMachines, {
     reportFailure: false,
   });
@@ -137,7 +144,7 @@ function ConnectBoatForm({
     setBusy(false);
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result))
-        setError(failureMessage(result, "Could not save the Boat key."));
+        setError(failureMessage(result, gt("Could not save the Boat key.")));
       return;
     }
     // The key now lives only on the server.
@@ -149,8 +156,8 @@ function ConnectBoatForm({
         size="sm"
         type="password"
         autoComplete="off"
-        aria-label="Boat API key"
-        placeholder="Boat API key"
+        aria-label={gt("Boat API key")}
+        placeholder={gt("Boat API key")}
         value={apiKey}
         disabled={disabled || busy}
         onChange={(event) => setApiKey(event.target.value)}
@@ -162,8 +169,11 @@ function ConnectBoatForm({
           onCheckedChange={(checked) => setConsent(checked === true)}
         />
         <span>
-          Add one <code>Include ~/.ssh/goat-cloud/*.conf</code> line at the top of this computer's
-          ~/.ssh/config. The rest of the file stays as it is.
+          {gt(
+            "Add the following line at the top of {config}. The rest of the file stays as it is.",
+            { config: "~/.ssh/config" },
+          )}{" "}
+          <code>Include ~/.ssh/goat-cloud/*.conf</code>
         </span>
       </label>
       <div className="flex items-center gap-2">
@@ -172,7 +182,7 @@ function ConnectBoatForm({
           disabled={disabled || busy || !consent || apiKey.trim().length === 0}
           onClick={() => void save()}
         >
-          {busy ? "Checking key…" : "Connect Boat"}
+          {busy ? gt("Checking key…") : gt("Connect Boat")}
         </Button>
         {error === null ? null : <p className="text-xs text-destructive">{error}</p>}
       </div>
@@ -187,6 +197,9 @@ function CreateMachineForm({
   readonly environmentId: EnvironmentId;
   readonly disabled: boolean;
 }) {
+  const gt = useGT();
+  const locale = useLocale();
+  const m = useMessages();
   const create = useAtomCommand(serverEnvironment.createCloudMachine, { reportFailure: false });
   const [label, setLabel] = useState("");
   const [size, setSize] = useState<CloudMachineType>("small");
@@ -204,7 +217,7 @@ function CreateMachineForm({
     setBusy(false);
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result))
-        setError(failureMessage(result, "Could not create the machine."));
+        setError(failureMessage(result, gt("Could not create the machine.")));
       return;
     }
     setLabel("");
@@ -215,8 +228,8 @@ function CreateMachineForm({
         <Input
           size="sm"
           className="min-w-40 flex-1"
-          aria-label="Machine name"
-          placeholder="Machine name"
+          aria-label={gt("Machine name")}
+          placeholder={gt("Machine name")}
           maxLength={120}
           value={label}
           disabled={disabled || busy}
@@ -229,15 +242,15 @@ function CreateMachineForm({
             if (next !== null) setSize(next as CloudMachineType);
           }}
         >
-          <SelectTrigger size="sm" aria-label="Machine size">
+          <SelectTrigger size="sm" aria-label={gt("Machine size")}>
             <SelectValue>
-              {CLOUD_MACHINE_SIZES.find((entry) => entry.value === size)?.label}
+              {m(CLOUD_MACHINE_SIZES.find((entry) => entry.value === size)?.label ?? size)}
             </SelectValue>
           </SelectTrigger>
           <SelectPopup>
             {CLOUD_MACHINE_SIZES.map((entry) => (
               <SelectItem key={entry.value} value={entry.value}>
-                {entry.label}
+                {m(entry.label)}
               </SelectItem>
             ))}
           </SelectPopup>
@@ -249,13 +262,15 @@ function CreateMachineForm({
             if (next !== null) setAutoStop(Number(next));
           }}
         >
-          <SelectTrigger size="sm" aria-label="Auto-stop after">
-            <SelectValue>Stops after {formatAutoStop(autoStop)}</SelectValue>
+          <SelectTrigger size="sm" aria-label={gt("Auto-stop after")}>
+            <SelectValue>
+              {gt("Stops after {duration}", { duration: formatAutoStop(autoStop, locale) })}
+            </SelectValue>
           </SelectTrigger>
           <SelectPopup>
             {CLOUD_MACHINE_AUTO_STOP_SECONDS.map((seconds) => (
               <SelectItem key={seconds} value={String(seconds)}>
-                Stops after {formatAutoStop(seconds)}
+                {gt("Stops after {duration}", { duration: formatAutoStop(seconds, locale) })}
               </SelectItem>
             ))}
           </SelectPopup>
@@ -265,12 +280,14 @@ function CreateMachineForm({
           disabled={disabled || busy || label.trim().length === 0}
           onClick={() => void submit()}
         >
-          {busy ? "Creating…" : "Create machine"}
+          {busy ? gt("Creating…") : gt("Create machine")}
         </Button>
       </div>
       <p className={error === null ? "text-xs text-muted-foreground" : "text-xs text-destructive"}>
         {error ??
-          "Boat bills the machine while it runs. Each use you start restarts its auto-stop time."}
+          gt(
+            "Boat bills the machine while it runs. Each use you start restarts its auto-stop time.",
+          )}
       </p>
     </div>
   );
@@ -287,6 +304,9 @@ function CloudMachineRow({
   readonly configured: boolean;
   readonly disabled: boolean;
 }) {
+  const gt = useGT();
+  const locale = useLocale();
+  const m = useMessages();
   const stop = useAtomCommand(serverEnvironment.stopCloudMachine, { reportFailure: false });
   const resume = useAtomCommand(serverEnvironment.resumeCloudMachine, { reportFailure: false });
   const remove = useAtomCommand(serverEnvironment.deleteCloudMachine, { reportFailure: false });
@@ -333,9 +353,10 @@ function CloudMachineRow({
     if (bridge === undefined || busy !== null) return;
     const submissionId = ++submission.current;
     // Resume waits until the machine accepts SSH and refreshes its address and host key.
-    if (!(await run("Starting…", () => resume(input), "Could not start the machine"))) return;
+    if (!(await run(msg("Starting…"), () => resume(input), gt("Could not start the machine"))))
+      return;
     if (submission.current !== submissionId) return;
-    setBusy("Connecting…");
+    setBusy(msg("Connecting…"));
     const connectMachine = async () => {
       const target = await bridge.resolveSshHost(machine.alias);
       if (submission.current !== submissionId) return;
@@ -356,8 +377,8 @@ function CloudMachineRow({
       )
         toastManager.add({
           type: "error",
-          title: `Could not connect ${machine.label}`,
-          description: failureMessage(result, "The SSH connection failed."),
+          title: gt("Could not connect {host}", { host: machine.label }),
+          description: failureMessage(result, gt("The SSH connection failed.")),
         });
     };
     await connectMachine()
@@ -365,7 +386,7 @@ function CloudMachineRow({
         if (submission.current !== submissionId || isSshConnectionSuperseded(error)) return;
         toastManager.add({
           type: "error",
-          title: `Could not connect ${machine.label}`,
+          title: gt("Could not connect {host}", { host: machine.label }),
           description: error instanceof Error ? error.message : String(error),
         });
       })
@@ -379,19 +400,25 @@ function CloudMachineRow({
 
   const confirmDelete = async () => {
     const confirmed = await requestConfirmDialog(
-      `Delete ${machine.label} (${machine.sandboxId}) from Boat? Its disk and snapshot are erased permanently.`,
+      gt("Delete {label} ({id}) from Boat? Its disk and snapshot are erased permanently.", {
+        label: machine.label,
+        id: machine.sandboxId,
+      }),
       { variant: "destructive" },
     );
     if (confirmed !== true) return;
-    await run("Deleting…", () => remove(input), "Could not delete the machine");
+    await run(msg("Deleting…"), () => remove(input), gt("Could not delete the machine"));
   };
 
   const confirmForget = async () => {
     const confirmed = await requestConfirmDialog(
-      `Forget ${machine.label}? GOAT stops listing it but Boat keeps ${machine.sandboxId}; find or delete it in the Boat dashboard.`,
+      gt(
+        "Forget {label}? GOAT stops listing it but Boat keeps {id}; find or delete it in the Boat dashboard.",
+        { label: machine.label, id: machine.sandboxId },
+      ),
     );
     if (confirmed !== true) return;
-    await run("Forgetting…", () => forget(input), "Could not forget the machine");
+    await run(msg("Forgetting…"), () => forget(input), gt("Could not forget the machine"));
   };
 
   const locked = disabled || busy !== null;
@@ -401,11 +428,13 @@ function CloudMachineRow({
         <p className="truncate text-sm">{machine.label}</p>
         <p className="truncate text-xs text-muted-foreground">
           {[
-            preparation?.phase
-              ? sshRuntimePhaseText(preparation.phase)
-              : (busy ?? cloudMachineStatus(machine)),
+            m(
+              preparation?.phase
+                ? sshRuntimePhaseText(preparation.phase)
+                : (busy ?? cloudMachineStatus(machine)),
+            ),
             machine.alias,
-            `stops after ${formatAutoStop(machine.ttlSeconds)}`,
+            gt("Stops after {duration}", { duration: formatAutoStop(machine.ttlSeconds, locale) }),
             machine.lastError,
           ]
             .filter((part): part is string => part !== null)
@@ -414,7 +443,7 @@ function CloudMachineRow({
       </div>
       {actions.connect && bridge !== undefined ? (
         <Button size="xs" variant="outline" disabled={locked} onClick={() => void connect()}>
-          Connect
+          {gt("Connect")}
         </Button>
       ) : null}
       {actions.resume ? (
@@ -422,9 +451,11 @@ function CloudMachineRow({
           size="xs"
           variant="outline"
           disabled={locked}
-          onClick={() => void run("Starting…", () => resume(input), "Could not start the machine")}
+          onClick={() =>
+            void run(msg("Starting…"), () => resume(input), gt("Could not start the machine"))
+          }
         >
-          Resume
+          {gt("Resume")}
         </Button>
       ) : null}
       {actions.stop ? (
@@ -432,9 +463,11 @@ function CloudMachineRow({
           size="xs"
           variant="outline"
           disabled={locked}
-          onClick={() => void run("Stopping…", () => stop(input), "Could not stop the machine")}
+          onClick={() =>
+            void run(msg("Stopping…"), () => stop(input), gt("Could not stop the machine"))
+          }
         >
-          Stop
+          {gt("Stop")}
         </Button>
       ) : null}
       {actions.forget ? (
@@ -444,7 +477,7 @@ function CloudMachineRow({
           disabled={locked}
           onClick={() => void confirmForget()}
         >
-          Forget
+          {gt("Forget")}
         </Button>
       ) : null}
       {actions.delete ? (
@@ -454,7 +487,7 @@ function CloudMachineRow({
           disabled={locked}
           onClick={() => void confirmDelete()}
         >
-          Delete
+          {gt("Delete")}
         </Button>
       ) : null}
     </div>
@@ -471,13 +504,16 @@ function UnconfirmedCreates({
   readonly count: number;
   readonly disabled: boolean;
 }) {
+  const gt = useGT();
   const dismiss = useAtomCommand(serverEnvironment.dismissUnconfirmedCloudMachines, {
     reportFailure: false,
   });
   const [busy, setBusy] = useState(false);
   const confirmDismiss = async () => {
     const confirmed = await requestConfirmDialog(
-      "Stop tracking these create requests? Check the Boat dashboard first: a machine Boat made for one would keep billing without appearing here.",
+      gt(
+        "Stop tracking these create requests? Check the Boat dashboard first: a machine Boat made for one would keep billing without appearing here.",
+      ),
     );
     if (confirmed !== true) return;
     setBusy(true);
@@ -486,16 +522,19 @@ function UnconfirmedCreates({
     if (result._tag === "Success" && result.value.dismissed === 0)
       toastManager.add({
         type: "info",
-        title: "Nothing dismissed yet",
-        description:
+        title: gt("Nothing dismissed yet"),
+        description: gt(
           "Requests from the last day are retried by the next create. Dismiss them after a day if they stay unconfirmed.",
+        ),
       });
   };
   return (
     <div className="flex items-center gap-2 px-3 pb-2.5 sm:px-4">
       <p className="flex-1 text-xs text-muted-foreground">
-        GOAT could not confirm {count} create {count === 1 ? "request" : "requests"}. Check the Boat
-        dashboard for a machine missing here.
+        {gt(
+          "GOAT could not confirm {count, plural, one {# create request} other {# create requests}}. Check the Boat dashboard for a machine missing here.",
+          { count },
+        )}
       </p>
       <Button
         size="xs"
@@ -503,7 +542,7 @@ function UnconfirmedCreates({
         disabled={disabled || busy}
         onClick={() => void confirmDismiss()}
       >
-        Dismiss
+        {gt("Dismiss")}
       </Button>
     </div>
   );
@@ -515,13 +554,16 @@ function DisconnectBoat({
   readonly environmentId: EnvironmentId;
   readonly disabled: boolean;
 }) {
+  const gt = useGT();
   const disconnect = useAtomCommand(serverEnvironment.disconnectCloudMachines, {
     reportFailure: false,
   });
   const [busy, setBusy] = useState(false);
   const removeKey = async () => {
     const confirmed = await requestConfirmDialog(
-      "Remove the Boat key from this server? Running machines keep running and billing, and stay listed here. Connect a key again to manage them.",
+      gt(
+        "Remove the Boat key from this server? Running machines keep running and billing, and stay listed here. Connect a key again to manage them.",
+      ),
     );
     if (confirmed !== true) return;
     setBusy(true);
@@ -530,8 +572,8 @@ function DisconnectBoat({
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result))
       toastManager.add({
         type: "error",
-        title: "Could not remove the Boat key",
-        description: failureMessage(result, "Try again."),
+        title: gt("Could not remove the Boat key"),
+        description: failureMessage(result, gt("Try again.")),
       });
   };
   return (
@@ -542,7 +584,7 @@ function DisconnectBoat({
         disabled={disabled || busy}
         onClick={() => void removeKey()}
       >
-        Remove Boat key
+        {gt("Remove Boat key")}
       </Button>
     </div>
   );

@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import { filePreviewDelimiter } from "@goat/shared/delimitedPreview";
 import type { AssetResource, EnvironmentId, ScopedThreadRef } from "@goat/contracts";
 import { formatAttachmentSize } from "@goat/client-runtime/state/attachments";
@@ -112,6 +113,7 @@ export function AttachmentFilePreview(props: {
   onRemove?: () => void;
   onClose?: () => void;
 }) {
+  const gt = useGT();
   const kind = filePreviewKind(props);
   const officeKind = officePreviewKind(props);
   const delimiter = filePreviewDelimiter(props);
@@ -386,11 +388,11 @@ export function AttachmentFilePreview(props: {
     <MediaImagePreview src={url} name={props.name} mimeType={props.mimeType} onRetry={retryMedia} />
   ) : (
     <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1 px-6 text-center">
-      <p className="text-sm font-medium">No preview for this file</p>
+      <p className="text-sm font-medium">{gt("No preview for this file")}</p>
       <p className="max-w-sm text-xs leading-relaxed text-muted-foreground">
         {extension
-          ? `Save it to open in an app that supports ${extension} files.`
-          : "Save it to open in an app that supports this format."}
+          ? gt("Save it to open in an app that supports {extension} files.", { extension })
+          : gt("Save it to open in an app that supports this format.")}
       </p>
     </div>
   );

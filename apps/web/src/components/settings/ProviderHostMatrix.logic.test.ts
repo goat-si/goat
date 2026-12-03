@@ -11,7 +11,7 @@ import {
   providerCell,
   safeLoginUrl,
   syncHostChoices,
-  syncSummary,
+  syncSummaryCounts,
 } from "./ProviderHostMatrix.logic";
 
 const provider: ProviderHostProviderState = {
@@ -105,12 +105,18 @@ describe("provider host matrix", () => {
         phase: phase as "signed_in" | "installed" | "failed" | "cancelled" | "update_runtime",
       }),
     );
-    expect(syncSummary({ hosts, login: true })).toBe(
-      "1 of 5 machines synced · 2 need attention · 1 cancelled.",
-    );
-    expect(syncSummary({ hosts, login: false })).toBe(
-      "2 of 5 machines synced · 2 need attention · 1 cancelled.",
-    );
+    expect(syncSummaryCounts({ hosts, login: true })).toEqual({
+      succeeded: 1,
+      total: 5,
+      failed: 2,
+      cancelled: 1,
+    });
+    expect(syncSummaryCounts({ hosts, login: false })).toEqual({
+      succeeded: 2,
+      total: 5,
+      failed: 2,
+      cancelled: 1,
+    });
   });
   it("allows web verification links and rejects executable or malformed URLs", () => {
     expect(safeLoginUrl("https://example.com/device")).toBe("https://example.com/device");

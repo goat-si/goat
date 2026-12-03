@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import { useAtomValue } from "@effect/atom-react";
 import {
   durableDecisionAnswer,
@@ -70,6 +71,7 @@ function withoutUntouchedSuggestions(
 }
 
 export function useDecisionInbox(target?: DecisionRequestTarget, handoff?: DecisionItem) {
+  const gt = useGT();
   const snapshot = useAtomValue(decisionInbox.itemsAtom);
   const [skippedIds, setSkippedIds] = useState<string[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -165,12 +167,12 @@ export function useDecisionInbox(target?: DecisionRequestTarget, handoff?: Decis
     const sameRef = (ref: ScopedThreadRef) =>
       ref.environmentId === live.ref.environmentId && ref.threadId === live.ref.threadId;
     if (latest.loadingRefs.some(sameRef) || latest.errors.some(({ ref }) => sameRef(ref))) {
-      fail(id, "Wait for this thread to reconnect before answering.");
+      fail(id, gt("Wait for this thread to reconnect before answering."));
       return;
     }
     if (live.request.responseCapability === "not_resumable") return;
     if (!readEnvironmentScope(live.ref.environmentId, AuthOrchestrationOperateScope)) {
-      fail(id, "This connection cannot answer decisions.");
+      fail(id, gt("This connection cannot answer decisions."));
       return;
     }
     if ((live.kind === "approval") !== (typeof response === "string")) return;
@@ -197,10 +199,10 @@ export function useDecisionInbox(target?: DecisionRequestTarget, handoff?: Decis
         fail(
           id,
           isAtomCommandInterrupted(result)
-            ? "Answer interrupted. Try again."
+            ? gt("Answer interrupted. Try again.")
             : error instanceof Error
               ? error.message
-              : "Could not send answer.",
+              : gt("Could not send answer."),
         );
         inFlight.current.delete(id);
       } else {
@@ -208,7 +210,7 @@ export function useDecisionInbox(target?: DecisionRequestTarget, handoff?: Decis
         // A receipt is not removal: hold the lock until projection drops this ID.
       }
     } catch (error) {
-      fail(id, error instanceof Error ? error.message : "Could not send answer.");
+      fail(id, error instanceof Error ? error.message : gt("Could not send answer."));
       inFlight.current.delete(id);
     }
   }
@@ -229,7 +231,7 @@ export function useDecisionInbox(target?: DecisionRequestTarget, handoff?: Decis
       return;
     }
     if (!readEnvironmentScope(live.ref.environmentId, AuthOrchestrationOperateScope)) {
-      fail(live.id, "This connection cannot answer decisions.");
+      fail(live.id, gt("This connection cannot answer decisions."));
       return;
     }
     setActiveId(live.id);
@@ -241,7 +243,7 @@ export function useDecisionInbox(target?: DecisionRequestTarget, handoff?: Decis
     });
     if (result._tag === "Failure") {
       const error = squashAtomCommandFailure(result);
-      fail(live.id, error instanceof Error ? error.message : "Could not send answer.");
+      fail(live.id, error instanceof Error ? error.message : gt("Could not send answer."));
       inFlight.current.delete(live.id);
     } else {
       // Held until the feed drops the decision, as projection does for thread requests.

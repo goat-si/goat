@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import { useId } from "react";
 import { scopeProjectRef } from "@goat/client-runtime/environment";
 import type { DecisionItem } from "@goat/client-runtime/state/decision-inbox";
@@ -38,6 +39,7 @@ export function DecisionUserInputForm({
   onSubmit: (answers: Record<string, string | string[]>) => Promise<unknown>;
   onSideChat?: (prompt: string) => void;
 }) {
+  const gt = useGT();
   const fieldId = useId();
   const thread = useThreadShell(item.ref);
   const project = useProject(
@@ -46,7 +48,7 @@ export function DecisionUserInputForm({
   const seeded: QuestionDrafts = seedUserInputDraftAnswers(item.request.questions, drafts);
   const answers = buildPendingUserInputAnswers(item.request.questions, seeded);
   if (item.request.questions.length === 0) {
-    return <p role="status">This request has no questions. Open the thread to continue.</p>;
+    return <p role="status">{gt("This request has no questions. Open the thread to continue.")}</p>;
   }
   return (
     <form
@@ -108,7 +110,9 @@ export function DecisionUserInputForm({
               {question.allowCustomAnswer !== false ? (
                 <div>
                   <label htmlFor={inputId} className="text-xs text-muted-foreground">
-                    {question.options.length > 0 ? "Or write your own answer" : "Your answer"}
+                    {question.options.length > 0
+                      ? gt("Or write your own answer")
+                      : gt("Your answer")}
                   </label>
                   <Textarea
                     id={inputId}
@@ -132,7 +136,7 @@ export function DecisionUserInputForm({
         })}
         <div>
           <Button type="submit" disabled={disabled || answers === null}>
-            Submit answer
+            {gt("Submit answer")}
           </Button>
         </div>
       </div>

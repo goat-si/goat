@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import { useAtomValue } from "@effect/atom-react";
 import {
   ProviderHostSyncDriver,
@@ -40,6 +41,7 @@ export function ProviderWizardAuthenticationStep({
   readonly provider: ServerProvider | undefined;
   readonly onFinish: (result: { readonly signedIn: boolean }) => void;
 }) {
+  const gt = useGT();
   const query = useEnvironmentQuery(
     serverEnvironment.providerAuthState({ environmentId, input: { instanceId } }),
   );
@@ -49,7 +51,7 @@ export function ProviderWizardAuthenticationStep({
   });
   const [checking, setChecking] = useState(false);
   const checkingRef = useRef(false);
-  const [checkError, setCheckError] = useState<string | null>(null);
+  const [checkFailed, setCheckFailed] = useState(false);
   const auth = query.data;
   const plan = resolveProviderSetupPlan({ provider, auth, authError: query.error });
   const canSyncHosts = useAtomValue(startProviderHostSync.permissionAtom(environmentId));
@@ -64,14 +66,14 @@ export function ProviderWizardAuthenticationStep({
     if (checkingRef.current) return;
     checkingRef.current = true;
     setChecking(true);
-    setCheckError(null);
+    setCheckFailed(false);
     const result = await refreshProviders({
       environmentId,
       input: { instanceId, fresh: true },
     }).catch(() => null);
     checkingRef.current = false;
     setChecking(false);
-    if (result?._tag !== "Success") setCheckError("Could not check the provider. Try again.");
+    setCheckFailed(result?._tag !== "Success");
   };
   const checkAgainControl = (
     <div className="flex flex-wrap items-center gap-1.5">
@@ -81,17 +83,17 @@ export function ProviderWizardAuthenticationStep({
           variant="ghost-muted"
           render={<a href={documentationUrl} target="_blank" rel="noreferrer" />}
         >
-          Open docs
+          {gt("Open docs")}
         </Button>
       ) : null}
       <Button size="sm" variant="outline" disabled={checking} onClick={() => void checkAgain()}>
-        {checking ? "Checking…" : "Check again"}
+        {checking ? gt("Checking…") : gt("Check again")}
       </Button>
     </div>
   );
-  const checkErrorStatus = checkError ? (
+  const checkErrorStatus = checkFailed ? (
     <p role="alert" className="text-destructive">
-      {checkError}
+      {gt("Could not check the provider. Try again.")}
     </p>
   ) : undefined;
 
@@ -101,10 +103,10 @@ export function ProviderWizardAuthenticationStep({
         <SettingsGroup variant="plain">
           {plan.kind === "checking" ? (
             <SettingsRow
-              title="Provider"
+              title={gt("Provider")}
               description={
                 <span role="status">
-                  Checking {label} on {environmentLabel}…
+                  {gt("Checking {label} on {environmentLabel}…", { label, environmentLabel })}
                 </span>
               }
               status={checkErrorStatus}
@@ -120,22 +122,32 @@ export function ProviderWizardAuthenticationStep({
                 />
               ) : (
                 <SettingsRow
-                  title="Install"
+                  title={gt("Install")}
                   description={
                     <span role="status">
-                      {provider?.message ?? `${label} isn't installed on ${environmentLabel}.`}{" "}
-                      Install it there, then check again.
+                      {provider?.message ??
+                        gt("{label} isn't installed on {environmentLabel}.", {
+                          label,
+                          environmentLabel,
+                        })}{" "}
+                      {gt("Install it there, then check again.")}
                     </span>
                   }
                   status={checkErrorStatus}
                   control={checkAgainControl}
                 />
               )}
-              <SettingsRow title="Account" description="Sign in after the install finishes." />
+              <SettingsRow
+                title={gt("Account")}
+                description={gt("Sign in after the install finishes.")}
+              />
             </>
           ) : provider && plan.kind === "signedIn" && provider.setup?.canAuthenticate !== true ? (
             // Signed in through the provider's own CLI: there is no in-app flow to query.
-            <SettingsRow title="Account" description={`Signed in on ${environmentLabel}.`} />
+            <SettingsRow
+              title={gt("Account")}
+              description={gt("Signed in on {environmentLabel}.", { environmentLabel })}
+            />
           ) : provider && (plan.kind === "signIn" || plan.kind === "signedIn") ? (
             <ProviderAuthenticationSection
               environmentId={environmentId}
@@ -157,18 +169,21 @@ export function ProviderWizardAuthenticationStep({
             />
           ) : plan.kind === "discovering" ? (
             <SettingsRow
-              title="Account"
-              description={<span role="status">Discovering sign-in methods…</span>}
+              title={gt("Account")}
+              description={<span role="status">{gt("Discovering sign-in methods…")}</span>}
               control={
                 <Button disabled size="sm" variant="outline">
-                  Sign in
+                  {gt("Sign in")}
                 </Button>
               }
             />
           ) : plan.kind === "command" ? (
             <SettingsRow
-              title="Account"
-              description={`${label} signs in from its own terminal. Run this on ${environmentLabel}, then check again.`}
+              title={gt("Account")}
+              description={gt(
+                "{label} signs in from its own terminal. Run this on {environmentLabel}, then check again.",
+                { label, environmentLabel },
+              )}
               status={checkErrorStatus}
               control={checkAgainControl}
             >
@@ -180,7 +195,7 @@ export function ProviderWizardAuthenticationStep({
                   <TooltipTrigger
                     render={
                       <Button
-                        aria-label="Copy sign-in command"
+                        aria-label={gt("Copy sign-in command")}
                         size="icon-sm"
                         variant="ghost-muted"
                         onClick={() => void writeTextToClipboard(plan.command, "Sign-in command")}
@@ -189,17 +204,17 @@ export function ProviderWizardAuthenticationStep({
                       </Button>
                     }
                   />
-                  <TooltipPopup>Copy command</TooltipPopup>
+                  <TooltipPopup>{gt("Copy command")}</TooltipPopup>
                 </Tooltip>
               </div>
             </SettingsRow>
           ) : (
             <SettingsRow
-              title="Account"
+              title={gt("Account")}
               description={
                 query.error ??
                 auth?.message ??
-                "No in-app sign-in advertised. Follow the provider's docs, then check again."
+                gt("No in-app sign-in advertised. Follow the provider's docs, then check again.")
               }
               status={checkErrorStatus}
               control={checkAgainControl}
@@ -210,7 +225,7 @@ export function ProviderWizardAuthenticationStep({
       <WizardFooter>
         {plan.kind === "signedIn" && syncDriver && canSyncHosts ? (
           <Button size="sm" variant="ghost-muted" onClick={() => setSyncOpen(true)}>
-            Sync to other hosts…
+            {gt("Sync to other hosts…")}
           </Button>
         ) : null}
         <Button
@@ -219,7 +234,7 @@ export function ProviderWizardAuthenticationStep({
           disabled={active}
           onClick={() => onFinish({ signedIn: plan.kind === "signedIn" })}
         >
-          {plan.kind === "signedIn" || plan.kind === "manual" ? "Done" : "Skip for now"}
+          {plan.kind === "signedIn" || plan.kind === "manual" ? gt("Done") : gt("Skip for now")}
         </Button>
       </WizardFooter>
       {syncDriver && syncOpen ? (

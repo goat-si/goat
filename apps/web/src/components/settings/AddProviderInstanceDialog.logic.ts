@@ -1,3 +1,4 @@
+import { msg } from "gt-react";
 import {
   PROVIDER_SIGN_IN_COMMANDS,
   type ProviderAuthState,
@@ -13,8 +14,18 @@ const ACP_REGISTRY_IDENTITY_STEP = 1;
 
 // Every flow ends on "Set up": the instance is created when the wizard enters
 // that step, which then installs the CLI and signs in where the app can.
-export const ADD_PROVIDER_WIZARD_STEPS = ["Provider", "Identity", "Config", "Set up"] as const;
-export const ACP_REGISTRY_WIZARD_STEPS = ["Provider", "Identity", "Set up"] as const;
+const setupStepLabel = msg("Set up", { $context: "Install the provider and sign in" });
+export const ADD_PROVIDER_WIZARD_STEPS = [
+  msg("Provider"),
+  msg("Identity"),
+  msg("Config"),
+  setupStepLabel,
+] as const;
+export const ACP_REGISTRY_WIZARD_STEPS = [
+  msg("Provider"),
+  msg("Identity"),
+  setupStepLabel,
+] as const;
 
 export const setupStepIndex = (steps: readonly string[]) => steps.length - 1;
 

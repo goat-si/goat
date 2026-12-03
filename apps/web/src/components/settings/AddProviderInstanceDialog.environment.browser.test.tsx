@@ -1,3 +1,5 @@
+import { getTranslationsSnapshot, GTProvider } from "gt-react";
+import { initializeI18n } from "../../i18n/initializeI18n";
 import {
   DEFAULT_OPENCODEX_BASE_URL,
   EnvironmentId,
@@ -572,4 +574,37 @@ describe("OpenCodex Home routing", () => {
       }),
     );
   });
+});
+
+it("translates the open wizard without losing the provider identity being edited", async () => {
+  await using _fixture = setup();
+  actions.providers = [snapshot("codex", "codex", { auth: { status: "authenticated" } })];
+  initializeI18n(() => {});
+  const renderDialog = async (locale: string) => (
+    <GTProvider locale={locale} translations={await getTranslationsSnapshot(locale)}>
+      <AddProviderInstanceDialog
+        open
+        environmentId={remoteEnvironmentId}
+        environmentLabel="QA host"
+        onOpenChange={actions.onOpenChange}
+      />
+    </GTProvider>
+  );
+  await using screen = await renderScreen(await renderDialog("en"));
+  await click("Configure manually");
+  await type("#add-provider-label", "Work account");
+  await screen.rerender(await renderDialog("zh"));
+  await expect
+    .element(page.getByRole("button", { name: "第 2 步，标识", exact: true }))
+    .toHaveAttribute("aria-current", "step");
+  await expect
+    .element(page.getByRole("dialog").getByText("在 QA host 上添加账号或配置提供方。"))
+    .toBeVisible();
+  expect(document.querySelector<HTMLInputElement>("#add-provider-label")?.value).toBe(
+    "Work account",
+  );
+  await userEvent.click(page.getByRole("button", { name: "第 1 步，提供方，Codex", exact: true }));
+  await expect.element(page.getByRole("radio", { name: /Codex.*已登录/ })).toBeVisible();
+  await screen.rerender(await renderDialog("en"));
+  await expect.element(page.getByRole("radio", { name: /Codex.*Signed in/ })).toBeVisible();
 });

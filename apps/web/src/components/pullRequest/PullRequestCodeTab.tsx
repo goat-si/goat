@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import { PullRequestOrphanThreads } from "./PullRequestOrphanThreads";
 import { PullRequestRawDiffSlices } from "./PullRequestRawDiffSlices";
 import { useWithheldPullRequestFiles } from "./useWithheldPullRequestFiles";
@@ -186,6 +187,7 @@ function PullRequestCodeTab({
   onRevealSettled?: ((revealUrl: string) => void) | undefined;
   revealRequest?: { readonly path: string; readonly nonce: number } | null;
 }) {
+  const gt = useGT();
   const resolvedTheme = useRenderedAppearance();
   // Initialize the shared tokenizer and workers while the diff request is still pending.
   useDiffWorkerPool();
@@ -720,7 +722,7 @@ function PullRequestCodeTab({
             </Button>
           </>
         ) : diffQuery.isPending ? (
-          "Loading more files..."
+          gt("Loading more files...")
         ) : null}
       </div>
     );
@@ -732,7 +734,7 @@ function PullRequestCodeTab({
         size="icon-micro"
         variant="ghost-muted"
         aria-expanded={!collapsed}
-        aria-label={collapsed ? "Expand diff" : "Collapse diff"}
+        aria-label={collapsed ? gt("Expand diff") : gt("Collapse diff")}
         className="mr-1"
         onClick={(event) => {
           event.stopPropagation();
@@ -1401,8 +1403,8 @@ function PullRequestCodeTab({
                       {diffQuery.error !== null
                         ? "Retry"
                         : diffQuery.isPending
-                          ? "Loading more files..."
-                          : "Load more files"}
+                          ? gt("Loading more files...")
+                          : gt("Load more files")}
                     </Button>
                   </div>
                 )

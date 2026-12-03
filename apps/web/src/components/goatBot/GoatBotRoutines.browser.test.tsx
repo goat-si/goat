@@ -1,3 +1,5 @@
+import { getTranslationsSnapshot, GTProvider } from "gt-react";
+import { initializeI18n } from "~/i18n/initializeI18n";
 import type { BotRoutineSource } from "@goat/client-runtime/scheduledTasks";
 import {
   AuthOrchestrationOperateScope,
@@ -767,4 +769,48 @@ it("creates a pull-request trigger with a project and required signature and lis
   await expect
     .element(screen.getByRole("textbox", { name: "Webhook URL" }))
     .toHaveValue(`http://localhost:8309${endpoint}`);
+});
+
+it("keeps edited instructions and webhook variables while switching the trigger language", async () => {
+  setup();
+  using _locale = {
+    [Symbol.dispose]() {
+      initializeI18n(() => {});
+    },
+  };
+  const view = async (locale: string) => (
+    <GTProvider locale={locale} translations={await getTranslationsSnapshot(locale)}>
+      {routines([savedCheckIn])}
+    </GTProvider>
+  );
+  await using screen = await render(await view("en"));
+  await userEvent.click(screen.getByRole("button", { name: "New trigger" }));
+  const prompt = screen.getByRole("textbox", { name: "Instructions" });
+  await expect
+    .element(prompt)
+    .toHaveValue(
+      "Review the pull request at {{body.pull_request.html_url}} and report your findings.",
+    );
+  await userEvent.fill(prompt, "My webhook {{body}}");
+  for (const [locale, label] of [
+    ["en", "New trigger"],
+    ["de", "Neuer Auslöser"],
+    ["es", "Nuevo activador"],
+    ["fr", "Nouveau déclencheur"],
+    ["ja", "新しいトリガー"],
+    ["ko", "새 트리거"],
+    ["pt-BR", "Novo gatilho"],
+    ["ru", "Новый триггер"],
+    ["zh", "新建触发器"],
+  ] as const) {
+    await screen.rerender(await view(locale));
+    await expect.element(screen.getByRole("form", { name: label })).toBeVisible();
+    await expect.element(screen.getByRole("textbox").first()).toHaveValue("My webhook {{body}}");
+  }
+  await userEvent.selectOptions(screen.getByLabelText("事件"), "check-failed");
+  await expect
+    .element(screen.getByRole("textbox", { name: "指令" }))
+    .toHaveValue(
+      "请在 {{body.check_run.html_url}} 调查检查项 {{body.check_run.name}} 失败的原因。",
+    );
 });

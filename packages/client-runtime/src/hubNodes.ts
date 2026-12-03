@@ -9,19 +9,20 @@ import {
   type HubNodesRemoveInput,
 } from "@goat/contracts";
 
-export const HUB_NODE_IMPORT_NOTICE =
-  "Saved devices on this desktop couldn't be unlocked, so none were imported. Add your devices here.";
-
 export function hubNodeStatusLabel(status: HubNode["status"]): string {
   return { online: "Online", offline: "Offline", unknown: "Not checked" }[status];
 }
 
-export function hubNodeLastSeenLabel(lastSeenAt: string | null, now: number): string | null {
+export function hubNodeLastSeenLabel(
+  lastSeenAt: string | null,
+  now: number,
+  text?: { locale: string; now: () => string; ago: (age: string) => string },
+): string | null {
   if (lastSeenAt === null) return null;
-  const relative = relativeAge(lastSeenAt, now);
-  return relative === null
-    ? null
-    : `last seen ${relative === "now" ? "just now" : `${relative} ago`}`;
+  const relative = relativeAge(lastSeenAt, now, text?.locale);
+  if (relative === null) return null;
+  if (relative === "now") return text?.now() ?? "last seen just now";
+  return text?.ago(relative) ?? `last seen ${relative} ago`;
 }
 
 function relativeAge(since: string, now: number, locale?: string): string | null {
@@ -221,27 +222,30 @@ export function hubDeviceAccess(input: {
 export function hubDeviceAccessNotice(
   access: HubDeviceAccess,
   hub: string,
+  copy: (
+    access: Exclude<HubDeviceAccess, "ready">,
+    hub: string,
+  ) => { title: string; body: string } = hubAccessCopy,
 ): { readonly title: string; readonly body: string; readonly repairs: boolean } | null {
+  return access === "ready" ? null : { ...copy(access, hub), repairs: access === "no-access" };
+}
+
+function hubAccessCopy(access: Exclude<HubDeviceAccess, "ready">, hub: string) {
   switch (access) {
-    case "ready":
-      return null;
     case "update-hub":
       return {
         title: "Update GOAT on the hub",
         body: `${hub} runs a GOAT that cannot open its devices for this phone. Update GOAT there, then pair again with hub access.`,
-        repairs: false,
       };
     case "hub-off":
       return {
         title: `${hub} is not a hub`,
         body: `Its devices open on this phone only through a hub. On ${hub}, turn on Settings → Hub → This machine is the hub, then pair again with hub access.`,
-        repairs: false,
       };
     case "no-access":
       return {
         title: "These devices do not open on this phone",
         body: `This phone's pairing reaches only ${hub}. On ${hub}, open Settings → Connections → Show phone QR with Also open hub devices on, then scan the new code. Without the desktop app, create a link under Authorized clients with Open hub devices.`,
-        repairs: true,
       };
   }
 }

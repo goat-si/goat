@@ -1,3 +1,4 @@
+import { msg } from "gt-react";
 import { BOAT_MACHINE_STATUS_LABEL, boatMachineStatus } from "@goat/client-runtime/cloud-machines";
 import type { CloudMachine, CloudMachineType } from "@goat/contracts";
 
@@ -48,20 +49,26 @@ export function cloudMachineStatus(machine: CloudMachine): string {
   return BOAT_MACHINE_STATUS_LABEL[boatMachineStatus(machine)];
 }
 
-export function formatAutoStop(seconds: number): string {
-  if (seconds % 86_400 === 0) return `${seconds / 86_400} d`;
-  if (seconds % 3_600 === 0) return `${seconds / 3_600} h`;
-  return `${Math.round(seconds / 60)} min`;
+export function formatAutoStop(seconds: number, locale = "en"): string {
+  const [unit, divisor] =
+    seconds % 86_400 === 0
+      ? ["day", 86_400]
+      : seconds % 3_600 === 0
+        ? ["hour", 3_600]
+        : ["minute", 60];
+  return new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "short" }).format(
+    Math.round(seconds / divisor),
+  );
 }
 
 export const CLOUD_MACHINE_SIZES: ReadonlyArray<{
   readonly value: CloudMachineType;
   readonly label: string;
 }> = [
-  { value: "small", label: "Small (half rate)" },
-  { value: "default", label: "Default" },
-  { value: "large", label: "Large (double rate)" },
-  { value: "xlarge", label: "Extra large" },
+  { value: "small", label: msg("Small (half rate)") },
+  { value: "default", label: msg("Default") },
+  { value: "large", label: msg("Large (double rate)") },
+  { value: "xlarge", label: msg("Extra large") },
 ];
 
 export const CLOUD_MACHINE_AUTO_STOP_SECONDS = [1_800, 3_600, 14_400, 86_400, 604_800] as const;

@@ -1,11 +1,17 @@
+import { msg } from "gt-react";
 import type { EnvironmentId, ServerSettingsPatch, UsageModelPriceOverride } from "@goat/contracts";
+
+export type UsagePriceProblem =
+  | string
+  | { kind: "mapped" | "cycle"; environment: string }
+  | { kind: "required"; field: string; environment: string };
 
 export interface UsagePriceTarget {
   readonly environmentId: EnvironmentId;
   readonly label: string;
   readonly prices: Readonly<Record<string, UsageModelPriceOverride>> | null;
   readonly aliases: Readonly<Record<string, string>> | null;
-  readonly unavailable: string | null;
+  readonly unavailable: UsagePriceProblem | null;
 }
 
 /** `null` removes the model's custom price or mapping. */
@@ -15,7 +21,7 @@ export type UsagePriceChange =
 
 export type UsagePriceWriteResult =
   | { readonly status: "saved" }
-  | { readonly status: "failed"; readonly error: string };
+  | { readonly status: "failed"; readonly error: UsagePriceProblem };
 
 /** Destinations settle independently; retries pass only failures. */
 export async function writeUsagePrices(input: {
@@ -40,7 +46,7 @@ export async function writeUsagePrices(input: {
       if (target.unavailable !== null) {
         result = { status: "failed", error: target.unavailable };
       } else if (aliases.length > 0 && target.aliases === null) {
-        result = { status: "failed", error: "Update server to map models" };
+        result = { status: "failed", error: msg("Update server to map models") };
       } else {
         try {
           const saved =
@@ -62,9 +68,9 @@ export async function writeUsagePrices(input: {
           result =
             saved._tag === "Success"
               ? { status: "saved" }
-              : { status: "failed", error: "Could not save. Try again." };
+              : { status: "failed", error: msg("Could not save. Try again.") };
         } catch {
-          result = { status: "failed", error: "Could not save. Try again." };
+          result = { status: "failed", error: msg("Could not save. Try again.") };
         }
       }
       input.onResult(target.environmentId, result);

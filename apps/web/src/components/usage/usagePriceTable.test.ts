@@ -125,9 +125,10 @@ describe("price table edits", () => {
     const mapped = target("mapped", {}, { example: "example-model" });
     const priced = target("priced", { example: price });
     const edit = draft({ inputCostPerMillionTokens: "3", outputCostPerMillionTokens: "8" });
-    expect(usagePriceTableErrors([mapped, priced], [edit]).get(edit.id)).toBe(
-      'mapped maps this model. Remove it from "Apply to" or clear its mapping first.',
-    );
+    expect(usagePriceTableErrors([mapped, priced], [edit]).get(edit.id)).toEqual({
+      kind: "mapped",
+      environment: "mapped",
+    });
     expect(usagePriceTableChanges(mapped, [edit]).changes).toEqual([]);
 
     const cleared = { ...edit, alias: "" };
@@ -162,9 +163,10 @@ describe("model mapping validation", () => {
     const acyclic = target("one", {}, { a: "b" });
     const cyclic = target("two", {}, { a: "b", b: "c" });
     expect(usagePriceTableChanges(acyclic, edits).errors.size).toBe(0);
-    expect(usagePriceTableErrors([acyclic, cyclic], edits).get("model:c")).toBe(
-      "Model mappings cannot form a cycle on two.",
-    );
+    expect(usagePriceTableErrors([acyclic, cyclic], edits).get("model:c")).toEqual({
+      kind: "cycle",
+      environment: "two",
+    });
   });
 
   it("validates the final batch so a mapping can be reversed in either row order", () => {

@@ -1,4 +1,5 @@
 import { EnvironmentId, ProviderDriverKind, type AcpRegistrySearchAgent } from "@goat/contracts";
+import { getTranslationsSnapshot, GTProvider } from "gt-react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -222,4 +223,36 @@ it("Escape in the search clears it without closing Add provider", async () => {
 
   await userEvent.keyboard("{Escape}");
   expect(onOpenChange.mock.calls.map(([open]) => open)).toEqual([false]);
+});
+
+it("updates registry actions when the language changes while keeping the agent name and query", async () => {
+  setup();
+  state.result = { agents: [gemini] };
+  await using screen = await render(
+    <GTProvider locale="en" translations={await getTranslationsSnapshot("en")}>
+      {step()}
+    </GTProvider>,
+  );
+  await screen.getByRole("searchbox").fill("gemini");
+  for (const [locale, search, add] of [
+    ["de", "ACP-Registrierung durchsuchen", "Gemini CLI hinzufügen"],
+    ["es", "Buscar en el registro ACP", "Añadir Gemini CLI"],
+    ["fr", "Rechercher dans le registre ACP", "Ajouter Gemini CLI"],
+    ["ja", "ACP レジストリを検索", "Gemini CLI を追加"],
+    ["ko", "ACP 레지스트리 검색", "Gemini CLI 추가"],
+    ["pt-BR", "Pesquisar no registro ACP", "Adicionar Gemini CLI"],
+    ["ru", "Поиск в реестре ACP", "Добавить Gemini CLI"],
+    ["zh", "搜索 ACP 注册表", "添加 Gemini CLI"],
+    ["en", "Search ACP Registry", "Add Gemini CLI"],
+  ] as const) {
+    const translations = await getTranslationsSnapshot(locale);
+    await screen.rerender(
+      <GTProvider locale={locale} translations={translations}>
+        {step()}
+      </GTProvider>,
+    );
+    await expect.element(screen.getByRole("searchbox", { name: search })).toHaveValue("gemini");
+    await expect.element(screen.getByRole("button", { name: add })).toBeVisible();
+    await expect.element(screen.getByText("Google's agent")).toBeVisible();
+  }
 });

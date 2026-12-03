@@ -251,7 +251,7 @@ function ProviderCommandArguments({
                     ),
                   )
                 }
-                aria-label={`Argument ${index + 1}`}
+                aria-label={gt("Argument {index}", { index: index + 1 })}
                 spellCheck={false}
               />
               <Button
@@ -261,7 +261,7 @@ function ProviderCommandArguments({
                 onClick={() =>
                   updateArguments(rowsRef.current.filter((current) => current.id !== argument.id))
                 }
-                aria-label={`Remove argument ${index + 1}`}
+                aria-label={gt("Remove argument {index}", { index: index + 1 })}
               >
                 <XIcon />
               </Button>
@@ -517,7 +517,7 @@ function ProviderSettingsFieldRow({
               size="icon-sm"
               variant="ghost-destructive"
               onClick={() => onChange(nextProviderConfigWithFieldValue(value, field, ""))}
-              aria-label={`Clear ${field.label}`}
+              aria-label={gt("Clear {label}", { label: field.label })}
             >
               <XIcon className="size-3.5" />
             </Button>
@@ -676,6 +676,63 @@ const BUILT_IN_FIELD_MESSAGES = new Set<string>([
   msg("Region for Gemini Enterprise or Agent Platform."),
   msg("Executable"),
   msg("Executable name or path on this environment."),
+  msg("e.g. dsh"),
+  msg("e.g. 300000"),
+  msg("e.g. --chrome"),
+  msg("Use default"),
+  msg("When you return"),
+  msg("Before the cache expires (beta)"),
+  msg("Never"),
+  msg("Model route"),
+  msg(
+    "OpenCodex Home uses Home's accounts and shared quota. If Home is unavailable, requests fail. Pi uses an isolated GOAT configuration while routed.",
+  ),
+  msg("Provider settings"),
+  msg("OpenCodex address"),
+  msg(
+    "Local address on the machine running this instance, such as http://127.0.0.1:10100/v1. Remote Home is reached through that machine's OpenCodex link.",
+  ),
+  msg("Cursor account source"),
+  msg("Instance ID of the Cursor provider whose sign-in this cloud provider uses."),
+  msg("Path to the Grok CLI binary."),
+  msg("Path to the fx binary. All fx instances on this machine share its fx login."),
+  msg("Path to the OpenCode binary."),
+  msg("Server URL"),
+  msg("Leave blank to let GOAT spawn the server when needed."),
+  msg("Server password"),
+  msg("Stored separately on the host."),
+  msg("Optional"),
+  msg("Google account"),
+  msg("Gemini API key"),
+  msg("Custom ACP executable. Leave empty to select automatically."),
+  msg("Automatic"),
+  msg("Path to the Muse Code binary on this environment. Sign in with muse login on that host."),
+  msg("Path to the Pi coding agent binary."),
+  msg("Additional CLI arguments passed to pi --mode rpc on session start."),
+  msg("Path to the OmO coding agent binary."),
+  msg("Additional CLI arguments passed to omo --mode rpc on session start."),
+  msg("ACP source"),
+  msg("ACP Registry"),
+  msg("Local command"),
+  msg("Registry agent ID"),
+  msg("Agent identifier from the official ACP Registry, for example 'devin'."),
+  msg("Executable override"),
+  msg(
+    "Executable on this environment. For registry agents, this overrides the distribution executable while keeping its arguments and environment.",
+  ),
+  msg("Registry default"),
+  msg("Authentication method"),
+  msg(
+    "Optional ACP authentication method ID. By default, the first agent-managed method is selected.",
+  ),
+  msg("Devin provider"),
+  msg(
+    "Which Devin provider's CLI and sign-in Devin Cloud uses. Leave empty to use your Devin sign-in automatically.",
+  ),
+  msg("Show MiniMax Code quota"),
+  msg(
+    "When on, GOAT reads the login token from the MiniMax Code data directory you set in Variables (MINIMAX_DATA_DIR) and sends it only to MiniMax to check quota. No API key is needed.",
+  ),
 ]);
 
 export function ProviderSettingsForm({
@@ -715,6 +772,15 @@ export function ProviderSettingsForm({
             ...field,
             label: fieldText(field.label),
             ...(field.description ? { description: fieldText(field.description) } : {}),
+            ...(field.placeholder ? { placeholder: fieldText(field.placeholder) } : {}),
+            ...(field.options
+              ? {
+                  options: field.options.map((option) => ({
+                    ...option,
+                    label: fieldText(option.label),
+                  })),
+                }
+              : {}),
           }}
           environmentId={environmentId}
           allowReference={

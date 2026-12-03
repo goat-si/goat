@@ -1,3 +1,4 @@
+import { useFormattingLocale, useGT } from "../../i18n/I18nProvider";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { Button } from "../../components/ui/Button";
 import { limitRecoveryOwnsSnooze } from "@goat/client-runtime/state/thread-execution";
@@ -30,6 +31,8 @@ export function UsageLimitRecoveryCard({
 }) {
   const updateMetadata = useAtomCommand(threadEnvironment.updateMetadata);
   const [status, setStatus] = useState<"copied" | "copy-failed" | "open-failed" | null>(null);
+  const gt = useGT();
+  const locale = useFormattingLocale();
   const [actionPending, setActionPending] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -69,7 +72,7 @@ export function UsageLimitRecoveryCard({
   async function toggle(action: "resume" | "snooze") {
     if (!resetAt || !runId || !canSchedule) return;
     if (action === "snooze" && !snoozed && Date.parse(resetAt) <= Date.now()) {
-      setError("The reset time has passed. Retry the thread manually.");
+      setError(gt("The reset time has passed. Retry the thread manually."));
       return;
     }
     setPending(true);
@@ -88,9 +91,15 @@ export function UsageLimitRecoveryCard({
     setPending(false);
     if (AsyncResult.isFailure(result)) {
       const cause = squashAtomCommandFailure(result);
-      setError(cause instanceof Error ? cause.message : "Could not change limit recovery.");
+      setError(cause instanceof Error ? cause.message : gt("Could not change limit recovery."));
     }
   }
+  const resetTime =
+    resetAt === null
+      ? null
+      : DateTime.toDateUtc(
+          DateTime.makeUnsafe(resumes && !displayPassed ? (displayAt ?? resetAt) : resetAt),
+        ).toLocaleString(locale);
   return (
     <View
       accessibilityRole={chatGptLimit ? "alert" : undefined}
@@ -101,18 +110,20 @@ export function UsageLimitRecoveryCard({
           <View className="flex-row items-center gap-2">
             <ProviderIcon provider="codex" size={16} />
             <Text className="text-sm font-goat-medium text-foreground">
-              ChatGPT usage limit reached
+              {gt("ChatGPT usage limit reached")}
             </Text>
           </View>
           <Text className="text-xs text-foreground-muted">
             {workspaceLimit
               ? status === "copied"
-                ? "Request copied. Send it to your workspace admin."
-                : "You've reached your workspace's limit for using your ChatGPT plan in other apps. Ask your workspace admin for increased usage limits."
-              : "Review your usage settings in ChatGPT."}
+                ? gt("Request copied. Send it to your workspace admin.")
+                : gt(
+                    "You've reached your workspace's limit for using your ChatGPT plan in other apps. Ask your workspace admin for increased usage limits.",
+                  )
+              : gt("Review your usage settings in ChatGPT.")}
           </Text>
           <Button
-            label={workspaceLimit ? "Copy request for admin" : "Manage usage"}
+            label={workspaceLimit ? gt("Copy request for admin") : gt("Manage usage")}
             tone="primary"
             disabled={actionPending}
             onPress={() => {
@@ -134,31 +145,41 @@ export function UsageLimitRecoveryCard({
           {status === "copy-failed" || status === "open-failed" ? (
             <Text accessibilityRole="alert" className="text-xs text-danger-foreground">
               {status === "copy-failed"
-                ? "Could not copy the request. Try again."
-                : "Could not open ChatGPT. Go to chatgpt.com → Settings → Usage."}
+                ? gt("Could not copy the request. Try again.")
+                : gt("Could not open ChatGPT. Go to chatgpt.com → Settings → Usage.")}
             </Text>
           ) : null}
         </>
       ) : null}
       {!chatGptLimit || resetAt ? (
         <Text className="text-sm text-warning-foreground">
-          {resetAt
-            ? `Usage limit ${resumes && !displayPassed ? "resumes" : resetPassed ? "reset" : "resets"} ${DateTime.toDateUtc(DateTime.makeUnsafe(resumes && !displayPassed ? (displayAt ?? resetAt) : resetAt)).toLocaleString()}.`
-            : "The provider did not report a reset time. Retry manually when your limit is available."}
+          {resetTime !== null
+            ? resumes && !displayPassed
+              ? gt("Usage limit resumes {time}.", { time: resetTime })
+              : resetPassed
+                ? gt("Usage limit reset {time}.", { time: resetTime })
+                : gt("Usage limit resets {time}.", { time: resetTime })
+            : gt(
+                "The provider did not report a reset time. Retry manually when your limit is available.",
+              )}
         </Text>
       ) : null}
       {canSchedule ? (
         <View className="flex-row flex-wrap gap-2">
           <Button
             label={
-              scheduled ? "Cancel auto-resume" : resetPassed ? "Resume now" : "Resume at reset"
+              scheduled
+                ? gt("Cancel auto-resume")
+                : resetPassed
+                  ? gt("Resume now")
+                  : gt("Resume at reset")
             }
             tone="secondary"
             disabled={pending}
             onPress={() => void toggle("resume")}
           />
           <Button
-            label={snoozed ? "Wake now" : "Snooze until reset"}
+            label={snoozed ? gt("Wake now") : gt("Snooze until reset")}
             tone="secondary"
             disabled={pending || (!snoozed && resetPassed)}
             onPress={() => void toggle("snooze")}

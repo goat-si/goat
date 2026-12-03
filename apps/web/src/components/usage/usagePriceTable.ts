@@ -1,10 +1,11 @@
+import { msg } from "gt-react";
 import {
   parseUsagePriceForm,
   usagePriceForm,
   USAGE_PRICE_FIELDS,
   type UsagePriceForm,
 } from "./usagePriceForm";
-import type { UsagePriceChange, UsagePriceTarget } from "./usagePriceTargets";
+import type { UsagePriceChange, UsagePriceProblem, UsagePriceTarget } from "./usagePriceTargets";
 
 export type UsagePriceField = (typeof USAGE_PRICE_FIELDS)[number]["key"];
 
@@ -37,10 +38,10 @@ function modelAlias(target: UsagePriceTarget, model: string) {
 
 export function usageAliasCell(targets: readonly UsagePriceTarget[], model: string) {
   if (targets.some((target) => target.aliases === null))
-    return { value: "", placeholder: "Unavailable" };
+    return { value: "", placeholder: msg("Unavailable") };
   const values = targets.map((target) => modelAlias(target, model) ?? "");
-  if (values.some((value) => value !== values[0])) return { value: "", placeholder: "Mixed" };
-  return { value: values[0] ?? "", placeholder: "None" };
+  if (values.some((value) => value !== values[0])) return { value: "", placeholder: msg("Mixed") };
+  return { value: values[0] ?? "", placeholder: msg("None") };
 }
 
 export function usagePriceCell(
@@ -53,11 +54,11 @@ export function usagePriceCell(
     modelPrice(target, model) ? usagePriceForm(model, modelPrice(target, model))[field] : null,
   );
   if (targets.some((target) => target.prices === null))
-    return { value: "", placeholder: "Unavailable" };
-  if (values.some((value) => value !== values[0])) return { value: "", placeholder: "Mixed" };
+    return { value: "", placeholder: msg("Unavailable") };
+  if (values.some((value) => value !== values[0])) return { value: "", placeholder: msg("Mixed") };
   return {
     value: values[0] ?? "",
-    placeholder: values[0] === null ? "Automatic" : optional ? "Input rate" : "0.00",
+    placeholder: values[0] === null ? msg("Automatic") : optional ? msg("Input rate") : "0.00",
   };
 }
 
@@ -66,7 +67,7 @@ export function usagePriceTableChanges(
   drafts: readonly UsagePriceDraft[],
 ) {
   const changes: UsagePriceChange[] = [];
-  const errors = new Map<string, string>();
+  const errors = new Map<string, UsagePriceProblem>();
   for (const draft of drafts) {
     if (isEmptyUsagePriceDraft(draft)) continue;
     const model = draft.model.trim();
@@ -79,14 +80,11 @@ export function usagePriceTableChanges(
     const alias = (draft.alias ?? currentAlias ?? "").trim();
     if (alias !== "") {
       if (draft.alias === undefined && Object.keys(draft.values).length > 0) {
-        errors.set(
-          draft.id,
-          `${target.label} maps this model. Remove it from "Apply to" or clear its mapping first.`,
-        );
+        errors.set(draft.id, { kind: "mapped", environment: target.label });
         continue;
       }
-      if (model === "") errors.set(draft.id, "Enter a model ID.");
-      else if (alias === model) errors.set(draft.id, "Map to a different model.");
+      if (model === "") errors.set(draft.id, msg("Enter a model ID."));
+      else if (alias === model) errors.set(draft.id, msg("Map to a different model."));
       else {
         if (alias !== currentAlias) changes.push({ model, alias });
         if (modelPrice(target, model)) changes.push({ model, price: null });
@@ -111,10 +109,10 @@ export function usagePriceTableChanges(
       errors.set(
         draft.id,
         model === ""
-          ? "Enter a model ID."
+          ? msg("Enter a model ID.")
           : missing
-            ? `${missing.label} is required on ${target.label}.`
-            : "Use non-negative numbers for prices.",
+            ? { kind: "required", field: missing.label, environment: target.label }
+            : msg("Use non-negative numbers for prices."),
       );
       continue;
     }
@@ -135,7 +133,7 @@ export function usagePriceTableChanges(
     const seen = new Set<string>();
     while (aliases.has(model)) {
       if (seen.has(model)) {
-        errors.set(draft.id, `Model mappings cannot form a cycle on ${target.label}.`);
+        errors.set(draft.id, { kind: "cycle", environment: target.label });
         break;
       }
       seen.add(model);

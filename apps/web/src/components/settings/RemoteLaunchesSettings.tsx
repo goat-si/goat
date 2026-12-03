@@ -1,3 +1,4 @@
+import { msg, useGT, useLocale, useMessages } from "gt-react";
 import {
   resolveEnvironmentMachineKind,
   type EnvironmentId,
@@ -40,29 +41,36 @@ import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
 import { EnvironmentRow } from "./EnvironmentRow";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
-import { searchableSetting } from "./settingsSearch";
+import { useTranslatedSearchableSetting } from "./useTranslatedSearchableSetting";
 
 const STATE_LABELS: Record<NonNullable<RemoteLaunch["state"]>, string> = {
-  launching: "Launching",
-  running: "Running",
-  idle: "Idle",
-  settled: "Done",
-  cancelled: "Cancelled",
-  lost: "Outcome unknown",
+  launching: msg("Launching"),
+  running: msg("Running"),
+  idle: msg("Idle"),
+  settled: msg("Done"),
+  cancelled: msg("Cancelled"),
+  lost: msg("Outcome unknown"),
 };
 
 const errorMessage = (error: unknown) =>
   error instanceof Error && error.message.trim().length > 0 ? error.message : String(error);
 
-function launchStatus(launch: RemoteLaunch): string {
-  if (launch.dismissedAt != null) return "Dismissed";
+function launchStatus(
+  launch: RemoteLaunch,
+  gt: ReturnType<typeof useGT>,
+  m: ReturnType<typeof useMessages>,
+  locale: string,
+): string {
+  if (launch.dismissedAt != null) return gt("Dismissed");
   if (launch.hostUnavailableSince !== null) {
-    const away = formatElapsedDurationLabel(launch.hostUnavailableSince);
+    const away = formatElapsedDurationLabel(launch.hostUnavailableSince, Date.now(), locale);
     const host =
-      away === "" || away === "just now" ? "Host unreachable" : `Host unreachable for ${away}`;
-    return launch.state === "lost" ? `${host} · Outcome unknown` : host;
+      away === "" || away === "just now"
+        ? gt("Host unreachable")
+        : gt("Host unreachable for {duration}", { duration: away });
+    return launch.state === "lost" ? `${host} · ${gt("Outcome unknown")}` : host;
   }
-  return launch.state === null ? "Watched" : STATE_LABELS[launch.state];
+  return launch.state === null ? gt("Watched") : m(STATE_LABELS[launch.state]);
 }
 
 /** Each connected environment's remote launches, for the environments that have any. */
@@ -88,9 +96,11 @@ const remoteLaunchesAtom = Atom.make((get) => {
  * desktop the machine can be added over SSH with the dispatcher's host alias.
  */
 export function RemoteLaunchesSettings() {
+  const gt = useGT();
   const { environments } = useEnvironments();
   const listed = useAtomValue(remoteLaunchesAtom);
   const shells = useThreadShells();
+  const setting = useTranslatedSearchableSetting();
   const dispatchers = listed.flatMap((entry) => {
     const dispatcher = environments.find(
       (environment) => environment.environmentId === entry.environmentId,
@@ -111,22 +121,25 @@ export function RemoteLaunchesSettings() {
   });
   if (dispatchers.length === 0) return null;
   const total = dispatchers.reduce((sum, entry) => sum + entry.count, 0);
-  const { id, title } = searchableSetting("remote-launches");
+  const { id, title } = setting("remote-launches");
   return (
     <FoldedSettingsSection
       id={id}
       title={title}
-      summary={`${total} ${total === 1 ? "thread" : "threads"} on other machines`}
+      summary={gt("{count, plural, one {# thread} other {# threads}} on other machines", {
+        count: total,
+      })}
     >
       <p className="px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
-        Threads your environments started over SSH. Open one when this app is also connected to its
-        machine.
+        {gt(
+          "Threads your environments started over SSH. Open one when this app is also connected to its machine.",
+        )}
       </p>
       {dispatchers.map(({ dispatcher, groups, truncated, count }) => (
         <div key={dispatcher.environmentId} className="border-t border-border/50">
           {dispatchers.length > 1 ? (
             <p className="px-3 pt-3 pb-1 text-xs font-medium text-muted-foreground sm:px-4">
-              From {dispatcher.label}
+              {gt("From {name}", { name: dispatcher.label })}
             </p>
           ) : null}
           {groups.map((group) => (
@@ -144,7 +157,7 @@ export function RemoteLaunchesSettings() {
           ))}
           {truncated ? (
             <p className="px-3 pb-2.5 text-xs text-muted-foreground sm:px-4">
-              Showing the most recent {count}.
+              {gt("Showing the most recent {count}.", { count })}
             </p>
           ) : null}
         </div>
@@ -164,6 +177,9 @@ function RemoteHostLaunches({
   readonly hostEnvironment: EnvironmentPresentation | null;
   readonly shells: ReturnType<typeof useThreadShells>;
 }) {
+  const gt = useGT();
+  const m = useMessages();
+  const locale = useLocale();
   const navigate = useNavigate();
   const connectSshEnvironment = useAtomCommand(connectSshEnvironmentAtom, {
     reportFailure: false,
@@ -221,14 +237,14 @@ function RemoteHostLaunches({
     if (result._tag === "Failure")
       toastManager.add({
         type: "error",
-        title: "Could not dismiss this launch",
+        title: gt("Could not dismiss this launch"),
         description: errorMessage(squashAtomCommandFailure(result)),
       });
     else if (result.value.dispatches + result.value.watches === 0)
       toastManager.add({
         type: "info",
-        title: `${group.host} answered again`,
-        description: "GOAT is following this thread again, so there is nothing to dismiss.",
+        title: gt("{host} answered again", { host: group.host }),
+        description: gt("GOAT is following this thread again, so there is nothing to dismiss."),
       });
   };
   const connectHost = async () => {
@@ -246,7 +262,7 @@ function RemoteHostLaunches({
           if (!isAtomCommandInterrupted(checked))
             toastManager.add({
               type: "error",
-              title: `Could not connect ${group.host}`,
+              title: gt("Could not connect {host}", { host: group.host }),
               description: errorMessage(squashAtomCommandFailure(checked)),
             });
           return;
@@ -255,7 +271,7 @@ function RemoteHostLaunches({
         if (failed !== undefined) {
           toastManager.add({
             type: "error",
-            title: `Could not connect ${group.host}`,
+            title: gt("Could not connect {host}", { host: group.host }),
             description: failed.detail ?? failed.summary,
           });
           return;
@@ -278,7 +294,7 @@ function RemoteHostLaunches({
         ) {
           toastManager.add({
             type: "error",
-            title: `Could not connect ${group.host}`,
+            title: gt("Could not connect {host}", { host: group.host }),
             description: errorMessage(squashAtomCommandFailure(result)),
           });
         }
@@ -286,8 +302,8 @@ function RemoteHostLaunches({
       }
       toastManager.add({
         type: "success",
-        title: `${group.host} connected`,
-        description: "Its threads open from here once they load.",
+        title: gt("{host} connected", { host: group.host }),
+        description: gt("Its threads open from here once they load."),
       });
     };
     await connect()
@@ -295,7 +311,7 @@ function RemoteHostLaunches({
         if (submission.current !== submissionId || isSshConnectionSuperseded(error)) return;
         toastManager.add({
           type: "error",
-          title: `Could not connect ${group.host}`,
+          title: gt("Could not connect {host}", { host: group.host }),
           description: errorMessage(error),
         });
       })
@@ -313,12 +329,15 @@ function RemoteHostLaunches({
         label={group.host}
         subtitle={
           preparation?.phase
-            ? sshRuntimePhaseText(preparation.phase)
+            ? m(sshRuntimePhaseText(preparation.phase))
             : hostEnvironment !== null
-              ? `Connected as ${hostEnvironment.label}`
+              ? gt("Connected as {name}", { name: hostEnvironment.label })
               : canConnectOverSsh
-                ? `Not connected to this app. Connect over SSH as ${group.host}.`
-                : `Not connected to this app. Pair ${group.host} under Environments to open these threads.`
+                ? gt("Not connected to this app. Connect over SSH as {host}.", { host: group.host })
+                : gt(
+                    "Not connected to this app. Pair {host} under Environments to open these threads.",
+                    { host: group.host },
+                  )
         }
       >
         {hostEnvironment === null && canConnectOverSsh ? (
@@ -328,7 +347,7 @@ function RemoteHostLaunches({
             disabled={connecting}
             onClick={() => void connectHost()}
           >
-            {connecting ? "Connecting…" : "Connect"}
+            {connecting ? gt("Connecting…") : gt("Connect")}
           </Button>
         ) : null}
       </EnvironmentRow>
@@ -348,12 +367,15 @@ function RemoteHostLaunches({
             >
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm">
-                  {entry.title ?? (entry.launch.threadId === null ? "Not started" : "Untitled")}
+                  {entry.title ??
+                    (entry.launch.threadId === null ? gt("Not started") : gt("Untitled"))}
                 </p>
                 <p className="truncate text-xs text-muted-foreground">
                   {[
-                    launchStatus(entry.launch),
-                    launcherTitle === null ? null : `Launched by ${launcherTitle}`,
+                    launchStatus(entry.launch, gt, m, locale),
+                    launcherTitle === null
+                      ? null
+                      : gt("Launched by {name}", { name: launcherTitle }),
                     entry.launch.latest?.summary ?? null,
                   ]
                     .filter((part): part is string => part !== null)
@@ -373,7 +395,7 @@ function RemoteHostLaunches({
                     })
                   }
                 >
-                  Launcher
+                  {gt("Launcher")}
                 </Button>
               ) : null}
               {canDismiss && entry.launch.dismissable === true && entry.launch.threadId !== null ? (
@@ -386,7 +408,7 @@ function RemoteHostLaunches({
                     if (threadId !== null) void dismiss(threadId);
                   }}
                 >
-                  {dismissing === entry.launch.threadId ? "Dismissing…" : "Dismiss"}
+                  {dismissing === entry.launch.threadId ? gt("Dismissing…") : gt("Dismiss")}
                 </Button>
               ) : null}
               <Button
@@ -401,7 +423,7 @@ function RemoteHostLaunches({
                   });
                 }}
               >
-                Open
+                {gt("Open")}
               </Button>
             </li>
           );

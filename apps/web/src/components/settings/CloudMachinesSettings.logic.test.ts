@@ -50,12 +50,8 @@ describe("cloudMachineActions", () => {
 
 describe("formatAutoStop", () => {
   it("uses the largest whole unit", () => {
-    expect([1_800, 3_600, 14_400, 86_400, 604_800].map(formatAutoStop)).toEqual([
-      "30 min",
-      "1 h",
-      "4 h",
-      "1 d",
-      "7 d",
-    ]);
+    expect(
+      [1_800, 3_600, 14_400, 86_400, 604_800].map((seconds) => formatAutoStop(seconds)),
+    ).toEqual(["30 min", "1 hr", "4 hr", "1 day", "7 days"]);
   });
 });

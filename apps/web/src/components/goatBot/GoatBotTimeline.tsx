@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import {
   GOAT_BOT_READING_LIMIT_MS,
   goatBotActivity,
@@ -121,6 +122,7 @@ export function GoatBotTimeline({
     | ((answer: string, taskId?: string, questionId?: string) => boolean | void)
     | undefined;
 }) {
+  const gt = useGT();
   const lastCopy = useRef<{ clear: () => void } | null>(null);
   const selectCopy = useStableCallback((owner: { clear: () => void }) => {
     lastCopy.current?.clear();
@@ -439,12 +441,12 @@ export function GoatBotTimeline({
                 {retryable ? (
                   <button
                     type="button"
-                    aria-label="Retry sending"
+                    aria-label={gt("Retry sending")}
                     onClick={() => onRetry(delivery.clientKey)}
                     className="flex size-6 shrink-0 items-center justify-center rounded-full text-destructive-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
                   >
                     <CircleAlertIcon className="size-4" />
-                    <span className="sr-only">Retry</span>
+                    <span className="sr-only">{gt("Retry")}</span>
                   </button>
                 ) : null}
                 {(row.reply ?? row.text).trim().length > 0 ? (
@@ -567,14 +569,14 @@ export function GoatBotTimeline({
                           type="button"
                           variant="ghost"
                           size="icon-xs"
-                          aria-label="Reply"
+                          aria-label={gt("Reply")}
                           onClick={() => onReply(row.text)}
                         />
                       }
                     >
                       <ArrowUpLeftIcon className="size-4" />
                     </TooltipTrigger>
-                    <TooltipPopup>Reply</TooltipPopup>
+                    <TooltipPopup>{gt("Reply")}</TooltipPopup>
                   </Tooltip>
                 ) : null}
                 <GoatBotReplyCopy text={row.text} select={selectCopy} release={releaseCopy} />

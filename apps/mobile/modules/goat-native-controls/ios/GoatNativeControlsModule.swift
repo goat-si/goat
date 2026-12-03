@@ -42,6 +42,7 @@ public final class GoatNativeControlsModule: Module {
       Prop("tabs") { (view: GoatSidebarTabBarView, value: [String]) in view.tabs = value }
       Prop("selectedTab") { (view: GoatSidebarTabBarView, value: String) in view.selectedTab = value }
       Prop("selectedColor") { (view: GoatSidebarTabBarView, value: UIColor) in view.selectedColor = value }
+      Prop("composeLabel") { (view: GoatSidebarTabBarView, value: String) in view.composeLabel = value }
       Prop("showsCompose") { (view: GoatSidebarTabBarView, value: Bool) in view.showsCompose = value }
       Prop("compact") { (view: GoatSidebarTabBarView, value: Bool) in view.compact = value }
       Prop("appearance") { (view: GoatSidebarTabBarView, value: String) in view.appearance = value }

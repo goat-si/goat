@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import { type EnvironmentId, type EnvironmentMachineKind } from "@goat/contracts";
 import { pickableProjectGroups } from "@goat/client-runtime/state/project-grouping";
 import { FolderIcon, FolderPlusIcon, SettingsIcon } from "~/components/solar";
@@ -39,6 +40,7 @@ export function SidebarProjectScope(props: {
   readonly primaryEnvironmentId: EnvironmentId | null;
   readonly environmentMachineById: ReadonlyMap<EnvironmentId, EnvironmentMachineKind>;
 }) {
+  const gt = useGT();
   const {
     onAddProject,
     projectGroups,
@@ -62,8 +64,8 @@ export function SidebarProjectScope(props: {
     projectGroups.map((project) => [project.projectKey, project] as const),
   );
   const projectScopeItems = [
-    { value: ADD_PROJECT_SCOPE_ITEM_VALUE, label: "Add project" },
-    { value: "all", label: "All projects" },
+    { value: ADD_PROJECT_SCOPE_ITEM_VALUE, label: gt("Add project") },
+    { value: "all", label: gt("All projects") },
     ...pickableProjectGroups(projectGroups).map((project) => ({
       value: project.projectKey,
       label: project.displayName,
@@ -136,8 +138,10 @@ export function SidebarProjectScope(props: {
           <SidebarHeaderIconButton
             label={
               scopedProjectGroups.length
-                ? `Filter threads by project: ${scopedProjectGroups.map((project) => project.displayName).join(", ")}`
-                : "Filter threads by project"
+                ? gt("Filter threads by project: {projects}", {
+                    projects: scopedProjectGroups.map((project) => project.displayName).join(", "),
+                  })
+                : gt("Filter threads by project")
             }
           />
         }
@@ -165,8 +169,8 @@ export function SidebarProjectScope(props: {
         className="w-[min(18rem,var(--available-width))] overflow-hidden"
       >
         <ComboboxSearchInput
-          aria-label="Search projects"
-          placeholder="Search projects..."
+          aria-label={gt("Search projects")}
+          placeholder={gt("Search projects...")}
           value={projectScopeMenuState.query}
           onKeyDown={(event) => {
             if (
@@ -200,7 +204,7 @@ export function SidebarProjectScope(props: {
             })
           }
         />
-        <ComboboxEmpty>No matching projects.</ComboboxEmpty>
+        <ComboboxEmpty>{gt("No matching projects.")}</ComboboxEmpty>
         <ComboboxList aria-multiselectable>
           {(item: (typeof projectScopeItems)[number]) => {
             if (item.value === ADD_PROJECT_SCOPE_ITEM_VALUE) {
@@ -249,7 +253,7 @@ export function SidebarProjectScope(props: {
                     variant="ghost-muted"
                     tabIndex={-1}
                     aria-hidden="true"
-                    title={`Project settings for ${project.displayName}`}
+                    title={gt("Project settings for {project}", { project: project.displayName })}
                     className="ml-auto"
                     onPointerDown={(event) => event.stopPropagation()}
                     onClick={(event) => {

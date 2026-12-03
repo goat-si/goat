@@ -1,3 +1,5 @@
+import { GTProvider, getTranslationsSnapshot } from "gt-react";
+import { initializeI18n } from "../../i18n/initializeI18n";
 import { sha256 } from "@noble/hashes/sha2";
 import { bytesToHex } from "@noble/hashes/utils";
 import {
@@ -933,4 +935,37 @@ it("keeps a revealed file open when its Viewed mark loads afterwards", async () 
     .element(screen.getByRole("button", { name: "Collapse diff" }))
     .toHaveAttribute("aria-expanded", "true");
   await expect.element(screen.getByText("three()", { exact: true })).toBeVisible();
+});
+
+import { PullRequestCommentForm } from "./PullRequestCommentForm";
+
+it("updates the diff toggle accessible name with the review language", async () => {
+  initializeI18n(() => {});
+  setup();
+  const content = (
+    <div className="flex flex-col">
+      <div className="flex h-[320px] w-full">{tab(0)}</div>
+      <PullRequestCommentForm
+        environmentId={EnvironmentId.make("environment")}
+        reference={detail}
+        detail={detail}
+        actionPending={false}
+        textareaRef={{ current: null }}
+        onCommentAction={async () => ({ commentPosted: false })}
+        onCommented={() => {}}
+        onClose={() => {}}
+      />
+    </div>
+  );
+  await using screen = await render(content);
+  const translations = await getTranslationsSnapshot("zh");
+  await screen.rerender(
+    <GTProvider locale="zh" translations={translations}>
+      {content}
+    </GTProvider>,
+  );
+  await expect
+    .element(page.getByRole("button", { name: "展开差异", exact: true }).first())
+    .toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "发表评论", exact: true })).toBeVisible();
 });

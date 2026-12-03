@@ -41,10 +41,7 @@ import type {
   ThreadId,
 } from "@goat/contracts";
 import { MemoryRunAccessLabel } from "./MemoryRunAccessLabel";
-import {
-  DEFAULT_WEBHOOK_PROMPT,
-  parseWebhookFilterDrafts,
-} from "@goat/client-runtime/scheduled-task-webhook";
+import { DEFAULT_WEBHOOK_PROMPT } from "@goat/client-runtime/scheduled-task-webhook";
 import { scheduleTimeZoneLabel } from "@goat/client-runtime/scheduledTasks";
 
 import {
@@ -83,6 +80,7 @@ import { SettingsGroup } from "./SettingsGroup";
 import { settingsScopeEnvironmentLabel, settingsScopeEnvironmentLabels } from "./settingsScopeAxis";
 import {
   EMPTY_DRAFT,
+  localizedWebhookFilters,
   webhookDraftErrors,
   defaultScheduledTaskProjectId,
   matchesScheduledTaskScope,
@@ -882,20 +880,7 @@ function ScheduledTaskEditorForm({
       );
       return;
     }
-    const parsedFilters = parseWebhookFilterDrafts(draft.filters, {
-      limit: (max) => gt("Use at most {max} filters.", { max }),
-      invalid: (number, op) =>
-        op === "exists"
-          ? gt("Filter {number} needs a path under body, headers or query.", { number })
-          : op === "in"
-            ? gt(
-                "Filter {number} needs a path under body, headers or query, and at least one value.",
-                { number },
-              )
-            : gt("Filter {number} needs a path under body, headers or query, and a value.", {
-                number,
-              }),
-    });
+    const parsedFilters = localizedWebhookFilters(draft.filters, gt);
     if (draft.scheduleMode === "webhook" && "error" in parsedFilters) {
       reportFailure(gt("Invalid filter"), parsedFilters.error);
       return;

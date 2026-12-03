@@ -17,6 +17,23 @@ import { act, Children, createElement, isValidElement, type ReactNode } from "re
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+const language = vi.hoisted(() => ({ locale: "en" }));
+vi.mock("../../i18n/I18nProvider", async () => {
+  const { hashSource } = await import("generaltranslation/id");
+  const { default: chinese } = await import("../../i18n/translations/zh.json");
+  return {
+    useFormattingLocale: () => language.locale,
+    useGT:
+      () =>
+      (source: string, values: Record<string, string | number> = {}) => {
+        const key = hashSource({ source, dataFormat: "ICU" });
+        const text = language.locale === "zh" ? (chinese as Record<string, string>)[key] : source;
+        if (text === undefined) throw new Error(`Missing test translation for ${source}`);
+        return text.replace(/\{(\w+)\}/g, (match, name: string) => String(values[name] ?? match));
+      },
+  };
+});
+
 const state = vi.hoisted(() => ({
   scopes: new Set<string>(),
   otherScopes: new Set<string>(),
@@ -541,6 +558,14 @@ describe("add project source environment", () => {
         expect(state.dispatch).not.toHaveBeenCalled();
       }
       state.connectionStates = {};
+      await act(() => root.render(createElement(SourceObserver)));
+      language.locale = "zh";
+      try {
+        await act(() => root.render(createElement(SourceObserver)));
+        expect(findAction(screen, "本地文件夹")).not.toBeNull();
+      } finally {
+        language.locale = "en";
+      }
       await act(() => root.render(createElement(SourceObserver)));
       const reconnectedLocal = findAction(screen, "Local folder");
       if (!reconnectedLocal) throw new Error("Reconnected local folder action missing");

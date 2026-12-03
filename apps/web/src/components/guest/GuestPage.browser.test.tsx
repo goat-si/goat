@@ -1,3 +1,4 @@
+import { getTranslationsSnapshot, GTProvider } from "gt-react";
 import {
   EventId,
   GUEST_COMMAND_OUTPUT_ROUTE,
@@ -20,6 +21,7 @@ import { userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
+import { initializeI18n } from "~/i18n/initializeI18n";
 import { render } from "../../../test/render";
 import { makeThreadProjectionFixture } from "../../test-fixtures";
 import { GuestPage } from "./GuestPage";
@@ -216,6 +218,28 @@ function visit(path: string): Disposable {
 }
 
 describe("GuestPage", () => {
+  it("updates an invalid invite notice when the reader changes language", async () => {
+    using _page = visit(`/guest?share=${SHARE_ID}`);
+    using _fetch = vi.spyOn(window, "fetch").mockResolvedValue(new Response(null, { status: 404 }));
+    using _locale = {
+      [Symbol.dispose]() {
+        initializeI18n(() => {});
+      },
+    };
+    const guest = async (locale: string) => (
+      <GTProvider locale={locale} translations={await getTranslationsSnapshot(locale)}>
+        <GuestPage />
+      </GTProvider>
+    );
+    await using screen = await render(await guest("en"));
+    await expect.element(screen.getByText("This link has ended or is not valid")).toBeVisible();
+    await screen.rerender(await guest("zh"));
+    await expect.element(screen.getByText("此链接已过期或无效")).toBeVisible();
+    await expect
+      .element(screen.getByText("请向分享者索取新链接。每个链接只能在一个浏览器中使用。"))
+      .toBeVisible();
+  });
+
   it("shows the shared thread in the real timeline without opening an environment connection", async () => {
     using _page = visit(`/guest?share=${SHARE_ID}`);
     using _session = vi

@@ -4,6 +4,15 @@ import { vi } from "vite-plus/test";
 const { Box } = vi.hoisted(() => ({
   Box: ({ children }: { children?: ReactNode }) => children,
 }));
+vi.mock("../i18n/I18nProvider", async () => {
+  const { GTRuntime } = await import("generaltranslation/runtime");
+  const english = new GTRuntime({ sourceLocale: "en" });
+  return {
+    useGT: () => (source: string, variables?: Record<string, string | number>) =>
+      english.formatMessage(source, { locales: "en", variables }),
+  };
+});
+
 vi.mock("../native/NativeScrollViewMarker", () => ({
   NativeScrollView: Box,
   NativeScrollViewMarker: Box,
