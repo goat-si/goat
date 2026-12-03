@@ -347,6 +347,113 @@ fn env_value(options: &LaunchOptions, key: &str) -> Option<String> {
     std::env::var(key).ok()
 }
 
+/// Discover using the same selected instance environment as the CLI. Keep private config
+/// paths out of the catalog, including paths named in skill metadata.
+async fn discover_skills(
+    options: &LaunchOptions,
+    cwd: Option<&std::path::Path>,
+) -> Option<Vec<goat2_contracts::ServerProviderSkill>> {
+    let home = std::path::PathBuf::from(env_value(options, "HOME")?);
+    let config_override =
+        env_value(options, "CLAUDE_CONFIG_DIR").filter(|value| !value.trim().is_empty());
+    let base = cwd
+        .map(std::path::Path::to_path_buf)
+        .or_else(|| std::env::current_dir().ok())?;
+    let config = config_override
+        .as_ref()
+        .map(|v| {
+            let path = std::path::PathBuf::from(v.trim());
+            if path.is_absolute() {
+                path
+            } else {
+                base.join(path)
+            }
+        })
+        .unwrap_or_else(|| home.join(".claude"));
+    let mut discovery = crate::skills::DiscoveryOptions::new(home, config.clone());
+    discovery.private_config = config_override.is_some();
+    discovery.cwd = cwd.map(std::path::Path::to_path_buf);
+    discovery.launch_args = options.launch_args.clone();
+    for key in [
+        "CLAUDE_CODE_PLUGIN_DIRS",
+        "CLAUDE_CODE_PLUGIN_CACHE_DIR",
+        "CLAUDE_CODE_ORGANIZATION_UUID",
+        "CLAUDE_CODE_ACCOUNT_UUID",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+    ] {
+        if let Some(value) = env_value(options, key) {
+            discovery.environment.insert(key.to_owned(), value);
+        }
+    }
+    tokio::task::spawn_blocking(move || {
+        let mut private = Vec::new();
+        if discovery.private_config {
+            private.push(config.to_string_lossy().into_owned());
+            if let Ok(real) = std::fs::canonicalize(&config) {
+                private.push(real.to_string_lossy().into_owned());
+            }
+        }
+        crate::skills::discover(&discovery)
+            .into_iter()
+            .filter_map(|skill| {
+                if private
+                    .iter()
+                    .any(|p| !p.is_empty() && skill.name.contains(p))
+                {
+                    return None;
+                }
+                let path = skill.path.to_string_lossy().into_owned();
+                let canonical = std::fs::canonicalize(&skill.path).ok();
+                let hidden = private.iter().any(|p| {
+                    !p.is_empty()
+                        && (path.contains(p)
+                            || canonical
+                                .as_ref()
+                                .is_some_and(|v| v.to_string_lossy().contains(p)))
+                });
+                let path = if hidden {
+                    let encoded: String = skill
+                        .name
+                        .as_bytes()
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect();
+                    format!("claude://skill/{encoded}")
+                } else {
+                    path
+                };
+                let description = skill.description.map(|mut value| {
+                    for p in &private {
+                        if !p.is_empty() {
+                            value = value.replace(p, "[redacted]");
+                        }
+                    }
+                    value
+                });
+                Some(goat2_contracts::ServerProviderSkill {
+                    name: skill.name,
+                    path,
+                    description,
+                    scope: Some(
+                        match skill.scope {
+                            crate::skills::Scope::User => "user",
+                            crate::skills::Scope::Project => "project",
+                        }
+                        .into(),
+                    ),
+                    enabled: skill.enabled,
+                    display_name: None,
+                    short_description: None,
+                    user_invocation_only: skill.user_invocation_only.then_some(true),
+                    user_invocable: (!skill.user_invocable).then_some(false),
+                })
+            })
+            .collect()
+    })
+    .await
+    .ok()
+}
+
 fn has_env_keys(options: &LaunchOptions, keys: &[&str]) -> bool {
     keys.iter()
         .any(|key| env_value(options, key).is_some_and(|v| !v.trim().is_empty()))
@@ -463,7 +570,7 @@ async fn probe_core(options: &LaunchOptions) -> (ProviderProbeResult, bool) {
     (
         ProviderProbeResult {
             slash_commands: Some(parse_initialization_commands(&Value::Null)),
-            skills: None,
+            skills: discover_skills(options, None).await,
             installed: true,
             models: manifest_models(version.as_deref()),
             version,
@@ -662,7 +769,11 @@ pub async fn probe_workspace(
             init.as_ref().unwrap_or(&Value::Null),
         )),
         slash_commands_pending: !missing && init.is_none(),
-        skills: None,
+        skills: if missing {
+            None
+        } else {
+            discover_skills(options, Some(path)).await
+        },
         checked_at: util::now_rfc3339(),
     }
 }
@@ -1014,6 +1125,69 @@ pub(crate) async fn probe_with_usage_budget(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn machine_and_workspace_probes_return_selected_instance_skills() {
+        let root = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+            .join(".cache/goat2/scratch/pc-claude")
+            .join(util::uuid());
+        let config = root.join("private-config");
+        let cwd = root.join("worktree");
+        let main = root.join("main");
+        for (directory, description) in [
+            (config.join("skills/user"), "private user"),
+            (cwd.join(".claude/skills/worktree"), "worktree"),
+            (main.join(".claude/skills/main"), "main"),
+        ] {
+            std::fs::create_dir_all(&directory).unwrap();
+            std::fs::write(
+                directory.join("SKILL.md"),
+                format!("---\ndescription: {description}\n---\n"),
+            )
+            .unwrap();
+        }
+        let options = LaunchOptions {
+            binary: "/bin/true".into(),
+            env: vec![
+                ("HOME".into(), root.to_string_lossy().into_owned()),
+                (
+                    "CLAUDE_CONFIG_DIR".into(),
+                    config.to_string_lossy().into_owned(),
+                ),
+            ],
+            ..LaunchOptions::default()
+        };
+        let machine = probe(&options).await.skills.unwrap();
+        assert_eq!(
+            machine.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+            ["user"]
+        );
+        assert!(machine[0].path.starts_with("claude://skill/"));
+        let workspace = probe_workspace(&options, cwd.to_str().unwrap())
+            .await
+            .skills
+            .unwrap();
+        assert_eq!(
+            workspace
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>(),
+            ["user", "worktree"]
+        );
+        assert!(
+            !serde_json::to_string(&workspace)
+                .unwrap()
+                .contains(&config.to_string_lossy().to_string())
+        );
+        assert!(
+            probe_workspace(&options, root.join("missing").to_str().unwrap())
+                .await
+                .skills
+                .is_none()
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn initialization_commands_keep_order_and_fill_duplicate_metadata() {
