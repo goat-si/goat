@@ -103,7 +103,7 @@ pub enum Step {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct State {
+pub struct State {
     started: bool,
     queue: Option<VecDeque<ThreadId>>,
     failed: Vec<ThreadId>,
@@ -236,16 +236,16 @@ impl SearchIndex {
         (complete, (!complete).then_some(state.progress))
     }
 
-    pub(crate) fn set_progress(&self, progress: Progress) {
+    pub fn set_progress(&self, progress: Progress) {
         lock(&self.backfill).progress = progress;
     }
 
     /// The backfill's counts, whatever the completeness flag says.
-    pub(crate) fn backfill_progress(&self) -> Progress {
+    pub fn backfill_progress(&self) -> Progress {
         lock(&self.backfill).progress
     }
 
-    pub(crate) fn reset_backfill(&self) {
+    pub fn reset_backfill(&self) {
         let mut state = lock(&self.backfill);
         state.queue = None;
         state.failed.clear();
@@ -281,7 +281,7 @@ impl SearchIndex {
     }
 
     /// [SearchIndex::backfill_step] for a caller that holds the pass lock.
-    pub(crate) fn backfill_step_locked(
+    pub fn backfill_step_locked(
         &self,
         store: &dyn ThreadStore,
         pressure: &dyn Pressure,
@@ -400,11 +400,7 @@ impl SearchIndex {
     }
 
     /// Read one thread once (outside the index lock) and make its rows what its log says.
-    pub(crate) fn backfill_thread(
-        &self,
-        store: &dyn ThreadStore,
-        card: &ThreadCard,
-    ) -> SearchResult<()> {
+    pub fn backfill_thread(&self, store: &dyn ThreadStore, card: &ThreadCard) -> SearchResult<()> {
         // The head before the read: the read covers at least that far, skipped lines included.
         let head = store.last_seq(&card.id).unwrap_or(0);
         let lines = store.read_after(&card.id, 0).map_err(store_err)?;
@@ -416,7 +412,7 @@ impl SearchIndex {
     /// every append shares; under it only the rows are written. Lines an append wrote since the
     /// read (indexed live against rows this replaces) are read after releasing the lock, and the
     /// commit is tried again, so the whole log decides.
-    pub(crate) fn backfill_commit(
+    pub fn backfill_commit(
         &self,
         store: &dyn ThreadStore,
         card: &ThreadCard,

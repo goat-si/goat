@@ -28,7 +28,6 @@ pub mod federated;
 mod query;
 pub mod rules;
 mod wrapper;
-pub mod ws;
 
 #[cfg(test)]
 mod tests;
@@ -213,7 +212,7 @@ pub struct SyncReport {
 /// The search index file.
 pub struct SearchIndex {
     path: PathBuf,
-    write: Mutex<Connection>,
+    pub write: Mutex<Connection>,
     /// Searches read on their own connection, so an append never waits behind a query (WAL).
     read: Mutex<Connection>,
     /// Mirrors meta `complete`.
@@ -291,17 +290,17 @@ fn maintain_sqlite(conn: &Connection, vacuum_pages: u32, truncate: bool) {
     }
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-fn parse_ms(rfc3339: &str) -> Option<i64> {
+pub fn parse_ms(rfc3339: &str) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(rfc3339)
         .ok()
         .map(|t| t.timestamp_millis())
 }
 
-pub(super) fn parse_us(rfc3339: &str) -> Option<i64> {
+pub fn parse_us(rfc3339: &str) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(rfc3339)
         .ok()
         .map(|t| t.timestamp_micros())
@@ -1186,7 +1185,7 @@ fn delete_thread_rows(conn: &Connection, id: &str) -> SearchResult<()> {
 #[cfg(test)]
 impl SearchIndex {
     /// A thread's message rowids (tests).
-    pub(crate) fn rowids(&self, thread: &str) -> Vec<i64> {
+    pub fn rowids(&self, thread: &str) -> Vec<i64> {
         let conn = lock(&self.write);
         let mut stmt = conn
             .prepare("SELECT rowid FROM messages WHERE thread_id = ?1 ORDER BY rowid")
@@ -1198,7 +1197,7 @@ impl SearchIndex {
     }
 
     /// Every message's time, in rowid order (tests).
-    pub(crate) fn times_in_rowid_order(&self) -> Vec<String> {
+    pub fn times_in_rowid_order(&self) -> Vec<String> {
         let conn = lock(&self.write);
         let mut stmt = conn
             .prepare("SELECT created_at FROM messages ORDER BY rowid")

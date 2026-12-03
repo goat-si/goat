@@ -28,7 +28,7 @@ const SNIPPET_LEAD: usize = 24;
 const MESSAGE_TOKEN_MIN_LENGTH: usize = 3;
 /// A message token shorter than this must start a word (paletteSearch.ts:520).
 const MESSAGE_WORD_START_LENGTH: usize = 4;
-pub(crate) const MID_WORD: f64 = 0.3;
+pub const MID_WORD: f64 = 0.3;
 const MESSAGE_PREFIX: f64 = 0.8;
 const MESSAGE_PHRASE_BONUS: f64 = 0.25;
 const MESSAGE_NEAR_BONUS: f64 = 0.1;

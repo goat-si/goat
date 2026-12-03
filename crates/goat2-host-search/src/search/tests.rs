@@ -181,101 +181,6 @@ impl World {
 }
 
 #[test]
-fn search_index_and_wire_preserve_kind_and_side_chat() {
-    let world = World::new();
-    for (id, kind, side) in [
-        ("user", ThreadKind::User, false),
-        ("bot", ThreadKind::Bot, false),
-        ("worker", ThreadKind::Worker, false),
-        ("side", ThreadKind::User, true),
-    ] {
-        let mut card = created("Obsidian metadata", None);
-        card.kind = kind.clone();
-        card.side_chat_of = side.then(|| ThreadId::from("parent"));
-        world.store().create(&ThreadId::from(id), card).unwrap();
-        let hit = world
-            .search(SearchRequest {
-                query: "Obsidian".into(),
-                limit: 50,
-                ..SearchRequest::default()
-            })
-            .into_iter()
-            .find(|m| m.thread_id.as_str() == id)
-            .unwrap();
-        assert_eq!(hit.kind, Some(kind.clone()));
-        assert_eq!(hit.side_chat, side.then_some(true));
-        let wire = super::ws::hit_wire(hit);
-        assert_eq!(wire.kind, Some(kind));
-        assert_eq!(wire.side_chat, side.then_some(true));
-    }
-}
-
-#[test]
-fn kind_and_side_chat_filters_apply_before_hit_limit_and_ws_clamps_host_name() {
-    let world = World::new();
-    let mut eligible = created("Obsidian older user", None);
-    eligible.kind = ThreadKind::User;
-    world
-        .store()
-        .create(&ThreadId::from("user-older"), eligible)
-        .unwrap();
-    for i in 0..25 {
-        let mut hidden = created(&format!("Obsidian hidden {i}"), None);
-        match i % 3 {
-            0 => hidden.kind = ThreadKind::Bot,
-            1 => hidden.kind = ThreadKind::Worker,
-            _ => {
-                hidden.kind = ThreadKind::User;
-                hidden.side_chat_of = Some(ThreadId::from("user-older"));
-            }
-        }
-        world
-            .store()
-            .create(&ThreadId::from(format!("hidden-{i}")), hidden)
-            .unwrap();
-    }
-    let unfiltered = world
-        .index()
-        .search(&SearchRequest {
-            query: "Obsidian".into(),
-            titles_only: true,
-            limit: 20,
-            ..SearchRequest::default()
-        })
-        .unwrap();
-    assert_eq!(unfiltered.matches.len(), 20);
-    assert!(
-        !unfiltered
-            .matches
-            .iter()
-            .any(|m| m.thread_id.as_str() == "user-older"),
-        "without host-side filtering, 25 newer bot/worker/side-chat rows crowd out the user thread"
-    );
-
-    let filtered = world
-        .index()
-        .search(&SearchRequest {
-            query: "Obsidian".into(),
-            titles_only: true,
-            kinds: Some(vec![ThreadKind::User]),
-            exclude_side_chats: true,
-            limit: 20,
-            ..SearchRequest::default()
-        })
-        .unwrap();
-    assert_eq!(filtered.total, 1);
-    assert_eq!(filtered.matches.len(), 1);
-    assert_eq!(filtered.matches[0].thread_id.as_str(), "user-older");
-
-    let mut hit = filtered.matches[0].clone();
-    hit.host_name = Some(format!("  {}  ", "M".repeat(250)));
-    let wire = super::ws::hit_wire(hit.clone());
-    assert_eq!(wire.host_name.as_deref().map(str::len), Some(200));
-    hit.host_name = Some("   ".into());
-    assert_eq!(super::ws::hit_wire(hit).host_name, None);
-}
-
-#[test]
 fn checked_decision_sees_intervening_card_and_rejects_recreated_thread() {
     let world = World::new();
     let id = world.thread("checked-decision", "before", None);
@@ -1253,6 +1158,15 @@ fn review_1_a_prompt_delivered_while_the_backfill_reads_its_thread_is_kept() {
     assert_eq!(w.find("shearwater"), vec!["q".to_owned()]);
 }
 
+/// Message times as instants (microseconds), for order checks. The store writes RFC 3339 times without
+/// trailing zeros, so the strings do not sort as times (`14.49Z` sorts after `14.496193Z`).
+fn message_instants(times: Vec<String>) -> Vec<i64> {
+    times
+        .iter()
+        .map(|t| super::parse_us(t).unwrap_or_else(|| panic!("message time {t:?} is RFC 3339")))
+        .collect()
+}
+
 #[test]
 fn review_3_rowids_stay_in_message_time_order_when_an_old_thread_was_updated_last() {
     let mut w = World::new();
@@ -1275,7 +1189,7 @@ fn review_3_rowids_stay_in_message_time_order_when_an_old_thread_was_updated_las
         .backfill_step(&counting, &super::backfill::NoPressure, 8)
         .unwrap();
     assert_eq!(counting.order(), vec!["old".to_owned(), "new".to_owned()]);
-    let times = index.times_in_rowid_order();
+    let times = message_instants(index.times_in_rowid_order());
     let mut sorted = times.clone();
     sorted.sort();
     assert_eq!(times, sorted, "rowid order is message time order");
@@ -1700,7 +1614,7 @@ fn review2_7_more_than_1024_messages_in_one_millisecond_keep_rowid_order() {
     events.push(run_finished("rb"));
     w.store().append(&t, events).unwrap();
     w.say(&t, "the newest 검색", None);
-    let times = w.index().times_in_rowid_order();
+    let times = message_instants(w.index().times_in_rowid_order());
     let mut sorted = times.clone();
     sorted.sort();
     assert_eq!(times, sorted);
@@ -2411,105 +2325,6 @@ fn kept_tool_output_is_not_indexed_or_read() {
         let ops = super::ops_of(&store, &thread, &line, &HashMap::new()).unwrap();
         assert!(ops.is_empty());
     }
-}
-
-fn search_frame(w: &World, frame: serde_json::Value) -> serde_json::Value {
-    let frame: goat2_contracts::ClientFrame = serde_json::from_value(frame).unwrap();
-    let Ok(taken) = super::ws::take_frame(frame) else {
-        panic!("not a search_threads frame");
-    };
-    let reply = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(super::ws::reply(
-            Some(w.index().clone()),
-            taken.req_id,
-            taken.request,
-        ));
-    serde_json::to_value(reply).unwrap()
-}
-
-#[test]
-fn search_threads_frame_scopes_projects_titles_only_pages_and_names_the_answers_run() {
-    let mut w = World::new();
-    let a = w.thread("a", "plover notes", Some("p1"));
-    w.say(
-        &a,
-        "where does it nest",
-        Some("the plover nests on the shore"),
-    );
-    let b = w.thread("b", "other", Some("p2"));
-    w.say(&b, "a plover again", None);
-    let c = w.thread("c", "unrelated", Some("p3"));
-    w.say(&c, "a plover in p3", None);
-    // Two projects of three; newest first; an answer hit names its run.
-    let reply = search_frame(
-        &w,
-        serde_json::json!({"type":"search_threads","reqId":"r","clientRequestId":"k",
-            "query":"plover","projectIds":["p1","p2"]}),
-    );
-    let found = &reply["value"]["searchThreads"];
-    let ids: Vec<&str> = found["matches"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|m| m["threadId"].as_str().unwrap())
-        .collect();
-    assert_eq!(ids, vec!["b", "a"], "{reply}");
-    let hit_a = &found["matches"][1];
-    assert_eq!(hit_a["source"], "assistant", "{reply}");
-    assert_eq!(hit_a["projectId"], "p1", "{reply}");
-    assert_eq!(hit_a["runId"], "r1", "{reply}");
-    assert!(
-        hit_a["messageId"].is_string() && hit_a["messageCreatedAt"].is_string(),
-        "{reply}"
-    );
-    assert!(
-        found["matches"][0].get("runId").is_none(),
-        "a person's message has no run: {reply}"
-    );
-    // Titles only: the message hits are left out.
-    let reply = search_frame(
-        &w,
-        serde_json::json!({"type":"search_threads","reqId":"r","clientRequestId":"k",
-            "query":"plover","titlesOnly":true}),
-    );
-    let found = &reply["value"]["searchThreads"];
-    assert_eq!(found["total"], 1, "{reply}");
-    assert_eq!(found["matches"][0]["threadId"], "a", "{reply}");
-    assert_eq!(found["matches"][0]["source"], "title", "{reply}");
-    // Paging over all three.
-    let reply = search_frame(
-        &w,
-        serde_json::json!({"type":"search_threads","reqId":"r","clientRequestId":"k",
-            "query":"plover","limit":2}),
-    );
-    let found = &reply["value"]["searchThreads"];
-    assert_eq!(
-        (
-            found["total"].as_u64(),
-            found["hasMore"].as_bool(),
-            found["nextOffset"].as_u64()
-        ),
-        (Some(3), Some(true), Some(2)),
-        "{reply}"
-    );
-    let reply = search_frame(
-        &w,
-        serde_json::json!({"type":"search_threads","reqId":"r","clientRequestId":"k",
-            "query":"plover","limit":2,"offset":2}),
-    );
-    let found = &reply["value"]["searchThreads"];
-    assert_eq!(found["matches"][0]["threadId"], "a", "{reply}");
-    assert_eq!(found["hasMore"], false, "{reply}");
-    // An empty projectIds list matches nothing.
-    let reply = search_frame(
-        &w,
-        serde_json::json!({"type":"search_threads","reqId":"r","clientRequestId":"k",
-            "query":"plover","projectIds":[]}),
-    );
-    assert_eq!(reply["value"]["searchThreads"]["total"], 0, "{reply}");
 }
 
 #[test]
