@@ -1228,22 +1228,25 @@ fn chatgpt_probe_entries(home: &str, rate_limits_reply: Option<Value>) -> Vec<En
     e.push(expect(
         json!({"id": 3, "method": "config/read", "params": {"includeLayers": false}}),
     ));
-    e.push(emit(
-        json!({"id": 3, "result": {"config": {}, "origins": {}}}),
-    ));
+    // Both requests are in flight concurrently. Hold each response until both requests
+    // have arrived, then hold the model response until the rate-limit request arrives.
+    // This prevents either branch from overtaking the transcript's expected order.
     e.push(expect(
         json!({"id": 4, "method": "model/list", "params": {}}),
     ));
-    e.push(emit(json!({
-        "id": 4,
-        "result": {"data": [model("gpt-6.1-terra", true, json!({}))]}
-    })));
+    e.push(emit(
+        json!({"id": 3, "result": {"config": {}, "origins": {}}}),
+    ));
     e.push(expect(
         json!({"id": 5, "method": "account/rateLimits/read"}),
     ));
     if let Some(reply) = rate_limits_reply {
         e.push(emit(reply));
     }
+    e.push(emit(json!({
+        "id": 4,
+        "result": {"data": [model("gpt-6.1-terra", true, json!({}))]}
+    })));
     e.push(expect(
         json!({"id": 6, "method": "model/list", "params": {}}),
     ));
