@@ -254,21 +254,32 @@ export class FakeHost implements Transport {
     let hash = this.lineageTokens.get(lineageKey);
     if (!hash) { hash = (this.lineageTokens.size + 1).toString(16).padStart(64, "0"); this.lineageTokens.set(lineageKey, hash); }
     let index = cursor?.segment ?? lineage.length - 1;
-    let through = cursor?.through ?? lineage[index]!.link.seq;
-    if (cursor && (cursor.v !== 1 || cursor.threadId !== threadId || cursor.epoch !== target.card.epoch || cursor.lineageHash !== hash || !Number.isInteger(index) || index < 0 || index >= lineage.length || !Number.isInteger(through) || through < 1 || through > lineage[index]!.link.seq)) throw new Error("invalid inherited cursor");
+    const initial = lineage[index];
+    if (!initial) throw new Error("invalid inherited cursor");
+    let through = cursor?.through ?? initial.link.seq;
+    if (cursor && (cursor.v !== 1 || cursor.threadId !== threadId || cursor.epoch !== target.card.epoch || cursor.lineageHash !== hash || !Number.isInteger(index) || index < 0 || index >= lineage.length || !Number.isInteger(through) || through < 1 || through > initial.link.seq)) throw new Error("invalid inherited cursor");
     for (;;) {
-      const { source, link } = lineage[index]!;
+      const segment = lineage[index];
+      if (!segment) throw new Error("invalid inherited cursor");
+      const { source, link } = segment;
       const selected = source.lines.filter((line) => line.seq <= through).slice(-limit);
       if (selected.length === 0) {
         if (index === 0) return { status: "resolved", segments: [] };
-        index--; through = lineage[index]!.link.seq;
+        index--;
+        const previous = lineage[index];
+        if (!previous) throw new Error("invalid inherited cursor");
+        through = previous.link.seq;
         continue;
       }
       while (selected.length > 0) {
-        const first = selected[0]!.seq;
+        const firstLine = selected[0];
+        if (!firstLine) break;
+        const first = firstLine.seq;
         const context = inheritedContext(source.lines, first, selected);
         if (context === null) return incomplete();
-        const next = first > 1 ? { segment: index, through: first - 1 } : index > 0 ? { segment: index - 1, through: lineage[index - 1]!.link.seq } : undefined;
+        const previous = lineage[index - 1];
+        if (index > 0 && !previous) throw new Error("invalid inherited cursor");
+        const next = first > 1 ? { segment: index, through: first - 1 } : previous ? { segment: index - 1, through: previous.link.seq } : undefined;
         const segment: InheritedHistorySegment = { threadId: link.threadId, epoch: source.card.epoch, through, contextLines: context, lines: selected };
         const answer: InheritedHistory = { status: "resolved", segments: [segment], ...(next ? { nextCursor: { v: 1, threadId, epoch: target.card.epoch, lineageHash: hash, ...next } } : {}) };
         if (encodedBytes(answer) <= budget) return answer;
@@ -937,7 +948,7 @@ export class FakeHost implements Transport {
         const resetReason = frame.after && frame.after.epoch !== t.card.epoch ? "epoch_changed" as const : frame.after && frame.after.seq > last ? "invalid_cursor" as const : undefined;
         if (resetReason) this.emit({ type: "thread_reset", subId: frame.subId, threadId: frame.threadId, reason: resetReason, epoch: t.card.epoch });
         const fresh = frame.after == null || resetReason !== undefined;
-        const after = fresh ? 0 : frame.after!.seq;
+        const after = fresh ? 0 : frame.after?.seq ?? 0;
         const compact = frame.compactWindow === true;
         const replay = fresh ? fakeFreshTail(t.lines, Math.max(1, frame.maxTurns ?? (compact ? 3 : 10)), Math.min(REPLAY_MAX_BYTES, Math.max(4096, frame.maxBytes ?? (compact ? 128 * 1024 : REPLAY_MAX_BYTES))), compact) : t.lines.filter((line) => line.seq > after);
         for (const l of replay) this.emit({ type: "thread_event", subId: frame.subId, threadId: frame.threadId, line: l });
@@ -1424,6 +1435,7 @@ export class FakeHost implements Transport {
           lastAssistant && lastAssistant.type === "item.completed" && isKnownTurnItem(lastAssistant.item) && lastAssistant.item.type === "assistant_message"
             ? lastAssistant.item.text.slice(0, 140)
             : source.card.latestAnswerExcerpt;
+        const forkedFrom = { threadId: source.card.id, epoch: this.world.epoch, seq: sourceSeq, runId: frame.runId ?? null };
         const forkedCard: ThreadCard = {
           ...source.card,
           id: forkId,
@@ -1436,12 +1448,7 @@ export class FakeHost implements Transport {
           latestAnswerExcerpt,
           archivedAt: null,
           workspace,
-          forkedFrom: {
-            threadId: source.card.id,
-            epoch: this.world.epoch,
-            seq: sourceSeq,
-            runId: frame.runId ?? null,
-          },
+          forkedFrom,
           createdAt: now,
           updatedAt: now,
           epoch: this.world.epoch,
@@ -1452,7 +1459,7 @@ export class FakeHost implements Transport {
         delete forkedCard.activeRunStartedAt;
         delete forkedCard.pinnedAt;
         delete forkedCard.pinOrderKey;
-        const created = line(1, now, { type: "thread.created", kind: forkedCard.kind, title, projectId: forkedCard.projectId, botId: forkedCard.botId, parent: forkedCard.parent, forkedFrom: forkedCard.forkedFrom!, engine: forkedCard.engine, followUpMode: forkedCard.followUpMode, ...(workspace ? { workspace } : {}) });
+        const created = line(1, now, { type: "thread.created", kind: forkedCard.kind, title, projectId: forkedCard.projectId, botId: forkedCard.botId, parent: forkedCard.parent, forkedFrom, engine: forkedCard.engine, followUpMode: forkedCard.followUpMode, ...(workspace ? { workspace } : {}) });
         this.world.threads[forkId] = { card: forkedCard, lines: [created] };
         for (const subId of this.cardSubs) this.emit({ type: "card_changed", subId, card: forkedCard });
         return this.ok({ threadId: forkId });

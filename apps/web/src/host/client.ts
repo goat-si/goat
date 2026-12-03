@@ -1237,11 +1237,11 @@ export class HostClient {
     const fresh = view.cursor !== null && ((finished && questionless) || (card?.forkedFrom != null && view.inherited === undefined));
     const base = fresh ? { ...emptyThread(view.threadId, view.subId), resetCount: view.resetCount + 1 } : view;
     const next: ThreadView = card?.forkedFrom && base.inherited === undefined ? { ...base, inheritedStatus: "loading" } : base;
-    if (next.cursor) this.resumedSubs.add(next.subId!);
+    if (next.cursor) this.resumedSubs.add(view.subId);
     const parts = threadKeyParts(next.threadId);
     const machine = parts ? this.snapshot.state.cards[next.threadId]?.machine : undefined;
     if (parts && !machine) return { ...next, subscriptionError: "Remote machine is unavailable." };
-    this.send({ type: "subscribe_thread", subId: next.subId!, threadId: parts?.threadId ?? next.threadId, after: next.cursor, includeInherited: true, ...(machine ? { machine } : {}) });
+    this.send({ type: "subscribe_thread", subId: view.subId, threadId: parts?.threadId ?? next.threadId, after: next.cursor, includeInherited: true, ...(machine ? { machine } : {}) });
     return next;
   }
 

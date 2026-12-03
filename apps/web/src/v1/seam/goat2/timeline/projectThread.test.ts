@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { blankCard, line, item } from "../../../../host/fakeHost.ts";
 import type { LogLine } from "../../../../host/wire.ts";
 import { HANDOFF_NO_PROVIDER_THREAD, composeGoat2History, projectGoat2Thread } from "./projectThread.ts";
+import { createForkHistoryProjection } from "./forkHistoryProjection.ts";
 import { deriveTimelineEntriesFromVisibleTurnItems } from "../../../session-logic.ts";
 import { deriveMessagesTimelineRows } from "../../../components/chat/MessagesTimeline.logic.ts";
 import { deriveRevertTurnCountByUserMessageId } from "../../../sessionRevert.ts";
@@ -21,6 +22,24 @@ const command = (seq: number, runId: string, id: string, input: string): LogLine
 
 const project = (lines: LogLine[], streaming: Record<string, string> = {}) => projectGoat2Thread({ threadId: "t", lines, streaming });
 const kinds = (p: ReturnType<typeof project>) => p.visibleTurnItems.map((r) => r.item.type + ":" + r.sourceItemId);
+
+describe("fork history projection cache", () => {
+  it("reuses inherited rows across child streaming updates and invalidates changed ancestry", () => {
+    const cache = createForkHistoryProjection();
+    const lines = [accepted(1, "i", "parent"), started(2, "r", ["i"]), answer(3, "r", "a", "answer")];
+    const segments = [{ threadId: "parent", epoch: "e", through: 3, lines, contextLines: [] }];
+    const inherited = cache.inheritedProjection(segments, true);
+    const childLines = [started(1, "child-run", [])];
+    const firstStream = { live: "one" };
+    const first = cache.childProjection(true, "child", childLines, project(childLines, firstStream), firstStream, undefined);
+    const secondStream = { live: "two" };
+    const second = cache.childProjection(true, "child", childLines, project(childLines, secondStream), secondStream, undefined);
+    expect(second).not.toBe(first);
+    expect(cache.inheritedProjection(segments, true)).toBe(inherited);
+    expect(cache.inheritedProjection([...segments], true)).not.toBe(inherited);
+    expect(cache.inheritedProjection(segments, false)).toBeNull();
+  });
+});
 
 describe("projectGoat2Thread", () => {
   it("keeps colliding source identities separate and preserves their host addresses", () => {

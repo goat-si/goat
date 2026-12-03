@@ -31,7 +31,7 @@ import { useRenderedAppearance } from "../../hooks/useTheme.ts";
 import { ExpandedImageDialog } from "../../components/chat/ExpandedImageDialog.tsx";
 import type { ExpandedImagePreview } from "../../components/chat/ExpandedImagePreview.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
-import { ScreenCellImagesContext, screenCellImagesByToolItem } from "./screenCellThumbnails.tsx";
+import { ScreenCellImagesContext } from "./screenCellThumbnails.tsx";
 import { ToolRowDecorationsContext, cachedToolRowDecorations } from "./toolRowDecorations.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useWebT } from "../../../../i18n/index.ts";
@@ -45,7 +45,7 @@ import {
 import { composerDraftKeyForThread, setComposerDraftText } from "../composer/composerDraftStore.ts";
 import { runProjectScriptInDrawer, setProjectScriptRunError } from "../terminal/projectScriptRun.ts";
 import { useChildCardsForThread } from "./childSubagentRows.ts";
-import { installHistoryAddresses, installTimelineHost } from "./hostItems.ts";
+import { installTimelineHost } from "./hostItems.ts";
 import {
   extractConversationSubagents,
   type ConversationSubagentCandidate,
@@ -59,7 +59,8 @@ import {
   TimelineWorkspaceContext,
   type TimelineConversationLinkContextValue,
 } from "./threadContext.ts";
-import { composeGoat2History, projectGoat2Lines, qualifyHistoryId, qualifyHistoryMessageId, withStreaming, type Goat2RunSummary, type Goat2ThreadInput, type HistoryAddress } from "./projectThread.ts";
+import { projectGoat2Lines, withStreaming, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
+import { createForkHistoryProjection, qualifyForkDiffSummaries, resolveForkRun, useHistoryAddresses, useInheritedHistory } from "./forkHistoryProjection.ts";
 import { deriveTurnDiffSummaries, toTimelineTurnDiffSummaries } from "./turnDiffSummaries.ts";
 import { ScrollToEndButton } from "./TimelineOverlays.tsx";
 import { ThreadFind } from "./ThreadFind.tsx";
@@ -147,16 +148,6 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
 import { DefaultHtmlRenderRow, NO_OPTIMISTIC_MESSAGES, NO_SUBSCRIBE, READ_FALSE, READ_NULL_CARD } from "./timelineHelpers.tsx";
 import { cachedScreenCellImagesByToolItem, latestRunOf, noop, renderComputerUseHistoryEntry, reportedUndecodable } from "./timelineHelpers.tsx";
 export { renderComputerUseHistoryEntry };
-const READ_NULL_HISTORY = () => null;
-function sameHistoryAddresses(a: ReadonlyMap<string, HistoryAddress>, b: ReadonlyMap<string, HistoryAddress>): boolean {
-  if (a.size !== b.size) return false;
-  for (const [key, value] of a) {
-    const other = b.get(key);
-    if (!other || value.sourceThreadId !== other.sourceThreadId || value.originalItemId !== other.originalItemId || value.originalRunId !== other.originalRunId) return false;
-  }
-  return true;
-}
-
 export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   const {
     threadId,
@@ -281,11 +272,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     client ? () => findThreadCard(client.getSnapshot().state.cards, threadId) : READ_NULL_CARD,
     READ_NULL_CARD,
   );
-  const inherited = useSyncExternalStore(
-    client ? client.subscribe : NO_SUBSCRIBE,
-    client ? () => client.getSnapshot().state.threads[threadId]?.inherited ?? null : READ_NULL_HISTORY,
-    READ_NULL_HISTORY,
-  );
+  const inherited = useInheritedHistory(client, threadId);
   const connected = useSyncExternalStore(
     client ? client.subscribe : NO_SUBSCRIBE,
     client ? () => client.getSnapshot().connection === "open" : READ_FALSE,
@@ -394,53 +381,14 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     () => withStreaming(projectedLines, { threadId, streaming, ...(streamKinds ? { streamKinds } : {}), ...(running ? { running } : {}) }),
     [projectedLines, threadId, streaming, streamKinds, running],
   );
-  const hasFork = card?.forkedFrom != null;
-  const inheritedProjection = useMemo(() => inherited && hasFork ? composeGoat2History(inherited.segments.map((segment) => ({ ...segment, inherited: true }))) : null, [inherited?.segments, hasFork]);
-  const childProjection = useMemo(() => inheritedProjection ? composeGoat2History([{ threadId, lines, projected: childProjected, streaming, ...(running ? { running } : {}) }]) : null, [inheritedProjection, threadId, lines, childProjected, streaming, running]);
-  const composed = useMemo(() => inheritedProjection && childProjection ? {
-    visibleTurnItems: [...inheritedProjection.visibleTurnItems, ...childProjection.visibleTurnItems.map((row) => ({ ...row, position: row.position + inheritedProjection.visibleTurnItems.length }))],
-    addresses: new Map([...inheritedProjection.addresses, ...childProjection.addresses]),
-    runs: new Map([...inheritedProjection.runs, ...childProjection.runs]),
-    decorationKeys: new Map([...inheritedProjection.decorationKeys, ...childProjection.decorationKeys]),
-  } : null, [inheritedProjection, childProjection]);
-  const addressesRef = useRef<ReadonlyMap<string, HistoryAddress> | null>(null);
-  if (composed === null) addressesRef.current = null;
-  else if (addressesRef.current === null || !sameHistoryAddresses(addressesRef.current, composed.addresses)) addressesRef.current = composed.addresses;
-  const addresses = addressesRef.current;
-  useLayoutEffect(() => client && addresses ? installHistoryAddresses(client, threadId, addresses) : undefined, [client, threadId, addresses]);
-  const projected = useMemo(() => composed ? {
-    ...childProjected,
-    visibleTurnItems: composed.visibleTurnItems,
-    runs: childProjected.runs.map((run) => ({ ...run, runId: qualifyHistoryId(threadId, run.runId) })),
-    activeRunId: childProjected.activeRunId === null ? null : qualifyHistoryId(threadId, childProjected.activeRunId),
-    retryablePreparationRunIds: new Set([...childProjected.retryablePreparationRunIds].map((id) => qualifyHistoryId(threadId, id))),
-  } : childProjected, [childProjected, composed, threadId]);
-  const historyScreenCellImages = useMemo(() => {
-    if (!composed || !inherited) return screenCellImages;
-    const mapped = new Map<string, (typeof screenCellImages extends ReadonlyMap<string, infer T> ? T : never)>();
-    for (const source of [...inherited.segments, { threadId, lines }]) {
-      for (const [key, value] of screenCellImagesByToolItem(source.lines)) {
-        const id = composed.decorationKeys.get(qualifyHistoryId(source.threadId, key));
-        if (id) mapped.set(id, value);
-      }
-    }
-    return mapped;
-  }, [composed, inherited, screenCellImages, threadId, lines]);
-  const historyToolDecorations = useMemo(() => {
-    if (!composed || !inherited) return toolRowDecorations;
-    const mapped = new Map<string, (typeof toolRowDecorations extends ReadonlyMap<string, infer T> ? T : never)>();
-    for (const source of inherited.segments) {
-      for (const [key, value] of cachedToolRowDecorations(source.lines)) {
-        const id = composed.decorationKeys.get(qualifyHistoryId(source.threadId, key));
-        if (id) mapped.set(id, value);
-      }
-    }
-    for (const [key, value] of toolRowDecorations) {
-      const id = composed.decorationKeys.get(qualifyHistoryId(threadId, key));
-      if (id) mapped.set(id, value);
-    }
-    return mapped;
-  }, [composed, inherited, toolRowDecorations, threadId]);
+  const [historyProjection] = useState(createForkHistoryProjection);
+  const inheritedProjection = historyProjection.inheritedProjection(inherited?.segments, card?.forkedFrom != null);
+  const childProjection = historyProjection.childProjection(inheritedProjection !== null, threadId, lines, childProjected, streaming, running);
+  const composed = historyProjection.combine(inheritedProjection, childProjection);
+  useHistoryAddresses(client, threadId, composed);
+  const projected = historyProjection.project(childProjected, composed, threadId);
+  const historyScreenCellImages = historyProjection.images(composed, inherited, screenCellImages, threadId, lines);
+  const historyToolDecorations = historyProjection.decorations(composed, inherited, toolRowDecorations, threadId);
   for (const bad of projected.undecodable) {
     const key = `${threadId}:${bad.itemId}`;
     if (reportedUndecodable.has(key)) continue;
@@ -504,16 +452,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     () => deriveTurnDiffSummaries(projectedLines.visibleTurnItems, projectedLines.runs, cwd, hostCheckpoints.turns),
     [projectedLines.visibleTurnItems, projectedLines.runs, cwd, hostCheckpoints.turns],
   );
-  const timelineTurnDiffSummaries = toTimelineTurnDiffSummaries(turnDiffSummaries).map((summary) => {
-    if (!composed) return summary;
-    const runId = RunId.make(qualifyHistoryId(threadId, summary.runId));
-    const answer = childProjection?.visibleTurnItems.findLast((row) => row.item.type === "assistant_message" && row.item.runId === runId)?.item;
-    return {
-      ...summary,
-      runId,
-      assistantMessageId: summary.assistantMessageId === null ? null : answer?.type === "assistant_message" ? answer.messageId : MessageId.make(qualifyHistoryMessageId(threadId, summary.assistantMessageId, summary.runId)),
-    };
-  });
+  const timelineTurnDiffSummaries = qualifyForkDiffSummaries(toTimelineTurnDiffSummaries(turnDiffSummaries), composed, childProjection, threadId);
 
   const readyHostTurns = hostCheckpoints.turns.filter((t) => t.status === "ready");
   const availableRevertTurnCounts: ReadonlySet<number> | undefined = supportsConversationRollback
@@ -657,12 +596,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     : defaultForkEnabled
       ? handleDefaultForkFromRun
       : undefined;
-  const effectiveOnForkFromRun = forkHandler ? (input: { readonly sourceThreadId: ThreadId; readonly runId: RunId; readonly anchor?: { readonly x: number; readonly y: number } }) => {
-    if (!composed) return forkHandler(input);
-    const address = composed.runs.get(input.runId);
-    if (!address || address.sourceThreadId !== input.sourceThreadId) return Promise.reject(new Error("The source run is no longer available."));
-    return forkHandler({ ...input, sourceThreadId: ThreadId.make(address.sourceThreadId), runId: RunId.make(address.originalRunId) });
-  } : undefined;
+  const effectiveOnForkFromRun = forkHandler ? (input: { readonly sourceThreadId: ThreadId; readonly runId: RunId; readonly anchor?: { readonly x: number; readonly y: number } }) => resolveForkRun(composed, input, forkHandler) : undefined;
 
   // Wave B-2: Checkpoint Rollback handlers (timeline "Edit from here" + V2ItemInspector "Roll back").
   const applyMessageToComposer = (text: string) => {

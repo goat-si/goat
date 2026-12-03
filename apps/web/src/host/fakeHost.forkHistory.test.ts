@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import type { HostFrame, LogLine } from "./wire.ts";
+import type { ClientFrame, HostFrame, LogLine } from "./wire.ts";
 import { blankCard, FakeHost, item, line } from "./fakeHost.ts";
 import { demoWorld } from "./demoWorld.ts";
+import { HostClient } from "./client.ts";
+import { memoryStorage } from "./outbox.ts";
+import type { ConnectionState, Transport } from "./transport.ts";
 
 const at = "2026-12-03T00:00:00Z";
 const accepted = line(1, at, { type: "input.accepted", inputId: "i", from: { kind: "user" }, mode: "followup", text: "question", clientRequestId: "request" });
@@ -162,4 +165,67 @@ describe("FakeHost inherited history", () => {
     expect(caught.type === "thread_caught_up" && caught.inheritedHistory?.status).toBe("incomplete");
     oversized.fake.close();
   });
+});
+
+describe("fork client replay", () => {
+  class ScriptedTransport implements Transport {
+    state: ConnectionState = "connecting";
+    sent: ClientFrame[] = [];
+    private frameCbs = new Set<(f: HostFrame) => void>();
+    private stateCbs = new Set<(s: ConnectionState) => void>();
+    send(frame: ClientFrame) { this.sent.push(frame); }
+    onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
+    onState(cb: (s: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
+    open() { this.state = "open"; for (const cb of this.stateCbs) cb("open"); }
+    emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
+    close() { this.state = "closed"; for (const cb of this.stateCbs) cb("closed"); }
+  }
+  const finishedCard = () => {
+    const card = { ...demoWorld().threads["t-main"]!.card, latestRunOutcome: "completed" as const };
+    delete (card as { activeRunId?: unknown }).activeRunId;
+    return card;
+  };
+  const question = (seq: number) => ({ v: 1, seq, at: "2026-11-30T00:00:00Z", type: "input.accepted" as const, inputId: `i${seq}`, from: { kind: "user" as const }, mode: "followup" as const, text: "q", clientRequestId: `c${seq}` });
+  const done = (seq: number) => ({ v: 1, seq, at: "2026-11-30T00:00:00Z", type: "run.finished" as const, runId: `r${seq}`, outcome: "completed" as const });
+  const subscribes = (t: ScriptedTransport) => t.sent.filter((f): f is Extract<ClientFrame, { type: "subscribe_thread" }> => f.type === "subscribe_thread");
+
+  it("starts a cached fork fresh even when its replay rule matches", () => {
+    const transport = new ScriptedTransport();
+    const card = { ...finishedCard(), forkedFrom: { threadId: "parent", epoch: "e", seq: 4, runId: "r" } };
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: { load: () => ({ cards: { "t-main": card }, bots: {}, lines: { "t-main": [question(9), done(10)] }, replayRules: { "t-main": 1 } }), save: () => {} }, demo: null });
+    transport.open();
+    const stop = client.watchThread("t-main");
+    expect(subscribes(transport).at(-1)).toMatchObject({ after: null, includeInherited: true });
+    expect(client.getSnapshot().state.threads["t-main"]!.lines).toEqual([]);
+    stop();
+  });
+
+  it("reads trimmed child lines before an already loaded inherited cursor", () => {
+    const transport = new ScriptedTransport();
+    const card = { ...finishedCard(), forkedFrom: { threadId: "parent", epoch: "e", seq: 4, runId: "r" } };
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    transport.open();
+    const stop = client.watchThread("t-main");
+    const sub = subscribes(transport).at(-1)!;
+    const fold = { activeRunId: null, activeRunInputIds: [], activeRunReachedEngine: false, heldInputs: [], runningChildIds: [], lastRunOutcome: "completed" as const, counters: { inputs: 0, runs: 0, items: 0 }, queuedInputs: [], openRequests: [] };
+    transport.emit({ type: "thread_event", subId: sub.subId, threadId: "t-main", line: { v: 1, seq: 10, at: "2026-11-30T00:00:00Z", type: "checkpoint", card, fold } });
+    const cursor = { v: 1 as const, threadId: "t-main", epoch: card.epoch, lineageHash: "a".repeat(64), segment: 0, through: 4 };
+    transport.emit({ type: "thread_caught_up", subId: sub.subId, threadId: "t-main", cursor: { epoch: card.epoch, seq: 10 }, inheritedHistory: { status: "resolved", segments: [], nextCursor: cursor } });
+    client.readOlder("t-main");
+    const page = transport.sent.at(-1)!;
+    expect(page).toMatchObject({ type: "read_page", before: 10, includeInherited: true });
+    if (page.type !== "read_page") throw new Error("expected page request");
+    expect(page.inheritedCursor).toBeUndefined();
+    transport.emit({ type: "page", reqId: page.reqId, threadId: "t-main", lines: [question(5)], hasMore: true, inheritedHistory: { status: "pending", segments: [] } });
+    expect(client.getSnapshot().state.threads["t-main"]!.inherited?.nextCursor).toEqual(cursor);
+    client.readOlder("t-main");
+    const childPage = transport.sent.at(-1)!;
+    if (childPage.type !== "read_page") throw new Error("expected child page");
+    expect(childPage.inheritedCursor).toBeUndefined();
+    transport.emit({ type: "page", reqId: childPage.reqId, threadId: "t-main", lines: [question(1)], hasMore: false, inheritedHistory: { status: "resolved", segments: [], nextCursor: cursor } });
+    client.readOlder("t-main");
+    expect(transport.sent.at(-1)).toMatchObject({ type: "read_page", inheritedCursor: cursor });
+    stop();
+  });
+
 });
