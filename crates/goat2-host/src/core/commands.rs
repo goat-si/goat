@@ -1682,7 +1682,13 @@ async fn handle_merge_back_inner(
                     },
                 );
                 spawn_detached_start(
-                    host, key, args, frame, arrived, conn_id, conn_alive, answered,
+                    host,
+                    key,
+                    args,
+                    frame,
+                    arrived,
+                    (conn_id, conn_alive),
+                    answered,
                 );
                 (receiver, false)
             } else {
@@ -1707,7 +1713,13 @@ async fn handle_merge_back_inner(
                     },
                 );
                 spawn_detached_start(
-                    host, key, args, frame, arrived, conn_id, conn_alive, answered,
+                    host,
+                    key,
+                    args,
+                    frame,
+                    arrived,
+                    (conn_id, conn_alive),
+                    answered,
                 );
                 (receiver, false)
             }
@@ -2307,8 +2319,7 @@ fn spawn_detached_start(
     args: Value,
     frame: Command,
     arrived: tokio::time::Instant,
-    conn_id: u64,
-    conn_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
+    (conn_id, conn_alive): (u64, Option<Arc<std::sync::atomic::AtomicBool>>),
     answered: tokio::sync::watch::Sender<Option<CommandReply>>,
 ) {
     let owned_host = host.clone();
