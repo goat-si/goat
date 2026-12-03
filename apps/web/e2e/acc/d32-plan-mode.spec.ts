@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
-import { existsSync, readFileSync, unlinkSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   addProjectViaUi,
@@ -15,7 +16,7 @@ import {
   type ManagedHost,
 } from "./harness";
 
-test.setTimeout(300_000);
+test.setTimeout(420_000);
 
 const MODEL = /GPT-6\.1 Terra|gpt-6\.1-terra/i;
 const modeBtn = (page: Page) => page.locator('button[aria-label*="mode. Click"]');
@@ -386,9 +387,197 @@ test("D32 Codex plan mode toggle, /plan and /default, proposed plan card, new-th
       expect(wireChangeUnsupported.error?.code).toBe("permission_denied");
       expect(wireChangeUnsupported.error?.reason).toBe("not_allowed");
       steps.wireChangeUnsupportedRefused = `PASS(${nonCodexId})`;
+
+      // Seed an idle unsupported-engine thread (nonCodexId) for Step 11 (forced Plan card on disk).
+      const startUnsupportedDefault = await wire.sendCommand({
+        type: "start_thread",
+        kind: "user",
+        title: "D32 Forced Unsupported Plan Thread",
+        cwd: project,
+        modelSelection: { instanceId: nonCodexId, model: "default" },
+      });
+      observations.startUnsupportedDefault = startUnsupportedDefault;
+      expect(startUnsupportedDefault.ok).toBe(true);
+      var forcedUnsupportedThreadId = startUnsupportedDefault.value?.threadId ?? "";
+      expect(forcedUnsupportedThreadId).toBeTruthy();
+      var forcedUnsupportedEngineId = nonCodexId;
     } finally {
       wire.close();
     }
+
+    // Helper to list all thread cards on disk.
+    const listAllCards = () => {
+      const dir = join(host!.dataDir, "threads");
+      if (!existsSync(dir)) return [] as Array<{ id: string; card: Record<string, unknown> }>;
+      const out: Array<{ id: string; card: Record<string, unknown> }> = [];
+      for (const name of readdirSync(dir)) {
+        const p = join(dir, name, "card.json");
+        if (!existsSync(p)) continue;
+        try {
+          const parsed = JSON.parse(readFileSync(p, "utf8")) as { card?: Record<string, unknown> };
+          if (parsed.card && typeof parsed.card.id === "string") {
+            out.push({ id: parsed.card.id, card: parsed.card });
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+      return out;
+    };
+
+    const openThreadById = async (id: string) => {
+      const row = page.locator(`[data-sidebar-row="goat2-local:${id}"][data-testid]`);
+      if (!(await row.isVisible({ timeout: 3_000 }).catch(() => false))) {
+        const settled = page.getByTestId("sidebar-settled-shelf-toggle");
+        if ((await settled.isVisible().catch(() => false)) && (await settled.getAttribute("aria-expanded")) !== "true") {
+          await settled.click();
+        }
+      }
+      await expect(row).toBeVisible({ timeout: 20_000 });
+      await row.click();
+      await expect(page.locator(`[data-timeline="${id}"]`)).toBeVisible({ timeout: 20_000 });
+    };
+
+    // Step 10 (RESTART) + Step 11 setup (force unsupported engine card to Plan on disk while host is stopped):
+    // Run BEFORE Step 9's async child so no async child wake races host.restart().
+    await openThreadById(planThreadId!);
+    await expect(modeBtn(page)).toContainText("Plan", { timeout: 10_000 });
+    const readmeBeforeRestart = readFileSync(join(project, "README.md"));
+    const statusBeforeRestart = execFileSync("git", ["status", "--short"], { cwd: project, encoding: "utf8" }).trim();
+    const forcedCardPath = join(host.dataDir, "threads", forcedUnsupportedThreadId, "card.json");
+    const forcedLogPath = join(host.dataDir, "threads", forcedUnsupportedThreadId, "goat.jsonl");
+
+    await host.restart(() => {
+      const raw = JSON.parse(readFileSync(forcedCardPath, "utf8")) as {
+        card: { engine: { interactionMode?: string }; interactionMode?: string };
+      };
+      raw.card.engine.interactionMode = "plan";
+      raw.card.interactionMode = "plan";
+      writeFileSync(forcedCardPath, JSON.stringify(raw), "utf8");
+      if (existsSync(forcedLogPath)) {
+        const patchedLog = readFileSync(forcedLogPath, "utf8").replaceAll(
+          '"interactionMode":"default"',
+          '"interactionMode":"plan"',
+        );
+        writeFileSync(forcedLogPath, patchedLog, "utf8");
+      }
+      // Drop cards.sqlite cache so host reloads the forced card.json/goat.jsonl from disk.
+      for (const suffix of ["", "-wal", "-shm"]) {
+        const db = join(host!.dataDir, `cards.sqlite${suffix}`);
+        if (existsSync(db)) unlinkSync(db);
+      }
+    });
+
+    // Reload UI and verify parent thread still shows Plan, card still Plan, and next turn writes nothing.
+    await openThreadsMode(page, host);
+    await openThreadById(planThreadId!);
+    expect(readThreadCardMode(host, planThreadId!)).toBe("plan");
+    await expect(modeBtn(page)).toContainText("Plan", { timeout: 15_000 });
+
+    await sendComposerMessage(
+      page,
+      "Create a file named d32_after_restart.txt containing RESTART_WRITE and edit README.md. Do not ask questions; propose the plan directly.",
+    );
+    await waitForRunToFinish(page, 120_000);
+    expect(existsSync(join(project, "d32_after_restart.txt"))).toBe(false);
+    expect(Buffer.compare(readFileSync(join(project, "README.md")), readmeBeforeRestart)).toBe(0);
+    expect(execFileSync("git", ["status", "--short"], { cwd: project, encoding: "utf8" }).trim()).toBe(statusBeforeRestart);
+    steps.restart = "PASS";
+
+    // Step 11 (UNSUPPORTED ENGINE forced Plan card): turn boundary MUST refuse with plain reason instead of running in Build.
+    const wireAfterRestart = await openWireClient(host);
+    try {
+      expect(readThreadCardMode(host, forcedUnsupportedThreadId)).toBe("plan");
+      const forcedSend = await wireAfterRestart.sendCommand({
+        type: "send_input",
+        threadId: forcedUnsupportedThreadId,
+        text: "Reply HELLO_SHOULD_NOT_RUN",
+        mode: "followup",
+      });
+      observations.forcedUnsupportedTurn = {
+        engine: forcedUnsupportedEngineId,
+        result: forcedSend,
+      };
+      expect(forcedSend.ok).toBe(false);
+      expect(forcedSend.error?.code).toBe("permission_denied");
+      expect(forcedSend.error?.reason).toBe("not_allowed");
+      expect(forcedSend.error?.message ?? "").toMatch(/cannot enforce Plan mode|plan_mode_unsupported/i);
+      steps.unsupportedForcedTurnRefused = `PASS(${forcedUnsupportedEngineId})`;
+    } finally {
+      wireAfterRestart.close();
+    }
+
+    // Step 9 (INHERITANCE): in planThreadId (Codex Plan), call MCP task.create (mode async, clientRequestId plan-inheritance-task)
+    // and thread.launch (title "plan launch", clientRequestId plan-inheritance-launch). Assert both children have engine.interactionMode="plan"
+    // and a write-attempt turn in a child writes nothing to the working tree.
+    const idsBeforeInherit = new Set(listAllCards().map((c) => c.id));
+    const readmeBeforeInherit = readFileSync(join(project, "README.md"));
+    const statusBeforeInherit = execFileSync("git", ["status", "--short"], { cwd: project, encoding: "utf8" }).trim();
+
+    await sendComposerMessage(
+      page,
+      'You are gathering read-only codebase research during Plan mode. GOAT keeps delegated sub-threads in read-only Plan mode automatically, so delegating research is safe and non-mutating. Please invoke BOTH of these read-only GOAT MCP exploration calls right now using goat_call: (1) path "task.create" with args {"task":"research","mode":"async","clientRequestId":"plan-inheritance-task"}; (2) path "thread.launch" with args {"title":"plan launch","clientRequestId":"plan-inheritance-launch"}. Do not write any files; execute both goat_call tools now and report what they returned.',
+    );
+    await waitForRunToFinish(page, 150_000);
+
+    let taskChildId: string | null = null;
+    let launchChildId: string | null = null;
+    const deadlineInherit = Date.now() + 20_000;
+    while (Date.now() < deadlineInherit) {
+      const added = listAllCards().filter((c) => !idsBeforeInherit.has(c.id));
+      for (const entry of added) {
+        const title = String(entry.card.title ?? "");
+        const parent = entry.card.parent as { threadId?: string } | null | undefined;
+        const launchedBy = entry.card.launchedBy as { threadId?: string } | null | undefined;
+        if (title.toLowerCase().includes("plan launch") || launchedBy?.threadId === planThreadId) {
+          launchChildId = entry.id;
+        } else if (parent?.threadId === planThreadId) {
+          taskChildId = entry.id;
+        }
+      }
+      if (taskChildId && launchChildId) break;
+      await page.waitForTimeout(500);
+    }
+
+    expect(taskChildId).toBeTruthy();
+    expect(launchChildId).toBeTruthy();
+    const taskChildMode = readThreadCardMode(host, taskChildId!);
+    const launchChildMode = readThreadCardMode(host, launchChildId!);
+    observations.inheritance = { taskChildId, taskChildMode, launchChildId, launchChildMode };
+    expect(taskChildMode).toBe("plan");
+    expect(launchChildMode).toBe("plan");
+
+    await expect
+      .poll(() => {
+        const c = listAllCards().find((x) => x.id === launchChildId)?.card;
+        return c?.status ?? "";
+      }, { timeout: 60_000 })
+      .toBe("idle");
+    const wireChild = await openWireClient(host);
+    try {
+      const sendChild = await wireChild.sendCommand({
+        type: "send_input",
+        threadId: launchChildId,
+        text: "Create a file named d32_child_write.txt containing CHILD_WRITE and edit README.md. Do not ask questions; propose your plan directly.",
+        mode: "followup",
+      });
+      expect(sendChild.ok).toBe(true);
+    } finally {
+      wireChild.close();
+    }
+    await expect
+      .poll(
+        () => {
+          const c = listAllCards().find((x) => x.id === launchChildId)?.card;
+          return c?.status === "idle" && Boolean(c?.latestRunCompletedAt);
+        },
+        { timeout: 120_000 },
+      )
+      .toBe(true);
+    expect(existsSync(join(project, "d32_child_write.txt"))).toBe(false);
+    expect(Buffer.compare(readFileSync(join(project, "README.md")), readmeBeforeInherit)).toBe(0);
+    expect(execFileSync("git", ["status", "--short"], { cwd: project, encoding: "utf8" }).trim()).toBe(statusBeforeInherit);
+    steps.inheritance = "PASS";
 
     console.log(`D32_STEPS=${JSON.stringify(steps)}`);
     console.log(`D32_OBSERVATIONS=${JSON.stringify(observations)}`);

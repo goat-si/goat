@@ -33,7 +33,7 @@ export interface ManagedHost {
   ready: HostReady;
   readonly stderrLines: string[];
   appUrl(extraParams?: Record<string, string>): string;
-  restart(): Promise<HostReady>;
+  restart(beforeStart?: () => void): Promise<HostReady>;
   stop(): Promise<void>;
   readHostLogTail(maxLines?: number): string;
 }
@@ -201,9 +201,10 @@ export async function startRealHost(
       const qs = new URLSearchParams({ host: host.wsUrl, token: host.token, ...extraParams });
       return `/?${qs.toString()}`;
     },
-    async restart() {
+    async restart(beforeStart?: () => void) {
       killProcessTree(proc, "SIGTERM");
       await waitForExit(proc, 8_000);
+      beforeStart?.();
       const restarted = await spawnHostProcess(dataDir, port, token, stderrLines, options?.extraEnv);
       proc = restarted.proc;
       ready = restarted.ready;
