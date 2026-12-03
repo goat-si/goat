@@ -163,6 +163,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     await pickSkills(page);
     const cwds = readFileSync(cwdFile, "utf8").trim().split("\n").map(line => JSON.parse(line) as string);
     expect(cwds).toContain(botCwd);
+    expect(cwds).not.toContain(repo);
     expect(cwds.some(cwd => cwd !== repo && cwd !== botCwd && cwd.includes("worktrees"))).toBe(true);
   } finally {
     await stopHost(host, pidFile);
