@@ -3,7 +3,12 @@
 // views watch, renewed only on reconnect. subscribe_phones is sent only while host_status says the host serves phones,
 // so a host without them never sees it and the pairing controls stay Planned.
 import type { HostFrame, PhoneCapacity, PhonePairingOutcome, PhoneRow } from "@goat2/contracts-rs";
+import type { HostStatus, HostStatusEvent } from "./hostStatus.ts";
 import type { ClientFrame, CommandResult } from "./wire.ts";
+
+type HostStatusSource = {
+  watch(cb: (status: HostStatus | null, event: HostStatusEvent) => void): () => void;
+};
 
 /** How a pairing shown to the person ended (accepted needs no line: the phone joins the list). */
 export const PAIRING_OUTCOME: Readonly<Record<string, string>> = {
@@ -62,21 +67,41 @@ export class PhonesFeedController {
 
   private readonly send: (frame: ClientFrame) => void;
   private readonly nextSubId: (prefix: string) => string;
-  constructor(send: (frame: ClientFrame) => void, nextSubId: (prefix: string) => string) {
+  private readonly statusFeed: HostStatusSource | null;
+  private stopStatusFeed: (() => void) | null = null;
+  constructor(
+    send: (frame: ClientFrame) => void,
+    nextSubId: (prefix: string) => string,
+    statusFeed: HostStatusSource | null = null,
+  ) {
     this.send = send;
     this.nextSubId = nextSubId;
+    this.statusFeed = statusFeed;
   }
 
   watch(cb: (feed: PhonesFeed) => void): () => void {
+    const first = this.watchers.size === 0;
+    if (first && this.statusFeed !== null) {
+      // Attach before adding `cb` so synchronous replay updates `this.feed` once before `cb(this.feed)` runs.
+      this.stopStatusFeed = this.statusFeed.watch((status, event) => {
+        if (status !== null) this.onCapacity(status.phones ?? null);
+        else if (event === "error") this.onCapacity(null);
+      });
+    }
     this.watchers.add(cb);
-    if (this.watchers.size === 1 && this.open) this.subscribeStatus();
+    if (first && this.statusFeed === null && this.open) this.subscribeStatus();
     cb(this.feed);
     return () => {
       this.watchers.delete(cb);
       if (this.watchers.size > 0) return;
-      if (this.open) {
-        if (this.statusSubId) this.send({ type: "unsubscribe", subId: this.statusSubId });
-        if (this.phonesSubId) this.send({ type: "unsubscribe", subId: this.phonesSubId });
+      if (this.statusFeed !== null) {
+        this.stopStatusFeed?.();
+        this.stopStatusFeed = null;
+      } else if (this.open && this.statusSubId) {
+        this.send({ type: "unsubscribe", subId: this.statusSubId });
+      }
+      if (this.open && this.phonesSubId) {
+        this.send({ type: "unsubscribe", subId: this.phonesSubId });
       }
       this.statusSubId = null;
       this.phonesSubId = null;
@@ -91,7 +116,7 @@ export class PhonesFeedController {
     this.phonesSubId = null;
     // The host replays every waiting pairing on subscribe: drop ours so a reconnect neither loses nor doubles one.
     if (this.feed.pairings.length > 0) this.publish({ ...this.feed, pairings: [] });
-    if (this.watchers.size > 0) this.subscribeStatus();
+    if (this.watchers.size > 0 && this.statusFeed === null) this.subscribeStatus();
   }
 
   onClosed() {

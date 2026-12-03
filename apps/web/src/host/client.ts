@@ -363,7 +363,7 @@ export class HostClient {
   private usagePending = new Map<string, { resolve: (snapshot: UsageLedgerSnapshot | null) => void; timer: ReturnType<typeof setTimeout> }>();
   private readonly hostStatusFeed = new HostStatusFeed((frame) => this.send(frame), () => "host-status-" + (++this.subCounter));
   private workspaceFilesThreadScope = false;
-  private readonly hostCapability = new HostCapabilityFeed((frame) => this.send(frame), () => `host-status-${++this.subCounter}`);
+  private readonly hostCapability = new HostCapabilityFeed(this.hostStatusFeed);
   /** In-flight forward-compatible read reqIds settled immediately if an older host replies with unscoped `bad_frame`. */
   private readonly forwardReadReqIds = new Set<string>();
   /** In-flight appearance read/update reqIds isolated so an unsupported appearance `bad_frame` never fails concurrent skill/app reads. */
@@ -373,7 +373,7 @@ export class HostClient {
   private readonly pullRequestWatches = new Set<PullRequestWatch>();
   private readonly pullRequestSubs = new Map<string, PullRequestWatch>();
   /** Paired phones (lane R-E, phones.ts): subscribed only while host_status says the host serves phones. */
-  private readonly phonesFeed = new PhonesFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`);
+  private readonly phonesFeed = new PhonesFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed);
   /** Live memory status feed (MS-H subscribe_memory -> memory_status). */
   private readonly memoryFeed = new MemoryStatusFeedController((frame) => this.send(frame), () => `memory-${++this.subCounter}`);
   /** Per-machine `open_machine` status & error tracking, keyed by `machine.nodeId`. */
@@ -702,7 +702,6 @@ export class HostClient {
       if (this.usageWatchers > 0) this.subscribeUsage();
       this.phonesFeed.onOpen();
       this.memoryFeed.onOpen();
-      this.hostCapability.onOpen();
       this.hostStatusFeed.onOpen();
       this.machineInterest.onOpen();
       if (this.settingsWatchers.size > 0) this.subscribeSettings();
@@ -721,7 +720,6 @@ export class HostClient {
       this.usagePending.clear();
       this.phonesFeed.onClosed();
       this.memoryFeed.onClosed();
-      this.hostCapability.onClosed();
       this.hostStatusFeed.onClosed();
       this.machineInterest.onClosed();
       this.resetMachineOpenStates();
@@ -1115,7 +1113,6 @@ export class HostClient {
     if (frame.type === "thread_reset" && this.snapshot.state.threads[frame.threadId]?.subId === frame.subId) {
       this.clearThreadAgentCursorsInternal(frame.threadId);
     }
-    if (this.hostCapability.onFrame(frame)) return;
     if (this.hostStatusFeed.onFrame(frame)) return;
     if (this.phonesFeed.onFrame(frame)) return;
     if (this.memoryFeed.onFrame(frame)) return;
