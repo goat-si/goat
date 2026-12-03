@@ -3899,6 +3899,17 @@ impl McpHost for Host {
             )
             .await;
         }
+        // Probe outside the run fence; resolve and validate the selection again inside it.
+        if let Some(parent) = self.inner.store.card(&caller.thread_id)
+            && let Ok(mode) = crate::core::child_interaction_mode(
+                self.is_thread_in_plan_mode(&parent.id),
+                args.interaction_mode,
+                "Child task",
+            )
+            && let Ok(selection) = child_selection(self, &parent, &args)
+        {
+            let _ = crate::core::check_child_plan_support(self, &selection, &mode).await;
+        }
         let fenced = match self.fence(caller).await {
             Ok(guard) => guard,
             Err(e) => return *e,
@@ -4077,7 +4088,7 @@ impl McpHost for Host {
             );
         }
         if let Err(error) =
-            crate::core::check_child_plan_support(self, &selection, &child_interaction_mode).await
+            crate::core::check_child_plan_support_now(self, &selection, &child_interaction_mode)
         {
             return *error;
         }
@@ -6862,7 +6873,7 @@ impl McpHost for Host {
 
     async fn queued_run_start(&self, caller: &Caller, args: QueuedRunStartArgs) -> SurfaceResult {
         match self.own_child(caller, &args.thread_id) {
-            Ok(_) => (),
+            Ok(_) => self.probe_queued_start_plan(&args.thread_id).await,
             Err(e) => return *e,
         }
         let _fenced = match self.fence(caller).await {
@@ -6873,7 +6884,10 @@ impl McpHost for Host {
             Ok(c) => c,
             Err(e) => return *e,
         };
-        match self.start_queued_input(&card.id, &args.queued_run_id).await {
+        match self
+            .start_queued_input_after_probe(&card.id, &args.queued_run_id)
+            .await
+        {
             Ok(started) => SurfaceResult::ok(json!({
                 "accepted": true,
                 "threadId": card.id,
@@ -11165,6 +11179,166 @@ mod mcp3b_contract_tests {
 
     fn make_host() -> (tempfile::TempDir, Host, ThreadId, Caller) {
         make_host_with_faults(goat2_thread_store::Faults::default())
+    }
+
+    #[tokio::test]
+    async fn mcp_plan_probe_does_not_block_stop_or_other_command() {
+        use crate::api::WsHost;
+        use std::time::Duration;
+
+        for path in ["thread.start", "task.create", "thread.launch"] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+            let fake = FakeEngine::new(FakeScript {
+                auto_finish: false,
+                ..FakeScript::default()
+            });
+            fake.set_supports_plan_mode(true);
+            fake.set_probe(Ok(serde_json::from_value(json!({"installed":true,"version":"1","status":"ready","auth":{"status":"authenticated"},"models":[],"checkedAt":"2026-12-02T00:00:00Z"})).unwrap()));
+            let mut opts = HostOptions::new(
+                dir.path().to_path_buf(),
+                1,
+                "token".into(),
+                dir.path().display().to_string(),
+            );
+            opts.plan_mode_enabled = true;
+            let host = Host::open(
+                opts,
+                store,
+                Arc::new(fake.clone()),
+                StallRecorder::open(dir.path()).unwrap(),
+            )
+            .unwrap();
+            host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+            host.start(&[]).await.unwrap();
+            let card = create_thread(
+                &host,
+                None,
+                NewThread {
+                    project_id: None,
+                    kind: ThreadKind::User,
+                    side_chat_of: None,
+                    title: "caller".into(),
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    engine: EngineConfig {
+                        interaction_mode: None,
+                        provider_instance_id: "codex".into(),
+                        model_selection: ModelSelection {
+                            instance_id: "codex".into(),
+                            model: "m".into(),
+                            options: None,
+                        },
+                        runtime_mode: RuntimeMode::Auto,
+                        cwd: dir.path().display().to_string(),
+                    },
+                },
+            )
+            .unwrap();
+            let send = json!({"type":"send_input","reqId":"r","clientRequestId":"start","threadId":card.id,"text":"start","mode":"followup"});
+            host.command(serde_json::from_value(send).unwrap())
+                .await
+                .unwrap();
+            let run_id = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    if let Some(run) = host.runtime_of(&card.id).and_then(|rt| rt.active_run) {
+                        break run;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("caller run started");
+            let generation = host.runtime_of(&card.id).unwrap().process_generation;
+            let caller = Caller {
+                thread_id: card.id.clone(),
+                run_id,
+                kind: ThreadKind::User,
+                process_generation: generation,
+            };
+            let hold = fake.hold_probes();
+            let h = host.clone();
+            let p = path.to_owned();
+            let launch = tokio::spawn(async move {
+                match p.as_str() {
+                    "thread.start" => {
+                        h.thread_start(
+                            &caller,
+                            serde_json::from_value(
+                                json!({"task":"child","interactionMode":"plan"}),
+                            )
+                            .unwrap(),
+                        )
+                        .await
+                    }
+                    "task.create" => {
+                        h.task_create(
+                            &caller,
+                            serde_json::from_value(
+                                json!({"task":"child","interactionMode":"plan"}),
+                            )
+                            .unwrap(),
+                        )
+                        .await
+                    }
+                    _ => {
+                        h.thread_launch(
+                            &caller,
+                            serde_json::from_value(
+                                json!({"title":"child","interactionMode":"plan"}),
+                            )
+                            .unwrap(),
+                        )
+                        .await
+                    }
+                }
+            });
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while fake.probes() == 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("probe started");
+            let stop = json!({"type":"stop_thread","reqId":"r","clientRequestId":"stop","threadId":card.id});
+            tokio::time::timeout(
+                Duration::from_secs(3),
+                host.command(serde_json::from_value(stop).unwrap()),
+            )
+            .await
+            .expect("Stop must pass the held probe")
+            .unwrap();
+            let other = json!({"type":"start_thread","reqId":"r","clientRequestId":"other","kind":"user","modelSelection":{"instanceId":"codex","model":"m"}});
+            tokio::time::timeout(
+                Duration::from_secs(3),
+                host.command(serde_json::from_value(other).unwrap()),
+            )
+            .await
+            .expect("unrelated command must pass the held probe")
+            .unwrap();
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while host
+                    .runtime_of(&card.id)
+                    .and_then(|rt| rt.active_run)
+                    .is_some()
+                {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("stopped run ended");
+            hold.release();
+            let result = tokio::time::timeout(Duration::from_secs(10), launch)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                matches!(result, SurfaceResult::Error { .. }),
+                "stopped caller must not create a child: {path}: {result:?}"
+            );
+            host.shutdown().await;
+        }
     }
 
     fn make_host_with_faults(

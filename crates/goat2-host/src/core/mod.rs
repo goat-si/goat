@@ -156,7 +156,7 @@ pub(crate) async fn check_child_plan_support(
     mode: &goat2_contracts::ProviderInteractionMode,
 ) -> Result<(), Box<crate::api::SurfaceResult>> {
     if matches!(mode, goat2_contracts::ProviderInteractionMode::Plan) {
-        let support = host
+        let _ = host
             .inner
             .providers
             .instance_plan_mode(
@@ -165,6 +165,20 @@ pub(crate) async fn check_child_plan_support(
                 host.inner.opts.plan_mode_enabled,
             )
             .await;
+    }
+    check_child_plan_support_now(host, selection, mode)
+}
+
+pub(crate) fn check_child_plan_support_now(
+    host: &Host,
+    selection: &goat2_contracts::ModelSelection,
+    mode: &goat2_contracts::ProviderInteractionMode,
+) -> Result<(), Box<crate::api::SurfaceResult>> {
+    if matches!(mode, goat2_contracts::ProviderInteractionMode::Plan) {
+        let support = host
+            .inner
+            .providers
+            .instance_plan_mode_now(&selection.instance_id, host.inner.opts.plan_mode_enabled);
         if !support.supported {
             return Err(Box::new(crate::api::SurfaceResult::err(
                 crate::api::ErrorCode::PermissionDenied,
@@ -4367,6 +4381,34 @@ impl Host {
     /// (stale selection), `resend_held`, and the terminal UI's refusal. Authority is the
     /// caller's surface's (MCP: the caller's own child).
     pub async fn start_queued_input(
+        &self,
+        thread_id: &ThreadId,
+        input_id: &goat2_contracts::InputId,
+    ) -> Result<QueuedStart, actor::Refusal> {
+        self.probe_queued_start_plan(thread_id).await;
+        self.start_queued_input_after_probe(thread_id, input_id)
+            .await
+    }
+
+    /// Probe without holding the command lock, caller's run fence, or the target actor.
+    /// Admission always checks the current card and provider state again in the actor.
+    async fn probe_queued_start_plan(&self, thread_id: &ThreadId) {
+        if let Some(card) = self.inner.store.card(thread_id)
+            && actor::effective_card_plan(self, &card)
+        {
+            let _ = self
+                .inner
+                .providers
+                .instance_plan_mode(
+                    self,
+                    &card.engine.provider_instance_id,
+                    self.inner.opts.plan_mode_enabled,
+                )
+                .await;
+        }
+    }
+
+    async fn start_queued_input_after_probe(
         &self,
         thread_id: &ThreadId,
         input_id: &goat2_contracts::InputId,

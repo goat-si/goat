@@ -2027,6 +2027,10 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         .await;
     }
 
+    let selection =
+        forwarded_model_selection.unwrap_or_else(|| caller_card.engine.model_selection.clone());
+    let _ = crate::core::check_child_plan_support(host, &selection, &child_interaction_mode).await;
+
     // Local thread.launch: hold fence only for local creation/start (never across network I/O).
     let _fenced = match fence_caller(host, caller).await {
         Ok(g) => g,
@@ -2041,7 +2045,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         );
     };
     if host.is_thread_in_plan_mode(&caller.thread_id) != caller_is_plan
-        || current_caller.engine.runtime_mode != caller_card.engine.runtime_mode
+        || current_caller.engine != caller_card.engine
     {
         return SurfaceResult::err(
             ErrorCode::PermissionDenied,
@@ -2089,10 +2093,8 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             }
         },
     };
-    let selection =
-        forwarded_model_selection.unwrap_or_else(|| caller_card.engine.model_selection.clone());
     if let Err(error) =
-        crate::core::check_child_plan_support(host, &selection, &child_interaction_mode).await
+        crate::core::check_child_plan_support_now(host, &selection, &child_interaction_mode)
     {
         return *error;
     }

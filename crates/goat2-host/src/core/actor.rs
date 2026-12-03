@@ -57,7 +57,7 @@ fn is_trusted_context_input(q: &QueuedInput) -> bool {
         || matches!(q.created_by, Some(goat2_contracts::Actor::Agent))
 }
 
-fn effective_card_plan(host: &Host, card: &ThreadCard) -> bool {
+pub(super) fn effective_card_plan(host: &Host, card: &ThreadCard) -> bool {
     crate::core::is_plan_mode_card(card)
         || (card.engine.interaction_mode.is_none()
             && host
@@ -8582,7 +8582,7 @@ mod fork_guard_tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    fn queued_plan_fixture() -> (tempfile::TempDir, Host, FakeEngine, ThreadId) {
+    fn queued_plan_fixture(starts_run: bool) -> (tempfile::TempDir, Host, FakeEngine, ThreadId) {
         let dir = tempfile::tempdir().unwrap();
         let (store, _) = LaneAStore::open(dir.path()).unwrap();
         let id = ThreadId::new("probe-pending-plan");
@@ -8633,7 +8633,7 @@ mod fork_guard_tests {
                     kind: None,
                     source: None,
                     request_hash: None,
-                    starts_run: true,
+                    starts_run,
                 })],
             )
             .unwrap();
@@ -8668,8 +8668,67 @@ mod fork_guard_tests {
     }
 
     #[tokio::test]
+    async fn queued_start_probes_unknown_plan_support_before_admission() {
+        for supported in [true, false] {
+            let (_dir, host, fake, id) = queued_plan_fixture(false);
+            fake.set_supports_plan_mode(supported);
+            host.set_queue_held(&id, true);
+            host.start(&[]).await.unwrap();
+            let result = host.start_queued_input(&id, &InputId::new("pending")).await;
+            assert!(fake.probes() > 0, "unknown support must be probed");
+            if supported {
+                assert!(result.is_ok(), "supported Plan was refused: {result:?}");
+            } else {
+                let refusal = result.unwrap_err();
+                assert_eq!(refusal.code, Reason::NotAllowed);
+                assert!(refusal.message.contains("plan_mode_unsupported"));
+                assert!(!fake.calls().iter().any(|c| matches!(c, crate::engine::fake::FakeCall::Turn { thread_id, .. } if thread_id == &id)));
+            }
+            host.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn queued_start_rechecks_cancel_after_probe_without_blocking_actor() {
+        let (_dir, host, fake, id) = queued_plan_fixture(false);
+        host.set_queue_held(&id, true);
+        host.start(&[]).await.unwrap();
+        let stop = serde_json::json!({"type":"stop_thread","reqId":"r","clientRequestId":"stop","threadId":id});
+        host.command(serde_json::from_value(stop).unwrap())
+            .await
+            .unwrap();
+        let hold = fake.hold_probes();
+        let pending_host = host.clone();
+        let pending_id = id.clone();
+        let start = tokio::spawn(async move {
+            pending_host
+                .start_queued_input(&pending_id, &InputId::new("pending"))
+                .await
+        });
+        wait_for_probe(&fake).await;
+        let cancel = serde_json::json!({"type":"cancel_queued","reqId":"r","clientRequestId":"cancel","threadId":id,"inputId":"pending"});
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            host.command(serde_json::from_value(cancel).unwrap()),
+        )
+        .await
+        .expect("cancel progresses while probe is held")
+        .unwrap();
+        hold.release();
+        let refusal = tokio::time::timeout(Duration::from_secs(10), start)
+            .await
+            .expect("start completes")
+            .unwrap()
+            .unwrap_err();
+        // An empty queue no longer retains its persisted Stop hold.
+        assert_eq!(refusal.code, Reason::ThreadRunning);
+        assert!(!fake.calls().iter().any(|c| matches!(c, crate::engine::fake::FakeCall::Turn { thread_id, .. } if thread_id == &id)));
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn held_plan_probe_leaves_actor_and_command_lock_available() {
-        let (_dir, host, fake, id) = queued_plan_fixture();
+        let (_dir, host, fake, id) = queued_plan_fixture(true);
         let hold = fake.hold_probes();
         host.start(&[]).await.unwrap();
         wait_for_probe(&fake).await;
@@ -8695,7 +8754,7 @@ mod fork_guard_tests {
 
     #[tokio::test]
     async fn plan_probe_revalidates_thread_configuration_before_start() {
-        let (_dir, host, fake, id) = queued_plan_fixture();
+        let (_dir, host, fake, id) = queued_plan_fixture(true);
         let hold = fake.hold_probes();
         host.start(&[]).await.unwrap();
         wait_for_probe(&fake).await;
