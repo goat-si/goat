@@ -8058,7 +8058,8 @@ async fn a_start_requested_after_shutdown_began_never_launches_an_engine() {
         .filter(|c| matches!(c, FakeCall::Start { .. }))
         .collect();
     assert_eq!(
-        starts.len(), starts_before,
+        starts.len(),
+        starts_before,
         "no engine started after shutdown began: {starts:?}"
     );
 }
