@@ -271,7 +271,7 @@ function LocalGitActionsControl({
             setPrLoadingState({ scope: currentScope, loading: false });
             return;
           }
-          const prKey = `${currentScope}\u0000${next.refName}\u0000${next.hasUpstream ? "1" : "0"}\u0000${reloadTick}\u0000${version}`;
+          const prKey = `${currentScope}\u0000${next.refName}\u0000${next.hasUpstream ? "1" : "0"}\u0000${reloadTick}\u0000${version}\u0000${workspaceMutationRevision}\u0000${workspaceMutationId ?? ""}`;
           if (prCheckedKeyRef.current === prKey) {
             setPrLoadingState({ scope: currentScope, loading: false });
             return;

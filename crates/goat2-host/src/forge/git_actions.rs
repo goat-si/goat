@@ -533,9 +533,25 @@ async fn resolve_primary_remote(git: &Git, cwd: &Path) -> Result<Option<String>,
     Ok(remotes.into_iter().next())
 }
 
-/// Maximum number of tracked paths passed as literal pathspecs to `git diff-index`.
-/// Above this threshold we fall back to an unscoped `diff-index HEAD --` to avoid `ARG_MAX` limits.
+/// Maximum number of tracked paths and total argument bytes passed as literal pathspecs to
+/// `git diff-index`. Above either threshold we fall back to an unscoped `diff-index HEAD --` to
+/// stay well within OS `ARG_MAX` and Windows `CreateProcess` (32,767-char) command-line limits.
 const MAX_SCOPED_DIFF_INDEX_PATHS: usize = 256;
+const MAX_SCOPED_DIFF_INDEX_BYTES: usize = 16 * 1024;
+
+pub(crate) fn should_scope_diff_index(paths: &BTreeSet<String>) -> bool {
+    if paths.is_empty() || paths.len() > MAX_SCOPED_DIFF_INDEX_PATHS {
+        return false;
+    }
+    let mut total_bytes: usize = 0;
+    for path in paths {
+        total_bytes = total_bytes.saturating_add(path.len()).saturating_add(3);
+        if total_bytes > MAX_SCOPED_DIFF_INDEX_BYTES {
+            return false;
+        }
+    }
+    true
+}
 
 /// Read local Git status (v1 `GitVcsDriverCore.statusDetails`, `:2040-2235`).
 pub async fn read_git_status(git: &Git, cwd: &Path) -> Result<GitStatusResult, GitActionError> {
@@ -685,7 +701,7 @@ pub async fn read_git_status(git: &Git, cwd: &Path) -> Result<GitStatusResult, G
     // repositories with stale stat caches never re-hash unchanged files twice.
     let mut numstat = BTreeMap::new();
     if !tracked_paths.is_empty() {
-        let diff_out = if tracked_paths.len() <= MAX_SCOPED_DIFF_INDEX_PATHS
+        let diff_out = if should_scope_diff_index(&tracked_paths)
             && let Some(root) = root_path.as_deref()
         {
             let mut args: Vec<&str> = Vec::with_capacity(7 + tracked_paths.len());

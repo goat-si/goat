@@ -3142,3 +3142,24 @@ async fn read_git_status_handles_clean_tree_untracked_dirs_and_scoped_numstat_fr
     assert_eq!(glob_entry.insertions, 2);
     assert_eq!(glob_entry.deletions, 1);
 }
+
+#[test]
+fn should_scope_diff_index_enforces_both_path_count_and_windows_byte_budget() {
+    use super::git_actions::should_scope_diff_index;
+    use std::collections::BTreeSet;
+
+    assert!(!should_scope_diff_index(&BTreeSet::new()));
+
+    let small: BTreeSet<String> = (0..10).map(|i| format!("src/file_{i}.rs")).collect();
+    assert!(should_scope_diff_index(&small));
+
+    // Fewer than 256 paths, but long paths exceeding the 16 KiB command-line byte budget.
+    let long_paths: BTreeSet<String> = (0..100)
+        .map(|i| format!("{}/file_{i:03}.rs", "a".repeat(180)))
+        .collect();
+    assert!(!should_scope_diff_index(&long_paths));
+
+    // Short paths exceeding the 256-path count cap.
+    let too_many: BTreeSet<String> = (0..257).map(|i| format!("f{i}")).collect();
+    assert!(!should_scope_diff_index(&too_many));
+}

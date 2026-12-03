@@ -13,7 +13,7 @@ import {
   WORKSPACE_MUTATION_DEBOUNCE_MS,
   writeWorkspaceFile,
 } from "../files/hostFiles.ts";
-import { installForgePort, type ForgePort } from "./forgePort.ts";
+import { installForgePort, notifyWorkspaceMutation, type ForgePort } from "./forgePort.ts";
 import { GIT_STATUS_RETRY_DELAYS_MS, V1GitActionsControl } from "./V1GitActionsControl.tsx";
 import { __resetNewThreadDraftForTests, setNewThreadWorkspace } from "../newThreadDraft.ts";
 
@@ -308,14 +308,14 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     expect(prCalls).toBe(1);
     expect(container.querySelector("[data-changes-action]")?.textContent).toContain("+10");
 
-    // 1. workspaceMutationId bump refreshes local git_status without re-running PR lookup on unchanged branch
+    // 1. workspaceMutationId bump refreshes local git_status and re-checks PR lookup (host-cached 60s)
     insertions = 25;
     await act(async () => {
       root.render(renderWithMutation("2:run-1"));
     });
     await flush();
     expect(localCalls).toBe(2);
-    expect(prCalls).toBe(1);
+    expect(prCalls).toBe(2);
     expect(container.querySelector("[data-changes-action]")?.textContent).toContain("+25");
 
     // 2. writeWorkspaceFile success refreshes local git_status
@@ -342,7 +342,7 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     });
     await flush();
     expect(localCalls).toBe(3);
-    expect(prCalls).toBe(1);
+    expect(prCalls).toBe(3);
     expect(container.querySelector("[data-changes-action]")?.textContent).toContain("+42");
 
     // 3. debounced workspace_changed refreshes local git_status once for a burst
@@ -358,7 +358,7 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     }
     await flush();
     expect(localCalls).toBe(4);
-    expect(prCalls).toBe(1);
+    expect(prCalls).toBe(4);
     expect(container.querySelector("[data-changes-action]")?.textContent).toContain("+77");
   });
 
@@ -767,6 +767,111 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(container.querySelector("[data-changes-action]")?.textContent).toContain("+7");
     expect(container.querySelector("[data-changes-action]")?.textContent).toContain("-1");
+    client.close();
+  });
+
+  it("starts a fresh git_status flight and re-checks PR state after a workspace mutation", async () => {
+    const sent: ClientFrame[] = [];
+    let frameCb: ((frame: HostFrame) => void) | null = null;
+    let stateCb: ((state: ConnectionState) => void) | null = null;
+    const transport: Transport = {
+      state: "closed",
+      send(frame) {
+        sent.push(frame);
+      },
+      onFrame(cb) {
+        frameCb = cb;
+        return () => {
+          frameCb = null;
+        };
+      },
+      onState(cb) {
+        stateCb = cb;
+        return () => {
+          stateCb = null;
+        };
+      },
+      close() {},
+    };
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    stateCb?.("open");
+
+    await act(async () => {
+      root.render(
+        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+          <V1Boundary>
+            <V1GitActionsControl
+              threadId="t-mut-fresh"
+              gitCwd="/mut-burst-repo"
+              displayMode="panel"
+            />
+          </V1Boundary>
+        </HostProvider>,
+      );
+    });
+    for (const sub of sent.filter((frame) => frame.type === "subscribe_host_status")) {
+      if (sub.type === "subscribe_host_status") {
+        await act(async () => {
+          frameCb?.({ type: "host_status", subId: sub.subId, forge: true } as HostFrame);
+        });
+      }
+    }
+
+    // First local git_status is still in flight when a workspace mutation arrives.
+    const firstLocal = sent.filter((f) => f.type === "git_status" && f.includePr === false);
+    expect(firstLocal).toHaveLength(1);
+
+    await act(async () => {
+      notifyWorkspaceMutation("/mut-burst-repo");
+    });
+    const afterBurstLocal = sent.filter((f) => f.type === "git_status" && f.includePr === false);
+    expect(afterBurstLocal).toHaveLength(2);
+
+    // Resolve the second (fresh) local read -> PR lookup fires with threadId.
+    const secondLocal = afterBurstLocal[1];
+    if (secondLocal?.type === "git_status") {
+      await act(async () => {
+        frameCb?.({
+          type: "command_result",
+          reqId: secondLocal.reqId,
+          ok: true,
+          value: { gitStatus: baseGitStatus(2, 0) },
+        } as HostFrame);
+      });
+    }
+    await flush();
+    const firstPr = sent.filter((f) => f.type === "git_status" && f.includePr === true);
+    expect(firstPr).toHaveLength(1);
+    if (firstPr[0]?.type === "git_status") {
+      await act(async () => {
+        frameCb?.({
+          type: "command_result",
+          reqId: firstPr[0].reqId,
+          ok: true,
+          value: { gitStatus: baseGitStatus(2, 0) },
+        } as HostFrame);
+      });
+    }
+    await flush();
+
+    // Another workspace mutation (e.g. external `gh pr create`) must re-check includePr: true.
+    await act(async () => {
+      notifyWorkspaceMutation("/mut-burst-repo");
+    });
+    const thirdLocal = sent.filter((f) => f.type === "git_status" && f.includePr === false).at(-1);
+    if (thirdLocal?.type === "git_status") {
+      await act(async () => {
+        frameCb?.({
+          type: "command_result",
+          reqId: thirdLocal.reqId,
+          ok: true,
+          value: { gitStatus: baseGitStatus(2, 0) },
+        } as HostFrame);
+      });
+    }
+    await flush();
+    const secondPr = sent.filter((f) => f.type === "git_status" && f.includePr === true);
+    expect(secondPr).toHaveLength(2);
     client.close();
   });
 });

@@ -477,7 +477,11 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     },
     async getGitStatus(input) {
       if (!enabled) throw unavailableError();
-      const key = `git_status:${input.cwd}:${input.threadId ?? ""}:${input.includePr ? "1" : "0"}`;
+      // Include the cwd's mutation revision so a post-mutation refresh never joins a stale
+      // pre-mutation in-flight read; omit threadId on local-only reads so panel + toolbar coalesce.
+      const mutRev = getWorkspaceMutationRevision(input.cwd);
+      const scopeThread = input.includePr ? (input.threadId ?? "") : "";
+      const key = `git_status:${input.cwd}:${scopeThread}:${input.includePr ? "1" : "0"}:m${mutRev}`;
       return coalesced(key, async () => {
         const result = await client.gitStatus(input);
         if (!result.ok) {
