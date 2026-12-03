@@ -38,6 +38,7 @@ import {
 } from "../../previewStateStore";
 import { type RightPanelSurface, selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
+import { watchEnvironmentDevices } from "../device/agentOpenedDevices";
 import { isViewedRightPanelThread } from "../rightPanel/viewedRightPanelThreads";
 import { updateAgentCursorSettings } from "./agentCursorSettings";
 import { subscribeHostAgentCursorSettings } from "./agentCursorSettings";
@@ -285,6 +286,9 @@ function closeFinishedAgentBrowserTabs(
 /** App-lifetime subscriptions: shown tabs, closed tabs, guest links, agent tabs, finished-run cleanup, and host cursor frames. */
 function useBrowserHostLifetime(): void {
   const client = useOptionalHostClient();
+
+  // ratchet-allow react-effect-hooks -- app-lifetime watch of the host's device sessions so an agent-opened device opens its thread's Device tab (v1 appInit.tsx:174 startAgentOpenedPreviews -> agentOpenedDevices.ts:88)
+  useEffect(() => watchEnvironmentDevices(GOAT2_ENVIRONMENT_ID), []);
 
   // ratchet-allow react-effect-hooks -- wires app-lifetime browser surface, right-panel close, desktop link/agent-tab, forwarded shortcuts, host card-finish cleanup, and host agent_cursor/settings subscriptions
   useEffect(() => {
