@@ -99,3 +99,14 @@ it("keeps one preview card when a running cell and its cursor name the same sess
   const browser = collectComputerUseSessions(state, [{ threadId: "t", targetId: "tab:tab-one", label: "example.com · acting", phase: "acting", runId: "run" }], Date.parse(at) + 1_000);
   expect(browser.map((card) => [card.target, card.kind])).toEqual([["example.com", "browser"]]);
 });
+
+it("gives a repeated target a new identity for a new run", () => {
+  const state = emptyState();
+  state.cards.t = { ...thread_card__example, id: "t", title: "Thread", activeRunId: "run-one", status: "running", archivedAt: null, fenced: null, machine: null } as never;
+  state.threads.t = emptyThread("t", null);
+  const cursor = { threadId: "t", targetId: "native-app", label: "Calendar · acting", phase: "acting", runId: "run-one" };
+  const first = collectComputerUseSessions(state, [cursor], Date.now())[0];
+  state.cards.t = { ...state.cards.t!, activeRunId: "run-two" };
+  const second = collectComputerUseSessions(state, [{ ...cursor, runId: "run-two" }], Date.now())[0];
+  expect(first).toBeDefined(); expect(second).toBeDefined(); expect(second!.id).not.toBe(first!.id);
+});

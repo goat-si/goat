@@ -20,6 +20,6 @@ export const usePreviewSessionStack = create<State>()((set) => ({
     try { sessionStorage.setItem(key, JSON.stringify(next)); } catch { /* Storage is optional. */ }
     return { shown: next, hidden: shown ? { ...state.hidden, [thread]: [] } : state.hidden };
   }),
-  dismiss: (thread, id) => set((state) => ({ hidden: { ...state.hidden, [thread]: [...(state.hidden[thread] ?? []), id] }, expanded: { ...state.expanded, [thread]: null } })),
+  dismiss: (thread, id) => set((state) => ({ hidden: { ...state.hidden, [thread]: [...new Set([...(state.hidden[thread] ?? []), id])] }, expanded: { ...state.expanded, [thread]: null } })),
   expand: (thread, id) => set((state) => ({ expanded: { ...state.expanded, [thread]: id } })),
 }));

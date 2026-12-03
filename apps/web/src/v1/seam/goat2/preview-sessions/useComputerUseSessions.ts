@@ -25,7 +25,7 @@ export function collectComputerUseSessions(state: HostState, cursors: readonly C
     const runningScreen = Object.values(view.running).some((item) => isKnownTurnItem(item) && item.type === "dynamic_tool" && typeof item.toolName === "string" && SCREEN_TOOL.test(item.toolName));
     const add = (target: ScreenTargetLabel, image?: ScreenCellImageRef, tabId?: string) => {
       if ((target.kind !== "app" && target.kind !== "tab") || !target.label) return;
-      const id = JSON.stringify([card.id, target.kind, target.bundleId ?? target.label, tabId ?? ""]);
+      const id = JSON.stringify([card.id, card.activeRunId, target.kind, target.bundleId ?? target.label, tabId ?? ""]);
       const previous = result.get(id);
       result.set(id, { id, threadId: card.id, target: target.label, thread: card.title, status: "working", kind: target.kind === "tab" ? "browser" : "desktop", ...(target.bundleId ? { bundleId: target.bundleId } : {}), ...(image ? { imageRef: image } : previous?.imageRef ? { imageRef: previous.imageRef } : {}), ...(tabId ? { tabId } : {}) });
     };

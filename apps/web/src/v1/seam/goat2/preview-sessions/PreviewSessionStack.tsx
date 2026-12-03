@@ -1,5 +1,6 @@
 // Adapted from GOAT 1 PreviewSessionStack / AgentScreenCard @ aff016ec4486.
 import { useEffect, useState } from "react";
+import { GlobeIcon, MonitorIcon, MousePointerClickIcon, PinIcon, SquareIcon, MaximizeIcon, MinimizeIcon, XIcon } from "../../../components/solar/index.tsx";
 import { selectActiveRightPanel } from "../../../rightPanelStore.ts";
 import { PreviewSessionStackSurface } from "./PreviewSessionStackSurface.tsx";
 import { usePreviewSessionStack } from "./previewSessionStackStore.ts";
@@ -40,7 +41,11 @@ export function PreviewSessionCards({ cards, stopped, onStop, onTakeOver, onResu
   const t = useWebT();
   const hidden = usePreviewSessionStack((state) => threadId ? state.hidden[threadId] ?? EMPTY : EMPTY);
   const dismiss = usePreviewSessionStack((state) => state.dismiss);
-  const [expanded, setExpanded] = useState<string | null>(null);
+  const [localExpanded, setLocalExpanded] = useState<string | null>(null);
+  const storedExpanded = usePreviewSessionStack((state) => threadId ? state.expanded[threadId] ?? null : null);
+  const setStoredExpanded = usePreviewSessionStack((state) => state.expand);
+  const expanded = threadId ? storedExpanded : localExpanded;
+  const setExpanded = (id: string | null) => { if (threadId) setStoredExpanded(threadId, id); else setLocalExpanded(id); };
   const [pinned, setPinned] = useState<ReadonlyMap<string, PreviewCard>>(new Map());
   useEffect(() => {
     if (!expanded) return;
@@ -52,7 +57,7 @@ export function PreviewSessionCards({ cards, stopped, onStop, onTakeOver, onResu
     };
     window.addEventListener("keydown", onEscape, true);
     return () => window.removeEventListener("keydown", onEscape, true);
-  }, [expanded]);
+  }, [expanded, threadId, setStoredExpanded]);
   useEffect(() => {
     setPinned((old) => {
       let changed = false;
@@ -61,7 +66,7 @@ export function PreviewSessionCards({ cards, stopped, onStop, onTakeOver, onResu
       return changed ? next : old;
     });
   }, [cards]);
-  const visible = [...cards.filter((card) => !hidden.includes(card.id)), ...[...pinned.values()].filter((card) => !cards.some((active) => active.id === card.id)).map((card) => ({ ...card, status: "stopped" as const }))];
+  const visible = [...cards.filter((card) => !hidden.includes(card.id)), ...[...pinned.values()].filter((card) => !hidden.includes(card.id) && !cards.some((active) => active.id === card.id)).map((card) => ({ ...card, status: "stopped" as const }))];
   if (!visible.length) return null;
   return <aside aria-label={t("previewSessions.title")} className="pointer-events-none flex max-h-[80vh] flex-col items-end gap-2 overflow-y-auto">
     {visible.map((card) => {
@@ -71,17 +76,17 @@ export function PreviewSessionCards({ cards, stopped, onStop, onTakeOver, onResu
       const buttonClass = "absolute flex size-7 items-center justify-center rounded-lg bg-black/65 text-white shadow-sm outline-none hover:bg-black/85 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600";
       return <article key={card.id} data-expanded={large} data-size={large ? "large" : "card"} data-stack-interactive="" aria-label={`${card.target}: ${t(`previewSessions.${status}`)}`} className="group/card pointer-events-auto shrink-0 overflow-hidden rounded-2xl border bg-popover/95 p-3 text-popover-foreground shadow-lg backdrop-blur-sm" style={{ width: large ? "min(480px, 75vw)" : 240 }}>
         <div className="relative flex h-[46px] items-center gap-2.5 px-0.5 pb-2.5">
-          <span aria-hidden="true" className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">{card.kind === "browser" ? "◎" : "▣"}</span>
+          <span aria-hidden="true" className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">{card.kind === "browser" ? <GlobeIcon className="size-4" /> : <MonitorIcon className="size-4" />}</span>
           <span className="flex min-w-0 flex-1 flex-col"><span className="truncate font-medium text-sm leading-5">{card.target}</span><span className="truncate text-muted-foreground text-xs leading-4">{card.thread} · {t(stopped ? "previewSessions.inControl" : `previewSessions.${status}`)}</span></span>
           <span role="img" aria-label={t(`previewSessions.${status}`)} className="size-2 shrink-0 rounded-full bg-muted-foreground" />
-          <button type="button" className="rounded focus-visible:outline focus-visible:outline-2" aria-label={t(isPinned ? "previewSessions.unpin" : "previewSessions.pin")} aria-pressed={isPinned} onClick={() => setPinned((old) => { const next = new Map(old); if (next.has(card.id)) next.delete(card.id); else next.set(card.id, card); return next; })}>{isPinned ? "●" : "○"}</button>
-          {threadId && <button type="button" className="rounded focus-visible:outline focus-visible:outline-2" aria-label={t("previewSessions.close")} onClick={() => dismiss(threadId, card.id)}>×</button>}
+          <button type="button" className="rounded focus-visible:outline focus-visible:outline-2" aria-label={t(isPinned ? "previewSessions.unpin" : "previewSessions.pin")} aria-pressed={isPinned} onClick={() => setPinned((old) => { const next = new Map(old); if (next.has(card.id)) next.delete(card.id); else next.set(card.id, card); return next; })}><PinIcon className="size-4" /></button>
+          {threadId && <button type="button" className="rounded focus-visible:outline focus-visible:outline-2" aria-label={t("previewSessions.close")} onClick={() => dismiss(threadId, card.id)}><XIcon className="size-4" /></button>}
         </div>
         <div className={`relative aspect-[16/10] overflow-hidden rounded-xl bg-muted/70 ring-1 ring-inset ring-border ${large ? "p-4" : "p-2"}`}>
           <div className="flex size-full items-center justify-center overflow-hidden text-muted-foreground"><TimelineThreadContext.Provider value={card.threadId ?? null}><PreviewSessionPicture card={card} /></TimelineThreadContext.Provider></div>
-          {card.status !== "stopped" && <button className={`${buttonClass} right-2 top-2`} type="button" aria-label={t("previewSessions.stop")} onClick={() => onStop(card)}>■</button>}
-          {stopped ? <button className={`${buttonClass} bottom-2 left-2`} type="button" aria-label={t("previewSessions.resume")} onClick={onResume}>↩</button> : card.status !== "stopped" ? <button className={`${buttonClass} bottom-2 left-2`} type="button" aria-label={t("handoff.action.takeOver")} onClick={() => onTakeOver(card)}>↖</button> : null}
-          <button className={`${buttonClass} bottom-2 right-2`} type="button" aria-label={t(large ? "previewSessions.collapse" : "previewSessions.expand")} aria-expanded={large} onClick={() => setExpanded(large ? null : card.id)}>{large ? "−" : "+"}</button>
+          {card.status !== "stopped" && <button className={`${buttonClass} right-2 top-2`} type="button" aria-label={t("previewSessions.stop")} onClick={() => onStop(card)}><SquareIcon className="size-3.5 fill-current" /></button>}
+          {stopped ? <button className={`${buttonClass} bottom-2 left-2`} type="button" aria-label={t("previewSessions.resume")} onClick={onResume}>↩</button> : card.status !== "stopped" ? <button className={`${buttonClass} bottom-2 left-2`} type="button" aria-label={t("handoff.action.takeOver")} onClick={() => onTakeOver(card)}><MousePointerClickIcon className="size-3.5" /></button> : null}
+          <button className={`${buttonClass} bottom-2 right-2`} type="button" aria-label={t(large ? "previewSessions.collapse" : "previewSessions.expand")} aria-expanded={large} onClick={() => setExpanded(large ? null : card.id)}>{large ? <MinimizeIcon className="size-3.5" /> : <MaximizeIcon className="size-3.5" />}</button>
         </div>
       </article>;
     })}

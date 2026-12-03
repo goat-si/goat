@@ -39,3 +39,22 @@ it("hides and restores a closed card and remembers shown choice per thread", asy
   expect(usePreviewSessionStack.getState().shown.one).toBe(false);
   await click("[data-agent-screen-toggle]"); expect(host.querySelector("article")).not.toBeNull();
 });
+
+it("closes a pinned card after its session stops", async () => {
+  await act(async () => root.render(<PreviewSessionCards threadId="one" cards={[card]} stopped={false} onStop={() => {}} onTakeOver={() => {}} onResume={() => {}} />));
+  await click('[aria-label="Pin"]');
+  await act(async () => root.render(<PreviewSessionCards threadId="one" cards={[]} stopped={false} onStop={() => {}} onTakeOver={() => {}} onResume={() => {}} />));
+  expect(host.querySelector("article")).not.toBeNull();
+  await click('[aria-label="Close"]');
+  expect(host.querySelector("article")).toBeNull();
+});
+
+it("remembers the expanded card per thread across remounts", async () => {
+  const view = <PreviewSessionCards threadId="one" cards={[card]} stopped={false} onStop={() => {}} onTakeOver={() => {}} onResume={() => {}} />;
+  await act(async () => root.render(view));
+  await click('[aria-label="Expand"]');
+  expect(host.querySelector('[data-expanded="true"]')).not.toBeNull();
+  await act(async () => root.render(null));
+  await act(async () => root.render(view));
+  expect(host.querySelector('[data-expanded="true"]')).not.toBeNull();
+});
