@@ -93,7 +93,7 @@ async function spawnHostProcess(
     throw new Error(`goat2-host binary not found at ${HOST_BIN}; build it first`);
   }
   const webPort = Number(process.env.GOAT2_ACC_WEB_PORT ?? 5811);
-  const forgeEntry = join(REPO_ROOT, "apps/forge-helper/dist/main.js");
+  const forgeEntry = process.env.GOAT2_ACC_FORGE_ENTRY ?? join(REPO_ROOT, "apps/forge-helper/dist/main.js");
   const hcBin = join(SCRATCH_ROOT, "bin/hc");
   const proc = spawn(HOST_BIN, ["serve", "--data-dir", dataDir, "--port", String(port)], {
     cwd: REPO_ROOT,
