@@ -39,3 +39,15 @@ it("hides and restores a closed card and remembers shown choice per thread", asy
   expect(usePreviewSessionStack.getState().shown.one).toBe(false);
   await click("[data-agent-screen-toggle]"); expect(host.querySelector("article")).not.toBeNull();
 });
+
+it("allows a deliberate reveal when the conversation gutter is narrow", async () => {
+  state.cards = [card];
+  usePreviewSessionStack.setState({ shown: {}, hidden: {}, narrow: { one: true }, revealed: {} });
+  await act(async () => root.render(<AgentScreenCardsToggle threadId="one" />));
+  expect(host.querySelector("[data-agent-screen-toggle]")?.getAttribute("aria-pressed")).toBe("false");
+  await click("[data-agent-screen-toggle]");
+  expect(usePreviewSessionStack.getState().revealed.one).toBe(true);
+  expect(host.querySelector("[data-agent-screen-toggle]")?.getAttribute("aria-pressed")).toBe("true");
+  await click("[data-agent-screen-toggle]");
+  expect(usePreviewSessionStack.getState().revealed.one).toBe(false);
+});

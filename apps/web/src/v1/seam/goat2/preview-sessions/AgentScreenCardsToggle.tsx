@@ -8,11 +8,13 @@ export function AgentScreenCardsToggle({ threadId }: { readonly threadId: string
   const t = useWebT();
   const { cards, stopped, client } = useComputerUseSessions();
   const shown = usePreviewSessionStack((s) => s.shown[threadId] !== false);
+  const narrow = usePreviewSessionStack((s) => s.narrow[threadId] === true);
+  const revealed = usePreviewSessionStack((s) => s.revealed[threadId] === true);
   const hidden = usePreviewSessionStack((s) => s.hidden[threadId] ?? EMPTY);
   const setShown = usePreviewSessionStack((s) => s.setShown);
   const own = cards.filter((card) => card.threadId === threadId);
   const canStop = !stopped && cards.some((card) => card.status !== "stopped");
-  const pressed = shown && !own.some((card) => hidden.includes(card.id));
+  const pressed = shown && (!narrow || revealed) && !own.some((card) => hidden.includes(card.id));
   if (!own.length && !canStop) return null;
   return <span className="flex shrink-0 items-center gap-1" data-agent-screen-controls="">
     {canStop && <button type="button" className="flex size-7 items-center justify-center rounded-lg text-destructive hover:bg-accent" aria-label={t("previewSessions.stopAll")} title={t("previewSessions.stopAllHint")} onClick={() => { void client?.stopComputerUse("Stopped by user"); }}><SquareIcon className="size-3.5 fill-current" /></button>}
