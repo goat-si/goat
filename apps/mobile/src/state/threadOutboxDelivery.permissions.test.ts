@@ -655,10 +655,23 @@ describe("a mode change the server refuses while a turn runs", () => {
     state.config.providers[0] = { ...state.config.providers[0]!, showInteractionModeToggle: true } as typeof state.config.providers[0];
     const queued = message({ interactionMode: "plan" });
     await state.manager.enqueue(queued);
-    const refusal = Object.assign(new Error("refused"), { cause: { code: "permission_denied", reason: "not_allowed" } });
+    const refusal = Object.assign(new Error("this engine does not support Plan mode"), { cause: { code: "permission_denied", reason: "not_allowed" } });
     state.interaction.mockResolvedValueOnce(AsyncResult.failure(Cause.fail(refusal)));
     await runDrain();
     expect(appAtomRegistry.get(queuedMessageWaitReasonsAtom)[queued.messageId]).toEqual({ type: "plan-unavailable", environmentId: "secondary" });
+    expect(remaining()).toEqual([queued]);
+  });
+
+  it("keeps the host's own reason for an unrelated not_allowed refusal, such as an archived bot", async () => {
+    setOperateGrant("secondary", true);
+    state.config.providers[0] = { ...state.config.providers[0]!, showInteractionModeToggle: true } as typeof state.config.providers[0];
+    const queued = message({ interactionMode: "plan" });
+    await state.manager.enqueue(queued);
+    const archived = "this bot is archived; restore it before changing its settings";
+    const refusal = Object.assign(new Error(archived), { cause: { code: "permission_denied", reason: "not_allowed" } });
+    state.interaction.mockResolvedValueOnce(AsyncResult.failure(Cause.fail(refusal)));
+    await runDrain();
+    expect(appAtomRegistry.get(queuedMessageWaitReasonsAtom)[queued.messageId]).toBe(archived);
     expect(remaining()).toEqual([queued]);
   });
   it("regression goat#3558: the row shows the server's reason while refused and loses it when the message goes out", async () => {
