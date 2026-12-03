@@ -94,6 +94,12 @@ export interface Goat2ThreadCursorEntry {
   readonly cursor: ThreadCursor;
   readonly state: Goat2ThreadState;
   readonly lastSequence: number;
+  /**
+   * The providers state the last emitted snapshot was projected with (goat2ProviderSwitchKey).
+   * A resume without replay keeps the client's snapshot, so it is projected again when this
+   * differs from the current key. Absent: unknown.
+   */
+  readonly providerSwitchKey?: string;
 }
 
 export interface Goat2ThreadCursorStore {
@@ -476,11 +482,15 @@ export function subscribeGoat2Thread(
         // The projection reads the host's provider handoff flag and capabilities when it is made.
         // A thread opened before the providers frame arrived would keep a provider lock until the
         // thread itself changes; project again when what the switch decision reads changes.
-        let projectedSwitchKey = goat2ProviderSwitchKey(wire);
+        // A resumed stream keeps the client's retained snapshot, whose key the cursor entry holds.
+        let projectedSwitchKey = canResume
+          ? (saved.providerSwitchKey ?? "unknown")
+          : goat2ProviderSwitchKey(wire);
         const stopProvidersListen = onGoat2ProvidersStateChange(wire, () => {
           if (!live || closed) return;
           if (goat2ProviderSwitchKey(wire) === projectedSwitchKey) return;
           emit(emitSnapshot());
+          saveCursor();
         });
         yield* Effect.addFinalizer(() => Effect.sync(stopProvidersListen));
         const flushPendingReplayLines = () => {
@@ -524,6 +534,7 @@ export function subscribeGoat2Thread(
               cursor: state.cursor,
               state,
               lastSequence: sequence,
+              providerSwitchKey: projectedSwitchKey,
             });
             persistCursorIfChanged(state.cursor, state);
           }
@@ -788,7 +799,15 @@ export function subscribeGoat2Thread(
 
                 if (resumed && !needsEmptyBackfill && !needsVisibleBackfill) {
                   live = true;
-                  if (replayChanged) emit(emitSnapshot());
+                  // Also when the providers state changed since the retained snapshot was made,
+                  // including a providers frame that arrived during the replay.
+                  const switchKey = goat2ProviderSwitchKey(wire);
+                  if (
+                    replayChanged ||
+                    (switchKey !== "unloaded" && switchKey !== projectedSwitchKey)
+                  ) {
+                    emit(emitSnapshot());
+                  }
                   emit({ kind: "synchronized" });
                   saveCursor();
                   return;

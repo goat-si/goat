@@ -1937,3 +1937,65 @@ describe("subscribeGoat2Thread provider switch lock", () => {
     expect(threadSupportsProviderHandoff(result.after.projection)).toBe(true);
   });
 });
+
+describe("subscribeGoat2Thread provider switch lock on resume", () => {
+  it("projects again on a resume without replay when providers arrived after the retained snapshot", async () => {
+    // Reviewer repro (S38 P2): the first stream snapshots before the providers frame; a resume on a
+    // wire that already has the frame used to emit only synchronized and keep the locked snapshot.
+    const cursorStore = createGoat2ThreadCursorStore();
+    const first = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: [
+          { type: "thread_event", threadId: "t-1", line: createdLine(1) },
+          { type: "thread_event", threadId: "t-1", line: line(2, { type: "run.started", runId: "run-1", inputIds: [], generation: 1, engineRef: null, v: 1, seq: 2, at: AT }) },
+          { type: "thread_event", threadId: "t-1", line: line(3, { type: "run.finished", runId: "run-1", outcome: "completed", v: 1, seq: 3, at: AT }) },
+          { type: "thread_caught_up", threadId: "t-1", cursor: { epoch: "ep-1", seq: 3 } },
+        ],
+      },
+    });
+    const opened = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(first.socket);
+      return Array.from(yield* Stream.runCollect(Stream.take(subscribeGoat2Thread(wire, { threadId: TID }, { cursorStore }), 2)));
+    })));
+    const retained = opened[0];
+    if (retained?.kind !== "snapshot") throw new Error("missing first snapshot");
+    expect(threadSupportsProviderHandoff(retained.projection)).toBe(false);
+
+    let providersSubId: string | null = null;
+    const second = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: [{ type: "thread_caught_up", threadId: "t-1", cursor: { epoch: "ep-1", seq: 3 } }],
+        subscribe_providers: [],
+      },
+      onSend: (frame) => {
+        if (frame.type === "subscribe_providers") providersSubId = frame.subId;
+      },
+    });
+    const resumed = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(second.socket);
+      yield* Effect.forkChild(Stream.runDrain(subscribeGoat2ProviderUpdates(wire)));
+      while (providersSubId === null) yield* Effect.yieldNow;
+      second.push({
+        type: "providers",
+        subId: providersSubId,
+        providerHandoff: true,
+        providers: [{
+          instanceId: "codex",
+          driver: "codex",
+          enabled: true,
+          capabilities: { sessions: { supportsProviderSwitchingViaHandoff: true } },
+          probe: { installed: true, version: "1.0.0", status: "ready", auth: { status: "authenticated" }, models: [], checkedAt: AT },
+        }],
+      });
+      for (let i = 0; i < 10; i += 1) yield* Effect.yieldNow;
+      return Array.from(yield* Stream.runCollect(Stream.take(
+        subscribeGoat2Thread(wire, { threadId: TID, afterSequence: retained.snapshotSequence }, { cursorStore }),
+        1,
+      )));
+    })));
+    // The first item: a fresh snapshot (before the fix: only "synchronized", keeping the lock).
+    expect(resumed[0]?.kind).toBe("snapshot");
+    if (resumed[0]?.kind !== "snapshot") throw new Error("expected a fresh snapshot");
+    expect(threadSupportsProviderHandoff(resumed[0].projection)).toBe(true);
+  });
+});
