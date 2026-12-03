@@ -4,7 +4,7 @@ use goat2_contracts::ThreadId;
 use serde_json::{Value, json};
 
 impl AssetService {
-    pub(crate) fn list_html(
+    pub fn list_html(
         &self,
         thread: &ThreadId,
         cursor: Option<&str>,

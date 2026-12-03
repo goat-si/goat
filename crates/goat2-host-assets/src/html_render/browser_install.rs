@@ -165,7 +165,7 @@ static INSTALLS: OnceLock<Mutex<HashMap<PathBuf, State>>> = OnceLock::new();
 /// Finds a system browser or a previously installed shell. Otherwise starts one background install
 /// per data directory and immediately returns a retryable message; failures remain visible.
 pub async fn executable(data_dir: &Path) -> Result<PathBuf, String> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(path) = std::env::var_os("GOAT2_TEST_CHROME").map(PathBuf::from) {
         return runnable(&path)
             .then_some(path)
@@ -233,7 +233,7 @@ impl Drop for Staging {
 }
 
 /// Remove only old directories; never follow symlinks or remove recent work.
-pub(crate) async fn remove_stale_dirs(root: &Path, prefix: &str) -> std::io::Result<()> {
+pub async fn remove_stale_dirs(root: &Path, prefix: &str) -> std::io::Result<()> {
     let mut entries = match tokio::fs::read_dir(root).await {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),

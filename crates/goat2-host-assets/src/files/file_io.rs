@@ -292,11 +292,7 @@ const BOM: &[u8] = &[0xef, 0xbb, 0xbf];
 /// reach a host file outside the workspace; review on fcb161bd0), whose real path is inside the real root,
 /// outside `.git` and the host's data folder (its managed worktrees excepted), and a regular file. Used both
 /// when minting and on every serve.
-pub(crate) fn resolve_asset_file(
-    cwd: &str,
-    requested: &str,
-    internal: Option<&Path>,
-) -> Outcome<PathBuf> {
+pub fn resolve_asset_file(cwd: &str, requested: &str, internal: Option<&Path>) -> Outcome<PathBuf> {
     if requested == "~" || requested.starts_with("~/") || requested.starts_with("~\\") {
         return Err(FileFailure::WorkspacePathOutsideRoot);
     }
