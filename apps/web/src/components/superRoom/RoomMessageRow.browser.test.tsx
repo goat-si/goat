@@ -1,4 +1,5 @@
 import { ProviderDriverKind, type RoomMessage } from "@goat/contracts";
+import { page, userEvent } from "vite-plus/test/browser";
 import { expect, it } from "vite-plus/test";
 import { render } from "../../../test/render";
 import { RoomMessageRow } from "./RoomMessageRow";
@@ -23,7 +24,8 @@ it("keeps own bubbles compact and identifies replies from online and offline mem
   await using screen = await render(row(message, "You"), { router: false });
   const li = screen.getByRole("listitem");
   expect(li.element().querySelector("svg")).toBeNull();
-  expect(li.element().getAttribute("title")).toBe("03:04:05");
+  await userEvent.hover(li);
+  await expect.element(page.getByRole("tooltip")).toHaveTextContent("03:04:05");
   expect(li.element().querySelector("strong")).toBeNull();
   const time = li.element().querySelector("time")!;
   expect(time.dateTime).toBe(iso);
@@ -34,10 +36,10 @@ it("keeps own bubbles compact and identifies replies from online and offline mem
   await expect.element(screen.getByText("MC", { exact: true })).toBeVisible();
   const legacy = { seq: 1, author: null, text: "Hello", activityAt: iso };
   await screen.rerender(row(legacy, "You"));
-  expect(li.element().getAttribute("title")).toBe("Dispatched at 03:04:05");
+  expect(li.element().querySelector("time")?.textContent).toBe("Dispatched at 03:04:05");
   await screen.rerender(row({ ...legacy, author: "agent" }, "Agent"));
   await expect.element(screen.getByText("Completed at 03:04:05")).toBeVisible();
   await screen.rerender(row({ ...legacy, activityAt: null }, "You"));
-  expect(li.element().getAttribute("title")).toBe("Time unavailable");
+  expect(li.element().textContent).toContain("Time unavailable");
   expect(li.element().querySelector("time")).toBeNull();
 });

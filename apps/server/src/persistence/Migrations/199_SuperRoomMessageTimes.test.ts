@@ -23,9 +23,10 @@ it.effect("keeps historical dispatch and completion times distinct from posting 
        (run_id,thread_id,ordinal,provider,status,requested_at,completed_at,payload_json) VALUES
        ('run-a','a',1,'a','completed','2026-01-02T01:00:01Z','2026-01-02T01:00:09Z','{}'),
        ('run-b','b',1,'b','completed','2026-01-02T01:00:02Z','2026-01-02T01:00:04Z','{}')`;
-    yield* runMigrations({ toMigrationInclusive: 199 });
+    yield* runMigrations();
     const store = yield* makeRoomStore;
     const room = yield* store.read(ProjectId.make("demo"));
+    assert.lengthOf(room!.deliveries, 2);
     assert.deepEqual(
       room!.messages.map((row) => [row.postedAt, row.activityAt]),
       [
@@ -92,6 +93,11 @@ it.effect.each([
           "ActiveShellIndexIndexes",
           "ProjectSuperRooms",
           "SuperRoomMessageTimes",
+          "SuperRoomSessions",
+          "SuperRoomReplyRouting",
+          "SuperRoomTitle",
+          "SuperRoomArchive",
+          "SuperRoomReferences",
         ],
       );
       assert.isEmpty(yield* runMigrations());

@@ -4,15 +4,27 @@ export function roomPrompt(
   handle: string,
   roster: readonly string[],
   newestFirst: readonly RoomMessage[],
+  quotedSeqs?: readonly number[],
 ) {
   const lines: string[] = [];
   let size = 0;
-  for (const entry of newestFirst.slice(0, 100)) {
-    const line = JSON.stringify({ from: entry.author ?? "user", message: entry.text });
-    // Always include the addressed message, even when JSON escaping expands it.
-    if (lines.length > 0 && size + line.length > 16_000) break;
-    lines.push(line);
-    size += line.length;
+  if (quotedSeqs && newestFirst[0]) {
+    // Quotes are bounded by the post schema. Preserve their selected order and complete
+    // contents even when JSON escaping expands the two 4000-character answers.
+    for (const seq of quotedSeqs) {
+      const answer = newestFirst.find((m) => m.seq === seq);
+      if (answer)
+        lines.push(JSON.stringify({ quotedReply: seq, from: answer.author, message: answer.text }));
+    }
+    lines.push(JSON.stringify({ from: "user", message: newestFirst[0].text }));
+  } else {
+    for (const entry of newestFirst.slice(0, 100)) {
+      const line = JSON.stringify({ from: entry.author ?? "user", message: entry.text });
+      if (lines.length > 0 && size + line.length > 16_000) break;
+      lines.push(line);
+      size += line.length;
+    }
+    lines.reverse();
   }
   return [
     "You are @" +
@@ -28,7 +40,7 @@ export function roomPrompt(
           "Earlier room messages were omitted for length. Ask for missing requirements before acting.",
         ]
       : []),
-    ...lines.reverse(),
+    ...lines,
   ].join("\n");
 }
 

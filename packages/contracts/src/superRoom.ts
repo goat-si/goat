@@ -25,10 +25,17 @@ const RoomProvider = Schema.Struct({
 });
 export type RoomProvider = typeof RoomProvider.Type;
 const Member = Schema.Struct({ ...Participant.fields, threadId: ThreadId });
+export const RoomReference = Schema.Struct({
+  handle: Handle,
+  seqs: Schema.Array(NonNegativeInt).check(Schema.isMinLength(1), Schema.isMaxLength(2)),
+});
+export type RoomReference = typeof RoomReference.Type;
 const RoomMessage = Schema.Struct({
   seq: NonNegativeInt,
   author: Schema.NullOr(Handle),
   postedAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  parentSeq: Schema.optionalKey(NonNegativeInt),
+  reference: Schema.optionalKey(RoomReference),
   /** First known dispatch for a legacy user message, or run completion for a legacy reply. */
   activityAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
   text: Schema.String,
@@ -38,6 +45,12 @@ const Delivery = Schema.Struct({
   seq: NonNegativeInt,
   handle: Handle,
   state: Schema.Literals(["queued", "running", "failed", "done", "stopped", "limited"]),
+  rootSeq: Schema.optionalKey(NonNegativeInt),
+  resultSeq: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
+  threadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
+  /** Attempt that may still be cancelled before dispatch begins. */
+  cancellableAttempt: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
+  runningAttempt: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
   retryable: Schema.Boolean,
   detail: Schema.NullOr(Schema.String),
   tokens: Schema.NullOr(NonNegativeInt),
@@ -49,6 +62,8 @@ export const SuperRoomView = Schema.Struct({
   providers: Schema.Array(RoomProvider),
   members: Schema.Array(Member),
   messages: Schema.Array(RoomMessage),
+  /** Off-page direct answers to questions on this page. On-page answers are in messages. */
+  answers: Schema.optionalKey(Schema.Array(RoomMessage)),
   deliveries: Schema.Array(Delivery),
 });
 export type SuperRoomView = typeof SuperRoomView.Type;
@@ -70,6 +85,7 @@ export const SuperRoomChange = Schema.Union([
     kind: Schema.Literal("post"),
     requestId: RequestId,
     text: Text,
+    reference: Schema.optionalKey(RoomReference),
     mode: Schema.optionalKey(Schema.Literals(["auto", "all", "note"])),
   }),
   Schema.Struct({ kind: Schema.Literal("retry"), seq: NonNegativeInt, handle: Handle }),

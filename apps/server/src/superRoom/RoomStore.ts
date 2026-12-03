@@ -8,6 +8,7 @@ import {
   type RoomProvider,
   SuperRoomError,
   type RoomMessage,
+  RoomReference,
   type SuperRoomChange,
   type SuperRoomView,
 } from "@goat/contracts";
@@ -46,6 +47,8 @@ export interface RoomWork {
 }
 const decodeModel = Schema.decodeEffect(Schema.fromJsonString(ModelSelection));
 const encodeModel = Schema.encodeEffect(Schema.fromJsonString(ModelSelection));
+const encodeReference = Schema.encodeEffect(Schema.fromJsonString(RoomReference));
+const decodeReference = Schema.decodeEffect(Schema.fromJsonString(RoomReference));
 const defaultMember = (room: Header, roster: readonly { handle: string }[]) =>
   room.default_handle ??
   roster.find((m) => m.handle === "codex")?.handle ??
@@ -65,17 +68,45 @@ export const makeRoomStore = Effect.gen(function* () {
     const [room] = yield* header(p);
     if (!room) return null;
     const roster = yield* members(p);
-    const messages = yield* sql<RoomMessage>`
-        SELECT seq,author,body AS text,posted_at AS postedAt,activity_at AS activityAt
+    const rows = yield* sql<
+      Omit<RoomMessage, "reference"> & { request: string; reference: string | null }
+    >`
+        SELECT seq,author,body AS text,posted_at AS postedAt,activity_at AS activityAt,request,reference
         FROM super_room_messages
         WHERE project=${p} AND seq<${before ?? Number.MAX_SAFE_INTEGER}
         ORDER BY seq DESC LIMIT 50
       `;
+    const messages = yield* Effect.forEach(rows, ({ request, reference, ...row }) =>
+      Effect.gen(function* () {
+        // The writer uses reply:<source seq>:<target handle> as its durable deduplication key.
+        const match = row.author && /^reply:(\d+):/.exec(request);
+        return {
+          ...row,
+          ...(match ? { parentSeq: Number(match[1]) } : {}),
+          ...(reference ? { reference: yield* decodeReference(reference) } : {}),
+        };
+      }),
+    );
+    const answers =
+      before !== undefined && messages.length
+        ? yield* sql<RoomMessage>`
+          SELECT a.seq,a.author,a.body AS text,a.posted_at AS postedAt,a.activity_at AS activityAt,d.seq AS parentSeq
+          FROM super_room_messages q JOIN super_room_deliveries d ON d.seq=q.seq AND d.state='done'
+          JOIN super_room_messages a ON a.project=q.project AND a.request=('reply:' || d.seq || ':' || d.handle)
+          WHERE q.project=${p} AND q.author IS NULL AND a.seq>${messages[0]?.seq ?? 0} AND q.seq BETWEEN ${messages.at(-1)?.seq ?? 0} AND ${messages[0]?.seq ?? 0}
+          ORDER BY d.seq,a.seq
+        `
+        : [];
     const deliveries = messages.length
       ? yield* sql<Omit<SuperRoomView["deliveries"][number], "retryable"> & { generation: number }>`
-          SELECT d.seq,d.handle,d.state,d.detail,d.tokens,d.generation
+          SELECT d.seq,d.handle,d.state,d.detail,d.tokens,d.generation,
+            d.root AS rootSeq,reply.seq AS resultSeq,member.thread AS threadId,
+            CASE WHEN m.author IS NOT NULL AND d.state='queued' AND d.checked=0 THEN d.attempt END AS cancellableAttempt,
+            CASE WHEN m.author IS NOT NULL AND d.state='running' AND d.run IS NOT NULL THEN d.attempt END AS runningAttempt
           FROM super_room_deliveries d
           JOIN super_room_messages m ON m.seq=d.seq
+          LEFT JOIN super_room_members member ON member.project=m.project AND member.handle=d.handle
+          LEFT JOIN super_room_messages reply ON reply.project=m.project AND reply.request='reply:' || d.seq || ':' || d.handle
           WHERE m.project=${p} AND d.seq BETWEEN ${messages.at(-1)?.seq ?? 0} AND ${messages[0]?.seq ?? 0}
           ORDER BY d.seq,d.handle
         `
@@ -92,6 +123,7 @@ export const makeRoomStore = Effect.gen(function* () {
         })),
       ),
       messages: [...messages].reverse(),
+      answers,
       deliveries: deliveries.map(({ generation, ...d }) => ({
         ...d,
         retryable:
@@ -227,19 +259,33 @@ export const makeRoomStore = Effect.gen(function* () {
       return;
     }
     const request = "person:" + input.requestId;
+    const reference = input.reference ? yield* encodeReference(input.reference) : null;
     const [existing] = yield* sql<{
+      reference: string | null;
       body: string;
       reply_mode: string | null;
-    }>`SELECT body,reply_mode FROM super_room_messages WHERE project=${p} AND request=${request}`;
+    }>`SELECT body,reply_mode,reference FROM super_room_messages WHERE project=${p} AND request=${request}`;
     if (existing) {
-      if (existing.body !== input.text || existing.reply_mode !== (input.mode ?? null))
+      if (
+        existing.body !== input.text ||
+        existing.reply_mode !== (input.mode ?? null) ||
+        existing.reference !== reference
+      )
         return yield* refused("This message ID was already used.");
       return;
+    }
+    if (input.reference) {
+      if (input.mode !== "auto")
+        return yield* refused("Choose a recipient for the referenced reply.");
+      const sources =
+        yield* sql`SELECT seq FROM super_room_messages WHERE project=${p} AND author IS NOT NULL AND ${sql.in("seq", input.reference.seqs)}`;
+      if (sources.length !== input.reference.seqs.length)
+        return yield* refused("A referenced reply is unavailable in this room.");
     }
     if (!room.enabled && input.mode !== "note") return yield* refused("Resume Super mode first.");
     const [message] = yield* sql<{
       seq: number;
-    }>`INSERT INTO super_room_messages(project,request,body,reply_mode,posted_at) VALUES(${p},${request},${input.text},${input.mode ?? null},strftime('%Y-%m-%dT%H:%M:%fZ','now')) RETURNING seq`;
+    }>`INSERT INTO super_room_messages(project,request,body,reply_mode,reference,posted_at) VALUES(${p},${request},${input.text},${input.mode ?? null},${reference},strftime('%Y-%m-%dT%H:%M:%fZ','now')) RETURNING seq`;
     if (!message) return yield* refused("Could not store the message.");
     if (input.mode === "note") return;
     const membership = yield* sql<{
@@ -254,7 +300,14 @@ export const makeRoomStore = Effect.gen(function* () {
       .map((provider) => provider.handle);
     const targets = new Set<RoomProvider>();
     const roster = membership.filter((member) => member.active);
-    const tokens = roomAudienceTokens(roomMentionTokens(input.text), input.mode, roster, defaultMember(room, roster));
+    const tokens = input.reference
+      ? [input.reference.handle]
+      : roomAudienceTokens(
+          roomMentionTokens(input.text),
+          input.mode,
+          roster,
+          defaultMember(room, roster),
+        );
     if (input.mode && !tokens.length)
       return yield* refused("Choose a member or save this message as a note.");
     for (const token of tokens) {
@@ -291,7 +344,15 @@ export const makeRoomStore = Effect.gen(function* () {
     roster: readonly string[],
   ) {
     if (job.prompt) return job.prompt;
-    const messages = yield* sql<RoomMessage>`
+    const [addressed] = yield* sql<{
+      reference: string | null;
+    }>`SELECT reference FROM super_room_messages WHERE project=${job.roomKey} AND seq=${job.seq}`;
+    const reference = addressed?.reference
+      ? yield* decodeReference(addressed.reference)
+      : undefined;
+    const messages = reference
+      ? yield* sql<RoomMessage>`SELECT seq,author,body AS text FROM super_room_messages WHERE project=${job.roomKey} AND ${sql.in("seq", [job.seq, ...reference.seqs])} ORDER BY seq DESC`
+      : yield* sql<RoomMessage>`
         SELECT seq,author,body AS text
         FROM super_room_messages
         WHERE project=${job.roomKey} AND seq>${Math.min(job.cursor, job.seq - 1)} AND seq<=${job.seq}
@@ -300,7 +361,7 @@ export const makeRoomStore = Effect.gen(function* () {
     const invited = (yield* members(job.roomKey))
       .map((m) => m.handle)
       .filter((handle) => roster.includes(handle));
-    const prompt = roomPrompt(job.handle, invited, messages);
+    const prompt = roomPrompt(job.handle, invited, messages, reference?.seqs);
     yield* sql`UPDATE super_room_deliveries SET prompt=${prompt} WHERE seq=${job.seq} AND handle=${job.handle} AND state='queued'`;
     return prompt;
   });

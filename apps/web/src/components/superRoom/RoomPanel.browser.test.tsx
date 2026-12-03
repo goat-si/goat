@@ -232,11 +232,11 @@ it("previews explicit recipients over broadcast, identifies offline members, and
 it("opens at the latest message, preserves history reading, and follows a successful post", async () => {
   let messages = Array.from({ length: 16 }, (_, i) => ({
     seq: i + 1,
-    author: null,
+    author: null as string | null,
     text: "Message " + (i + 1),
   }));
-  const append = (text: string) => {
-    messages = [...messages, { seq: messages.length + 1, author: null, text }];
+  const append = (text: string, author: string | null = null) => {
+    messages = [...messages, { seq: messages.length + 1, author, text }];
   };
   read.mockReset().mockImplementation(async () => ({
     _tag: "Success",
@@ -266,9 +266,10 @@ it("opens at the latest message, preserves history reading, and follows a succes
   expect(gap()).toBeLessThanOrEqual(1);
   list.scrollTop = 0;
   list.dispatchEvent(new Event("scroll"));
-  append("Incoming while reading");
+  append("Incoming while reading", "builder");
   await act(() => vi.advanceTimersByTimeAsync(3000));
   expect(list.scrollTop).toBe(0);
+  await expect.element(screen.getByRole("button", { name: "New replies" })).toBeVisible();
   await screen.getByRole("textbox").fill("My new message");
   await screen.getByRole("button", { name: "Post", exact: true }).click();
   await expect.element(screen.getByText("My new message")).toBeVisible();
@@ -345,4 +346,154 @@ it("renders Markdown in saved user and member messages", async () => {
   expect(messages.element().querySelectorAll("ul > li")).toHaveLength(2);
   expect(messages.element().querySelectorAll(".chat-markdown ol > li")).toHaveLength(2);
   expect(messages.element().querySelector("pre")?.textContent).toContain("example");
+});
+
+it("targets a quoted follow-up without changing the room preference and jumps back to its source", async () => {
+  const providers = ["codex", "builder"].map((handle) => ({
+    handle,
+    label: handle,
+    modelSelection: { instanceId: handle, model: "model" },
+  }));
+  const question = { seq: 1, author: null, text: "Where is the regression?" };
+  const answer = { seq: 3, parentSeq: 1, author: "builder", text: "See the parser." };
+  read.mockReset().mockImplementation(async ({ input }) => ({
+    _tag: "Success",
+    value: {
+      enabled: true,
+      limit: 2,
+      defaultHandle: "codex",
+      providers,
+      members: providers.map((p) => ({ ...p, threadId: p.handle })),
+      messages: input.before ? [question] : [answer],
+      answers: input.before ? [answer] : [],
+      deliveries: [],
+    },
+  }));
+  change.mockReset().mockResolvedValue({ _tag: "Success" });
+  await using screen = await render(
+    <RoomPanel
+      environmentId={EnvironmentId.make("groups")}
+      projectId={ProjectId.make(randomUUID())}
+    />,
+  );
+  const mode = screen.getByRole("combobox", { name: "Reply mode" });
+  await userEvent.selectOptions(mode, "note");
+  await screen.getByRole("button", { name: "Follow up" }).click();
+  await screen.getByRole("textbox").fill("Check @codex's suggestion");
+  await screen.getByRole("button", { name: "Post", exact: true }).click();
+  expect(change.mock.lastCall?.[0].input.change).toMatchObject({
+    mode: "auto",
+    reference: { handle: "builder", seqs: [3] },
+    text: "Check @codex's suggestion",
+  });
+  await expect.element(mode).toHaveValue("note");
+  await screen.getByRole("button", { name: "Reply to #1" }).click();
+  await expect.element(screen.getByText(question.text)).toBeVisible();
+  expect(document.activeElement?.getAttribute("data-room-seq")).toBe("1");
+});
+
+it("broadcasts to four members, follows up on one of two replies, and retries only the failed delivery", async () => {
+  const handles = ["codex", "opencode", "minimax", "deepseek"];
+  const providers = handles.map((handle) => ({
+    handle,
+    label: handle,
+    modelSelection: { instanceId: handle, model: "model" },
+  }));
+  const projectId = ProjectId.make(randomUUID());
+  const environmentId = EnvironmentId.make("groups");
+  const roomId = randomUUID();
+  const question = { seq: 1, author: null, text: "Compare the two parsers" };
+  const answers = [
+    { seq: 2, parentSeq: 1, author: "opencode", text: "Parser B handles empty inputs" },
+    { seq: 3, parentSeq: 1, author: "codex", text: "Parser A builds faster" },
+  ];
+  const followUp = { seq: 4, author: null, text: "Show me the empty-input case" };
+  let posted = false;
+  let answered = false;
+  let followed = false;
+  let failed = false;
+  let retried = false;
+  read.mockReset().mockImplementation(async () => ({
+    _tag: "Success",
+    value: {
+      enabled: true,
+      limit: 2,
+      defaultHandle: "codex",
+      providers,
+      members: providers.map((p) => ({ ...p, threadId: p.handle })),
+      messages: [
+        ...(posted ? [question] : []),
+        ...(answered ? answers : []),
+        ...(followed ? [followUp] : []),
+      ],
+      answers: answered ? answers : [],
+      deliveries: posted
+        ? handles.map((handle) => {
+            const answer = answered && answers.find((m) => m.author === handle);
+            const retryable = handle === "minimax" && failed && !retried;
+            return {
+              seq: 1,
+              handle,
+              retryable,
+              resultSeq: answer ? answer.seq : null,
+              state: answer
+                ? "done"
+                : retryable
+                  ? "failed"
+                  : retried && handle === "minimax"
+                    ? "queued"
+                    : "running",
+              detail: retryable ? "Provider timed out" : null,
+              tokens: null,
+            };
+          })
+        : [],
+    },
+  }));
+  change.mockReset().mockImplementation(async ({ input }) => {
+    if (input.change.kind === "retry") retried = true;
+    else if (input.change.reference) followed = true;
+    else posted = true;
+    return { _tag: "Success" };
+  });
+  using _clock = fakeTimers();
+  await using screen = await render(<RoomPanel {...{ environmentId, projectId, roomId }} />);
+  const mode = screen.getByRole("combobox", { name: "Reply mode" });
+  const draft = screen.getByRole("textbox");
+  const send = screen.getByRole("button", { name: "Post", exact: true });
+  await userEvent.selectOptions(mode, "all");
+  await draft.fill(question.text);
+  await send.click();
+  answered = true;
+  await act(() => vi.advanceTimersByTimeAsync(3000));
+  const original = screen.getByRole("listitem").filter({ hasText: question.text });
+  await expect.element(original.getByText(/2\/4 replied/)).toBeVisible();
+  await screen
+    .getByRole("listitem")
+    .filter({ hasText: answers[0]!.text })
+    .getByRole("button", { name: "Follow up" })
+    .click();
+  await draft.fill(followUp.text);
+  await send.click();
+  await expect.element(mode).toHaveValue("all");
+  failed = true;
+  await act(() => vi.advanceTimersByTimeAsync(3000));
+  const retry = original.getByRole("button", { name: "Retry minimax" });
+  await expect.element(retry).toBeVisible();
+  await original.getByText(/2\/4 replied/).click();
+  await expect.element(original.getByText("Provider timed out")).toBeVisible();
+  await retry.click();
+  await expect.element(original.getByText("Provider timed out")).not.toBeInTheDocument();
+  const target = (change: object) => ({ environmentId, input: { projectId, roomId, change } });
+  expect(change.mock.calls.map(([command]) => command)).toEqual([
+    target({ kind: "post", mode: "all", requestId: expect.any(String), text: question.text }),
+    target({
+      kind: "post",
+      mode: "auto",
+      requestId: expect.any(String),
+      text: followUp.text,
+      reference: { handle: "opencode", seqs: [2] },
+    }),
+    target({ kind: "retry", handle: "minimax", seq: 1 }),
+  ]);
 });

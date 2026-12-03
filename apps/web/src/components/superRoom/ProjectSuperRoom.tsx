@@ -79,22 +79,21 @@ export function ProjectSuperRoom({ environmentId, projectId }: Target) {
         environmentId,
         input: { projectId, roomId, change: { kind: "create" } },
       });
-      if (result._tag !== "Success") {
+      if (result._tag === "Success") {
+        await navigate({
+          to: "/super-room/$roomEnvironmentId/$projectId",
+          params: { roomEnvironmentId: environmentId, projectId },
+          search: { roomId },
+        });
+        pending.current = null;
+      } else {
         setError(String(squashAtomCommandFailure(result)));
-        return;
       }
-      await navigate({
-        to: "/super-room/$roomEnvironmentId/$projectId",
-        params: { roomEnvironmentId: environmentId, projectId },
-        search: { roomId },
-      });
-      pending.current = null;
     } catch (cause) {
       setError(String(cause));
-    } finally {
-      lock.current = false;
-      setBusy(false);
     }
+    lock.current = false;
+    setBusy(false);
   }
   return (
     <>

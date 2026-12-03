@@ -16,7 +16,7 @@ const roster = ["developer", "tester", "reviewer"].map((handle) => ({
   modelSelection: { instanceId: ProviderInstanceId.make(handle), model: "model" },
 }));
 const fixture = Effect.gen(function* () {
-  yield* runMigrations({ toMigrationInclusive: 203 });
+  yield* runMigrations({ toMigrationInclusive: 204 });
   const store = yield* makeRoomStore;
   yield* store.change(project, { kind: "settings", enabled: true, limit: 1 }, roster);
   const post = (requestId: string, text: string) =>
@@ -186,7 +186,7 @@ it.effect(
   "the first inline provider mention joins its own account and receives its instructions",
   () =>
     Effect.gen(function* () {
-      yield* runMigrations({ toMigrationInclusive: 203 });
+      yield* runMigrations({ toMigrationInclusive: 204 });
       const store = yield* makeRoomStore;
       const providers = ["opencode", "codex", "codex-work"].map((handle) => ({
         handle: ProviderInstanceId.make(handle),
@@ -543,3 +543,96 @@ it.effect("starts a fresh room with the same active roster and restores archived
     assert.isFalse((yield* store.directory).find((r) => r.roomId === source)?.archived);
   }).pipe(Effect.provide(db)),
 );
+
+it.effect(
+  "matches out-of-order answers to their question across pages and quotes only selected replies",
+  () =>
+    Effect.gen(function* () {
+      const { store, post } = yield* fixture;
+      yield* post("first", "@tester inspect the original");
+      yield* post("second", "@reviewer inspect the newer question");
+      const jobs = yield* store.pending;
+      const first = jobs.find((j) => j.handle === "tester")!;
+      const second = jobs.find((j) => j.handle === "reviewer")!;
+      for (const j of [second, first]) {
+        yield* store.sent(j, "run-" + j.handle);
+        yield* store.finish(
+          { ...j, run: "run-" + j.handle },
+          { text: "Answer from " + j.handle, targets: [] },
+          null,
+          roster,
+        );
+      }
+      const earlierPage = (yield* store.read(project, first.seq + 1))!;
+      assert.lengthOf(earlierPage.answers, 1);
+      const answer = earlierPage.answers[0]!;
+      assert.equal(answer.parentSeq, first.seq);
+      assert.equal(answer.author, "tester");
+      const latest = (yield* store.read(project))!;
+      assert.isEmpty(latest.answers);
+      const other = latest.messages.find((m) => m.parentSeq === second.seq)!;
+      const duplicate = {
+        kind: "post",
+        mode: "auto",
+        text: "Compare the selected evidence; @tester is quoted text.",
+        requestId: "compare",
+        reference: { handle: "reviewer", seqs: [answer.seq, other.seq] },
+      } as const;
+      yield* store.change(project, duplicate, roster);
+      yield* store.change(project, duplicate, roster);
+      const pending = yield* store.pending;
+      assert.lengthOf(pending, 1);
+      const j = pending[0]!;
+      assert.equal(j.handle, "reviewer");
+      const prompt = yield* store.prepare(
+        j,
+        roster.map((p) => p.handle),
+      );
+      assert.include(prompt, answer.text);
+      assert.include(prompt, other.text);
+      assert.notInclude(prompt, "inspect the newer question");
+      assert.deepEqual(
+        (yield* store.read(project))?.messages.at(-1)?.reference,
+        duplicate.reference,
+      );
+      assert.isTrue(
+        yield* Effect.isFailure(
+          store.change(
+            project,
+            { ...duplicate, reference: { ...duplicate.reference, seqs: [other.seq] } },
+            roster,
+          ),
+        ),
+      );
+      assert.isTrue(
+        yield* Effect.isFailure(
+          store.change(
+            project,
+            { ...duplicate, requestId: "outside", reference: { handle: "tester", seqs: [999999] } },
+            roster,
+          ),
+        ),
+      );
+    }).pipe(Effect.provide(db)),
+);
+
+it("preserves quote order and complete heavily escaped evidence within the allowed size", () => {
+  const text = "\u0001".repeat(3998);
+  const first = { seq: 4, author: "first", text: text + "A" };
+  const second = { seq: 7, author: "second", text: text + "B" };
+  const prompt = roomPrompt(
+    "reviewer",
+    ["reviewer"],
+    [{ seq: 9, author: null, text: "Compare" }, second, first],
+    [4, 7],
+  );
+  const evidence = prompt
+    .split("\n")
+    .slice(-3)
+    .map((line) => JSON.parse(line));
+  assert.deepEqual(evidence, [
+    { quotedReply: 4, from: "first", message: first.text },
+    { quotedReply: 7, from: "second", message: second.text },
+    { from: "user", message: "Compare" },
+  ]);
+});

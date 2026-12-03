@@ -3,6 +3,7 @@ import type { RoomMessage } from "@goat/contracts";
 import { useGT } from "gt-react";
 import type { ReactNode } from "react";
 import type { ProviderInstanceEntry } from "../../providerInstances";
+import { Tooltip, TooltipTrigger, TooltipPopup } from "../ui/tooltip";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 
 type RoomAuthorIcon = Pick<
@@ -38,15 +39,23 @@ export function RoomMessageRow({
   const timestamp = time ? <time dateTime={iso ?? undefined}>{timeLabel}</time> : timeLabel;
   if (own) {
     return (
-      <li
-        className="ms-auto w-fit max-w-[90%] min-w-0 rounded-xl bg-muted px-4 py-2.5"
-        title={timeLabel}
-      >
-        <span className="sr-only">
-          {name} · {timestamp}
-        </span>
-        {children}
-      </li>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <li
+              data-room-seq={message.seq}
+              tabIndex={-1}
+              className="ms-auto w-fit max-w-[90%] min-w-0 rounded-xl bg-muted px-4 py-2.5"
+            />
+          }
+        >
+          <span className="sr-only">
+            {name} · {timestamp}
+          </span>
+          {children}
+        </TooltipTrigger>
+        <TooltipPopup role="tooltip">{timeLabel}</TooltipPopup>
+      </Tooltip>
     );
   }
   const hasLogo =
@@ -55,7 +64,7 @@ export function RoomMessageRow({
       provider.acpRegistryAgentId ||
       provider.acpRegistryIconUrl);
   return (
-    <li className="flex items-start gap-2.5">
+    <li data-room-seq={message.seq} tabIndex={-1} className="flex items-start gap-2.5">
       <span
         aria-hidden="true"
         className="mt-0.5 inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold ring-1 ring-inset ring-border"
