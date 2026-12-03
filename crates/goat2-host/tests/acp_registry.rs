@@ -1981,6 +1981,7 @@ async fn a_replaced_launch_goes_when_its_last_session_ends() {
 fn probe_like_spec(cwd: &Path) -> goat2_engine_api::SessionSpec {
     use goat2_contracts::{EngineConfig, RuntimeMode};
     goat2_engine_api::SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: "t1".into(),
         engine: EngineConfig {
             interaction_mode: None,

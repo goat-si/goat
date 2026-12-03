@@ -41,6 +41,7 @@ fn spec(thread: &str, cwd: &Path, read: &Path) -> SessionSpec {
         ),
     ]);
     SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: thread.into(),
         engine: EngineConfig {
             interaction_mode: None,

@@ -28,6 +28,7 @@ async fn muse_fake_turn_crosses_helper_and_validates_items() {
         options: None,
     };
     let spec = SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: ThreadId::from("muse-thread"),
         engine: EngineConfig {
             interaction_mode: None,
@@ -212,6 +213,7 @@ async fn muse_start_sign_in_failure_reaches_the_host() {
         options: None,
     };
     let spec = SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: ThreadId::from("muse-auth"),
         engine: EngineConfig {
             interaction_mode: None,
@@ -257,6 +259,7 @@ async fn muse_updated_approval_reaches_the_host_under_a_new_key() {
         options: None,
     };
     let spec = SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: ThreadId::from("muse-update"),
         engine: EngineConfig {
             interaction_mode: None,

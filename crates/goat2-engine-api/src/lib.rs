@@ -196,6 +196,8 @@ impl std::fmt::Debug for ResolvedExternalMcpServer {
 /// Everything a driver needs to start or resume one thread's engine process.
 #[derive(Debug, Clone)]
 pub struct SessionSpec {
+    /// Provider settings epoch captured before resolving the session's launch settings.
+    pub provider_catalog_epoch: u64,
     pub thread_id: ThreadId,
     pub engine: EngineConfig,
     /// Last seen engine session pointer; resume it when present.
@@ -462,6 +464,14 @@ pub struct RequestAnswer {
 /// Events from a running engine process, in order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EngineEvent {
+    /// ACP's complete replacement of a live provider command and skill inventory.
+    ProviderCatalog {
+        instance_id: ProviderInstanceId,
+        session_id: String,
+        config_epoch: u64,
+        slash_commands: Vec<goat2_contracts::ServerProviderSlashCommand>,
+        skills: Vec<goat2_contracts::ServerProviderSkill>,
+    },
     /// Assistant text shorthand for ContentDelta with AssistantText. Never stored.
     TextDelta {
         turn_id: String,

@@ -34,6 +34,7 @@ fn selection() -> ModelSelection {
 
 fn spec(cwd: &std::path::Path, resume: Option<goat2_contracts::EngineRef>) -> SessionSpec {
     SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: ThreadId::new("goat-smoke-thread"),
         engine: EngineConfig {
             interaction_mode: None,

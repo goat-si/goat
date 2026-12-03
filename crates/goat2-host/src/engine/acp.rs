@@ -2354,6 +2354,7 @@ mod tests {
         auth.save_key("grok", "xai-key-default").unwrap();
         auth.save_key("grok-2", "xai-key-second").unwrap();
         let make_spec = |id: &str| SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: "t".into(),
             engine: goat2_contracts::EngineConfig {
                 interaction_mode: None,

@@ -603,8 +603,10 @@ impl State {
 
 struct Shared {
     flavor: Arc<dyn AcpFlavor>,
-    provider_instance_id: String,
+    provider_instance_key: String,
     thread_id: ThreadId,
+    provider_instance_id: goat2_contracts::ProviderInstanceId,
+    provider_catalog_epoch: u64,
     events: mpsc::UnboundedSender<EngineEvent>,
     state: Mutex<State>,
     policy: Mutex<RuntimePolicy>,
@@ -714,6 +716,23 @@ fn probe_url_auth_action(
 
 fn emit(shared: &Shared, event: EngineEvent) {
     let _ = shared.events.send(event);
+}
+
+fn provider_catalog_event(
+    instance_id: &goat2_contracts::ProviderInstanceId,
+    session_id: &str,
+    config_epoch: u64,
+    commands: &[Value],
+) -> EngineEvent {
+    let (slash_commands, skills) =
+        crate::probe::registry::normalize_registry_commands(commands).to_wire();
+    EngineEvent::ProviderCatalog {
+        instance_id: instance_id.clone(),
+        session_id: session_id.to_owned(),
+        config_epoch,
+        slash_commands,
+        skills,
+    }
 }
 
 fn json_or_null<T: serde::Serialize>(value: &T) -> Value {
@@ -1301,9 +1320,17 @@ impl Shared {
                                     .unwrap_or_default(),
                             );
                             flavor.available_commands_updated(
-                                &self.provider_instance_id,
+                                &self.provider_instance_key,
                                 state.available_commands.as_deref().unwrap_or_default(),
                             );
+                            if let Some(session_id) = session.as_ref() {
+                                out.push(provider_catalog_event(
+                                    &self.provider_instance_id,
+                                    session_id,
+                                    self.provider_catalog_epoch,
+                                    state.available_commands.as_deref().unwrap_or_default(),
+                                ));
+                            }
                             self.advertised.send_modify(|n| *n += 1);
                             // The turn still shows the commands (v1 projects them too).
                             if let Some(turn) = turn.as_mut() {
@@ -5056,8 +5083,10 @@ impl AcpEngineFactory {
         let skill_read_roots = collect_skill_read_roots(&spec.skills);
         let shared = Arc::new(Shared {
             flavor: Arc::clone(&flavor),
-            provider_instance_id: spec.engine.provider_instance_id.to_string(),
+            provider_instance_key: spec.engine.provider_instance_id.to_string(),
             thread_id: spec.thread_id.clone(),
+            provider_instance_id: spec.engine.provider_instance_id.clone(),
+            provider_catalog_epoch: spec.provider_catalog_epoch,
             events: events_tx,
             state: Mutex::new(state),
             policy: Mutex::new(RuntimePolicy {
@@ -5845,7 +5874,7 @@ impl AcpEngineFactory {
             .available_commands
             .clone();
         if let Some(commands) = commands {
-            flavor.available_commands_updated(&shared.provider_instance_id, &commands);
+            flavor.available_commands_updated(&shared.provider_instance_key, &commands);
         }
         let settings = TurnSettings {
             run_id: None,
@@ -6015,6 +6044,7 @@ mod external_mcp_redaction_tests {
         }
         let flavor = SkillEnvFlavor;
         let mut spec = SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: ThreadId::new("th-acp-skills"),
             engine: goat2_contracts::EngineConfig {
                 interaction_mode: None,
@@ -6194,6 +6224,41 @@ mod external_mcp_redaction_tests {
 #[cfg(test)]
 mod protocol_v2_tests {
     use super::*;
+
+    #[test]
+    fn provider_catalog_event_preserves_session_instance_epoch_and_empty_updates() {
+        let instance = goat2_contracts::ProviderInstanceId::new("acp-one");
+        let event = provider_catalog_event(
+            &instance,
+            "session-one",
+            7,
+            &[json!({"name":"$review"}), json!({"name":"compact"})],
+        );
+        let EngineEvent::ProviderCatalog {
+            instance_id,
+            session_id,
+            config_epoch,
+            slash_commands,
+            skills,
+        } = event
+        else {
+            panic!("wrong event")
+        };
+        assert_eq!(instance_id, instance);
+        assert_eq!(session_id, "session-one");
+        assert_eq!(config_epoch, 7);
+        assert_eq!(slash_commands[0].name, "compact");
+        assert_eq!(skills[0].path, "acp://skill/review");
+        let EngineEvent::ProviderCatalog {
+            slash_commands,
+            skills,
+            ..
+        } = provider_catalog_event(&instance, "session-two", 7, &[])
+        else {
+            panic!("wrong event")
+        };
+        assert!(slash_commands.is_empty() && skills.is_empty());
+    }
 
     fn active_turn(protocol_version: u64, prompt: &str) -> ActiveTurn {
         let init = InitializeInfo {
