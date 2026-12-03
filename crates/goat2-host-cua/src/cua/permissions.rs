@@ -453,7 +453,7 @@ const TOOL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 /// private temp files, not pipes, so a descendant that inherited them cannot hold the host past
 /// the deadline waiting for end of file.
 #[cfg(target_os = "macos")]
-pub(crate) fn run_bounded(
+pub fn run_bounded(
     command: &mut std::process::Command,
     timeout: std::time::Duration,
 ) -> Option<std::process::Output> {

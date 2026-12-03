@@ -2,7 +2,7 @@
 // Differential golden for the P3-U desktop ports: runs GOAT v1's own TypeScript
 // (apps/server/src/screenCode/{DesktopTreeText,DesktopObservationBudget,DesktopFrames}.ts @ 916b5ccc1b2)
 // over a fixed corpus and writes golden.json, which the Rust tests in
-// crates/goat2-host/src/cua/desktop/golden_tests.rs replay. Never edit golden.json by hand.
+// crates/goat2-host-cua/src/cua/desktop/golden_tests.rs replay. Never edit golden.json by hand.
 // Usage: node --experimental-strip-types gen-golden.mjs <v1 checkout> [out]
 import { execFileSync } from "node:child_process";
 import NodeCryptoModule from "node:crypto";

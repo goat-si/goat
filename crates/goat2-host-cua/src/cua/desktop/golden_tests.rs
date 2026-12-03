@@ -1,5 +1,5 @@
 //! Replays golden.json: the outputs GOAT v1's own TypeScript gave for a fixed corpus
-//! (crates/goat2-host/tests/fixtures/cua/desktop/gen-golden.mjs, v1 @ 916b5ccc1b2), against the
+//! (crates/goat2-host-cua/tests/fixtures/cua/desktop/gen-golden.mjs, v1 @ 916b5ccc1b2), against the
 //! Rust ports of DesktopTreeText, DesktopObservationBudget and DesktopFrames. One run lists every
 //! mismatch.
 

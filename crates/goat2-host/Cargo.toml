@@ -135,6 +135,8 @@ goat2-host-worktree = { workspace = true, features = ["test-support"] }
 goat2-host-diagnostics = { workspace = true, features = ["test-support"] }
 # Checkpoint test hooks used by core's restore test, and the long test baseline budget (PART_HOT section 6).
 goat2-host-checkpoint = { workspace = true, features = ["test-support"] }
+# Computer-use audit log test helpers armed by the facade's desk tests (PART_HOT section 6).
+goat2-host-cua = { workspace = true, features = ["test-support"] }
 # The tab relay test switch and fake desktop used by core's screen tests (PART_HOT section 6).
 goat2-host-screen = { workspace = true, features = ["test-support"] }
 # Memory watcher test hooks called by the facade's memory service tests (PART_HOT section 6).

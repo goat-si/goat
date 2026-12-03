@@ -83,7 +83,7 @@ pub fn is_read(tool: &str) -> bool {
 
 /// v1 computerUseTarget.movesPointer: move_cursor moves the real pointer only for the primary
 /// desktop target; otherwise it moves the agent cursor overlay alone.
-pub(crate) fn moves_pointer(args: &Value) -> bool {
+pub fn moves_pointer(args: &Value) -> bool {
     let has = |key: &str| args.get(key).is_some();
     if let Some(target) = args.get("target") {
         if has("scope") || has("pid") || has("window_id") {

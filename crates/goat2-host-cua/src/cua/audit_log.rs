@@ -685,20 +685,17 @@ impl AuditLog {
     }
 
     #[cfg(test)]
-    pub(crate) fn open_with_limit(dir: &Path, max_bytes: u64) -> io::Result<Self> {
+    pub fn open_with_limit(dir: &Path, max_bytes: u64) -> io::Result<Self> {
         Self::open_with_limit_detailed(dir, max_bytes).map_err(|failure| failure.into_io_error())
     }
 
     #[cfg(test)]
-    pub(crate) fn open_with_limit_detailed(
-        dir: &Path,
-        max_bytes: u64,
-    ) -> Result<Self, AuditFailure> {
+    pub fn open_with_limit_detailed(dir: &Path, max_bytes: u64) -> Result<Self, AuditFailure> {
         Self::open_with_limit_and_status(dir, max_bytes, Arc::new(Mutex::new(None)), &mut None)
     }
 
     /// `held` carries the directory lock between attempts (see `AuditDirLock`).
-    pub(crate) fn open_with_limit_and_status(
+    pub fn open_with_limit_and_status(
         dir: &Path,
         max_bytes: u64,
         last_failure: Arc<Mutex<Option<AuditFailure>>>,

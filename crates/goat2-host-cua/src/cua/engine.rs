@@ -1399,8 +1399,8 @@ impl CuaAppEngine {
         self
     }
 
-    #[cfg(test)]
-    pub(crate) async fn record_test_lease(&self, thread: &ThreadId) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn record_test_lease(&self, thread: &ThreadId) {
         let mut inner = self.inner.lock().await;
         inner.leases.record_use(
             thread,

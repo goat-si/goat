@@ -17,10 +17,10 @@ use regex::Regex;
 use crate::cua::js::{is_js_space, js_trim, utf16_len, utf16_prefix};
 
 /// JavaScript's \s as a regex class body.
-pub(crate) const JS_S: &str =
+pub const JS_S: &str =
     r"\t\n\x0B\x0C\r \xA0\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}";
 /// JavaScript's '.' (without the s flag) as a class.
-pub(crate) const JS_DOT: &str = r"[^\n\r\x{2028}\x{2029}]";
+pub const JS_DOT: &str = r"[^\n\r\x{2028}\x{2029}]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeLine {
@@ -32,7 +32,7 @@ pub struct TreeLine {
 }
 
 // "- [12] AXRow \"title\" = \"value\" (description) [id=… actions=[…]]"; unnumbered lines lack [n].
-pub(crate) static LINE: LazyLock<Regex> = LazyLock::new(|| {
+pub static LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
         r"^([{JS_S}]*)- (?:\[([0-9]+)\] )?([A-Za-z0-9_]+)({JS_DOT}*)$"
     ))
@@ -55,14 +55,14 @@ fn unquote(value: &str) -> String {
 }
 
 /// Number(digits) as an index.
-pub(crate) fn number(digits: &str) -> usize {
+pub fn number(digits: &str) -> usize {
     digits
         .parse::<f64>()
         .map_or(usize::MAX, |n| n as u64 as usize)
 }
 
 /// String(number) for an index, as a template literal prints it (exponent-free above 2^53 too).
-pub(crate) fn js_index(index: usize) -> String {
+pub fn js_index(index: usize) -> String {
     format!("{}", index as f64)
 }
 
@@ -153,7 +153,7 @@ pub struct Listed {
 
 /// One match of a two-group /^(…)\[(\d+)\] /gm marker: where it starts and ends, its first group
 /// (the head) and its digits.
-pub(crate) struct Marker<'a> {
+pub struct Marker<'a> {
     pub start: usize,
     pub end: usize,
     pub head: &'a str,
@@ -171,7 +171,7 @@ fn numbered_markers(markdown: &str) -> Vec<Marker<'_>> {
 
 /// All matches of an m-flag marker regex, given anchored with a leading ^ and two groups: tried
 /// at each JavaScript line start at or after the end of the previous match.
-pub(crate) fn line_start_markers<'a>(markdown: &'a str, marker_at: &Regex) -> Vec<Marker<'a>> {
+pub fn line_start_markers<'a>(markdown: &'a str, marker_at: &Regex) -> Vec<Marker<'a>> {
     let mut markers = Vec::new();
     let mut from = 0;
     let mut starts = std::iter::once(0).chain(

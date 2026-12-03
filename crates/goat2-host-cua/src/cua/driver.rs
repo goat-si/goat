@@ -181,7 +181,7 @@ fn enclosing_app_trust_mode(_app: &Path) -> super::permissions::BundleTrustMode 
 }
 
 /// Finds a verified GOAT 2 helper bundle inside `<app>/Contents/Helpers/`.
-pub(crate) fn find_bundled_helper(app: &Path) -> Option<HelperApp> {
+pub fn find_bundled_helper(app: &Path) -> Option<HelperApp> {
     let mode = enclosing_app_trust_mode(app);
     let helpers = app.join("Contents").join("Helpers");
     let mut found: Vec<PathBuf> = std::fs::read_dir(&helpers)
@@ -207,7 +207,7 @@ fn find_helper(host_exe: Option<&Path>, env: Option<std::ffi::OsString>) -> Opti
 }
 
 /// The `.app` a path lies in (`<X>.app/Contents/...`), outermost first.
-pub(crate) fn enclosing_bundle(path: &Path) -> Option<PathBuf> {
+pub fn enclosing_bundle(path: &Path) -> Option<PathBuf> {
     let mut built = PathBuf::new();
     let parts: Vec<_> = path.components().collect();
     for (i, part) in parts.iter().enumerate() {
@@ -786,7 +786,7 @@ impl DriverKillHandle {
     }
 
     /// Like [DriverKillHandle::kill_now], with a configurable `SIGTERM` -> `SIGKILL` grace window.
-    pub(crate) fn kill_now_with_grace(&mut self, grace: Duration) {
+    pub fn kill_now_with_grace(&mut self, grace: Duration) {
         if let Some(tx) = self.overlay_tx.take() {
             let _ = tx.send("{\"seq\":0,\"command\":{\"op\":\"hide\"}}\n".to_owned());
         }

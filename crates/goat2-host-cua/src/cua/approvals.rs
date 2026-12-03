@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use super::manifest::app_key;
 
 /// Excluded whatever spelling reaches us: the raw name, trimmed, and its driver key.
-pub(crate) fn is_excluded(app: &str) -> bool {
+pub fn is_excluded(app: &str) -> bool {
     use super::manifest::is_excluded_application;
     is_excluded_application(app)
         || is_excluded_application(app.trim())

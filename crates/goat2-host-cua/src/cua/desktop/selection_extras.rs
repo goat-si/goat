@@ -90,7 +90,7 @@ use crate::cua::action_outcome::{
 };
 use crate::cua::driver_outcome::driver_outcome_safety;
 
-pub(crate) const SELECT_TEXT_UNSUPPORTED: &str = "select_text is unavailable here: only the macOS driver has it, and this computer's driver lacks it or was started without it; nothing was sent. To replace a field's whole value, use setValue(target, value).";
+pub const SELECT_TEXT_UNSUPPORTED: &str = "select_text is unavailable here: only the macOS driver has it, and this computer's driver lacks it or was started without it; nothing was sent. To replace a field's whole value, use setValue(target, value).";
 
 fn reply_text(reply: &Value) -> String {
     reply
@@ -107,7 +107,7 @@ fn reply_text(reply: &Value) -> String {
         .join("\n")
 }
 
-pub(crate) fn tool_unavailable(reply: &Value, tool: &str, args: &Value) -> bool {
+pub fn tool_unavailable(reply: &Value, tool: &str, args: &Value) -> bool {
     let result = &reply["result"];
     let structured = &result["structuredContent"];
     if reply.get("status").and_then(Value::as_str) != Some("settled")
@@ -137,7 +137,7 @@ pub(crate) fn tool_unavailable(reply: &Value, tool: &str, args: &Value) -> bool 
     .any(|s| said.contains(s))
 }
 
-pub(crate) fn driver_failure(reply: &Value, tool: &str, args: &Value) -> Option<ScreenRunError> {
+pub fn driver_failure(reply: &Value, tool: &str, args: &Value) -> Option<ScreenRunError> {
     let mut error = driver_error(reply, Some(tool), Some(args))?;
     let structured = &reply["result"]["structuredContent"];
     let code = structured

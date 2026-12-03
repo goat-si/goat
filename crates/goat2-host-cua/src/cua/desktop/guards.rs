@@ -47,7 +47,7 @@ fn natural(value: Option<&Value>) -> Option<usize> {
     let n = value?.as_f64()?;
     (n.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(&n)).then_some(n as usize)
 }
-pub(crate) fn bare_role(role: &str) -> String {
+pub fn bare_role(role: &str) -> String {
     let lower = js_trim(role).to_lowercase();
     lower.strip_prefix("ax").map(str::to_owned).unwrap_or(lower)
 }
