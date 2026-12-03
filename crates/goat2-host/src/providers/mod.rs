@@ -174,6 +174,8 @@ struct State {
     workspaces: HashMap<String, Vec<WorkspaceInventory>>,
     workspace_generations: HashMap<(String, String), u64>,
     workspace_epochs: HashMap<String, u64>,
+    probe_catalog_epochs: HashMap<String, u64>,
+    live_catalogs: HashMap<(String, String), LiveCatalog>,
     workspace_sequence: u64,
     /// Latest sign-in state per instance (memory only: a flow does not survive a restart).
     auth: HashMap<String, ProviderAuthState>,
@@ -218,6 +220,15 @@ struct WorkspaceInventory {
     snapshot: goat2_contracts::ServerProviderWorkspaceSnapshot,
     commands_inherited: bool,
     skills_inherited: bool,
+}
+
+#[derive(Clone)]
+struct LiveCatalog {
+    producer: UsageProducer,
+    session_id: String,
+    checked_at: String,
+    commands: Vec<goat2_contracts::ServerProviderSlashCommand>,
+    skills: Vec<goat2_contracts::ServerProviderSkill>,
 }
 
 pub struct Providers {
@@ -322,6 +333,8 @@ impl Providers {
                 workspaces: HashMap::new(),
                 workspace_generations: HashMap::new(),
                 workspace_epochs: HashMap::new(),
+                probe_catalog_epochs: HashMap::new(),
+                live_catalogs: HashMap::new(),
                 workspace_sequence: 0,
                 auth: HashMap::new(),
                 installs: HashMap::new(),
@@ -747,14 +760,18 @@ impl Providers {
                 let Some(machine) = state.probes.get(&instance.instance_id).cloned() else {
                     return Ok(());
                 };
-                let inventories = state.workspaces.entry(instance.instance_id).or_default();
+                let inventories = state
+                    .workspaces
+                    .entry(instance.instance_id.clone())
+                    .or_default();
                 let previous = inventories
                     .iter()
                     .position(|item| item.snapshot.cwd == cwd)
                     .map(|index| inventories.remove(index));
                 inventories.push(merge_workspace(cwd, result, previous, &machine));
-                if inventories.len() > 16 {
-                    inventories.remove(0);
+                let evicted = (inventories.len() > 16).then(|| inventories.remove(0).snapshot.cwd);
+                if let Some(evicted) = evicted {
+                    state.live_catalogs.remove(&(instance.instance_id, evicted));
                 }
                 providers.publish_locked(&host, &state);
                 Ok(())
@@ -841,7 +858,7 @@ impl Providers {
                 let usage_epoch = self.usage_epoch(&id);
                 // A turned-off instance gets no folder; one whose home cannot be prepared is
                 // never probed (it would fall back to the shared home's credentials).
-                let (probe, usage_update, target) = if !i.enabled {
+                let (mut probe, usage_update, target) = if !i.enabled {
                     (
                         status_only(ServerProviderState::Disabled, "Turned off in settings."),
                         ProbeUsageUpdate::Unchanged,
@@ -879,6 +896,15 @@ impl Providers {
                     let applied = state.gens.get(&id) == Some(&generation)
                         || (marker && row_gen < generation);
                     if applied {
+                        let epoch = state.workspace_epochs.get(&id).copied().unwrap_or(0);
+                        if i.enabled && state.probe_catalog_epochs.get(&id) == Some(&epoch) {
+                            if let Some(previous) = state.probes.get(&id) {
+                                retain_missing_inventory(&mut probe, previous);
+                            }
+                        }
+                        if probe.slash_commands.is_some() || probe.skills.is_some() {
+                            state.probe_catalog_epochs.insert(id.clone(), epoch);
+                        }
                         state.probes.insert(id.clone(), probe);
                         state.row_gens.insert(id.clone(), generation);
                         if turned_off {
@@ -1021,10 +1047,14 @@ impl Providers {
             for (id, generation) in &generations {
                 let row_gen = state.row_gens.get(id).copied().unwrap_or(0);
                 if late.contains(id) && row_gen < *generation {
-                    state.probes.insert(
-                        id.clone(),
-                        status_only(ServerProviderState::Warning, CHECK_TIMED_OUT),
-                    );
+                    let mut marker = status_only(ServerProviderState::Warning, CHECK_TIMED_OUT);
+                    let epoch = state.workspace_epochs.get(id).copied().unwrap_or(0);
+                    if state.probe_catalog_epochs.get(id) == Some(&epoch) {
+                        if let Some(previous) = state.probes.get(id) {
+                            retain_missing_inventory(&mut marker, previous);
+                        }
+                    }
+                    state.probes.insert(id.clone(), marker);
                 }
             }
             // A refresh of one instance while another one's first probe is still running: that
@@ -1244,7 +1274,7 @@ impl Providers {
             .map_err(ProviderRefusal::Internal)?;
         // The signed-out account's rate limits are not this instance's any more (lane E read
         // of 9514279a23d, P2); dropped also if the agent's own sign-out fails.
-        forget_usage(&mut self.state.lock().expect("providers"), instance_id);
+        invalidate_probes(&mut self.state.lock().expect("providers"), instance_id);
         self.publish(host);
         let result = bounded(factory.auth_logout(&target)).await;
         // Re-probed in a task, also when the agent's own sign-out failed (the driver may have
@@ -1966,6 +1996,95 @@ impl Providers {
             .unwrap_or(0)
     }
 
+    pub fn workspace_epoch(&self, instance_id: &str) -> u64 {
+        self.state
+            .lock()
+            .expect("providers")
+            .workspace_epochs
+            .get(instance_id)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub fn record_live_catalog(
+        &self,
+        host: &Host,
+        instance_id: &str,
+        cwd: &str,
+        epoch: u64,
+        producer: UsageProducer,
+        session_id: String,
+        commands: Vec<goat2_contracts::ServerProviderSlashCommand>,
+        skills: Vec<goat2_contracts::ServerProviderSkill>,
+    ) {
+        let mut state = self.state.lock().expect("providers");
+        if state
+            .workspace_epochs
+            .get(instance_id)
+            .copied()
+            .unwrap_or(0)
+            != epoch
+            || !state
+                .instances
+                .iter()
+                .any(|instance| instance.instance_id == instance_id && self.listed(instance))
+        {
+            return;
+        }
+        if cwd.is_empty() {
+            return;
+        }
+        let key = (instance_id.to_owned(), cwd.to_owned());
+        if state.live_catalogs.get(&key).is_some_and(|previous| {
+            previous.producer.thread == producer.thread
+                && (previous.producer.process_generation > producer.process_generation
+                    || (previous.producer.process_generation == producer.process_generation
+                        && previous.session_id != session_id))
+        }) {
+            return;
+        }
+        let checked_at = goat2_engine_api::now_rfc3339();
+        state.live_catalogs.insert(
+            key,
+            LiveCatalog {
+                producer,
+                session_id,
+                checked_at: checked_at.clone(),
+                commands: commands.clone(),
+                skills: skills.clone(),
+            },
+        );
+        let inventories = state.workspaces.entry(instance_id.to_owned()).or_default();
+        if let Some(index) = inventories.iter().position(|item| item.snapshot.cwd == cwd) {
+            let mut item = inventories.remove(index);
+            item.snapshot.checked_at = checked_at.clone();
+            inventories.push(item);
+        } else {
+            inventories.push(WorkspaceInventory {
+                snapshot: goat2_contracts::ServerProviderWorkspaceSnapshot {
+                    cwd: cwd.to_owned(),
+                    checked_at,
+                    slash_commands: commands,
+                    skills,
+                    slash_commands_pending: None,
+                },
+                commands_inherited: false,
+                skills_inherited: false,
+            });
+        }
+        let evicted = if inventories.len() > 16 {
+            Some(inventories.remove(0).snapshot.cwd)
+        } else {
+            None
+        };
+        if let Some(evicted) = evicted {
+            state
+                .live_catalogs
+                .remove(&(instance_id.to_owned(), evicted));
+        }
+        self.publish_locked(host, &state);
+    }
+
     /// The rate limits recorded last for this instance (any account), account id cleared: what
     /// the providers list shows.
     pub fn latest_usage(
@@ -2041,15 +2160,32 @@ impl Providers {
                                 if inventory.skills_inherited {
                                     snapshot.skills = probe.skills.clone().unwrap_or_default();
                                 }
+                                if let Some(live) = state
+                                    .live_catalogs
+                                    .get(&(instance.instance_id.clone(), snapshot.cwd.clone()))
+                                {
+                                    snapshot.checked_at = live.checked_at.clone();
+                                    snapshot.slash_commands = live.commands.clone();
+                                    snapshot.skills = live.skills.clone();
+                                    snapshot.slash_commands_pending = None;
+                                }
                                 snapshot
                             })
                             .collect()
                     });
             let catalog_digest = {
                 use sha2::{Digest, Sha256};
+                let mut live: Vec<_> = state
+                    .live_catalogs
+                    .iter()
+                    .filter(|((id, _), _)| id == &instance.instance_id)
+                    .map(|((_, cwd), catalog)| (cwd, &catalog.commands, &catalog.skills))
+                    .collect();
+                live.sort_by(|a, b| a.0.cmp(b.0));
                 let inventory = serde_json::to_vec(&(
                     probe.slash_commands.as_deref().unwrap_or_default(),
                     probe.skills.as_deref().unwrap_or_default(),
+                    live,
                 ))
                 .expect("provider inventories serialize");
                 Some(format!("{:x}", Sha256::digest(inventory)))
@@ -2224,6 +2360,8 @@ fn invalidate_probes(state: &mut State, instance_id: &str) {
         .workspace_epochs
         .entry(instance_id.to_owned())
         .or_default() += 1;
+    state.live_catalogs.retain(|(id, _), _| id != instance_id);
+    state.probe_catalog_epochs.remove(instance_id);
     state.workspaces.remove(instance_id);
     state
         .workspace_generations
@@ -2236,6 +2374,15 @@ fn invalidate_probes(state: &mut State, instance_id: &str) {
     state.row_gens.insert(instance_id.to_owned(), generation);
     // The rate limits were the old settings' account (another home, environment or sign-in).
     forget_usage(state, instance_id);
+}
+
+fn retain_missing_inventory(next: &mut ProviderProbeResult, previous: &ProviderProbeResult) {
+    if next.slash_commands.is_none() {
+        next.slash_commands.clone_from(&previous.slash_commands);
+    }
+    if next.skills.is_none() {
+        next.skills.clone_from(&previous.skills);
+    }
 }
 
 fn merge_workspace(
@@ -2324,6 +2471,22 @@ mod workspace_inventory_tests {
         }
     }
     #[test]
+    fn machine_probe_missing_inventory_preserves_previous_but_empty_clears() {
+        let mut previous = status_only(ServerProviderState::Ready, "");
+        previous.slash_commands = Some(vec![command("compact")]);
+        previous.skills = Some(vec![skill("review")]);
+        let mut failed = status_only(ServerProviderState::Warning, "discovery failed");
+        retain_missing_inventory(&mut failed, &previous);
+        assert_eq!(failed.slash_commands, previous.slash_commands);
+        assert_eq!(failed.skills, previous.skills);
+        let mut empty = status_only(ServerProviderState::Ready, "");
+        empty.slash_commands = Some(vec![]);
+        empty.skills = Some(vec![]);
+        retain_missing_inventory(&mut empty, &previous);
+        assert_eq!(empty.slash_commands, Some(vec![]));
+        assert_eq!(empty.skills, Some(vec![]));
+    }
+    #[test]
     fn pending_keeps_previous_commands_while_skills_replace_and_empty_clears() {
         let mut machine = status_only(ServerProviderState::Ready, "");
         machine.slash_commands = Some(vec![command("machine")]);
@@ -2361,6 +2524,7 @@ mod workspace_inventory_tests {
     struct WorkspaceFactory {
         calls: std::sync::atomic::AtomicUsize,
         fail: std::sync::atomic::AtomicBool,
+        machine_block: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
         machine: Mutex<(Vec<ServerProviderSlashCommand>, Vec<ServerProviderSkill>)>,
         entered: tokio::sync::Notify,
         release: tokio::sync::Notify,
@@ -2381,6 +2545,11 @@ mod workspace_inventory_tests {
             &self,
             _: &ProviderTarget,
         ) -> Result<ProviderProbeResult, EngineError> {
+            let gate = self.machine_block.lock().unwrap().take();
+            if let Some((entered, release)) = gate {
+                entered.notify_one();
+                release.notified().await;
+            }
             let mut machine = status_only(ServerProviderState::Ready, "");
             let values = self.machine.lock().unwrap();
             machine.slash_commands = Some(values.0.clone());
@@ -2425,6 +2594,7 @@ mod workspace_inventory_tests {
         let factory = Arc::new(WorkspaceFactory {
             calls: AtomicUsize::new(0),
             fail: std::sync::atomic::AtomicBool::new(false),
+            machine_block: Mutex::new(None),
             machine: Mutex::new((vec![command("machine")], vec![skill("machine")])),
             entered: tokio::sync::Notify::new(),
             release: tokio::sync::Notify::new(),
@@ -2603,6 +2773,23 @@ mod workspace_inventory_tests {
         assert_eq!(snapshots.first().unwrap().cwd, "/dir1");
         assert_eq!(snapshots.last().unwrap().cwd, "/dir16");
 
+        // A held machine probe and a held workspace probe both complete after live updates.
+        // They must not overwrite either workspace's session catalog.
+        let machine_entered = Arc::new(tokio::sync::Notify::new());
+        let machine_release = Arc::new(tokio::sync::Notify::new());
+        *factory.machine_block.lock().unwrap() =
+            Some((machine_entered.clone(), machine_release.clone()));
+        let probing_host = host.clone();
+        let machine_probe = tokio::spawn(async move {
+            probing_host
+                .inner
+                .providers
+                .refresh(&probing_host, Some("codex"))
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(10), machine_entered.notified())
+            .await
+            .expect("machine probe entered");
         factory.calls.store(0, std::sync::atomic::Ordering::SeqCst);
         let old_host = host.clone();
         let old_probe = tokio::spawn(async move {
@@ -2621,15 +2808,139 @@ mod workspace_inventory_tests {
         });
         tokio::time::timeout(Duration::from_secs(10), factory.entered.notified())
             .await
-            .expect("old-settings probe entered");
-        {
-            let providers = &host.inner.providers;
-            let mut state = providers.state.lock().unwrap();
-            invalidate_probes(&mut state, "codex");
-            providers.publish_locked(&host, &state);
-        }
+            .expect("workspace probe entered");
+        let epoch = host.inner.providers.workspace_epoch("codex");
+        let one = UsageProducer::new("thread-one".into(), 1);
+        let two = UsageProducer::new("thread-two".into(), 1);
+        host.inner.providers.record_live_catalog(
+            &host,
+            "codex",
+            "/race",
+            epoch,
+            one.clone(),
+            "session-one".into(),
+            vec![command("one")],
+            vec![skill("skill-one")],
+        );
+        host.inner.providers.record_live_catalog(
+            &host,
+            "codex",
+            "/work-b",
+            epoch,
+            two.clone(),
+            "session-two".into(),
+            vec![command("two")],
+            vec![skill("skill-two")],
+        );
+        let find = |cwd: &str| {
+            host.current_providers()
+                .unwrap()
+                .into_iter()
+                .find(|p| p.instance_id.as_str() == "codex")
+                .unwrap()
+                .workspace_snapshots
+                .unwrap()
+                .into_iter()
+                .find(|s| s.cwd == cwd)
+                .unwrap()
+        };
+        assert_eq!(find("/race").skills, vec![skill("skill-one")]);
+        assert_eq!(find("/work-b").skills, vec![skill("skill-two")]);
+        let machine = host
+            .current_providers()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.instance_id.as_str() == "codex")
+            .unwrap()
+            .probe;
+        assert_eq!(machine.skills, Some(vec![]));
+        // Empty updates clear only the session's cwd, not the other worktree or machine base.
+        host.inner.providers.record_live_catalog(
+            &host,
+            "codex",
+            "/race",
+            epoch,
+            one.clone(),
+            "session-one".into(),
+            vec![],
+            vec![],
+        );
+        assert!(find("/race").skills.is_empty());
+        assert_eq!(find("/work-b").skills, vec![skill("skill-two")]);
+        machine_release.notify_one();
         factory.release.notify_one();
+        machine_probe.await.unwrap().unwrap();
         old_probe.await.unwrap().unwrap();
+        assert!(find("/race").skills.is_empty());
+        assert!(find("/race").slash_commands.is_empty());
+        assert_eq!(find("/work-b").skills, vec![skill("skill-two")]);
+        // A restarted session wins; an older process and a mismatched session cannot revert it.
+        let newer = UsageProducer::new("thread-one".into(), 2);
+        host.inner.providers.record_live_catalog(
+            &host,
+            "codex",
+            "/race",
+            epoch,
+            newer,
+            "session-new".into(),
+            vec![command("new")],
+            vec![],
+        );
+        host.inner.providers.record_live_catalog(
+            &host,
+            "codex",
+            "/race",
+            epoch,
+            one.clone(),
+            "session-one".into(),
+            vec![command("old")],
+            vec![],
+        );
+        host.inner.providers.record_live_catalog(
+            &host,
+            "codex",
+            "/race",
+            epoch,
+            UsageProducer::new("thread-one".into(), 2),
+            "wrong-session".into(),
+            vec![command("wrong")],
+            vec![],
+        );
+        assert_eq!(find("/race").slash_commands, vec![command("new")]);
+        // Sign-out invalidates both scopes even when the driver's logout fails.
+        let _ = host.inner.providers.auth_logout(&host, "codex").await;
+        host.inner.providers.record_live_catalog(
+            &host,
+            "codex",
+            "/race",
+            epoch,
+            one,
+            "session-one".into(),
+            vec![command("stale")],
+            vec![],
+        );
+        host.inner.providers.record_live_catalog(
+            &host,
+            "codex",
+            "/work-b",
+            epoch,
+            two,
+            "session-two".into(),
+            vec![command("stale")],
+            vec![],
+        );
+        assert!(
+            !host
+                .inner
+                .providers
+                .state
+                .lock()
+                .unwrap()
+                .live_catalogs
+                .keys()
+                .any(|(id, _)| id == "codex")
+        );
+        assert_ne!(host.inner.providers.workspace_epoch("codex"), epoch);
         let entries = host.current_providers().unwrap();
         assert!(
             entries

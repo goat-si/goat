@@ -40,6 +40,7 @@ fn selection() -> ModelSelection {
 
 fn spec(cwd: &Path, mode: RuntimeMode) -> SessionSpec {
     SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: ThreadId::new("thread-1"),
         engine: EngineConfig {
             interaction_mode: None,

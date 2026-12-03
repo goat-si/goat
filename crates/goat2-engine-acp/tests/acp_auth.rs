@@ -246,6 +246,7 @@ async fn grok_sign_in_verifies_key_stores_0600_injects_into_session_and_logout_r
     .map(|(k, v)| (k.to_owned(), v.to_owned()))
     .collect();
     let spec = SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: "t".into(),
         engine: EngineConfig {
             interaction_mode: None,

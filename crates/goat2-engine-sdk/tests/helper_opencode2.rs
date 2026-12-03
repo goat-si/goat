@@ -14,6 +14,7 @@ mod support;
 
 fn spec(model: &ModelSelection, launch: Option<LaunchSpec>) -> SessionSpec {
     SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: ThreadId::from("opencode2-test"),
         engine: EngineConfig {
             interaction_mode: None,

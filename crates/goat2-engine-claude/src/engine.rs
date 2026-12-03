@@ -4383,6 +4383,7 @@ for line in sys.stdin:
         let factory = ClaudeEngineFactory::new(options);
 
         let spec = SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: ThreadId::from("thr-claude-mcp"),
             engine: goat2_contracts::EngineConfig {
                 interaction_mode: None,
@@ -4555,6 +4556,7 @@ for line in sys.stdin:
         assert!(matches!(probe_out.usage, ProbeUsageUpdate::Snapshot(_)));
 
         let spec = SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: ThreadId::from("thr-claude-usage"),
             engine: goat2_contracts::EngineConfig {
                 interaction_mode: None,
@@ -4681,6 +4683,7 @@ for line in sys.stdin:
             server_password: None,
         };
         let spec = SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: ThreadId::from("thr-claude-pre-probe"),
             engine: goat2_contracts::EngineConfig {
                 interaction_mode: None,
@@ -4852,6 +4855,7 @@ for line in sys.stdin:
         assert_eq!(probe_out.probe.auth.can_logout, Some(false));
 
         let spec = SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: ThreadId::from("thr-claude-bedrock-route"),
             engine: goat2_contracts::EngineConfig {
                 interaction_mode: None,
@@ -5137,6 +5141,7 @@ for line in sys.stdin:
             server_password: None,
         };
         let spec = SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: ThreadId::from("thr-claude-p2-1"),
             engine: goat2_contracts::EngineConfig {
                 interaction_mode: None,

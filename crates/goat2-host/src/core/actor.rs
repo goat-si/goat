@@ -4184,6 +4184,7 @@ impl Actor {
         let pgen = self.pgen;
         let spec_cwd = engine.cwd.clone();
         let spec = SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: self.id.clone(),
             engine,
             resume: if rotate.is_some() || pending_handoff_fresh {
@@ -4247,6 +4248,7 @@ impl Actor {
             // Read before the settings: a write in between makes this session's rate limits stale
             // (dropped), never the other way round.
             let usage_epoch = host.inner.providers.usage_epoch(&instance);
+            let provider_catalog_epoch = host.inner.providers.workspace_epoch(&instance);
             let mut approval_guards: Vec<
                 crate::secrets::approval_values::ApprovalValueRegistration,
             > = Vec::new();
@@ -4262,6 +4264,7 @@ impl Actor {
             let result = match host.inner.providers.factory_for_start(&instance) {
                 Ok((factory, mut target, driver)) => {
                     let mut spec = spec;
+                    spec.provider_catalog_epoch = provider_catalog_epoch;
                     let has_goat_tools = !spec.mcp.url.is_empty();
                     let screen_capable = factory.screen_approval_identity();
                     spec.mcp.bearer_token = host.issue_token(&spec.thread_id, pgen, screen_capable);
@@ -5957,6 +5960,32 @@ impl Actor {
                     epoch,
                     crate::providers::UsageProducer::new(self.id.clone(), pgen),
                     usage,
+                );
+            }
+            EngineEvent::ProviderCatalog {
+                instance_id,
+                session_id,
+                config_epoch,
+                slash_commands,
+                skills,
+            } => {
+                let Some(session) = self.session.as_ref() else {
+                    return;
+                };
+                if session.provider_instance_id != instance_id.as_str()
+                    || session.engine_ref.id != session_id
+                {
+                    return;
+                }
+                self.host.inner.providers.record_live_catalog(
+                    &self.host,
+                    instance_id.as_str(),
+                    &session.cwd,
+                    config_epoch,
+                    crate::providers::UsageProducer::new(self.id.clone(), session.pgen),
+                    session_id,
+                    slash_commands,
+                    skills,
                 );
             }
             EngineEvent::AuthRequired {

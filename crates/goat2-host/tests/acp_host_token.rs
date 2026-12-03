@@ -30,6 +30,7 @@ fn stand_in(dir: &Path, name: &str, log: &Path) -> PathBuf {
 
 fn spec(cwd: &Path) -> SessionSpec {
     SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: "t1".into(),
         engine: EngineConfig {
             interaction_mode: None,
