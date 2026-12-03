@@ -293,11 +293,29 @@ async fn punctuation_and_currency_follow_shared_dispatch_grammar() {
 async fn unavailable_discovery_keeps_host_skill_and_ordinary_bot_message() {
     let mut w = World::new_with_discovery(false).await;
     let bot = w.bot("claude-private", "claude-sonnet-5-5").await;
-    w.send(&bot, "ordinary $review").await;
+    w.host
+        .command(ClientFrame::SendInput {
+            machine: None,
+            context_records: Some(vec![goat2_contracts::ComposerContextRecord::App {
+                mention_id: "context-test".into(),
+                app_bundle_id: "example.context-test".into(),
+                name: None,
+            }]),
+            req_id: "send".into(),
+            client_request_id: "send".into(),
+            thread_id: bot.clone(),
+            text: "ordinary $review".into(),
+            attachments: None,
+            mode: InputMode::Followup,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
     let content = w.wire().await;
     let text = content.as_str().expect("ordinary text frame");
     assert!(text.contains("HOST_REVIEW_SHOULD_NOT_APPEAR"));
     assert!(text.contains("ordinary $review"));
+    assert!(text.contains("example.context-test"));
     w.host.shutdown().await;
 }
 
