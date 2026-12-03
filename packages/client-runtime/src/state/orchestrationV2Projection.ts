@@ -1,4 +1,4 @@
-import { applyOrchestrationV2ThreadVisit } from "@goat/contracts";
+import { applyOrchestrationV2ThreadVisit, retainApprovalDecision } from "@goat/contracts";
 import { applyThreadPullRequestLinkUpdate } from "../threadPullRequests.ts";
 import type {
   OrchestrationV2DomainEvent,
@@ -410,7 +410,13 @@ export function applyOrchestrationV2ProjectionEvent(
         }),
       };
     case "runtime-request.updated":
-      return { ...base, runtimeRequests: upsertEntity(base.runtimeRequests, event.payload) };
+      return {
+        ...base,
+        runtimeRequests: upsertEntity(
+          base.runtimeRequests,
+          retainApprovalDecision(base.runtimeRequests, event.payload),
+        ),
+      };
     case "message.updated":
       return { ...base, messages: upsertEntity(base.messages, event.payload) };
     case "plan.updated":
