@@ -57,9 +57,10 @@ pub(crate) fn require_local_thread_for_command(
         _ => None,
     };
     if thread_id.is_some_and(|id| host.store().card(id).is_none()) {
+        // thread_not_found keeps the existing contract for an unknown thread; the message says why it matters.
         return Err(command_error(
-            Reason::NotAvailable,
-            "This thread runs on another machine or is unavailable here; open it there to use files, terminal and Git",
+            Reason::ThreadNotFound,
+            "This thread is not on this machine (it may run on another one); open it there to use files, terminal and Git",
         ));
     }
     Ok(())
@@ -7857,7 +7858,7 @@ mod dedupe_tests {
             .command(frame("remote", Some("other-machine")))
             .await
             .unwrap_err();
-        assert_eq!(refusal.reason, "not_available");
+        assert_eq!(refusal.reason, "thread_not_found");
         assert_eq!(std::fs::read(&file).unwrap(), b"changed\n");
         assert_eq!(git(&["rev-parse", "HEAD"]), before);
         let conflict = host

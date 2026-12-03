@@ -7734,7 +7734,7 @@ mod tests {
             f["type"] == "command_result" && f["reqId"] == "remote"
         })
         .await;
-        assert_eq!(refused["error"]["reason"], "not_available");
+        assert_eq!(refused["error"]["reason"], "thread_not_found");
         assert!(core.run_envs().is_empty());
         write(&mut ws, json!({"type":"terminal_open","reqId":"local","clientRequestId":"local","threadId":"t","cwd":"/tmp","cols":80,"rows":24})).await;
         let opened = read_until(&mut ws, |f| {
