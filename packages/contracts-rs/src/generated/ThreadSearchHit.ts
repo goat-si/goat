@@ -3,6 +3,7 @@ import type { ProjectId } from "./ProjectId.ts";
 import type { RunId } from "./RunId.ts";
 import type { SearchSnippet } from "./SearchSnippet.ts";
 import type { ThreadId } from "./ThreadId.ts";
+import type { ThreadKind } from "./ThreadKind.ts";
 import type { ThreadSearchSource } from "./ThreadSearchSource.ts";
 import type { ThreadStatus } from "./ThreadStatus.ts";
 
@@ -38,7 +39,7 @@ messageCreatedAt?: string,
  * The run of an answer hit. Message ids can repeat across runs in older logs (ACP before
  * P2-B's fix), so a jump to the hit addresses the turn by (runId, messageId).
  */
-runId?: RunId,
+runId?: RunId, kind?: ThreadKind, sideChat?: boolean, hostName?: string,
 /**
  * Remote machine/host identity when the hit came from a federated peer; absent for local hits.
  */

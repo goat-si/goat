@@ -635,11 +635,20 @@ describe("Browser profileId wiring across previewStateStore, V1ThreadRightPanel,
     Object.assign(guest, { getWebContentsId: () => 42 });
     await act(async () => { guest.dispatchEvent(new Event("dom-ready")); });
     await act(async () => { await vi.waitFor(() => expect(bridgeCalls).toContainEqual(["registerWebview", runtime, 42, false])); });
-    const state = { tabId: runtime, webContentsId: 42, navStatus: { kind: "Idle" }, canGoBack: false, canGoForward: false,
+    const state = { tabId: runtime, webContentsId: 42, navStatus: { kind: "Loading", url: "https://example.test/", title: "" }, canGoBack: false, canGoForward: false,
       zoomFactor: 1, pictureInPicture: false, colorScheme: "system", audioMuted: false, audible: false,
-      controller: "none", capturing: false, unresponsive: true, updatedAt: new Date().toISOString() };
+      controller: "none", capturing: false, unresponsive: false, slowLoading: true, updatedAt: new Date().toISOString() };
     await act(async () => { useBrowserSurfaceStore.setState((s) => ({ byTabId: { ...s.byTabId, [runtime]: { ...s.byTabId[runtime]!, rect: { x: 0, y: 0, width: 600, height: 400 }, visible: true } } })); for (const listener of stateListeners) listener(runtime, state as never); });
     expect([...row.querySelectorAll("[data-preview-viewport]")].find((node) => node.getAttribute("data-preview-viewport") === runtime)?.getAttribute("data-preview-rendering")).toBe("active");
+    expect(row.querySelector("[data-preview-slow-loading]")?.textContent).toContain("Still loading example.test…");
+    expect(row.querySelector("webview")).toBe(guest);
+    expect(row.querySelector("[data-preview-stall]")).toBeNull();
+    const stop = [...row.querySelectorAll("button")].find((button) => button.textContent === "Stop loading");
+    expect(stop).toBeDefined();
+    await act(async () => stop!.click());
+    expect(bridgeCalls).toContainEqual(["stopLoading", runtime]);
+    await act(async () => { for (const listener of stateListeners) listener(runtime, { ...state, unresponsive: true } as never); });
+    expect(row.querySelector("[data-preview-slow-loading]")).toBeNull();
     expect(row.querySelector("[data-preview-stall]")?.textContent).toContain("Page not responding");
     const reload = [...row.querySelectorAll("button")].find((button) => button.textContent === "Reload page");
     expect(reload).toBeDefined();

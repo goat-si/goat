@@ -180,6 +180,36 @@ impl World {
 }
 
 #[test]
+fn search_index_and_wire_preserve_kind_and_side_chat() {
+    let world = World::new();
+    for (id, kind, side) in [
+        ("user", ThreadKind::User, false),
+        ("bot", ThreadKind::Bot, false),
+        ("worker", ThreadKind::Worker, false),
+        ("side", ThreadKind::User, true),
+    ] {
+        let mut card = created("Obsidian metadata", None);
+        card.kind = kind.clone();
+        card.side_chat_of = side.then(|| ThreadId::from("parent"));
+        world.store().create(&ThreadId::from(id), card).unwrap();
+        let hit = world
+            .search(SearchRequest {
+                query: "Obsidian".into(),
+                limit: 50,
+                ..SearchRequest::default()
+            })
+            .into_iter()
+            .find(|m| m.thread_id.as_str() == id)
+            .unwrap();
+        assert_eq!(hit.kind, Some(kind.clone()));
+        assert_eq!(hit.side_chat, side.then_some(true));
+        let wire = super::ws::hit_wire(hit);
+        assert_eq!(wire.kind, Some(kind));
+        assert_eq!(wire.side_chat, side.then_some(true));
+    }
+}
+
+#[test]
 fn checked_decision_sees_intervening_card_and_rejects_recreated_thread() {
     let world = World::new();
     let id = world.thread("checked-decision", "before", None);

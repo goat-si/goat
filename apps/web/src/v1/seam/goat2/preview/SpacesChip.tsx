@@ -294,7 +294,7 @@ export function SpacesChip(props: SpacesChipProps) {
             if (hover.open) hover.closeImmediately();
             else hover.openImmediately();
           }}
-          className="inline-flex h-5 cursor-pointer items-center gap-1.5 rounded px-1.5 text-[11px] font-medium text-foreground transition-colors hover:bg-accent/70 focus-visible:outline-2 focus-visible:outline-ring"
+          className="inline-flex h-6 cursor-pointer items-center gap-1.5 rounded px-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent/70 focus-visible:outline-2 focus-visible:outline-ring"
         >
           {waitingCount > 0 ? <span
             data-spaces-waiting-dot=""

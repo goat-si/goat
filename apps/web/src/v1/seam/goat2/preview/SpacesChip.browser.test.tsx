@@ -7,6 +7,8 @@ import { V1Boundary } from "../../V1Boundary";
 import { openGoat2BrowserTab, removeGoat2BrowserTabs } from "../../previewStateStore";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
 import { SpacesChip } from "./SpacesChip";
+import { ThreadHoverPreviewCard } from "./ThreadHoverPreviewCard";
+import type { ThreadSpacePreview } from "./spacePreviewModel";
 
 const ref = rightPanelThreadRef("spaces-browser-regression");
 const refB = rightPanelThreadRef("spaces-browser-regression-b");
@@ -35,6 +37,11 @@ it("opens a management-only card by keyboard within the v1 portal", async () => 
   root.render(<V1Boundary><SpacesChip currentThreadId="another-thread" activeSurfaceKind="terminal" cards={cards} /></V1Boundary>);
   await expect.poll(() => host.querySelector<HTMLButtonElement>("[data-spaces-chip]")).not.toBeNull();
   const chip = host.querySelector<HTMLButtonElement>("[data-spaces-chip]")!;
+  expect(chip.dataset.spacesPresentation).toBe("docked");
+  expect(chip.classList.contains("h-6")).toBe(true);
+  expect(chip.classList.contains("text-xs")).toBe(true);
+  expect(chip.getBoundingClientRect().height).toBeGreaterThanOrEqual(24);
+  expect(parseFloat(getComputedStyle(chip).fontSize)).toBeGreaterThanOrEqual(12);
   chip.focus();
   await userEvent.keyboard("{Enter}");
   await expect.poll(() => document.querySelector<HTMLElement>("[data-thread-hover-preview-card]")).not.toBeNull();
@@ -53,6 +60,50 @@ it("opens a management-only card by keyboard within the v1 portal", async () => 
   document.documentElement.classList.add("dark");
   await expect.poll(() => getComputedStyle(card).backgroundColor).not.toBe(lightBackground);
   await page.screenshot({ path: "../../../../../../.vitest/spaces-dark.png" });
+});
+
+it("keeps preview metadata at least 12px across thumbnail and private fallback states", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  hosts.push(host);
+  const root = createRoot(host);
+  roots.push(root);
+  const space: ThreadSpacePreview = {
+    environmentId: ref.environmentId, threadId: "preview-size", threadTitle: "Preview size",
+    tabId: "tab", pageTitle: "Example page", url: "https://example.test/", hostname: "example.test",
+    faviconUrl: null, thumbnailUrl: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==",
+    thumbnailCapturedAt: Date.now() - 180_000, isPrivatePage: false,
+    lastActivityAt: Date.now() - 180_000, statusLabel: "Waiting", statusKind: "waiting",
+    needsYou: true, agentLabel: "Agent label", isActiveThread: false,
+  };
+  const renderCard = (featured: ThreadSpacePreview) => root.render(
+    <V1Boundary><ThreadHoverPreviewCard
+      spaces={[featured, { ...featured, threadId: "second", threadTitle: "Second" }]}
+      anchorRect={{ left: 20, right: 40, top: 100, bottom: 120, width: 20, height: 20 }}
+      side="top" onPointerEnter={() => undefined} onPointerLeave={() => undefined} onJump={() => undefined}
+    /></V1Boundary>,
+  );
+  const expectTextSize = (element: Element | null) => {
+    expect(element).not.toBeNull();
+    expect(element!.classList.contains("text-xs")).toBe(true);
+    expect(parseFloat(getComputedStyle(element!).fontSize)).toBeGreaterThanOrEqual(12);
+  };
+
+  renderCard(space);
+  await expect.poll(() => document.querySelector("[data-hover-preview-age]")).not.toBeNull();
+  let card = document.querySelector<HTMLElement>("[data-thread-hover-preview-card]")!;
+  expectTextSize(card.querySelector("[data-hover-preview-age]"));
+  expectTextSize(card.querySelector("[data-hover-preview-status]"));
+  expectTextSize(card.querySelector("[data-hover-preview-space-row]")?.lastElementChild ?? null);
+  const footerLabel = Array.from(card.querySelectorAll("span")).find((span) => span.textContent === "Agent label");
+  expectTextSize(footerLabel?.parentElement ?? null);
+
+  renderCard({ ...space, isPrivatePage: true });
+  await expect.poll(() => document.querySelector("[data-hover-preview-private]")).not.toBeNull();
+  card = document.querySelector<HTMLElement>("[data-thread-hover-preview-card]")!;
+  for (const selector of ["[data-hover-preview-domain]", "[data-hover-preview-private]", "[data-hover-preview-activity]"]) {
+    expectTextSize(card.querySelector(selector));
+  }
 });
 
 it("renders separated multi-space preview content and rows", async () => {

@@ -149,7 +149,7 @@ function SpaceStatusPill({
   return (
     <span
       data-hover-preview-status={space.statusKind}
-      className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-muted/70 px-2 py-0.5 text-[11px] font-medium text-foreground/90"
+      className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-muted/70 px-2 py-0.5 text-xs font-medium text-foreground/90"
     >
       {space.needsYou ? (
         <span
@@ -196,7 +196,7 @@ function PreviewThumbnailFrame({
         {thumbnailAgeLabel !== null ? (
           <span
             data-hover-preview-age=""
-            className="pointer-events-none absolute right-1.5 bottom-1.5 rounded bg-background/85 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground"
+            className="pointer-events-none absolute right-1.5 bottom-1.5 rounded bg-background/85 px-1.5 py-0.5 text-xs font-medium tabular-nums text-muted-foreground"
           >
             {thumbnailAgeLabel}
           </span>
@@ -214,17 +214,17 @@ function PreviewThumbnailFrame({
       <div className="min-w-0 flex-1 space-y-0.5">
         <div className="truncate text-xs font-medium text-foreground">{space.pageTitle}</div>
         {space.hostname ? (
-          <div data-hover-preview-domain="" className="truncate text-[11px] text-muted-foreground">
+          <div data-hover-preview-domain="" className="truncate text-xs text-muted-foreground">
             {space.hostname}
           </div>
         ) : null}
         {space.isPrivatePage ? (
-          <div data-hover-preview-private="" className="text-[11px] text-muted-foreground">
+          <div data-hover-preview-private="" className="text-xs text-muted-foreground">
             {t("browser.preview.privatePage")}
           </div>
         ) : null}
         {lastActivityAge !== null ? (
-          <div data-hover-preview-activity="" className="text-[10px] tabular-nums text-muted-foreground">
+          <div data-hover-preview-activity="" className="text-xs tabular-nums text-muted-foreground">
             {t("browser.preview.lastActivity", { age: lastActivityAge })}
           </div>
         ) : null}
@@ -289,7 +289,7 @@ export function ThreadHoverPreviewCard(props: ThreadHoverPreviewCardProps) {
       {featured ? <ThreadHoverCard
         title={multiple ? `${t("browser.spaces.label")} · ${spaces.length}` : featured.threadTitle}
         footer={
-          <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-1.5 text-[11px] text-muted-foreground">
+          <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-1.5 text-xs text-muted-foreground">
             <span className="min-w-0 truncate">
               {featured.agentLabel
                 ? featured.agentLabel
@@ -356,7 +356,7 @@ export function ThreadHoverPreviewCard(props: ThreadHoverPreviewCardProps) {
                       style={{ backgroundColor: "var(--goat2-accent-blue, #0169CC)" }}
                     />
                   ) : null}
-                  <span className="shrink-0 text-[10px] text-muted-foreground">{rowStatusLabel}</span>
+                  <span className="shrink-0 text-xs text-muted-foreground">{rowStatusLabel}</span>
                 </button>
               );
             })}

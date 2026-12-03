@@ -1983,6 +1983,10 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   ...OrchestrationV2CreationFields,
   /** Machine owning a GOAT 2 remote card; environmentId remains its transport. */
   remoteMachine: Schema.optional(Schema.Struct({ nodeId: Schema.String, name: Schema.String })),
+  /** Remote card hint; the actual requests are read from the owning thread. */
+  remoteNeedsYou: Schema.optional(Schema.Boolean),
+  /** Open requests reported by the remote card, when supported by its peer. */
+  remoteOpenAsks: Schema.optional(NonNegativeInt),
   id: ThreadId,
   projectId: ProjectId,
   title: Schema.String,

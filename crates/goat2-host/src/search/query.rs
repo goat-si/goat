@@ -11,8 +11,8 @@ use super::rules::{
     MessageMatcher, MessageSearch,
 };
 use super::{
-    SearchIndex, SearchMatch, SearchRequest, SearchResult, SearchResults, lock, parse_ms,
-    status_from, status_text,
+    SearchIndex, SearchMatch, SearchRequest, SearchResult, SearchResults, kind_from, lock,
+    parse_ms, status_from, status_text,
 };
 
 /// The title with curly apostrophes straight, for matching (the shown title keeps them).
@@ -218,6 +218,8 @@ struct ThreadRow {
     updated_at: String,
     archived: bool,
     card_seq: i64,
+    kind: String,
+    side_chat: bool,
     updated_us: i64,
 }
 
@@ -247,6 +249,9 @@ impl ThreadRow {
             message_created_at,
             run_id,
             host: None,
+            host_name: None,
+            kind: Some(kind_from(&self.kind)),
+            side_chat: self.side_chat.then_some(true),
         }
     }
 }
@@ -262,7 +267,7 @@ struct MessageRow {
 }
 
 const THREAD_COLUMNS: &str = "t.thread_id, t.title, t.project_id, t.status, t.updated_at, \
-     t.updated_us, t.archived, t.card_seq";
+     t.updated_us, t.archived, t.card_seq, t.kind, t.side_chat";
 
 fn thread_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadRow> {
     Ok(ThreadRow {
@@ -274,6 +279,8 @@ fn thread_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadRow> {
         updated_us: r.get(5)?,
         archived: r.get(6)?,
         card_seq: r.get(7)?,
+        kind: r.get(8)?,
+        side_chat: r.get(9)?,
     })
 }
 
@@ -410,11 +417,11 @@ fn message_hits(
         .query_map(params_from_iter(params), |r| {
             Ok(MessageRow {
                 thread: thread_row(r)?,
-                message_id: r.get(8)?,
-                role: r.get(9)?,
-                text: r.get(10)?,
-                created_at: r.get(11)?,
-                run_id: r.get(12)?,
+                message_id: r.get(10)?,
+                role: r.get(11)?,
+                text: r.get(12)?,
+                created_at: r.get(13)?,
+                run_id: r.get(14)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;

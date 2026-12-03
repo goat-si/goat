@@ -16080,6 +16080,12 @@
           "description": "Remote machine/host identity when the hit came from a federated peer; absent for local hits.",
           "type": "string"
         },
+        "hostName": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ThreadKind"
+        },
         "messageCreatedAt": {
           "description": "When that message was written; absent for a title hit.",
           "type": "string"
@@ -16094,6 +16100,9 @@
         "runId": {
           "description": "The run of an answer hit. Message ids can repeat across runs in older logs (ACP before\nP2-B's fix), so a jump to the hit addresses the turn by (runId, messageId).",
           "type": "string"
+        },
+        "sideChat": {
+          "type": "boolean"
         },
         "snippet": {
           "$ref": "#/$defs/SearchSnippet",

@@ -23,6 +23,10 @@ export interface PaletteThreadSearchRequest {
 
 export interface PaletteThreadSearchMatch {
   readonly threadId: string;
+  readonly kind?: string;
+  readonly sideChat?: boolean;
+  readonly host?: string;
+  readonly hostName?: string;
   readonly projectId?: string | null;
   readonly title: string;
   readonly status?: string;
@@ -322,6 +326,7 @@ export function mergeThreadSearchResults(
   const projectById = new Map<string, Project>(projects.map((p) => [p.id, p]));
   const remoteByThread = new Map<string, PaletteThreadSearchMatch>();
   for (const match of remoteMatches) {
+    if (match.sideChat === true) continue;
     if (!remoteByThread.has(match.threadId)) {
       remoteByThread.set(match.threadId, match);
     }
@@ -346,7 +351,7 @@ export function mergeThreadSearchResults(
   }
 
   for (const remote of remoteMatches) {
-    if (seen.has(remote.threadId)) continue;
+    if (remote.sideChat === true || seen.has(remote.threadId)) continue;
     seen.add(remote.threadId);
     const card = cards[remote.threadId];
     const status = card?.status ?? remote.status ?? "idle";
@@ -363,7 +368,7 @@ export function mergeThreadSearchResults(
       statusLabel: formatThreadStatusLabel(status),
       updatedAt: card?.updatedAt ?? remote.updatedAt,
       archived: Boolean(card?.archivedAt ?? remote.archived),
-      kind: card?.kind === "bot" ? "bot" : "user",
+      kind: card?.kind === "bot" || remote.kind === "bot" ? "bot" : "user",
       botId: card?.botId ?? null,
       source: remote.source || "title",
       snippet: remote.snippet?.trim() ? remote.snippet.trim() : null,
