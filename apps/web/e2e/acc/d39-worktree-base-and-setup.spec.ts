@@ -382,13 +382,29 @@ test("D39b unapproved runOnWorktreeCreate script: refusal card, Start without se
     const cancelWtPath = cancelCardBefore.workspace?.worktreePath ?? null;
     const cancelBranch = cancelCardBefore.workspace?.branch ?? null;
 
+    const readLifecycle = async () => {
+      const resp = await fetch(`http://127.0.0.1:${host!.port}/lifecycle`, {
+        headers: { Authorization: `Bearer ${host!.token}` },
+      });
+      return { status: resp.status, body: (await resp.json().catch(() => null)) as Record<string, unknown> | null };
+    };
+    const lifecycleBeforeDelete = await readLifecycle();
+    const cancelCardText = await refusalCard.innerText();
+    const cancelCardShowsBranch = cancelBranch ? cancelCardText.includes(cancelBranch) : false;
+
     await cancelBtn.click();
+    // Existing delete prompt: confirm deletion in alertdialog.
+    const confirmBtn = page.getByRole("alertdialog").getByRole("button", { name: /^Confirm$|^Delete/i });
+    if (await confirmBtn.isVisible({ timeout: 5_000 }).catch(() => false)) {
+      await confirmBtn.click();
+    }
     // Wait for sidebar row for cancelThreadId to vanish (no half-made thread left behind).
     await expect(page.locator(`[data-sidebar-row="goat2-local:${cancelThreadId}"]`)).toHaveCount(0, {
       timeout: 15_000,
     });
     // Also wait briefly for any async disk cleanup to settle.
     await page.waitForTimeout(1_000);
+    const lifecycleAfterDelete = await readLifecycle();
 
     const wtListAfterCancel = git("worktree", "list", "--porcelain");
     const branchesAfterCancel = git("branch", "--list", "goat/*")
@@ -403,14 +419,19 @@ test("D39b unapproved runOnWorktreeCreate script: refusal card, Start without se
       cancelThreadId,
       cancelWtPath,
       cancelBranch,
+      cancelCardShowsBranch,
       sidebarRowGone: true,
       cancelThreadDirExists,
       cancelWtDirExists,
       cancelWtRegistered,
       cancelBranchExists,
       branchesAfterCancel,
+      lifecycleBeforeDelete,
+      lifecycleAfterDelete,
     };
-    steps.cancelCleanup = `PASS(threadDir=${cancelThreadDirExists},wtDir=${cancelWtDirExists},wtReg=${cancelWtRegistered},branch=${cancelBranchExists})`;
+    const busyAfter = (lifecycleAfterDelete.body as { busyThreads?: number } | null)?.busyThreads;
+    expect(busyAfter, `Expected /lifecycle busyThreads === 0 after Delete thread: ${JSON.stringify(lifecycleAfterDelete)}`).toBe(0);
+    steps.cancelCleanup = `PASS(threadDir=${cancelThreadDirExists},wtDir=${cancelWtDirExists},wtReg=${cancelWtRegistered},branch=${cancelBranchExists},showsBranch=${cancelCardShowsBranch},busyAfter=${busyAfter})`;
 
     console.log(`D39B_STEPS=${JSON.stringify(steps)}`);
     console.log(`D39B_DIAG=${JSON.stringify(diag)}`);
