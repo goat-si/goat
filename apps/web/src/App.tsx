@@ -1033,8 +1033,6 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
   const engineProvider = providerEntries?.find((p) => p.instanceId === modelSelection.instanceId) ?? null;
   const contextFallbackMaxTokens = resolveContextWindowFallbackMaxTokens(modelSelection, providerEntries);
   const contextModelName = resolveContextWindowModelDisplayName(modelSelection, providerEntries);
-  const activeProviderDriver =
-    providerEntries?.find((p) => p.instanceId === modelSelection.instanceId)?.driver ?? null;
   const activeProvider = providerEntries?.find((p) => p.instanceId === modelSelection.instanceId);
   const activeProviderDriver = activeProvider?.driver ?? null;
   const providerCwd = bot.card?.engine.cwd ?? null;
