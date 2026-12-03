@@ -42,18 +42,25 @@ export function useQueuedMessageWaitReason(
 export function interactionModeRefusalReason(
   result: AtomCommandResult<unknown, unknown>,
   environmentId: EnvironmentId,
+  requestedMode: string,
 ): QueuedMessageWaitReason | null {
   const reason = settingsRefusalReason(result);
   if (reason === null || !AsyncResult.isFailure(result)) return reason;
+  // Only a refused switch to Plan gets the Plan guidance; any other refusal (an archived bot,
+  // a missing grant, a switch to Build) keeps the host's own reason.
+  if (requestedMode !== "plan") return reason;
   const error = Cause.squash(result.cause);
   const details = typeof error === "object" && error !== null
     ? error as { detail?: unknown; code?: unknown; reason?: unknown; cause?: { code?: unknown; reason?: unknown } }
     : {};
+  const notAllowed =
+    (details.code === "permission_denied" && details.reason === "not_allowed") ||
+    (details.cause?.code === "permission_denied" && details.cause.reason === "not_allowed");
+  const planSpecific = /does not support plan mode|interaction mode is not enabled|plan mode/i.test(reason);
   if (
     reason.includes('Command "thread.interaction-mode.set" is not supported by this host') ||
     reason.startsWith("Plan mode isn't available") || details.detail === "unsupported" ||
-    (details.code === "permission_denied" && details.reason === "not_allowed") ||
-    (details.cause?.code === "permission_denied" && details.cause.reason === "not_allowed")
+    (notAllowed && planSpecific)
   ) {
     return { type: "plan-unavailable", environmentId };
   }
