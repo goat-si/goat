@@ -187,13 +187,15 @@ export function sortAddProjectProviderSources(
 }
 
 const READY: AddProjectRemoteSourceReadinessEntry = { ready: true, hint: null };
-const UNAVAILABLE: AddProjectRemoteSourceReadinessEntry = {
-  ready: false,
-  hint: "Provider status unavailable. Open Source Control settings and rescan.",
+const DEFAULT_READINESS_TEXT = {
+  unavailable: "Provider status unavailable. Open Source Control settings and rescan.",
+  authenticate: (provider: string) =>
+    `${provider} is not authenticated. Open Source Control settings for setup guidance.`,
 };
 
 export function buildAddProjectRemoteSourceReadiness(
   discovery: SourceControlDiscoveryResult | null,
+  text = DEFAULT_READINESS_TEXT,
 ): AddProjectRemoteSourceReadiness {
   const providerByKind = new Map(
     (discovery?.sourceControlProviders ?? []).map((provider) => [provider.kind, provider]),
@@ -201,14 +203,12 @@ export function buildAddProjectRemoteSourceReadiness(
   return (source) => {
     if (source === "url") return READY;
     const provider = providerByKind.get(source);
-    if (!provider) return UNAVAILABLE;
+    if (!provider) return { ready: false, hint: text.unavailable };
     if (provider.status !== "available") return { ready: false, hint: provider.installHint };
     if (provider.auth.status === "unauthenticated") {
       return {
         ready: false,
-        hint:
-          Option.getOrNull(provider.auth.detail) ??
-          `${provider.label} is not authenticated. Open Source Control settings for setup guidance.`,
+        hint: Option.getOrNull(provider.auth.detail) ?? text.authenticate(provider.label),
       };
     }
     return READY;
