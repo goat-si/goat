@@ -4,19 +4,13 @@ import { effectiveThreadCwd } from "./threadCwd.ts";
 import { FakeHost } from "./fakeHost.ts";
 import { CLOSED_THREADS_KEPT, HostClient, TOOL_OUTPUT_BATCH_MS, type CacheStorage } from "./client.ts";
 import { memoryStorage } from "./outbox.ts";
-import { readSendTrace, sendTraceDigest } from "./sendTrace.ts";
 import { demoWorld, withQueue } from "./demoWorld.ts";
 import { botRows, deriveThread, workerThreads } from "./store.ts";
 import { deriveThreadCached } from "./HostProvider.tsx";
 import type { ClientFrame, CommandBody, HostFrame } from "./wire.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
 
-const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
-const setup = (connect: "open" | "never" = "open", world = demoWorld()) => {
-  const fake = new FakeHost(world, { connect, runStepMs: 5 });
-  const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
-  return { fake, client };
-};
+import { setup, tick } from "./client.test-utils.ts";
 
 describe("client + fake host", () => {
   it("starts a thread in a new worktree, on a recorded branch or in an existing worktree, as P5-W's host does", async () => {
@@ -202,27 +196,6 @@ describe("client + fake host", () => {
     await tick(5);
     expect(client.getSnapshot().outbox[0]!.status).toBe("queued");
     expect(fake.received).toHaveLength(0);
-    const id = client.getSnapshot().outbox[0]!.clientRequestId;
-    expect(readSendTrace().findLast((event) => event.requestDigest === sendTraceDigest(id) && event.stage === "flush_gate")).toMatchObject({ connectionOpen: false, cardsCaughtUp: false });
-  });
-  it("records scoped resets, replay gates and a fenced target without exposing machine ids", async () => {
-    const { client, fake } = setup();
-    await tick(5);
-    const state = client.getSnapshot().state;
-    const subId = state.cardsSubId!;
-    const emit = (frame: unknown) => (fake as unknown as { emit: (f: unknown) => void }).emit(frame);
-    const before = state.cardsResets ?? 0;
-    emit({ type: "cards_reset", subId, reason: "epoch_changed", epoch: "e2", machine: { nodeId: "private-machine", name: "private-name" } });
-    const card = client.getSnapshot().state.cards["t-main"]!;
-    emit({ type: "card_changed", subId, card: { ...card, fenced: { at: "2026-12-03T00:00:00Z", reason: "store_error" }, cardSeq: card.cardSeq + 10000 } });
-    await tick(5);
-    const entry = client.sendMessage({ threadId: "t-main" }, "private message", "followup");
-    const events = readSendTrace();
-    expect(events.findLast((event) => event.stage === "cards_reset")).toMatchObject({ resetCount: before + 1, machineDigest: sendTraceDigest("private-machine") });
-    expect(events.findLast((event) => event.requestDigest === sendTraceDigest(entry.clientRequestId) && event.stage === "flush_gate")).toMatchObject({ connectionOpen: true, cardsCaughtUp: true, machinesReplayingCount: 1, machinesReplayingDigests: [sendTraceDigest("private-machine")] });
-    expect(events.findLast((event) => event.requestDigest === sendTraceDigest(entry.clientRequestId) && event.stage === "target_fence")).toMatchObject({ targetResolved: true, targetFenced: true });
-    expect(JSON.stringify(events)).not.toContain("private-machine");
-    expect(JSON.stringify(events)).not.toContain("private message");
   });
   it("sends once connected; the log line replaces the outbox entry; dedupes a resend", async () => {
     const { client, fake } = setup();
