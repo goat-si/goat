@@ -38,6 +38,8 @@ import { WorkerPanel } from "./bot-home/WorkerPanel.tsx";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
 import { collapseV1CapabilityContextForDraft, connectAppearanceHost, connectSnoozeSettings, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, openThreadPullRequestsList, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
 import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
+import { resolveContextWindowFallbackMaxTokens, resolveContextWindowModelDisplayName } from "./threads/contextWindowCatalog.ts";
+import { useManualCompaction } from "./threads/useManualCompaction.ts";
 import { deriveStatusBanners, StatusBanners } from "./threads/StatusBanners.tsx";
 import { useProviderUsage } from "./agents/useProviderUsage.ts";
 import { InboxBridge } from "./inbox/InboxBridge.tsx";
@@ -1005,6 +1007,9 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
     suspended: editing !== null,
   });
   const modelSelection = bot.card?.engine.modelSelection ?? DEFAULT_SELECTION;
+  const engineProvider = providerEntries?.find((p) => p.instanceId === modelSelection.instanceId) ?? null;
+  const contextFallbackMaxTokens = resolveContextWindowFallbackMaxTokens(modelSelection, providerEntries);
+  const contextModelName = resolveContextWindowModelDisplayName(modelSelection, providerEntries);
   const activeProviderDriver =
     providerEntries?.find((p) => p.instanceId === modelSelection.instanceId)?.driver ?? null;
   const triggers = useV1ComposerTriggers({
@@ -1035,6 +1040,19 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
   );
   const providerUsage = useProviderUsage(modelSelection);
   const contextUsage = view?.usage?.usage ?? bot.card?.contextUsage ?? null;
+  const compactDisabledReason = !bot.threadId ? "Start the bot thread first."
+    : running ? "Wait for the current turn to finish."
+    : snap.connection !== "open" ? "Not connected to the host."
+    : modelChangePending(bot.threadId) ? "Wait for the model change to finish."
+    : editing !== null ? "Finish editing the queued message first."
+    : dock.active !== null ? "Answer the pending request first."
+    : fenced ? "This thread cannot accept input right now."
+    : null;
+  const compaction = useManualCompaction({
+    threadId: bot.threadId,
+    provider: engineProvider,
+    disabledReason: compactDisabledReason,
+  });
   const locale = useWebLocale();
   const statusBanners = useMemo(
     () =>
@@ -1300,7 +1318,8 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
           editorRef={canDropThreadContext ? inputRef : undefined} folderDropRemote={bot.card?.machine !== undefined}
           onDropThreadContext={canDropThreadContext ? handleDropThreadContext : null}
           attachments={editing === null && dock.active !== "question" ? uploads : null}
-          picker={<div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0, flexShrink: 1 }}>{bot.threadId ? <ContextUsageRing usage={contextUsage} modelName={modelSelection.model} /> : null}<BotModelPicker bot={bot} running={running || (!fenced && bot.card?.status === "running")} openRequestNonce={modelPickerNonce} /></div>}
+          picker={<div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0, flexShrink: 1 }}>{bot.threadId ? <ContextUsageRing usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={contextUsage ? compaction.onCompact : undefined} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} /> : null}<BotModelPicker bot={bot} running={running || (!fenced && bot.card?.status === "running")} openRequestNonce={modelPickerNonce} /></div>}
+          voice={{ scopeKey: bot.threadId ?? `bot:${bot.botId}`, disabled: dock.inputDisabled || editing !== null, onTranscript: (text) => inputRef.current?.insertTextAtCursor(text) }}
           send={dock.primary ?? stopAndSend}
         />
       </div>}

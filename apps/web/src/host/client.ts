@@ -1293,8 +1293,9 @@ export class HostClient {
     attachments?: ReadonlyArray<import("@goat2/contracts-rs").ChatAttachmentInput>,
     contextRecords?: ReadonlyArray<ComposerContextRecord>,
   ) {
-    this.outbox.add(target, text, mode, attachments, contextRecords);
+    const entry = this.outbox.add(target, text, mode, attachments, contextRecords);
     this.flushOutbox();
+    return entry;
   }
   resend(clientRequestId: string) {
     // A fenced thread takes nothing until GOAT restarts: the message keeps its state (and its Delete), never "Sent"
@@ -2412,12 +2413,13 @@ export class HostClient {
     input: FleetUpdateApplyInput,
     clientRequestId = newId(),
   ): Promise<FleetUpdateApplyAnswer> {
+    const body = {
+      type: "fleet_update_apply",
+      serverIds: [...input.serverIds],
+      runtimeIds: [...input.runtimeIds],
+    } satisfies Omit<Extract<ClientFrame, { type: "fleet_update_apply" }>, "reqId" | "clientRequestId">;
     const result = await this.forwardFleetUpdateCommand(
-      {
-        type: "fleet_update_apply",
-        itemIds: input.itemIds,
-        ...(input.targets !== undefined ? { targets: input.targets } : {}),
-      },
+      body,
       120_000,
       clientRequestId,
     );

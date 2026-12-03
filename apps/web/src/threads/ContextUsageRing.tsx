@@ -2,7 +2,7 @@
 // store.ts) with fallback to `ThreadCard.contextUsage`. Modeled on GOAT v1 `ContextWindowMeter.tsx` &
 // `ContextWindowMeter.logic.ts` (@916b5ccc1b2), styled with neutral Paper design tokens so it renders cleanly in
 // both ThreadMode and BotChat without [data-v1] CSS dependencies.
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AnchoredPopup } from "../popup/AnchoredPopup.tsx";
 import type { ThreadTokenUsageSnapshot } from "../host/wire.ts";
 
@@ -23,15 +23,10 @@ export interface ContextUsageSummary {
 
 export function formatContextTokens(tokens: number | null | undefined): string {
   if (tokens === null || tokens === undefined || !Number.isFinite(tokens) || tokens < 0) return "0";
-  if (tokens >= 1_000_000) {
-    const val = tokens / 1_000_000;
-    return `${val >= 10 ? val.toFixed(0) : val.toFixed(1).replace(/\.0$/, "")}M`;
-  }
-  if (tokens >= 1_000) {
-    const val = tokens / 1_000;
-    return `${val >= 100 ? val.toFixed(0) : val.toFixed(1).replace(/\.0$/, "")}k`;
-  }
-  return String(Math.round(tokens));
+  if (tokens < 1_000) return String(Math.round(tokens));
+  if (tokens < 10_000) return `${(tokens / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
+  if (tokens < 999_500) return `${Math.round(tokens / 1_000)}k`;
+  return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, "")}m`;
 }
 
 export function formatContextPercentage(value: number | null): string | null {
@@ -57,13 +52,15 @@ export function formatContextCost(cost: ThreadTokenUsageSnapshot["cost"]): strin
 
 export function summarizeContextUsage(
   usage: ThreadTokenUsageSnapshot | null | undefined,
+  fallbackMaxTokens?: number | null,
 ): ContextUsageSummary | null {
   if (!usage || !Number.isFinite(usage.usedTokens)) return null;
   const usedTokens = Math.max(0, usage.usedTokens);
   const maxTokens =
     typeof usage.maxTokens === "number" && Number.isFinite(usage.maxTokens) && usage.maxTokens > 0
       ? usage.maxTokens
-      : null;
+      : typeof fallbackMaxTokens === "number" && Number.isFinite(fallbackMaxTokens) && fallbackMaxTokens > 0
+        ? fallbackMaxTokens : null;
   const usedPercentage =
     maxTokens !== null ? Math.min(100, Math.max(0, (usedTokens / maxTokens) * 100)) : null;
   const totalProcessedTokens =
@@ -86,7 +83,7 @@ export function summarizeContextUsage(
     formattedRemainingPercentage: formatContextRemainingPercentage(usedPercentage),
     totalProcessedTokens,
     overloaded: usedPercentage !== null && usedPercentage > 90,
-    compactsAutomatically: usage.compactsAutomatically === true,
+    compactsAutomatically: usage.compactsAutomatically ?? (fallbackMaxTokens != null && fallbackMaxTokens > 0),
     autoCompactThreshold,
     costLabel: formatContextCost(usage.cost),
   };
@@ -97,11 +94,37 @@ export function ContextUsageRing(props: {
   readonly usage: ThreadTokenUsageSnapshot | null | undefined;
   readonly modelName?: string | null | undefined;
   readonly unreportedMessage?: string | undefined;
+  readonly fallbackMaxTokens?: number | null | undefined;
+  readonly onCompact?: (() => void) | undefined;
+  readonly compactDisabled?: boolean | undefined;
+  readonly compactBusy?: boolean | undefined;
+  readonly compactDisabledReason?: string | null | undefined;
+  readonly compactError?: string | null | undefined;
 }) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLSpanElement | null>(null);
-  const summary = summarizeContextUsage(props.usage);
-  const unreported = props.unreportedMessage ?? "No context usage reported yet";
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelClose = () => { if (timer.current !== null) clearTimeout(timer.current); timer.current = null; };
+  const closeLater = () => { cancelClose(); timer.current = setTimeout(() => setOpen(false), 150); };
+  const openAndFocus = () => {
+    cancelClose();
+    setOpen(true);
+    if (props.onCompact) {
+      requestAnimationFrame(() => {
+        document.querySelector<HTMLButtonElement>("[data-context-compact-button]")?.focus();
+      });
+    }
+  };
+  useEffect(() => {
+    if (open) {
+      const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") { anchor.current?.querySelector("button")?.focus(); setOpen(false); } };
+      document.addEventListener("keydown", onKey);
+      return () => { document.removeEventListener("keydown", onKey); cancelClose(); };
+    }
+    return cancelClose;
+  }, [open]);
+  const summary = summarizeContextUsage(props.usage, props.fallbackMaxTokens);
+  const unreported = props.unreportedMessage ?? "No usage reported yet";
 
   const radius = 9.75;
   const circumference = 2 * Math.PI * radius;
@@ -130,11 +153,11 @@ export function ContextUsageRing(props: {
         type="button"
         aria-label={ariaLabel}
         aria-expanded={open}
-        onMouseEnter={() => setOpen(true)}
-        onMouseLeave={() => setOpen(false)}
-        onFocus={() => setOpen(true)}
-        onBlur={() => setOpen(false)}
-        onClick={() => setOpen((v) => !v)}
+        onMouseEnter={() => { cancelClose(); setOpen(true); }}
+        onMouseLeave={closeLater}
+        onFocus={() => { cancelClose(); setOpen(true); }}
+        onBlur={closeLater}
+        onClick={openAndFocus}
         style={{
           alignItems: "center",
           background: "transparent",
@@ -148,8 +171,8 @@ export function ContextUsageRing(props: {
           width: 28,
         }}
       >
-        <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" style={{ transform: "rotate(-90deg)" }}>
-          <circle cx="12" cy="12" r={radius} fill="none" stroke={trackStroke} strokeWidth="2.75" />
+        <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" style={{ transform: "rotate(-90deg)" }}>
+          <circle cx="12" cy="12" r={radius} fill="none" stroke={trackStroke} strokeWidth="3" />
           {summary !== null && summary.usedPercentage !== null ? (
             <circle
               cx="12"
@@ -157,10 +180,11 @@ export function ContextUsageRing(props: {
               r={radius}
               fill="none"
               stroke={progressStroke}
-              strokeWidth="2.75"
+              strokeWidth="3"
               strokeLinecap="round"
               strokeDasharray={circumference}
               strokeDashoffset={dashOffset}
+              className="transition-[stroke-dashoffset,stroke] duration-500 ease-out motion-reduce:transition-none"
             />
           ) : null}
         </svg>
@@ -169,7 +193,12 @@ export function ContextUsageRing(props: {
         // Gap G33: the shared popup root, so the chat column's overflow clip never cuts the popover off.
         <AnchoredPopup anchor={anchor} placement={RING_POPOVER_PLACEMENT} zIndex={50}>
         <div
-          role="tooltip"
+          role={props.onCompact ? "dialog" : "tooltip"}
+          aria-label={props.onCompact ? "Context window" : undefined}
+          onMouseEnter={cancelClose}
+          onMouseLeave={closeLater}
+          onFocus={cancelClose}
+          onBlur={closeLater}
           data-context-usage-popover=""
           style={{
             backgroundColor: "var(--goat2-popover, #FFFFFF)",
@@ -180,13 +209,14 @@ export function ContextUsageRing(props: {
             fontFamily: '"SF Pro", system-ui, sans-serif',
             fontSize: 12,
             lineHeight: "18px",
-            minWidth: 200,
-            maxWidth: "min(280px, 80vw)",
-            padding: "8px 10px",
+            width: "min(256px, calc(100vw - 32px))",
+            boxSizing: "border-box",
+            padding: 12,
             whiteSpace: "normal",
           }}
         >
-          <div style={{ color: "var(--goat2-muted, #5E5E64)", fontSize: 11, marginBottom: 2 }}>Context window</div>
+          <div style={{ textAlign: "center", lineHeight: "20px", fontVariantNumeric: "tabular-nums" }}>
+          <div style={{ color: "var(--goat2-muted, #5E5E64)" }}>Context window:</div>
           {summary === null ? (
             <div style={{ fontWeight: 500 }}>{unreported}</div>
           ) : summary.maxTokens !== null && summary.formattedUsedPercentage ? (
@@ -195,7 +225,7 @@ export function ContextUsageRing(props: {
                 {summary.formattedUsedPercentage} used ({summary.formattedRemainingPercentage} left)
               </div>
               <div style={{ color: "var(--goat2-muted, #5E5E64)", fontVariantNumeric: "tabular-nums" }}>
-                {formatContextTokens(summary.usedTokens)} / {formatContextTokens(summary.maxTokens)} tokens
+                {formatContextTokens(summary.usedTokens)} / {formatContextTokens(summary.maxTokens)} tokens used
               </div>
             </>
           ) : (
@@ -203,6 +233,7 @@ export function ContextUsageRing(props: {
               {formatContextTokens(summary.usedTokens)} tokens used
             </div>
           )}
+          </div>
           {summary?.totalProcessedTokens !== null && summary !== null ? (
             <div style={{ display: "flex", justifyContent: "space-between", gap: 12, marginTop: 6, paddingTop: 6, borderTop: "1px solid var(--goat2-border, #ECECEE)", color: "var(--goat2-muted, #5E5E64)", fontSize: 11, fontVariantNumeric: "tabular-nums" }}>
               <span>Total processed</span>
@@ -218,12 +249,20 @@ export function ContextUsageRing(props: {
           {summary?.compactsAutomatically ? (
             <div style={{ marginTop: 6, color: "var(--goat2-faint, #8A8A90)", fontSize: 11, lineHeight: "15px" }}>
               {summary.autoCompactThreshold
-                ? `Compacts automatically around ${summary.autoCompactThreshold.toLocaleString("en-US")} tokens.`
+                ? `Compacts automatically at about ${summary.autoCompactThreshold.toLocaleString("en-US")} tokens.`
                 : props.modelName
                   ? `Context for ${props.modelName} compacts automatically when needed.`
                   : "Context compacts automatically when needed."}
             </div>
           ) : null}
+          {props.onCompact ? <div style={{ marginTop: 8 }}>
+            <button type="button" data-context-compact-button disabled={props.compactDisabled || props.compactBusy} onClick={props.onCompact} style={{ alignItems: "center", background: "transparent", border: "1px solid var(--goat2-border, #ECECEE)", borderRadius: 6, color: "var(--goat2-ink, #111113)", cursor: "pointer", display: "flex", fontSize: 12, fontWeight: 500, gap: 6, height: 26, justifyContent: "center", opacity: props.compactDisabled || props.compactBusy ? 0.55 : 1, width: "100%" }}>
+              <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3v5H3m13-5v5h5M8 21v-5H3m13 5v-5h5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
+              {props.compactBusy ? "Compacting…" : "Compact context"}
+            </button>
+            {props.compactDisabled && props.compactDisabledReason ? <div style={{ color: "var(--goat2-faint, #8A8A90)", fontSize: 11, lineHeight: "15px", marginTop: 4 }}>{props.compactDisabledReason}</div> : null}
+            {props.compactError ? <div role="alert" style={{ color: "var(--goat2-danger, #D83A3A)", fontSize: 11, lineHeight: "15px", marginTop: 4 }}>{props.compactError}</div> : null}
+          </div> : null}
         </div>
         </AnchoredPopup>
       ) : null}

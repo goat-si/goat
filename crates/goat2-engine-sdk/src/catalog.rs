@@ -8,23 +8,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-/// v1 `ServerProviderSlashCommandInput`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SlashCommandInput {
-    pub hint: String,
-}
-
-/// v1 `ServerProviderSlashCommand`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProviderSlashCommand {
-    pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub input: Option<SlashCommandInput>,
-}
+pub use goat2_contracts::{
+    ServerProviderSlashCommand as ProviderSlashCommand,
+    ServerProviderSlashCommandInput as SlashCommandInput,
+};
 
 /// v1 `ServerProviderSkill`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

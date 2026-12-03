@@ -207,6 +207,25 @@ pub struct ServerProviderModel {
     pub capabilities: Option<ModelCapabilities>,
 }
 
+/// A provider-advertised slash command, matching GOAT 1.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerProviderSlashCommandInput {
+    pub hint: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerProviderSlashCommand {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub input: Option<ServerProviderSlashCommandInput>,
+}
+
 /// What `EngineFactory::probe()` returns: the v1 `ServerProvider` fields a probe can know
 /// (install, version, auth, models). The host adds instance identity and settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -233,9 +252,43 @@ pub struct ProviderProbeResult {
     pub status: ServerProviderState,
     pub auth: ServerProviderAuth,
     pub models: Vec<ServerProviderModel>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<ServerProviderSlashCommand>>")]
+    pub slash_commands: Vec<ServerProviderSlashCommand>,
     /// RFC 3339 UTC timestamp of this probe.
     pub checked_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub message: Option<String>,
+}
+
+#[cfg(test)]
+mod slash_command_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn absent_empty_and_advertised_commands_round_trip() {
+        let base = json!({"installed":true,"version":null,"status":"ready",
+            "auth":{"status":"unknown"},"models":[],"checkedAt":"2026-01-01T00:00:00Z"});
+        let empty: ProviderProbeResult = serde_json::from_value(base.clone()).unwrap();
+        assert!(empty.slash_commands.is_empty());
+        assert!(
+            serde_json::to_value(&empty)
+                .unwrap()
+                .get("slashCommands")
+                .is_none()
+        );
+        let mut advertised = base;
+        advertised["slashCommands"] = json!([{"name":"compact","input":{"hint":"notes"}}]);
+        let parsed: ProviderProbeResult = serde_json::from_value(advertised).unwrap();
+        assert_eq!(
+            parsed.slash_commands[0].input.as_ref().unwrap().hint,
+            "notes"
+        );
+        assert_eq!(
+            serde_json::to_value(parsed).unwrap()["slashCommands"][0]["name"],
+            "compact"
+        );
+    }
 }

@@ -49,8 +49,8 @@ function render(node: ReturnType<typeof createElement>) {
 describe("ContextUsageRing", () => {
   it("formats tokens, percentages, remaining share, and costs accurately", () => {
     expect(formatContextTokens(850)).toBe("850");
-    expect(formatContextTokens(12400)).toBe("12.4k");
-    expect(formatContextTokens(1_500_000)).toBe("1.5M");
+    expect(formatContextTokens(12400)).toBe("12k");
+    expect(formatContextTokens(1_500_000)).toBe("1.5m");
     expect(formatContextRemainingPercentage(5.4)).toBe("94.6%");
     expect(formatContextRemainingPercentage(72.6)).toBe("27%");
     expect(formatContextCost({ amount: 0.0042, currency: "USD" })).toBe("USD 0.0042");
@@ -99,7 +99,35 @@ describe("ContextUsageRing", () => {
   it("handles null usage honestly before first report", () => {
     const host = render(createElement(ContextUsageRing, { usage: null }));
     const btn = document.querySelector<HTMLButtonElement>("[data-context-usage-ring] button");
-    expect(btn?.getAttribute("aria-label")).toBe("Context window: No context usage reported yet");
+    expect(btn?.getAttribute("aria-label")).toBe("Context window: No usage reported yet");
+  });
+
+  it("prefers reported capacity, falls back only to valid capacity, and keeps unknown usage unknown", () => {
+    expect(summarizeContextUsage({ usedTokens: 50, maxTokens: 100 }, 200)?.usedPercentage).toBe(50);
+    expect(summarizeContextUsage({ usedTokens: 50 }, 200)?.usedPercentage).toBe(25);
+    expect(summarizeContextUsage({ usedTokens: 50 }, 200)?.compactsAutomatically).toBe(true);
+    expect(summarizeContextUsage({ usedTokens: 50, compactsAutomatically: false }, 200)?.compactsAutomatically).toBe(false);
+    expect(summarizeContextUsage({ usedTokens: 50, maxTokens: 0 }, 0)?.usedPercentage).toBeNull();
+    expect(summarizeContextUsage(null, 200)).toBeNull();
+  });
+
+  it("keeps compact interactive while moving into the popup and closes on Escape", () => {
+    vi.useFakeTimers();
+    const compact = vi.fn();
+    render(createElement(ContextUsageRing, { usage: { usedTokens: 5, maxTokens: 10 }, onCompact: compact }));
+    const trigger = document.querySelector<HTMLButtonElement>("[data-context-usage-ring] button")!;
+    act(() => trigger.click());
+    const popup = document.querySelector<HTMLElement>("[data-context-usage-popover]")!;
+    const action = [...popup.querySelectorAll("button")].find((button) => button.textContent === "Compact context")!;
+    act(() => { vi.advanceTimersByTime(20); });
+    expect(document.activeElement).toBe(action);
+    expect(popup.getAttribute("aria-label")).toBe("Context window");
+    act(() => { trigger.dispatchEvent(new MouseEvent("mouseout", { bubbles: true })); popup.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })); vi.advanceTimersByTime(200); });
+    act(() => action.click());
+    expect(compact).toHaveBeenCalledOnce();
+    act(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(document.querySelector("[data-context-usage-popover]")).toBeNull();
+    vi.useRealTimers();
   });
 });
 
@@ -265,7 +293,7 @@ describe("threads danger CSS token discipline", () => {
     const popover = document.querySelector("[data-context-usage-popover]");
     expect(popover).not.toBeNull();
     const pctDiv = Array.from(popover?.querySelectorAll("div") ?? []).find((el) =>
-      el.textContent?.includes("96% used"),
+      el.textContent?.includes("96% used") && el.style.color === "var(--goat2-danger, #D83A3A)",
     );
     expect(pctDiv).toBeDefined();
     expect(pctDiv?.style.color).toBe("var(--goat2-danger, #D83A3A)");

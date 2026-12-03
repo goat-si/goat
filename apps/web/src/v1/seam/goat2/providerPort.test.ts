@@ -11,6 +11,12 @@ const AT = "2026-11-29T00:00:00.000Z";
 const plainDemo = () => demoProviderEntries(AT).map((e) => { if (e.instanceId !== "codex") return e; const { displayName: _name, ...rest } = e; return rest; }) as unknown as Goat2ProviderEntry[];
 
 describe("provider seam: fake host data through v1 schemas", () => {
+  it("passes advertised slash commands and clears them when withdrawn", () => {
+    const entry = plainDemo()[0]!;
+    const advertised = { ...entry, probe: { ...entry.probe, slashCommands: [{ name: "compact", input: { hint: "notes" } }] } };
+    expect(toServerProvider(advertised).slashCommands).toEqual([{ name: "compact", input: { hint: "notes" } }]);
+    expect(toServerProvider(entry).slashCommands).toEqual([]);
+  });
   it("every demo entry decodes as a v1 ServerProvider with the probe's state", () => {
     for (const entry of demoProviderEntries(AT)) {
       const p = toServerProvider(entry as unknown as Goat2ProviderEntry);

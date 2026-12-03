@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 
 use goat2_contracts::{
     ModelCapabilities, ProviderInstanceId, ProviderProbeResult, ServerProviderAuth,
-    ServerProviderAuthStatus, ServerProviderCli, ServerProviderModel, ServerProviderState,
+    ServerProviderAuthStatus, ServerProviderCli, ServerProviderModel, ServerProviderSlashCommand,
+    ServerProviderState,
 };
 use goat2_engine_api::ProbeUsageUpdate;
 use serde_json::{Value, json};
@@ -399,6 +400,7 @@ async fn probe_core(options: &LaunchOptions) -> (ProviderProbeResult, bool) {
         _ => {
             return (
                 ProviderProbeResult {
+                    slash_commands: Vec::new(),
                     installed: false,
                     version: None,
                     installed_version: None,
@@ -459,6 +461,11 @@ async fn probe_core(options: &LaunchOptions) -> (ProviderProbeResult, bool) {
     };
     (
         ProviderProbeResult {
+            slash_commands: vec![ServerProviderSlashCommand {
+                name: "compact".into(),
+                description: Some("Summarize the conversation and reduce context usage".into()),
+                input: None,
+            }],
             installed: true,
             models: manifest_models(version.as_deref()),
             version,
@@ -1365,6 +1372,7 @@ for line in sys.stdin:
         // 1. Bedrock: canonical catalog + custom model + wire route + Amazon Bedrock auth.
         let bedrock = probe_with_usage(&make_opts("bedrock", &[]), &instance_id).await;
         assert_eq!(bedrock.probe.status, ServerProviderState::Ready);
+        assert_eq!(bedrock.probe.slash_commands[0].name, "compact");
         assert_eq!(bedrock.probe.auth.auth_type.as_deref(), Some("bedrock"));
         assert_eq!(bedrock.probe.auth.label.as_deref(), Some("Amazon Bedrock"));
         assert_eq!(bedrock.probe.auth.can_logout, Some(false));

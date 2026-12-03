@@ -32,6 +32,13 @@ export type ProbeCatalog =
   | { readonly skills: ReadonlyArray<ProviderSkill>; readonly slashCommands: ReadonlyArray<ProviderSlashCommand> }
   | { readonly catalogError: string };
 
+/** Copy readonly catalog commands at the mutable generated probe contract boundary. */
+export function probeCatalogFields(catalog: ProbeCatalog) {
+  return "catalogError" in catalog
+    ? catalog
+    : { skills: catalog.skills, slashCommands: [...catalog.slashCommands] };
+}
+
 /** v1 packages/provider-core/src/server/snapshotProbe.ts:63-66. */
 export const COMPACT_SLASH_COMMAND: ProviderSlashCommand = {
   name: "compact",

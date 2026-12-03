@@ -86,6 +86,31 @@ afterEach(() => {
 });
 
 describe("ComposerPromptEditor + V1ThreadComposer (TipTap rich composer integration)", () => {
+  it("inserts voice text at the current selection without replacing surrounding edits", () => {
+    let handle: ComposerEditorHandle | null = null;
+    function Harness() {
+      const [value, setValue] = useState("hello world");
+      return createElement(ComposerPromptEditor, {
+        ref: (instance) => { handle = instance; }, value, placeholder: "Message",
+        onChange: setValue, onSubmit: () => {},
+      });
+    }
+    act(() => root.render(createElement(Harness)));
+    const textbox = host.querySelector<HTMLElement>('[role="textbox"]')!;
+    const text = textbox.querySelector("p")!.firstChild!;
+    act(() => {
+      textbox.focus();
+      const range = document.createRange();
+      range.setStart(text, 6); range.setEnd(text, 11);
+      const selection = window.getSelection()!;
+      selection.removeAllRanges(); selection.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    act(() => handle!.insertTextAtCursor("GOAT"));
+    expect(handle!.getValue()).toBe("hello GOAT");
+    act(() => handle!.insertTextAtCursor("!"));
+    expect(handle!.getValue()).toBe("hello GOAT!");
+  });
   it("routes pasted folders and mixed files even when Finder supplies a folder name as text", () => {
     const folders = vi.fn();
     const files = vi.fn();

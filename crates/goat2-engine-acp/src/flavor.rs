@@ -980,6 +980,7 @@ pub trait AcpFlavor: Send + Sync + 'static {
     /// A live session's config options changed (`config_option_update`). v1 Antigravity
     /// `onConfigOptionsUpdated` (AntigravityProvider.ts:574-597).
     fn config_options_updated(&self, _options: &[Value]) {}
+    fn available_commands_updated(&self, _instance_id: &str, _commands: &[Value]) {}
     /// The agent asked the person to sign in. v1 Antigravity `onAuthRequired`
     /// (AntigravityProvider.ts:687-698, 760).
     fn sign_in_required(&self) {}

@@ -57,6 +57,7 @@ export interface ComposerEditorHandle {
   readonly focus: () => void;
   readonly focusAtEnd: () => void;
   readonly insertText: (text: string) => void;
+  readonly insertTextAtCursor: (text: string) => void;
   readonly insertChips: (chips: ReadonlyArray<ComposerChipInsertion>) => void;
   readonly getValue: () => string;
   readonly getContextRecords: () => ComposerContextRecord[];
@@ -516,17 +517,24 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
     // Keep editable & accessibility attributes synchronized when props change without recreating the editor.
     useEffect(() => {
       if (!editor) return;
-      editor.setEditable(!disabled, false);
-      const dom = editor.view.dom;
-      dom.setAttribute("aria-label", ariaLabel);
-      dom.setAttribute("aria-placeholder", placeholder);
-      if (disabled) {
-        dom.setAttribute("aria-disabled", "true");
-        dom.setAttribute("aria-readonly", "true");
-      } else {
-        dom.removeAttribute("aria-disabled");
-        dom.removeAttribute("aria-readonly");
-      }
+      const syncAttributes = () => {
+        // Tiptap reports an unmounted or destroyed view through isDestroyed. Mount applies them later.
+        if (editor.isDestroyed) return;
+        editor.setEditable(!disabled, false);
+        const dom = editor.view.dom;
+        dom.setAttribute("aria-label", ariaLabel);
+        dom.setAttribute("aria-placeholder", placeholder);
+        if (disabled) {
+          dom.setAttribute("aria-disabled", "true");
+          dom.setAttribute("aria-readonly", "true");
+        } else {
+          dom.removeAttribute("aria-disabled");
+          dom.removeAttribute("aria-readonly");
+        }
+      };
+      syncAttributes();
+      editor.on("mount", syncAttributes);
+      return () => { editor.off("mount", syncAttributes); };
     }, [editor, disabled, ariaLabel, placeholder]);
 
     // Listen for desktop menu "paste-as-text" event (v1 desktopPasteAsText.ts).
@@ -541,7 +549,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
 
     // Sync external value updates (thread switch, clear on send, quote-reply, Ask insert, history, stash).
     useEffect(() => {
-      if (!editor) return;
+      if (!editor || editor.isDestroyed) return;
       const currentSerialized = serializeComposerDoc(editor.state.doc, richText);
       const savedRecords =
         contextRecords && contextRecords.length > 0
@@ -580,13 +588,15 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       ref,
       () => ({
         focus: () => {
+          if (editor?.isDestroyed) return;
           editor?.commands.focus();
         },
         focusAtEnd: () => {
+          if (editor?.isDestroyed) return;
           editor?.commands.focus("end");
         },
         insertText: (text: string) => {
-          if (!editor || !text) return;
+          if (!editor || editor.isDestroyed || !text) return;
           const { state } = editor;
           const endPos = state.doc.content.size - 1;
           const tr = state.tr.insertText(text, endPos, endPos);
@@ -594,9 +604,18 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
           editor.view.dispatch(tr);
           editor.view.focus();
         },
+        insertTextAtCursor: (text: string) => {
+          if (!editor || !text) return;
+          const { state } = editor;
+          const { from, to } = state.selection;
+          const tr = state.tr.insertText(text, from, to);
+          tr.setSelection(TextSelection.create(tr.doc, from + text.length));
+          editor.view.dispatch(tr);
+          editor.view.focus();
+        },
         insertChips: (chips: ReadonlyArray<ComposerChipInsertion>) => {
           if (chips.length === 0) return;
-          if (!editor) {
+          if (!editor || editor.isDestroyed) {
             const current = callbacksRef.current.value;
             const appended = chips.map((chip) => chip.attrs.source).join(" ");
             const separator = current.length === 0 || /\s$/.test(current) ? "" : " ";
@@ -620,6 +639,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
             return true;
           });
           if (uniqueChips.length === 0) {
+            if (editor.isDestroyed) return;
             editor.view.focus();
             return;
           }
@@ -654,6 +674,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
           const tr = state.tr.replaceWith(from, replaceTo, nodesToInsert);
           const nextCursor = Math.min(tr.doc.content.size, from + insertedSize);
           tr.setSelection(TextSelection.near(tr.doc.resolve(nextCursor)));
+          if (editor.isDestroyed) return;
           editor.view.dispatch(tr);
           callbacksRef.current.onTriggerEvent?.({ type: "reset", trigger: null });
           editor.view.focus();
@@ -678,7 +699,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
           return mergeContextRecords(live, extractContextRecordsFromMarkdown(text, prunedSaved));
         },
         setValue: (markdown: string, options) => {
-          if (!editor) {
+          if (!editor || editor.isDestroyed) {
             callbacksRef.current.onChange(markdown);
             if (markdown.length === 0) {
               lastContextRecordsRef.current = [];
@@ -704,17 +725,17 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
           callbacksRef.current.onChange(markdown);
           callbacksRef.current.onContextRecordsChange?.(lastContextRecordsRef.current);
           if (options?.focus === "end") {
-            editor.commands.focus("end");
+            if (!editor.isDestroyed) editor.commands.focus("end");
           } else if (options?.focus === "start") {
-            editor.commands.focus("start");
+            if (!editor.isDestroyed) editor.commands.focus("start");
           }
         },
         isCaretAtVisualEdge: (edge: "start" | "end") => {
-          if (!editor) return true;
+          if (!editor || editor.isDestroyed) return true;
           return isCaretAtVisualEdge(editor.view, edge);
         },
         replaceTriggerWithChip: (trigger: EditorTriggerMatch, chip: ComposerChipInsertion) => {
-          if (!editor) return;
+          if (!editor || editor.isDestroyed) return;
           const { state } = editor;
           const nodeType = state.schema.nodes[chip.type];
           if (!nodeType) return;
@@ -739,7 +760,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
           text: string,
           options?: { readonly appendSpace?: boolean; readonly keepTriggerOpen?: boolean },
         ) => {
-          if (!editor) return;
+          if (!editor || editor.isDestroyed) return;
           const { state } = editor;
           const maxPos = state.doc.content.size;
           const from = Math.max(1, Math.min(maxPos, trigger.pmFrom));
@@ -764,7 +785,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
           editor.view.focus();
         },
         clearTrigger: (trigger: EditorTriggerMatch) => {
-          if (!editor) return;
+          if (!editor || editor.isDestroyed) return;
           const { state } = editor;
           const maxPos = state.doc.content.size;
           const from = Math.max(1, Math.min(maxPos, trigger.pmFrom));

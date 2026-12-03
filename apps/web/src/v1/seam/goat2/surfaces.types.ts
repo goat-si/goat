@@ -855,6 +855,12 @@ export declare const V1ThreadComposer: ComponentType<{
   readonly stashMenu?: ReactNode;
   readonly triggerMenu?: ReactNode;
   readonly footerExtra?: ReactNode;
+  /** Real after-stop microphone dictation, inserted into this composer's editor. */
+  readonly voice?: {
+    readonly scopeKey: string;
+    readonly disabled?: boolean | undefined;
+    readonly onTranscript: (text: string) => void;
+  } | undefined;
   /** The thread's runtime mode (card.engine.runtimeMode), or the new thread's. Optional/hidden in variant="bot". */
   readonly runtimeMode?: string | undefined;
   /** null: the control is shown but disabled. Optional/hidden in variant="bot". */
@@ -1008,6 +1014,7 @@ export interface V1ComposerEditorHandle {
   readonly focus: () => void;
   readonly focusAtEnd: () => void;
   readonly insertText: (text: string) => void;
+  readonly insertTextAtCursor: (text: string) => void;
   readonly insertChips: (chips: ReadonlyArray<V1ComposerChipInsertion>) => void;
   readonly getValue: () => string;
   readonly getContextRecords: () => import("@goat2/contracts-rs").ComposerContextRecord[];

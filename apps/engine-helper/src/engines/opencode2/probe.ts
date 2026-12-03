@@ -15,7 +15,7 @@ import {
   type ReadOpenCodeGoUsageOptions,
 } from "../opencode/usageLimits.ts";
 import { OPENCODE2_USAGE_TIMEOUT_MS, readOpenCode2ServerUsageLimits } from "./usageLimits.ts";
-import { COMPACT_SLASH_COMMAND, type ProbeCatalog } from "../../catalog.ts";
+import { COMPACT_SLASH_COMMAND, probeCatalogFields, type ProbeCatalog } from "../../catalog.ts";
 import { entries, openCode2Commands, openCode2Skills } from "../opencode/catalog.ts";
 
 const exec = promisify(execFile);
@@ -344,7 +344,7 @@ export async function probeOpenCode2(params: ProbeParams, host: Pick<EngineHost,
         models: inventory,
         checkedAt,
         capabilities: capabilitiesForOpenCode2(version),
-        ...catalog,
+        ...probeCatalogFields(catalog),
         message: ready ? `OpenCode ${version} lists ${inventory.length} model${inventory.length === 1 ? "" : "s"}.` : "OpenCode 2 is running, but it did not list any models yet.",
         ...(usageOutcome === undefined
           ? {}

@@ -603,6 +603,7 @@ impl State {
 
 struct Shared {
     flavor: Arc<dyn AcpFlavor>,
+    provider_instance_id: String,
     thread_id: ThreadId,
     events: mpsc::UnboundedSender<EngineEvent>,
     state: Mutex<State>,
@@ -1294,6 +1295,10 @@ impl Shared {
                                     .and_then(Value::as_array)
                                     .cloned()
                                     .unwrap_or_default(),
+                            );
+                            flavor.available_commands_updated(
+                                &self.provider_instance_id,
+                                state.available_commands.as_deref().unwrap_or_default(),
                             );
                             self.advertised.send_modify(|n| *n += 1);
                             // The turn still shows the commands (v1 projects them too).
@@ -4988,6 +4993,7 @@ impl AcpEngineFactory {
             });
         let shared = Arc::new(Shared {
             flavor: Arc::clone(&flavor),
+            provider_instance_id: spec.engine.provider_instance_id.to_string(),
             thread_id: spec.thread_id.clone(),
             events: events_tx,
             state: Mutex::new(state),
@@ -5763,6 +5769,17 @@ impl AcpEngineFactory {
             init.agent_version.as_deref(),
             init.auth_logout,
         );
+        // Commands can arrive before session/new completes. Publish again after the account
+        // becomes visible to probes so an early refresh cannot lose the advertisement.
+        let commands = shared
+            .state
+            .lock()
+            .expect("state")
+            .available_commands
+            .clone();
+        if let Some(commands) = commands {
+            flavor.available_commands_updated(&shared.provider_instance_id, &commands);
+        }
         let settings = TurnSettings {
             run_id: None,
             model_selection: spec.engine.model_selection.clone(),

@@ -272,6 +272,7 @@ async fn host_commands_execute_ssh_prepare_and_fleet_updater_end_to_end() {
             req_id: "r2".into(),
             client_request_id: "c2".into(),
             include_runtimes: Some(true),
+            force: Some(true),
             hosts: None,
         })
         .await
@@ -351,6 +352,7 @@ fn phone_connections_deny_all_fleet_updater_and_ssh_prepare_frames() {
             req_id: "r2".into(),
             client_request_id: "c2".into(),
             include_runtimes: Some(true),
+            force: None,
             hosts: None,
         },
         ClientFrame::FleetUpdateApply {

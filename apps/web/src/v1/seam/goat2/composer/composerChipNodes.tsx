@@ -701,6 +701,7 @@ export const ComposerChipKeymapExtension = Extension.create({
   addKeyboardShortcuts() {
     return {
       Backspace: ({ editor }) => {
+        if (editor.isDestroyed) return false;
         const { selection } = editor.state;
         if (!selection.empty) return false;
         const { $from } = selection;
@@ -711,6 +712,7 @@ export const ComposerChipKeymapExtension = Extension.create({
         return true;
       },
       Delete: ({ editor }) => {
+        if (editor.isDestroyed) return false;
         const { selection } = editor.state;
         if (!selection.empty) return false;
         const { $from } = selection;

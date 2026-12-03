@@ -2001,6 +2001,7 @@ async fn probe(
 /// row does not know (v1 shows these as "needs attention").
 fn status_only(status: ServerProviderState, message: &str) -> ProviderProbeResult {
     ProviderProbeResult {
+        slash_commands: Vec::new(),
         installed: true,
         version: None,
         installed_version: None,

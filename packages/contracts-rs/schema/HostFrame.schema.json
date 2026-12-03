@@ -10857,6 +10857,12 @@
           },
           "type": "array"
         },
+        "slashCommands": {
+          "items": {
+            "$ref": "#/$defs/ServerProviderSlashCommand"
+          },
+          "type": "array"
+        },
         "status": {
           "$ref": "#/$defs/ServerProviderState"
         },
@@ -14508,6 +14514,45 @@
         "slug",
         "name",
         "isCustom"
+      ],
+      "type": "object"
+    },
+    "ServerProviderSlashCommand": {
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "input": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ServerProviderSlashCommandInput"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "ServerProviderSlashCommandInput": {
+      "description": "A provider-advertised slash command, matching GOAT 1.",
+      "properties": {
+        "hint": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "hint"
       ],
       "type": "object"
     },
