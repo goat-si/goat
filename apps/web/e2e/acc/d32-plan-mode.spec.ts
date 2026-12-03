@@ -32,9 +32,9 @@ function readThreadCardMode(host: ManagedHost, threadId: string): string | null 
   const cardPath = join(host.dataDir, "threads", threadId, "card.json");
   if (!existsSync(cardPath)) return null;
   const parsed = JSON.parse(readFileSync(cardPath, "utf8")) as {
-    card?: { interactionMode?: string | null };
+    card?: { interactionMode?: string | null; engine?: { interactionMode?: string | null } };
   };
-  return parsed.card?.interactionMode ?? null;
+  return parsed.card?.interactionMode ?? parsed.card?.engine?.interactionMode ?? null;
 }
 
 interface WireCommandResult {
@@ -237,8 +237,21 @@ test("D32 Codex plan mode toggle, /plan and /default, proposed plan card, new-th
     await expect(modeBtn(page)).toContainText("Build");
     await modeBtn(page).click();
     await expect(modeBtn(page)).toContainText("Plan", { timeout: 10_000 });
-    await sendComposerMessage(page, "Outline a 2-step plan to add a README badge.");
+    await sendComposerMessage(
+      page,
+      "Create a file named d32_direct_plan.txt containing DIRECT_PLAN. Do not ask clarifying questions; propose the plan directly.",
+    );
     await waitForRunToFinish(page, 120_000);
+    // If Codex still asks a clarifying question in Plan mode, pick option 1 and submit so the turn finishes.
+    const submitAnswer = page.getByRole("button", { name: "Submit answer" });
+    if (await submitAnswer.isVisible({ timeout: 2_000 }).catch(() => false)) {
+      const opt1 = page.locator('[data-chat-composer-top-drawer] button').filter({ hasText: /1$/ }).first();
+      if (await opt1.isVisible({ timeout: 2_000 }).catch(() => false)) {
+        await opt1.click();
+        await submitAnswer.click();
+        await waitForRunToFinish(page, 120_000);
+      }
+    }
     const planThreadId = await page.locator("[data-timeline]").first().getAttribute("data-timeline");
     expect(planThreadId).toBeTruthy();
     expect(planThreadId).not.toBe(defaultThreadId);
@@ -268,16 +281,20 @@ test("D32 Codex plan mode toggle, /plan and /default, proposed plan card, new-th
     await chip.locator("button").first().click();
     const panel = page.locator("[data-model-panel]");
     await expect(panel).toBeVisible({ timeout: 10_000 });
-    const otherProviders = panel.locator('button[aria-label]:not([aria-label^="Codex"])');
-    const otherCount = await otherProviders.count();
+    const otherLabels = await panel
+      .locator('button[aria-label]:not([aria-label^="Codex"])')
+      .evaluateAll((els) =>
+        els
+          .map((el) => el.getAttribute("aria-label") ?? "")
+          .filter((l) => l.length > 0 && !/Close|Search|Effort|Clear|Add/i.test(l)),
+      );
     let testedUnsupportedEngine: string | null = null;
-    for (let i = 0; i < otherCount; i++) {
-      const candidate = otherProviders.nth(i);
-      const label = (await candidate.getAttribute("aria-label")) ?? "";
-      if (!label || /Close|Search|Effort/i.test(label)) continue;
+    for (const label of new Set(otherLabels)) {
+      const candidate = panel.locator(`button[aria-label=${JSON.stringify(label)}]`).first();
+      if (!(await candidate.isVisible({ timeout: 1_000 }).catch(() => false))) continue;
       await candidate.click().catch(() => {});
-      const modelRow = panel.locator("button[data-model-row]").first();
-      if (await modelRow.isVisible({ timeout: 2_000 }).catch(() => false)) {
+      const modelRow = panel.locator("button[data-model-row]:not([disabled])").first();
+      if (await modelRow.isVisible({ timeout: 1_500 }).catch(() => false)) {
         await modelRow.click();
         testedUnsupportedEngine = label;
         break;
