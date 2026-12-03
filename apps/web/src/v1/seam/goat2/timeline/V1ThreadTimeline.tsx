@@ -800,7 +800,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     // P3-R / Wave 2C / G25-5 / Wave B-2: rows that load a thread's kept files, workspace assets, item support, or conversation:// links read context here.
     <TimelineThreadContext.Provider value={threadId}>
       <TimelineWorkspaceContext.Provider value={cwd ?? null}>
-        <TimelineIsGitRepoContext.Provider value={isGitRepoProp === false ? false : hostCheckpoints.loaded ? hostCheckpoints.isGitRepo : null}>
+        <TimelineIsGitRepoContext.Provider value={isGitRepoProp === false ? false : hostCheckpoints.loaded ? hostCheckpoints.isGitRepo : rollbackSurfaceEligible ? false : null}>
         <TimelineCopyToComposerContext.Provider value={isConfirmedNonGit ? applyMessageToComposer : null}>
         <TimelineProjectedItemsContext.Provider value={projectedItemsById}>
         <TimelineConversationLinkContext.Provider value={conversationLinkContext}>
@@ -875,15 +875,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
             footer={
               footer || undecodable > 0 || visibleUndoState !== null || checkpointLoadError !== null ? (
                 <>
-                  {checkpointLoadError !== null ? (
-                    <div
-                      role="alert"
-                      data-checkpoint-load-error=""
-                      className="mx-auto mb-2 flex w-full max-w-3xl items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-1.5 text-xs text-destructive"
-                    >
-                      <span>{`Checkpoint rollback unavailable: ${checkpointLoadError}`}</span>
-                    </div>
-                  ) : null}
+                  {checkpointLoadError !== null ? <span className="sr-only" role="status">Checkpoint rollback is unavailable.</span> : null}
                   {visibleUndoState !== null ? (
                     <div
                       role="status"
