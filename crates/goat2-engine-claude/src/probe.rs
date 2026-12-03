@@ -1168,6 +1168,35 @@ mod tests {
         assert_eq!(selected_home(None, None), None);
     }
 
+    #[tokio::test]
+    async fn discovery_uses_userprofile_when_home_is_empty() {
+        let root = std::path::PathBuf::from(
+            std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .unwrap(),
+        )
+        .join(".cache/goat2/scratch/pc-claude")
+        .join(util::uuid());
+        let skill = root.join(".claude/skills/profile-skill");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: profile-skill\n---\nFixture\n",
+        )
+        .unwrap();
+        let options = LaunchOptions {
+            env: vec![
+                ("HOME".into(), String::new()),
+                ("USERPROFILE".into(), root.display().to_string()),
+                ("CLAUDE_CONFIG_DIR".into(), String::new()),
+            ],
+            ..LaunchOptions::default()
+        };
+        let skills = discover_skills(&options, Some(&root)).await.unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(skills.iter().any(|skill| skill.name == "profile-skill"));
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn machine_and_workspace_probes_return_selected_instance_skills() {
