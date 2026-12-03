@@ -1,7 +1,7 @@
 [package]
 name = "goat2-host-diagnostics"
 version = "0.0.0"
-description = "GOAT 2 host: diagnostics. Planned (PART_HOT Wave 1a); empty until its lane moves the code."
+description = "GOAT 2 host diagnostics: structured host.jsonl logging, stray process cleanup and the storage consent guard, moved out of goat2-host (PART_HOT Wave 1a)."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -13,3 +13,24 @@ workspace = true
 # Layer check (docs/structure/41_host_crates.md, scripts/check-layers.py).
 [package.metadata.goat2]
 layer = 2
+
+[features]
+# Test helpers (MockInspector, seed_data_dir) for goat2-host's diagnostics tests.
+test-support = []
+
+[dependencies]
+goat2-host-kit.workspace = true
+goat2-secret-redaction.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

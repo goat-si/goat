@@ -1354,6 +1354,19 @@ version = "0.0.0"
 [[package]]
 name = "goat2-host-diagnostics"
 version = "0.0.0"
+dependencies = [
+ "chrono",
+ "goat2-host-kit",
+ "goat2-secret-redaction",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
 
 [[package]]
 name = "goat2-host-engines"
