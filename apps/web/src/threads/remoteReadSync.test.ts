@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CommandBody, CommandResult } from "../host/wire.ts";
-import { REMOTE_READ_RETRY_MS, RemoteReadSync, classifyRemoteReadFailure, pendingRemoteReads, remoteReadNotice, sendRemoteRead } from "./remoteReadSync.ts";
+import { MAX_REMOTE_READS_IN_FLIGHT, REMOTE_READ_RETRY_MS, RemoteReadSync, classifyRemoteReadFailure, pendingRemoteReads, remoteReadNotice, sendRemoteRead } from "./remoteReadSync.ts";
 
 const air = { nodeId: "air", name: "macbookair" };
 const remote = (over: Partial<{ unread: boolean; appliedSeq: number }> = {}) => ({ id: "t1", machine: air, appliedSeq: 5, unread: true, ...over });
@@ -92,5 +92,39 @@ describe("remote read sync", () => {
     expect(classifyRemoteReadFailure({ code: "unavailable", reason: "not_connected", message: "", retryable: false })).toBe("pending");
     expect(classifyRemoteReadFailure({ code: "failed_precondition", reason: "remote_outdated", message: "", retryable: false })).toBe("local_only");
     expect(classifyRemoteReadFailure({ code: "not_found", reason: "thread_not_found", message: "", retryable: false })).toBe("failed");
+  });
+});
+
+describe("remote read load", () => {
+  const card = (id: string, nodeId = "air") => ({ id, machine: { nodeId, name: nodeId }, appliedSeq: 5, unread: true });
+
+  it("starts at most MAX_REMOTE_READS_IN_FLIGHT sends at once, and the next ones as sends finish", () => {
+    const sync = new RemoteReadSync();
+    const cards = Object.fromEntries(Array.from({ length: 10 }, (_, i) => ["k" + i, card("t" + i)]));
+    const positions = Object.fromEntries(Object.keys(cards).map((k) => [k, { seq: 5 }]));
+    const first = pendingRemoteReads(cards, positions, sync, 0);
+    expect(first).toHaveLength(MAX_REMOTE_READS_IN_FLIGHT);
+    for (const p of first) sync.begin(p.key);
+    expect(pendingRemoteReads(cards, positions, sync, 0)).toEqual([]);
+    sync.synced(first[0]!.key, "air", 5);
+    expect(pendingRemoteReads(cards, positions, sync, 0)).toHaveLength(1);
+  });
+
+  it("a machine that could not be reached is not tried again, for any thread, until the wait is over", () => {
+    const sync = new RemoteReadSync();
+    sync.begin("k0");
+    sync.failed("k0", { nodeId: "air", name: "air" }, "pending", 0, 5);
+    const cards = { k1: card("t1"), k2: card("t2"), k3: card("t3", "studio") };
+    const positions = { k1: { seq: 5 }, k2: { seq: 5 }, k3: { seq: 5 } };
+    expect(pendingRemoteReads(cards, positions, sync, 1).map((p) => p.key)).toEqual(["k3"]);
+    expect(pendingRemoteReads(cards, positions, sync, REMOTE_READ_RETRY_MS).map((p) => p.key)).toEqual(["k1", "k2", "k3"]);
+  });
+
+  it("a read the machine refused is not sent again at that position", () => {
+    const sync = new RemoteReadSync();
+    sync.begin("k");
+    sync.failed("k", { nodeId: "air", name: "air" }, "failed", 0, 5);
+    expect(pendingRemoteReads({ k: card("t") }, { k: { seq: 5 } }, sync, REMOTE_READ_RETRY_MS * 3)).toEqual([]);
+    expect(pendingRemoteReads({ k: card("t") }, { k: { seq: 6 } }, sync, REMOTE_READ_RETRY_MS * 3)).toHaveLength(1);
   });
 });

@@ -323,16 +323,23 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // REMOTE_READ_RETRY_MS so a failed one is tried again even when that machine's link resumes without new cards.
   const remoteReadInputs = useRef({ cards: snap.cards, positions: ui.readPositions ?? {} });
   remoteReadInputs.current = { cards: snap.cards, positions: ui.readPositions ?? {} };
+  // The current pass: a send that finishes runs it (not the pass of an effect run that has ended), nothing once unmounted.
+  const remoteReadPass = useRef<() => void>(() => {});
   // ratchet-allow react-effect-hooks -- Syncs read marks to an external system (the machine that owns the thread) when its cards arrive.
   useEffect(() => {
     const pass = () => {
       const { cards, positions } = remoteReadInputs.current;
       for (const read of pendingRemoteReads(cards, positions, remoteReads, Date.now()))
-        void sendRemoteRead(client, remoteReads, read.key, read.card, read.seq, remoteReadToast);
+        // Each finished send makes room for the next pending one (at most MAX_REMOTE_READS_IN_FLIGHT at once).
+        void sendRemoteRead(client, remoteReads, read.key, read.card, read.seq, remoteReadToast).then(() => remoteReadPass.current());
     };
+    remoteReadPass.current = pass;
     pass();
     const timer = setInterval(pass, REMOTE_READ_RETRY_MS);
-    return () => clearInterval(timer);
+    return () => {
+      clearInterval(timer);
+      if (remoteReadPass.current === pass) remoteReadPass.current = () => {};
+    };
   }, [snap.cards, ui.readPositions, client]);
   const selectedLoaded = selected !== null;
   // The open thread id that already showed the new-thread hero (cards caught up, no card for it): a later cards_reset

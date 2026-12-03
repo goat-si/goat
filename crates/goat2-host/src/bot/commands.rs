@@ -443,11 +443,12 @@ pub(crate) async fn write_bot_notes(
 pub(crate) fn mark_read(host: &Host, thread: &ThreadId, seq: u64) -> CommandReply {
     attention::mark_read(host, thread, seq)
         .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
-    // Published under the thread's publish lock, so never after a delete's CardRemoved.
-    host.publish_refreshed(thread);
     // A subscriber whose link was down now (a phone, another machine's card link) resumes from a
     // cursor this cardSeq-less change is at or past: it is sent again then (ws cards_answer).
+    // Recorded before the publish, so a subscriber starting between the two cannot miss both.
     host.note_read_refreshed(thread);
+    // Published under the thread's publish lock, so never after a delete's CardRemoved.
+    host.publish_refreshed(thread);
     Ok(CommandValue {
         thread_id: Some(thread.clone()),
         ..Default::default()

@@ -8,6 +8,8 @@ export type RemoteReadFailure = "pending" | "local_only" | "failed";
 
 /** A read that could not land now is tried again after this long (and whenever its machine's cards change). */
 export const REMOTE_READ_RETRY_MS = 30_000;
+/** Remote read marks on the way at once, across threads and machines: each opens a Pen stream to its machine. */
+export const MAX_REMOTE_READS_IN_FLIGHT = 4;
 
 interface RemoteReadCard {
   readonly id: string;
@@ -37,13 +39,17 @@ export function remoteReadNotice(failure: RemoteReadFailure, machineName: string
 
 /**
  * Which remote reads still need sending, by the thread's store key and the read position this device has for it: a
- * read is pending until its machine confirmed that position. One send at a time per thread; after a failure the next
- * try waits REMOTE_READ_RETRY_MS. A machine too old for remote read marks is not asked again this session.
+ * read is pending until its machine confirmed that position. One send at a time per thread and at most
+ * MAX_REMOTE_READS_IN_FLIGHT in all; after a machine could not be reached, none of its reads is tried for
+ * REMOTE_READ_RETRY_MS. A machine too old for remote read marks is not asked again this session, and a read the
+ * machine refused is not sent again at that position.
  */
 export class RemoteReadSync {
   private readonly confirmed = new Map<string, number>();
+  private readonly refused = new Map<string, number>();
   private readonly sending = new Set<string>();
   private readonly failedAt = new Map<string, number>();
+  private readonly machineFailedAt = new Map<string, number>();
   private readonly outdated = new Set<string>();
   private readonly told = new Set<string>();
 
@@ -51,9 +57,17 @@ export class RemoteReadSync {
     const machine = card.machine;
     if (!machine || card.unread !== true || position === undefined) return false;
     if (position.seq <= (this.confirmed.get(key) ?? -1)) return false;
+    if (position.seq <= (this.refused.get(key) ?? -1)) return false;
     if (this.sending.has(key) || this.outdated.has(machine.nodeId)) return false;
+    const machineFailed = this.machineFailedAt.get(machine.nodeId);
+    if (machineFailed !== undefined && now - machineFailed < REMOTE_READ_RETRY_MS) return false;
     const failed = this.failedAt.get(key);
     return failed === undefined || now - failed >= REMOTE_READ_RETRY_MS;
+  }
+
+  /** How many more sends may start now. */
+  room(): number {
+    return Math.max(0, MAX_REMOTE_READS_IN_FLIGHT - this.sending.size);
   }
 
   begin(key: string): void {
@@ -64,15 +78,18 @@ export class RemoteReadSync {
   synced(key: string, nodeId: string, seq: number): void {
     this.sending.delete(key);
     this.failedAt.delete(key);
+    this.machineFailedAt.delete(nodeId);
     this.confirmed.set(key, Math.max(seq, this.confirmed.get(key) ?? -1));
     this.told.delete(nodeId + ":pending");
   }
 
   /** Records a failure; returns the notice to show, once per machine and kind. */
-  failed(key: string, machine: { readonly nodeId: string; readonly name: string }, failure: RemoteReadFailure, now: number): string | null {
+  failed(key: string, machine: { readonly nodeId: string; readonly name: string }, failure: RemoteReadFailure, now: number, seq: number): string | null {
     this.sending.delete(key);
     this.failedAt.set(key, now);
+    if (failure === "pending") this.machineFailedAt.set(machine.nodeId, now);
     if (failure === "local_only") this.outdated.add(machine.nodeId);
+    if (failure === "failed") this.refused.set(key, Math.max(seq, this.refused.get(key) ?? -1));
     const tag = machine.nodeId + ":" + failure;
     if (this.told.has(tag)) return null;
     this.told.add(tag);
@@ -105,7 +122,7 @@ export function sendRemoteRead(
   const body = { type: "mark_read", threadId: card.id, seq, machine: { nodeId: machine.nodeId, name: machine.name } } as CommandBody;
   return client.command(body).then((r) => {
     if (r.ok) { sync.synced(key, machine.nodeId, seq); return; }
-    const notice = sync.failed(key, machine, classifyRemoteReadFailure(r.error), now());
+    const notice = sync.failed(key, machine, classifyRemoteReadFailure(r.error), now(), seq);
     if (notice !== null) notify(notice);
   });
 }
@@ -118,9 +135,14 @@ export function pendingRemoteReads<C extends RemoteReadCard>(
   now: number,
 ): Array<{ readonly key: string; readonly card: C; readonly seq: number }> {
   const out: Array<{ key: string; card: C; seq: number }> = [];
+  let room = sync.room();
   for (const [key, card] of Object.entries(cards)) {
+    if (room === 0) break;
     const position = positions[key];
-    if (card.machine && position && sync.needsSync(key, card, position, now)) out.push({ key, card, seq: position.seq });
+    if (card.machine && position && sync.needsSync(key, card, position, now)) {
+      out.push({ key, card, seq: position.seq });
+      room -= 1;
+    }
   }
   return out;
 }
