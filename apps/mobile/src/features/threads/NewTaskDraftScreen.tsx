@@ -1088,7 +1088,7 @@ export function NewTaskDraftScreen(props: {
         environmentId={selectedProject.environmentId}
         cloudState={DRAFT_CLOUD_STATE}
         header={
-          <DraftThreadHeader thread={thread} project={selectedProject} cwd={flow.workspaceCwd} />
+          <DraftThreadHeader thread={thread} project={selectedProject} cwd={flow.workspaceCwd} workspaceMode={flow.workspaceMode} />
         }
         draftMode={{
           content: heroViewport,

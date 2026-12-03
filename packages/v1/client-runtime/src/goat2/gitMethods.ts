@@ -460,7 +460,7 @@ export function refreshGoat2VcsBranch(
 
 export function runGoat2GitStackedAction(
   wire: Wire,
-  input: GitRunStackedActionInput,
+  input: GitRunStackedActionInput & { cwdOnlyIntent?: "local_draft" },
 ): Stream.Stream<GitActionProgressEvent, GitManagerError> {
   const started: GitActionProgressEvent = {
     actionId: input.actionId,
@@ -479,6 +479,7 @@ export function runGoat2GitStackedAction(
         ...(input.featureBranch !== undefined ? { featureBranch: input.featureBranch } : {}),
         ...(input.filePaths !== undefined ? { filePaths: [...input.filePaths] } : {}),
         ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+        ...(input.cwdOnlyIntent !== undefined ? { cwdOnlyIntent: input.cwdOnlyIntent } : {}),
       },
       { clientRequestId: input.actionId },
     )

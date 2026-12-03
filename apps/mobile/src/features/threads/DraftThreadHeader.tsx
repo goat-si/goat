@@ -18,10 +18,12 @@ export function DraftThreadHeader(props: {
   readonly thread: EnvironmentThreadShell;
   readonly project: EnvironmentProject;
   readonly cwd: string | null;
+  readonly workspaceMode: "local" | "worktree";
 }) {
   const navigation = useNavigation();
   const { themeVariables } = useAppearancePreferences();
   const environmentId = props.thread.environmentId;
+  const isNewWorktree = props.workspaceMode === "worktree";
   const canReadFiles = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
   const canWriteGit = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
   const status = useEnvironmentQuery(
@@ -61,6 +63,9 @@ export function DraftThreadHeader(props: {
         environmentId,
         threadId: props.thread.id,
         hasThread: false,
+        gitWriteDisabledReason: isNewWorktree
+          ? "Start the worktree thread before changing Git"
+          : undefined,
         currentBranch: props.thread.branch,
         gitStatus: status.data,
         gitOperationLabel: progress.currentLabel,
@@ -77,16 +82,17 @@ export function DraftThreadHeader(props: {
           requiresThread();
         },
         onPull: async () => {
-          if (!canWriteGit || !props.cwd) return;
+          if (!canWriteGit || !props.cwd || isNewWorktree) return;
           const result = await pull({ environmentId, input: { cwd: props.cwd } });
           if (AsyncResult.isFailure(result))
             Dialog.alert("Could not pull", String(Cause.squash(result.cause)));
         },
         onRunAction: async (input) => {
-          if (!canWriteGit || !props.cwd) return null;
+          if (!canWriteGit || !props.cwd || isNewWorktree) return null;
           const result = await runAction({
             ...input,
             projectId: props.project.id,
+            cwdOnlyIntent: "local_draft",
             actionId: uuidv4(),
           });
           if (AsyncResult.isFailure(result)) {

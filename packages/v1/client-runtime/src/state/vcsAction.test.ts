@@ -532,6 +532,7 @@ describe("vcsActionState", () => {
             action,
             threadId,
             projectId,
+            ...{ cwdOnlyIntent: "local_draft" as const },
           }),
         );
 
@@ -540,7 +541,7 @@ describe("vcsActionState", () => {
         expect(registry.get(state).revision).toBe(1);
         expect(removed).toEqual([`${environmentId}:*`]);
         expect(rpcInputs).toEqual([
-          { actionId: successfulTransportActionId, cwd, action, threadId, projectId },
+          { actionId: successfulTransportActionId, cwd, action, threadId, projectId, cwdOnlyIntent: "local_draft" },
         ]);
 
         const failedResult = yield* Effect.promise(() =>
