@@ -1394,6 +1394,10 @@ fn is_remote_control(host: &Host, frame: &Command) -> bool {
         | Command::ResolveRequest {
             machine: Some(machine),
             ..
+        }
+        | Command::MarkRead {
+            machine: Some(machine),
+            ..
         } => crate::mcp::remote_dispatch::resolve_target_machine(host, machine).is_some(),
         _ => false,
     }
@@ -1414,6 +1418,10 @@ async fn remote_control_command(
             ..
         }
         | Command::ResolveRequest {
+            machine: Some(machine),
+            ..
+        }
+        | Command::MarkRead {
             machine: Some(machine),
             ..
         } => machine.clone(),
@@ -7736,6 +7744,9 @@ impl WsHost for Host {
     }
     fn overlaid_threads(&self) -> Vec<ThreadId> {
         self.fenced_threads()
+    }
+    fn read_refreshed_since(&self, card_seq: u64) -> Vec<ThreadId> {
+        Host::read_refreshed_since(self, card_seq)
     }
     fn search_index(&self) -> Option<Arc<crate::search::SearchIndex>> {
         Host::search_index(self).cloned()

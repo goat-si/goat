@@ -70,6 +70,11 @@ phones?: PhoneCapacity,
  */
 workspaceFilesThreadScope?: boolean,
 /**
+ * This host forwards `mark_read` naming another machine to that machine (a host before this
+ * field ignores `machine` and would mark a same-id local thread). Omitted when false.
+ */
+remoteMarkRead?: boolean,
+/**
  * True when this host can keep the machine awake while agents work (C5-35; v1 environment
  * capability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and
  * Windows, KeepAwake.ts:27 @916b5ccc1b2). The UI shows the setting only then. Omitted when

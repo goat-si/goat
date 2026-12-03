@@ -2082,6 +2082,7 @@ async fn host_status(
                         max: goat2_contracts::MAX_PHONES as u8,
                     }),
                     workspace_files_thread_scope: true,
+                    remote_mark_read: true,
                     // v1 KeepAwake.ts:27: capability depends on the host platform.
                     keep_awake_while_agents_work: crate::keep_awake::supports_keep_awake(
                         std::env::consts::OS,
@@ -3090,7 +3091,15 @@ fn cards_answer(
     // it is in the client's cache without its fence (a fence moves no cardSeq): send it now, same
     // cardSeq, the client replaces it. Also after an overflow, where a Refreshed may have dropped.
     let store = host.store();
-    for id in host.overlaid_threads() {
+    let mut overlaid = host.overlaid_threads();
+    // mark_read serves `unread` again at the same cardSeq; a subscriber that was away then resumes
+    // at or past it, so the cards whose read state changed since its cursor go out again too.
+    if let (None, Some(cursor)) = (&read.reset, &client.cursor) {
+        overlaid.extend(host.read_refreshed_since(cursor.card_seq));
+    }
+    overlaid.sort();
+    overlaid.dedup();
+    for id in overlaid {
         if !seen.by_thread.contains_key(&id)
             && let Some(card) = store.card(&id)
             && seen.has(&card.id, card.card_seq)
@@ -4667,11 +4676,22 @@ mod tests {
         /// Optional fleet snapshot for `subscribe_fleet` / `subscribe_fleet_summary` tests.
         fleet_snapshot: std::sync::Mutex<Option<Result<goat2_contracts::FleetSnapshot, String>>>,
         host_status_tick: tokio::sync::watch::Sender<u64>,
+        /// What [WsHost::read_refreshed_since] answers from: (thread, newest cardSeq at the mark).
+        read_refreshed: std::sync::Mutex<Vec<(ThreadId, u64)>>,
     }
     /// The start of the large answers the fake host gives, so a test can tell content in a log.
     const ANSWER_MARK: &str = "ANSWER-CONTENT-";
     #[async_trait]
     impl WsHost for Fake {
+        fn read_refreshed_since(&self, card_seq: u64) -> Vec<ThreadId> {
+            self.read_refreshed
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, head)| *head >= card_seq)
+                .map(|(id, _)| id.clone())
+                .collect()
+        }
         fn search_index(&self) -> Option<Arc<crate::search::SearchIndex>> {
             self.search.lock().unwrap().clone()
         }
@@ -4937,6 +4957,7 @@ mod tests {
             ended_streams: Default::default(),
             on_watch: Default::default(),
             remote: Default::default(),
+            read_refreshed: Default::default(),
             overflow: Default::default(),
             inbox: tokio::sync::watch::channel(Ok(Arc::default())).0,
             serves_inbox: std::sync::atomic::AtomicBool::new(false),
@@ -8375,6 +8396,7 @@ mod tests {
             ended_streams: Default::default(),
             on_watch: Default::default(),
             remote: Default::default(),
+            read_refreshed: Default::default(),
             overflow: Default::default(),
             inbox: tokio::sync::watch::channel(Ok(Arc::default())).0,
             serves_inbox: std::sync::atomic::AtomicBool::new(false),
@@ -9177,6 +9199,50 @@ mod tests {
         let resumed = card_cursor(&read(&mut again).await);
         assert_eq!(resumed, host.store.cards_after(None).cursor);
         assert_eq!(resumed.card_seq, card.card_seq);
+    }
+
+    /// A read mark serves `unread` again at the same cardSeq: a cards client that was away then
+    /// (another machine's card link, the phone) gets that card again when it resumes from its
+    /// cursor, though no card moved past the cursor; a client whose cursor is past the mark does not.
+    #[tokio::test]
+    async fn a_cards_client_resuming_after_a_read_mark_gets_that_card_again() {
+        let (_dir, host, url) = setup().await;
+        let mut ws = connect(&url).await;
+        write(&mut ws, json!({"type":"subscribe_cards","subId":"c"})).await;
+        let cursor = card_cursor(&read_until(&mut ws, |v| v["type"] == "cards_caught_up").await);
+        drop(ws);
+        // The mark happens while the client is away; no card changes.
+        let head = host.store.cards_after(None).cursor.card_seq;
+        host.read_refreshed
+            .lock()
+            .unwrap()
+            .push((ThreadId::from("t"), head));
+        let mut again = connect(&url).await;
+        write(
+            &mut again,
+            json!({"type":"subscribe_cards","subId":"c2","after":cursor}),
+        )
+        .await;
+        let changed = read(&mut again).await;
+        assert_eq!(
+            (changed["type"].as_str(), changed["card"]["id"].as_str()),
+            (Some("card_changed"), Some("t")),
+            "{changed}"
+        );
+        assert_eq!(read(&mut again).await["type"], "cards_caught_up");
+        // A mark made before this client's cursor is not sent again.
+        host.read_refreshed.lock().unwrap().clear();
+        host.read_refreshed
+            .lock()
+            .unwrap()
+            .push((ThreadId::from("t"), head.saturating_sub(1)));
+        let mut later = connect(&url).await;
+        write(
+            &mut later,
+            json!({"type":"subscribe_cards","subId":"c3","after":cursor}),
+        )
+        .await;
+        assert_eq!(read(&mut later).await["type"], "cards_caught_up");
     }
 
     /// PRD perf.md #14 invariant 6 for a thread stream: a client the queue cap cut off resumes

@@ -2952,10 +2952,17 @@ async fn unread_follows_the_bots_messages_and_mark_read_survives_a_restart() {
     eventually("answered", || !notified(&t, &id).is_empty()).await;
     eventually("unread", || served(&t).unread).await;
     let last = t.host.store().last_seq(&id).unwrap();
+    let head = t.host.store().cards_after(None).cursor.card_seq;
     command(&t, serde_json::json!({
         "type": "mark_read", "reqId": "r", "clientRequestId": "mr-1", "threadId": id, "seq": last,
     })).await.unwrap();
     assert!(!served(&t).unread);
+    // The mark moved no cardSeq: a cards subscription resuming at `head` gets this card again.
+    assert_eq!(
+        goat2_host::api::WsHost::read_refreshed_since(&t.host, head),
+        vec![id.clone()]
+    );
+    assert!(goat2_host::api::WsHost::read_refreshed_since(&t.host, head + 1).is_empty());
     eventually("ui-state written", || {
         goat2_host::bot::attention::stored_marks(t.dir.path()).get(id.as_str()) == Some(&last)
     })

@@ -1176,6 +1176,9 @@ impl ThreadStore for NoReads {
     fn cards_after(&self, _: Option<&CardCursor>) -> CardsAfter {
         unreachable!()
     }
+    fn card_head(&self) -> u64 {
+        41
+    }
     fn subscribe_cards(
         &self,
         _: Option<&CardCursor>,
@@ -2650,4 +2653,14 @@ fn search_index_migrates_legacy_auto_vacuum_none_to_incremental() {
     drop(idx);
     let reopened = SearchIndex::open(dir.path()).unwrap();
     assert!(!reopened.needs_auto_vacuum_migration());
+}
+
+/// mark_read asks for the newest cardSeq under the host command lock: the search wrapper must answer
+/// from its store's own fast path, never the trait fallback that copies and sorts every card.
+#[test]
+fn the_search_wrapper_forwards_card_head_without_reading_cards() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = SearchIndex::open(dir.path()).unwrap();
+    let store = SearchingStore::new(Arc::new(NoReads::default()), index);
+    assert_eq!(store.card_head(), 41);
 }

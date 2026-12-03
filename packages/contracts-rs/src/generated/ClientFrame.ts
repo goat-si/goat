@@ -251,7 +251,12 @@ instructions?: string,
  * Bidirectional shared-memory isolation (`BotProfile.exclude_shared_memory`): when true the
  * bot reads and writes only `bots/<botId>/` memory.
  */
-excludeSharedMemory?: boolean, } | { "type": "archive_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "restore_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "delete_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "list_bot_notes", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "write_bot_notes", reqId: string, clientRequestId: string, botId: BotId, text: string, expectedRevision?: string, } | { "type": "mark_read", reqId: string, clientRequestId: string, threadId: ThreadId, seq: number, } | { "type": "get_turn_item", reqId: string, clientRequestId: string, threadId: ThreadId, itemId: ItemId,
+excludeSharedMemory?: boolean, } | { "type": "archive_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "restore_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "delete_bot", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "list_bot_notes", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "write_bot_notes", reqId: string, clientRequestId: string, botId: BotId, text: string, expectedRevision?: string, } | { "type": "mark_read", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * Machine that owns the thread; omitted for this host. A remote thread's read state lives on its
+ * own machine, so the person's desktop, phone and reloads all see the same read state.
+ */
+machine?: MachineRef, seq: number, } | { "type": "get_turn_item", reqId: string, clientRequestId: string, threadId: ThreadId, itemId: ItemId,
 /**
  * The run whose `item.completed` to return (C5-27). Item ids can repeat across runs in
  * older logs (ACP before P2-B's fix); pass `runId` to address one turn's item. Absent:

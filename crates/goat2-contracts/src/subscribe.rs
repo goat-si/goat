@@ -1473,6 +1473,16 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        /// Machine that owns the thread; omitted for this host. A remote thread's read state lives on its
+        /// own machine, so the person's desktop, phone and reloads all see the same read state.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         #[serde(with = "crate::serde_util::safe_u64")]
         #[ts(as = "u64")]
         #[schemars(with = "u64")]
@@ -5653,6 +5663,11 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         workspace_files_thread_scope: bool,
+        /// This host forwards `mark_read` naming another machine to that machine (a host before this
+        /// field ignores `machine` and would mark a same-id local thread). Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_mark_read: bool,
         /// True when this host can keep the machine awake while agents work (C5-35; v1 environment
         /// capability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and
         /// Windows, KeepAwake.ts:27 @916b5ccc1b2). The UI shows the setting only then. Omitted when

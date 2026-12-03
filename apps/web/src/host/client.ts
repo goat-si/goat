@@ -366,6 +366,8 @@ export class HostClient {
   private readonly hostStatusFeed = new HostStatusFeed((frame) => this.send(frame), () => "host-status-" + (++this.subCounter));
   private workspaceFilesThreadScope = false;
   private remoteThreadContextSupported: boolean | null = null;
+  /** The host forwards mark_read for another machine's thread (host_status remoteMarkRead); null until a status. */
+  private remoteMarkReadSupported: boolean | null = null;
   private readonly hostCapability = new HostCapabilityFeed(this.hostStatusFeed);
   /** In-flight forward-compatible read reqIds settled immediately if an older host replies with unscoped `bad_frame`. */
   private readonly forwardReadReqIds = new Set<string>();
@@ -471,6 +473,8 @@ export class HostClient {
     });
     this.hostStatusFeed.watch((status, event) => {
       this.workspaceFilesThreadScope = (status as (HostStatus & { workspaceFilesThreadScope?: boolean }) | null)?.workspaceFilesThreadScope === true;
+      this.remoteMarkReadSupported =
+        event === "status" ? (status as (HostStatus & { remoteMarkRead?: boolean }) | null)?.remoteMarkRead === true : null;
       this.remoteThreadContextSupported =
         event === "status"
           ? (status as HostStatus & { remoteThreadContext?: boolean })?.remoteThreadContext === true
@@ -1567,6 +1571,14 @@ export class HostClient {
    * engines and while that session's TUI is already open; while the TUI is open it refuses the thread's sends. */
   terminalOpenTui(input: Omit<CommandBody<"terminal_open_tui">, "type">) {
     return this.command({ type: "terminal_open_tui", ...input });
+  }
+
+  /**
+   * Whether this host forwards a remote thread's mark_read to its machine: true, false (an older host that would
+   * ignore the machine and mark a same-id local thread), or null while no host status has arrived.
+   */
+  remoteMarkRead(): boolean | null {
+    return this.remoteMarkReadSupported;
   }
 
   /** One folder of a workspace (lane P3-F; v1 projects.listEntries with directoryPath). */

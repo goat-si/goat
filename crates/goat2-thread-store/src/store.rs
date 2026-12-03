@@ -3478,6 +3478,12 @@ impl Store {
         Self::cards_after_locked(&lock(&self.shared), after)
     }
 
+    /// The newest `cardSeq` the store has numbered (the cursor `cards_after` would answer), read
+    /// without copying the card set.
+    pub fn card_head(&self) -> u64 {
+        lock(&self.shared).max_card_seq()
+    }
+
     /// `cards_after` plus a live channel registered under the same lock.
     pub fn subscribe_cards(&self, after: Option<&CardCursor>) -> (CardsRead, Receiver<CardUpdate>) {
         let mut shared = lock(&self.shared);

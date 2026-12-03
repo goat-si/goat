@@ -363,6 +363,12 @@ pub trait WsHost: Send + Sync + 'static {
     fn overlaid_threads(&self) -> Vec<ThreadId> {
         Vec::new()
     }
+    /// Threads whose read state (`unread`) was served again at or after `card_seq` without a new
+    /// cardSeq (mark_read): a cards subscription resuming from that cursor may have missed it, so
+    /// it sends their cards again, same cardSeq.
+    fn read_refreshed_since(&self, _card_seq: u64) -> Vec<ThreadId> {
+        Vec::new()
+    }
     /// Subscribe before reading so no change is missed; dedupe by `cardSeq`.
     fn watch_cards(&self) -> broadcast::Receiver<CardUpdate>;
     /// Subscribe to a thread's live changes plus a snapshot of items still streaming.

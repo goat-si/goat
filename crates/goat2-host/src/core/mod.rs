@@ -672,6 +672,10 @@ fn bound_command_tails(live: &mut HashMap<ThreadId, LiveThread>) {
 
 pub(crate) struct Inner {
     pub opts: HostOptions,
+    /// Read-state re-sends (mark_read) of this process, one entry per thread with the newest cardSeq
+    /// at its latest mark ([Host::read_refreshed_since]). Never evicted, so a subscriber away for any
+    /// number of marks gets them all when it resumes; it holds at most one entry per thread.
+    read_refreshes: Mutex<HashMap<ThreadId, u64>>,
     /// The latest storage cleanup report (P5-W, C5-37; worktree/storage.rs).
     pub storage_cleanup: crate::worktree::storage::StorageCleanup,
     /// The worktree snapshot ledger (worktree/snapshot.rs): one per host, so its lock covers every
@@ -1324,6 +1328,7 @@ impl Host {
                 workspace_extras: Mutex::new(HashMap::new()),
                 preparations: Mutex::new(HashMap::new()),
                 runtime: Mutex::new(HashMap::new()),
+                read_refreshes: Mutex::new(HashMap::new()),
                 tokens: Mutex::new(HashMap::new()),
                 screen: Arc::new(
                     crate::screen::supervisor::Supervisor::with_app_engine(
@@ -3166,6 +3171,26 @@ impl Host {
             .collect()
     }
 
+    /// Records that `thread`'s read state was served again (mark_read) without a new cardSeq.
+    pub(crate) fn note_read_refreshed(&self, thread: &ThreadId) {
+        let head = self.inner.store.card_head();
+        self.inner
+            .read_refreshes
+            .lock()
+            .expect("read refreshes")
+            .insert(thread.clone(), head);
+    }
+
+    /// Threads whose read state changed while the newest cardSeq was `card_seq` or later: a cards
+    /// cursor at `card_seq` was taken before that change or at the same point, so it may lack it.
+    pub(crate) fn read_refreshed_since(&self, card_seq: u64) -> Vec<ThreadId> {
+        let log = self.inner.read_refreshes.lock().expect("read refreshes");
+        log.iter()
+            .filter(|(_, head)| **head >= card_seq)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
     /// A starting run on an engine that reports TurnStarted: the session is live for this
     /// process generation, but the run is not the active run for GOAT calls yet.
     pub(crate) fn open_start_gate(
@@ -4909,6 +4934,25 @@ mod tool_output_seal_tests {
             StallRecorder::open(dir).unwrap(),
         )
         .unwrap()
+    }
+
+    /// A cards subscriber away for any number of read marks gets every one when it resumes: the
+    /// record keeps one entry per thread and drops none (review: a capped log lost the oldest).
+    #[test]
+    fn read_marks_for_resuming_subscribers_are_never_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path());
+        let head = host.store().card_head();
+        for n in 0..1100 {
+            host.note_read_refreshed(&ThreadId::new(format!("t{n}")));
+        }
+        // Marking a thread again keeps one entry for it.
+        host.note_read_refreshed(&ThreadId::from("t0"));
+        let since = host.read_refreshed_since(head);
+        assert_eq!(since.len(), 1100);
+        assert!(since.contains(&ThreadId::from("t0")));
+        assert!(since.contains(&ThreadId::from("t1099")));
+        assert!(host.read_refreshed_since(head + 1).is_empty());
     }
 
     fn completed(thread: &ThreadId, id: &str, body: TurnItemBody) -> LogEvent {

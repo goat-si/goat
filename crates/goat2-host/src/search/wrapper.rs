@@ -182,6 +182,12 @@ impl ThreadStore for SearchingStore {
         self.inner.cards_after(after)
     }
 
+    // Never the trait's fallback: that copies and sorts every card, and mark_read asks under the
+    // host command lock.
+    fn card_head(&self) -> u64 {
+        self.inner.card_head()
+    }
+
     fn subscribe_cards(
         &self,
         after: Option<&goat2_contracts::CardCursor>,

@@ -49,8 +49,9 @@ use crate::remote_links::{HelloCheck, read_hello, ws_config};
 use crate::util::{new_id, now_rfc3339};
 use crate::ws::peer::{
     MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_DISPATCH_LINEAGE, MESH_CAP_REMOTE_SEND_MODE,
-    MESH_CAP_UI_LIST_REFS, MESH_CAP_UI_NEW_THREAD_OPTIONS, MESH_CAP_UI_START_THREAD,
-    MESH_CAP_UI_THREAD_CONTROL, PEER_RPC_PATH, Peer, PeerAccess, PeerCapability, PeerIo,
+    MESH_CAP_UI_LIST_REFS, MESH_CAP_UI_MARK_READ, MESH_CAP_UI_NEW_THREAD_OPTIONS,
+    MESH_CAP_UI_START_THREAD, MESH_CAP_UI_THREAD_CONTROL, PEER_RPC_PATH, Peer, PeerAccess,
+    PeerCapability, PeerIo,
 };
 
 /// Maximum UTF-16 code units permitted for an `origin.report` summary (v1 `origin.ts`).
@@ -489,6 +490,7 @@ fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "workspaceStrategy",
         ],
         Some("stop_thread") => &["type", "reqId", "clientRequestId", "threadId"],
+        Some("mark_read") => &["type", "reqId", "clientRequestId", "threadId", "seq"],
         Some("resolve_request") => &[
             "type",
             "reqId",
@@ -1328,6 +1330,7 @@ struct PeerRpcClient {
     supports_ui_new_thread_options: bool,
     supports_ui_list_refs: bool,
     supports_ui_thread_control: bool,
+    supports_ui_mark_read: bool,
     deadline: tokio::time::Instant,
 }
 
@@ -1456,6 +1459,11 @@ async fn open_and_handshake_peer_rpc(
         .capabilities
         .iter()
         .any(|c| c == MESH_CAP_UI_THREAD_CONTROL);
+    let supports_ui_mark_read = hello
+        .hello
+        .capabilities
+        .iter()
+        .any(|c| c == MESH_CAP_UI_MARK_READ);
 
     Ok(PeerRpcClient {
         socket,
@@ -1472,6 +1480,7 @@ async fn open_and_handshake_peer_rpc(
         supports_ui_new_thread_options,
         supports_ui_list_refs,
         supports_ui_thread_control,
+        supports_ui_mark_read,
         deadline,
     })
 }
@@ -4548,6 +4557,19 @@ pub(crate) async fn ui_thread_control(
         goat2_contracts::ClientFrame::SendInput { machine, .. }
         | goat2_contracts::ClientFrame::StopThread { machine, .. }
         | goat2_contracts::ClientFrame::ResolveRequest { machine, .. } => *machine = None,
+        goat2_contracts::ClientFrame::MarkRead { machine, .. } => {
+            // An older peer would refuse the frame shape; say so instead of an opaque refusal.
+            if !client.supports_ui_mark_read {
+                return Err(goat2_contracts::CommandError {
+                    code: ErrorCode::FailedPrecondition,
+                    reason: "remote_outdated".into(),
+                    message: "Update the remote machine to share read state with it".into(),
+                    retryable: false,
+                    details: None,
+                });
+            }
+            *machine = None;
+        }
         _ => {
             return Err(crate::api::command_error(
                 crate::api::Reason::InvalidRequest,
@@ -6114,6 +6136,14 @@ mod unit_tests {
         let mut invalid = valid;
         invalid["body"]["frame"]["type"] = json!("archive_thread");
         assert!(serde_json::from_value::<PeerRpcRequest>(invalid).is_err());
+        // A read mark is accepted for this host's own thread only: no machine, no other fields.
+        let read = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":{"type":"mark_read", "reqId":"r", "clientRequestId":"c", "threadId":"t", "seq": 4}}});
+        assert!(serde_json::from_value::<PeerRpcRequest>(read.clone()).is_ok());
+        for field in ["machine", "text"] {
+            let mut invalid = read.clone();
+            invalid["body"]["frame"][field] = json!({"nodeId":"x", "name":"x"});
+            assert!(serde_json::from_value::<PeerRpcRequest>(invalid).is_err());
+        }
     }
 
     #[test]

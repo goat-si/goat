@@ -4580,6 +4580,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Machine that owns the thread; omitted for this host. A remote thread's read state lives on its\nown machine, so the person's desktop, phone and reloads all see the same read state."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,

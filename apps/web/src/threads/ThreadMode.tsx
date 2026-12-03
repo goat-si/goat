@@ -291,8 +291,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     if (!card) return threadKeyParts(id) === null;
     const position: ReadPosition = { seq: card.appliedSeq, excerpt: excerptKey(card.latestAnswerExcerpt) };
     if (card.machine) {
-      // A remote thread's read position stays on this client: this host does not own it, so mark_read here would be
-      // refused and the position would snap back (the thread would never read as read).
+      // A remote thread's read mark goes to the machine that owns it, so every client of the person sees it. It reads
+      // as read here at once; the remote read pass below sends it (and again later if that machine cannot take it now).
       setPosition(id, position);
       if (uiRef.current.firstSeenAnswers?.[id] !== undefined)
         setUi((s) => { const firstSeenAnswers = { ...s.firstSeenAnswers }; delete firstSeenAnswers[id]; return { firstSeenAnswers }; });

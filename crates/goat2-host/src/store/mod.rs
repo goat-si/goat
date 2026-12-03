@@ -157,6 +157,10 @@ pub trait ThreadStore: Send + Sync + 'static {
     /// Cards with `cardSeq` after the cursor; every card + a reset when the cursor is from
     /// another epoch, past the end or before a deletion.
     fn cards_after(&self, after: Option<&CardCursor>) -> CardsAfter;
+    /// The newest `cardSeq` numbered so far (the cursor [ThreadStore::cards_after] answers).
+    fn card_head(&self) -> u64 {
+        self.cards_after(None).cursor.card_seq
+    }
     /// [ThreadStore::cards_after] plus a live channel registered in the same step: every card the
     /// store numbers after the read (and every deletion) arrives on it in cardSeq order. The store
     /// drops a channel that is full; its receiver then reads what it holds, then `Disconnected`.
@@ -553,6 +557,10 @@ impl ThreadStore for LaneAStore {
             cards: read.cards,
             cursor: read.cursor,
         }
+    }
+
+    fn card_head(&self) -> u64 {
+        self.store.card_head()
     }
 
     fn subscribe_cards(

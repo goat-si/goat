@@ -361,6 +361,132 @@ async fn lost_reply_to_person_control_reports_unknown_outcome() {
     a.host.shutdown().await;
 }
 
+#[tokio::test]
+async fn person_marks_remote_thread_read_on_its_machine() {
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
+    dialer.register("peer-b", "peer-b", b.streams.clone());
+    a.host.set_peer_dialer(dialer.clone());
+    let (id, _) = create_active_thread(
+        &b.host,
+        &b.fake,
+        "ui-read-boot",
+        "Remote",
+        RuntimeMode::Auto,
+    )
+    .await;
+    let seq = b.host.store().card(&id).unwrap().applied_seq;
+    let machine = serde_json::json!({"nodeId": "peer-b", "name": "peer-b"});
+    // peer-a has no such thread: an ok answer can only come from the machine that owns it.
+    let read: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "mark_read", "reqId": "read", "clientRequestId": "ui-read", "threadId": id,
+        "machine": machine, "seq": seq
+    }))
+    .unwrap();
+    let value = a.host.command(read).await.unwrap();
+    assert_eq!(value.thread_id.as_ref(), Some(&id));
+    // The owning machine ran it under the same request key.
+    let replay: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "mark_read", "reqId": "read-replay", "clientRequestId": "ui-read", "threadId": id, "seq": seq
+    }))
+    .unwrap();
+    assert_eq!(b.host.command(replay).await.unwrap().deduped, Some(true));
+    let local: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "mark_read", "reqId": "local", "clientRequestId": "ui-read-local", "threadId": id, "seq": seq
+    }))
+    .unwrap();
+    assert_eq!(
+        a.host.command(local).await.unwrap_err().reason,
+        "thread_not_found"
+    );
+    let missing: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "mark_read", "reqId": "missing", "clientRequestId": "ui-read-missing", "threadId": "missing",
+        "machine": machine, "seq": 1
+    }))
+    .unwrap();
+    assert_eq!(
+        a.host.command(missing).await.unwrap_err().reason,
+        "thread_not_found"
+    );
+    dialer.unregister("peer-b");
+    let offline: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "mark_read", "reqId": "offline", "clientRequestId": "ui-read-offline", "threadId": id,
+        "machine": machine, "seq": seq
+    }))
+    .unwrap();
+    let error = a.host.command(offline).await.unwrap_err();
+    assert_eq!(error.reason, "peer_unreachable");
+    assert!(
+        error.retryable,
+        "an offline machine's read is retried later: {error:?}"
+    );
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn remote_mark_read_to_an_older_peer_is_refused_before_sending() {
+    use futures_util::{SinkExt, StreamExt};
+    use goat2_contracts::{HostFrame, MeshHello};
+    use goat2_host::ws::peer::{MESH_CAP_REMOTE_DISPATCH, MESH_CAP_UI_THREAD_CONTROL};
+    use tokio_tungstenite::tungstenite::Message;
+    struct OlderPeer(Arc<std::sync::atomic::AtomicUsize>);
+    #[async_trait]
+    impl PeerDialer for OlderPeer {
+        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+            let (client, server) = tokio::io::duplex(1 << 16);
+            let frames = self.0.clone();
+            tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+                // Controls threads, but predates remote read marks.
+                let hello = HostFrame::MeshHello {
+                    hello: MeshHello {
+                        protocol_version: 1,
+                        min_protocol_version: 1,
+                        capabilities: vec![
+                            MESH_CAP_REMOTE_DISPATCH.into(),
+                            MESH_CAP_UI_THREAD_CONTROL.into(),
+                        ],
+                        host_version: "test".into(),
+                    },
+                    machine: serde_json::from_value(
+                        serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
+                    )
+                    .unwrap(),
+                };
+                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                    .await
+                    .unwrap();
+                while let Some(Ok(message)) = ws.next().await {
+                    if matches!(message, Message::Text(_)) {
+                        frames.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+            });
+            Ok(OpenedPeerStream {
+                stream: peer_io(Vec::new(), client),
+                peer_node_id: "peer-b".into(),
+                peer_name: "peer-b".into(),
+                expect_device: Some("peer-b".into()),
+            })
+        }
+    }
+    let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    a.host.set_peer_dialer(Arc::new(OlderPeer(frames.clone())));
+    let read: ClientFrame = serde_json::from_value(serde_json::json!({"type":"mark_read", "reqId":"r", "clientRequestId":"older-read", "threadId":"t", "machine":{"nodeId":"peer-b", "name":"peer-b"}, "seq": 3})).unwrap();
+    let error = a.host.command(read).await.unwrap_err();
+    assert_eq!(error.reason, "remote_outdated");
+    assert!(error.message.contains("read state"), "{}", error.message);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        frames.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "nothing was sent to the older peer"
+    );
+    a.host.shutdown().await;
+}
 async fn wait_for_active_caller(host: &Host, fake: &FakeEngine, tid: &ThreadId) -> Caller {
     let start = Instant::now();
     loop {

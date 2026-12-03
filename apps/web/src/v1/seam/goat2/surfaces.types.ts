@@ -10,6 +10,8 @@ export declare function useComposerAttachmentUploads(input: { threadId: string |
 export declare function projectTitleNeedsUpdate(title: string, custom: boolean, next: string, edited: boolean): boolean;
 export declare function projectSettingsToast(type: "error" | "warning", title: string, description?: string): void;
 export declare function shortcutActionToast(type: "success" | "error", title: string, description?: string): void;
+/** A remote thread's read mark that its machine could not take now (threads/remoteReadSync.ts). */
+export declare function remoteReadToast(message: string): void;
 export declare function forkOperation(input: { client: Pick<import("../../../host/client").HostClient, "command">; threadId: string; open: (id: string) => void }): Promise<boolean>;
 /** Copies active thread reference markdown via threadLinkMarkdown + copyThreadReference with v1 toast feedback (W8-4). */
 export declare function copyThreadReferenceMarkdown(card: import("@goat2/contracts-rs").ThreadCard): Promise<void>;
