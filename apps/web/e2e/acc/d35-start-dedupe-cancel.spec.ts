@@ -65,6 +65,7 @@ async function openWire(host: ManagedHost) {
   });
 
   let seq = 0;
+  const timers = new Set<ReturnType<typeof setTimeout>>();
   function sendRaw(body: Record<string, unknown>, clientRequestId?: string): { reqId: string; promise: Promise<WireCommandResult> } {
     const reqId = `d35-req-${++seq}`;
     const cid = clientRequestId ?? `d35-cid-${seq}-${Date.now()}`;
@@ -76,12 +77,15 @@ async function openWire(host: ManagedHost) {
         return;
       }
       const timer = setTimeout(() => {
+        timers.delete(timer);
         listeners.delete(onFrame);
         reject(new Error(`WS command timeout for ${String(body.type)} (${reqId})`));
       }, 35_000);
+      timers.add(timer);
       const onFrame = (f: Record<string, unknown>) => {
         if (f.type === "command_result" && f.reqId === reqId) {
           clearTimeout(timer);
+          timers.delete(timer);
           listeners.delete(onFrame);
           resolve(f as unknown as WireCommandResult);
         }
@@ -94,6 +98,9 @@ async function openWire(host: ManagedHost) {
   return {
     sendRaw,
     close: () => {
+      for (const t of timers) clearTimeout(t);
+      timers.clear();
+      listeners.clear();
       try {
         ws.close();
       } catch {
