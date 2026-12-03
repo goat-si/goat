@@ -2101,5 +2101,10 @@
   "outbox.failedPrefix": "전송 실패",
   "outbox.retry": "다시 시도",
   "outbox.copyToComposer": "입력창에 복사",
-  "outbox.delete": "삭제"
+  "outbox.delete": "삭제",
+  "previewSessions.stopAll": "화면의 에이전트 모두 중지",
+  "previewSessions.stopAllHint": "지금 화면을 사용하는 모든 에이전트를 중지해요",
+  "previewSessions.hide": "화면의 에이전트 숨기기",
+  "previewSessions.show": "화면의 에이전트 보기",
+  "previewSessions.close": "닫기"
 }
