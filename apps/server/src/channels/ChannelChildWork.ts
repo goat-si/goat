@@ -744,6 +744,9 @@ const make = Effect.gen(function* () {
         : undefined;
     const move = (from: ReadonlyArray<ChannelChildWorkState>, to: ChannelChildWorkState) =>
       transition(record, from, to, undefined, acknowledgement);
+    // A preparation retry watch outlives the failed attempt that occupied this slot.
+    if (state === "running" && kind === "task" && runStatus === "failed")
+      return yield* move(["launched", "bound", "unknown"], "failed");
     if (state === "running" || state === "idle") {
       if (record.state !== "bound") return yield* move(["launched", "unknown"], "bound");
       return acknowledgement === undefined ? false : yield* move(["bound"], "bound");

@@ -140,7 +140,7 @@ export interface OrchestratorMcpServiceShape {
     observed: Pick<
       OrchestratorMcpThreadReadResult["thread"],
       "status" | "activeRunId" | "latestRunId"
-    >,
+    > & { readonly preparationGeneration?: number },
   ) => Effect.Effect<void, OrchestratorMcpFailure>;
   readonly sendToThread: (
     scope: McpInvocationScope,

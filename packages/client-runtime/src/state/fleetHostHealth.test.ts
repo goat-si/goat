@@ -20,6 +20,7 @@ const NOW = Date.parse("2026-10-22T12:00:00.000Z");
 const storage = (overrides: Partial<HostStorageHealth> = {}): HostStorageHealth => ({
   databaseBytes: 961 * MB,
   memoryBytes: 12 * MB,
+  memoryBudgetBytes: 256 * MB,
   historyBytes: 900 * MB,
   reclaimableBytes: 0,
   measuredAt: "2026-10-22T11:59:00.000Z",
@@ -64,6 +65,21 @@ describe("presentHostStorage", () => {
     // Memory approaches at the memory store's own target, half its budget.
     expect(presentHostStorage(storage({ memoryBytes: 140 * MB }), NOW)).toMatchObject({
       level: "approaching",
+      alert: null,
+    });
+  });
+
+  it("uses the remote host's memory budget and omits an unreported limit", () => {
+    const remote = storage({ memoryBytes: 110 * MB, memoryBudgetBytes: 100 * MB });
+    expect(presentHostStorage(remote, NOW)).toMatchObject({
+      level: "over",
+      action: "memory_settings",
+      alert: "Memory store is 110 MB, over its 100 MB budget",
+    });
+    const { memoryBudgetBytes: _budget, ...unreported } = remote;
+    expect(presentHostStorage(unreported, NOW)).toMatchObject({
+      summary: "History 900 MB of 2 GB · memory 110 MB",
+      memory: { ratio: null },
       alert: null,
     });
   });

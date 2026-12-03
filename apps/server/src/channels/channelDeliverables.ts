@@ -49,6 +49,7 @@ export const readRequiredDeliverables = Effect.fn("ChannelTask.readRequiredDeliv
       id: ChannelChildWorkId;
       childState: string;
       observationReady: number;
+      preparationGeneration: number | null;
       host: string | null;
       subagentStatus: string | null;
       reported: string | null;
@@ -58,6 +59,7 @@ export const readRequiredDeliverables = Effect.fn("ChannelTask.readRequiredDeliv
       JOIN channel_runtime_state stored ON stored.key = 'child-work:' || ${task.taskId} || ':' || ids.value
     )
     SELECT a.id, json_extract(child,'$.state') AS childState, json_extract(child,'$.destination.host') AS host, s.status AS subagentStatus,
+      json_extract(s.payload_json,'$.remote.preparation.generation') AS preparationGeneration,
       (json_extract(child,'$.surface') <> 'delegate_remote' OR
         (remote.state='settled' AND remote.known_run_id=remote.launched_run_id
          AND remote.known_run_status='completed')) AS observationReady,
@@ -103,8 +105,14 @@ export const readRequiredDeliverables = Effect.fn("ChannelTask.readRequiredDeliv
           ...host,
         };
       if (!row) return { id, criterion, attempt, state: "pending" };
+      const retriedSuccessfully =
+        (row.preparationGeneration ?? 0) > 0 &&
+        row.observationReady &&
+        row.subagentStatus === "completed" &&
+        row.reported === "succeeded";
       const failed =
-        ["failed", "cancelled", "released"].includes(row.childState) ||
+        (row.childState === "failed" && !retriedSuccessfully) ||
+        ["cancelled", "released"].includes(row.childState) ||
         ["failed", "cancelled", "interrupted"].includes(row.subagentStatus ?? "");
       const completed =
         row.observationReady &&

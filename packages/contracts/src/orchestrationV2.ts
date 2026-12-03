@@ -623,6 +623,12 @@ export const OrchestrationV2RunStartHold = Schema.Struct({
   nativeTurnId: Schema.optional(Schema.String),
 });
 export type OrchestrationV2RunStartHold = typeof OrchestrationV2RunStartHold.Type;
+/** A preparation retry reuses the run ID. Only its own retryable failure may be superseded. */
+export const WorkspacePreparationAttempt = Schema.Struct({
+  generation: NonNegativeInt,
+  retryableFailure: Schema.Boolean,
+});
+
 export const OrchestrationV2Run = Schema.Struct({
   memoryGrantCeiling: MemoryTaskGrantCeilingField,
   currentMemoryAccess: Schema.optionalKey(MemoryCurrentAccess),
@@ -665,6 +671,7 @@ export const OrchestrationV2Run = Schema.Struct({
   delegatedCompletion: Schema.optional(OrchestrationV2DelegatedCompletionCohort),
   workspacePreparation: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
   workspacePreparationBasePin: Schema.optional(WorktreePreparationBasePin),
+  preparation: Schema.optional(WorkspacePreparationAttempt),
   /** Starts a new provider conversation; earlier runs stay visible but never reach the provider. */
   freshContext: Schema.optional(Schema.Boolean),
 });
@@ -747,6 +754,7 @@ export const OrchestrationV2RemoteSubagent = Schema.Struct({
   host: TrimmedNonEmptyString.check(Schema.isMaxLength(255)),
   threadId: Schema.NullOr(ThreadId),
   correlationId: TrimmedNonEmptyString,
+  preparation: Schema.optional(WorkspacePreparationAttempt),
 });
 export type OrchestrationV2RemoteSubagent = typeof OrchestrationV2RemoteSubagent.Type;
 /** Append-only: phases discovered at runtime join when they start. */
@@ -3484,6 +3492,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     parentThreadId: ThreadId,
     taskId: NodeId,
     correlationId: TrimmedNonEmptyString,
+    preparation: Schema.optional(WorkspacePreparationAttempt),
     status: Schema.Literals(["completed", "failed", "cancelled", "interrupted"]),
     summary: Schema.String.check(Schema.isMaxLength(4_000)),
     attachments: Schema.optional(ThreadResultAttachments),

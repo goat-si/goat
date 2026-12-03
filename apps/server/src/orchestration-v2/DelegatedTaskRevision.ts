@@ -12,15 +12,18 @@ import type {
 export const delegatedTaskRevision = (
   parentThreadId: ThreadId,
   contextTransfers: ReadonlyArray<OrchestrationV2ContextTransfer>,
-  task: Pick<OrchestrationV2Subagent, "childThreadId" | "promotedAt">,
+  task: Pick<OrchestrationV2Subagent, "childThreadId" | "promotedAt" | "remote">,
 ) => ({
-  resultCount: contextTransfers.filter(
-    (transfer) =>
-      transfer.type === "subagent_result" &&
-      transfer.targetThreadId === parentThreadId &&
-      task.childThreadId !== null &&
-      transfer.sourceThreadId === task.childThreadId,
-  ).length,
+  resultCount:
+    task.remote !== undefined
+      ? (task.remote.preparation?.generation ?? -1) + 1
+      : contextTransfers.filter(
+          (transfer) =>
+            transfer.type === "subagent_result" &&
+            transfer.targetThreadId === parentThreadId &&
+            task.childThreadId !== null &&
+            transfer.sourceThreadId === task.childThreadId,
+        ).length,
   promoted: task.promotedAt !== undefined,
 });
 

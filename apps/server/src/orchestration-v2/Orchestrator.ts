@@ -2123,7 +2123,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // Only a revision check counts results, so other acknowledgements skip the transfer read.
     const { contextTransfers: resultTransfers } =
       command.type === "delegated_task.completion-delivery.acknowledge" &&
-      command.expectedRevision !== undefined
+      command.expectedRevision !== undefined &&
+      task.remote === undefined
         ? yield* loadProjectionForCommand(command, ["contextTransfers"])
         : { contextTransfers: [] };
     // task_status and goat_thread_read use distinct command IDs, so two
@@ -9261,6 +9262,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...state.run,
         status: "failed",
         terminationCause: { kind: "preparation_failed" },
+        ...(state.run.workspacePreparation !== undefined &&
+        command.failure.code !== CHANNEL_WORKER_RELEASE_DENIED
+          ? {
+              preparation: {
+                generation: state.run.preparation?.generation ?? 0,
+                retryableFailure: true,
+              },
+            }
+          : {}),
         completedAt: now,
       },
     });

@@ -216,6 +216,17 @@ describe("GOAT Bot required worker delivery", () => {
           state: "awaiting_acceptance",
           host: "linux-host",
         });
+        // The first failed preparation released its channel slot before this same-run retry succeeded.
+        yield* sql`UPDATE channel_runtime_state SET value_json=json_set(value_json,'$.state','failed') WHERE key=${"child-work:" + task.taskId + ":" + a.record.childWorkId}`;
+        assert.deepInclude((yield* views())?.[1], { state: "failed" });
+        yield* sql`UPDATE orchestration_v2_projection_subagents SET payload_json=json_set(payload_json,'$.remote.preparation.generation',1) WHERE subagent_id='linux-task'`;
+        assert.deepInclude((yield* views())?.[1], { state: "awaiting_acceptance" });
+        assert.strictEqual(
+          (yield* progress(task, "retry-success", {
+            retryDeliverable: { id: "linux", attempt: 1 },
+          }).pipe(Effect.flip)).reason,
+          "invalid_input",
+        );
         yield* Effect.all([accept(task, "mac"), accept(task, "linux")], { concurrency: 2 });
         yield* parentReport(task);
         assert.deepInclude((yield* views())?.[1], { state: "accepted", host: "linux-host" });

@@ -117,7 +117,8 @@ describe("memoryImportIssueReason", () => {
     );
   });
 
-  it("tells a full memory store apart from the live memory text limit it shares", () => {
+  it.each([100, 256])("recognizes a %i MiB host store budget in import refusals", (budgetMiB) => {
+    const budget = budgetMiB * 1024 * 1024;
     const refused = (limit: number): M.MemoryImportItemResult => ({
       sourceItemKey: `item-${limit}`,
       outcome: "rejected",
@@ -138,7 +139,7 @@ describe("memoryImportIssueReason", () => {
         type: "receipt",
         receipt: {
           ...receipt,
-          items: [refused(M.MEMORY_STORE_BUDGET_BYTES), refused(4096)],
+          items: [refused(budget), refused(M.MEMORY_LIVE_MAX_PAYLOAD_BYTES)],
         },
       },
     );
@@ -154,10 +155,12 @@ describe("memoryImportIssueReason", () => {
       memoryImportRequestFailureMessage(
         new M.MemoryImportRpcError({
           issue: "capacity_exceeded",
-          capacity: refused(M.MEMORY_STORE_BUDGET_BYTES).capacity!,
+          capacity: refused(budget).capacity!,
         }),
       ),
-    ).toMatch(/^Memory storage limit reached: 256\.0 MiB of 256\.0 MiB used\. Automatic cleanup/);
+    ).toContain(
+      `Memory storage limit reached: ${budgetMiB}.0 MiB of ${budgetMiB}.0 MiB used. Automatic cleanup`,
+    );
   });
 });
 

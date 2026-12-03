@@ -272,6 +272,7 @@ describe("ChannelChildWork reconcile", () => {
       "failed",
     ],
     ["a dismissed thread", "thread", "cancelled", "dismissed", null, "cancelled"],
+    ["a failed attempt still watched for a retry", "task", "running", null, "failed", "failed"],
     ["a task whose run failed", "task", "settled", null, "failed", "failed"],
     ["a task whose run was interrupted", "task", "settled", null, "interrupted", "failed"],
     ["a task whose run completed", "task", "settled", null, "completed", "completed"],

@@ -105,6 +105,12 @@ it.layer(layerTest)("delegated workspace retries", (it) => {
             failure: { class: "validation_error", message, code: null, retryable: false },
           });
           yield* orchestrator.recoverDelegatedTask(childThreadId, { sourceRunId: runId });
+          assert.deepEqual(
+            (yield* orchestrator.getThreadProjection(childThreadId)).runs.find(
+              (run) => run.id === runId,
+            )?.preparation,
+            { generation: attempt - 1, retryableFailure: true },
+          );
           const failed = yield* readResult;
           assert.equal(failed.task.result, message);
           assert.equal(failed.transfers.length, attempt);
@@ -160,6 +166,12 @@ it.layer(layerTest)("delegated workspace retries", (it) => {
             threadId: childThreadId,
             runId,
           });
+          assert.deepEqual(
+            (yield* orchestrator.getThreadProjection(childThreadId)).runs.find(
+              (run) => run.id === runId,
+            )?.preparation,
+            { generation: attempt, retryableFailure: false },
+          );
           const reopened = yield* readResult;
           assert.equal(reopened.task.status, "running");
           assert.isNull(reopened.task.result);

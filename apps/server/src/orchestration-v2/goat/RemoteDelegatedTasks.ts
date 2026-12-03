@@ -287,8 +287,15 @@ export const makeRemoteDelegatedTasks = (deps: RemoteDelegatedTaskDeps) => {
           cause: "Remote result does not match this parent's delegated task binding.",
         });
       }
-      // First terminal wins; replay, late progress and cancel races cannot reopen it.
-      if (isTerminalDelegatedTaskStatus(task.status)) return;
+      const previousFailure = task.remote.preparation;
+      const preparation =
+        command.type === "delegated_task.remote.result" ? command.preparation : undefined;
+      const supersedesFailure =
+        task.status === "failed" &&
+        previousFailure?.retryableFailure === true &&
+        preparation !== undefined &&
+        preparation.generation > previousFailure.generation;
+      if (isTerminalDelegatedTaskStatus(task.status) && !supersedesFailure) return;
       const now = yield* DateTime.now;
       const terminal = command.type === "delegated_task.remote.result";
       const status = command.type === "delegated_task.remote.result" ? command.status : "running";
@@ -298,8 +305,14 @@ export const makeRemoteDelegatedTasks = (deps: RemoteDelegatedTaskDeps) => {
               ...task,
               status: command.status,
               result: command.summary,
+              ...(preparation === undefined ? {} : { remote: { ...task.remote, preparation } }),
+              ...(supersedesFailure && task.completionDelivery?.state !== "disposed"
+                ? { completionDelivery: { state: "pending" as const, observedByRunId: null } }
+                : {}),
               ...(command.attachments === undefined
-                ? {}
+                ? supersedesFailure
+                  ? { resultAttachments: undefined }
+                  : {}
                 : { resultAttachments: command.attachments }),
               completedAt: now,
               updatedAt: now,

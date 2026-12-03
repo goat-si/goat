@@ -11,7 +11,10 @@ export const MEMORY_LOG_PRESSURE_RETENTION_MS = 86400000;
 export const isMemoryStoreBudgetCapacity = (capacity: {
   readonly dimension: string;
   readonly limit: number;
-}) => capacity.dimension === "live_payload_bytes" && capacity.limit === MEMORY_STORE_BUDGET_BYTES;
+}) =>
+  capacity.dimension === "live_payload_bytes" &&
+  // Hosts predating the 256 MiB budget report 100 MiB with the same wire dimension.
+  (capacity.limit === MEMORY_STORE_BUDGET_BYTES || capacity.limit === 100 * 1024 * 1024);
 
 /** The client label and the agent refusal both open with these words. */
 export const MEMORY_STORE_FULL_LABEL = "Memory storage limit reached";
