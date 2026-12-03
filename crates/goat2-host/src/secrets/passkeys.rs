@@ -920,7 +920,7 @@ fn map_transport_io_error(err: &std::io::Error) -> PasskeyError {
 }
 
 #[cfg(unix)]
-fn strip_ansi_and_markup(input: &str) -> String {
+fn strip_ansi_and_markup_once(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -953,10 +953,35 @@ fn strip_ansi_and_markup(input: &str) -> String {
             }
             continue;
         }
+        // 8-bit C1 CSI sequence (U+009B ... [@-~]).
+        if ch == '\u{9b}' {
+            for next in chars.by_ref() {
+                if ('@'..='~').contains(&next) {
+                    break;
+                }
+            }
+            continue;
+        }
+        // 8-bit C1 string sequences: DCS (0x90), SOS (0x98), OSC (0x9D), PM (0x9E), APC (0x9F).
+        if matches!(ch, '\u{90}' | '\u{98}' | '\u{9d}' | '\u{9e}' | '\u{9f}') {
+            while let Some(next) = chars.next() {
+                if next == '\u{07}' || next == '\u{9c}' {
+                    break;
+                }
+                if next == '\u{1b}' && chars.peek() == Some(&'\\') {
+                    chars.next();
+                    break;
+                }
+            }
+            continue;
+        }
         if ch == '<' {
             let mut lookahead = chars.clone();
             let mut closed = false;
             for next in lookahead.by_ref() {
+                if next == '<' {
+                    break;
+                }
                 if next == '>' {
                     closed = true;
                     break;
@@ -973,13 +998,64 @@ fn strip_ansi_and_markup(input: &str) -> String {
 }
 
 #[cfg(unix)]
+fn strip_ansi_and_markup(input: &str) -> Option<String> {
+    let mut current = strip_ansi_and_markup_once(input);
+    let mut converged = false;
+    for _ in 0..8 {
+        let next = strip_ansi_and_markup_once(&current);
+        if next == current {
+            converged = true;
+            break;
+        }
+        current = next;
+    }
+    // Fail closed when markup did not converge or left stray/unclosed angle brackets.
+    if !converged || current.contains('<') || current.contains('>') {
+        return None;
+    }
+    Some(current)
+}
+
+#[cfg(unix)]
+fn is_invisible_format_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00ad}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061c}'
+            | '\u{06dd}'
+            | '\u{070f}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08e2}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{110bd}'
+            | '\u{110cd}'
+            | '\u{13430}'..='\u{1343f}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0001}'
+            | '\u{e0020}'..='\u{e007f}'
+    )
+}
+
+#[cfg(unix)]
 fn sanitize_bridge_detail(raw: Option<&str>, fallback: &str) -> String {
     let Some(detail) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return fallback.to_owned();
     };
-    let stripped = strip_ansi_and_markup(detail);
-    let without_controls: String = stripped.chars().filter(|c| !c.is_control()).collect();
-    let redacted = redact::redact_text(&without_controls);
+    let Some(stripped) = strip_ansi_and_markup(detail) else {
+        return fallback.to_owned();
+    };
+    let without_controls: String = stripped
+        .chars()
+        .filter(|c| !c.is_control() && !is_invisible_format_char(*c))
+        .collect();
+    let redacted = redact::redact_diagnostic(&without_controls);
     let cleaned: String = redacted.chars().take(MAX_BRIDGE_DETAIL_CHARS).collect();
     if cleaned.trim().is_empty() {
         fallback.to_owned()
@@ -1141,6 +1217,12 @@ impl PasskeyBackendMac {
     }
 }
 
+/// Outer transport slack added to `request.timeout_ms` on the host side (matching GOAT 1's 5 s
+/// margin and covering Electron's 1.5 s SIGTERM grace + 2 s post-SIGKILL cleanup window) so the
+/// Electron bridge and native helper expire first and return a structured `timed_out` frame
+/// instead of observing an early client socket disconnect (`user_cancelled`).
+const BRIDGE_TIMEOUT_SLACK_MS: u64 = 5_000;
+
 #[async_trait]
 impl PasskeyBackend for PasskeyBackendMac {
     fn status(&self) -> PasskeyBackendStatus {
@@ -1182,7 +1264,9 @@ impl PasskeyBackend for PasskeyBackendMac {
     ) -> Result<PasskeyAssertionResponse, PasskeyError> {
         validate_assertion_request(&request)?;
         let bridge = self.ready_bridge()?;
-        let timeout = Duration::from_millis(u64::from(request.timeout_ms));
+        let timeout = Duration::from_millis(
+            u64::from(request.timeout_ms).saturating_add(BRIDGE_TIMEOUT_SLACK_MS),
+        );
         let wire_request = MacPasskeyBridgeRequest::Assert {
             version: MAC_PASSKEY_BRIDGE_VERSION,
             request,
@@ -1210,7 +1294,9 @@ impl PasskeyBackend for PasskeyBackendMac {
     ) -> Result<PasskeyRegistrationResponse, PasskeyError> {
         validate_registration_request(&request)?;
         let bridge = self.ready_bridge()?;
-        let timeout = Duration::from_millis(u64::from(request.timeout_ms));
+        let timeout = Duration::from_millis(
+            u64::from(request.timeout_ms).saturating_add(BRIDGE_TIMEOUT_SLACK_MS),
+        );
         let wire_request = MacPasskeyBridgeRequest::Register {
             version: MAC_PASSKEY_BRIDGE_VERSION,
             request,
@@ -2636,14 +2722,96 @@ mod tests {
         fn sanitize_bridge_detail_redacts_secrets_split_by_formatting() {
             for detail in [
                 "sk-\u{1b}[31mABCDEFGHIJKLMNOP1234",
+                "sk-\u{9b}31mABCDEFGHIJKLMNOP1234",
+                "sk-\u{9d}0;title\u{07}ABCDEFGHIJKLMNOP1234",
                 "ghp_<b>ABCDEFGHIJKLMNOP1234</b>",
+                "sk-ABCD<scr<b>ipt></scr<b>ipt>EFGHIJKLMNOP1234",
                 "sk-ABCDEFGH\u{0}IJKL\u{85}MNOP1234",
+                "sk-ABCDEFGH\u{200b}IJKL\u{feff}MNOP1234",
             ] {
                 assert_eq!(
                     sanitize_bridge_detail(Some(detail), "fallback"),
                     "[REDACTED]"
                 );
             }
+            let diag = sanitize_bridge_detail(
+                Some("bridge error token=deadbeef0123456789abcdef01234567"),
+                "fallback",
+            );
+            assert!(diag.contains("[REDACTED]"), "got: {diag}");
+            assert!(!diag.contains("deadbeef"), "got: {diag}");
+            let nested = sanitize_bridge_detail(Some("<scr<b>ipt>clean</scr<b>ipt>"), "fallback");
+            assert_eq!(nested, "clean");
+            // Deeply nested or unclosed angle-bracket markup must fail closed to fallback.
+            let deep = format!(
+                "{}b{}sk-ABCDEFGHIJKLMNOP1234",
+                "<".repeat(12),
+                ">".repeat(12)
+            );
+            assert_eq!(sanitize_bridge_detail(Some(&deep), "fallback"), "fallback");
+            assert_eq!(
+                sanitize_bridge_detail(Some("<unclosed sk-ABCDEFGHIJKLMNOP1234"), "fallback"),
+                "fallback"
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn mac_backend_gives_bridge_slack_before_dropping_socket_on_timeout() {
+            use std::sync::atomic::{AtomicBool, Ordering};
+
+            struct BoundaryBridge {
+                delay_ms: u64,
+                replied: Arc<AtomicBool>,
+            }
+            #[async_trait]
+            impl MacPasskeyBridge for BoundaryBridge {
+                fn is_ready(&self) -> bool {
+                    true
+                }
+
+                async fn invoke(
+                    &self,
+                    _request: MacPasskeyBridgeRequest,
+                ) -> Result<MacPasskeyBridgeResponse, PasskeyError> {
+                    // Simulate bridge expiring at request.timeout_ms plus Electron's 3.5 s SIGTERM+SIGKILL cleanup window.
+                    tokio::time::sleep(Duration::from_millis(self.delay_ms)).await;
+                    self.replied.store(true, Ordering::SeqCst);
+                    Err(PasskeyError::TimedOut)
+                }
+            }
+
+            let replied = Arc::new(AtomicBool::new(false));
+            let backend = PasskeyBackendMac::with_bridge(Arc::new(BoundaryBridge {
+                delay_ms: u64::from(MIN_TIMEOUT_MS) + 3_500,
+                replied: Arc::clone(&replied),
+            }));
+            let mut req = sample_assertion_request();
+            req.timeout_ms = MIN_TIMEOUT_MS;
+            assert_eq!(
+                backend.assert(req).await.unwrap_err(),
+                PasskeyError::TimedOut
+            );
+            assert!(
+                replied.load(Ordering::SeqCst),
+                "host must wait for bridge structured timed_out reply across the 3.5 s termination window"
+            );
+
+            // A truly hung bridge past timeout_ms + BRIDGE_TIMEOUT_SLACK_MS must still time out on the host.
+            let hung_replied = Arc::new(AtomicBool::new(false));
+            let hung_backend = PasskeyBackendMac::with_bridge(Arc::new(BoundaryBridge {
+                delay_ms: u64::from(MIN_TIMEOUT_MS) + BRIDGE_TIMEOUT_SLACK_MS + 1_000,
+                replied: Arc::clone(&hung_replied),
+            }));
+            let mut hung_req = sample_assertion_request();
+            hung_req.timeout_ms = MIN_TIMEOUT_MS;
+            assert_eq!(
+                hung_backend.assert(hung_req).await.unwrap_err(),
+                PasskeyError::TimedOut
+            );
+            assert!(
+                !hung_replied.load(Ordering::SeqCst),
+                "host watchdog must cancel a hung bridge past the slack window"
+            );
         }
 
         #[tokio::test]

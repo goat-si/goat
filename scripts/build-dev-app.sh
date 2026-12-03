@@ -803,11 +803,34 @@ FORGE_CHECK="$(printf '%s\n%s\n' \
 CLI_CHECK="$(env -i "$RES/bin/goat2" --help 2>&1 || true)"
 [[ "$CLI_CHECK" == *"Usage: goat2"* ]] \
   || { echo "the bundled goat2 CLI does not run: not installing $APP_NAME" >&2; exit 1; }
-# The bundled macOS passkey helper must run its read-only probe cleanly.
+# The bundled macOS passkey helper must run its read-only probe cleanly and fail closed on bad args.
 PASSKEY_CHECK="$(env -i "$RES/bin/goat2-passkey-helper" --probe)" \
   || { echo "the bundled passkey helper failed to run: not installing $APP_NAME" >&2; exit 1; }
-[[ "$PASSKEY_CHECK" == *'"status":"ok"'* && "$PASSKEY_CHECK" == *'"helper":"goat2-passkey-helper"'* ]] \
-  || { echo "the bundled passkey helper failed its probe: not installing $APP_NAME" >&2; exit 1; }
+node -e '
+  const p = JSON.parse(process.argv[1]);
+  const expectTeam = process.argv[2] !== "" && process.argv[2] !== "not set";
+  const ok = p && typeof p === "object" && !Array.isArray(p) && p.status === "ok" && p.version === 1 &&
+    p.helper === "goat2-passkey-helper" && p.platform === "mac_os" && p.requiresUserPresence === true &&
+    typeof p.supportsAssertion === "boolean" && typeof p.supportsRegistration === "boolean" &&
+    (p.unavailableReason === null || typeof p.unavailableReason === "string") &&
+    p.checks && typeof p.checks === "object" &&
+    p.checks.osSupported === true && p.checks.authenticationServicesAvailable === true &&
+    typeof p.checks.signedWithTeam === "boolean" &&
+    typeof p.checks.passkeyEntitlementPresent === "boolean" &&
+    typeof p.checks.provisioningProfilePresent === "boolean" &&
+    (!expectTeam || p.checks.signedWithTeam === true);
+  if (!ok) process.exit(1);
+' -- "$PASSKEY_CHECK" "${APP_TEAM:-}" \
+  || { echo "the bundled passkey helper failed probe schema check: not installing $APP_NAME" >&2; exit 1; }
+PASSKEY_BAD_RC=0
+PASSKEY_BAD_ARG="$(env -i "$RES/bin/goat2-passkey-helper" --invalid-arg 2>/dev/null)" || PASSKEY_BAD_RC=$?
+[[ "$PASSKEY_BAD_RC" -ne 0 ]] \
+  || { echo "the bundled passkey helper exited 0 on invalid args: not installing $APP_NAME" >&2; exit 1; }
+node -e '
+  const p = JSON.parse(process.argv[1]);
+  if (!p || typeof p !== "object" || p.status !== "error" || p.version !== 1 || p.error?.code !== "invalid_request") process.exit(1);
+' -- "$PASSKEY_BAD_ARG" \
+  || { echo "the bundled passkey helper did not fail closed on invalid args: not installing $APP_NAME" >&2; exit 1; }
 # Without its endpoint the bridge refuses with this message and exit 2: proof the bundled binary runs.
 BRIDGE_CHECK="$(env -i "$RES/bin/goat2-acp-mcp-bridge" </dev/null 2>&1 || true)"
 [[ "$BRIDGE_CHECK" == *"requires GOAT_ACP_MCP_ENDPOINT"* ]] \

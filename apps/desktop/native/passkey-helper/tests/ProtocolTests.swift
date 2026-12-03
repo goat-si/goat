@@ -99,12 +99,17 @@ import AuthenticationServices
         }
 
         check(try parseRequest(makeAssert()).rpId == "example.com", "valid assert request")
+        check(try parseRequest(makeAssert("example.com", "https://APP.EXAMPLE.COM/")).origin == "https://app.example.com", "canonical origin strips slash and lowercases host")
+        check(try parseRequest(makeAssert("example.com", "https://app.example.com:443/")).origin == "https://app.example.com", "canonical origin omits default https port")
+        check(try parseRequest(makeAssert("localhost", "http://localhost:80/")).origin == "http://localhost", "canonical origin omits default http port")
+        check(try parseRequest(makeAssert("localhost", "http://localhost:3000/")).origin == "http://localhost:3000", "canonical origin preserves non-default port")
+        check(try parseRequest(makeAssert("xn--bcher-kva.de", "https://XN--BCHER-KVA.DE/")).origin == "https://xn--bcher-kva.de", "canonical IDNA punycode origin")
         check(try parseRequest(makeRegister()).operation == "register", "valid register request")
         check(failure(try makeAssert("example.com", "https://evil-example.com")) == "origin_rp_id_mismatch", "mismatch")
         for host in ["EXAMPLE.com", "example.com.", "127.0.0.1", "::1", "-a.com", "co.uk", "com", "github.io", "foo.ck", "app.localhost"] {
             check(failure(try makeAssert(host)) == "invalid_request", "invalid host \(host)")
         }
-        for (rp, origin) in [("www.ck", "https://www.ck"), ("localhost", "http://localhost:3000"), ("localhost", "https://localhost"), ("example.co.uk", "https://sub.example.co.uk"), ("user.github.io", "https://user.github.io")] {
+        for (rp, origin) in [("www.ck", "https://www.ck"), ("localhost", "http://localhost:3000"), ("localhost", "https://localhost"), ("example.co.uk", "https://sub.example.co.uk"), ("user.github.io", "https://user.github.io"), ("xn--bcher-kva.de", "https://sub.xn--bcher-kva.de")] {
             check(failure(try makeAssert(rp, origin)) == "none", "valid \(rp) \(origin)")
         }
         for origin in ["https://app.localhost", "http://app.localhost:3000", "https://127.0.0.1", "https://[::1]"] {
@@ -113,6 +118,9 @@ import AuthenticationServices
         check(failure(try makeAssert("localhost", "https://example.com")) == "origin_rp_id_mismatch", "localhost mismatch")
         for origin in [
             "http://example.com",
+            "https://example.com:",
+            "https://example.com:/",
+            "https://example%2ecom",
             "https://user@example.com",
             "https://example.com/a",
             "https://example.com/a/..",
@@ -164,6 +172,18 @@ import AuthenticationServices
         let localData = try JSONSerialization.data(withJSONObject: ["type": "webauthn.get", "challenge": challenge, "origin": "http://localhost:3000"])
         check(verifyClientDataJson(localData, expectedOperation: "assert", expectedOrigin: "http://localhost:3000", expectedChallenge: challengeData), "localhost client data")
         check(!verifyClientDataJson(localData, expectedOperation: "assert", expectedOrigin: "https://localhost:3000", expectedChallenge: challengeData), "localhost scheme mismatch")
+        let idnaData = try JSONSerialization.data(withJSONObject: ["type": "webauthn.get", "challenge": challenge, "origin": "https://xn--bcher-kva.de", "crossOrigin": false])
+        check(verifyClientDataJson(idnaData, expectedOperation: "assert", expectedOrigin: "https://xn--bcher-kva.de", expectedChallenge: challengeData), "IDNA punycode clientData with crossOrigin false")
+        let crossOriginData = try JSONSerialization.data(withJSONObject: ["type": "webauthn.get", "challenge": challenge, "origin": "https://app.example.com", "crossOrigin": true])
+        check(!verifyClientDataJson(crossOriginData, expectedOperation: "assert", expectedOrigin: "https://app.example.com", expectedChallenge: challengeData), "reject crossOrigin clientData")
+        for badCrossOrigin in ["false", 0, 1, NSNull()] as [Any] {
+            let badCross = try JSONSerialization.data(withJSONObject: ["type": "webauthn.get", "challenge": challenge, "origin": "https://app.example.com", "crossOrigin": badCrossOrigin])
+            check(!verifyClientDataJson(badCross, expectedOperation: "assert", expectedOrigin: "https://app.example.com", expectedChallenge: challengeData), "reject non-boolean crossOrigin \(badCrossOrigin)")
+        }
+        for badClientOrigin in ["https://app.example.com:", "https://app.example%2ecom", "https://user@app.example.com", "https://app.example.com/path", "https://app.example.com?q=1", "https://app.example.com#frag"] {
+            let badData = try JSONSerialization.data(withJSONObject: ["type": "webauthn.get", "challenge": challenge, "origin": badClientOrigin])
+            check(!verifyClientDataJson(badData, expectedOperation: "assert", expectedOrigin: "https://app.example.com", expectedChallenge: challengeData), "reject non-origin clientData \(badClientOrigin)")
+        }
 
         let credId = Data([1, 2, 3, 4])
         check(verifyAllowedCredential(credId, allowedB64url: []), "empty allow list accepts")
@@ -175,6 +195,14 @@ import AuthenticationServices
             "cancel mapping"
         )
         check(
+            mapAuthorizationError(NSError(
+                domain: ASAuthorizationError.errorDomain,
+                code: ASAuthorizationError.canceled.rawValue,
+                userInfo: [NSLocalizedDescriptionKey: "Canceled despite entitlement mention"]
+            )).code == "user_cancelled",
+            "cancel takes precedence over config text"
+        )
+        check(
             mapAuthorizationError(NSError(domain: ASAuthorizationError.errorDomain, code: ASAuthorizationError.notInteractive.rawValue)).code == "human_presence_required",
             "presence mapping"
         )
@@ -182,6 +210,12 @@ import AuthenticationServices
             mapAuthorizationError(NSError(domain: ASAuthorizationError.errorDomain, code: ASAuthorizationError.notHandled.rawValue)).code == "credential_not_found",
             "notHandled mapping"
         )
+        let notConfigured = mapAuthorizationError(NSError(
+            domain: ASAuthorizationError.errorDomain,
+            code: 1010,
+            userInfo: [NSLocalizedDescriptionKey: "secret-passcode device not configured"]
+        ))
+        check(notConfigured.code == "bridge_unavailable" && !notConfigured.detail.contains("secret-passcode"), "deviceNotConfiguredForPasskeyCreation mapping")
         let underlyingConfigErr = NSError(
             domain: "WKErrorDomain",
             code: 8,
@@ -197,6 +231,13 @@ import AuthenticationServices
         let mappedConfig = mapAuthorizationError(wrappedErr)
         check(mappedConfig.code == "bridge_unavailable", "underlying entitlement mapping")
         check(!mappedConfig.detail.contains("secret-token"), "entitlement detail never leaks raw system text")
+        let multiWrapped = NSError(
+            domain: ASAuthorizationError.errorDomain,
+            code: ASAuthorizationError.failed.rawValue,
+            userInfo: ["NSMultipleUnderlyingErrorsKey": [underlyingConfigErr]]
+        )
+        let mappedMulti = mapAuthorizationError(multiWrapped)
+        check(mappedMulti.code == "bridge_unavailable" && !mappedMulti.detail.contains("secret-token"), "multiple underlying errors mapping")
 
         for code in ["timed_out", "user_cancelled"] {
             let envelope = errorEnvelope(BridgeFailure(code, "Passkey ceremony ended"))
