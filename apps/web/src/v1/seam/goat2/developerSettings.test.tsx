@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SETTINGS_DEVELOPER_PATH } from "../../../settings/SettingsMode.tsx";
+import { recordSendTrace, sendTraceDigest } from "../../../host/sendTrace.ts";
 import { SETTINGS_GROUPS, settingsSection } from "../../../settings/SettingsNav.tsx";
 import {
   LIVE_SETTINGS_SEARCH_ITEMS,
@@ -378,6 +379,7 @@ describe("Settings › Developer", () => {
     const container = renderDeveloperScreen(makeSampleData(), onCopied);
     const button = container.querySelector<HTMLButtonElement>('[data-testid="developer-copy-json"]');
     expect(button).not.toBeNull();
+    recordSendTrace({ clientRequestId: "abcdefgh-6-abc123", stage: "target_gate", targetResolved: false });
 
     await act(async () => {
       button!.click();
@@ -389,6 +391,8 @@ describe("Settings › Developer", () => {
     const copied = writeText.mock.calls[0]![0] as string;
     const parsed = JSON.parse(copied) as ReturnType<typeof buildRedactedDiagnosticSnapshot>;
     expect(parsed.redacted).toBe(true);
+    expect(parsed.sendTrace).toContainEqual(expect.objectContaining({ requestDigest: sendTraceDigest("abcdefgh-6-abc123"), stage: "target_gate", targetResolved: false }));
+    expect(copied).not.toContain("abcdefgh-6-abc123");
     expect(parsed.runtime.connectionStatus).toBe("connected");
     expect(parsed.runtime.disconnectCount).toBe(2);
     expect(parsed.runtime.outboxLength).toBe(1);

@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketTransport } from "./transport.ts";
+import { readSendTrace, sendTraceDigest } from "./sendTrace.ts";
 
 class FakeSocket {
   static OPEN = 1;
   static instances: FakeSocket[] = [];
   readonly url: string;
   readyState = 0;
+  bufferedAmount = 0;
   onopen: (() => void) | null = null;
   onclose: (() => void) | null = null;
   onmessage: ((event: { data: string }) => void) | null = null;
@@ -48,6 +50,18 @@ afterEach(() => {
 });
 
 describe("WebSocketTransport /auth/ws-ticket", () => {
+  it("records socket state and buffer without the send payload", () => {
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const transport = new WebSocketTransport("ws://127.0.0.1:4123/ws", "");
+    const socket = FakeSocket.instances[0]!;
+    socket.open();
+    socket.bufferedAmount = 42;
+    transport.send({ type: "send_input", reqId: "r", clientRequestId: "abcdefgh-5-abc123", threadId: "thread", text: "private-message", mode: "followup" });
+    const event = readSendTrace().findLast((entry) => entry.requestDigest === sendTraceDigest("abcdefgh-5-abc123"));
+    expect(event).toMatchObject({ stage: "websocket_send", readyState: 1, bufferedAmount: 42 });
+    expect(JSON.stringify(event)).not.toContain("private-message");
+    transport.close();
+  });
   it("mints a single-use ticket over POST /auth/ws-ticket and connects with ?ticket= (never ?token=)", async () => {
     vi.useFakeTimers();
     vi.stubGlobal("WebSocket", FakeSocket);
