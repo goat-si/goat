@@ -83,6 +83,11 @@ test("D34 managed worktree checkpoint rollback, terminal drawer pwd, and delegat
     await expect(editFromHereBtn).toBeVisible({ timeout: 15_000 });
     await editFromHereBtn.click();
 
+    const restoreMenuItem = page.getByRole("menuitem", { name: /Restore files in this thread/ });
+    if (await restoreMenuItem.isVisible({ timeout: 3_000 }).catch(() => false)) {
+      await restoreMenuItem.click();
+    }
+
     const confirmRestore = page.locator("[data-checkpoint-confirm-restore]");
     await expect(confirmRestore).toBeVisible({ timeout: 15_000 });
     await expect(confirmRestore).toBeEnabled({ timeout: 15_000 });
