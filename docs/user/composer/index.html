@@ -232,11 +232,10 @@ transcript while you record. To transcribe only after recording stops, choose
 belongs to the device. If live transcription is interrupted, GOAT transcribes
 the full recording when you stop. Desktop Browser annotation comments and iPhone
 dictation continue to transcribe after recording stops.</p>
-<p>Model management requires the explicit <code>voice:manage</code> permission; ordinary pairing
-does not grant it. On the environment’s machine, create a pairing with:</p>
-<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto;" tabindex="0" data-language="sh"><code><span class="line"><span style="color:#B392F0">goat</span><span style="color:#9ECBFF"> pair</span><span style="color:#79B8FF"> --scope</span><span style="color:#9ECBFF"> orchestration:read</span><span style="color:#79B8FF"> --scope</span><span style="color:#9ECBFF"> orchestration:operate</span><span style="color:#79B8FF"> --scope</span><span style="color:#9ECBFF"> voice:manage</span></span></code></pre>
-<p>Using <code>--scope</code> replaces the default grant, so add any other permissions that
-device needs.</p>
+<p>Ordinary pairing includes the <code>voice:manage</code> permission, so you can download and
+select local speech models without pairing a second device or signing in to a
+provider. A client paired before this change keeps its old grant; create a fresh
+pairing link to give it voice management.</p>
 <p>The first time on a Mac, macOS asks whether GOAT may use the microphone. If you
 declined, or turned GOAT off later, the composer says so and offers <strong>Open System
 Settings</strong>: turn on GOAT in <strong>Privacy &amp; Security › Microphone</strong>. GOAT may need to
