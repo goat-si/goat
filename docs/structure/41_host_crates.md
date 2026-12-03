@@ -1,6 +1,6 @@
 # 41 Host crates (planned split of goat2-host)
 
-State: **planned**. Owner decision 2026-12-03 evening; plan and lane rules in `docs/lanes/PART_HOT.md` (Fable 5.2 review of `a9bed88c6ae` + public research). Wave 0a starts 2026-12-03 22:00 KST. Each row flips to `real` with its merge SHA when that crate lands. Until then the code still lives in `crates/goat2-host/src/<module>` and `40_deps.md` describes the real graph.
+State: **in progress**. Owner decision 2026-12-03 evening; plan and lane rules in `docs/lanes/PART_HOT.md` (Fable 5.2 review of `a9bed88c6ae` + public research). As of `origin/goat2` `513b52078b8` (2026-12-04 02:27 KST) 14 crates are real (Waves 0a, 0b, 1a, 1b; `crates/goat2-host/src` down to 454,154 lines) and Wave 1c is in flight. Each row flips to `real` with its merge SHA when that crate lands; until then the code still lives in `crates/goat2-host/src/<module>` and `40_deps.md` describes the real graph. Wave 2 (core, ws, mcp, cli and the crates between them) is designed in `docs/lanes/PART_HOT_W2.md`.
 
 ## Why
 
@@ -42,31 +42,31 @@ flowchart BT
 
 | Crate | Layer | Holds (from `goat2-host/src`) | Approx. lines | State |
 |---|---|---|---|---|
-| `goat2-host-kit` | 1 | util, stall, pressure, http_guard + auth, settings, keep_awake, staging (`make_staging_private`, from server.rs) | 6.7k | real (0a, `goat2_hot_w0a`) |
-| `goat2-host-testkit` | 1 (dev) | private_tempdir, test_self_exe | small | real (0a, `goat2_hot_w0a`) |
-| `goat2-host-api` | 1 | data types of api/commands, envelope, memory_search, Args/enums of api.rs, plus `AppImage` (from screen/app_port.rs; `SurfaceResult` holds it). `WsHost`, `McpHost`, `HtmlRenderArgs` (html_render limits) and `HostDiagnosticsArgs` (diagnostics log level) stay in the facade | 2.1k | real (0b, `goat2_hot_0b_api`) |
-| `goat2-host-peer` | 1 | ws/peer.rs protocol types and constants, OverflowTrigger, PeerRpc*, PeerDialer | - | planned (0b) |
-| `goat2-host-store` | 1 | store/mod.rs (ThreadStore, LaneAStore) | - | planned (0b) |
-| `goat2-host-secrets` | 2 | secrets | 11k | planned (1a) |
-| `goat2-host-checkpoint` | 2 | checkpoint | 8.5k | planned (1a) |
-| `goat2-host-skills` | 2 | skills | 5.5k | planned (1a) |
-| `goat2-host-channels` | 2 | channels | 10.8k | planned (1a) |
-| `goat2-host-speech` | 2 | speech | 5.6k | planned (1a) |
-| `goat2-host-diagnostics` | 2 | diagnostics | 5.3k | planned (1a) |
-| `goat2-host-screen` | 2 | screen + cursor | 26k | planned (1b) |
-| `goat2-host-assets` | 2 | assets + files + html_render (one cycle) | 19k | planned (1b) |
-| `goat2-host-engines` | 2 | engine + providers (one cycle) | 19k | planned (1b) |
-| `goat2-host-worktree` | 2 | worktree minus 5 glue files, plus projects/goat_file | 12k | planned (1b) |
-| `goat2-host-memory` | 2 | memory + bot/notes (dream.rs stays in the facade) | - | planned (1b) |
-| `goat2-host-search` | 2 | search | - | planned (1b) |
-| `goat2-host-gateway` | 2 | gateway + mcp_servers | - | planned (1b) |
-| `goat2-host-cua` | 3 | cua minus desk.rs (-> screen) | 42k | planned (1c) |
+| `goat2-host-kit` | 1 | util, stall, pressure, http_guard + auth, settings, keep_awake, staging (`make_staging_private`, from server.rs) | 6.8k | real (0a, `1cfc19032f8`) |
+| `goat2-host-testkit` | 1 (dev) | private_tempdir, test_self_exe | small | real (0a, `1cfc19032f8`) |
+| `goat2-host-api` | 1 | data types of api/commands, envelope, memory_search, Args/enums of api.rs, plus `AppImage` (from screen/app_port.rs; `SurfaceResult` holds it). `WsHost`, `McpHost`, `HtmlRenderArgs` (html_render limits) and `HostDiagnosticsArgs` (diagnostics log level) stay in the facade until Wave 2 (goat2-host-ports) | 2.1k | real (0b, `d70b631b4fc`) |
+| `goat2-host-peer` | 1 | ws/peer.rs protocol types and constants, OverflowTrigger, PeerRpc*, PeerDialer (`PeerAccess` and `this_hello` still in the facade: Wave 2 W2-boot) | 1.3k | real (0b, `c36d2fcacdd`) |
+| `goat2-host-store` | 1 | store/mod.rs (ThreadStore, LaneAStore) | 1.1k | real (0b, `5b43a4bb28c`) |
+| `goat2-host-secrets` | 2 | secrets | 11.1k | real (1a, `b9f6d8bd22a`) |
+| `goat2-host-checkpoint` | 2 | checkpoint | 8.5k | real (1a, `513b52078b8`) |
+| `goat2-host-skills` | 2 | skills | 5.5k | real (1a, `d0e04217424`) |
+| `goat2-host-channels` | 2 | channels | 10.8k | real (1a, `f3edaeec3c8`) |
+| `goat2-host-speech` | 2 | speech | 5.6k | real (1a, `744bd3c00cf`) |
+| `goat2-host-diagnostics` | 2 | diagnostics | 4.7k | real (1a, `2eb4e04a5be`) |
+| `goat2-host-screen` | 2 | screen + cursor | 26k | planned (1c, in flight) |
+| `goat2-host-assets` | 2 | assets + files + html_render (one cycle) | 19k | planned (1c, in flight) |
+| `goat2-host-engines` | 2 | engine (mod, sdk, claude, codex, fake), providers/settings, providers/usage_ledger. `providers/mod.rs` and `engine/acp.rs` (about 8k, `&Host`) stay in the facade until Wave 2 W2-engines | 16.2k | real (1b, `82ec6da6158`) |
+| `goat2-host-worktree` | 2 | worktree minus 5 glue files (restore, cleanup_run, wiring, remove_host, inventory), plus projects/goat_file | 18.1k | real (1b, `5c1e337eef4`) |
+| `goat2-host-memory` | 2 | memory + bot/notes (dream.rs stays in the facade) | - | planned (1c, in flight) |
+| `goat2-host-search` | 2 | search | - | planned (1c, in flight) |
+| `goat2-host-gateway` | 2 | gateway primitives + mcp_servers | 8.2k | real (1b, `45c35aa65fb`) |
+| `goat2-host-cua` | 3 | cua minus desk.rs (-> screen) | 42k | planned (1c, in flight) |
 | `goat2-host-projects` | 3 | projects (-> worktree, assets) | - | planned (1c) |
 | `goat2-host-forge` | 3 | forge (-> worktree, secrets, assets) | - | planned (1c) |
 | `goat2-host-terminal` | 3 | terminal (-> worktree, engines) | - | planned (1c) |
-| `goat2-host` | 6 | facade: core, mcp, ws, cli, bot, control, thread_actions, scheduled_tasks, pen_*, service, server, glue files, 3 bins, `tests/` | about 270k after the split | real |
+| `goat2-host` | 6 | facade: core, mcp, ws, cli, bot, control, thread_actions, scheduled_tasks, pen_*, service, server, glue files, 3 bins, `tests/` | src 454k at `513b52078b8`, about 277k after Wave 1c (minus the 177k of the 1c modules) | real |
 
-Later (next session, after a design review): L4 `goat2-host-ports` (`WsHost`, `McpHost`) -> L5 `goat2-host-core` / `-ws` / `-mcp` / `-cli` / `-service` -> L6 bin.
+Wave 2 (design in `docs/lanes/PART_HOT_W2.md`): L1 `goat2-host-mcp-catalog`, L2 `goat2-host-device` and `goat2-host-service`, L3 `goat2-host-mesh`, L4 `goat2-host-ports` (`WsHost`, `McpHost` and the types they name), L5 `goat2-host-core` / `-ws` / `-mcp` / `-cli` (independent of each other), L6 `goat2-host` (server, Pen service, bins, tests).
 
 ## Rules
 
