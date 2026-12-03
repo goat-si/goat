@@ -366,6 +366,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       }),
     );
   };
+  const onUpdateInteractionMode = props.onUpdateInteractionMode;
   const composerMenu = useComposerCommandMenu({
     draftMessage: draftMessage,
     ownerKey: composerDraftKey,
@@ -391,7 +392,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     onShowStatus: openStatusSheet,
     onUpdateInteractionMode:
       selectedProviderStatus?.showInteractionModeToggle === true
-        ? props.onUpdateInteractionMode
+        ? onUpdateInteractionMode
         : undefined,
     offersUsageLimits: usageLimitsOffered,
     ...modelMentions,
@@ -618,7 +619,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     runtimeMode: currentRuntimeMode,
     onUpdateRuntimeMode: props.onUpdateRuntimeMode,
     interactionMode: props.selectedThread.interactionMode,
-    onUpdateInteractionMode: props.onUpdateInteractionMode,
+    onUpdateInteractionMode,
   } satisfies ExistingThreadSettingsRouteSession;
   function openSettings() {
     settingsRoutePresentation.present(settingsRouteSession);

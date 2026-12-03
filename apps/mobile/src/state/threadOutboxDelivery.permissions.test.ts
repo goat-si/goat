@@ -998,3 +998,14 @@ it("reconnect resets the upload attempt limit", async () => {
   expect(state.prepare).toHaveBeenCalledTimes(10);
   expect(remaining()).toEqual([queued]);
 });
+
+
+it("does not force Build on a Plan thread when the provider has no mode toggle", async () => {
+  setOperateGrant("secondary", true);
+  state.config.providers[0] = { ...state.config.providers[0]!, showInteractionModeToggle: false } as typeof state.config.providers[0];
+  appAtomRegistry.set(state.threadShells, [{ ...state.thread, interactionMode: "plan" }]);
+  await state.manager.enqueue(message({ interactionMode: "default" }));
+  await runDrain();
+  expect(state.start).toHaveBeenCalledOnce();
+  expect(state.interaction).not.toHaveBeenCalled();
+});

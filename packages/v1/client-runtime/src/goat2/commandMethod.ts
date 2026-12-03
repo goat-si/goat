@@ -40,7 +40,7 @@ import type {
 import { remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
 import { DateTime, Effect, Schema } from "effect";
 import type { CommandBody } from "./frames.ts";
-import { decodeRemoteMachineThreadId, wireThread } from "./remoteThreadIdentity.ts";
+import { decodeRemoteMachineThreadId, remoteMachineName, wireThread } from "./remoteThreadIdentity.ts";
 import { isActiveChildBackgroundCard, isGoat2FolderProjectId } from "./shellProjection.ts";
 import { supportsGoat2PlanMode } from "./providersConfig.ts";
 import {
@@ -946,7 +946,7 @@ export function dispatchGoat2Command(
       return Effect.fail(dispatchError(input, "This action is unavailable on a remote thread.", "unsupported"));
     }
     if (input.type === "thread.interaction-mode.set" && wire.remoteThreadCommands() !== true) {
-      return Effect.fail(dispatchError(input, `Change the mode on ${remote.nodeId}; this connection cannot route that change.`, "unsupported"));
+      return Effect.fail(dispatchError(input, `Change the mode on ${remoteMachineName(wire, remote.nodeId) ?? "the remote machine"}; this connection cannot route that change.`, "unsupported"));
     }
     if (!deleteOrArchive && ![...REMOTE_CONTROL_COMMANDS, ...forwarded].includes(input.type)) {
       return Effect.fail(dispatchError(input, "This action is unavailable on a remote thread.", "unsupported"));
