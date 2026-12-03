@@ -27,6 +27,7 @@ import {
 import { useClient } from "../../../../host/HostProvider.tsx";
 import { isImeComposingEvent } from "../../../../ui-state/ime.ts";
 import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
+import { TimelineThreadContext } from "../timeline/threadContext.ts";
 import { observeResize } from "../../../lib/observeResize";
 import { useRightPanelStore } from "../../../rightPanelStore";
 import { ThreadComposerHandleProvider } from "../../composerHandleContext";
@@ -353,6 +354,7 @@ function LocalFilesSurface({
   // detached while it highlighted again, dropping focus after one key (Dev S14 f1 on 9c54a0d).
   return (
     <AppAtomRegistryProvider>
+    <TimelineThreadContext.Provider value={threadRef.threadId}>
     <ThreadComposerHandleProvider threadId={threadRef.threadId}>
     <div
       ref={rootRef}
@@ -449,6 +451,7 @@ function LocalFilesSurface({
       </aside>
     </div>
     </ThreadComposerHandleProvider>
+    </TimelineThreadContext.Provider>
     </AppAtomRegistryProvider>
   );
 }

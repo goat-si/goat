@@ -2485,8 +2485,13 @@ export const client_frame__vcs_patch = {
 export const client_frame__workspace_asset_url = {
   "clientRequestId": "c",
   "cwd": "/work/repo",
+  "machine": {
+    "name": "Remote",
+    "nodeId": "node-1"
+  },
   "relativePath": "docs/logo.png",
   "reqId": "r",
+  "threadId": "thread-1",
   "type": "workspace_asset_url"
 } satisfies ClientFrame;
 
@@ -2501,7 +2506,12 @@ export const client_frame__workspace_list_entries = {
   "clientRequestId": "k1",
   "cwd": "/Users/jun/Developer/goat2",
   "directoryPath": "apps/web",
+  "machine": {
+    "name": "Remote",
+    "nodeId": "node-1"
+  },
   "reqId": "r1",
+  "threadId": "thread-1",
   "type": "workspace_list_entries"
 } satisfies ClientFrame;
 
@@ -2509,12 +2519,17 @@ export const client_frame__workspace_read_file = {
   "allowMissing": true,
   "clientRequestId": "c",
   "cwd": "/work/repo",
+  "machine": {
+    "name": "Remote",
+    "nodeId": "node-1"
+  },
   "range": {
     "length": 16384,
     "offset": 16384
   },
   "relativePath": "src/main.rs",
   "reqId": "r",
+  "threadId": "thread-1",
   "type": "workspace_read_file"
 } satisfies ClientFrame;
 
@@ -2536,7 +2551,12 @@ export const client_frame__workspace_search_contents = {
     "useRegex": false,
     "wholeWord": true
   },
+  "machine": {
+    "name": "Remote",
+    "nodeId": "node-1"
+  },
   "reqId": "r",
+  "threadId": "thread-1",
   "type": "workspace_search_contents"
 } satisfies ClientFrame;
 
@@ -2549,7 +2569,12 @@ export const client_frame__workspace_search_entries = {
     "limit": 20,
     "query": "lib"
   },
+  "machine": {
+    "name": "Remote",
+    "nodeId": "node-1"
+  },
   "reqId": "r",
+  "threadId": "thread-1",
   "type": "workspace_search_entries"
 } satisfies ClientFrame;
 
@@ -2558,6 +2583,10 @@ export const client_frame__workspace_write_file = {
   "contents": "fn main() {}\r\n",
   "cwd": "/work/repo",
   "expectedVersion": "v1:abc",
+  "machine": {
+    "name": "Remote",
+    "nodeId": "node-1"
+  },
   "relativePath": "src/main.rs",
   "reqId": "r",
   "textFormat": {
@@ -2565,6 +2594,7 @@ export const client_frame__workspace_write_file = {
     "encoding": "utf-8",
     "lineEnding": "crlf"
   },
+  "threadId": "thread-1",
   "type": "workspace_write_file"
 } satisfies ClientFrame;
 

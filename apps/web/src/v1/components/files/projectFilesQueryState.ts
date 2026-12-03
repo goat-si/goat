@@ -19,6 +19,8 @@ import { useProjectPathSearch } from "~/state/queries";
 import { executeAtomQuery } from "@goat/client-runtime/state/runtime";
 import { revisionedQuery } from "~/state/revisionedQuery";
 
+import { useTimelineThreadId } from "~/state/queries";
+
 import { FileSaveSession } from "./fileSaveCoordinator";
 
 const EMPTY_PROJECT_FILE_PATH = "";
@@ -32,8 +34,9 @@ export function optimisticFileAtom(
   environmentId: EnvironmentId,
   cwd: string,
   relativePath: string,
+  threadId?: string | null,
 ) {
-  return projectEnvironment.optimisticFile({ environmentId, cwd, relativePath });
+  return projectEnvironment.optimisticFile({ environmentId, cwd, relativePath, ...(threadId ? { threadId } : {}) });
 }
 
 const fileSaveSessions = new WeakMap<ReturnType<typeof optimisticFileAtom>, FileSaveSession>();
@@ -42,8 +45,9 @@ export function getProjectFileSaveSession(
   environmentId: EnvironmentId,
   cwd: string,
   relativePath: string,
+  threadId?: string | null,
 ): FileSaveSession {
-  const atom = optimisticFileAtom(environmentId, cwd, relativePath);
+  const atom = optimisticFileAtom(environmentId, cwd, relativePath, threadId);
   let session = fileSaveSessions.get(atom);
   if (!session) {
     session = new FileSaveSession();
@@ -78,10 +82,11 @@ function getProjectEntriesQueryAtom(
   environmentId: EnvironmentId,
   cwd: string,
   directoryPath?: string,
+  threadId?: string | null,
 ) {
   return projectEnvironment.listEntries({
     environmentId,
-    input: { cwd, ...(directoryPath !== undefined ? { directoryPath } : {}) },
+    input: { cwd, ...(threadId ? { threadId } : {}), ...(directoryPath !== undefined ? { directoryPath } : {}) },
   });
 }
 
@@ -89,12 +94,14 @@ export function getProjectFileQueryAtom(
   environmentId: EnvironmentId,
   cwd: string,
   relativePath: string | null,
+  threadId?: string | null,
 ) {
   return projectEnvironment.readFile({
     environmentId,
     input: {
       cwd,
       relativePath: relativePath ?? EMPTY_PROJECT_FILE_PATH,
+      ...(threadId ? { threadId } : {}),
       ...(relativePath === GOAT_PROJECT_FILE_NAME ? { allowMissing: true } : {}),
     },
   });
@@ -105,13 +112,14 @@ export function setProjectFileQueryData(
   cwd: string,
   relativePath: string,
   contents: string,
+  threadId?: string | null,
 ): void {
-  const atom = optimisticFileAtom(environmentId, cwd, relativePath);
+  const atom = optimisticFileAtom(environmentId, cwd, relativePath, threadId);
   if (!unsavedFileMounts.has(atom)) {
     unsavedFileMounts.set(atom, appAtomRegistry.mount(atom));
   }
   const baseline =
-    appAtomRegistry.get(atom)?.data ?? getProjectFileData(environmentId, cwd, relativePath);
+    appAtomRegistry.get(atom)?.data ?? getProjectFileData(environmentId, cwd, relativePath, threadId);
   appAtomRegistry.set(atom, {
     confirmedAgainst: undefined,
     data: {
@@ -128,8 +136,9 @@ export function getOptimisticProjectFileQueryData(
   environmentId: EnvironmentId,
   cwd: string,
   relativePath: string,
+  threadId?: string | null,
 ): ProjectReadFileResult | null {
-  return appAtomRegistry.get(optimisticFileAtom(environmentId, cwd, relativePath))?.data ?? null;
+  return appAtomRegistry.get(optimisticFileAtom(environmentId, cwd, relativePath, threadId))?.data ?? null;
 }
 
 /** Retain the version that produced a dirty buffer, even when the query refreshes. */
@@ -137,12 +146,13 @@ export function getProjectFileData(
   environmentId: EnvironmentId,
   cwd: string,
   relativePath: string,
+  threadId?: string | null,
 ) {
-  const optimistic = getOptimisticProjectFileQueryData(environmentId, cwd, relativePath);
+  const optimistic = getOptimisticProjectFileQueryData(environmentId, cwd, relativePath, threadId);
   if (optimistic) return optimistic;
   return Option.getOrNull(
     AsyncResult.value(
-      appAtomRegistry.get(getProjectFileQueryAtom(environmentId, cwd, relativePath)),
+      appAtomRegistry.get(getProjectFileQueryAtom(environmentId, cwd, relativePath, threadId)),
     ),
   );
 }
@@ -151,16 +161,17 @@ export async function reloadProjectFileData(
   environmentId: EnvironmentId,
   cwd: string,
   relativePath: string,
+  threadId?: string | null,
 ) {
-  const query = getProjectFileQueryAtom(environmentId, cwd, relativePath);
+  const query = getProjectFileQueryAtom(environmentId, cwd, relativePath, threadId);
   appAtomRegistry.refresh(query);
   const result = await executeAtomQuery(appAtomRegistry, query, {
     reportDefect: false,
     reportFailure: false,
   });
   if (result._tag === "Success") {
-    clearProjectFileQueryData(environmentId, cwd, relativePath);
-    getProjectFileSaveSession(environmentId, cwd, relativePath).discard();
+    clearProjectFileQueryData(environmentId, cwd, relativePath, threadId);
+    getProjectFileSaveSession(environmentId, cwd, relativePath, threadId).discard();
   }
   return result;
 }
@@ -169,10 +180,11 @@ export function getProjectFileContents(
   environmentId: EnvironmentId,
   cwd: string,
   relativePath: string,
+  threadId?: string | null,
 ): string | undefined {
-  const optimistic = getOptimisticProjectFileQueryData(environmentId, cwd, relativePath);
+  const optimistic = getOptimisticProjectFileQueryData(environmentId, cwd, relativePath, threadId);
   if (optimistic) return optimistic.contents;
-  const result = appAtomRegistry.get(getProjectFileQueryAtom(environmentId, cwd, relativePath));
+  const result = appAtomRegistry.get(getProjectFileQueryAtom(environmentId, cwd, relativePath, threadId));
   const data = Option.getOrUndefined(AsyncResult.value(result));
   return data?.exists === false ? undefined : data?.contents;
 }
@@ -181,8 +193,9 @@ export function getUnsavedProjectFileQueryData(
   environmentId: EnvironmentId,
   cwd: string,
   relativePath: string,
+  threadId?: string | null,
 ): ProjectReadFileResult | null {
-  const optimistic = appAtomRegistry.get(optimisticFileAtom(environmentId, cwd, relativePath));
+  const optimistic = appAtomRegistry.get(optimisticFileAtom(environmentId, cwd, relativePath, threadId));
   return optimistic?.confirmedAgainst === undefined ? (optimistic?.data ?? null) : null;
 }
 
@@ -192,8 +205,9 @@ export function confirmProjectFileQueryData(
   relativePath: string,
   contents: string,
   written?: ProjectWriteFileResult,
+  threadId?: string | null,
 ): boolean {
-  const atom = optimisticFileAtom(environmentId, cwd, relativePath);
+  const atom = optimisticFileAtom(environmentId, cwd, relativePath, threadId);
   let optimisticFile = appAtomRegistry.get(atom);
   if (optimisticFile && written?.version !== undefined) {
     optimisticFile = {
@@ -204,7 +218,7 @@ export function confirmProjectFileQueryData(
   }
   if (optimisticFile?.data.contents !== contents) return false;
 
-  const queryAtom = getProjectFileQueryAtom(environmentId, cwd, relativePath);
+  const queryAtom = getProjectFileQueryAtom(environmentId, cwd, relativePath, threadId);
   const confirmed = {
     ...optimisticFile,
     confirmedAgainst: appAtomRegistry.get(queryAtom),
@@ -228,17 +242,19 @@ export function resolveProjectFileQueryData(
   cwd: string,
   relativePath: string | null,
   data: ProjectReadFileResult | null,
+  threadId?: string | null,
 ): ProjectReadFileResult | null {
   if (relativePath === null) return data;
-  return appAtomRegistry.get(optimisticFileAtom(environmentId, cwd, relativePath))?.data ?? data;
+  return appAtomRegistry.get(optimisticFileAtom(environmentId, cwd, relativePath, threadId))?.data ?? data;
 }
 
 export function clearProjectFileQueryData(
   environmentId: EnvironmentId,
   cwd: string,
   relativePath: string,
+  threadId?: string | null,
 ): void {
-  const atom = optimisticFileAtom(environmentId, cwd, relativePath);
+  const atom = optimisticFileAtom(environmentId, cwd, relativePath, threadId);
   appAtomRegistry.set(atom, null);
   releaseUnsavedFile(atom);
 }
@@ -261,10 +277,11 @@ export function useProjectEntriesQuery(
   directoryPath?: string,
   revision?: string | null,
 ): ProjectQueryState<ProjectListEntriesResult> {
+  const threadId = useTimelineThreadId();
   const fileAccess = useFilesystemReadAccess(environmentId);
   const { canReadFiles } = fileAccess;
   const atom = canReadFiles
-    ? getProjectEntriesQueryAtom(environmentId, cwd, directoryPath)
+    ? getProjectEntriesQueryAtom(environmentId, cwd, directoryPath, threadId)
     : EMPTY_PROJECT_ENTRIES_QUERY_ATOM;
   const result = useAtomValue(revisionedQuery(atom, canReadFiles ? revision : undefined));
   const refreshAtom = useAtomRefresh(atom);
@@ -315,13 +332,14 @@ export function useProjectFileQuery(
   relativePath: string | null,
   enabled = true,
 ): ProjectFileQueryState {
+  const threadId = useTimelineThreadId();
   // Read media-like paths too; a failed read is how folders with those names are detected.
   const fileAccess = useFilesystemReadAccess(environmentId);
   const { canReadFiles } = fileAccess;
   const isQueryEnabled = enabled;
   const atom =
     enabled && canReadFiles
-      ? getProjectFileQueryAtom(environmentId, cwd, relativePath)
+      ? getProjectFileQueryAtom(environmentId, cwd, relativePath, threadId)
       : EMPTY_PROJECT_FILE_QUERY_ATOM;
   const result = useAtomValue(atom);
   const refreshAtom = useAtomRefresh(atom);
@@ -329,7 +347,7 @@ export function useProjectFileQuery(
   const readData = Option.getOrNull(AsyncResult.value(result));
   const isMissing = readData?.exists === false;
   const optimisticResult = useAtomValue(
-    optimisticFileAtom(environmentId, cwd, relativePath ?? EMPTY_PROJECT_FILE_PATH),
+    optimisticFileAtom(environmentId, cwd, relativePath ?? EMPTY_PROJECT_FILE_PATH, threadId),
   );
   const optimisticFile = relativePath === null ? null : optimisticResult;
   const cause = failureCause(result);

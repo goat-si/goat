@@ -96,7 +96,7 @@ describe("assetUrl safety & minting", () => {
       }
       return { ok: false };
     });
-    const fakeClient = { command, setDocumentHidden: () => {} } as unknown as HostClient;
+    const fakeClient = { command, getSnapshot: () => ({ state: emptyState() }), workspaceAssetUrl: (cwd: string, relativePath: string) => command({ type: "workspace_asset_url", cwd, relativePath }), setDocumentHidden: () => {} } as unknown as HostClient;
 
     const att = await mintThreadAssetUrl(fakeClient, "t-1", "a-1");
     expect(att?.url).toContain("/api/assets/att-1");
@@ -121,6 +121,18 @@ describe("assetUrl safety & minting", () => {
       { threadId: "t-1", cwd: "/repo" },
     );
     expect(media?.url).toContain("/api/assets/ws-1");
+  });
+
+  it("passes the remote card's machine with a thread workspace asset", async () => {
+    const machine = { nodeId: "remote-1", name: "Remote" };
+    const workspaceAssetUrl = vi.fn(async () => ({ ok: true, value: { assetUrl: { relativeUrl: "/api/assets/remote", expiresAt: Date.now() + 60_000 } } }));
+    const client = {
+      getSnapshot: () => ({ state: { cards: { remote: { id: "t-remote", machine } } } }),
+      workspaceAssetUrl,
+    } as unknown as HostClient;
+    const result = await mintAssetResourceUrl(client, { _tag: "media-file", threadId: "t-remote" as never, path: "image.png" }, { threadId: "t-remote", cwd: "/repo" });
+    expect(result?.url).toContain("/api/assets/remote");
+    expect(workspaceAssetUrl).toHaveBeenCalledWith("/repo", "image.png", { threadId: "t-remote", machine });
   });
 });
 
@@ -264,6 +276,7 @@ describe("ChatMarkdownDirectMedia & ExpandedImageDialog", () => {
 
     const fakeClient = {
       command,
+      workspaceAssetUrl: (cwd: string, relativePath: string) => command({ type: "workspace_asset_url", cwd, relativePath }),
       getSnapshot: () => snapshot,
       subscribe: (cb: () => void) => {
         listeners.add(cb);
@@ -273,7 +286,7 @@ describe("ChatMarkdownDirectMedia & ExpandedImageDialog", () => {
     } as unknown as HostClient;
 
     const envId = EnvironmentId.make("goat2-local");
-    const resource = { _tag: "workspace-file" as const, path: "docs/chart.png" };
+    const resource = { _tag: "workspace-file" as const, threadId: "t-1" as never, path: "docs/chart.png" };
 
     const host = render(
       createElement(
@@ -322,7 +335,7 @@ describe("ChatMarkdownDirectMedia & ExpandedImageDialog", () => {
     clearAssetUrlCache();
     expect(getAssetUrlCacheSize()).toBe(0);
 
-    const slowResource = { _tag: "workspace-file" as const, path: "docs/slow.png" };
+    const slowResource = { _tag: "workspace-file" as const, threadId: "t-1" as never, path: "docs/slow.png" };
     render(
       createElement(
         HostProvider,
@@ -443,6 +456,7 @@ describe("native-app-icon asset URL resolution", () => {
     });
     const fakeClient = {
       command,
+      workspaceAssetUrl: (cwd: string, relativePath: string) => command({ type: "workspace_asset_url", cwd, relativePath }),
       getSnapshot: () => snapshot,
       subscribe: (cb: () => void) => {
         listeners.add(cb);

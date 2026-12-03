@@ -15,7 +15,7 @@ import {
   type ProjectWriteFileResult,
 } from "@goat/contracts";
 
-import type { HostClient } from "../../../../host/client.ts";
+import type { HostClient, WorkspaceFileScope } from "../../../../host/client.ts";
 import { appAtomRegistry } from "../../../rpc/atomRegistry";
 import {
   getWorkspaceMutationRevision,
@@ -82,10 +82,12 @@ export async function readWorkspaceFile(input: {
   readonly cwd: string;
   readonly relativePath: string;
   readonly allowMissing?: boolean | undefined;
-}): Promise<ProjectReadFileResult> {
+} & WorkspaceFileScope): Promise<ProjectReadFileResult> {
   const answer = await connected().workspaceReadFile({
     cwd: input.cwd,
     relativePath: input.relativePath,
+    ...(input.threadId ? { threadId: input.threadId } : {}),
+    ...(input.machine ? { machine: input.machine } : {}),
     ...(input.allowMissing ? { allowMissing: true } : {}),
   } as Parameters<HostClient["workspaceReadFile"]>[0]);
   const file = answer.ok ? answer.value?.workspaceFile : undefined;
@@ -118,7 +120,7 @@ export async function writeWorkspaceFile(input: {
   readonly contents: string;
   readonly expectedVersion?: string;
   readonly textFormat?: ProjectTextFormat;
-}): Promise<ProjectWriteFileResult> {
+} & WorkspaceFileScope): Promise<ProjectWriteFileResult> {
   // v1: only a workspace-relative path is writable (the host refuses the rest too; this keeps an agent-written plan
   // path such as "../x.md" or "/etc/x" from reaching it). Names with "#", "%" or "?" stay valid file names.
   if (!isWorkspaceRelative(input.relativePath)) {
@@ -146,15 +148,15 @@ export async function writeWorkspaceFile(input: {
 export async function listWorkspaceEntries(input: {
   readonly cwd: string;
   readonly directoryPath?: string | undefined;
-}): Promise<ProjectListEntriesResult> {
-  const answer = await connected().workspaceListEntries(input.cwd, input.directoryPath ?? "");
+} & WorkspaceFileScope): Promise<ProjectListEntriesResult> {
+  const answer = await connected().workspaceListEntries(input.cwd, input.directoryPath ?? "", input.threadId || input.machine ? { ...(input.threadId ? { threadId: input.threadId } : {}), ...(input.machine ? { machine: input.machine } : {}) } : undefined);
   const listing = answer.ok ? answer.value?.workspaceListing : undefined;
   if (!listing) throw new Error(answer.error?.message ?? "The folder could not be listed.");
   return listing as unknown as ProjectListEntriesResult;
 }
 
 export async function searchWorkspaceEntries(
-  input: ProjectSearchEntriesInput,
+  input: ProjectSearchEntriesInput & WorkspaceFileScope,
   clientOverride?: HostClient | null,
 ): Promise<ProjectSearchEntriesResult> {
   const client = clientOverride ?? connected();
@@ -165,7 +167,8 @@ export async function searchWorkspaceEntries(
     ...(input.kind !== undefined ? { kind: input.kind } : {}),
     ...(input.imageOnly !== undefined ? { imageOnly: input.imageOnly } : {}),
   };
-  const answer = await client.workspaceSearchEntries(wireInput);
+  const scope = input.threadId || input.machine ? { ...(input.threadId ? { threadId: input.threadId } : {}), ...(input.machine ? { machine: input.machine } : {}) } : undefined;
+  const answer = scope ? await client.workspaceSearchEntries(wireInput, scope) : await client.workspaceSearchEntries(wireInput);
   const found = answer.ok ? answer.value?.workspaceSearchEntries : undefined;
   if (!found) {
     throw new Error(answer.error?.message ?? "Workspace entries could not be searched.");
@@ -174,7 +177,7 @@ export async function searchWorkspaceEntries(
 }
 
 export async function searchWorkspaceContents(
-  input: ProjectSearchContentsInput,
+  input: ProjectSearchContentsInput & WorkspaceFileScope,
   clientOverride?: HostClient | null,
 ): Promise<ProjectSearchContentsResult> {
   const client = clientOverride ?? connected();
@@ -186,7 +189,8 @@ export async function searchWorkspaceContents(
     wholeWord: input.wholeWord,
     useRegex: input.useRegex,
   };
-  const answer = await client.workspaceSearchContents(wireInput);
+  const scope = input.threadId || input.machine ? { ...(input.threadId ? { threadId: input.threadId } : {}), ...(input.machine ? { machine: input.machine } : {}) } : undefined;
+  const answer = scope ? await client.workspaceSearchContents(wireInput, scope) : await client.workspaceSearchContents(wireInput);
   const found = answer.ok ? answer.value?.workspaceSearchContents : undefined;
   if (!found) {
     throw new Error(answer.error?.message ?? "Workspace contents could not be searched.");

@@ -1,3 +1,4 @@
+import { useTimelineThreadId } from "~/state/queries";
 import type { EnvironmentId, ProjectEntry } from "@goat/contracts";
 import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
 
@@ -17,8 +18,9 @@ export function useFileTreeActions(input: {
   readonly entryKind: (row: string) => ProjectEntry["kind"] | undefined;
   readonly fileContextMenu: ReturnType<typeof useFileContextMenu>;
 }) {
+  const threadId = useTimelineThreadId();
   const readFile = useAtomQueryRunner(
-    (path: string) => getProjectFileQueryAtom(input.environmentId, input.workspaceRoot, path),
+    (path: string) => getProjectFileQueryAtom(input.environmentId, input.workspaceRoot, path, threadId),
     { reportFailure: false, refresh: true },
   );
   const copyNames = (rows: readonly string[]) => copyFileNames(rows.map(input.panelPath));

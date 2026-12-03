@@ -32,7 +32,22 @@ pub(crate) fn require_local_thread_for_command(
     host: &dyn WsHost,
     frame: &Command,
 ) -> Result<(), CommandError> {
+    let machine = match frame {
+        Command::WorkspaceListEntries { machine, .. }
+        | Command::WorkspaceReadFile { machine, .. }
+        | Command::WorkspaceWriteFile { machine, .. }
+        | Command::WorkspaceAssetUrl { machine, .. }
+        | Command::WorkspaceSearchEntries { machine, .. }
+        | Command::WorkspaceSearchContents { machine, .. } => machine.as_ref(),
+        _ => None,
+    };
     let thread_id = match frame {
+        Command::WorkspaceListEntries { thread_id, .. }
+        | Command::WorkspaceReadFile { thread_id, .. }
+        | Command::WorkspaceWriteFile { thread_id, .. }
+        | Command::WorkspaceAssetUrl { thread_id, .. }
+        | Command::WorkspaceSearchEntries { thread_id, .. }
+        | Command::WorkspaceSearchContents { thread_id, .. } => thread_id.as_ref(),
         Command::GitStatus { thread_id, .. }
         | Command::GitRunAction { thread_id, .. }
         | Command::GitCreateBranch { thread_id, .. }
@@ -56,7 +71,12 @@ pub(crate) fn require_local_thread_for_command(
         | Command::UnlinkThreadPullRequest { thread_id, .. } => Some(thread_id),
         _ => None,
     };
-    if thread_id.is_some_and(|id| host.store().card(id).is_none()) {
+    if thread_id.is_some_and(|id| host.store().card(id).is_none())
+        || machine.is_some_and(|target| {
+            host.this_machine()
+                .is_none_or(|local| local.node_id != target.node_id)
+        })
+    {
         // thread_not_found keeps the existing contract for an unknown thread; the message says why it matters.
         return Err(command_error(
             Reason::ThreadNotFound,
@@ -8037,6 +8057,38 @@ mod dedupe_tests {
             StallRecorder::open(&data).unwrap(),
         )
         .unwrap();
+        host.set_machine_for_test(goat2_contracts::MachineRef {
+            node_id: "local-node".into(),
+            name: "Local".into(),
+        });
+        let save = |key: &str, thread: Option<&str>, machine: Option<&str>| {
+            let mut frame = serde_json::json!({"type":"workspace_write_file", "reqId":"r",
+                "clientRequestId":key, "cwd":repo.to_str().unwrap(), "relativePath":"file.txt", "contents":key});
+            if let Some(thread) = thread {
+                frame["threadId"] = thread.into();
+            }
+            if let Some(machine) = machine {
+                frame["machine"] = serde_json::json!({"nodeId":machine, "name":"Other"});
+            }
+            serde_json::from_value::<Command>(frame).unwrap()
+        };
+        for frame in [
+            save("foreign-write", Some("other-machine"), None),
+            save("foreign-machine", Some(local.as_str()), Some("remote-node")),
+        ] {
+            let refusal = host.command(frame).await.unwrap_err();
+            assert_eq!(refusal.reason, "thread_not_found");
+            assert_eq!(std::fs::read(&file).unwrap(), b"changed\n");
+        }
+        host.command(save("local-write", Some(local.as_str()), None))
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"local-write");
+        host.command(save("project-write", None, None))
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"project-write");
+        std::fs::write(&file, b"changed\n").unwrap();
         let frame = |key: &str, thread: Option<&str>| {
             let mut value = serde_json::json!({
                 "type":"git_run_action", "reqId":"r", "clientRequestId":key,

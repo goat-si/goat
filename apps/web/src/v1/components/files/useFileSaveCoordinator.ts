@@ -1,3 +1,4 @@
+import { useTimelineThreadId } from "~/state/queries";
 import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
 import { AuthFilesystemWriteScope, type EnvironmentId } from "@goat/contracts";
 import { createRef, useEffect, useState, useSyncExternalStore } from "react";
@@ -19,6 +20,7 @@ const FILE_SAVE_DEBOUNCE_MS = 500;
 
 interface FileSaveOptions {
   environmentId: EnvironmentId;
+  threadId?: string | null;
   cwd: string;
   relativePath: string;
   onPendingChange: (relativePath: string, pending: boolean) => void;
@@ -30,17 +32,19 @@ export function useFileSaveCoordinator({
   relativePath,
   onPendingChange,
 }: FileSaveOptions) {
-  const fileSession = getProjectFileSaveSession(environmentId, cwd, relativePath);
+  const threadId = useTimelineThreadId();
+  const fileSession = getProjectFileSaveSession(environmentId, cwd, relativePath, threadId);
   const status = useSyncExternalStore(fileSession.subscribe, fileSession.getStatus);
   const canWriteFiles = useEnvironmentScope(environmentId, AuthFilesystemWriteScope);
   const writeFile = useProjectFileWriter();
-  const inputs = { environmentId, cwd, relativePath, onPendingChange, writeFile, fileSession };
+  const inputs = { environmentId, threadId, cwd, relativePath, onPendingChange, writeFile, fileSession };
   const [current, setCurrent] = useState(() => ({
     inputs,
     session: createFileSaveSession(inputs),
   }));
   if (
     current.inputs.environmentId !== environmentId ||
+    current.inputs.threadId !== threadId ||
     current.inputs.cwd !== cwd ||
     current.inputs.relativePath !== relativePath ||
     current.inputs.onPendingChange !== onPendingChange ||
@@ -59,13 +63,13 @@ export function useFileSaveCoordinator({
     // StrictMode cleanup cancels recovery from the retired surface lease.
     queueMicrotask(() => {
       if (cancelled) return;
-      const unsaved = getUnsavedProjectFileQueryData(environmentId, cwd, relativePath);
+      const unsaved = getUnsavedProjectFileQueryData(environmentId, cwd, relativePath, threadId);
       if (unsaved) session.recover(unsaved.contents);
     });
     return () => {
       cancelled = true;
     };
-  }, [canWriteFiles, cwd, environmentId, relativePath, session]);
+  }, [canWriteFiles, cwd, environmentId, relativePath, session, threadId]);
   return { ...session, status, canWriteFiles };
 }
 
@@ -75,6 +79,7 @@ function useProjectFileWriter() {
 
 function createFileSaveSession({
   environmentId,
+  threadId,
   cwd,
   relativePath,
   onPendingChange,
@@ -98,7 +103,7 @@ function createFileSaveSession({
       if (!fileSession.blocked) return;
       setStatus("reloading");
       const result = await fileSession.enqueue(() =>
-        reloadProjectFileData(environmentId, cwd, relativePath),
+        reloadProjectFileData(environmentId, cwd, relativePath, threadId),
       );
       if (result._tag !== "Success") setStatus("reloadFailed");
     },
@@ -124,13 +129,14 @@ function createFileSaveSession({
                 !readEnvironmentScope(environmentId, AuthFilesystemWriteScope)
               )
                 return null;
-              const baseline = getProjectFileData(environmentId, cwd, relativePath);
+              const baseline = getProjectFileData(environmentId, cwd, relativePath, threadId);
               const expectedVersion = fileSession.takeOverwrite() ? undefined : baseline?.version;
               setStatus("saving");
               const result = await writeFile({
                 environmentId,
                 input: {
                   cwd,
+                  ...(threadId ? { threadId } : {}),
                   relativePath,
                   contents: nextContents,
                   ...(expectedVersion !== undefined ? { expectedVersion } : {}),
@@ -147,6 +153,7 @@ function createFileSaveSession({
                     relativePath,
                     nextContents,
                     result.value,
+                    threadId,
                   ) !== false;
                 if (!persistence.confirmed) setStatus("unsaved");
               } else {

@@ -94,6 +94,7 @@ function LocalProjectFilePicker(props: { readonly setOpen: (open: boolean) => vo
       void searchWorkspaceEntries(
         {
           cwd,
+          ...(activeThreadId ? { threadId: activeThreadId } : {}),
           query: query.trim(),
           limit: SEARCH_LIMIT,
           kind: "file",
@@ -129,7 +130,7 @@ function LocalProjectFilePicker(props: { readonly setOpen: (open: boolean) => vo
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [cwd, hostClient, isOffline, query]);
+  }, [cwd, activeThreadId, hostClient, isOffline, query]);
 
   const openEntry = (entry: ProjectEntry) => {
     if (entry.kind !== "file") return;

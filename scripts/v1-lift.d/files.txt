@@ -1,5 +1,5 @@
 # P3-F Files tab tree (docs/lanes/PART3.md P3-F, PRD part3/files.md). v1 @ 916b5ccc1b2, verbatim.
-adapted:apps/web/src/components/files/FileBrowserPanel.tsx 4dac5ea2ceb326c064194bee4088e233d8215366c4c34b80a67d0feae1b481f9
+adapted:apps/web/src/components/files/FileBrowserPanel.tsx 302eb439556daa718f8c89042b76445f0960492ff854f75bb6a8ec6156b93d2f
 apps/web/src/components/files/FileShortcutsHelp.tsx
 apps/web/src/components/files/fileContentsCopy.ts
 apps/web/src/components/files/filePath.ts
@@ -10,7 +10,7 @@ apps/web/src/components/files/fileTreePathReconciliation.ts
 apps/web/src/components/files/fileTreeShortcuts.ts
 apps/web/src/components/files/fileViewCommands.ts
 apps/web/src/components/files/loadFileAncestors.ts
-apps/web/src/components/files/useFileTreeActions.ts
+adapted:apps/web/src/components/files/useFileTreeActions.ts b5b6b8d0235bce83510b824d80eb61d8d98a0e4bf376ef89792b16962741e3c3
 apps/web/src/components/files/useFileTreeKeyboard.ts
 apps/web/src/components/files/sourceEditorContent.ts
 apps/web/src/components/chat/composerMentionDrag.ts
@@ -24,7 +24,7 @@ apps/web/src/components/files/fileTreeExpansion.test.ts
 apps/web/src/components/files/fileTreePathReconciliation.test.ts
 apps/web/src/diffFileActions.test.ts
 # P3-F viewers (S14: md, image, large file first page). v1 @ 916b5ccc1b2, verbatim.
-adapted:apps/web/src/components/files/FilePreviewPanel.tsx 276bc97ab70c348f81672132057d542c2c7c58af3b7f3d3056a246f547e3acbf
+adapted:apps/web/src/components/files/FilePreviewPanel.tsx 290160a407af73a1d0971e8e096015bc905e34cb177cf46fed5f732fb29f63f4
 apps/web/src/components/files/LargeTextViewer.tsx
 apps/web/src/components/files/largeText.worker.ts
 apps/web/src/components/files/largeTextProtocol.ts
@@ -44,7 +44,7 @@ apps/web/src/components/files/fileLineReveal.ts
 apps/web/src/components/files/fileLinkReveal.ts
 apps/web/src/components/files/filePreviewMode.ts
 apps/web/src/components/files/selectRenderedContent.ts
-apps/web/src/components/files/useFileSaveCoordinator.ts
+adapted:apps/web/src/components/files/useFileSaveCoordinator.ts 48a2093f8a21efc93a5ad479a4be83839a8d58bb179ffc6a2de9bd444c4cc193
 apps/web/src/components/media/MediaActions.tsx
 apps/web/src/components/media/MediaImagePreview.tsx
 apps/web/src/components/media/MediaVideoPlayer.tsx
@@ -58,7 +58,7 @@ apps/web/src/components/media/OpenMediaLink.tsx
 apps/web/src/lib/videoFirstFrame.ts
 apps/web/src/components/files/FontViewer.tsx
 packages/client-runtime/src/filePreview.ts
-apps/web/src/components/files/projectFilesQueryState.ts
+adapted:apps/web/src/components/files/projectFilesQueryState.ts ce2e42af4b15fb044300f331139b4490e598c4512af811be751e50233dac2ea9
 apps/web/src/components/files/AudioPreview.tsx
 apps/web/src/components/files/pdf/usePdfViewState.ts
 apps/web/src/components/ContextChip.tsx

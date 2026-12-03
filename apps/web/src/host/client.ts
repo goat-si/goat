@@ -11,6 +11,8 @@ import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
 import type { ClientFrame, CommandBody, CommandResult, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard, ThreadId, UsageLedgerSnapshot } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
 import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, EnvironmentThemeRecord, FleetSnapshot, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
+
+export type WorkspaceFileScope = { readonly threadId?: string | undefined; readonly machine?: MachineRef | undefined };
 import { MachineInterestCoordinator, type ElevatedMachineInterest, type MachineInterestHoldOptions } from "./machineInterest.ts";
 import { PhonesFeedController, type PhonesFeed } from "./phones.ts";
 import { MemoryStatusFeedController, type MemoryStatusFeed } from "./memory.ts";
@@ -343,6 +345,7 @@ export class HostClient {
   private usageSubId: string | null = null;
   private usagePending = new Map<string, { resolve: (snapshot: UsageLedgerSnapshot | null) => void; timer: ReturnType<typeof setTimeout> }>();
   private readonly hostStatusFeed = new HostStatusFeed((frame) => this.send(frame), () => "host-status-" + (++this.subCounter));
+  private workspaceFilesThreadScope = false;
   private readonly hostCapability = new HostCapabilityFeed((frame) => this.send(frame), () => `host-status-${++this.subCounter}`);
   /** In-flight forward-compatible read reqIds settled immediately if an older host replies with unscoped `bad_frame`. */
   private readonly forwardReadReqIds = new Set<string>();
@@ -432,6 +435,9 @@ export class HostClient {
     }
     this.snapshot = { state, connection: transport.state, everConnected: transport.state === "open", disconnectCount: 0, intentionallyClosed: false, fromCache: cached !== null, outbox: this.outbox.list(), demo: opts.demo, usageLedger: null, computerUseState: INITIAL_COMPUTER_USE_STATE };
     this.outbox.subscribe(() => this.set({ outbox: this.outbox.list() }));
+    this.hostStatusFeed.watch((status) => {
+      this.workspaceFilesThreadScope = (status as (HostStatus & { workspaceFilesThreadScope?: boolean }) | null)?.workspaceFilesThreadScope === true;
+    });
     transport.onState((s) => this.onState(s));
     transport.onFrame((f) => this.onFrame(f));
     if (transport.state === "open") this.onState("open");
@@ -1461,8 +1467,14 @@ export class HostClient {
   }
 
   /** One folder of a workspace (lane P3-F; v1 projects.listEntries with directoryPath). */
-  workspaceListEntries(cwd: string, directoryPath: string) {
-    return this.command({ type: "workspace_list_entries", cwd, directoryPath });
+  private workspaceScope(scope?: WorkspaceFileScope): { threadId?: string; machine?: MachineRef } {
+    return this.workspaceFilesThreadScope && scope
+      ? { ...(scope.threadId ? { threadId: scope.threadId } : {}), ...(scope.machine ? { machine: scope.machine } : {}) }
+      : {};
+  }
+
+  workspaceListEntries(cwd: string, directoryPath: string, scope?: WorkspaceFileScope) {
+    return this.command({ type: "workspace_list_entries", cwd, directoryPath, ...this.workspaceScope(scope) });
   }
 
   /** The workspace's changed paths for the Files tree's git colours (lane P3-F). */
@@ -1471,28 +1483,30 @@ export class HostClient {
   }
 
   /** File and folder names matching a query, best first (lane P3-F; v1 projects.searchEntries). A read: never replayed. */
-  workspaceSearchEntries(input: ProjectSearchEntriesInput) {
-    return this.command({ type: "workspace_search_entries", input });
+  workspaceSearchEntries(input: ProjectSearchEntriesInput, scope?: WorkspaceFileScope) {
+    return this.command({ type: "workspace_search_entries", input, ...this.workspaceScope(scope) });
   }
 
   /** Lines matching a query in the workspace's files (lane P3-F; v1 projects.searchContents). A read: never replayed. */
-  workspaceSearchContents(input: ProjectSearchContentsInput) {
-    return this.command({ type: "workspace_search_contents", input });
+  workspaceSearchContents(input: ProjectSearchContentsInput, scope?: WorkspaceFileScope) {
+    return this.command({ type: "workspace_search_contents", input, ...this.workspaceScope(scope) });
   }
 
   /** A workspace file, whole or one page (lane P3-F file viewer; v1 projects.readFile). A read: never replayed. */
-  workspaceReadFile(input: Omit<CommandBody<"workspace_read_file">, "type">) {
-    return this.command({ type: "workspace_read_file", ...input });
+  workspaceReadFile(input: Omit<CommandBody<"workspace_read_file">, "type" | "threadId" | "machine"> & WorkspaceFileScope) {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "workspace_read_file", ...rest, ...this.workspaceScope({ ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }) });
   }
 
   /** Saves a workspace file (lane P3-F; v1 projects.writeFile): with `expectedVersion` only over that version. */
-  workspaceWriteFile(input: Omit<CommandBody<"workspace_write_file">, "type">) {
-    return this.command({ type: "workspace_write_file", ...input });
+  workspaceWriteFile(input: Omit<CommandBody<"workspace_write_file">, "type" | "threadId" | "machine"> & WorkspaceFileScope) {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "workspace_write_file", ...rest, ...this.workspaceScope({ ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }) });
   }
 
   /** A short-lived URL for a workspace file (images, PDF, media; lane P3-F, v1 assetEnvironment.createUrl). */
-  workspaceAssetUrl(cwd: string, relativePath: string) {
-    return this.command({ type: "workspace_asset_url", cwd, relativePath });
+  workspaceAssetUrl(cwd: string, relativePath: string, scope?: WorkspaceFileScope) {
+    return this.command({ type: "workspace_asset_url", cwd, relativePath, ...this.workspaceScope(scope) });
   }
 
   /** Watches exactly `directories` of `cwd` (subscribe_workspace): `receive` gets workspace_watching once the host

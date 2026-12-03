@@ -197,7 +197,7 @@ describe("ProjectContentSearchDialog", () => {
       caseSensitive: false,
       wholeWord: false,
       useRegex: false,
-    });
+    }, { threadId: "t-search" });
     expect(container.textContent).toContain("src/App.tsx:42");
 
     const marks = Array.from(container.querySelectorAll("mark")).map((node) => node.textContent);
@@ -232,7 +232,7 @@ describe("ProjectContentSearchDialog", () => {
       caseSensitive: true,
       wholeWord: true,
       useRegex: true,
-    });
+    }, { threadId: "t-search" });
   });
 
   it("navigates with keyboard and opens the selected match at exact lineNumber on Enter or click", async () => {

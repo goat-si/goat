@@ -7,7 +7,7 @@ import { memoryStorage } from "./outbox.ts";
 import { createHostSecretsStore } from "../settings/secrets/hostAdapter.ts";
 
 describe("watchHostStatus", () => {
-  it("subscribes once for all watchers, replays the latest frame, resubscribes on reconnect and unsubscribes with the last watcher", async () => {
+  it("subscribes once, replays the latest frame, and resubscribes on reconnect", async () => {
     vi.useFakeTimers();
     const fake = new FakeHost(demoWorld());
     const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
@@ -16,7 +16,7 @@ describe("watchHostStatus", () => {
       const a: (HostStatus | null)[] = [];
       const stopA = client.watchHostStatus((s) => a.push(s));
       await vi.advanceTimersByTimeAsync(0);
-      expect(a[0]).toBeNull();
+      expect(a[0]?.pressure.level).toBeDefined();
       const first = a.at(-1);
       expect(first?.pressure.level).toBeDefined();
       expect(typeof first?.disk.availableBytes).toBe("number");
@@ -34,7 +34,7 @@ describe("watchHostStatus", () => {
       expect(subscribes()).toBe(2);
       expect(a.at(-1)?.pressure).toBeDefined();
       stopA(); stopB();
-      expect(fake.received.filter((f) => f.type === "unsubscribe").length).toBe(1);
+      expect(fake.received.filter((f) => f.type === "unsubscribe").length).toBe(0);
     } finally { client.close(); vi.useRealTimers(); }
   });
 

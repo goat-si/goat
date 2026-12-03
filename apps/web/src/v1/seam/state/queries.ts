@@ -1,3 +1,4 @@
+export { useTimelineThreadId } from "../goat2/timeline/threadContext.ts";
 // Seam (lane F): replaces v1 apps/web/src/state/queries.ts @916b5cc. v1 queries.ts holds the environment query atoms. Lifted code imports
 // this type (copied verbatim) and, since P3-R 2b, useTurnItemDetail for v1's expanded inspector, read through GOAT 2's get_turn_item.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
@@ -123,6 +124,7 @@ const NO_PROJECT_ENTRIES: ReadonlyArray<ProjectEntry> = [];
 export interface ProjectPathSearchTarget {
   readonly environmentId: EnvironmentId | null;
   readonly cwd: string | null;
+  readonly threadId?: string | null | undefined;
   readonly query: string | null;
   readonly kind?: ProjectEntryKind | undefined;
   readonly imageOnly?: boolean | undefined;
@@ -138,6 +140,7 @@ export function useProjectPathSearch(
   const normalizedTarget: ProjectPathSearchTarget = {
     environmentId: target.environmentId,
     cwd: target.cwd,
+    threadId: target.threadId,
     query: normalizedQuery,
     kind: target.kind,
     imageOnly: target.imageOnly,
@@ -160,6 +163,7 @@ export function useProjectPathSearch(
       ? JSON.stringify([
           normalizedTarget.environmentId,
           normalizedTarget.cwd,
+          normalizedTarget.threadId ?? null,
           clampedQuery,
           limit,
           normalizedTarget.kind ?? null,
@@ -212,6 +216,7 @@ export function useProjectPathSearch(
       void searchWorkspaceEntries(
         {
           cwd,
+          ...(normalizedTarget.threadId ? { threadId: normalizedTarget.threadId } : {}),
           query: clampedQuery,
           limit,
           ...(kind ? { kind } : {}),

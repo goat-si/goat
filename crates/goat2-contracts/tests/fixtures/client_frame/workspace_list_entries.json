@@ -1,7 +1,1 @@
-{
-  "clientRequestId": "k1",
-  "cwd": "/Users/jun/Developer/goat2",
-  "directoryPath": "apps/web",
-  "reqId": "r1",
-  "type": "workspace_list_entries"
-}
+{"clientRequestId": "k1", "cwd": "/Users/jun/Developer/goat2", "directoryPath": "apps/web", "reqId": "r1", "type": "workspace_list_entries", "threadId": "thread-1", "machine": {"nodeId": "node-1", "name": "Remote"}}

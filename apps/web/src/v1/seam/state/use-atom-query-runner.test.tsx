@@ -110,6 +110,7 @@ describe("useAtomQueryRunner seam", () => {
     }));
     const fakeClient = {
       command,
+      workspaceAssetUrl: (cwd: string, relativePath: string) => command({ type: "workspace_asset_url", cwd, relativePath }),
       getSnapshot: () => ({
         state: {
           cards: {

@@ -2395,6 +2395,8 @@ pub enum ClientFrame {
     /// List one folder of a workspace (lane P3-F; v1 `projects.listEntries` with `directoryPath`).
     /// `cwd` is the workspace root (absolute, `~` allowed); `directoryPath` is relative to it, `""`
     /// for the root. Answer: `command_result` with `workspaceListing`. Reading is idempotent.
+    #[serde(deserialize_with = "closed_workspace_list_entries")]
+    #[schemars(extend("additionalProperties" = false))]
     WorkspaceListEntries {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -2404,6 +2406,22 @@ pub enum ClientFrame {
         client_request_id: String,
         cwd: String,
         directory_path: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Browse the host's folders by a typed path (C5-23, P5-U's Add project; v1 `filesystem.browse`,
     /// `FilesystemBrowseInput` filesystem.ts:29-33 @ 916b5ccc1b2). Closed. `partialPath` and `cwd`
@@ -2492,6 +2510,22 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "crate::workspace_files::WorkspaceFileRange")]
         range: Option<crate::workspace_files::WorkspaceFileRange>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Save a file of a workspace (lane P3-F; v1 `projects.writeFile`, `ProjectWriteFileInput`
     /// project.ts:542-549). `relativePath` must be inside `cwd` (no absolute path). `contents` is at
@@ -2532,6 +2566,22 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "crate::workspace_files::WorkspaceTextFormat")]
         text_format: Option<crate::workspace_files::WorkspaceTextFormat>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Mint a capability URL for a native desktop application icon PNG (GOAT 1 `native-app-icon`
     /// parity). Resolves `.app` bundle icons without triggering OS permission prompts, caches
@@ -2567,6 +2617,22 @@ pub enum ClientFrame {
         cwd: crate::ProjectText,
         #[schemars(length(min = 1, max = 512), regex(pattern = r"^[^\x00]*$"))]
         relative_path: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// The workspace's git status for the Files tree's colours (lane P3-F, PRD part3/files.md "git
     /// status colours"; GOAT 1's tree dimmed only ignored files). `cwd` as `workspace_read_file`.
@@ -2611,6 +2677,22 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         input: crate::project_search::ProjectSearchEntriesInput,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Search the text inside a workspace's files (lane P3-F; GOAT 1 `projects.searchContents`,
     /// `WorkspaceSearchIndex.searchContents` @ 916b5ccc1b2): for the find-in-files dialog. `input` is
@@ -2632,6 +2714,22 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         input: crate::project_search::ProjectSearchContentsInput,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Watch exactly these open folders of a workspace (lane P3-F). Sending it again with the same
     /// `subId` replaces the set; `unsubscribe` (or closing the connection) drops every watch. At most
@@ -5414,6 +5512,10 @@ pub enum HostFrame {
         #[ts(optional)]
         #[schemars(with = "crate::PhoneCapacity")]
         phones: Option<crate::PhoneCapacity>,
+        /// This host accepts thread and machine scope on workspace file frames.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        workspace_files_thread_scope: bool,
         /// True when this host can keep the machine awake while agents work (C5-35; v1 environment
         /// capability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and
         /// Windows, KeepAwake.ts:27 @916b5ccc1b2). The UI shows the setting only then. Omitted when
@@ -7690,6 +7792,8 @@ type WorkspaceReadFileFields = (
     String,
     Option<bool>,
     Option<crate::workspace_files::WorkspaceFileRange>,
+    Option<ThreadId>,
+    Option<crate::MachineRef>,
 );
 /// A `browse_directory` path: trimmed of ECMAScript whitespace (v1 `TrimmedNonEmptyString`), then
 /// non-empty and at most [crate::limits::BROWSE_PATH_MAX_UTF16] UTF-16 units.
@@ -7726,6 +7830,14 @@ fn closed_browse_directory<'de, D: serde::Deserializer<'de>>(
     Ok((r.req_id, r.client_request_id, partial_path, cwd))
 }
 
+closed_frame!(closed_workspace_list_entries, (String, String, String, String, Option<ThreadId>, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    cwd: String, directory_path: String,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] thread_id: Option<ThreadId>,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.cwd, r.directory_path, r.thread_id, r.machine));
+
 /// `workspace_read_file` is closed; the path and range are bounded (no value is echoed on refusal).
 fn closed_workspace_read_file<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -7743,6 +7855,10 @@ fn closed_workspace_read_file<'de, D: serde::Deserializer<'de>>(
         allow_missing: Option<bool>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         range: Option<crate::workspace_files::WorkspaceFileRange>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
     }
     let invalid = || serde::de::Error::custom("invalid client frame");
     let r = Raw::deserialize(d).map_err(|_| invalid())?;
@@ -7760,6 +7876,8 @@ fn closed_workspace_read_file<'de, D: serde::Deserializer<'de>>(
         r.relative_path,
         r.allow_missing,
         r.range,
+        r.thread_id,
+        r.machine,
     ))
 }
 
@@ -7771,6 +7889,8 @@ type WorkspaceWriteFileFields = (
     String,
     Option<String>,
     Option<crate::workspace_files::WorkspaceTextFormat>,
+    Option<ThreadId>,
+    Option<crate::MachineRef>,
 );
 /// `workspace_write_file` is closed; path, contents and version are bounded.
 fn closed_workspace_write_file<'de, D: serde::Deserializer<'de>>(
@@ -7790,6 +7910,10 @@ fn closed_workspace_write_file<'de, D: serde::Deserializer<'de>>(
         expected_version: Option<String>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         text_format: Option<crate::workspace_files::WorkspaceTextFormat>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
     }
     let invalid = || serde::de::Error::custom("invalid client frame");
     let r = Raw::deserialize(d).map_err(|_| invalid())?;
@@ -7810,13 +7934,24 @@ fn closed_workspace_write_file<'de, D: serde::Deserializer<'de>>(
         r.contents,
         r.expected_version,
         r.text_format,
+        r.thread_id,
+        r.machine,
     ))
 }
 
 /// `workspace_asset_url` is closed; the path is bounded.
+type WorkspaceAssetUrlFields = (
+    String,
+    String,
+    crate::ProjectText,
+    String,
+    Option<ThreadId>,
+    Option<crate::MachineRef>,
+);
+
 fn closed_workspace_asset_url<'de, D: serde::Deserializer<'de>>(
     d: D,
-) -> Result<(String, String, crate::ProjectText, String), D::Error> {
+) -> Result<WorkspaceAssetUrlFields, D::Error> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Raw {
@@ -7826,13 +7961,24 @@ fn closed_workspace_asset_url<'de, D: serde::Deserializer<'de>>(
         client_request_id: String,
         cwd: crate::ProjectText,
         relative_path: String,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
     }
     let invalid = || serde::de::Error::custom("invalid client frame");
     let r = Raw::deserialize(d).map_err(|_| invalid())?;
     if !valid_workspace_file_path(&r.relative_path) {
         return Err(invalid());
     }
-    Ok((r.req_id, r.client_request_id, r.cwd, r.relative_path))
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.cwd,
+        r.relative_path,
+        r.thread_id,
+        r.machine,
+    ))
 }
 
 fn closed_workspace_git_status<'de, D: serde::Deserializer<'de>>(
@@ -7851,16 +7997,17 @@ fn closed_workspace_git_status<'de, D: serde::Deserializer<'de>>(
     Ok((r.req_id, r.client_request_id, r.cwd))
 }
 
+type WorkspaceSearchEntriesFields = (
+    String,
+    String,
+    crate::project_search::ProjectSearchEntriesInput,
+    Option<ThreadId>,
+    Option<crate::MachineRef>,
+);
+
 fn closed_workspace_search_entries<'de, D: serde::Deserializer<'de>>(
     d: D,
-) -> Result<
-    (
-        String,
-        String,
-        crate::project_search::ProjectSearchEntriesInput,
-    ),
-    D::Error,
-> {
+) -> Result<WorkspaceSearchEntriesFields, D::Error> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Raw {
@@ -7869,21 +8016,32 @@ fn closed_workspace_search_entries<'de, D: serde::Deserializer<'de>>(
         #[serde(deserialize_with = "client_frame_id")]
         client_request_id: String,
         input: crate::project_search::ProjectSearchEntriesInput,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
     }
     let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
-    Ok((r.req_id, r.client_request_id, r.input))
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.input,
+        r.thread_id,
+        r.machine,
+    ))
 }
+
+type WorkspaceSearchContentsFields = (
+    String,
+    String,
+    crate::project_search::ProjectSearchContentsInput,
+    Option<ThreadId>,
+    Option<crate::MachineRef>,
+);
 
 fn closed_workspace_search_contents<'de, D: serde::Deserializer<'de>>(
     d: D,
-) -> Result<
-    (
-        String,
-        String,
-        crate::project_search::ProjectSearchContentsInput,
-    ),
-    D::Error,
-> {
+) -> Result<WorkspaceSearchContentsFields, D::Error> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Raw {
@@ -7892,9 +8050,19 @@ fn closed_workspace_search_contents<'de, D: serde::Deserializer<'de>>(
         #[serde(deserialize_with = "client_frame_id")]
         client_request_id: String,
         input: crate::project_search::ProjectSearchContentsInput,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
     }
     let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
-    Ok((r.req_id, r.client_request_id, r.input))
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.input,
+        r.thread_id,
+        r.machine,
+    ))
 }
 
 fn valid_snooze_timestamp<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {

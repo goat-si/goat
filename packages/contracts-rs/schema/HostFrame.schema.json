@@ -20219,6 +20219,10 @@
         "type": {
           "const": "host_status",
           "type": "string"
+        },
+        "workspaceFilesThreadScope": {
+          "description": "This host accepts thread and machine scope on workspace file frames.",
+          "type": "boolean"
         }
       },
       "required": [
