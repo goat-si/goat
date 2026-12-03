@@ -83,7 +83,7 @@ impl Run for BoundedRun {
 /// A child in its own process group (Unix), so a wrapper's or `op`'s own descendants go with it:
 /// unless it exited successfully, dropping this kills the whole group (review P2; v1 killed only
 /// the direct child).
-pub(crate) struct Contained {
+pub struct Contained {
     child: tokio::process::Child,
     #[cfg(unix)]
     group: Option<i32>,
@@ -93,7 +93,7 @@ pub(crate) struct Contained {
 }
 
 impl Contained {
-    pub(crate) fn spawn(program: &str, args: &[String]) -> Result<Self, ()> {
+    pub fn spawn(program: &str, args: &[String]) -> Result<Self, ()> {
         let mut command = tokio::process::Command::new(program);
         command
             .args(args)
@@ -121,7 +121,7 @@ impl Contained {
     /// group is killed (also after a successful exit, so no descendant outlives the read), and
     /// only then is the leader reaped. On a timeout, oversize or a dropped read the leader was
     /// never reaped, and Drop kills the group.
-    pub(crate) async fn finish(mut self, timeout: Duration, limit: usize) -> Result<Vec<u8>, ()> {
+    pub async fn finish(mut self, timeout: Duration, limit: usize) -> Result<Vec<u8>, ()> {
         let mut stdout = self.child.stdout.take().ok_or(())?;
         #[cfg(unix)]
         let (group, pid) = (self.group, self.child.id());
@@ -280,7 +280,7 @@ fn is_provider_slug(value: &str) -> bool {
 /// v1 `ServerSettings.secretProviders` shape: `{ "<slug>": { "kind": "one_password", "config": {
 /// "account": "..." } } }`). Missing files return an empty map silently; malformed or unreadable
 /// files log a value-free warning and return an empty map.
-pub(crate) fn load_accounts_from_data_dir(data_dir: &Path) -> HashMap<String, String> {
+pub fn load_accounts_from_data_dir(data_dir: &Path) -> HashMap<String, String> {
     let path = data_dir.join(PROVIDERS_FILE);
     let metadata = match std::fs::metadata(&path) {
         Ok(m) => m,

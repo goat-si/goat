@@ -250,7 +250,7 @@ impl SecretStore for FileSecretStore {
 
 /// Opens `path` exclusively with mode 0600 (v1 `flag: "wx", mode: 0o600`), never following or
 /// replacing an existing path, writes `value`, and syncs it when `sync` is set.
-pub(crate) fn write_exclusive(path: &Path, value: &[u8], sync: bool) -> io::Result<()> {
+pub fn write_exclusive(path: &Path, value: &[u8], sync: bool) -> io::Result<()> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -268,13 +268,13 @@ pub(crate) fn write_exclusive(path: &Path, value: &[u8], sync: bool) -> io::Resu
 }
 
 #[cfg(unix)]
-pub(crate) fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
+pub fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(path, fs::Permissions::from_mode(mode))
 }
 
 #[cfg(not(unix))]
-pub(crate) fn set_mode(_path: &Path, _mode: u32) -> io::Result<()> {
+pub fn set_mode(_path: &Path, _mode: u32) -> io::Result<()> {
     Ok(())
 }
 
@@ -318,7 +318,7 @@ pub const STALE_TEMPORARY_MS: i64 = 60 * 1000;
 
 /// Whether `entry` was last modified more than [STALE_TEMPORARY_MS] before `now_ms`; an entry
 /// whose time cannot be read counts as stale.
-pub(crate) fn is_stale(entry: &fs::DirEntry, now_ms: i64) -> bool {
+pub fn is_stale(entry: &fs::DirEntry, now_ms: i64) -> bool {
     let modified = entry
         .metadata()
         .and_then(|m| m.modified())

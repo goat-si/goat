@@ -675,7 +675,7 @@ impl UnixSocketMacPasskeyBridge {
     }
 
     /// Testable constructor using an injectable environment lookup function.
-    pub(crate) fn from_env_lookup<F>(lookup: F) -> Self
+    pub fn from_env_lookup<F>(lookup: F) -> Self
     where
         F: Fn(&str) -> Option<String>,
     {
@@ -2829,7 +2829,7 @@ mod tests {
             let output = std::process::Command::new(crate::test_self_exe())
                 .args([
                     "--exact",
-                    "secrets::passkeys::tests::unix_socket_bridge_tests::capture_and_scrub_retains_bridge_env_in_memory_and_clears_process_env",
+                    "passkeys::tests::unix_socket_bridge_tests::capture_and_scrub_retains_bridge_env_in_memory_and_clears_process_env",
                     "--test-threads=1",
                     "--nocapture",
                 ])
@@ -2961,46 +2961,6 @@ mod tests {
                 !hung_replied.load(Ordering::SeqCst),
                 "host watchdog must cancel a hung bridge past the slack window"
             );
-        }
-
-        #[tokio::test]
-        async fn host_open_wires_default_passkey_backend_for_production_reachability() {
-            let dir = tempfile::tempdir().expect("tempdir");
-            let (lane_store, _) = crate::store::LaneAStore::open(dir.path()).expect("store");
-            let store: Arc<dyn crate::store::ThreadStore> = Arc::new(lane_store);
-            let engine: Arc<dyn goat2_engine_api::EngineFactory> = Arc::new(
-                crate::engine::fake::FakeEngine::new(crate::engine::fake::FakeScript::default()),
-            );
-            let stall = crate::stall::StallRecorder::open(dir.path()).expect("stall recorder");
-            let opts = crate::core::HostOptions::new(
-                dir.path().to_path_buf(),
-                1,
-                "test-ui-token".to_owned(),
-                dir.path().to_string_lossy().into_owned(),
-            );
-            let host = crate::core::Host::open(opts, store, engine, stall).expect("open host");
-            let status = host.passkey_backend().status();
-            assert_eq!(status.platform, PasskeyPlatform::current());
-            assert!(status.requires_user_presence);
-            let blocked_err = host
-                .passkey_backend()
-                .assert(PasskeyAssertionRequest {
-                    rp_id: "accounts.google.com".to_owned(),
-                    origin: "https://accounts.google.com".to_owned(),
-                    challenge_b64url: sample_challenge(),
-                    allow_credential_ids_b64url: Vec::new(),
-                    user_verification: UserVerificationRequirement::Preferred,
-                    timeout_ms: 15_000,
-                })
-                .await
-                .expect_err("blocked IdP origin must fail closed through Host::passkey_backend()");
-            #[cfg(target_os = "macos")]
-            assert!(matches!(blocked_err, PasskeyError::BlockedOrigin { .. }));
-            #[cfg(not(target_os = "macos"))]
-            assert!(matches!(
-                blocked_err,
-                PasskeyError::UnsupportedPlatform { .. }
-            ));
         }
     }
 }

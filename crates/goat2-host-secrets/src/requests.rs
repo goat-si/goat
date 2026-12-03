@@ -298,20 +298,20 @@ pub fn system_clock() -> Clock {
 
 /// v1 `withSecretReadAdmission` (`secretResolver.ts:16-48`): eight provider reads at a time, up
 /// to 128 waiting, more are refused.
-pub(crate) struct ReadAdmission {
+pub struct ReadAdmission {
     active: tokio::sync::Semaphore,
     waiting: AtomicUsize,
 }
 
 impl ReadAdmission {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             active: tokio::sync::Semaphore::new(MAX_ACTIVE_READS),
             waiting: AtomicUsize::new(0),
         }
     }
 
-    pub(crate) async fn read(
+    pub async fn read(
         &self,
         reader: &dyn ReferenceReader,
         reference: &SecretReference,
@@ -529,7 +529,7 @@ impl SecretRequests {
     }
 
     /// [Self::new] with its own provider read gate (tests that hold the gate).
-    pub(crate) fn with_admission(
+    pub fn with_admission(
         store: Arc<dyn SecretStore>,
         ledger: Arc<dyn SecretRequestLedger>,
         reader: Option<Arc<dyn ReferenceReader>>,
@@ -557,7 +557,7 @@ impl SecretRequests {
     }
 
     #[cfg(test)]
-    pub(crate) fn admission_gate(&self) -> &Arc<ReadAdmission> {
+    pub fn admission_gate(&self) -> &Arc<ReadAdmission> {
         &self.admission
     }
 
@@ -568,7 +568,7 @@ impl SecretRequests {
     }
 
     /// v1 `refFor` (:44-50): HMAC-SHA256 of thread and request id under the salt, 32 hex.
-    pub(crate) fn ref_for(&self, thread_id: &ThreadId, request_id: &RequestId) -> SecretRef {
+    pub fn ref_for(&self, thread_id: &ThreadId, request_id: &RequestId) -> SecretRef {
         let mut mac =
             <Hmac<sha2::Sha256> as hmac::digest::KeyInit>::new_from_slice(self.salt.as_bytes())
                 .expect("HMAC takes any key");
@@ -1408,7 +1408,7 @@ pub async fn read_reference(
 
 /// The provider read gate every service in this process shares (v1 `secretResolver.ts:11-14`:
 /// module-level `activeReads` / `waitingReads`).
-pub(crate) fn shared_admission() -> Arc<ReadAdmission> {
+pub fn shared_admission() -> Arc<ReadAdmission> {
     static SHARED: std::sync::OnceLock<Arc<ReadAdmission>> = std::sync::OnceLock::new();
     SHARED
         .get_or_init(|| Arc::new(ReadAdmission::new()))

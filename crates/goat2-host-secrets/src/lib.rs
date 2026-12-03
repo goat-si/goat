@@ -1,2 +1,156 @@
-//! GOAT 2 host: secrets. Planned home of that code from `crates/goat2-host/src` (PART_HOT Wave 1a,
-//! `docs/structure/41_host_crates.md`); empty until its lane moves it.
+//! The `secrets` host module (lane P3-V, PRD `secrets.md`): stage 1 secure input.
+//!
+//! A person answers a secure-input request in the composer dock; the value is stored on this
+//! machine behind a one-use ref ([requests::SecretRequests]) and only the request's status reaches
+//! the thread. Ported from GOAT v1 `apps/server/src/secrets/` and
+//! `apps/server/src/auth/ServerSecretStore.ts` @ 916b5ccc1b2 (see `docs/PROVENANCE.md`).
+//!
+//! Values never reach the thread side ([requests::SecretRequestLedger] only ever receives the
+//! value-free `SecretRequest`, so nothing reaches `goat.jsonl`), logs, `Debug` output or error
+//! texts (fixed strings). `tests/secrets_canary.rs` checks exactly those with marker values
+//! (including a card security code). The model, screenshot and phone surfaces are not wired to
+//! this module yet; the canary covers each when it is.
+
+pub mod authenticator;
+pub mod blocked_hosts;
+pub mod one_password;
+pub mod passkeys;
+mod public_suffix;
+/// The single redaction ruleset (crates/goat2-secret-redaction over packages/secret-redaction).
+pub use goat2_secret_redaction as redact;
+pub mod approval_values;
+pub mod requests;
+pub mod store;
+pub mod vault;
+
+// Moved out of goat2-host (PART_HOT Wave 1a): the old in-crate paths `crate::secrets::...` and
+// `crate::test_self_exe` keep resolving in this crate's tests.
+#[cfg(test)]
+use crate as secrets;
+#[cfg(all(test, unix))]
+use goat2_host_testkit::test_self_exe;
+
+#[cfg(test)]
+mod tests;
+
+pub use blocked_hosts::{
+    BLOCKED_HOST_CODE, BlockedActionKind, BlockedHostCategory, BlockedHostRule, HostAccessDecision,
+    HostMatchScope, HumanHandoffSignal, IDENTITY_PROVIDER_HOSTS, NEEDS_HUMAN_STATUS,
+    PAYMENT_CHECKOUT_HOSTS, PAYMENT_HOST_COUNT, enforce_url_allowed, evaluate_passkey_rp_id,
+    evaluate_url, is_blocked_host,
+};
+pub use one_password::OnePasswordReader;
+#[cfg(unix)]
+pub use passkeys::UnixSocketMacPasskeyBridge;
+pub use passkeys::{
+    AttestationConveyance, MAC_PASSKEY_BRIDGE_VERSION, MAX_PASSKEY_BRIDGE_MESSAGE_BYTES,
+    MacPasskeyBridge, MacPasskeyBridgeRequest, MacPasskeyBridgeResponse, MacPasskeyBridgeWireError,
+    MacPasskeyBridgeWireRequest, MacPasskeyBridgeWireResponse, PASSKEY_BRIDGE_SOCKET_ENV,
+    PASSKEY_BRIDGE_TOKEN_ENV, PasskeyAssertionRequest, PasskeyAssertionResponse, PasskeyBackend,
+    PasskeyBackendMac, PasskeyBackendStatus, PasskeyError, PasskeyPlatform,
+    PasskeyRegistrationRequest, PasskeyRegistrationResponse, ResidentKeyRequirement,
+    UnsupportedPasskeyBackend, UserVerificationRequirement, default_passkey_backend,
+    validate_assertion_request, validate_assertion_response, validate_registration_request,
+    validate_registration_response,
+};
+pub use requests::{
+    Clock, FillTarget, LedgerError, LedgerRequest, LoginDelivery, LoginItem, ReferenceReader,
+    SECRET_REF_TTL_MS, SecretRef, SecretRequestError, SecretRequestLedger, SecretRequests,
+    SecretValue, UseError, normalize_secret_origin, read_reference, system_clock,
+};
+pub use store::{FileSecretStore, SecretStore, StoreError};
+pub use vault::{CreateManagedSecretInput, MAX_MANAGED_SECRETS, ManagedSecretsVault, VaultError};
+
+/// Command input and output an engine reports are text an agent ran, and can quote a credential:
+/// a process listing shows another program's argv tokens, a curl line its Authorization header
+/// (incident 2026-12-01). Every command item the host stores, publishes or reads back from an
+/// engine passes the shared ruleset ([redact]) first, so neither goat.jsonl, a blob, a client nor
+/// a later model context (fork history, summaries) ever holds the value. The engine's own model
+/// saw its tool's output before GOAT did; that is the engine's turn, not something GOAT can undo.
+pub fn redact_tool_outputs(events: &mut [goat2_contracts::LogEvent]) {
+    for event in events {
+        if let goat2_contracts::LogEvent::ItemCompleted(completed) = event {
+            redact_item(&mut completed.item.body);
+        }
+    }
+}
+
+/// [redact_tool_outputs] for one item body.
+pub fn redact_item(body: &mut goat2_contracts::TurnItemBody) {
+    match body {
+        goat2_contracts::TurnItemBody::CommandExecution { input, output, .. } => {
+            redact_in_place(input);
+            if let Some(output) = output {
+                redact_in_place(output);
+            }
+        }
+        goat2_contracts::TurnItemBody::Handoff {
+            summary: Some(summary),
+            ..
+        } => {
+            redact_in_place(summary);
+        }
+        _ => {}
+    }
+}
+
+/// The shared ruleset over one string, in place.
+pub fn redact_in_place(text: &mut String) {
+    let redacted = redact::redact_text(text);
+    if redacted != *text {
+        *text = redacted;
+    }
+}
+
+#[cfg(test)]
+mod tool_output_tests {
+    use goat2_contracts::{ItemCompleted, LogEvent, TurnItemBody};
+
+    const ARGV: &str = "ubuntu 4242 /opt/cursor/exec-daemon --port 50051 --auth-token cxd_9fK2mQ7xLp4vR8sT1uWz3yA6bC0dE5gH --pty-auth-token=ptyk_7Hq2Lm9Xc4Vb1Nn8Zz3Ss6Dd0Ff5Gg2 --trace-auth-token trk_1Aa2Bb3Cc4Dd5Ee6Ff7Gg8Hh9Ii0Jj --trace-endpoint https://api2.cursor.sh/v1/traces";
+
+    fn command(input: &str, output: &str) -> LogEvent {
+        let completed: ItemCompleted = serde_json::from_value(serde_json::json!({
+            "runId": "run-1",
+            "item": {
+                "id": "item-2", "threadId": "thr-1", "runId": "run-1",
+                "providerThreadId": null, "providerTurnId": null, "nativeItemRef": null,
+                "parentItemId": null, "ordinal": 1, "status": "completed", "title": null,
+                "startedAt": null, "completedAt": "2026-12-01T00:00:00Z",
+                "updatedAt": "2026-12-01T00:00:00Z",
+                "type": "command_execution", "input": input, "output": output, "exitCode": 0
+            },
+            "engineLocator": null
+        }))
+        .unwrap();
+        LogEvent::ItemCompleted(Box::new(completed))
+    }
+
+    // Incident 2026-12-01: a process listing in a command's output carried another program's
+    // argv tokens. A stored command item keeps the listing and loses the values.
+    #[test]
+    fn a_stored_command_keeps_the_listing_and_loses_argv_tokens() {
+        let mut events = vec![command(
+            "curl -H 'Authorization: Bearer abcdefgh12345678' https://x.example",
+            ARGV,
+        )];
+        super::redact_tool_outputs(&mut events);
+        let LogEvent::ItemCompleted(completed) = &events[0] else {
+            unreachable!()
+        };
+        let TurnItemBody::CommandExecution { input, output, .. } = &completed.item.body else {
+            panic!("a command item");
+        };
+        let output = output.as_deref().unwrap();
+        for value in [
+            "cxd_9fK2mQ7xLp4vR8sT1uWz3yA6bC0dE5gH",
+            "ptyk_7Hq2Lm9Xc4Vb1Nn8Zz3Ss6Dd0Ff5Gg2",
+            "trk_1Aa2Bb3Cc4Dd5Ee6Ff7Gg8Hh9Ii0Jj",
+        ] {
+            assert!(!output.contains(value), "{value} survived");
+        }
+        assert!(output.contains("/opt/cursor/exec-daemon --port 50051 --auth-token [REDACTED]"));
+        assert!(output.contains("--trace-endpoint https://api2.cursor.sh/v1/traces"));
+        assert!(!input.contains("abcdefgh12345678"));
+        assert!(input.contains("Bearer [REDACTED]"));
+    }
+}

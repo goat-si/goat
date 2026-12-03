@@ -72,7 +72,7 @@ impl ApprovalValues {
     }
 
     /// While this is held, a registration cannot become live during a publication.
-    pub(crate) fn publication(&self) -> RwLockReadGuard<'_, ()> {
+    pub fn publication(&self) -> RwLockReadGuard<'_, ()> {
         self.publication.read().unwrap_or_else(|p| p.into_inner())
     }
 
