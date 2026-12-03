@@ -13,8 +13,7 @@
 //!
 //! Usage limits are read via `account/rateLimits/read` during discovery for native-OpenAI ChatGPT
 //! accounts and returned alongside the probe result in [ProbeOutcome].
-//! Not carried: skills, slash commands and the OpenCodex route (GOAT 2's probe result has no field
-//! for them) and custom models (host settings).
+//! Not carried: skills, the OpenCodex route and custom models (host settings).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -49,6 +48,16 @@ const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// v1 `PREFERRED_DEFAULT_CODEX_MODELS`: the first present in model/list is the default.
 const PREFERRED_DEFAULT_MODELS: [&str; 3] = ["gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra"];
+
+fn codex_commands(_managed: bool) -> Vec<goat2_contracts::ServerProviderSlashCommand> {
+    use goat2_contracts::ServerProviderSlashCommand as Command;
+    // Goal and feedback require native dispatch and are advertised only once that lands.
+    vec![Command {
+        name: "compact".into(),
+        description: Some("Summarize the conversation and reduce context usage".into()),
+        input: None,
+    }]
+}
 
 /// Probe the Codex this factory would start.
 pub async fn probe(options: &CodexEngineOptions) -> ProviderProbeResult {
@@ -975,7 +984,9 @@ fn from_snapshot(
         (Some(_), None) => (status, None),
     };
     ProviderProbeResult {
-        slash_commands: Vec::new(),
+        // Advertise only commands that have native execution paths in GOAT 2.
+        slash_commands: Some(codex_commands(false)),
+        skills: None,
         installed: true,
         version: snapshot.version,
         installed_version: None,
@@ -1814,7 +1825,8 @@ fn failed(
     message: String,
 ) -> ProviderProbeResult {
     ProviderProbeResult {
-        slash_commands: Vec::new(),
+        slash_commands: None,
+        skills: None,
         installed,
         version,
         installed_version: None,
@@ -1868,6 +1880,28 @@ pub use goat2_engine_api::rfc3339_ms as format_rfc3339_ms;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_advertises_only_implemented_commands() {
+        let normal = codex_commands(false);
+        assert_eq!(
+            serde_json::to_value(&normal).unwrap(),
+            json!([
+                {"name":"compact","description":"Summarize the conversation and reduce context usage"}
+            ])
+        );
+        assert_eq!(
+            normal.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            ["compact"]
+        );
+        assert_eq!(
+            codex_commands(true)
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>(),
+            ["compact"]
+        );
+    }
 
     #[test]
     fn time_round_trips() {

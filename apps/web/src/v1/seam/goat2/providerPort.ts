@@ -47,7 +47,8 @@ export interface Goat2ProviderProbe {
     readonly isDefault?: boolean;
     readonly capabilities: unknown;
   }>;
-  readonly slashCommands?: ReadonlyArray<{ readonly name: string; readonly description?: string; readonly input?: { readonly hint: string } }>;
+  readonly slashCommands?: ServerProviderType["slashCommands"];
+  readonly skills?: ServerProviderType["skills"];
   readonly checkedAt: string;
   readonly message?: string;
 }
@@ -62,6 +63,8 @@ export interface Goat2ProviderEntry {
   readonly badgeLabel?: string;
   readonly setup?: { readonly canAuthenticate: boolean; readonly canInstall: boolean; readonly documentationUrl?: string };
   readonly probe: Goat2ProviderProbe;
+  readonly workspaceSnapshots?: ServerProviderType["workspaceSnapshots"];
+  readonly catalogDigest?: string;
   /** Running sign-in / install flow (wire ServerProviderEntry.authFlow / .install); read by the port's watch streams. */
   readonly authFlow?: unknown;
   readonly install?: unknown;
@@ -123,7 +126,9 @@ export function toServerProvider(entry: Goat2ProviderEntry): ServerProviderType 
     ...(probe.cli ? { cli: probe.cli, cliCheckedAt: probe.checkedAt } : {}),
     models: probe.models,
     slashCommands: probe.slashCommands ?? [],
-    skills: [],
+    skills: probe.skills ?? [],
+    ...(entry.workspaceSnapshots !== undefined ? { workspaceSnapshots: entry.workspaceSnapshots } : {}),
+    ...(entry.catalogDigest !== undefined ? { catalogDigest: entry.catalogDigest } : {}),
   });
 }
 

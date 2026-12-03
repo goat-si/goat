@@ -728,7 +728,8 @@ pub fn check_antigravity_provider_with(
                   binary_path: Option<String>,
                   status: ServerProviderState,
                   message: String| ProviderProbeResult {
-        slash_commands: Vec::new(),
+        slash_commands: None,
+        skills: None,
         installed,
         version: None,
         installed_version: None,
@@ -802,11 +803,13 @@ pub fn check_antigravity_provider_with(
         }) => ProviderProbeResult {
             version: version.or(known_version),
             models,
-            slash_commands: factory
-                .flavor()
-                .antigravity_accounts()
-                .map(|accounts| accounts.commands(&factory.flavor().account_profile()))
-                .unwrap_or_default(),
+            slash_commands: Some(
+                factory
+                    .flavor()
+                    .antigravity_accounts()
+                    .map(|accounts| accounts.commands(&factory.flavor().account_profile()))
+                    .unwrap_or_default(),
+            ),
             auth: ServerProviderAuth {
                 auth_type: Some(method.clone()),
                 label: Some(label.into()),

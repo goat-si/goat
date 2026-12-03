@@ -5047,7 +5047,8 @@ mod tests {
 
     fn sample_probe() -> ProviderProbeResult {
         ProviderProbeResult {
-            slash_commands: Vec::new(),
+            slash_commands: None,
+            skills: None,
             installed: true,
             version: Some("1.0.0".to_owned()),
             installed_version: None,
@@ -5146,6 +5147,7 @@ mod tests {
         });
         host.start(&[]).await.unwrap();
         host.command(ClientFrame::RefreshProviders {
+            cwd: None,
             req_id: "init".to_owned(),
             client_request_id: "init-refresh".to_owned(),
             instance_id: None,

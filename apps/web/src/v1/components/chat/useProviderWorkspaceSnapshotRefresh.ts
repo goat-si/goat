@@ -10,6 +10,7 @@ import { Atom } from "effect/reactivity";
 import { serverEnvironment } from "../../state/server";
 
 const providerWorkspaceSnapshotRefresh = createProviderWorkspaceSnapshotRefreshAtomFamily({
+  retryWithoutCatalogDigest: true,
   providers: serverEnvironment.providersValueAtom,
   refreshProviders: serverEnvironment.refreshProviders,
 });
