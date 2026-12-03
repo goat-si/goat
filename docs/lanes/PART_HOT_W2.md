@@ -296,7 +296,7 @@ moves `ws::Tagged` / `ws::Sub` into peer, W2-boot rebases on it (check the ledge
 
 | Lane | Branch | Scope | New trait | Machine | Needs | Estimate |
 |---|---|---|---|---|---|---|
-| W2-memA | `goat2_hot_w2_mem_a` | the memory files 1c left in the facade for `PeerAccess` / `this_hello` / hello helpers (`memory/service.rs`, `memory/peer.rs`, `memory/links.rs`, and `memory/dream.rs`, which `MemoryService` builds, minus the leader oracle) -> goat2-host-memory; `HostDreamLeaderOracle` and its tests stay in the facade file (split file) | none | Linux cc | 1c memory, W2-boot | 2 h |
+| W2-memA | `goat2_hot_w2_mem_a` | the memory glue 1c left in the facade (landed `43762cd2ba1`: `memory/{service,dream,mcp,commands,context,recall,links,peer}.rs`, 19.1k lines, none names `Host`; they stayed for `ws::peer`, `remote_links`, `pen_links` and `control_plane`) -> goat2-host-memory, `dream.rs` minus the leader oracle; `HostDreamLeaderOracle` and its tests stay in the facade file (split file) | none | Linux cc | W2-boot (1c memory landed) | 2 h |
 | W2-mesh | `goat2_hot_w2_mesh` | mesh modules of §2, `PenPeerSearchClient` and `HostDreamLeaderOracle` -> goat2-host-mesh (L3); `phone_pairing.rs` waits for W2-ws; `pen_links_integration_tests.rs` (builds a Host) stays | none | Linux cc | W2-memA | 3 h |
 | W2-ports | `goat2_hot_w2_ports` | every "ports" row of §1.3 and §1.4, the shared MCP model, `api.rs`'s traits and args -> goat2-host-ports (L4); `redact_value` -> goat2-host-secrets; `resolve_existing_thread_cwd` -> goat2-host-worktree | none (whole traits move) | Linux cc, then a Mac `cargo check` | all of 1c, W2-boot, W2-engines, W2-catalog, W2-mesh | 5 h |
 | W2-ws | `goat2_hot_w2_ws` | `ws/` router, `phone_pairing.rs`, `files/ws.rs` and `search/ws.rs` glue, checkpoint serve glue -> goat2-host-ws (L5); host half of `ws/remote_panel/mod.rs` stays | none | Linux cc | W2-ports | 3 h |
@@ -304,7 +304,7 @@ moves `ws::Tagged` / `ws::Sub` into peer, W2-boot rebases on it (check the ledge
 | W2-cli | `goat2_hot_w2_cli` | `cli/` + `connect.rs` -> goat2-host-cli (L5) | none | Linux cc + Windows `cargo check` | W2-ports, W2-service | 2 h |
 | W2-core | `goat2_hot_w2_core` | everything left except `server.rs`, `pen_service.rs`, `pen_supervisor.rs`, `logging.rs`, `shell_environment.rs`, `main.rs`, `bin/` -> goat2-host-core (L5); facade `lib.rs` becomes the list of shims | none | Mac (full gate) + Linux post-merge + Windows check | W2-ws, W2-mcp, W2-cli | 4 h |
 
-Critical path: W2-0 -> W2-boot (3 h, during 1c) -> [1c memory] -> W2-memA (2 h) -> W2-mesh (3 h) -> W2-ports (5 h)
+Critical path: W2-0 -> W2-boot (3 h, during 1c) -> W2-memA (2 h; 1c memory has landed, so it can follow W2-boot at once) -> W2-mesh (3 h) -> W2-ports (5 h)
 -> W2-mcp (5 h) -> W2-core (4 h), about 19 h of lane time after 1c memory lands, plus merge trains. W2-ws and W2-cli run
 beside W2-mcp. If late, drop in this order: W2-device, W2-cli (neither blocks another lane).
 
@@ -469,11 +469,13 @@ crates/goat2-host/tests/mcp_part5_ops.rs:332 (path edits only, listed in the rep
 Gate extra: mcp/tests/registry_contract.rs unchanged and green. Review: light.
 ```
 
-**W2-memA** (Linux cc, after 1c memory and W2-boot)
+**W2-memA** (Linux cc, after W2-boot)
 
 ```text
-Scope: the memory files the 1c memory lane left in the facade because of PeerAccess, this_hello or read_hello
-(memory/service.rs, memory/peer.rs, memory/links.rs) -> goat2-host-memory, now that all three live in goat2-host-peer.
+Scope: the memory glue the 1c memory lane (43762cd2ba1) left in the facade: memory/service.rs, dream.rs, mcp.rs,
+commands.rs, context.rs, recall.rs, links.rs, peer.rs (19.1k lines; none names Host; they stayed for ws::peer,
+remote_links, pen_links and control_plane) -> goat2-host-memory, now that PeerAccess, this_hello and read_hello live
+in goat2-host-peer.
 memory/dream.rs goes too (MemoryService builds the dream engine, memory/service.rs:38-41) except HostDreamLeaderOracle
 and resolve_host_dream_leader (memory/dream.rs:500, :523) and their tests, which stay in the facade file of the same
 name (split file) for W2-mesh. Review: light.

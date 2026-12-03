@@ -57,7 +57,7 @@ flowchart BT
 | `goat2-host-assets` | 2 | assets + files + html_render (one cycle) | 19k | planned (1c, in flight) |
 | `goat2-host-engines` | 2 | engine (mod, sdk, claude, codex, fake), providers/settings, providers/usage_ledger. `providers/mod.rs` and `engine/acp.rs` (about 8k, `&Host`) stay in the facade until Wave 2 W2-engines | 16.2k | real (1b, `82ec6da6158`) |
 | `goat2-host-worktree` | 2 | worktree minus 5 glue files (restore, cleanup_run, wiring, remove_host, inventory), plus projects/goat_file | 18.1k | real (1b, `5c1e337eef4`) |
-| `goat2-host-memory` | 2 | memory + bot/notes (dream.rs stays in the facade) | - | planned (1c, in flight) |
+| `goat2-host-memory` | 2 | memory (access, bot_notes, extract, model_manager, receipts, watcher) + bot/notes; glue service, dream, mcp, commands, context, recall, links, peer stays in the facade until Wave 2 W2-memA | 11.5k | real (1c, `43762cd2ba1`) |
 | `goat2-host-search` | 2 | search | - | planned (1c, in flight) |
 | `goat2-host-gateway` | 2 | gateway primitives + mcp_servers | 8.2k | real (1b, `45c35aa65fb`) |
 | `goat2-host-cua` | 3 | cua minus desk.rs (-> screen) | 42k | planned (1c, in flight) |
