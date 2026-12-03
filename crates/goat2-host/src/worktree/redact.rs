@@ -626,13 +626,18 @@ pub fn redact_preview(text: &str) -> String {
 
 /// Best-effort preview: opaque values in arbitrary positions cannot be identified reliably.
 pub fn setup_command_preview(command: &str) -> String {
-    static SHELL_CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
-        re(
-            r"(?i)\b(?:[a-z_][a-z0-9_]*(?:password|passwd|pwd|secret|token|auth|api_?key)|password|passwd|pwd|secret|token|auth)=[ \t]*|\bredis-cli\s+-a\s+",
-        )
-    });
     // Shell removes escaped newlines before parsing, including in variable names and values.
     let joined = command.replace("\\\r\n", "").replace("\\\n", "");
+    redact_log_text(&shell_credential_mask(&joined))
+}
+
+fn shell_credential_mask(command: &str) -> String {
+    static SHELL_CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
+        re(
+            r"(?i)\b(?:[a-z_][a-z0-9_]*(?:password|passwd|pwd|secret|token|auth|api_?key)[a-z0-9_]*|password|passwd|pwd|secret|token|auth)=[ \t]*|\b(?:mysql|mariadb)\b[^\r\n;|&]*?(?:^|[ \t])-p[ \t]*|\bredis-cli\b[^\r\n;|&]*?(?:^|[ \t])-a[ \t]+",
+        )
+    });
+    let joined = command;
     let mut masked = String::new();
     let mut shown = 0;
     for found in SHELL_CREDENTIAL.find_iter(&joined) {
@@ -650,7 +655,7 @@ pub fn setup_command_preview(command: &str) -> String {
         shown = end;
     }
     masked.push_str(&joined[shown..]);
-    redact_log_text(&masked)
+    masked
 }
 
 /// What one line's redaction leaves for the next, so a log redacted line by line hides at least
@@ -666,6 +671,8 @@ pub struct LineState {
     pub open_keys: Vec<String>,
     /// Every later non-blank line is hidden.
     hidden: bool,
+    /// A shell continuation is hidden through its final physical line.
+    shell_continuation: bool,
 }
 
 impl LineState {
@@ -836,8 +843,9 @@ pub(crate) fn names_credential(text: &str) -> bool {
 /// Complete escape sequences and invisible characters are dropped first, so none can split a name
 /// or a value from the patterns; a line with an escape left over (incomplete or unknown) is
 /// hidden with the rest. A line naming a credential ([`CREDENTIAL_WORDS`] in [`detection_form`]) is
-/// hidden whole, with the rest, except git's own sign-in failures ([`sign_in_failure`]). A line
-/// too long to scan hides the rest. Scope: output a person or a tool printed by accident; text
+/// hidden whole, with the rest, except git's own sign-in failures ([`sign_in_failure`]) and
+/// recognized shell credential lines. Shell continuations are hidden through their final line.
+/// A line too long to scan hides the rest. Scope: output a person or a tool printed by accident; text
 /// shaped on purpose to slip past (look-alike letters, say) is not, since the setup script is the
 /// person's own code and runs with their access.
 pub fn redact_log_line(text: &str, state: &mut LineState) -> String {
@@ -861,6 +869,25 @@ pub fn redact_log_line(text: &str, state: &mut LineState) -> String {
         state.hidden = true;
         return MASK.to_string();
     }
+    if text.len() > MAX_SCANNED {
+        // The unscanned rest may open a key or a value that goes on over later lines.
+        state.hidden = true;
+        return MASK.to_string();
+    }
+    // An escaped newline can split a credential name, flag, or value. Hide the physical
+    // lines as a unit; the neutral marker survives a second redaction without hiding later output.
+    let continued = text.trim_end().ends_with('\\');
+    if state.shell_continuation
+        || (continued && (!names_credential(text) || setup_shell_credential_present(text)))
+    {
+        state.shell_continuation = continued;
+        return "[redacted shell continuation]".to_string();
+    }
+    // Shell credentials have an unambiguous end on this line. Mask the entire line so other
+    // unrecognized values beside them cannot leak, but allow subsequent ordinary output.
+    if setup_shell_credential_present(text) {
+        return "[redacted shell credential]".to_string();
+    }
     let form = detection_form(text);
     // Git's sign-in failures are shown rebuilt (fixed words and the URL origin) whatever their
     // URL held, whether or not they name a credential.
@@ -883,11 +910,18 @@ pub fn redact_log_line(text: &str, state: &mut LineState) -> String {
         state.hidden = true;
         return MASK.to_string();
     }
-    if text.len() > MAX_SCANNED {
-        // The unscanned rest may open a key or a value that goes on over later lines.
-        state.hidden = true;
-    }
     v1_pass(&reduce_urls(text), &mut state.open_keys)
+}
+
+fn setup_shell_credential_present(text: &str) -> bool {
+    static SHELL_OUTPUT: LazyLock<Regex> = LazyLock::new(|| {
+        re(
+            r"(?i)\b(?:mysql|mariadb)\b[^\r\n;|&]*[ \t]-p[ \t]*\S|\bredis-cli\b[^\r\n;|&]*[ \t]-a[ \t]+\S|\bAWS_SECRET_ACCESS_KEY=[^\s]+|(?:^|[/ :])_auth(?:token)?=[^\s]+",
+        )
+    });
+    static RECOGNIZED_NAMES: LazyLock<Regex> =
+        LazyLock::new(|| re(r"(?i)AWS_SECRET_ACCESS_KEY|_auth(?:token)?"));
+    SHELL_OUTPUT.is_match(text) && !names_credential(&RECOGNIZED_NAMES.replace_all(text, ""))
 }
 
 /// v1's passes over one text, in v1's order; `open_keys` carries PEM blocks across lines.

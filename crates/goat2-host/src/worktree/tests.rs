@@ -18,6 +18,51 @@ use super::redact::redact_log_text;
 use super::remove::remove_worktree;
 use super::setup_script::{ProjectScriptSpec, run_setup_script, setup_project_script};
 
+#[test]
+fn setup_shell_credentials_are_masked_in_preview_and_output() {
+    use super::redact::{LineState, redact_log_line, setup_command_preview};
+    let cases = [
+        (
+            "mysql -u root -psynthetic-inline-421 db",
+            "synthetic-inline-421",
+        ),
+        (
+            "redis-cli --user default -a synthetic-redis-421 ping",
+            "synthetic-redis-421",
+        ),
+        (
+            "AWS_SECRET_ACCESS_KEY=synthetic-aws-421 aws sts",
+            "synthetic-aws-421",
+        ),
+        (
+            "//registry.example/:_authToken=synthetic-npm-421 npm install",
+            "synthetic-npm-421",
+        ),
+        (
+            "mysql -u root -p\\\nsynthetic-split-421 db",
+            "synthetic-split-421",
+        ),
+    ];
+    for (command, canary) in cases {
+        let preview = setup_command_preview(command);
+        assert!(!preview.contains(canary));
+        assert!(preview.contains("***"));
+        let mut first = LineState::default();
+        let mut second = LineState::default();
+        let mut output = Vec::new();
+        let mut log = PreparationLog::new();
+        for line in command.lines().chain(["ordinary output follows"]) {
+            let once = redact_log_line(line, &mut first);
+            output.push(redact_log_line(&once, &mut second));
+            log.append(&once);
+        }
+        assert!(!output.join("\n").contains(canary));
+        assert_eq!(output.last().unwrap(), "ordinary output follows");
+        let persisted_log = log.render().unwrap();
+        assert!(!persisted_log.contains(canary));
+        assert!(persisted_log.contains("ordinary output follows"));
+    }
+}
 fn sh(cwd: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .args([
@@ -79,6 +124,92 @@ fn collect() -> (Arc<Mutex<PreparationLog>>, impl Fn(&str) + Send + Sync) {
         move |l: &str| log.lock().unwrap().append(l)
     };
     (log, sink)
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn cancelling_during_worktree_add_records_and_unlocks_checkout() {
+    use super::prepare::{PrepareExtras, PrepareProgress, PrepareRequest, prepare_cancellable};
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo(dir.path(), "cancel-fence");
+    let branch = "cancel-during-add-fence";
+    let ready = dir.path().join("hook-ready");
+    let gate = dir.path().join("hook-gate");
+    let hook = root.join(".git/hooks/post-checkout");
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\ntouch '{}'\nwhile [ ! -f '{}' ]; do sleep 0.05; done\n",
+            ready.display(), gate.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let request = PrepareRequest {
+        project_title: "cancel-fence".into(),
+        project_root: root.clone(),
+        strategy: serde_json::from_value(serde_json::json!({
+            "type": "worktree", "baseRef": "main", "branch": branch, "startFromOrigin": false
+        }))
+        .unwrap(),
+        default_dir: dir.path().join("worktrees"),
+        worktrees_directory: String::new(),
+        home: None,
+        shell: super::setup_script::default_shell(),
+        extras: PrepareExtras::default(),
+        resume: None,
+        planned_branch: None,
+    };
+    let events = Mutex::new(Vec::new());
+    let progress = |event| {
+        events.lock().unwrap().push(event);
+        Ok(())
+    };
+    let (cancel, receiver) = tokio::sync::watch::channel(false);
+    let git = Git::default();
+    let preparation = prepare_cancellable(&git, &request, &progress, receiver);
+    tokio::pin!(preparation);
+    let reached = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            tokio::select! {
+                result = &mut preparation => panic!("preparation finished before the fence: {result:?}"),
+                _ = tokio::time::sleep(std::time::Duration::from_millis(25)) => {
+                    if ready.exists() { break; }
+                }
+            }
+        }
+    })
+    .await;
+    cancel.send_replace(true);
+    std::fs::write(&gate, "").unwrap();
+    reached.expect("git never reached the creation fence");
+    let failure = tokio::time::timeout(std::time::Duration::from_secs(30), &mut preparation)
+        .await
+        .expect("cancelled preparation did not settle")
+        .unwrap_err();
+    assert!(failure.can_retry);
+    let checkout = *failure.created.expect("created checkout must be retained");
+    assert_eq!(checkout.branch, branch);
+    let events = events.lock().unwrap();
+    assert!(matches!(&events[0], PrepareProgress::Planned { branch: b } if b == branch));
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, PrepareProgress::Created(c) if c == &checkout))
+    );
+    drop(events);
+    assert!(Path::new(&checkout.path).join("README.md").exists());
+    let records = list_worktrees(&git, "t", &root).await.unwrap();
+    let record = records
+        .iter()
+        .find(|r| r.branch.as_deref() == Some(branch))
+        .unwrap();
+    assert!(
+        record.locked.is_none(),
+        "checkout must be unlocked after cancellation"
+    );
 }
 
 #[test]
@@ -6147,6 +6278,26 @@ mod worktree_safety_tests {
                 "PGPASS\\\nWORD=synthetic-split-5829 psql",
                 "synthetic-split-5829",
             ),
+            (
+                "mysql -u root -psynthetic-mysql-inline-5829 db",
+                "synthetic-mysql-inline-5829",
+            ),
+            (
+                "redis-cli --user default -a synthetic-redis-user-5829 ping",
+                "synthetic-redis-user-5829",
+            ),
+            (
+                "AWS_SECRET_ACCESS_KEY=synthetic-aws-5829 aws sts",
+                "synthetic-aws-5829",
+            ),
+            (
+                "//registry.example/:_authToken=synthetic-npm-5829 npm install",
+                "synthetic-npm-5829",
+            ),
+            (
+                "mysql -u root -p\\\nsynthetic-continuation-5829 db",
+                "synthetic-continuation-5829",
+            ),
         ];
         for (index, (command, canary)) in cases.iter().enumerate() {
             std::fs::write(
@@ -6166,14 +6317,10 @@ mod worktree_safety_tests {
             let preview = &failure.setup_script_approval.as_ref().unwrap().command;
             assert!(!preview.contains(canary));
             assert!(preview.contains("***"));
-            assert!(preview.contains(if index == 2 {
-                "redis-cli"
-            } else if index == 1 {
-                "mysql"
-            } else if index == 0 {
-                "redis-cli"
-            } else {
+            assert!(preview.contains(if index == 3 {
                 "psql"
+            } else {
+                command.split_whitespace().last().unwrap()
             }));
             let events = crate::worktree::wiring::prepared_events(&thread_id, None, Err(failure));
             let emitted = store.append(&thread_id, events).unwrap();

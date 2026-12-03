@@ -1447,6 +1447,25 @@ pub async fn run_setup_script_with_options(
     opts: &SetupScriptEnvOptions<'_>,
     on_line: Arc<dyn Fn(&str) + Send + Sync>,
 ) -> std::io::Result<SetupCompletion> {
+    run_setup_script_cancellable(shell, script, project_root, worktree, opts, on_line, None).await
+}
+
+#[cfg(unix)]
+pub async fn run_setup_script_cancellable(
+    shell: &Path,
+    script: &ProjectScriptSpec,
+    project_root: &Path,
+    worktree: &Path,
+    opts: &SetupScriptEnvOptions<'_>,
+    on_line: Arc<dyn Fn(&str) + Send + Sync>,
+    mut cancel: Option<tokio::sync::watch::Receiver<bool>>,
+) -> std::io::Result<SetupCompletion> {
+    if cancel.as_ref().is_some_and(|c| *c.borrow()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Interrupted,
+            "Setup stopped",
+        ));
+    }
     if let Some(scratch) = opts.scratch_dir {
         std::fs::create_dir_all(scratch)?;
     }
@@ -1488,7 +1507,21 @@ pub async fn run_setup_script_with_options(
         state.clone(),
         forward.clone(),
     )));
-    let status = child.wait().await?;
+    let status = tokio::select! {
+        status = child.wait() => status?,
+        _ = async {
+            match cancel.as_mut() {
+                Some(c) => {
+                    if !*c.borrow() { let _ = c.changed().await; }
+                }
+                None => std::future::pending().await,
+            }
+        } => {
+            guard.kill_now();
+            child.wait().await?;
+            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "Setup stopped"));
+        }
+    };
     guard.disarm();
     let drain = async {
         for r in &mut readers {
@@ -1539,6 +1572,19 @@ pub async fn run_setup_script_with_options(
         std::io::ErrorKind::Unsupported,
         "Setup scripts run on macOS and Linux for now; this host cannot run them yet.",
     ))
+}
+
+#[cfg(not(unix))]
+pub async fn run_setup_script_cancellable(
+    shell: &Path,
+    script: &ProjectScriptSpec,
+    project_root: &Path,
+    worktree: &Path,
+    opts: &SetupScriptEnvOptions<'_>,
+    on_line: Arc<dyn Fn(&str) + Send + Sync>,
+    _cancel: Option<tokio::sync::watch::Receiver<bool>>,
+) -> std::io::Result<SetupCompletion> {
+    run_setup_script_with_options(shell, script, project_root, worktree, opts, on_line).await
 }
 
 /// Ends logging for a run when dropped, under the state lock every logged line holds, so no line

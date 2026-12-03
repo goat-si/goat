@@ -30,7 +30,7 @@ use super::preflight::{PreflightError, WorktreeLaunch, check_worktree_base};
 use super::prep_log::PreparationLog;
 use super::setup_script::{
     ApprovedScriptDigests, SetupScriptApproval, SetupScriptEnvOptions,
-    resolve_setup_script_for_project, run_setup_script_with_options,
+    resolve_setup_script_for_project, run_setup_script_cancellable, run_setup_script_with_options,
     setup_script_digest_enforcement_env_enabled, verify_setup_script_digest_for_project,
 };
 
@@ -271,7 +271,55 @@ pub async fn prepare_with_approval(
     approval: &SetupScriptApproval,
     on_progress: OnProgress<'_>,
 ) -> Result<Prepared, PreparationFailure> {
-    Box::pin(prepare_with_approval_inner(git, req, approval, on_progress)).await
+    Box::pin(prepare_with_approval_inner(
+        git,
+        req,
+        approval,
+        on_progress,
+        None,
+    ))
+    .await
+}
+
+pub async fn prepare_cancellable(
+    git: &Git,
+    req: &PrepareRequest,
+    on_progress: OnProgress<'_>,
+    cancel: tokio::sync::watch::Receiver<bool>,
+) -> Result<Prepared, PreparationFailure> {
+    let result = Box::pin(prepare_with_approval_inner(
+        git,
+        req,
+        &SetupScriptApproval::FromDataDir,
+        on_progress,
+        Some(cancel.clone()),
+    ))
+    .await;
+    if *cancel.borrow() {
+        let created = match &result {
+            Ok(prepared) => prepared
+                .workspace
+                .worktree_path
+                .as_ref()
+                .zip(prepared.workspace.branch.as_ref())
+                .map(|(path, branch)| {
+                    Box::new(CreatedCheckout {
+                        path: path.clone(),
+                        branch: branch.clone(),
+                    })
+                }),
+            Err(failure) => failure.created.clone(),
+        };
+        return Err(PreparationFailure {
+            error: "Workspace preparation stopped.".into(),
+            can_retry: true,
+            reason: PreparationFailureReason::SetupScript,
+            log: None,
+            created,
+            setup_script_approval: None,
+        });
+    }
+    result
 }
 
 async fn prepare_with_approval_inner(
@@ -279,6 +327,7 @@ async fn prepare_with_approval_inner(
     req: &PrepareRequest,
     approval: &SetupScriptApproval,
     on_progress: OnProgress<'_>,
+    cancel: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> Result<Prepared, PreparationFailure> {
     let log = Log(Arc::new(Mutex::new(PreparationLog::new())));
     if req.extras.carry_snapshot.is_some()
@@ -443,7 +492,7 @@ async fn prepare_with_approval_inner(
                         resume.path
                     ));
                     let path = PathBuf::from(&resume.path);
-                    run_setup(&path, req, None, approval, &log)
+                    run_setup(&path, req, None, approval, &log, cancel.clone())
                         .await
                         .map_err(|mut f| {
                             f.created = Some(Box::new(resume.clone()));
@@ -586,6 +635,14 @@ async fn prepare_with_approval_inner(
                     format!("Could not record the new worktree before making it: {e}"),
                 )
             })?;
+            if cancel.as_ref().is_some_and(|c| *c.borrow()) {
+                return Err(fail(
+                    &log,
+                    PreparationFailureReason::Add,
+                    true,
+                    "Workspace preparation stopped.".into(),
+                ));
+            }
             let created = create_worktree(git, &input, &sink).await.map_err(|e| {
                 let (reason, can_retry) = git_reason(e.reason);
                 fail(&log, reason, can_retry, e.detail)
@@ -609,6 +666,16 @@ async fn prepare_with_approval_inner(
                 );
                 f.created = Some(Box::new(checkout));
                 return Err(f);
+            }
+            if cancel.as_ref().is_some_and(|c| *c.borrow()) {
+                let mut failure = fail(
+                    &log,
+                    PreparationFailureReason::SetupScript,
+                    true,
+                    "Workspace preparation stopped.".into(),
+                );
+                failure.created = Some(Box::new(checkout));
+                return Err(failure);
             }
             if let (Some(reference), Some(oid)) =
                 (&req.extras.carry_snapshot, &created.carry_snapshot_oid)
@@ -649,6 +716,7 @@ async fn prepare_with_approval_inner(
                 created.scratch.as_deref(),
                 approval,
                 &log,
+                cancel.clone(),
             )
             .await
             .map_err(|mut f| {
@@ -755,7 +823,16 @@ async fn run_setup(
     scratch: Option<&Path>,
     approval: &SetupScriptApproval,
     log: &Log,
+    cancel: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> Result<(), PreparationFailure> {
+    if cancel.as_ref().is_some_and(|c| *c.borrow()) {
+        return Err(fail(
+            log,
+            PreparationFailureReason::SetupScript,
+            true,
+            "Workspace preparation stopped.".into(),
+        ));
+    }
     if req.extras.skip_setup {
         return Ok(());
     }
@@ -900,13 +977,14 @@ async fn run_setup(
         scratch_dir: resolved_scratch.as_deref(),
         home: req.home.as_deref(),
     };
-    match run_setup_script_with_options(
+    match run_setup_script_cancellable(
         &req.shell,
         &script,
         &req.project_root,
         worktree,
         &env_opts,
         on_line,
+        cancel,
     )
     .await
     {

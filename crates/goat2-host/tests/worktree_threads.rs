@@ -886,6 +886,117 @@ fn workspace(t: &T, id: &ThreadId) -> goat2_contracts::ThreadWorkspace {
     t.host.store().card(id).unwrap().workspace.unwrap()
 }
 
+#[tokio::test]
+async fn stopped_preparation_settles_idle_and_retry_keeps_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let root = project(dir.path());
+    let ready = dir.path().join("ready");
+    let gate = dir.path().join("gate");
+    gated_setup(
+        &root,
+        &gate,
+        &format!(
+            "echo partial >> partial.txt; echo $$ > '{}.tmp'; mv '{}.tmp' '{}'; ",
+            ready.display(),
+            ready.display(),
+            ready.display()
+        ),
+        "true",
+    );
+    let t = open(&data).await;
+    let id = start(
+        &t,
+        "stopped-prep",
+        &root,
+        strategy(serde_json::json!({
+            "type": "worktree", "baseRef": "main", "startFromOrigin": false
+        })),
+    )
+    .await;
+    eventually("setup starts", 30, || ready.exists()).await;
+    let pid: i32 = std::fs::read_to_string(&ready)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let input = t.host.store().fold(&id).unwrap().queued_inputs[0]
+        .input_id
+        .clone();
+    let path = workspace(&t, &id).worktree_path.unwrap();
+    t.host
+        .command(ClientFrame::StopThread {
+            machine: None,
+            req_id: "stop".into(),
+            client_request_id: "stop".into(),
+            thread_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    eventually("stopped setup settles", 30, || {
+        preparation(&t, &id) == Some(WorktreePreparation::Failed)
+    })
+    .await;
+    assert!(!gate.exists());
+    assert!(
+        !std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    );
+    eventually("held input is idle", 5, || t.host.busy_threads() == 0).await;
+    let lifecycle = goat2_host::lifecycle::Lifecycle::new(
+        Arc::new(goat2_host::server::HostJsonSnapshots::new(
+            data.join("host.json"),
+            goat2_host::server::HostJson::default(),
+        )),
+        goat2_host::config::HostOwner::App,
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = goat2_host::lifecycle::router(t.host.clone(), lifecycle);
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let status: serde_json::Value = reqwest::Client::new()
+        .get(format!("http://{addr}/lifecycle"))
+        .bearer_auth("ui-token")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status["busyThreads"], 0);
+    server.abort();
+    assert_eq!(
+        t.host.store().fold(&id).unwrap().queued_inputs[0].input_id,
+        input
+    );
+    assert!(turns(&t, &id).is_empty());
+    std::fs::write(&gate, "").unwrap();
+    t.host
+        .command(ClientFrame::RetryThread {
+            skip_setup: None,
+            expected_run_id: None,
+            req_id: "retry".into(),
+            client_request_id: "retry".into(),
+            thread_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    eventually("original input starts", 30, || !turns(&t, &id).is_empty()).await;
+    assert_eq!(turns(&t, &id), vec![vec![input.to_string()]]);
+    assert_eq!(
+        workspace(&t, &id).worktree_path.as_deref(),
+        Some(path.as_str())
+    );
+    assert!(Path::new(&path).join("partial.txt").exists());
+    t.host.shutdown().await;
+}
+
 /// `git worktree list --porcelain` blocks: (path, locked).
 fn worktrees(root: &Path) -> Vec<(String, bool)> {
     git(root, &["worktree", "list", "--porcelain"])
@@ -1030,12 +1141,27 @@ async fn a_parent_stopping_a_child_while_its_worktree_is_prepared_keeps_the_chil
         "{:?}",
         serde_json::to_value(&stopped)
     );
-    std::fs::write(&gate, "").unwrap();
+    let cancelled = t
+        .host
+        .task_cancel(
+            &caller,
+            goat2_host::api::TaskCancelArgs {
+                task_id: child.clone(),
+                reason: None,
+                client_request_id: None,
+            },
+        )
+        .await;
+    let cancelled = serde_json::to_value(&cancelled).unwrap();
+    assert!(
+        cancelled["value"]["cancelled"].is_boolean(),
+        "{cancelled:?}"
+    );
     eventually("the preparation finishes", 60, || {
-        preparation(&t, &child) == Some(WorktreePreparation::Ready)
+        preparation(&t, &child) == Some(WorktreePreparation::Failed)
     })
     .await;
-    // The finished preparation does not start the stopped child; resuming its queue does.
+    // The stopped preparation does not start the child; retrying it does.
     for _ in 0..20 {
         tokio::task::yield_now().await;
     }
@@ -1044,15 +1170,18 @@ async fn a_parent_stopping_a_child_while_its_worktree_is_prepared_keeps_the_chil
         turns(&t, &child).is_empty(),
         "the stopped child did not start"
     );
+    std::fs::write(&gate, "").unwrap();
     t.host
-        .command(ClientFrame::ResumeQueue {
+        .command(ClientFrame::RetryThread {
+            skip_setup: None,
+            expected_run_id: None,
             req_id: "r-resume".into(),
             client_request_id: "resume".into(),
             thread_id: child.clone(),
         })
         .await
         .unwrap();
-    eventually("the child runs after resume", 30, || {
+    eventually("the child runs after retry", 30, || {
         !turns(&t, &child).is_empty()
     })
     .await;

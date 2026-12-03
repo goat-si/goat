@@ -678,10 +678,14 @@ pub enum Msg {
     Tick,
     /// The workspace preparation task finished (P5-W).
     Prepared(
+        u64,
         Result<crate::worktree::prepare::Prepared, crate::worktree::prepare::PreparationFailure>,
     ),
     /// The running preparation made its worktree (before the setup script): record it.
-    PreparationCreated(crate::worktree::prepare::CreatedCheckout),
+    PreparationCreated(u64, crate::worktree::prepare::CreatedCheckout),
+    #[cfg(test)]
+    #[allow(private_interfaces)]
+    InspectPreparation(Box<dyn FnOnce(&mut Actor) + Send>),
     /// `retry_thread`: prepare a failed workspace again, without a new message.
     RetryPreparation(bool, Option<RunId>, Reply<()>),
     IdleCheck(u64),
@@ -727,8 +731,10 @@ impl std::fmt::Debug for Msg {
             Msg::Started { .. } => "started",
             Msg::Engine { .. } => "engine",
             Msg::Tick => "tick",
-            Msg::Prepared(_) => "prepared",
-            Msg::PreparationCreated(_) => "preparation_created",
+            Msg::Prepared(..) => "prepared",
+            Msg::PreparationCreated(..) => "preparation_created",
+            #[cfg(test)]
+            Msg::InspectPreparation(_) => "inspect_preparation",
             Msg::RetryPreparation(_, _, _) => "retry_preparation",
             Msg::IdleCheck(_) => "idle_check",
             Msg::RestartIfStale(_) => "restart_if_stale",
@@ -1094,6 +1100,8 @@ struct Actor {
     parent: Option<ThreadId>,
     /// A workspace preparation task is running (P5-W).
     preparing: bool,
+    preparation_gen: u64,
+    preparation_cancel: Option<tokio::sync::watch::Sender<bool>>,
     phase: Phase,
     session: Option<Session>,
     /// The task waiting for this thread's run slot; aborting it withdraws the request.
@@ -1223,6 +1231,8 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         id: card.id.clone(),
         parent,
         preparing: false,
+        preparation_gen: 0,
+        preparation_cancel: None,
         phase: Phase::Idle,
         session: None,
         permit_wait: None,
@@ -1768,7 +1778,9 @@ impl Actor {
     fn sync_runtime(&self) {
         let busy = !matches!(self.phase, Phase::Idle)
             || self.preparing
-            || (!self.preparation_failed() && !self.pending().is_empty());
+            || ((!self.held || self.start_only.is_some())
+                && !self.preparation_failed()
+                && !self.pending().is_empty());
         let running = self.active_run_id();
         let stopping = matches!(&self.phase, Phase::Running(run) if run.stopping);
         let run_slot = match &self.phase {
@@ -2187,8 +2199,15 @@ impl Actor {
                     self.stop_session("settled").await;
                 }
             }
-            Msg::Prepared(result) => self.on_prepared(result),
-            Msg::PreparationCreated(created) => self.on_preparation_created(&created),
+            Msg::Prepared(generation, result) if generation == self.preparation_gen => {
+                self.on_prepared(result)
+            }
+            Msg::PreparationCreated(generation, created) if generation == self.preparation_gen => {
+                self.on_preparation_created(&created)
+            }
+            Msg::Prepared(..) | Msg::PreparationCreated(..) => {}
+            #[cfg(test)]
+            Msg::InspectPreparation(f) => f(self),
             Msg::RetryPreparation(skip_setup, expected_run_id, reply) => {
                 let result = self.retry_preparation(skip_setup, expected_run_id);
                 let _ = reply.send(result);
@@ -3416,11 +3435,32 @@ impl Actor {
 
     fn on_prepared(
         &mut self,
-        result: Result<
+        mut result: Result<
             crate::worktree::prepare::Prepared,
             crate::worktree::prepare::PreparationFailure,
         >,
     ) {
+        if self.preparation_cancel.take().is_some_and(|c| *c.borrow()) && result.is_ok() {
+            let workspace = &result.as_ref().unwrap().workspace;
+            let created = workspace
+                .worktree_path
+                .as_ref()
+                .zip(workspace.branch.as_ref())
+                .map(|(path, branch)| {
+                    Box::new(crate::worktree::prepare::CreatedCheckout {
+                        path: path.clone(),
+                        branch: branch.clone(),
+                    })
+                });
+            result = Err(crate::worktree::prepare::PreparationFailure {
+                error: "Workspace preparation stopped.".into(),
+                can_retry: true,
+                reason: goat2_contracts::PreparationFailureReason::SetupScript,
+                log: None,
+                created,
+                setup_script_approval: None,
+            });
+        }
         self.preparing = false;
         self.host
             .inner
@@ -3526,6 +3566,10 @@ impl Actor {
             return;
         }
         self.preparing = true;
+        self.preparation_gen += 1;
+        let generation = self.preparation_gen;
+        let (cancel, cancel_rx) = tokio::sync::watch::channel(false);
+        self.preparation_cancel = Some(cancel);
         let activity = self.host.inner.sched.preparation_activity();
         let tx = self.tx.clone();
         let id = self.id.clone();
@@ -3560,20 +3604,21 @@ impl Actor {
                         if let crate::worktree::prepare::PrepareProgress::Created(created) =
                             progress
                         {
-                            let _ = created_tx.send(Msg::PreparationCreated(created));
+                            let _ = created_tx.send(Msg::PreparationCreated(generation, created));
                         }
                         Ok(())
                     };
-                    crate::worktree::prepare::prepare_with(
+                    crate::worktree::prepare::prepare_cancellable(
                         &crate::worktree::git::Git::default(),
                         &request,
                         &on_progress,
+                        cancel_rx,
                     )
                     .await
                 }
                 Err(failure) => Err(failure),
             };
-            let _ = tx.send(Msg::Prepared(result));
+            let _ = tx.send(Msg::Prepared(generation, result));
         });
         registry.insert(self.id.clone(), task);
     }
@@ -3730,7 +3775,17 @@ impl Actor {
             .entry(self.id.clone())
             .or_default()
             .skip_setup = skip_setup;
-        self.append(vec![crate::worktree::wiring::workspace_changed(workspace)]);
+        if self
+            .append(vec![crate::worktree::wiring::workspace_changed(workspace)])
+            .is_none()
+        {
+            return Err(Refusal::new(
+                Reason::Internal,
+                "Could not record the workspace retry.",
+            ));
+        }
+        // Retry is an explicit request to continue the same queued input, including after Stop.
+        self.set_held(false);
         self.maybe_start();
         Ok(())
     }
@@ -7230,11 +7285,13 @@ impl Actor {
             self.host.runtime_update(&self.id, |rt| rt.stopping = true);
         }
         match &mut self.phase {
-            // Preparing a workspace is work that has not started yet either (v1 ChildNeedsStop
-            // counts preparing): hold, so the input waits once the preparation ends instead of
-            // starting; the preparation itself finishes and records its outcome.
+            // Hold the input and cancel cooperatively, allowing checkout creation to finish its
+            // durable record and lock release before the attempt settles.
             Phase::Idle if self.preparing => {
                 self.set_held(true);
+                if let Some(cancel) = &self.preparation_cancel {
+                    cancel.send_replace(true);
+                }
                 None
             }
             Phase::Idle => None,
@@ -7296,6 +7353,9 @@ impl Actor {
         match &mut self.phase {
             Phase::Idle if self.preparing => {
                 self.set_held(true);
+                if let Some(cancel) = &self.preparation_cancel {
+                    cancel.send_replace(true);
+                }
                 CancelTaskOutcome {
                     cancelled: true,
                     status: "cancelled_before_start",
@@ -8504,6 +8564,192 @@ fn resend_blocked_in(fold: &goat2_contracts::Fold) -> bool {
             .open_requests
             .iter()
             .any(|r| r.kind == RequestKind::Resend)
+}
+
+#[cfg(test)]
+mod preparation_generation_tests {
+    use super::*;
+    use crate::core::HostOptions;
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use crate::store::{LaneAStore, ThreadStore};
+    use crate::worktree::prepare::{CreatedCheckout, PreparationFailure, Prepared};
+    use goat2_contracts::{
+        PreparationFailureReason, ThreadCreated, ThreadKind, WorktreePreparation,
+    };
+    use std::sync::Arc;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn cancelled_attempt_cannot_overwrite_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let store = Arc::new(store);
+        let id = ThreadId::new("preparation-generation");
+        let fixture: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        ))
+        .unwrap();
+        store
+            .create(
+                &id,
+                ThreadCreated {
+                    kind: ThreadKind::User,
+                    title: "preparation".into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine: fixture.engine,
+                    follow_up_mode: FollowUpMode::Followup,
+                },
+            )
+            .unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+            store.clone(),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        let actor = host.actor(&id).unwrap();
+        let strategy = serde_json::from_value(serde_json::json!({
+            "type": "worktree", "baseRef": "main"
+        }))
+        .unwrap();
+        let workspace = crate::worktree::prepare::initial_workspace(dir.path(), &strategy);
+        let (setup_tx, setup_rx) = oneshot::channel();
+        actor
+            .send(Msg::InspectPreparation(Box::new(move |actor| {
+                actor
+                    .append(vec![crate::worktree::wiring::workspace_changed(workspace)])
+                    .unwrap();
+                actor.preparing = true;
+                actor.preparation_gen = 1;
+                actor.preparation_cancel = Some(tokio::sync::watch::channel(false).0);
+                setup_tx.send(()).unwrap();
+            })))
+            .unwrap();
+        setup_rx.await.unwrap();
+        let (stop_tx, stop_rx) = oneshot::channel();
+        actor
+            .send(Msg::Stop {
+                hold: true,
+                reply: Some(stop_tx),
+            })
+            .unwrap();
+        stop_rx.await.unwrap().unwrap();
+        actor
+            .send(Msg::Prepared(
+                1,
+                Err(PreparationFailure {
+                    error: "stopped".into(),
+                    can_retry: true,
+                    reason: PreparationFailureReason::SetupScript,
+                    log: None,
+                    created: None,
+                    setup_script_approval: None,
+                }),
+            ))
+            .unwrap();
+        let (retry_tx, retry_rx) = oneshot::channel();
+        actor
+            .send(Msg::RetryPreparation(false, None, retry_tx))
+            .unwrap();
+        // Start the retry if no queued input caused maybe_start to do so. The spawned work
+        // cannot run until this mailbox yields on the current-thread runtime.
+        actor
+            .send(Msg::InspectPreparation(Box::new(|actor| {
+                assert!(actor.preparation_blocks());
+                assert_eq!(actor.preparation_gen, 2);
+            })))
+            .unwrap();
+        let current = CreatedCheckout {
+            path: "/new/checkout".into(),
+            branch: "new-branch".into(),
+        };
+        actor
+            .send(Msg::PreparationCreated(2, current.clone()))
+            .unwrap();
+        let stale = CreatedCheckout {
+            path: "/old/checkout".into(),
+            branch: "old-branch".into(),
+        };
+        actor
+            .send(Msg::PreparationCreated(1, stale.clone()))
+            .unwrap();
+        let (created_tx, created_rx) = oneshot::channel();
+        actor
+            .send(Msg::InspectPreparation(Box::new(move |actor| {
+                let workspace = actor
+                    .host
+                    .inner
+                    .store
+                    .card(&actor.id)
+                    .unwrap()
+                    .workspace
+                    .unwrap();
+                created_tx.send(workspace).unwrap();
+            })))
+            .unwrap();
+        let mut old_workspace = crate::worktree::prepare::initial_workspace(dir.path(), &strategy);
+        old_workspace.preparation = Some(WorktreePreparation::Ready);
+        old_workspace.worktree_path = Some(stale.path);
+        old_workspace.branch = Some(stale.branch);
+        actor
+            .send(Msg::Prepared(
+                1,
+                Ok(Prepared {
+                    workspace: old_workspace,
+                }),
+            ))
+            .unwrap();
+        let (done_tx, done_rx) = oneshot::channel();
+        actor
+            .send(Msg::InspectPreparation(Box::new(move |actor| {
+                let workspace = actor
+                    .host
+                    .inner
+                    .store
+                    .card(&actor.id)
+                    .unwrap()
+                    .workspace
+                    .unwrap();
+                done_tx
+                    .send((
+                        workspace,
+                        actor.preparing,
+                        actor.preparation_cancel.is_some(),
+                        actor
+                            .host
+                            .inner
+                            .preparations
+                            .lock()
+                            .unwrap()
+                            .contains_key(&actor.id),
+                    ))
+                    .unwrap();
+            })))
+            .unwrap();
+        retry_rx.await.unwrap().unwrap();
+        let created = created_rx.await.unwrap();
+        assert_eq!(created.preparation, Some(WorktreePreparation::Preparing));
+        assert_eq!(
+            created.worktree_path.as_deref(),
+            Some(current.path.as_str())
+        );
+        assert_eq!(created.branch.as_deref(), Some(current.branch.as_str()));
+        let (after_stale, preparing, cancellation, registered) = done_rx.await.unwrap();
+        assert_eq!(after_stale, created);
+        assert!(preparing && cancellation && registered);
+        host.shutdown().await;
+    }
 }
 
 #[cfg(test)]
