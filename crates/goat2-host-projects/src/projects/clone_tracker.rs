@@ -548,7 +548,7 @@ impl ProjectCloneTracker {
         ProjectCloneActionResult { applied }
     }
     #[cfg(test)]
-    pub(crate) fn is_cancel_requested(&self, id: &str) -> bool {
+    pub fn is_cancel_requested(&self, id: &str) -> bool {
         let s = self.state.lock().unwrap_or_else(|p| p.into_inner());
         s.entries
             .iter()

@@ -34,11 +34,11 @@ use std::ffi::{OsStr, OsString};
 use std::os::fd::{AsRawFd, OwnedFd};
 
 /// Prefix for private sibling staging directories created inside the destination's parent folder.
-pub(crate) const CLONE_STAGING_PREFIX: &str = ".goat-clone-staging-";
+pub const CLONE_STAGING_PREFIX: &str = ".goat-clone-staging-";
 
 /// Combine an error message with a leftover-path notice so the redacted leftover notice is never
 /// pushed past `max_chars` by long Git stderr.
-pub(crate) fn format_error_with_leftover(base: &str, leftover: &str, max_chars: usize) -> String {
+pub fn format_error_with_leftover(base: &str, leftover: &str, max_chars: usize) -> String {
     let base = redact_url_credentials(base.trim());
     let leftover = redact_url_credentials(leftover.trim());
     if leftover.is_empty() {
@@ -74,7 +74,7 @@ fn clamp_chars(text: &str, max_chars: usize) -> String {
 }
 
 /// Clamp a leftover-path notice while preserving the identifying path tail within `max_chars`.
-pub(crate) fn clamp_leftover_notice(notice: &str, max_chars: usize) -> String {
+pub fn clamp_leftover_notice(notice: &str, max_chars: usize) -> String {
     let notice = redact_url_credentials(notice.trim());
     let total = notice.chars().count();
     if total <= max_chars {
@@ -96,7 +96,7 @@ pub(crate) fn clamp_leftover_notice(notice: &str, max_chars: usize) -> String {
 /// Clamp a leftover-path notice by UTF-8 **bytes** (not Unicode scalar count) while preserving
 /// the identifying path tail, so multibyte paths survive byte-capped MCP compaction
 /// (`outbound::preserved_error`, 256 bytes).
-pub(crate) fn clamp_leftover_notice_bytes(notice: &str, max_bytes: usize) -> String {
+pub fn clamp_leftover_notice_bytes(notice: &str, max_bytes: usize) -> String {
     let notice = redact_url_credentials(notice.trim());
     if notice.len() <= max_bytes {
         return notice;
@@ -119,7 +119,7 @@ pub(crate) fn clamp_leftover_notice_bytes(notice: &str, max_bytes: usize) -> Str
 
 /// Pinned handle owning a clone's private sibling staging directory until it is either atomically
 /// published into the destination or discarded on failure/abort.
-pub(crate) struct StagedCloneHandle {
+pub struct StagedCloneHandle {
     #[cfg(unix)]
     root_fd: OwnedFd,
     #[cfg(unix)]
@@ -149,7 +149,7 @@ pub(crate) struct StagedCloneHandle {
 }
 
 #[cfg(unix)]
-pub(crate) struct UnixStagedCloneInit {
+pub struct UnixStagedCloneInit {
     pub root_fd: OwnedFd,
     pub root_id: FolderId,
     pub parent_fd: OwnedFd,
@@ -166,7 +166,7 @@ pub(crate) struct UnixStagedCloneInit {
 
 impl StagedCloneHandle {
     #[cfg(unix)]
-    pub(crate) fn new_unix(init: UnixStagedCloneInit) -> Self {
+    pub fn new_unix(init: UnixStagedCloneInit) -> Self {
         Self {
             root_fd: init.root_fd,
             root_id: init.root_id,
@@ -185,7 +185,7 @@ impl StagedCloneHandle {
     }
 
     #[cfg(not(unix))]
-    pub(crate) fn new_fallback(
+    pub fn new_fallback(
         fallback: super::clone_fallback::FallbackStagedClone,
         dest_display_path: PathBuf,
     ) -> Self {
@@ -196,16 +196,16 @@ impl StagedCloneHandle {
         }
     }
 
-    pub(crate) fn is_published(&self) -> bool {
+    pub fn is_published(&self) -> bool {
         self.published
     }
 
-    pub(crate) fn dest_display_path(&self) -> &Path {
+    pub fn dest_display_path(&self) -> &Path {
         &self.dest_display_path
     }
 
     #[cfg(all(test, unix))]
-    pub(crate) fn staging_path_for_test(&self) -> PathBuf {
+    pub fn staging_path_for_test(&self) -> PathBuf {
         real_path_of_fd(&self.staging_fd).unwrap_or_else(|_| {
             self.dest_display_path
                 .parent()
@@ -216,7 +216,7 @@ impl StagedCloneHandle {
 
     /// Best-effort rollback of the empty staging directory we just created (e.g., if a concurrent
     /// claim collision is detected right after opening). Never touches `destination`.
-    pub(crate) fn remove_empty_staging(mut self) {
+    pub fn remove_empty_staging(mut self) {
         if self.published {
             return;
         }
@@ -238,10 +238,7 @@ impl StagedCloneHandle {
     /// Verify the staging handle and resolve the exact current canonical destination path that
     /// publication will target (used by `Projects::create_with_publish` to check conflicts at the
     /// live path BEFORE publishing).
-    pub(crate) fn verify_publish_path(
-        &self,
-        policy: &ClonePathPolicy,
-    ) -> Result<PathBuf, CloneError> {
+    pub fn verify_publish_path(&self, policy: &ClonePathPolicy) -> Result<PathBuf, CloneError> {
         if self.published {
             return Ok(self.dest_display_path.clone());
         }
@@ -259,14 +256,14 @@ impl StagedCloneHandle {
     /// destination path without overwriting any concurrently created file, symlink, or non-empty
     /// directory. On failure, `self.published` remains `false` so the caller discards only the
     /// private staging directory while leaving the destination completely untouched.
-    pub(crate) fn publish(&mut self, policy: &ClonePathPolicy) -> Result<PathBuf, CloneError> {
+    pub fn publish(&mut self, policy: &ClonePathPolicy) -> Result<PathBuf, CloneError> {
         self.publish_at(policy, None)
     }
 
     /// Atomically publish, additionally requiring the live destination path to match
     /// `expected_publish_path` when supplied (closing parent-rename races between project conflict
     /// planning and publication).
-    pub(crate) fn publish_at(
+    pub fn publish_at(
         &mut self,
         policy: &ClonePathPolicy,
         expected_publish_path: Option<&Path>,
@@ -291,7 +288,7 @@ impl StagedCloneHandle {
 
     /// Discard ONLY our private staging directory strictly through pinned handles.
     /// Never modifies or deletes any file in the user-visible destination folder.
-    pub(crate) fn discard(self, policy: &ClonePathPolicy) -> Result<(), CloneError> {
+    pub fn discard(self, policy: &ClonePathPolicy) -> Result<(), CloneError> {
         if self.published {
             return Ok(());
         }

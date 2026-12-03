@@ -18,7 +18,7 @@ use super::clone_policy::{
     check_hard_denylist, path_is_strictly_within, validate_clone_path_with_policy_struct,
 };
 
-pub(crate) struct FallbackStagedClone {
+pub struct FallbackStagedClone {
     matched_root: PathBuf,
     parent_path: PathBuf,
     leaf_name: OsString,
@@ -33,7 +33,7 @@ pub(crate) struct FallbackStagedClone {
 }
 
 impl FallbackStagedClone {
-    pub(crate) fn remove_empty_staging(mut self) {
+    pub fn remove_empty_staging(mut self) {
         #[cfg(windows)]
         let _ = self.work_lock.take();
         let _ = std::fs::remove_dir(&self.staging_work);
@@ -81,10 +81,7 @@ impl FallbackStagedClone {
         Ok(canon_staging)
     }
 
-    pub(crate) fn verify_publish_path(
-        &self,
-        policy: &ClonePathPolicy,
-    ) -> Result<PathBuf, CloneError> {
+    pub fn verify_publish_path(&self, policy: &ClonePathPolicy) -> Result<PathBuf, CloneError> {
         self.verify_owned(policy)?;
         let raw_dest = self.parent_path.join(&self.leaf_name);
         let raw_str = raw_dest
@@ -93,7 +90,7 @@ impl FallbackStagedClone {
         validate_clone_path_with_policy_struct(raw_str, policy)
     }
 
-    pub(crate) fn publish(
+    pub fn publish(
         &mut self,
         policy: &ClonePathPolicy,
         expected_publish_path: Option<&Path>,
@@ -273,7 +270,7 @@ impl FallbackStagedClone {
         Ok(post_canon)
     }
 
-    pub(crate) fn discard(
+    pub fn discard(
         mut self,
         policy: &ClonePathPolicy,
         dest_display_path: &Path,

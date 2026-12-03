@@ -155,8 +155,8 @@ pub struct CloneError {
 }
 
 #[cfg(test)]
-pub(crate) use super::clone_policy::validate_ws_clone_destination_with_policy;
-pub(crate) use super::clone_policy::{
+pub use super::clone_policy::validate_ws_clone_destination_with_policy;
+pub use super::clone_policy::{
     CASE_INSENSITIVE_PATHS, path_components_equal, validate_clone_path_with_policy_struct,
 };
 pub use super::clone_policy::{
@@ -167,7 +167,7 @@ pub use super::clone_policy::{
 
 impl CloneError {
     /// A refusal before any effect.
-    pub(crate) fn new(detail: impl Into<String>) -> Self {
+    pub fn new(detail: impl Into<String>) -> Self {
         Self {
             detail: detail.into(),
             reason: ProjectCloneFailureReason::CloneFailed,
@@ -178,24 +178,24 @@ impl CloneError {
     }
 
     /// A failure after the first effect.
-    pub(crate) fn unknown(detail: impl Into<String>) -> Self {
+    pub fn unknown(detail: impl Into<String>) -> Self {
         Self {
             effect: CloneEffect::Unknown,
             ..Self::new(detail)
         }
     }
 
-    pub(crate) fn with_reason(mut self, reason: ProjectCloneFailureReason) -> Self {
+    pub fn with_reason(mut self, reason: ProjectCloneFailureReason) -> Self {
         self.reason = reason;
         self
     }
 
-    pub(crate) fn with_effect(mut self, effect: CloneEffect) -> Self {
+    pub fn with_effect(mut self, effect: CloneEffect) -> Self {
         self.effect = effect;
         self
     }
 
-    pub(crate) fn with_leftover_notice(mut self, notice: impl Into<String>) -> Self {
+    pub fn with_leftover_notice(mut self, notice: impl Into<String>) -> Self {
         self.leftover_notice = Some(notice.into());
         self
     }
@@ -464,7 +464,7 @@ fn normalize_destination(raw: &str, home: Option<&Path>) -> Result<PathBuf, Clon
 
 /// v1 prepareDestination (SourceControlRepositoryService.ts:260-298), read-only part: an existing destination must
 /// be an empty folder. `true` when the destination already exists.
-pub(crate) fn check_destination(destination: &Path) -> Result<bool, CloneError> {
+pub fn check_destination(destination: &Path) -> Result<bool, CloneError> {
     match std::fs::read_dir(destination) {
         Ok(mut entries) => {
             if entries.next().is_some() {
@@ -489,7 +489,7 @@ pub(crate) fn check_destination(destination: &Path) -> Result<bool, CloneError> 
 }
 
 /// A destination's folder identity (device and inode) once its clone runs.
-pub(crate) type FolderId = (u64, u64);
+pub type FolderId = (u64, u64);
 
 /// One held destination.
 struct ClaimEntry {
@@ -549,7 +549,7 @@ fn in_progress(destination: &Path) -> CloneError {
 }
 
 /// A held claim; dropping it frees the destination.
-pub(crate) struct Claim(u64);
+pub struct Claim(u64);
 
 impl Drop for Claim {
     fn drop(&mut self) {
@@ -620,7 +620,7 @@ const GROUP_EXIT_WARN: Duration = Duration::from_secs(30);
 /// The destination folder as opened under the claims lock. git is started inside this very folder (Unix: `fchdir` to
 /// the handle before exec) and clones into `.`, so no rename above it, before or after the spawn, can point git at
 /// another folder than the one whose identity the claim pinned.
-pub(crate) struct PinnedFolder {
+pub struct PinnedFolder {
     #[cfg(not(unix))]
     path: PathBuf,
     #[cfg(unix)]
@@ -630,7 +630,7 @@ pub(crate) struct PinnedFolder {
 impl PinnedFolder {
     /// Wrap an already-opened and verified directory descriptor (from `open_pinned_destination`).
     #[cfg(unix)]
-    pub(crate) fn from_owned_fd(fd: std::os::fd::OwnedFd) -> Self {
+    pub fn from_owned_fd(fd: std::os::fd::OwnedFd) -> Self {
         Self {
             handle: std::fs::File::from(fd),
         }
@@ -638,7 +638,7 @@ impl PinnedFolder {
 
     /// Open the folder without following a final symlink (`O_NOFOLLOW | O_DIRECTORY`) and read its
     /// identity from the handle itself.
-    pub(crate) fn open(path: &Path) -> std::io::Result<(Self, Option<FolderId>)> {
+    pub fn open(path: &Path) -> std::io::Result<(Self, Option<FolderId>)> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -1124,7 +1124,7 @@ pub async fn execute_admitted_clone(
 }
 
 /// Completed staged clone awaiting atomic publish into its destination (MCP path).
-pub(crate) struct StagedCloneResult {
+pub struct StagedCloneResult {
     pub result: ProjectCloneResult,
     pub staged: Option<super::clone_cleanup::StagedCloneHandle>,
     pub claim: std::sync::Arc<Claim>,
@@ -1134,7 +1134,7 @@ pub(crate) struct StagedCloneResult {
 /// returning the pinned staging handle and claim so MCP callers can run post-clone checks (run
 /// liveness fence, title validation, idempotency key, project conflict pre-check) BEFORE the
 /// clone ever touches the user-visible destination.
-pub(crate) async fn execute_admitted_clone_staged(
+pub async fn execute_admitted_clone_staged(
     permit: ClonePermit,
     options: CloneOptions,
 ) -> Result<
@@ -1201,7 +1201,7 @@ pub async fn execute_admitted_clone_with_cancel(
         .map_err(|error| (error, created))
 }
 
-pub(crate) async fn execute_ws_clone_with_cleanup(
+pub async fn execute_ws_clone_with_cleanup(
     mut permit: ClonePermit,
     options: CloneOptions,
     cancel: tokio::sync::watch::Receiver<bool>,
