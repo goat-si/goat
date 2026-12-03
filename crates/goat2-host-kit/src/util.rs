@@ -91,7 +91,7 @@ pub fn make_log_room(
 /// Keep at most `max` UTF-16 units at the end of `text`, cutting between characters (a
 /// surrogate pair is never split: if the cut falls inside one, the whole pair goes). `units` is
 /// `text`'s length in UTF-16 units. Returns the units dropped from the front.
-pub(crate) fn keep_utf16_tail(text: &mut String, units: u64, max: u64) -> u64 {
+pub fn keep_utf16_tail(text: &mut String, units: u64, max: u64) -> u64 {
     let (cut, dropped) = utf16_tail(text, units, max);
     text.drain(..cut);
     dropped
@@ -99,7 +99,7 @@ pub(crate) fn keep_utf16_tail(text: &mut String, units: u64, max: u64) -> u64 {
 
 /// Where the last `max` UTF-16 units of `text` (`units` long) begin: the byte index and the units
 /// before it, cut between characters as [keep_utf16_tail] does.
-pub(crate) fn utf16_tail(text: &str, units: u64, max: u64) -> (usize, u64) {
+pub fn utf16_tail(text: &str, units: u64, max: u64) -> (usize, u64) {
     if units <= max {
         return (0, 0);
     }
@@ -117,7 +117,7 @@ pub(crate) fn utf16_tail(text: &str, units: u64, max: u64) -> (usize, u64) {
 /// A `command_output` tail may grow this far past its limit before it is cut back, so a stream
 /// past the limit is not cut (and moved) on every small append; what is sent is always sliced to
 /// the limit.
-pub(crate) fn command_tail_slack() -> u64 {
+pub fn command_tail_slack() -> u64 {
     goat2_contracts::limits::COMMAND_OUTPUT_TAIL_UTF16 as u64 / 4
 }
 

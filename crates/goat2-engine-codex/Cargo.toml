@@ -28,3 +28,8 @@ tokio = { workspace = true, features = ["test-util"] }
 [[bin]]
 name = "goat2-fake-codex"
 path = "src/bin/fake_codex.rs"
+
+# Layer 0: the crates under the goat2-host split (docs/structure/41_host_crates.md, scripts/check-layers.py).
+[package.metadata.goat2]
+layer = 0
+same_layer_deps = ["goat2-contracts", "goat2-engine-api", "goat2-secret-redaction"]

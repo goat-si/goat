@@ -29,6 +29,9 @@ export const RATCHET_IDS = [
   "unscoped-css-has",
   "suppression-without-reason",
   "raw-engine-cwd-reads",
+  "goat2-host-src-lines",
+  "crates-without-layer",
+  "crate-layer-violations",
 ] as const;
 
 export type RatchetId = (typeof RATCHET_IDS)[number];
@@ -38,6 +41,8 @@ export interface RatchetFinding {
   readonly file: string;
   readonly line: number;
   readonly detail: string;
+  /** How much this finding adds to the ratchet's count (default 1); a line-count ratchet uses one finding per file. */
+  readonly weight?: number;
 }
 
 export interface RatchetCeilingEntry {
@@ -74,6 +79,9 @@ export const RATCHET_DESCRIPTIONS: Readonly<Record<RatchetId, string>> = {
   "unscoped-css-has": "Unanchored Tailwind :has(...) variants in apps/web (goat/no-unscoped-has)",
   "suppression-without-reason": "Lint/TS suppression directives without a reason (goat/require-suppression-reason)",
   "raw-engine-cwd-reads": "Raw engine.cwd reads in goat2-host/web outside the resolver and explicit allowlist",
+  "goat2-host-src-lines": "Lines in crates/goat2-host/src: the facade only shrinks while it is split (PART_HOT)",
+  "crates-without-layer": "Workspace crates without [package.metadata.goat2] layer (scripts/check-layers.py)",
+  "crate-layer-violations": "Crate dependencies on a higher or unlisted same layer (scripts/check-layers.py)",
 };
 
 const EFFECT_HOOKS = new Set(["useEffect", "useLayoutEffect", "useInsertionEffect"]);
@@ -589,6 +597,9 @@ export function measureRepoRatchets(
     "unscoped-css-has": [],
     "suppression-without-reason": [],
     "raw-engine-cwd-reads": [],
+    "goat2-host-src-lines": [],
+    "crates-without-layer": [],
+    "crate-layer-violations": [],
   };
 
   for (const file of files) {
@@ -602,7 +613,69 @@ export function measureRepoRatchets(
     }
   }
   byRatchet["raw-engine-cwd-reads"].push(...measureRawEngineCwdReads(repoRoot));
+  byRatchet["goat2-host-src-lines"].push(...measureHostFacadeLines(repoRoot));
+  const layers = measureCrateLayers(repoRoot);
+  byRatchet["crates-without-layer"].push(...layers.missing);
+  byRatchet["crate-layer-violations"].push(...layers.violations);
   return byRatchet;
+}
+
+/** One finding per .rs file under crates/goat2-host/src, weighted by its line count. */
+export function measureHostFacadeLines(repoRoot: string): RatchetFinding[] {
+  const raw = NodeChildProcess.execFileSync(
+    "git",
+    ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "crates/goat2-host/src"],
+    { cwd: repoRoot, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+  );
+  const findings: RatchetFinding[] = [];
+  for (const entry of raw.split("\0")) {
+    if (!entry.endsWith(".rs")) continue;
+    let text: string;
+    try {
+      text = NodeFS.readFileSync(NodePath.join(repoRoot, entry), "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; // a tracked deletion
+      throw error;
+    }
+    const lines = countLines(text);
+    findings.push({ ratchet: "goat2-host-src-lines", file: entry, line: lines, detail: `${lines} lines`, weight: lines });
+  }
+  return findings.sort((a, b) => b.line - a.line);
+}
+
+interface LayerReport {
+  readonly missing: readonly { readonly crate: string; readonly manifest: string }[];
+  readonly violations: readonly { readonly crate: string; readonly manifest: string; readonly detail: string }[];
+}
+
+/** scripts/check-layers.py over the Cargo.toml files (no cargo needed); it exits 1 when it finds anything. */
+export function measureCrateLayers(repoRoot: string): { missing: RatchetFinding[]; violations: RatchetFinding[] } {
+  let stdout: string;
+  try {
+    stdout = NodeChildProcess.execFileSync("python3", ["scripts/check-layers.py", "--manifests", "--json"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+    });
+  } catch (error) {
+    const failed = error as { status?: number; stdout?: string };
+    if (failed.status !== 1 || !failed.stdout) throw error;
+    stdout = failed.stdout;
+  }
+  const report = JSON.parse(stdout) as LayerReport;
+  return {
+    missing: report.missing.map((m) => ({
+      ratchet: "crates-without-layer" as const,
+      file: m.manifest,
+      line: 1,
+      detail: `${m.crate} has no [package.metadata.goat2] layer`,
+    })),
+    violations: report.violations.map((v) => ({
+      ratchet: "crate-layer-violations" as const,
+      file: v.manifest,
+      line: 1,
+      detail: `${v.crate}: ${v.detail}`,
+    })),
+  };
 }
 
 const ENGINE_CWD_PATTERN = /\bengine\??\.cwd\b/u;
@@ -610,6 +683,8 @@ const ENGINE_CWD_PATTERN = /\bengine\??\.cwd\b/u;
 /**
  * Explicit allowlist of non-test files permitted to reference `engine.cwd`, capped by exact
  * occurrence count so even allowlisted files cannot quietly add a new raw `engine.cwd` read.
+ * Keys are repo paths: a PART_HOT lane that moves one of these files into a goat2-host-* crate
+ * renames its key here in the same commit.
  */
 export const ENGINE_CWD_ALLOWLIST: Readonly<
   Record<string, { readonly maxMatches: number; readonly reason: string }>
@@ -678,7 +753,8 @@ export const ENGINE_CWD_ALLOWLIST: Readonly<
 
 function isRustOrWebProductionFile(file: string): boolean {
   const norm = normalizeRepoPath(file);
-  if (norm.startsWith("crates/goat2-host/src/") && norm.endsWith(".rs")) {
+  // goat2-host and the goat2-host-* crates split out of it (PART_HOT).
+  if (/^crates\/goat2-host(?:-[a-z0-9-]+)?\/src\//u.test(norm) && norm.endsWith(".rs")) {
     if (norm.endsWith("_tests.rs") || norm.endsWith("/tests.rs") || norm === "crates/goat2-host/src/engine/fake.rs") {
       return false;
     }
@@ -782,7 +858,7 @@ export function scanRawEngineCwdInText(file: string, text: string): RatchetFindi
 export function measureRawEngineCwdReads(repoRoot: string): RatchetFinding[] {
   const raw = NodeChildProcess.execFileSync(
     "git",
-    ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "crates/goat2-host/src", "apps/web/src"],
+    ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "crates", "apps/web/src"],
     { cwd: repoRoot, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
   );
   const findings: RatchetFinding[] = [];
@@ -807,7 +883,7 @@ export function evaluateRatchets(
   return RATCHET_IDS.map((id) => {
     const findings = measured[id];
     const ceiling = config.ratchets[id];
-    const current = findings.length;
+    const current = findings.reduce((sum, finding) => sum + (finding.weight ?? 1), 0);
     const max = ceiling.max;
     const status = current > max ? "fail" : current < max ? "lowerable" : "pass";
     return {

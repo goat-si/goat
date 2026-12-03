@@ -333,6 +333,41 @@ async fn run_with<F>(
     }
 }
 
+// v1 KeepAwake.ts:189-199: settings changes take effect during a run.
+pub fn keep_awake_setting_watch(
+    mut settings: tokio::sync::watch::Receiver<goat2_contracts::HostSettings>,
+    production: bool,
+) -> (
+    tokio::sync::watch::Receiver<bool>,
+    tokio::task::JoinHandle<()>,
+) {
+    let mut enabled = production && settings.borrow().keep_awake_while_agents_work;
+    tracing::info!(
+        enabled,
+        "keep-awake {} by setting",
+        if enabled { "enabled" } else { "disabled" }
+    );
+    let (tx, rx) = tokio::sync::watch::channel(enabled);
+    let task = tokio::spawn(async move {
+        while settings.changed().await.is_ok() {
+            let setting = settings.borrow_and_update().keep_awake_while_agents_work;
+            let new = production && setting;
+            if new != enabled {
+                enabled = new;
+                tracing::info!(
+                    enabled,
+                    "keep-awake {} by setting",
+                    if enabled { "enabled" } else { "disabled" }
+                );
+            }
+            tx.send_replace(enabled);
+        }
+        // If the settings store drops while the host runs (currently only at teardown), this
+        // bridge ends and drops the enabled sender; keep_awake::run then ends, stopping keep-awake.
+    });
+    (rx, task)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -399,9 +434,8 @@ mod tests {
         store
             .update(|s| s.keep_awake_while_agents_work = false)
             .unwrap();
-        let (mut enabled, bridge) = crate::server::keep_awake_setting_watch(store.watch(), true);
-        let (mut embedded, embedded_bridge) =
-            crate::server::keep_awake_setting_watch(store.watch(), false);
+        let (mut enabled, bridge) = keep_awake_setting_watch(store.watch(), true);
+        let (mut embedded, embedded_bridge) = keep_awake_setting_watch(store.watch(), false);
         assert!(!*enabled.borrow());
         let ready = dir.path().join("ready");
         let arg = ready.to_string_lossy().into_owned();

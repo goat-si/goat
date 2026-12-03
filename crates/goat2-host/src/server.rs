@@ -631,50 +631,7 @@ fn private_staging_dir(path: &Path) -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// Make the new staging folder private to this user (macOS: drop inherited ACL entries;
-/// Windows: an allow-list of exactly this user). Elsewhere the 0700 mode already does it.
-pub(crate) fn make_staging_private(dir: &Path) -> std::io::Result<()> {
-    #[cfg(not(any(target_os = "macos", windows)))]
-    let _ = dir;
-    // macOS ACLs sit beside the mode: drop entries the new folder inherited.
-    #[cfg(target_os = "macos")]
-    {
-        let stripped = std::process::Command::new("/bin/chmod")
-            .arg("-N")
-            .arg(dir)
-            .status()?;
-        if !stripped.success() {
-            return Err(std::io::Error::other(
-                "chmod -N on the staging folder failed",
-            ));
-        }
-    }
-    // Windows: a new folder has only inherited entries; removing inheritance leaves an
-    // allow-list of exactly this user, inherited by what is created inside.
-    #[cfg(windows)]
-    {
-        let user = match (std::env::var("USERDOMAIN"), std::env::var("USERNAME")) {
-            (Ok(d), Ok(u)) if !d.is_empty() => format!("{d}\\{u}"),
-            (_, Ok(u)) => u,
-            _ => {
-                return Err(std::io::Error::other(
-                    "no USERNAME for the staging folder ACL",
-                ));
-            }
-        };
-        let acl = std::process::Command::new("icacls")
-            .arg(dir)
-            .args(["/inheritance:r", "/grant:r", &format!("{user}:(OI)(CI)F")])
-            .output()?;
-        if !acl.status.success() {
-            return Err(std::io::Error::other(format!(
-                "icacls on the staging folder failed: {}",
-                String::from_utf8_lossy(&acl.stdout).trim()
-            )));
-        }
-    }
-    Ok(())
-}
+pub(crate) use goat2_host_kit::staging::make_staging_private;
 
 /// The first ACL entry on `dir` that lets someone other than this user change its entries.
 #[cfg(target_os = "macos")]
@@ -875,40 +832,7 @@ pub async fn start_with_engine(
     start_inner(cfg, engine, false).await
 }
 
-// v1 KeepAwake.ts:189-199: settings changes take effect during a run.
-pub(crate) fn keep_awake_setting_watch(
-    mut settings: tokio::sync::watch::Receiver<goat2_contracts::HostSettings>,
-    production: bool,
-) -> (
-    tokio::sync::watch::Receiver<bool>,
-    tokio::task::JoinHandle<()>,
-) {
-    let mut enabled = production && settings.borrow().keep_awake_while_agents_work;
-    tracing::info!(
-        enabled,
-        "keep-awake {} by setting",
-        if enabled { "enabled" } else { "disabled" }
-    );
-    let (tx, rx) = tokio::sync::watch::channel(enabled);
-    let task = tokio::spawn(async move {
-        while settings.changed().await.is_ok() {
-            let setting = settings.borrow_and_update().keep_awake_while_agents_work;
-            let new = production && setting;
-            if new != enabled {
-                enabled = new;
-                tracing::info!(
-                    enabled,
-                    "keep-awake {} by setting",
-                    if enabled { "enabled" } else { "disabled" }
-                );
-            }
-            tx.send_replace(enabled);
-        }
-        // If the settings store drops while the host runs (currently only at teardown), this
-        // bridge ends and drops the enabled sender; keep_awake::run then ends, stopping keep-awake.
-    });
-    (rx, task)
-}
+pub(crate) use goat2_host_kit::keep_awake::keep_awake_setting_watch;
 
 async fn start_inner(
     cfg: HostConfig,
@@ -3503,20 +3427,7 @@ mod tests {
 pub(crate) mod test_support {
     use super::*;
 
-    /// A temp folder only this user can change, whatever the umask: tempfile's folders follow
-    /// it (0775 under Ubuntu's default 0002), and host.json refuses a group-writable data dir.
-    pub(crate) fn private_tempdir() -> tempfile::TempDir {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            tempfile::Builder::new()
-                .permissions(std::fs::Permissions::from_mode(0o700))
-                .tempdir()
-                .unwrap()
-        }
-        #[cfg(not(unix))]
-        tempfile::tempdir().unwrap()
-    }
+    pub(crate) use goat2_host_testkit::private_tempdir;
 
     pub(super) fn fake_cfg(dir: &Path, port: u16) -> HostConfig {
         HostConfig {
