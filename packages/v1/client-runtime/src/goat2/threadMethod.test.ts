@@ -15,6 +15,8 @@ import { Goat2PenConnectionTarget, type PreparedConnection } from "../connection
 import { applyOrchestrationV2ProjectionEvent } from "../state/orchestrationV2Projection.ts";
 import { hasMissingPendingRequestCard } from "../state/threadPendingRequestCache.ts";
 import { makeGoat2RpcSession } from "./session.ts";
+import { subscribeGoat2ProviderUpdates } from "./providersConfig.ts";
+import { threadSupportsProviderHandoff } from "../state/threadWorkflows.ts";
 import { registerGoat2Methods } from "./shellMethod.ts";
 import {
   clearDefaultGoat2ThreadCursorStoreForTests,
@@ -1877,5 +1879,61 @@ describe("subscribeGoat2Thread", () => {
     }
     expect(outcome.snap1.projection.turnItems.map((i) => i.id)).toEqual(["m-1", "m-2"]);
     expect(outcome.snap2.projection.turnItems.map((i) => i.id)).toEqual(["m-1", "m-2", "m-3"]);
+  });
+});
+
+describe("subscribeGoat2Thread provider switch lock", () => {
+  it("projects again when the providers frame arrives after the thread was opened", async () => {
+    // Owner report: an existing Codex thread opened before the providers feed kept a Codex-only
+    // model sheet, because the projection had read no handoff flag and no capabilities.
+    let providersSubId: string | null = null;
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: [
+          { type: "thread_event", threadId: "t-1", line: createdLine(1) },
+          { type: "thread_event", threadId: "t-1", line: line(2, { type: "run.started", runId: "run-1", inputIds: [], generation: 1, engineRef: null, v: 1, seq: 2, at: AT }) },
+          { type: "thread_event", threadId: "t-1", line: line(3, { type: "run.finished", runId: "run-1", outcome: "completed", v: 1, seq: 3, at: AT }) },
+          { type: "thread_caught_up", threadId: "t-1", cursor: { epoch: "ep-1", seq: 3 } },
+        ],
+        subscribe_providers: [],
+      },
+      onSend: (frame) => {
+        if (frame.type === "subscribe_providers") providersSubId = frame.subId;
+      },
+    });
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket);
+      const queue = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
+      yield* Effect.forkChild(Stream.runForEach(
+        subscribeGoat2Thread(wire, { threadId: TID }, { cursorStore: createGoat2ThreadCursorStore() }),
+        (item) => Queue.offer(queue, item),
+      ));
+      const before = yield* Queue.take(queue);
+      yield* Queue.take(queue);
+      yield* Effect.forkChild(Stream.runDrain(subscribeGoat2ProviderUpdates(wire)));
+      while (providersSubId === null) yield* Effect.yieldNow;
+      host.push({
+        type: "providers",
+        subId: providersSubId,
+        providerHandoff: true,
+        providers: [{
+          instanceId: "codex",
+          driver: "codex",
+          enabled: true,
+          capabilities: { sessions: { supportsProviderSwitchingViaHandoff: true } },
+          probe: { installed: true, version: "1.0.0", status: "ready", auth: { status: "authenticated" }, models: [], checkedAt: AT },
+        }],
+      });
+      // The frame is dispatched synchronously; a few yields let the providers stream apply it.
+      for (let i = 0; i < 10 && (yield* Queue.size(queue)) === 0; i += 1) yield* Effect.yieldNow;
+      const after = (yield* Queue.size(queue)) > 0 ? yield* Queue.take(queue) : null;
+      return { before, after };
+    })));
+    expect(result.after).not.toBeNull();
+    if (result.before.kind !== "snapshot" || result.after?.kind !== "snapshot") {
+      throw new Error("expected two snapshots");
+    }
+    expect(threadSupportsProviderHandoff(result.before.projection)).toBe(false);
+    expect(threadSupportsProviderHandoff(result.after.projection)).toBe(true);
   });
 });

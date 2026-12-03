@@ -22,6 +22,8 @@ import { wireThread } from "./remoteThreadIdentity.ts";
 import {
   getGoat2ProviderCapabilities,
   getGoat2ProviderHandoff,
+  goat2ProviderSwitchKey,
+  onGoat2ProvidersStateChange,
 } from "./providersConfig.ts";
 import {
   clearGoat2OpenRequest,
@@ -471,6 +473,16 @@ export function subscribeGoat2Thread(
         const emit = (item: OrchestrationV2ThreadStreamItem) => {
           if (!closed) Queue.offerUnsafe(queue, item);
         };
+        // The projection reads the host's provider handoff flag and capabilities when it is made.
+        // A thread opened before the providers frame arrived would keep a provider lock until the
+        // thread itself changes; project again when what the switch decision reads changes.
+        let projectedSwitchKey = goat2ProviderSwitchKey(wire);
+        const stopProvidersListen = onGoat2ProvidersStateChange(wire, () => {
+          if (!live || closed) return;
+          if (goat2ProviderSwitchKey(wire) === projectedSwitchKey) return;
+          emit(emitSnapshot());
+        });
+        yield* Effect.addFinalizer(() => Effect.sync(stopProvidersListen));
         const flushPendingReplayLines = () => {
           if (pendingReplayLines.length === 0) return;
           const batch = pendingReplayLines;
@@ -585,6 +597,7 @@ export function subscribeGoat2Thread(
         };
         const emitSnapshot = (): OrchestrationV2ThreadStreamItem => {
           const more = hasEarlierThreadHistory(state);
+          projectedSwitchKey = goat2ProviderSwitchKey(wire);
           const projection = projectThread(state);
           syncProjectionCache(projection);
           return {

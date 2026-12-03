@@ -23,6 +23,37 @@ export interface Goat2ProvidersState {
 }
 
 const wireProvidersState = new WeakMap<Wire, Goat2ProvidersState>();
+const wireProvidersListeners = new WeakMap<Wire, Set<() => void>>();
+
+/**
+ * Calls listener after each providers frame of this wire is applied. A thread stream projected
+ * before the first providers frame read no handoff flag and no capabilities; it listens so its
+ * provider-switch lock is computed again instead of sticking until the thread changes.
+ */
+export function onGoat2ProvidersStateChange(wire: Wire, listener: () => void): () => void {
+  let listeners = wireProvidersListeners.get(wire);
+  if (listeners === undefined) {
+    listeners = new Set();
+    wireProvidersListeners.set(wire, listeners);
+  }
+  listeners.add(listener);
+  return () => {
+    wireProvidersListeners.get(wire)?.delete(listener);
+  };
+}
+
+/** What a thread projection's provider-switch decision reads from the providers state. */
+export function goat2ProviderSwitchKey(wire: Wire): string {
+  const state = wireProvidersState.get(wire);
+  if (state === undefined) return "unloaded";
+  const supports = [...state.entriesByInstanceId.entries()]
+    .map(
+      ([instanceId, entry]) =>
+        instanceId + ":" + String(entry.capabilities?.sessions?.supportsProviderSwitchingViaHandoff === true),
+    )
+    .sort();
+  return String(state.providerHandoff) + "|" + supports.join(",");
+}
 
 export function getGoat2ProvidersState(wire: Wire): Goat2ProvidersState | undefined {
   return wireProvidersState.get(wire);
@@ -254,6 +285,7 @@ export function subscribeGoat2ProviderUpdates(
           }
         }
         wireProvidersState.set(wire, { providerHandoff, entriesByInstanceId });
+        for (const listener of wireProvidersListeners.get(wire) ?? []) listener();
         return {
           providerHandoff,
           event: {
