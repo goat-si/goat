@@ -29,7 +29,7 @@ export function ThreadHeader(
   const { onOpenTerminal, onMergeBack } = props.gitControls;
   const native = useThreadHeaderOptions({
     ...props,
-    subtitle: props.remoteManagementReason ?? props.subtitle,
+    subtitle: props.subtitle,
   });
   const history = useThreadHistoryMenu(
     EnvironmentId.make(props.gitControls.environmentId),
@@ -59,7 +59,7 @@ export function ThreadHeader(
   };
   const options = {
     ...native.options,
-    unstable_headerSubtitle: props.remoteManagementReason ?? native.options.unstable_headerSubtitle,
+    unstable_headerSubtitle: native.options.unstable_headerSubtitle,
     unstable_headerRightItems: () => [
       ...native.rightHeaderItems,
       ...(historyActions.length
@@ -142,7 +142,7 @@ export function ThreadHeader(
     <>
       <AppBar
         title={props.title}
-        subtitle={props.remoteManagementReason ?? props.subtitle}
+        subtitle={props.subtitle}
         sidebar={native.sidebar}
         options={options}
         optionsVersion={[

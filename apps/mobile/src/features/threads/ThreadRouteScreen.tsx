@@ -1086,7 +1086,7 @@ function ThreadRouteContent(
           props.inspectorPresentation ? null : (
             <ThreadHeader
               title={selectedThread.title}
-              subtitle={threadSyncLabel ?? headerSubtitle}
+              subtitle={threadSyncLabel ?? remoteManagementReason ?? headerSubtitle}
               headerColor={headerColor}
               usesNativeHeaderGlass={usesNativeHeaderGlass}
               localWorkspaceAvailable={!remoteThread && composer.cloudState.showLocalWorkspace}

@@ -78,11 +78,11 @@ afterEach(async () => {
   h?.dispose();
 });
 
-it("hides remote thread actions and names the managing Mac", async () => {
+it("hides remote thread actions and keeps the route's subtitle, such as a reconnect status", async () => {
   h = createNativeMemoryHarness();
   const props = {
     title: "Remote thread",
-    subtitle: "",
+    subtitle: "Reconnecting…",
     remoteManagementReason: "Manage this thread on Studio Mac.",
     headerColor: "#000",
     usesNativeHeaderGlass: true,
@@ -103,8 +103,8 @@ it("hides remote thread actions and names the managing Mac", async () => {
   view = renderNative(h, <ThreadHeader {...props} />);
   await view.render();
   expect(view.container.textContent).not.toContain("Computer use history");
-  expect(view.container.textContent).toContain("Manage this thread on Studio Mac.");
-  expect(view.container.textContent?.match(/Manage this thread on Studio Mac\./g)).toHaveLength(2);
+  expect(view.container.textContent).toContain("Reconnecting…");
+  expect(view.container.textContent).not.toContain("Manage this thread on Studio Mac.");
 });
 it("keeps memory management out of persistent headers on both platforms", async () => {
   h = createNativeMemoryHarness();

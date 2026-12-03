@@ -8,6 +8,7 @@ import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useEnvironmentServerConfig, useProject, useThreadShell } from "../../state/entities";
 import { useV2ItemSupport } from "../../state/v2-item-support";
+import { isRemoteMachineThread } from "../fleet/threadMachine";
 import { FORK_RESPONSE_PICKER, forkChoices, responseForkChoice } from "./threadForkChoices";
 import { mobileThreadForkAvailability, threadRunsInCloud, useForkThread } from "./useForkThread";
 
@@ -36,7 +37,10 @@ export function AssistantForkButton(props: {
   });
   const runId = props.projectedItem.item.runId;
 
-  if (!canFork || runId === null) return null;
+  // A reply on another Mac's thread cannot be forked from the phone (the paired host does not own it).
+  const remote =
+    sourceThreadId.startsWith("goat2-remote:") || (shell !== null && isRemoteMachineThread(shell));
+  if (!canFork || runId === null || remote) return null;
 
   const onPress = () => {
     const serverForks = serverConfig?.environment.capabilities.threadForkWorkspace === true;
