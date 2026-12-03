@@ -1394,6 +1394,10 @@ fn is_remote_control(host: &Host, frame: &Command) -> bool {
         | Command::ResolveRequest {
             machine: Some(machine),
             ..
+        }
+        | Command::MarkRead {
+            machine: Some(machine),
+            ..
         } => crate::mcp::remote_dispatch::resolve_target_machine(host, machine).is_some(),
         _ => false,
     }
@@ -1414,6 +1418,10 @@ async fn remote_control_command(
             ..
         }
         | Command::ResolveRequest {
+            machine: Some(machine),
+            ..
+        }
+        | Command::MarkRead {
             machine: Some(machine),
             ..
         } => machine.clone(),
