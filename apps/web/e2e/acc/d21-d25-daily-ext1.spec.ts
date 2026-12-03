@@ -67,7 +67,7 @@ test("D21 supervised approvals and questions resume the run", async ({ page }) =
     while (Date.now() < cmdDeadline) {
       if (existsSync(join(project, "d21_cmd.txt")) && readFileSync(join(project, "d21_cmd.txt"), "utf8").trim() === "ACC_D21_CMD") break;
       const approveBtn = page.getByRole("button", { name: "Approve", exact: true });
-      if (await approveBtn.isVisible().catch(() => false)) await approveBtn.click();
+      if (await approveBtn.isVisible().catch(() => false)) await approveBtn.click({ timeout: 3_000 }).catch(() => {});
       await page.waitForTimeout(500);
     }
     expect(existsSync(join(project, "d21_cmd.txt")) ? readFileSync(join(project, "d21_cmd.txt"), "utf8").trim() : "").toBe("ACC_D21_CMD");
