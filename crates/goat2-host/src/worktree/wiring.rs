@@ -21,11 +21,11 @@ use crate::core::HostOptions;
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum WorktreeCwdError {
     #[error(
-        "The worktree for this thread no longer exists ({path}); restore it from its snapshot or continue in the project folder."
+        "The worktree for this thread no longer exists ({path}); recreate or restore it from the workspace banner if shown, start in a new worktree, or start a new thread in the project folder."
     )]
     WorktreeMissing { path: String },
     #[error(
-        "The worktree for this thread is unreadable ({path}: {detail}); restore it from its snapshot or continue in the project folder."
+        "The worktree for this thread is unreadable ({path}: {detail}); restore access, recreate or restore it from the workspace banner if shown, start in a new worktree, or start a new thread in the project folder."
     )]
     WorktreeUnreadable { path: String, detail: String },
     #[error("The worktree for this thread is still being prepared.")]

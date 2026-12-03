@@ -134,7 +134,7 @@ fn wt_workspace(repo: &Path, wt: Option<&Path>) -> ThreadWorkspace {
         branch: wt.map(|_| "feat/test".to_owned()),
         base_ref: wt.map(|_| "main".to_owned()),
         managed: wt.is_some(),
-        preparation: None,
+        preparation: wt.map(|_| goat2_contracts::WorktreePreparation::Ready),
         note: None,
         repository: None,
         same_repository: None,
@@ -590,14 +590,14 @@ async fn corrupt_projects_json_is_handled_gracefully_without_overwriting() {
 }
 
 #[cfg(unix)]
-fn setup_script_host(
+fn setup_script_host_with_engine(
     root: &Path,
     repo: &Path,
     scripts: Vec<ProjectScript>,
     threads: Vec<(ThreadId, Option<PathBuf>, Option<ParentRef>, ThreadKind)>,
     timeout: Option<Duration>,
     fake_script: FakeScript,
-) -> Host {
+) -> (Host, Arc<FakeEngine>) {
     std::fs::create_dir_all(repo).unwrap();
     let projects = Projects::open(ProjectsOptions::for_data_dir(root)).unwrap();
     projects
@@ -649,13 +649,27 @@ fn setup_script_host(
         opts.observed_check_timeout = t;
         opts.observed_check_timeout_after_output = true;
     }
-    Host::open(
+    let engine = Arc::new(FakeEngine::new(fake_script));
+    let host = Host::open(
         opts,
         Arc::new(store),
-        Arc::new(FakeEngine::new(fake_script)),
+        engine.clone(),
         StallRecorder::open(root).unwrap(),
     )
-    .unwrap()
+    .unwrap();
+    (host, engine)
+}
+
+#[cfg(unix)]
+fn setup_script_host(
+    root: &Path,
+    repo: &Path,
+    scripts: Vec<ProjectScript>,
+    threads: Vec<(ThreadId, Option<PathBuf>, Option<ParentRef>, ThreadKind)>,
+    timeout: Option<Duration>,
+    fake_script: FakeScript,
+) -> Host {
+    setup_script_host_with_engine(root, repo, scripts, threads, timeout, fake_script).0
 }
 
 #[cfg(unix)]
@@ -961,8 +975,8 @@ async fn run_as_check_records_exit_code_redacted_output_and_handles_shared_missi
     );
     host.start(&[]).await.unwrap();
 
-    // Trigger a completed run on each thread.
-    for (idx, tid) in [&t_ok, &t_fail, &t_shared, &t_missing].iter().enumerate() {
+    // Trigger a completed run on each runnable thread.
+    for (idx, tid) in [&t_ok, &t_fail, &t_shared].iter().enumerate() {
         host.command(
             serde_json::from_value(json!({
                 "type": "send_input",
@@ -977,6 +991,36 @@ async fn run_as_check_records_exit_code_redacted_output_and_handles_shared_missi
         .await
         .unwrap();
     }
+
+    // Sending to a prepared (Ready) worktree thread whose folder is already missing fails closed
+    // with a typed refusal naming the recovery path instead of starting a turn against a missing cwd.
+    let missing_err = host
+        .command(
+            serde_json::from_value(json!({
+                "type": "send_input",
+                "reqId": "r-missing",
+                "clientRequestId": "k-send-missing",
+                "threadId": t_missing,
+                "text": "hello",
+                "mode": "followup"
+            }))
+            .unwrap(),
+        )
+        .await
+        .expect_err("send_input must refuse when the thread's worktree is missing");
+    assert_eq!(
+        missing_err.code,
+        goat2_contracts::AgentSurfaceErrorCode::Unavailable,
+        "{missing_err:?}"
+    );
+    assert_eq!(missing_err.reason, "worktree_missing", "{missing_err:?}");
+    assert!(!missing_err.retryable, "{missing_err:?}");
+    assert!(
+        missing_err.message.contains("no longer exists")
+            && missing_err.message.contains("recreate or restore"),
+        "expected refusal to name recovery path, got: {}",
+        missing_err.message
+    );
 
     let r_ok = wait_for_run_finished(&host, &t_ok, Duration::from_secs(10)).await;
     let s_ok = poll_observed_check(&host, &t_ok, &r_ok, Duration::from_secs(10)).await;
@@ -1007,13 +1051,65 @@ async fn run_as_check_records_exit_code_redacted_output_and_handles_shared_missi
         Some(ObservedCheckSkipReason::SharedCheckout)
     );
 
-    let r_missing = wait_for_run_finished(&host, &t_missing, Duration::from_secs(10)).await;
-    let s_missing =
-        poll_observed_check(&host, &t_missing, &r_missing, Duration::from_secs(10)).await;
-    let c_missing = s_missing.check.expect("missing worktree skip recorded");
-    assert_eq!(c_missing.status, ObservedCheckStatus::Skipped);
+    // If a worktree disappears while a run is already in flight, the post-turn check records
+    // ObservedCheckSkipReason::WorktreeMissing rather than falling back to the project root.
+    let dir_vanish = tempfile::tempdir().unwrap();
+    let root_vanish = dir_vanish.path();
+    let repo_vanish = root_vanish.join("repo");
+    let wt_vanish = root_vanish.join("wt-vanish");
+    std::fs::create_dir_all(&wt_vanish).unwrap();
+    let t_vanish = ThreadId::new("t-vanish");
+    let (host_vanish, engine_vanish) = setup_script_host_with_engine(
+        root_vanish,
+        &repo_vanish,
+        vec![mk_script("check", cmd, None, Some(true), None)],
+        vec![(
+            t_vanish.clone(),
+            Some(wt_vanish.clone()),
+            None,
+            ThreadKind::User,
+        )],
+        None,
+        FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        },
+    );
+    host_vanish.start(&[]).await.unwrap();
+    host_vanish
+        .command(
+            serde_json::from_value(json!({
+                "type": "send_input",
+                "reqId": "r-vanish",
+                "clientRequestId": "k-send-vanish",
+                "threadId": t_vanish,
+                "text": "hello",
+                "mode": "followup"
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while engine_vanish.active_turn(&t_vanish).is_none() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for t_vanish turn to start"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    std::fs::remove_dir_all(&wt_vanish).unwrap();
+    assert!(
+        engine_vanish.finish_turn(&t_vanish, "done"),
+        "expected active turn on t_vanish"
+    );
+    let r_vanish = wait_for_run_finished(&host_vanish, &t_vanish, Duration::from_secs(10)).await;
+    let s_vanish =
+        poll_observed_check(&host_vanish, &t_vanish, &r_vanish, Duration::from_secs(10)).await;
+    let c_vanish = s_vanish.check.expect("missing worktree skip recorded");
+    assert_eq!(c_vanish.status, ObservedCheckStatus::Skipped);
     assert_eq!(
-        c_missing.skip_reason,
+        c_vanish.skip_reason,
         Some(ObservedCheckSkipReason::WorktreeMissing)
     );
 }

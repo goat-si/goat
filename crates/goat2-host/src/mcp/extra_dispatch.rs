@@ -10778,10 +10778,16 @@ mod tests {
             })
             .await
             .expect_err("SendInput must refuse when the worktree folder is missing");
-        assert_eq!(send_err.reason, "not_available");
+        assert_eq!(
+            send_err.code,
+            goat2_contracts::AgentSurfaceErrorCode::Unavailable
+        );
+        assert_eq!(send_err.reason, "worktree_missing");
+        assert!(!send_err.retryable);
         assert!(
-            send_err.message.contains("no longer exists"),
-            "SendInput refusal should explain the missing worktree, got: {}",
+            send_err.message.contains("no longer exists")
+                && send_err.message.contains("recreate or restore"),
+            "SendInput refusal should explain the missing worktree and recovery path, got: {}",
             send_err.message
         );
 

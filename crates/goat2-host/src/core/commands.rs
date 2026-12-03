@@ -2869,20 +2869,29 @@ async fn send_with_attachments(
         )
         .into());
     }
-    // Before anything is marked sent: refuse sends to a worktree thread whose folder is missing or
-    // unreadable on disk instead of accepting a turn that fails mid-flight with "cwd unavailable".
+    // Before anything is marked sent: refuse sends to a ready/legacy worktree thread whose folder
+    // is missing or unreadable on disk instead of accepting a turn that fails mid-flight with
+    // "cwd unavailable". Preparing and Failed workspaces keep their setup/retry paths.
     if let Some(card) = host.inner.store.card(&thread_id)
-        && card
-            .workspace
-            .as_ref()
-            .is_some_and(|w| w.preparation.is_none())
+        && card.workspace.as_ref().is_some_and(|w| {
+            matches!(
+                w.preparation,
+                None | Some(goat2_contracts::WorktreePreparation::Ready)
+            )
+        })
         && let Err(err) = crate::worktree::wiring::resolve_existing_thread_cwd(&card)
     {
         match err {
             crate::worktree::wiring::WorktreeCwdError::WorktreePreparing => {}
             crate::worktree::wiring::WorktreeCwdError::WorktreeMissing { .. }
             | crate::worktree::wiring::WorktreeCwdError::WorktreeUnreadable { .. } => {
-                return Err(Refused::passing(Reason::NotAvailable, err.to_string()));
+                return Err(Refused::passing_error(CommandError {
+                    code: goat2_contracts::AgentSurfaceErrorCode::Unavailable,
+                    reason: "worktree_missing".to_owned(),
+                    message: err.to_string(),
+                    retryable: false,
+                    details: None,
+                }));
             }
         }
     }
