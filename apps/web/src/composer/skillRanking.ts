@@ -284,10 +284,6 @@ export function mergeCatalogAndProviderSkills(
 
     const pathKey = normalizeSkillPathKey(rawSkill.path);
     const sourceNameKey = `${mappedSource}:${trimmedName.toLowerCase()}`;
-    if ((pathKey && seenPaths.has(pathKey)) || seenSourceNames.has(sourceNameKey)) {
-      continue;
-    }
-
     const displayName = rawSkill.displayName?.trim();
     const description = rawSkill.shortDescription?.trim() || rawSkill.description?.trim();
     const entry: ComposerSkillEntry = {
@@ -298,6 +294,15 @@ export function mergeCatalogAndProviderSkills(
       source: mappedSource,
       path: rawSkill.path,
     };
+    const collision = merged.findIndex((skill) =>
+      (skill.source === mappedSource && skill.name.trim().toLowerCase() === trimmedName.toLowerCase()) ||
+      Boolean(pathKey && [skill.path, skill.realpath].some((path) => normalizeSkillPathKey(path) === pathKey)),
+    );
+    if (collision >= 0) {
+      merged[collision] = entry;
+      continue;
+    }
+    if ((pathKey && seenPaths.has(pathKey)) || seenSourceNames.has(sourceNameKey)) continue;
     merged.push(entry);
     if (pathKey) seenPaths.add(pathKey);
     seenSourceNames.add(sourceNameKey);
