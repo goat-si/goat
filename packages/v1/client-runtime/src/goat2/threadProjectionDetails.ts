@@ -14,6 +14,7 @@ import type {
   EngineRef,
   ProviderCapabilities,
   RequestOpened,
+  ThreadCard,
   TurnItem,
 } from "@goat2/contracts-rs";
 import * as DateTime from "effect/DateTime";
@@ -25,6 +26,8 @@ export interface ProjectGoat2ThreadOptions {
   readonly providerHandoff?: boolean;
   readonly providerCapabilities?: ProviderCapabilities;
   readonly resolveProviderCapabilities?: (instanceId: string) => ProviderCapabilities | undefined;
+  readonly childCards?: ReadonlyArray<ThreadCard>;
+  readonly resolveProviderDriver?: (instanceId: string) => string | undefined;
 }
 
 export interface RequestProjectionRecord {

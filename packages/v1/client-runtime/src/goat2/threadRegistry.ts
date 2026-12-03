@@ -1,5 +1,6 @@
-import type { RequestOpened } from "@goat2/contracts-rs";
+import type { MachineRef, RequestOpened, ThreadCard } from "@goat2/contracts-rs";
 import type * as Effect from "effect/Effect";
+import { decodeRemoteMachineThreadId, encodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
 import type { makeGoat2Wire } from "./wire.ts";
 
 export type Goat2Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
@@ -10,6 +11,7 @@ export interface Goat2SubagentRecord {
   readonly driver: string;
   readonly childThreadId: string | null;
   readonly runId: string | null;
+  readonly childActiveRunId?: string | null;
 }
 
 export interface Goat2ThreadContext {
@@ -28,6 +30,8 @@ interface WireRegistry {
   readonly threads: Map<string, Goat2ThreadContext>;
   readonly projectRoots: Map<string, string>;
   readonly attachmentThreads: Map<string, string>;
+  readonly cards: Map<string, ThreadCard>;
+  readonly childCardListeners: Map<string, Set<() => void>>;
 }
 
 const wireRegistries = new WeakMap<Goat2Wire, WireRegistry>();
@@ -39,10 +43,162 @@ function registryFor(wire: Goat2Wire): WireRegistry {
       threads: new Map(),
       projectRoots: new Map(),
       attachmentThreads: new Map(),
+      cards: new Map(),
+      childCardListeners: new Map(),
     };
     wireRegistries.set(wire, reg);
   }
   return reg;
+}
+
+const cardRegistryKey = (threadId: string, machine?: MachineRef | null): string =>
+  machine ? `${machine.nodeId}\0${threadId}` : threadId;
+
+function isRemoteDelegatedChild(card: ThreadCard): boolean {
+  if (card.parent !== null) return false;
+  const launcher = card.launchedBy;
+  if (!launcher || launcher.via !== "delegate_task" || !launcher.threadId) return false;
+  return launcher.kind === undefined || launcher.kind === null || launcher.kind === "launch";
+}
+
+function parentKeysForCard(card: ThreadCard): ReadonlyArray<string> {
+  if (card.parent?.threadId) {
+    return [
+      card.machine
+        ? encodeRemoteMachineThreadId(card.machine.nodeId, card.parent.threadId)
+        : card.parent.threadId,
+    ];
+  }
+  if (isRemoteDelegatedChild(card) && card.launchedBy?.threadId) {
+    const keys = [card.launchedBy.threadId];
+    if (card.launchedBy.environmentId) {
+      keys.push(encodeRemoteMachineThreadId(card.launchedBy.environmentId, card.launchedBy.threadId));
+    }
+    return keys;
+  }
+  return [];
+}
+
+function childCardViewEqual(a: ThreadCard | undefined, b: ThreadCard | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.id === b.id &&
+    a.title === b.title &&
+    a.status === b.status &&
+    a.activeRunId === b.activeRunId &&
+    a.activeRunStartedAt === b.activeRunStartedAt &&
+    a.latestRunCompletedAt === b.latestRunCompletedAt &&
+    a.latestRunOutcome === b.latestRunOutcome &&
+    a.latestAnswerExcerpt === b.latestAnswerExcerpt &&
+    a.archivedAt === b.archivedAt &&
+    Boolean(a.fenced) === Boolean(b.fenced) &&
+    a.needsYou?.kind === b.needsYou?.kind &&
+    a.openAsks === b.openAsks &&
+    a.engine.providerInstanceId === b.engine.providerInstanceId &&
+    a.engine.modelSelection.model === b.engine.modelSelection.model &&
+    a.parent?.threadId === b.parent?.threadId &&
+    a.launchedBy?.threadId === b.launchedBy?.threadId &&
+    a.machine?.nodeId === b.machine?.nodeId
+  );
+}
+
+function notifyChildCardListeners(reg: WireRegistry, parentKeys: Iterable<string>): void {
+  const notified = new Set<() => void>();
+  for (const parentKey of parentKeys) {
+    const listeners = reg.childCardListeners.get(parentKey);
+    if (!listeners) continue;
+    for (const listener of listeners) {
+      if (notified.has(listener)) continue;
+      notified.add(listener);
+      listener();
+    }
+  }
+}
+
+export function recordGoat2ThreadCard(wire: Goat2Wire, card: ThreadCard): void {
+  const reg = registryFor(wire);
+  const key = cardRegistryKey(card.id, card.machine);
+  const previous = reg.cards.get(key);
+  reg.cards.set(key, card);
+  if (childCardViewEqual(previous, card)) return;
+  const parents = new Set<string>(parentKeysForCard(card));
+  if (previous) {
+    for (const parentKey of parentKeysForCard(previous)) parents.add(parentKey);
+  }
+  if (parents.size > 0) notifyChildCardListeners(reg, parents);
+}
+
+export function removeGoat2ThreadCard(
+  wire: Goat2Wire,
+  threadId: string,
+  machine?: MachineRef | null,
+): void {
+  const reg = wireRegistries.get(wire);
+  if (!reg) return;
+  const key = cardRegistryKey(threadId, machine);
+  const previous = reg.cards.get(key);
+  if (!previous) return;
+  reg.cards.delete(key);
+  const parents = parentKeysForCard(previous);
+  if (parents.length > 0) notifyChildCardListeners(reg, parents);
+}
+
+export function clearGoat2ThreadCards(wire: Goat2Wire): void {
+  const reg = wireRegistries.get(wire);
+  if (!reg || reg.cards.size === 0) return;
+  const parents = new Set<string>();
+  for (const card of reg.cards.values()) {
+    for (const parentKey of parentKeysForCard(card)) parents.add(parentKey);
+  }
+  reg.cards.clear();
+  if (parents.size > 0) notifyChildCardListeners(reg, parents);
+}
+
+export function getGoat2ChildCards(wire: Goat2Wire, parentThreadId: string): ReadonlyArray<ThreadCard> {
+  const reg = wireRegistries.get(wire);
+  if (!reg || reg.cards.size === 0) return [];
+  const remote = decodeRemoteMachineThreadId(parentThreadId);
+  const rawParentId = remote ? remote.threadId : parentThreadId;
+  const parentNodeId = remote ? remote.nodeId : null;
+  const result: Array<ThreadCard> = [];
+  for (const card of reg.cards.values()) {
+    if (card.parent?.threadId === rawParentId && (card.machine?.nodeId ?? null) === parentNodeId) {
+      result.push(card);
+      continue;
+    }
+    if (
+      isRemoteDelegatedChild(card) &&
+      card.launchedBy?.threadId === rawParentId &&
+      (!remote || card.launchedBy.environmentId === remote.nodeId) &&
+      !(!card.machine && card.id === rawParentId)
+    ) {
+      result.push(card);
+    }
+  }
+  return result;
+}
+
+export function onGoat2ChildCardsChange(
+  wire: Goat2Wire,
+  parentThreadId: string,
+  listener: () => void,
+): () => void {
+  const reg = registryFor(wire);
+  let listeners = reg.childCardListeners.get(parentThreadId);
+  if (listeners === undefined) {
+    listeners = new Set();
+    reg.childCardListeners.set(parentThreadId, listeners);
+  }
+  listeners.add(listener);
+  return () => {
+    const current = wireRegistries.get(wire)?.childCardListeners.get(parentThreadId);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) {
+      wireRegistries.get(wire)?.childCardListeners.delete(parentThreadId);
+    }
+  };
 }
 
 function threadEntryFor(wire: Goat2Wire, threadId: string): Goat2ThreadContext {

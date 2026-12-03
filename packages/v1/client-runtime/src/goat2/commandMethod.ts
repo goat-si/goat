@@ -31,7 +31,7 @@ import type {
 import { DateTime, Effect, Schema } from "effect";
 import type { CommandBody } from "./frames.ts";
 import { decodeRemoteMachineThreadId, wireThread } from "./remoteThreadIdentity.ts";
-import { isGoat2FolderProjectId } from "./shellProjection.ts";
+import { isActiveChildBackgroundCard, isGoat2FolderProjectId } from "./shellProjection.ts";
 import {
   decodeScopedTurnItemId,
   GOAT2_DECISION_QUESTION_ID,
@@ -39,6 +39,7 @@ import {
 } from "./threadProjection.ts";
 import {
   getGoat2CheckpointTurn,
+  getGoat2ChildCards,
   getGoat2Subagent,
   getGoat2ThreadQueue,
   getGoat2ThreadFollowUpMode,
@@ -359,7 +360,7 @@ function buildCommandBody(
           ? {
               kind: "thread",
               threadId: subagent.childThreadId,
-              expectedRunId: subagent.runId ?? input.runId,
+              expectedRunId: subagent.childActiveRunId ?? subagent.runId ?? input.runId,
             }
           : subagent !== undefined
             ? {
@@ -680,6 +681,71 @@ export function dispatchGoat2Command(
         Effect.flatMap((value) => {
           if (input.type === "thread.create" && input.sideChatOf !== undefined && !value?.threadId) {
             return Effect.fail(dispatchError(input, "Host did not return a created threadId"));
+          }
+          if (input.type === "subagent.stop" && Array.isArray(value?.stopAgents)) {
+            const failed = value.stopAgents.find(
+              (entry) =>
+                entry.status === "unsupported" ||
+                entry.status === "failed" ||
+                (entry.target.kind === "native" && entry.status === "not_running"),
+            );
+            if (failed !== undefined) {
+              const message =
+                failed.status === "unsupported"
+                  ? "Stopping this subagent is not supported by its provider"
+                  : failed.status === "not_running"
+                    ? "Subagent is no longer running"
+                    : "Failed to stop subagent";
+              return Effect.fail(dispatchError(input, message, failed.status));
+            }
+          }
+          if (input.type === "thread.stop" && decodeRemoteMachineThreadId(input.threadId) === null) {
+            const activeChildren = getGoat2ChildCards(wire, input.threadId).filter(
+              (child) =>
+                !child.machine &&
+                child.parent?.threadId === input.threadId &&
+                isActiveChildBackgroundCard(child),
+            );
+            if (activeChildren.length > 0) {
+              const runningTargets: Array<StopAgentTarget> = [];
+              const noRunChildIds: Array<string> = [];
+              for (const child of activeChildren) {
+                if (typeof child.activeRunId === "string" && child.activeRunId.length > 0) {
+                  runningTargets.push({
+                    kind: "thread",
+                    threadId: child.id,
+                    expectedRunId: child.activeRunId,
+                  });
+                } else {
+                  noRunChildIds.push(child.id);
+                }
+              }
+              const stopEffects: Array<Effect.Effect<unknown, unknown>> = [];
+              if (runningTargets.length > 0) {
+                stopEffects.push(
+                  wire.command(
+                    {
+                      type: "stop_agents",
+                      threadId: input.threadId,
+                      targets: runningTargets,
+                    },
+                    { clientRequestId: `${input.commandId}:stop-children` },
+                  ),
+                );
+              }
+              for (const childId of noRunChildIds) {
+                stopEffects.push(
+                  wire.command(
+                    { type: "stop_thread", threadId: childId },
+                    { clientRequestId: `${input.commandId}:stop-child:${childId}` },
+                  ),
+                );
+              }
+              return Effect.all(stopEffects, { concurrency: "unbounded" }).pipe(
+                Effect.mapError((error) => mapDispatchError(input, error)),
+                Effect.as<OrchestrationV2DispatchCommandResult>({ sequence: nextSequence() }),
+              );
+            }
           }
           return Effect.succeed<OrchestrationV2DispatchCommandResult>({
             sequence: nextSequence(),

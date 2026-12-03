@@ -17,6 +17,7 @@ import {
   type Fold,
   type LaunchLineage,
   type LogLine,
+  type NativeAgentSummary,
   type RequestOpened,
   type ThreadCard,
   type ThreadCursor,
@@ -37,6 +38,15 @@ import {
   type ProjectGoat2ThreadOptions,
 } from "./threadProjectionDetails.ts";
 import { projectTurnItem } from "./threadProjectionItems.ts";
+import {
+  buildChildSubagentTurnItem,
+  buildChildWakeNotificationItem,
+  mapChildSubagentStatus,
+  parseChildCompletionWakeHeader,
+  parseRunIdFromByItemId,
+  projectGoat2Subagents,
+  type ChildSubagentDraft,
+} from "./threadProjectionSubagents.ts";
 
 export { projectTurnItem, type ProjectGoat2ThreadOptions };
 
@@ -79,6 +89,7 @@ export interface Goat2ThreadState {
   readonly retainedMeta?: Goat2RetainedMeta | undefined;
   readonly checkpointCard: ThreadCard | null;
   readonly checkpointFold: Fold | null;
+  readonly nativeAgents?: ReadonlyArray<NativeAgentSummary>;
   readonly streaming: Readonly<Record<string, string>>;
   readonly streamKinds: Readonly<Record<string, ContentStreamKind>>;
   readonly running: Readonly<Record<string, TurnItem>>;
@@ -417,7 +428,14 @@ export function hasEarlierThreadHistory(state: Goat2ThreadState): boolean {
 export function hasVisibleTimelineContent(state: Goat2ThreadState): boolean {
   if ((state.checkpointFold?.openRequests.length ?? 0) > 0) return true;
   if (Object.keys(state.running).length > 0 || Object.keys(state.streaming).length > 0 || Object.keys(state.toolOutput).length > 0) return true;
-  return state.lines.some((l) => l.type === "item.completed" || l.type === "input.accepted" || l.type === "request.opened");
+  return state.lines.some(
+    (l) =>
+      l.type === "item.completed" ||
+      l.type === "input.accepted" ||
+      l.type === "request.opened" ||
+      l.type === "child.started" ||
+      l.type === "child.reported",
+  );
 }
 
 export function emptyThreadState(threadId: string): Goat2ThreadState {
@@ -582,7 +600,15 @@ export function applyThreadCaughtUp(state: Goat2ThreadState, frame: FrameOf<Host
   if (frame.threadId !== state.threadId) return state;
   const checkpointCard = frame.card !== undefined ? frame.card : state.checkpointCard;
   const checkpointFold = frame.fold !== undefined ? frame.fold : state.checkpointFold;
-  return { ...state, caughtUp: true, cursor: frame.cursor, checkpointCard, checkpointFold };
+  const nativeAgents = frame.nativeAgents !== undefined ? frame.nativeAgents : state.nativeAgents;
+  return {
+    ...state,
+    caughtUp: true,
+    cursor: frame.cursor,
+    checkpointCard,
+    checkpointFold,
+    ...(nativeAgents !== undefined ? { nativeAgents } : {}),
+  };
 }
 
 export function applyItemStarted(state: Goat2ThreadState, frame: FrameOf<HostFrame, "item_started">): Goat2ThreadState {
@@ -675,6 +701,8 @@ interface RunDraft {
 }
 interface InputDraft {
   readonly seq: number; readonly inputId: string; readonly clientRequestId: string; text: string; readonly at: DateTime.Utc;
+  readonly fromKind: string; readonly childThreadId?: string;
+  readonly isChildWake: boolean; readonly childWakeStatus?: string;
   readonly createdBy: string; readonly creationSource: string; readonly senderThreadId?: string;
   readonly attachments: Array<ChatAttachment>; cancelled: boolean; runId: string | null;
 }
@@ -723,6 +751,14 @@ export function projectGoat2Thread(
   const requests = new Map<string, RequestDraft>();
   const completedByKey = new Map<string, { readonly seq: number; readonly runId: string; readonly item: TurnItem }>();
   const coveredUserInputIds = new Set<string>();
+  const childCardsById = new Map<string, ThreadCard>(
+    (options?.childCards ?? []).map((card) => [card.id, card]),
+  );
+  const childDrafts = new Map<string, ChildSubagentDraft>();
+  const childReportStatusById = new Map<string, string>();
+  const completedSubagentItems: Array<{ readonly seq: number; readonly runId: string; readonly item: TurnItem }> = [];
+  let currentRunId: string | null =
+    state.checkpointFold !== null && !hasCheckpointLine ? state.checkpointFold.activeRunId : null;
 
   if (state.checkpointFold !== null && !hasCheckpointLine) {
     const seedAt = meta.updatedAt ?? meta.createdAt ?? FALLBACK_EPOCH;
@@ -754,6 +790,7 @@ export function projectGoat2Thread(
     switch (line.type) {
       case "checkpoint":
         if (latestUsage === undefined && line.card.contextUsage !== undefined) latestUsage = line.card.contextUsage;
+        if (line.fold.activeRunId !== null) currentRunId = line.fold.activeRunId;
         if (line.fold.activeRunId !== null && !runs.has(line.fold.activeRunId)) {
           const st = parseDate(line.fold.activeRunStartedAt) ?? at;
           runs.set(line.fold.activeRunId, { id: line.fold.activeRunId, userMessageId: line.fold.activeRunInputIds[0] ?? line.fold.activeRunId, providerInstanceId: meta.providerInstanceId, modelSelection: meta.modelSelection, status: "running", requestedAt: st, startedAt: st, completedAt: null });
@@ -765,9 +802,24 @@ export function projectGoat2Thread(
       case "provider.switched":
         break;
       case "input.accepted": {
-        const sender = optStr(line.senderThreadId) ?? (line.from.kind === "child" ? optStr(line.from.threadId) : undefined);
+        const childThreadId = line.from.kind === "child" ? optStr(line.from.threadId) : undefined;
+        const sender = optStr(line.senderThreadId) ?? childThreadId;
+        const reportedStatusAtAccept =
+          childThreadId !== undefined ? childReportStatusById.get(childThreadId) : undefined;
+        const wakeHeader =
+          line.from.kind === "child"
+            ? parseChildCompletionWakeHeader(line.text, childThreadId)
+            : null;
+        const isChildWake =
+          line.from.kind === "child" &&
+          (reportedStatusAtAccept !== undefined || wakeHeader !== null);
+        const childWakeStatus = reportedStatusAtAccept ?? wakeHeader?.status;
         inputs.set(line.inputId, {
           seq: line.seq, inputId: line.inputId, clientRequestId: line.clientRequestId, text: line.text, at,
+          fromKind: line.from.kind,
+          ...(childThreadId !== undefined ? { childThreadId } : {}),
+          isChildWake,
+          ...(childWakeStatus !== undefined ? { childWakeStatus } : {}),
           createdBy: line.createdBy !== undefined && ACTORS.has(line.createdBy) ? line.createdBy : line.from.kind === "system" ? "system" : line.from.kind === "child" ? "agent" : "user",
           creationSource: line.creationSource !== undefined && SOURCES.has(line.creationSource) ? line.creationSource : "web",
           ...(sender !== undefined ? { senderThreadId: sender } : {}), attachments: sanitizeAttachments(line.attachments), cancelled: false, runId: null,
@@ -786,6 +838,7 @@ export function projectGoat2Thread(
       }
       case "input.steering": { const inp = inputs.get(line.inputId); if (inp !== undefined) inp.runId = line.runId; break; }
       case "run.started": {
+        currentRunId = line.runId;
         const firstId = line.inputIds[0];
         const firstInp = firstId !== undefined ? inputs.get(firstId) : undefined;
         for (const id of line.inputIds) { const inp = inputs.get(id); if (inp !== undefined) inp.runId = line.runId; }
@@ -793,6 +846,7 @@ export function projectGoat2Thread(
         break;
       }
       case "run.finished": {
+        if (currentRunId === line.runId) currentRunId = null;
         const ex = runs.get(line.runId);
         const st = mapRunOutcome(line.outcome);
         if (ex !== undefined) { ex.status = st; ex.completedAt = at; }
@@ -806,7 +860,16 @@ export function projectGoat2Thread(
         completedByKey.set(key, { seq: prev?.seq ?? line.seq, runId: line.runId, item: line.item });
         if (isKnownTurnItem(line.item)) {
           if (line.item.type === "assistant_message" && line.item.text.length > 0) meta.latestAnswerExcerpt = line.item.text.slice(0, 160);
-          if (line.item.type === "user_message") { coveredUserInputIds.add(line.item.messageId); coveredUserInputIds.add(line.item.id); }
+          if (line.item.type === "user_message") {
+            const matchedInput = inputs.get(line.item.messageId);
+            if (!matchedInput?.isChildWake) {
+              coveredUserInputIds.add(line.item.messageId);
+              coveredUserInputIds.add(line.item.id);
+            }
+          }
+          if (line.item.type === "subagent") {
+            completedSubagentItems.push({ seq: line.seq, runId: line.runId, item: line.item });
+          }
         }
         break;
       }
@@ -825,7 +888,62 @@ export function projectGoat2Thread(
         }
         break;
       }
-      case "run.accepted": case "child.started": case "child.reported": case "user.notified": break;
+      case "child.started": {
+        childReportStatusById.delete(line.childThreadId);
+        const existing = childDrafts.get(line.childThreadId);
+        const runId = currentRunId ?? parseRunIdFromByItemId(line.byItemId);
+        if (existing) {
+          existing.runId = existing.runId ?? runId;
+          existing.task = line.task;
+          existing.status = "running";
+          delete existing.reportedStatus;
+          existing.result = null;
+          existing.startedAt = at;
+          existing.completedAt = null;
+          existing.updatedAt = at;
+        } else {
+          childDrafts.set(line.childThreadId, {
+            seq: line.seq,
+            childThreadId: line.childThreadId,
+            runId,
+            task: line.task,
+            status: "running",
+            result: null,
+            startedAt: at,
+            completedAt: null,
+            updatedAt: at,
+          });
+        }
+        break;
+      }
+      case "child.reported": {
+        childReportStatusById.set(line.childThreadId, line.status);
+        const mappedStatus = mapChildSubagentStatus(line.status);
+        const result = line.summary.length > 0 ? line.summary : null;
+        const existing = childDrafts.get(line.childThreadId);
+        if (existing) {
+          existing.status = mappedStatus;
+          existing.reportedStatus = line.status;
+          existing.result = result;
+          existing.completedAt = at;
+          existing.updatedAt = at;
+        } else {
+          childDrafts.set(line.childThreadId, {
+            seq: line.seq,
+            childThreadId: line.childThreadId,
+            runId: currentRunId,
+            task: "",
+            status: mappedStatus,
+            reportedStatus: line.status,
+            result,
+            startedAt: null,
+            completedAt: at,
+            updatedAt: at,
+          });
+        }
+        break;
+      }
+      case "run.accepted": case "user.notified": break;
     }
   }
 
@@ -856,11 +974,24 @@ export function projectGoat2Thread(
     return chosen;
   };
 
-  type SeqEntry = { readonly kind: "completed"; readonly seq: number; readonly runId: string; readonly item: TurnItem } | { readonly kind: "input"; readonly seq: number; readonly input: InputDraft };
-  const timeline: Array<SeqEntry> = [...[...completedByKey.values()].map((e) => ({ kind: "completed" as const, ...e })), ...[...inputs.values()].filter((i) => !i.cancelled && !coveredUserInputIds.has(i.inputId)).map((input) => ({ kind: "input" as const, seq: input.seq, input }))].sort((a, b) => a.seq - b.seq);
+  type SeqEntry =
+    | { readonly kind: "completed"; readonly seq: number; readonly runId: string; readonly item: TurnItem }
+    | { readonly kind: "input"; readonly seq: number; readonly input: InputDraft }
+    | { readonly kind: "child"; readonly seq: number; readonly draft: ChildSubagentDraft };
+  const timeline: Array<SeqEntry> = [
+    ...[...completedByKey.values()].map((e) => ({ kind: "completed" as const, ...e })),
+    ...[...inputs.values()]
+      .filter((i) => !i.cancelled && !coveredUserInputIds.has(i.inputId))
+      .map((input) => ({ kind: "input" as const, seq: input.seq, input })),
+    ...[...childDrafts.values()].map((draft) => ({ kind: "child" as const, seq: draft.seq, draft })),
+  ].sort((a, b) => a.seq - b.seq);
 
   for (const entry of timeline) {
     if (entry.kind === "completed") {
+      if (isKnownTurnItem(entry.item) && entry.item.type === "user_message") {
+        const matchedInput = inputs.get(entry.item.messageId);
+        if (matchedInput?.isChildWake === true) continue;
+      }
       const targetId = allocId(entry.item.id, entry.runId);
       const matched = requestForItem(entry.item, entry.runId);
       const source = matched && isKnownTurnItem(entry.item) && entry.item.type === "user_input_request" ? { ...entry.item, requestId: matched.opened.requestId } : entry.item;
@@ -875,10 +1006,41 @@ export function projectGoat2Thread(
       }
       if (item.ordinal > maxOrdinal) maxOrdinal = item.ordinal;
       projectedItems.push({ item, synthetic: false });
+    } else if (entry.kind === "child") {
+      const itemId = allocId(`child:${entry.draft.childThreadId}`, entry.draft.runId);
+      maxOrdinal += 1;
+      const childItem = buildChildSubagentTurnItem({
+        id: itemId,
+        threadId,
+        ordinal: maxOrdinal,
+        draft: entry.draft,
+        card: childCardsById.get(entry.draft.childThreadId),
+        fallbackProviderInstanceId: meta.providerInstanceId,
+        ...(options?.resolveProviderDriver !== undefined ? { resolveProviderDriver: options.resolveProviderDriver } : {}),
+      });
+      if (childItem !== null) projectedItems.push({ item: childItem, synthetic: false });
     } else {
       const { input } = entry;
       const itemId = allocId(input.inputId, input.runId);
       maxOrdinal += 1;
+      if (input.isChildWake) {
+        const wakeHeader = parseChildCompletionWakeHeader(input.text, input.childThreadId);
+        const childId = input.childThreadId ?? wakeHeader?.childThreadId;
+        const draft = childId !== undefined ? childDrafts.get(childId) : undefined;
+        const notice = buildChildWakeNotificationItem({
+          id: itemId,
+          threadId,
+          runId: input.runId,
+          ordinal: maxOrdinal,
+          at: input.at,
+          childThreadId: childId,
+          card: childId !== undefined ? childCardsById.get(childId) : undefined,
+          titleFallback: wakeHeader?.title || draft?.task,
+          reportedStatus: input.childWakeStatus ?? wakeHeader?.status,
+        });
+        if (notice !== null) projectedItems.push({ item: notice, synthetic: true });
+        continue;
+      }
       const decoded = Schema.decodeUnknownOption(OrchestrationV2TurnItem)(compact({
         ...makeBaseItem(itemId, threadId, input.runId, maxOrdinal, "completed", input.at, input.at, input.at),
         type: "user_message", createdBy: input.createdBy, creationSource: input.creationSource, messageId: input.inputId,
@@ -1026,6 +1188,20 @@ export function projectGoat2Thread(
     parent: meta.parentThreadId !== null ? { threadId: meta.parentThreadId } : null,
   });
 
+  const subagents = projectGoat2Subagents({
+    threadId,
+    fallbackProviderInstanceId: meta.providerInstanceId,
+    activeRunId,
+    latestRunId,
+    effectiveUpdatedAt,
+    childDrafts,
+    childCardsById,
+    nativeAgents: state.nativeAgents,
+    completedSubagentItems,
+    runningItems: state.running,
+    ...(options?.resolveProviderDriver !== undefined ? { resolveProviderDriver: options.resolveProviderDriver } : {}),
+  });
+
   const projection = Schema.decodeUnknownSync(OrchestrationV2ThreadProjection)({
     thread: compact({
       createdBy: attribution.createdBy, creationSource: attribution.creationSource, id: threadId, projectId,
@@ -1046,7 +1222,7 @@ export function projectGoat2Thread(
       rootNodeId: null, activeAttemptId: null, status: r.status, requestedAt: r.requestedAt,
       startedAt: r.startedAt, completedAt: r.completedAt, checkpointId: runCheckpointIds.get(r.id) ?? null, contextHandoffId: null,
     })),
-    attempts: [], nodes: [], subagents: [], providerSessions, providerThreads, providerTurns: [],
+    attempts: [], nodes: [], subagents, providerSessions, providerThreads, providerTurns: [],
     runtimeRequests, messages, plans: [], turnItems,
     checkpointScopes, checkpoints, contextHandoffs: [], contextTransfers: [],
     visibleTurnItems: projectedItems.map((e, position) => ({ position, visibility: e.synthetic ? "synthetic" : "local", sourceThreadId: threadId, sourceItemId: e.item.id, item: e.item })),

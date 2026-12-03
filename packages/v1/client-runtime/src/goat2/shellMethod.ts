@@ -4,6 +4,7 @@ import {
   ThreadId,
   type OrchestrationProjectShell,
   type OrchestrationV2Command,
+  type OrchestrationV2GetThreadProjectionInput,
   type OrchestrationV2GetTurnItemInput,
   type OrchestrationV2ShellStreamItem,
   type OrchestrationV2SubscribeShellInput,
@@ -27,17 +28,27 @@ import { dispatchGoat2Command, forkGoat2Thread, getGoat2TurnItem, launchGoat2Thr
 import { registerGoat2DecisionMethods } from "./decisionMethod.ts";
 import type { HostFrame } from "./frames.ts";
 import { encodeRemoteMachineThreadId, rememberRemoteMachine, REMOTE_MACHINE_ID_PREFIX } from "./remoteThreadIdentity.ts";
-import { folderProjectIdOf, folderProjectShell, projectThreadShell, realProjectShells } from "./shellProjection.ts";
 import {
+  folderProjectIdOf,
+  folderProjectShell,
+  indexActiveBackgroundChildren,
+  projectThreadShell,
+  realProjectShells,
+} from "./shellProjection.ts";
+import {
+  getGoat2ThreadProjection,
   GOAT2_LOAD_EARLIER_THREAD_HISTORY_METHOD,
   loadEarlierGoat2ThreadHistory,
   subscribeGoat2Thread,
   type LoadEarlierGoat2ThreadHistoryInput,
 } from "./threadMethod.ts";
 import {
+  clearGoat2ThreadCards,
   recordGoat2ProjectRoot,
+  recordGoat2ThreadCard,
   recordGoat2ThreadCardMeta,
   removeGoat2ProjectRoot,
+  removeGoat2ThreadCard,
   removeGoat2ThreadMeta,
 } from "./threadRegistry.ts";
 import { Goat2SubscriptionError, Goat2WireClosedError, type makeGoat2Wire } from "./wire.ts";
@@ -154,8 +165,9 @@ const projectCard = (
   card: ThreadCard,
   byKey: ReadonlyMap<string, ThreadCard>,
   inbox: readonly DecisionItem[],
+  localActiveChildren?: ReturnType<typeof indexActiveBackgroundChildren>,
 ): OrchestrationV2ThreadShell | null => {
-  if (!card.machine) return projectThreadShell(card, byKey, inbox);
+  if (!card.machine) return projectThreadShell(card, byKey, inbox, localActiveChildren);
   const { machine, ...localView } = card;
   const scopedById = new Map<string, ThreadCard>();
   for (const candidate of byKey.values()) {
@@ -190,6 +202,16 @@ const projectCard = (
       : {}),
     id: scopedThreadId,
     projectId: scopedProjectId,
+    pendingBackgroundTasks: (projected.pendingBackgroundTasks ?? []).map((task) =>
+      task.kind === "subagent" && task.childThreadId !== undefined
+        ? {
+            ...task,
+            childThreadId: ThreadId.make(
+              encodeRemoteMachineThreadId(machine.nodeId, task.childThreadId),
+            ),
+          }
+        : task,
+    ),
     lineage: {
       ...projected.lineage,
       parentThreadId:
@@ -366,6 +388,7 @@ export function subscribeGoat2Shell(
             if (!includeRemote && restoredCard.machine) continue;
             cards.set(cardStoreKey(restoredCard.id, restoredCard.machine), restoredCard);
             rememberRemoteMachine(wire, restoredCard.machine);
+            recordGoat2ThreadCard(wire, restoredCard);
             if (!restoredCard.machine) {
               recordGoat2ThreadCardMeta(wire, {
                 threadId: restoredCard.id,
@@ -548,8 +571,9 @@ export function subscribeGoat2Shell(
           folders.clear();
           cardFolder.clear();
           folderShells.clear();
+          const localActiveChildren = indexActiveBackgroundChildren(cards.values());
           for (const [key, card] of cards) {
-            const shell = projectCard(card, cards, inbox);
+            const shell = projectCard(card, cards, inbox, localActiveChildren);
             if (shell) {
               shells.set(key, shell);
               const folderId = joinFolder(key, card);
@@ -565,13 +589,14 @@ export function subscribeGoat2Shell(
           shouldEmit: boolean,
         ) => {
           if (ids.size === 0) return;
+          const localActiveChildren = indexActiveBackgroundChildren(cards.values());
           const touchedFolders = new Set<string>();
           const computedShells = new Map<string, OrchestrationV2ThreadShell | null>();
           for (const key of ids) {
             const oldFolder = removeFromFolder(key);
             if (oldFolder) touchedFolders.add(oldFolder);
             const card = cards.get(key);
-            const shell = card ? projectCard(card, cards, inbox) : null;
+            const shell = card ? projectCard(card, cards, inbox, localActiveChildren) : null;
             computedShells.set(key, shell);
             if (shell !== null && card !== undefined) {
               const newFolder = joinFolder(key, card);
@@ -733,6 +758,7 @@ export function subscribeGoat2Shell(
                   for (const [key, existing] of cards) {
                     if (existing.machine?.nodeId === resetNodeId) {
                       cards.delete(key);
+                      removeGoat2ThreadCard(wire, existing.id, existing.machine);
                       removedKeys.add(key);
                     }
                   }
@@ -759,6 +785,7 @@ export function subscribeGoat2Shell(
                 cardFolder.clear();
                 folderShells.clear();
                 clearGoat2Bots(wire);
+                clearGoat2ThreadCards(wire);
                 lastCursor = null;
                 caughtUp = false;
                 live = false;
@@ -789,6 +816,7 @@ export function subscribeGoat2Shell(
                 if (previous && previous.cardSeq > f.card.cardSeq) return;
                 cards.set(key, f.card);
                 rememberRemoteMachine(wire, f.card.machine);
+                recordGoat2ThreadCard(wire, f.card);
                 if (!f.card.machine) {
                   recordGoat2ThreadCardMeta(wire, {
                     threadId: f.card.id,
@@ -800,25 +828,40 @@ export function subscribeGoat2Shell(
                   });
                   if (f.card.botId !== null) notifyGoat2BotTaskChange(wire);
                 }
+                const parentKey = f.card.parent?.threadId
+                  ? cardStoreKey(f.card.parent.threadId, f.card.machine)
+                  : null;
                 if (live) {
                   dirtyCardIds.add(key);
+                  if (parentKey !== null) dirtyCardIds.add(parentKey);
                   scheduleCardFlush();
                   return;
                 }
-                if (exactResume && !wasReset) catchupDirtyCards.add(key);
+                if (exactResume && !wasReset) {
+                  catchupDirtyCards.add(key);
+                  if (parentKey !== null) catchupDirtyCards.add(parentKey);
+                }
               } else if (f.type === "card_removed") {
                 if (!includeRemote && f.machine) return;
                 const key = cardStoreKey(f.threadId, f.machine);
                 const previous = cards.get(key);
                 if (!previous) return;
                 cards.delete(key);
+                removeGoat2ThreadCard(wire, f.threadId, f.machine);
                 if (!f.machine) removeGoat2ThreadMeta(wire, f.threadId);
+                const parentKey = previous.parent?.threadId
+                  ? cardStoreKey(previous.parent.threadId, previous.machine)
+                  : null;
                 if (live) {
                   dirtyCardIds.add(key);
+                  if (parentKey !== null) dirtyCardIds.add(parentKey);
                   scheduleCardFlush();
                   return;
                 }
-                if (exactResume && !wasReset) catchupDirtyCards.add(key);
+                if (exactResume && !wasReset) {
+                  catchupDirtyCards.add(key);
+                  if (parentKey !== null) catchupDirtyCards.add(parentKey);
+                }
               } else {
                 return;
               }
@@ -879,6 +922,8 @@ export const registerGoat2Methods = () => ({
     subscribeGoat2Shell(wire, input as OrchestrationV2SubscribeShellInput, { includeRemote: true }),
   [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (wire: Wire, input: unknown) =>
     subscribeGoat2Thread(wire, input as OrchestrationV2SubscribeThreadInput),
+  [ORCHESTRATION_V2_WS_METHODS.getThreadProjection]: (wire: Wire, input: unknown) =>
+    getGoat2ThreadProjection(wire, input as OrchestrationV2GetThreadProjectionInput),
   [GOAT2_LOAD_EARLIER_THREAD_HISTORY_METHOD]: (wire: Wire, input: unknown) =>
     loadEarlierGoat2ThreadHistory(wire, input as LoadEarlierGoat2ThreadHistoryInput),
   [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (wire: Wire, input: unknown) =>
