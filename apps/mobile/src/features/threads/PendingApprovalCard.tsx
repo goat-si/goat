@@ -153,6 +153,7 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
             key={option.decision}
             label={option.label}
             tone={option.decision === "accept" ? "primary" : "secondary"}
+            compact
             disabled={disabled || !props.canOperateThread}
             onPress={() => void props.onRespond(props.approval.requestId, option.decision)}
           />

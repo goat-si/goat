@@ -14,6 +14,8 @@ export interface ButtonProps {
   readonly loading?: boolean;
   readonly tone?: "primary" | "secondary" | "danger" | "text" | "contrast";
   readonly fullWidth?: boolean;
+  /** Narrower side padding, for a row of several buttons that should share one line. */
+  readonly compact?: boolean;
   /** For a button that picks one option of several, so assistive technology announces the choice. */
   readonly selected?: boolean;
 }
@@ -47,7 +49,8 @@ export function Button(props: ButtonProps) {
       disabled={disabled}
       onPress={props.onPress}
       className={cn(
-        "min-h-12 flex-row items-center justify-center gap-2 rounded-full px-6 active:opacity-70",
+        "min-h-12 flex-row items-center justify-center gap-2 rounded-full active:opacity-70",
+        props.compact ? "px-4" : "px-6",
         props.fullWidth ? "w-full" : "self-start",
         disabled ? "bg-subtle-strong" : containerClassName,
       )}
