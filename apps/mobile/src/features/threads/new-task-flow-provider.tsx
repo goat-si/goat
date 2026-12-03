@@ -87,7 +87,6 @@ import { type VcsRef } from "@goat/client-runtime/state/vcs";
 import { buildHomeProjectScopes, sortHomeProjectScopes } from "../home/homeThreadList";
 import { useMobileProjectGroupingSettings } from "../../state/project-grouping";
 import {
-  resolvePendingTaskInteractionMode,
   resolveProviderInteractionMode,
 } from "../../state/legacy-plan-mode";
 import {
@@ -413,14 +412,8 @@ export function NewTaskFlowProvider(
     const selection = withRememberedModelOptions(
       options ? { ...option.selection, options } : option.selection,
     );
-    const provider = selectedEnvironmentServerConfig?.providers.find(
-      (candidate) => candidate.instanceId === selection.instanceId,
-    );
     updateComposerDraftSettings(selectedProjectDraftKey, {
       modelSelection: selection,
-      ...(provider?.showInteractionModeToggle === false
-        ? { interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE }
-        : {}),
     });
     setStickyComposerModelSelection(selection);
   };
@@ -712,15 +705,12 @@ export function NewTaskFlowProvider(
       context: draft.context,
       modelSelection: draftModelSelection,
       runtimeMode: draft.runtimeMode ?? defaultRuntimeMode,
-      interactionMode: resolvePendingTaskInteractionMode({
-        preferenceLoaded: true,
-        planModeEnabled,
-        draftInteractionMode: draft.interactionMode,
-        queuedInteractionMode: editingPendingTask?.interactionMode,
-        provider: selectedEnvironmentServerConfig?.providers.find(
+      interactionMode: resolveProviderInteractionMode(
+        selectedEnvironmentServerConfig?.providers.find(
           (candidate) => candidate.instanceId === draftModelSelection.instanceId,
         ),
-      }),
+        draft.interactionMode,
+      ),
       creation: {
         projectId: selectedProject.id,
         ...(projectTitle !== undefined ? { projectTitle } : {}),

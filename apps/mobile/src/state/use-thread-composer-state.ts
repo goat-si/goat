@@ -918,14 +918,8 @@ export function useThreadComposerState() {
 
   const onUpdateModelSelection = (value: ModelSelection) => {
     if (!selectedThreadKey) return;
-    const provider = selectedEnvironmentRuntime?.serverConfig?.providers.find(
-      (candidate) => candidate.instanceId === value.instanceId,
-    );
     updateComposerDraftSettings(selectedThreadKey, {
       modelSelection: value,
-      ...(provider?.showInteractionModeToggle === false
-        ? { interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE }
-        : {}),
     });
     if (selectedThreadCreation === null) {
       persistThreadModel(selectedThreadShell, value, { allowProviderSwitch: canSwitchThreadProvider });
@@ -948,6 +942,7 @@ export function useThreadComposerState() {
     const provider = selectedEnvironmentRuntime?.serverConfig?.providers.find(
       (candidate) => candidate.instanceId === modelSelection?.instanceId,
     );
+    if (provider?.showInteractionModeToggle !== true) return;
     const mode = resolveProviderInteractionMode(provider, value);
     if (selectedThreadCreation !== null || !selectedThreadShell) {
       updateComposerDraftSettings(selectedThreadKey, { interactionMode: mode });

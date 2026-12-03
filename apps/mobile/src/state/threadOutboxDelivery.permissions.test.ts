@@ -240,6 +240,7 @@ function startDelivery(): void {
 }
 
 beforeEach(() => {
+  state.config.providers = [{ instanceId: "codex", driver: "codex", models: [] }];
   setOperateGrant("primary", true);
   setOperateGrant("secondary", false);
   state.draftText = "Keep this draft separate";
@@ -638,6 +639,28 @@ describe("compaction before a queued send", () => {
 });
 
 describe("a mode change the server refuses while a turn runs", () => {
+  it("marks unsupported interaction mode refusals for a helpful message", async () => {
+    setOperateGrant("secondary", true);
+    state.config.providers[0] = { ...state.config.providers[0]!, showInteractionModeToggle: true } as typeof state.config.providers[0];
+    const queued = message({ interactionMode: "plan" });
+    await state.manager.enqueue(queued);
+    state.interaction.mockResolvedValueOnce(AsyncResult.failure(Cause.fail(new Error('Command "thread.interaction-mode.set" is not supported by this host'))));
+    await runDrain();
+    expect(appAtomRegistry.get(queuedMessageWaitReasonsAtom)[queued.messageId]).toEqual({ type: "plan-unavailable", environmentId: "secondary" });
+    expect(remaining()).toEqual([queued]);
+  });
+
+  it("marks host permission_denied/not_allowed mode refusals for a helpful message", async () => {
+    setOperateGrant("secondary", true);
+    state.config.providers[0] = { ...state.config.providers[0]!, showInteractionModeToggle: true } as typeof state.config.providers[0];
+    const queued = message({ interactionMode: "plan" });
+    await state.manager.enqueue(queued);
+    const refusal = Object.assign(new Error("refused"), { cause: { code: "permission_denied", reason: "not_allowed" } });
+    state.interaction.mockResolvedValueOnce(AsyncResult.failure(Cause.fail(refusal)));
+    await runDrain();
+    expect(appAtomRegistry.get(queuedMessageWaitReasonsAtom)[queued.messageId]).toEqual({ type: "plan-unavailable", environmentId: "secondary" });
+    expect(remaining()).toEqual([queued]);
+  });
   it("regression goat#3558: the row shows the server's reason while refused and loses it when the message goes out", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     using _realTimers = { [Symbol.dispose]: () => vi.useRealTimers() };
@@ -1000,9 +1023,8 @@ it("reconnect resets the upload attempt limit", async () => {
 });
 
 
-it("does not force Build on a Plan thread when the provider has no mode toggle", async () => {
+it("does not force Build on a Plan thread when the provider omits the mode toggle", async () => {
   setOperateGrant("secondary", true);
-  state.config.providers[0] = { ...state.config.providers[0]!, showInteractionModeToggle: false } as typeof state.config.providers[0];
   appAtomRegistry.set(state.threadShells, [{ ...state.thread, interactionMode: "plan" }]);
   await state.manager.enqueue(message({ interactionMode: "default" }));
   await runDrain();
