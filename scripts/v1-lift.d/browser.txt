@@ -39,3 +39,5 @@ adapted:apps/web/src/browser/desktopTabLifetime.test.ts 94646b93f697fbdf50a3f915
 apps/web/src/components/preview/browserAddressSuggestions.test.ts
 # v1 browser test (vitest browser project): the adapted compositor keeps v1's size, letterbox and idle-frame behaviour.
 apps/web/src/browser/recordingCompositor.browser.test.ts
+
+# Adapted apps/web/src/components/preview/sessions/useAgentScreenCards.ts:13-132 @916b5ccc1b2 as seam/goat2/preview-sessions/agentCardsPlacement.ts.
