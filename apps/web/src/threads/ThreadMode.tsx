@@ -8,7 +8,7 @@ import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { openThreadFindForId } from "@v1/surfaces";
 import { addComposerFolders, notifyFileAttachmentsUnavailable } from "@v1/surfaces";
 import { remoteReadToast } from "@v1/surfaces";
-import { RemoteReadSync, pendingRemoteReads, sendRemoteRead } from "./remoteReadSync.ts";
+import { REMOTE_READ_RETRY_MS, RemoteReadSync, pendingRemoteReads, sendRemoteRead } from "./remoteReadSync.ts";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import { useV1ProviderCommands } from "@v1/surfaces";
 import * as P from "../paper/parts.tsx";
@@ -283,10 +283,6 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     setPosition(id, undefined);
   };
   markUnreadRef.current = markUnread;
-  // Sends one remote read mark to the machine that owns the thread (remoteReadSync.ts); the row already reads as read.
-  const syncRemoteRead = (card: ThreadCard): void => void sendRemoteRead(client, remoteReads, card, remoteReadToast);
-  const syncRemoteReadRef = useRef(syncRemoteRead);
-  syncRemoteReadRef.current = syncRemoteRead;
   const markRead = async (id: string): Promise<boolean> => {
     const wasManuallyUnread = isThreadManuallyUnread(id);
     clearThreadManualUnread(id);
@@ -296,11 +292,10 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     const position: ReadPosition = { seq: card.appliedSeq, excerpt: excerptKey(card.latestAnswerExcerpt) };
     if (card.machine) {
       // A remote thread's read mark goes to the machine that owns it, so every client of the person sees it. It reads
-      // as read here at once; if that machine cannot take it now, it stays read here and is sent again later.
+      // as read here at once; the remote read pass below sends it (and again later if that machine cannot take it now).
       setPosition(id, position);
       if (uiRef.current.firstSeenAnswers?.[id] !== undefined)
         setUi((s) => { const firstSeenAnswers = { ...s.firstSeenAnswers }; delete firstSeenAnswers[id]; return { firstSeenAnswers }; });
-      if (card.unread === true) syncRemoteRead(card);
       return true;
     }
     const gen = visits.begin(id, uiRef.current.readPositions?.[id]);
@@ -323,12 +318,22 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // If the person explicitly marked the open thread unread, leaving it keeps that manual unread mark intact.
   const markReadRef = useRef(markRead);
   markReadRef.current = markRead;
-  // Remote reads made here that their machine has not taken yet (it was offline, this device was offline, or the read
-  // was made before remote read marks existed): sent again whenever that machine's cards arrive or change.
+  // Remote reads made here that their machine has not confirmed (just made, it was offline, this device was offline,
+  // or the read was made before remote read marks existed): sent when cards or read positions change, and every
+  // REMOTE_READ_RETRY_MS so a failed one is tried again even when that machine's link resumes without new cards.
+  const remoteReadInputs = useRef({ cards: snap.cards, positions: ui.readPositions ?? {} });
+  remoteReadInputs.current = { cards: snap.cards, positions: ui.readPositions ?? {} };
   // ratchet-allow react-effect-hooks -- Syncs read marks to an external system (the machine that owns the thread) when its cards arrive.
   useEffect(() => {
-    for (const card of pendingRemoteReads(snap.cards, ui.readPositions ?? {}, remoteReads)) syncRemoteReadRef.current(card);
-  }, [snap.cards, ui.readPositions]);
+    const pass = () => {
+      const { cards, positions } = remoteReadInputs.current;
+      for (const read of pendingRemoteReads(cards, positions, remoteReads, Date.now()))
+        void sendRemoteRead(client, remoteReads, read.key, read.card, read.seq, remoteReadToast);
+    };
+    pass();
+    const timer = setInterval(pass, REMOTE_READ_RETRY_MS);
+    return () => clearInterval(timer);
+  }, [snap.cards, ui.readPositions, client]);
   const selectedLoaded = selected !== null;
   // The open thread id that already showed the new-thread hero (cards caught up, no card for it): a later cards_reset
   // keeps that draft on screen instead of blanking it (the blank pane is only for a card that has not arrived yet).

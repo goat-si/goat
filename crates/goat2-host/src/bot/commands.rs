@@ -445,6 +445,9 @@ pub(crate) fn mark_read(host: &Host, thread: &ThreadId, seq: u64) -> CommandRepl
         .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
     // Published under the thread's publish lock, so never after a delete's CardRemoved.
     host.publish_refreshed(thread);
+    // A subscriber whose link was down now (a phone, another machine's card link) resumes from a
+    // cursor this cardSeq-less change is at or past: it is sent again then (ws cards_answer).
+    host.note_read_refreshed(thread);
     Ok(CommandValue {
         thread_id: Some(thread.clone()),
         ..Default::default()

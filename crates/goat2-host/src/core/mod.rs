@@ -162,6 +162,9 @@ const MERGE_SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
 /// store's whole channel (1024 cards, lane A `SUB_CAPACITY`) and its catch-up at once
 /// ([card_forward]); twice that leaves subscribers room to read the burst without lagging.
 const CARDS_TX_CAPACITY: usize = 2048;
+/// Read-state re-sends kept for resuming card subscriptions ([Host::read_refreshed_since]): a
+/// subscriber away for more marks than this gets the older ones with that card's next change.
+const READ_REFRESH_LOG: usize = 1024;
 
 /// An engine start admitted before shutdown (see `Inner::starting`).
 struct StartInFlight {
@@ -672,6 +675,9 @@ fn bound_command_tails(live: &mut HashMap<ThreadId, LiveThread>) {
 
 pub(crate) struct Inner {
     pub opts: HostOptions,
+    /// Recent read-state re-sends (mark_read), each with the newest cardSeq at that moment, newest
+    /// last and one entry per thread ([Host::read_refreshed_since]).
+    read_refreshes: Mutex<std::collections::VecDeque<(ThreadId, u64)>>,
     /// The latest storage cleanup report (P5-W, C5-37; worktree/storage.rs).
     pub storage_cleanup: crate::worktree::storage::StorageCleanup,
     /// The worktree snapshot ledger (worktree/snapshot.rs): one per host, so its lock covers every
@@ -1324,6 +1330,7 @@ impl Host {
                 workspace_extras: Mutex::new(HashMap::new()),
                 preparations: Mutex::new(HashMap::new()),
                 runtime: Mutex::new(HashMap::new()),
+                read_refreshes: Mutex::new(std::collections::VecDeque::new()),
                 tokens: Mutex::new(HashMap::new()),
                 screen: Arc::new(
                     crate::screen::supervisor::Supervisor::with_app_engine(
@@ -3162,6 +3169,27 @@ impl Host {
         let rt = self.inner.runtime.lock().expect("runtime");
         rt.iter()
             .filter(|(_, rt)| rt.fenced.is_some())
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    /// Records that `thread`'s read state was served again (mark_read) without a new cardSeq.
+    pub(crate) fn note_read_refreshed(&self, thread: &ThreadId) {
+        let head = self.inner.store.card_head();
+        let mut log = self.inner.read_refreshes.lock().expect("read refreshes");
+        log.retain(|(id, _)| id != thread);
+        log.push_back((thread.clone(), head));
+        while log.len() > READ_REFRESH_LOG {
+            log.pop_front();
+        }
+    }
+
+    /// Threads whose read state changed while the newest cardSeq was `card_seq` or later: a cards
+    /// cursor at `card_seq` was taken before that change or at the same point, so it may lack it.
+    pub(crate) fn read_refreshed_since(&self, card_seq: u64) -> Vec<ThreadId> {
+        let log = self.inner.read_refreshes.lock().expect("read refreshes");
+        log.iter()
+            .filter(|(_, head)| *head >= card_seq)
             .map(|(id, _)| id.clone())
             .collect()
     }

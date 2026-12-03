@@ -1,15 +1,17 @@
 // A remote thread's read state lives on the machine that owns it (mark_read with its machine), so the person's
 // desktop, phone and reloads all see the same read state. When that machine cannot take the read right now (offline,
 // or an older GOAT 2 without remote read state), the read stays on this device, the person is told once per machine,
-// and the read is sent again whenever that machine's cards come back.
+// and the read is sent again until the machine has it.
 import type { CommandBody, CommandResult } from "../host/wire.ts";
 
 export type RemoteReadFailure = "pending" | "local_only" | "failed";
 
+/** A read that could not land now is tried again after this long (and whenever its machine's cards change). */
+export const REMOTE_READ_RETRY_MS = 30_000;
+
 interface RemoteReadCard {
   readonly id: string;
   readonly machine?: { readonly nodeId: string; readonly name: string } | null | undefined;
-  readonly appliedSeq: number;
   readonly unread?: boolean | undefined;
 }
 
@@ -34,38 +36,52 @@ export function remoteReadNotice(failure: RemoteReadFailure, machineName: string
 }
 
 /**
- * Which remote reads still need sending. A card the owning machine still reports unread, while this device has read
- * it up to that point, is sent once per card version: a card that comes back after its machine reconnects is a new
- * object, so a read that could not be delivered is tried again then.
+ * Which remote reads still need sending, by the thread's store key and the read position this device has for it: a
+ * read is pending until its machine confirmed that position. One send at a time per thread; after a failure the next
+ * try waits REMOTE_READ_RETRY_MS. A machine too old for remote read marks is not asked again this session.
  */
 export class RemoteReadSync {
-  private readonly sent = new WeakSet<object>();
+  private readonly confirmed = new Map<string, number>();
+  private readonly sending = new Set<string>();
+  private readonly failedAt = new Map<string, number>();
   private readonly outdated = new Set<string>();
   private readonly told = new Set<string>();
 
-  needsSync(card: RemoteReadCard, position: { readonly seq: number } | undefined): boolean {
+  needsSync(key: string, card: RemoteReadCard, position: { readonly seq: number } | undefined, now: number): boolean {
     const machine = card.machine;
-    if (!machine || card.unread !== true || position === undefined || position.seq < card.appliedSeq) return false;
-    return !this.sent.has(card) && !this.outdated.has(machine.nodeId);
+    if (!machine || card.unread !== true || position === undefined) return false;
+    if (position.seq <= (this.confirmed.get(key) ?? -1)) return false;
+    if (this.sending.has(key) || this.outdated.has(machine.nodeId)) return false;
+    const failed = this.failedAt.get(key);
+    return failed === undefined || now - failed >= REMOTE_READ_RETRY_MS;
   }
 
-  /** Records that this card version is being sent (so the reconcile pass and Mark read do not both send it). */
-  claim(card: RemoteReadCard): void {
-    this.sent.add(card);
+  begin(key: string): void {
+    this.sending.add(key);
   }
 
-  /** The machine took a read: a later outage is told again. */
-  synced(nodeId: string): void {
+  /** The machine took the read up to seq: a later outage is told again. */
+  synced(key: string, nodeId: string, seq: number): void {
+    this.sending.delete(key);
+    this.failedAt.delete(key);
+    this.confirmed.set(key, Math.max(seq, this.confirmed.get(key) ?? -1));
     this.told.delete(nodeId + ":pending");
   }
 
   /** Records a failure; returns the notice to show, once per machine and kind. */
-  failed(machine: { readonly nodeId: string; readonly name: string }, failure: RemoteReadFailure): string | null {
+  failed(key: string, machine: { readonly nodeId: string; readonly name: string }, failure: RemoteReadFailure, now: number): string | null {
+    this.sending.delete(key);
+    this.failedAt.set(key, now);
     if (failure === "local_only") this.outdated.add(machine.nodeId);
-    const key = machine.nodeId + ":" + failure;
-    if (this.told.has(key)) return null;
-    this.told.add(key);
+    const tag = machine.nodeId + ":" + failure;
+    if (this.told.has(tag)) return null;
+    this.told.add(tag);
     return remoteReadNotice(failure, machine.name);
+  }
+
+  /** Whether any read is waiting for a retry (the caller keeps a timer only then). */
+  hasRetries(): boolean {
+    return this.failedAt.size > 0;
   }
 }
 
@@ -73,20 +89,38 @@ interface RemoteReadClient {
   command(body: CommandBody): Promise<CommandResult>;
 }
 
-/** Sends one remote read mark to the machine that owns the thread; the person is told once if it cannot land now. */
-export function sendRemoteRead(client: RemoteReadClient, sync: RemoteReadSync, card: RemoteReadCard, notify: (message: string) => void): Promise<void> {
+/** Sends one remote read mark (the position this device read) to the machine that owns the thread. */
+export function sendRemoteRead(
+  client: RemoteReadClient,
+  sync: RemoteReadSync,
+  key: string,
+  card: RemoteReadCard,
+  seq: number,
+  notify: (message: string) => void,
+  now: () => number = Date.now,
+): Promise<void> {
   const machine = card.machine;
   if (!machine) return Promise.resolve();
-  sync.claim(card);
-  const body = { type: "mark_read", threadId: card.id, seq: card.appliedSeq, machine: { nodeId: machine.nodeId, name: machine.name } } as CommandBody;
+  sync.begin(key);
+  const body = { type: "mark_read", threadId: card.id, seq, machine: { nodeId: machine.nodeId, name: machine.name } } as CommandBody;
   return client.command(body).then((r) => {
-    if (r.ok) { sync.synced(machine.nodeId); return; }
-    const notice = sync.failed(machine, classifyRemoteReadFailure(r.error));
+    if (r.ok) { sync.synced(key, machine.nodeId, seq); return; }
+    const notice = sync.failed(key, machine, classifyRemoteReadFailure(r.error), now());
     if (notice !== null) notify(notice);
   });
 }
 
-/** Remote reads made on this device that their machine still shows unread (cards keyed as the store keys them). */
-export function pendingRemoteReads<C extends RemoteReadCard>(cards: Readonly<Record<string, C>>, positions: Readonly<Record<string, { readonly seq: number }>>, sync: RemoteReadSync): C[] {
-  return Object.entries(cards).filter(([key, card]) => card.machine && sync.needsSync(card, positions[key])).map(([, card]) => card);
+/** Remote reads made on this device that their machine has not confirmed (cards keyed as the store keys them). */
+export function pendingRemoteReads<C extends RemoteReadCard>(
+  cards: Readonly<Record<string, C>>,
+  positions: Readonly<Record<string, { readonly seq: number }>>,
+  sync: RemoteReadSync,
+  now: number,
+): Array<{ readonly key: string; readonly card: C; readonly seq: number }> {
+  const out: Array<{ key: string; card: C; seq: number }> = [];
+  for (const [key, card] of Object.entries(cards)) {
+    const position = positions[key];
+    if (card.machine && position && sync.needsSync(key, card, position, now)) out.push({ key, card, seq: position.seq });
+  }
+  return out;
 }

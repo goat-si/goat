@@ -7730,6 +7730,9 @@ impl WsHost for Host {
     fn overlaid_threads(&self) -> Vec<ThreadId> {
         self.fenced_threads()
     }
+    fn read_refreshed_since(&self, card_seq: u64) -> Vec<ThreadId> {
+        Host::read_refreshed_since(self, card_seq)
+    }
     fn search_index(&self) -> Option<Arc<crate::search::SearchIndex>> {
         Host::search_index(self).cloned()
     }
