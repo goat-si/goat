@@ -1334,7 +1334,9 @@ async fn open_and_handshake_peer_rpc(
             SurfaceResult::err(
                 ErrorCode::Unavailable,
                 "peer_unreachable",
-                format!("Timed out connecting to peer host '{host_name}'"),
+                format!(
+                    "{host_name} did not answer in time: it may be asleep or offline, or its Pen link is down"
+                ),
                 true,
             )
         })?
@@ -1357,7 +1359,7 @@ async fn open_and_handshake_peer_rpc(
         SurfaceResult::err(
             ErrorCode::Unavailable,
             "peer_unreachable",
-            format!("Timed out upgrading RPC stream to peer '{peer_name}'"),
+            format!("GOAT 2 on {peer_name} is not answering: it may be stopped or restarting"),
             true,
         )
     })?
@@ -1365,7 +1367,9 @@ async fn open_and_handshake_peer_rpc(
         SurfaceResult::err(
             ErrorCode::Unavailable,
             "peer_unreachable",
-            format!("Peer '{peer_name}' refused RPC connection: {e}"),
+            format!(
+                "GOAT 2 on {peer_name} is not answering: it may be stopped or restarting ({e})"
+            ),
             true,
         )
     })?;
