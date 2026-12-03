@@ -1091,6 +1091,16 @@ export const client_frame__fork_with_parent = {
   "type": "fork_thread"
 } satisfies ClientFrame;
 
+export const client_frame__get_machine_new_thread_options = {
+  "clientRequestId": "options-1",
+  "machine": {
+    "name": "MacBook Air",
+    "nodeId": "7c1e2b84-5d3a-4f0e-9b61-2a9f0c4d8e13"
+  },
+  "reqId": "r",
+  "type": "get_machine_new_thread_options"
+} satisfies ClientFrame;
+
 export const client_frame__get_turn_item = {
   "clientRequestId": "c",
   "itemId": "i",
