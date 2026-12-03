@@ -229,6 +229,14 @@ impl EngineFactory for CodexEngineFactory {
         Ok(result)
     }
 
+    async fn probe_workspace(
+        &self,
+        target: &goat2_engine_api::ProviderTarget,
+        cwd: &str,
+    ) -> Result<goat2_engine_api::WorkspaceProbeResult, EngineError> {
+        crate::probe::probe_workspace(&self.options, target, cwd).await
+    }
+
     async fn probe_instance_full(
         &self,
         target: &goat2_engine_api::ProviderTarget,
@@ -485,6 +493,7 @@ fn turn_scoped(event: &EngineEvent) -> Option<&str> {
         | EngineEvent::TurnFinished { .. }
         | EngineEvent::TokenUsage { .. }
         | EngineEvent::ProviderUsage { .. }
+        | EngineEvent::ProviderCatalog { .. }
         | EngineEvent::AuthRequired { .. }
         | EngineEvent::SessionRequestOpened { .. }
         | EngineEvent::RequestClosed { .. }
@@ -503,6 +512,19 @@ fn redact_event(redact: &Redactor, event: EngineEvent) -> EngineEvent {
     let diagnostic = |t: String| redact.diagnostic(&t);
     let item = |i: Box<goat2_contracts::TurnItem>| Box::new(redact.value(*i));
     match event {
+        EngineEvent::ProviderCatalog {
+            instance_id,
+            session_id,
+            config_epoch,
+            slash_commands,
+            skills,
+        } => EngineEvent::ProviderCatalog {
+            instance_id,
+            session_id: text(session_id),
+            config_epoch,
+            slash_commands: redact.value(slash_commands),
+            skills: redact.value(skills),
+        },
         EngineEvent::TextDelta {
             turn_id,
             item_id,
@@ -3521,6 +3543,7 @@ mod external_mcp_tests {
         resume: Option<EngineRef>,
     ) -> SessionSpec {
         SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: ThreadId::from("thr-mcp-1"),
             engine: EngineConfig {
                 provider_instance_id: ProviderInstanceId::from("codex"),
@@ -4003,6 +4026,7 @@ mod external_mcp_tests {
     #[test]
     fn launch_for_propagates_safe_skill_env_and_drops_secrets() {
         let mut spec = SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: ThreadId::new("th-skills"),
             engine: EngineConfig {
                 provider_instance_id: ProviderInstanceId::new("codex"),

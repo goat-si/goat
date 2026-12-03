@@ -588,6 +588,7 @@ mod tests {
         use goat2_contracts::EngineConfig;
         use goat2_engine_api::{LaunchSpec, McpEndpoint};
         let mut spec = SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: "t".into(),
             engine: EngineConfig {
                 provider_instance_id: "grok".into(),

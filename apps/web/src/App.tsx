@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import { useV1ProviderCommands } from "@v1/surfaces";
+import { effectiveThreadCwd } from "./host/threadCwd.ts";
 import * as P from "./paper/parts.tsx";
 import { useClient, useHostContext, useHostSelector, useThread, useThreadView } from "./host/HostProvider.tsx";
 import { useHostProjects } from "./host/useHostProjects.ts";
@@ -1127,7 +1128,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
   const modelSelection = bot.card?.engine.modelSelection ?? DEFAULT_SELECTION;
   const activeProvider = providerEntries?.find((p) => p.instanceId === modelSelection.instanceId);
   const activeProviderDriver = activeProvider?.driver ?? null;
-  const providerCwd = bot.card?.engine.cwd ?? null;
+  const providerCwd = effectiveThreadCwd(bot.card);
   const workspaceCommands = useV1ProviderCommands(activeProvider, providerCwd);
   const triggers = useV1ComposerTriggers({
     cwd: providerCwd,
@@ -1135,6 +1136,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
     providers: providerEntries,
     providerDriver: activeProviderDriver,
     providerSlashCommands: workspaceCommands.commands,
+    providerSkills: workspaceCommands.skills,
     compactSlashCommandAvailable: Boolean(hasCompactableConversation(view, bot.card ?? null) && thread.openRequests.length === 0 && uploads.items.length === 0 && /^\s*\/\S*$/.test(draft)),
     sideChatAvailable: false,
     canFork: false,

@@ -41,6 +41,7 @@ fn spec(thread: &str, cwd: &Path, read: &Path) -> SessionSpec {
         ),
     ]);
     SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: thread.into(),
         engine: EngineConfig {
             provider_instance_id: "antigravity".into(),

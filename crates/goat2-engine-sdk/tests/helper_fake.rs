@@ -32,6 +32,7 @@ fn model() -> ModelSelection {
 
 fn spec(thread: &str) -> SessionSpec {
     SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: ThreadId::from(thread),
         engine: EngineConfig {
             provider_instance_id: ProviderInstanceId::from("cursor"),

@@ -51,6 +51,7 @@ async fn start_with(
         log.to_string_lossy().into_owned(),
     );
     let spec = SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: "t".into(),
         engine: EngineConfig {
             provider_instance_id: "grok".into(),
@@ -1054,6 +1055,7 @@ async fn initialize_rejects_protocol_version_above_two() {
     ]
     .into();
     let spec = SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: "t".into(),
         engine: EngineConfig {
             provider_instance_id: "grok".into(),
@@ -1116,6 +1118,7 @@ async fn grok_session_receives_search_tool_and_acp_mcp_call_fallback_hint() {
     let orchestration =
         "## GOAT orchestration\n\nFind GOAT paths with `goat_describe`; run them via `goat_call`.";
     let spec = SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: "t".into(),
         engine: EngineConfig {
             provider_instance_id: "grok".into(),

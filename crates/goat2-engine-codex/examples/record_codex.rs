@@ -38,6 +38,7 @@ fn spec(
     resume: Option<goat2_contracts::EngineRef>,
 ) -> SessionSpec {
     SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: ThreadId::new("goat-thread-1"),
         engine: EngineConfig {
             provider_instance_id: ProviderInstanceId::new("codex"),

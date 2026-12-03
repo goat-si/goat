@@ -92,6 +92,9 @@ export function resolveProviderSkillSourceKind(
 
   const normalizedScope = skill.scope?.trim().toLowerCase();
   switch (normalizedScope) {
+    case "app":
+    case "plugin":
+      return "app";
     case BUILTIN_SKILL_SCOPE:
       return "builtin";
     case "repo":

@@ -58,6 +58,7 @@ fn spec(
         log.to_string_lossy().into_owned(),
     );
     SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: "t".into(),
         engine: EngineConfig {
             provider_instance_id: "agent".into(),

@@ -7,6 +7,7 @@ import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { openThreadFindForId } from "@v1/surfaces";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import { useV1ProviderCommands } from "@v1/surfaces";
+import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { hasCompactableConversation } from "./compactAvailability.ts";
@@ -1184,7 +1185,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
   }, [sideChatOf, hidden]);
   const activeProvider = providerEntries?.find((p) => p.instanceId === displayedSelection.instanceId);
   const activeProviderDriver = activeProvider?.driver ?? null;
-  const providerCwd = card?.engine.cwd ?? newTarget.cwd ?? null;
+  const providerCwd = card ? effectiveThreadCwd(card) : newTarget.cwd ?? null;
   const workspaceCommands = useV1ProviderCommands(activeProvider, providerCwd);
   const triggers = useV1ComposerTriggers({
     cwd: providerCwd,
@@ -1192,6 +1193,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     providers: providerEntries,
     providerDriver: activeProviderDriver,
     providerSlashCommands: workspaceCommands.commands,
+    providerSkills: workspaceCommands.skills,
     compactSlashCommandAvailable: Boolean(hasCompactableConversation(view, card) && !fenced && !prepFailed && thread.openRequests.length === 0 && uploads.items.length === 0 && reviewComments.length === 0 && browserAnnotations.length === 0 && /^\s*\/\S*$/.test(draft)),
     sideChatAvailable,
     canFork,

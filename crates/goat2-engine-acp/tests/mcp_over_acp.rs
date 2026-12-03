@@ -187,6 +187,7 @@ async fn agent_reaches_goat_mcp_over_acp() {
     };
     let mut handle = factory
         .start(SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: "t".into(),
             engine: EngineConfig {
                 provider_instance_id: ProviderInstanceId::new("mock"),
@@ -276,6 +277,7 @@ async fn interrupt_stops_mcp_calls_in_flight() {
     };
     let mut handle = factory
         .start(SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: "t".into(),
             engine: EngineConfig {
                 provider_instance_id: ProviderInstanceId::new("mock"),
@@ -355,6 +357,7 @@ async fn run_turn(url: String, env: &[(&str, &str)]) -> (String, TurnOutcome) {
     };
     let mut handle = factory
         .start(SessionSpec {
+            provider_catalog_epoch: 0,
             thread_id: "t".into(),
             engine: EngineConfig {
                 provider_instance_id: ProviderInstanceId::new("mock"),

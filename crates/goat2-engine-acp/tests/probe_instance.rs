@@ -183,6 +183,7 @@ async fn an_antigravity_session_uses_the_instance_home() {
     let argv_log = dir.path().join("argv.json");
     let factory = AcpEngineFactory::new(Arc::new(antigravity("agy", &base)));
     let spec = SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: "t".into(),
         engine: EngineConfig {
             provider_instance_id: "second".into(),
@@ -256,6 +257,7 @@ fn antigravity_session(cwd: &Path, home: Option<&Path>, env: &[(&str, &str)]) ->
     let mut vars = vec![("GOAT_ACP_ANTIGRAVITY", "1")];
     vars.extend_from_slice(env);
     SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: "t".into(),
         engine: EngineConfig {
             provider_instance_id: "antigravity".into(),

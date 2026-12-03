@@ -866,6 +866,7 @@ async fn start_turn_on(f: &CodexEngineFactory) -> goat2_engine_api::EngineHandle
         "model": "gpt-6-luna", "options": [{"id": "reasoningEffort", "value": "low"}]}))
     .unwrap();
     let spec = SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: ThreadId::new("goat-thread-1"),
         engine: EngineConfig {
             provider_instance_id: ProviderInstanceId::new("codex"),

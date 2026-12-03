@@ -33,6 +33,7 @@ fn settings() -> TurnSettings {
 }
 fn spec(id: &str) -> SessionSpec {
     SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: ThreadId::from(id),
         engine: EngineConfig {
             provider_instance_id: ProviderInstanceId::from("pi"),

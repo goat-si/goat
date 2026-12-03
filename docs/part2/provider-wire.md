@@ -17,6 +17,9 @@ byte-identical, so the closer the wire stays to v1 the smaller the UI seam.
 Each workspace snapshot carries `cwd`, `checkedAt`, `slashCommands`, `skills`, and optional
 `slashCommandsPending`. The host retains up to 16 snapshots per instance and resolves inherited inventories
 against the current machine probe. `catalogDigest` is an opaque digest of both machine inventories.
+ACP live command updates replace the effective per-instance machine inventories, including explicit empty
+updates. They survive ordinary probes, and settings changes or sign-out discard the overlay and reject
+updates from sessions started under the previous settings epoch.
 
 ## Commands (ClientFrame, answered by command_result)
 | GOAT 2 frame | v1 method | payload | result value |

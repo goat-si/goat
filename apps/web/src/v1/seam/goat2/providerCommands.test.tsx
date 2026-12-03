@@ -8,8 +8,14 @@ import type { ServerProviderEntry } from "@goat2/contracts-rs";
 import { demoProviderEntries } from "../../../host/fakeProviders.ts";
 import { installProviderPort, type Goat2ProviderEntry } from "./providerPort.ts";
 import { useV1ProviderCommands } from "./surfaces.ts";
+import { resolveProviderSkillSourceKind } from "../../packages/client-runtime/src/providerSkills.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+it("recognizes plugin scope without exposing a private filesystem path", () => {
+  expect(resolveProviderSkillSourceKind({ path: "codex://skill/plugin", scope: "plugin" })).toBe("app");
+  expect(resolveProviderSkillSourceKind({ path: "claude://skill/plugin", scope: "app" })).toBe("app");
+});
 
 it("selects commands for the chosen provider and cwd and requests that workspace", async () => {
   const base = demoProviderEntries("2026-12-02T00:00:00.000Z").find((e) => e.instanceId === "codex")!;

@@ -347,6 +347,45 @@ pub struct AvailableCommands {
     pub skills: Vec<AgentSkill>,
 }
 
+impl AvailableCommands {
+    /// Convert normalized ACP advertisements into the provider wire inventories.
+    pub fn to_wire(
+        &self,
+    ) -> (
+        Vec<goat2_contracts::ServerProviderSlashCommand>,
+        Vec<goat2_contracts::ServerProviderSkill>,
+    ) {
+        let commands = self
+            .slash_commands
+            .iter()
+            .map(|command| goat2_contracts::ServerProviderSlashCommand {
+                name: command.name.clone(),
+                description: command.description.clone(),
+                input: command
+                    .input_hint
+                    .clone()
+                    .map(|hint| goat2_contracts::ServerProviderSlashCommandInput { hint }),
+            })
+            .collect();
+        let skills = self
+            .skills
+            .iter()
+            .map(|skill| goat2_contracts::ServerProviderSkill {
+                name: skill.name.clone(),
+                description: skill.description.clone(),
+                path: skill.path.clone(),
+                scope: None,
+                enabled: true,
+                display_name: None,
+                short_description: None,
+                user_invocation_only: None,
+                user_invocable: None,
+            })
+            .collect();
+        (commands, skills)
+    }
+}
+
 /// JS `encodeURIComponent`.
 fn encode_uri_component(value: &str) -> String {
     let mut out = String::new();
@@ -822,8 +861,8 @@ fn base_snapshot(
         models = with_learned_model_options(&models, &probe.learned_model_options);
     }
     ProviderProbeResult {
-        slash_commands: None,
-        skills: None,
+        slash_commands: probe.map(|probe| probe.commands.to_wire().0),
+        skills: probe.map(|probe| probe.commands.to_wire().1),
         installed,
         version,
         installed_version: None,
@@ -1304,6 +1343,35 @@ mod tests {
             Some("path")
         );
         assert_eq!(commands.skills[0].path, "acp://skill/my%20skill");
+        let (wire_commands, wire_skills) = commands.to_wire();
+        assert_eq!(wire_commands[0].name, "review");
+        assert_eq!(wire_commands[0].input.as_ref().unwrap().hint, "path");
+        assert_eq!(wire_skills[0].name, "my skill");
+        assert!(wire_skills[0].enabled);
+        assert_eq!(wire_skills[0].path, "acp://skill/my%20skill");
+        let probe = RegistryProbe {
+            agent_version: None,
+            auth_methods: vec![],
+            session_management: SessionManagement::default(),
+            live: LiveConfiguration::default(),
+            commands,
+            learned_model_options: BTreeMap::new(),
+            full_access_note: None,
+        };
+        let snapshot = base_snapshot(
+            true,
+            &RegistrySettings::default(),
+            "t".into(),
+            true,
+            None,
+            ServerProviderState::Ready,
+            auth_status(ServerProviderAuthStatus::Unknown),
+            None,
+            Some(&probe),
+            None,
+        );
+        assert_eq!(snapshot.slash_commands, Some(wire_commands));
+        assert_eq!(snapshot.skills, Some(wire_skills));
     }
 
     #[test]

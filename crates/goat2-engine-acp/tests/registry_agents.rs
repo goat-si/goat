@@ -48,6 +48,7 @@ fn selection(model: &str) -> ModelSelection {
 
 fn spec_with(cwd: &Path, mode: RuntimeMode, model: &str) -> SessionSpec {
     SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: ThreadId::new("thread-1"),
         engine: EngineConfig {
             provider_instance_id: ProviderInstanceId::new("registry"),

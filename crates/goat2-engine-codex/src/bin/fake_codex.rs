@@ -79,6 +79,17 @@ fn main() {
                         (Some("model/list"), Some(USAGE_READ))
                             | (Some(USAGE_READ), Some("model/list"))
                     );
+                    let concurrent_pair = concurrent_pair
+                        || matches!(
+                            (expected_method, actual_method),
+                            (
+                                Some("config/read" | "model/list" | USAGE_READ),
+                                Some("skills/list")
+                            ) | (
+                                Some("skills/list"),
+                                Some("config/read" | "model/list" | USAGE_READ)
+                            )
+                        );
                     let recorded_later = transcript.entries[index + 1..]
                         .iter()
                         .take_while(|entry| !matches!(entry, Entry::RuntimeExit { .. }))
@@ -99,6 +110,12 @@ fn main() {
                     {
                         continue;
                     }
+                    if expected_method != Some("skills/list")
+                        && !recorded_later
+                        && answer_skills_read(&line, &mut stdout)
+                    {
+                        continue;
+                    }
                     let mismatch = frames_match(frame, &actual, &expected_rules).unwrap_err();
                     fail(
                         3,
@@ -115,6 +132,11 @@ fn main() {
                 {
                     std::fs::write(path, b"ready\n")
                         .unwrap_or_else(|e| fail(2, &format!("write ready marker: {e}")));
+                    if let Some(release) = std::env::var_os("GOAT2_FAKE_CODEX_RELEASE_PATH") {
+                        while !std::path::Path::new(&release).exists() {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                    }
                 }
                 if frame.get("method").is_some()
                     && let (Some(recorded), Some(live)) = (frame.get("id"), actual.get("id"))
@@ -169,6 +191,7 @@ fn main() {
         match line {
             Ok(line) if line.trim().is_empty() => {}
             Ok(line) if answer_usage_read(&line, &mut stdout) => {}
+            Ok(line) if answer_skills_read(&line, &mut stdout) => {}
             Ok(line) => fail(
                 3,
                 &format!("unexpected outbound frame after the transcript ended: {line}"),
@@ -179,6 +202,34 @@ fn main() {
 }
 
 const USAGE_READ: &str = "account/rateLimits/read";
+
+fn answer_skills_read(line: &str, stdout: &mut impl Write) -> bool {
+    let Ok(frame) = serde_json::from_str::<Value>(line) else {
+        return false;
+    };
+    if frame.get("method").and_then(Value::as_str) != Some("skills/list") {
+        return false;
+    }
+    let (Some(id), Some(cwds)) = (
+        frame.get("id"),
+        frame.pointer("/params/cwds").and_then(Value::as_array),
+    ) else {
+        return false;
+    };
+    let data: Vec<Value> = cwds
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|cwd| serde_json::json!({"cwd":cwd,"skills":[]}))
+        .collect();
+    let answer = serde_json::json!({"id": id, "result": {"data":data}});
+    if writeln!(stdout, "{answer}")
+        .and_then(|_| stdout.flush())
+        .is_err()
+    {
+        fail(5, "stdout closed");
+    }
+    true
+}
 
 /// Answers `line` when it is an account/rateLimits/read the transcript does not expect here.
 fn answer_usage_read(line: &str, stdout: &mut impl Write) -> bool {

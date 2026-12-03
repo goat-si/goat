@@ -51,6 +51,7 @@ fn setup(thread: &str) -> (HelperFactory, SessionSpec, TurnSettings) {
         options: None,
     };
     let spec = SessionSpec {
+        provider_catalog_epoch: 0,
         thread_id: ThreadId::from(thread),
         engine: EngineConfig {
             provider_instance_id: ProviderInstanceId::from("cursor"),
