@@ -645,6 +645,7 @@ function FileSaveStatus({
 
 interface EditableFileSurfaceProps {
   environmentId: EnvironmentId;
+  threadRef: ScopedThreadRef;
   cwd: string;
   relativePath: string;
   composerDraftTarget: ScopedThreadRef | DraftId;
@@ -663,6 +664,7 @@ interface FileSelectionOverride {
 
 function EditableFileSurface({
   environmentId,
+  threadRef,
   cwd,
   relativePath,
   composerDraftTarget,
@@ -687,6 +689,7 @@ function EditableFileSurface({
   const selectionFrameRef = useRef<number | null>(null);
   const saveCoordinator = useFileSaveCoordinator({
     environmentId,
+    threadRef,
     cwd,
     relativePath,
     onPendingChange,
@@ -940,6 +943,7 @@ function RenderedMarkdownSurface({
   const filesThreadId = useTimelineThreadId();
   const saveCoordinator = useFileSaveCoordinator({
     environmentId,
+    threadRef,
     cwd,
     relativePath,
     onPendingChange,
@@ -1557,6 +1561,7 @@ export default function FilePreviewPanel({
                 <EditableFileSurface
                   key={`${relativePath}:${resolvedTheme}`}
                   environmentId={environmentId}
+                  threadRef={threadRef}
                   cwd={cwd}
                   relativePath={relativePath}
                   composerDraftTarget={composerDraftTarget}

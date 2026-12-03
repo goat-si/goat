@@ -2615,7 +2615,8 @@ pub enum ClientFrame {
         machine: Option<crate::MachineRef>,
     },
     /// Save a file of a workspace (lane P3-F; v1 `projects.writeFile`, `ProjectWriteFileInput`
-    /// project.ts:542-549). `relativePath` must be inside `cwd` (no absolute path). `contents` is at
+    /// project.ts:542-549). The host resolves `threadId` to its workspace; `cwd` does not select
+    /// the destination. `relativePath` must be inside that workspace (no absolute path). `contents` is at
     /// most [crate::limits::WORKSPACE_FILE_CONTENTS_MAX_BYTES] UTF-8 bytes. With `expectedVersion`
     /// the host saves only if the file still has that version, else refuses with
     /// `changed_on_disk` (or `deleted_on_disk`) and writes nothing. `textFormat` keeps the BOM and
@@ -2642,6 +2643,13 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         cwd: crate::ProjectText,
+        /// Resolve this thread's workspace instead of trusting the supplied cwd.
+        thread_id: ThreadId,
+        /// The thread's machine; omitted for the current host.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         #[schemars(length(min = 1, max = 512), regex(pattern = r"^[^\x00]*$"))]
         relative_path: String,
         contents: String,
@@ -2653,22 +2661,6 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "crate::workspace_files::WorkspaceTextFormat")]
         text_format: Option<crate::workspace_files::WorkspaceTextFormat>,
-        #[serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "crate::serde_util::present_nonnull"
-        )]
-        #[ts(optional)]
-        #[schemars(with = "ThreadId")]
-        thread_id: Option<ThreadId>,
-        #[serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "closed_optional_machine_ref"
-        )]
-        #[ts(optional)]
-        #[schemars(with = "ClosedMachineRef")]
-        machine: Option<crate::MachineRef>,
     },
     /// Mint a capability URL for a native desktop application icon PNG (GOAT 1 `native-app-icon`
     /// parity). Resolves `.app` bundle icons without triggering OS permission prompts, caches
@@ -8129,12 +8121,12 @@ type WorkspaceWriteFileFields = (
     String,
     String,
     crate::ProjectText,
+    ThreadId,
+    Option<crate::MachineRef>,
     String,
     String,
     Option<String>,
     Option<crate::workspace_files::WorkspaceTextFormat>,
-    Option<ThreadId>,
-    Option<crate::MachineRef>,
 );
 /// `workspace_write_file` is closed; path, contents and version are bounded.
 fn closed_workspace_write_file<'de, D: serde::Deserializer<'de>>(
@@ -8148,16 +8140,15 @@ fn closed_workspace_write_file<'de, D: serde::Deserializer<'de>>(
         #[serde(deserialize_with = "client_frame_id")]
         client_request_id: String,
         cwd: crate::ProjectText,
+        thread_id: ThreadId,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
         relative_path: String,
         contents: String,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         expected_version: Option<String>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         text_format: Option<crate::workspace_files::WorkspaceTextFormat>,
-        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
-        thread_id: Option<ThreadId>,
-        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
-        machine: Option<crate::MachineRef>,
     }
     let invalid = || serde::de::Error::custom("invalid client frame");
     let r = Raw::deserialize(d).map_err(|_| invalid())?;
@@ -8174,12 +8165,12 @@ fn closed_workspace_write_file<'de, D: serde::Deserializer<'de>>(
         r.req_id,
         r.client_request_id,
         r.cwd,
+        r.thread_id,
+        r.machine,
         r.relative_path,
         r.contents,
         r.expected_version,
         r.text_format,
-        r.thread_id,
-        r.machine,
     ))
 }
 

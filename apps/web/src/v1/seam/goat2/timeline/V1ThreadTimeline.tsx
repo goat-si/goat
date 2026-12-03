@@ -88,7 +88,7 @@ import {
 } from "../../state/checkpointRollback.ts";
 import { ComputerUseApprovalReceipt, ComputerUseEscStopHistoryLine, type CuaLocale } from "../cua/index.ts";
 import type { ComputerUseHistoryEntry } from "./cuaReceipts.ts";
-import { findThreadCard } from "../../../../host/threadIdentity.ts";
+import { findThreadCard, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { SetupRefusalContext } from "../worktree/setupRefusalContext.tsx";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 
@@ -333,11 +333,12 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
       });
   };
 
+  const isRemoteThread = threadKeyParts(threadId) !== null || card?.machine != null;
   // v1 ChatView.tsx:3481 / useChatTerminalActions.ts:308-315: run fenced shell blocks in a drawer terminal.
-  const canRunShell = !card?.machine && (onRunShellCommand !== undefined || (client !== null && Boolean(cwd) && !stopped));
+  const canRunShell = !isRemoteThread && (onRunShellCommand !== undefined || (client !== null && Boolean(cwd) && !stopped));
   const runShellCommand = useCallback(
     (command: string) => {
-      if (card?.machine) return;
+      if (isRemoteThread) return;
       if (onRunShellCommand) return onRunShellCommand(command);
       if (!client || !cwd) return;
       setProjectScriptRunError(threadId, null);
@@ -353,7 +354,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
         }
       });
     },
-    [card?.machine, client, cwd, onRunShellCommand, threadId],
+    [isRemoteThread, client, cwd, onRunShellCommand, threadId],
   );
 
   // Lines project once per new line; a streamed delta only decodes the streaming items (perf budget: 5k tokens at
@@ -460,7 +461,6 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
       ? undoState
       : null;
 
-  const isRemoteThread = card?.machine != null;
   const cardAllowsRollback = card === null || (card.kind !== "bot" && !card.sideChatOf && !card.fenced);
   const rollbackSurfaceEligible =
     (enableCheckpointRollback ?? (variant === "thread" && !stopped && Boolean(cwd))) &&

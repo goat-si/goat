@@ -115,6 +115,8 @@ function isWorkspaceRelative(path: string): boolean {
 }
 
 export async function writeWorkspaceFile(input: {
+  readonly threadId: string;
+  readonly machine?: { readonly nodeId: string; readonly name: string };
   readonly cwd: string;
   readonly relativePath: string;
   readonly contents: string;
@@ -130,9 +132,7 @@ export async function writeWorkspaceFile(input: {
       failure: "workspace_path_outside_root",
     });
   }
-  const answer = await connected().workspaceWriteFile(
-    input as unknown as Parameters<HostClient["workspaceWriteFile"]>[0],
-  );
+  const answer = await connected().workspaceWriteFile(input);
   const written = answer.ok ? answer.value?.workspaceFileWritten : undefined;
   if (!written) {
     throw new ProjectWriteFileError({

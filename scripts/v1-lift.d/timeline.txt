@@ -90,7 +90,7 @@ packages/client-runtime/src/connection/desktopLocal.ts
 packages/client-runtime/src/environment/knownEnvironment.ts
 packages/client-runtime/src/environment/endpoint.ts
 apps/web/src/components/chat/ContextCompactionTimelineRow.tsx
-adapted:apps/web/src/components/chat/ProposedPlanCard.tsx b2fcd42ed2396dddff8dbf24c260ea281915a1445d3f70cee14f594f6f70f6da
+adapted:apps/web/src/components/chat/ProposedPlanCard.tsx 27a699af719ca1593faac0d878bdc077993f2b2ada912e295b925af2afcccdc4  # GOAT 2 DF3 2367d73141 (P0): workspace file writes are thread-bound; the save sends its threadId and refuses without a thread
 apps/web/src/components/chat/markdownFindContext.ts
 apps/web/src/proposedPlan.ts
 apps/web/src/components/chat/TimelineSystemDivider.tsx
