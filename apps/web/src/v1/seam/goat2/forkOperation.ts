@@ -3,7 +3,11 @@ import type { HostClient } from "../../../host/client";
 import { toastManager } from "../../components/ui/toast";
 import { currentPalettePort, subscribePalettePort } from "./palette/palettePort";
 
-const inFlight = new WeakMap<object, Set<string>>();
+const inFlight = new WeakMap<object, Map<string, "pending" | "unknown">>();
+
+function showUnknownOutcome(): void {
+  toastManager.add({ type: "warning", title: "Fork outcome unknown", description: "Check the thread list for the fork. This fork remains blocked while its outcome is unknown.", timeout: 0 });
+}
 
 /** Keep one fork per source in flight and preserve the user's navigation intent. */
 export async function forkOperation(input: {
@@ -15,12 +19,17 @@ export async function forkOperation(input: {
   onCreated?: (id: string) => void;
 }): Promise<boolean> {
   let pending = inFlight.get(input.client);
-  if (!pending) { pending = new Set(); inFlight.set(input.client, pending); }
-  if (pending.has(input.threadId)) return false;
-  pending.add(input.threadId);
-  let leftSource = currentPalettePort()?.activeThreadId !== input.threadId;
+  if (!pending) { pending = new Map(); inFlight.set(input.client, pending); }
+  const state = pending.get(input.threadId);
+  if (state) {
+    if (state === "unknown") showUnknownOutcome();
+    return false;
+  }
+  pending.set(input.threadId, "pending");
+  const initialThreadId = currentPalettePort()?.activeThreadId;
+  let selectionChanged = false;
   const unsubscribe = subscribePalettePort(() => {
-    if (currentPalettePort()?.activeThreadId !== input.threadId) leftSource = true;
+    if (currentPalettePort()?.activeThreadId !== initialThreadId) selectionChanged = true;
   });
   let progress: ReturnType<typeof toastManager.add> | null = null;
   let unknown = false;
@@ -35,7 +44,8 @@ export async function forkOperation(input: {
     });
     if (!result.ok && (result.error?.code === "unknown_outcome" || result.error?.reason === "unknown_outcome")) {
       unknown = true;
-      toastManager.add({ type: "warning", title: "Fork outcome unknown", description: "Check the thread list for the fork before trying again. This fork remains blocked while its outcome is unknown.", timeout: 0 });
+      pending.set(input.threadId, "unknown");
+      showUnknownOutcome();
       return false;
     }
     if (!result.ok || !result.value?.threadId) {
@@ -44,7 +54,7 @@ export async function forkOperation(input: {
     }
     const id = result.value.threadId;
     input.onCreated?.(id);
-    if (!leftSource && currentPalettePort()?.activeThreadId === input.threadId) input.open(id);
+    if (!selectionChanged && currentPalettePort()?.activeThreadId === initialThreadId) input.open(id);
     else toastManager.add({ type: "success", title: "Fork created", timeout: 0, actionProps: { children: "Open fork", onClick: () => input.open(id) } });
     return true;
   } catch (error) {

@@ -45,6 +45,32 @@ describe("fork operation", () => {
     expect(open).toHaveBeenCalledWith("child");
   });
 
+  it("opens a sidebar fork from an inactive source if selection stays put", async () => {
+    const open = vi.fn();
+    installPalettePort({ activeThreadId: "selected" } as PaletteHostPort);
+    let answer!: (result: any) => void;
+    const client = { command: vi.fn(() => new Promise<any>((resolve) => { answer = resolve; })) };
+    const pending = forkOperation({ client, threadId: "source", open });
+    installPalettePort({ activeThreadId: "selected", connected: true } as PaletteHostPort);
+    answer({ ok: true, value: { threadId: "child" } });
+    await pending;
+    expect(open).toHaveBeenCalledWith("child");
+  });
+
+  it("offers a link when selection leaves and returns to the initially active thread", async () => {
+    const open = vi.fn();
+    installPalettePort({ activeThreadId: "selected" } as PaletteHostPort);
+    let answer!: (result: any) => void;
+    const client = { command: vi.fn(() => new Promise<any>((resolve) => { answer = resolve; })) };
+    const pending = forkOperation({ client, threadId: "source", open });
+    installPalettePort({ activeThreadId: "elsewhere" } as PaletteHostPort);
+    installPalettePort({ activeThreadId: "selected" } as PaletteHostPort);
+    answer({ ok: true, value: { threadId: "child" } });
+    await pending;
+    expect(open).not.toHaveBeenCalled();
+    expect(notices.add).toHaveBeenCalledWith(expect.objectContaining({ title: "Fork created", actionProps: expect.objectContaining({ children: "Open fork" }) }));
+  });
+
   it("shows late failure", async () => {
     vi.useFakeTimers();
     installPalettePort({ activeThreadId: "source" } as PaletteHostPort);
@@ -63,6 +89,7 @@ describe("fork operation", () => {
     await forkOperation({ client, threadId: "source", open: vi.fn() });
     // A fresh palette snapshot represents reconnect; retry still must not create a new fork.
     installPalettePort({ activeThreadId: "source", connected: true } as PaletteHostPort);
+    notices.add.mockClear();
     await forkOperation({ client, threadId: "source", open: vi.fn() });
     expect(client.command).toHaveBeenCalledTimes(1);
     expect(notices.add).toHaveBeenCalledWith(expect.objectContaining({ title: "Fork outcome unknown", timeout: 0, description: expect.stringMatching(/thread list/i) }));
