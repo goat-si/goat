@@ -51,3 +51,12 @@ it("allows a deliberate reveal when the conversation gutter is narrow", async ()
   await click("[data-agent-screen-toggle]");
   expect(usePreviewSessionStack.getState().revealed.one).toBe(false);
 });
+
+it("hiding a temporary narrow reveal preserves the wide preference", async () => {
+  usePreviewSessionStack.setState({ shown: { one: true }, narrow: { one: true }, revealed: {} });
+  state.cards = [card];
+  await act(async () => root.render(<AgentScreenCardsToggle threadId="one" />));
+  await click("[data-agent-screen-toggle]"); await click("[data-agent-screen-toggle]");
+  expect(usePreviewSessionStack.getState().shown.one).toBe(true);
+  expect(usePreviewSessionStack.getState().revealed.one).toBe(false);
+});

@@ -4,7 +4,7 @@ import { observeResize } from "../../../lib/observeResize.ts";
 import { usePreviewSessionStack } from "./previewSessionStackStore.ts";
 import { agentCardFits, layoutAgentScreen } from "./agentCardsPlacement.ts";
 
-export function PreviewSessionStackSurface({ children, anchorKey }: { readonly children: ReactNode; readonly anchorKey?: string | undefined }) {
+export function PreviewSessionStackSurface({ children, anchorKey, dockedHidden = false }: { readonly children: ReactNode; readonly anchorKey?: string | undefined; readonly dockedHidden?: boolean }) {
   const probe = useRef<HTMLSpanElement | null>(null);
   const widthProbe = useRef<HTMLSpanElement | null>(null);
   const revealed = usePreviewSessionStack((state) => anchorKey ? state.revealed[anchorKey] === true : false);
@@ -41,5 +41,5 @@ export function PreviewSessionStackSurface({ children, anchorKey }: { readonly c
     window.addEventListener("scroll", measure, true);
     return () => { changes.disconnect(); moves.disconnect(); stopObserving(); window.removeEventListener("resize", measure); window.removeEventListener("scroll", measure, true); };
   }, [anchorKey, revealed, setNarrow]);
-  return <><span ref={probe} style={{ display: "contents" }} /><span ref={widthProbe} aria-hidden="true" className="pointer-events-none invisible fixed top-0 left-0 h-0" style={{ position: "fixed", visibility: "hidden", pointerEvents: "none", height: 0, width: "var(--chat-content-max-width, 700px)" }} /><div data-agent-screen-stack-position="" hidden={!position} style={{ position: "fixed", top: position?.top, right: position?.right, maxHeight: position?.maxHeight, zIndex: 40, display: position ? "flex" : "none", flexDirection: "column", minHeight: 0, pointerEvents: "none" }}>{children}</div></>;
+  return <><span ref={probe} style={{ display: "contents" }} /><span ref={widthProbe} aria-hidden="true" className="pointer-events-none invisible fixed top-0 left-0 h-0" style={{ position: "fixed", visibility: "hidden", pointerEvents: "none", height: 0, width: "var(--chat-content-max-width, 700px)" }} /><div data-agent-screen-stack-position="" hidden={!position || dockedHidden} style={{ position: "fixed", top: position?.top, right: position?.right, maxHeight: position?.maxHeight, zIndex: 40, display: position && !dockedHidden ? "flex" : "none", flexDirection: "column", minHeight: 0, pointerEvents: "none" }}>{children}</div></>;
 }

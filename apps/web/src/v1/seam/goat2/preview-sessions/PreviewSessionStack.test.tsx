@@ -68,3 +68,12 @@ it("shows the v1 no-frame state and the last screen-cell image", async () => {
   expect(container.querySelector("img")?.getAttribute("src")).toBe("https://example.test/screen.png");
   expect(container.textContent).not.toContain("No preview");
 });
+
+it("does not intercept Escape when an expanded stack is hidden", async () => {
+  await act(async () => root.render(<PreviewSessionCards {...props} stackVisible />));
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Expand"]')!.click());
+  await act(async () => root.render(<PreviewSessionCards {...props} stackVisible={false} />));
+  const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  await act(async () => window.dispatchEvent(event));
+  expect(event.defaultPrevented).toBe(false);
+});

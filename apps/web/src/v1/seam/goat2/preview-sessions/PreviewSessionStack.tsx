@@ -34,16 +34,17 @@ interface CardsProps {
   readonly onTakeOver: (card: PreviewCard) => void;
   readonly onResume: () => void;
   readonly threadId?: string | undefined;
+  readonly stackVisible?: boolean;
 }
 
-export function PreviewSessionCards({ cards, stopped, onStop, onTakeOver, onResume, threadId }: CardsProps) {
+export function PreviewSessionCards({ cards, stopped, onStop, onTakeOver, onResume, threadId, stackVisible = true }: CardsProps) {
   const t = useWebT();
   const hidden = usePreviewSessionStack((state) => threadId ? state.hidden[threadId] ?? EMPTY : EMPTY);
   const dismiss = usePreviewSessionStack((state) => state.dismiss);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [pinned, setPinned] = useState<ReadonlyMap<string, PreviewCard>>(new Map());
   useEffect(() => {
-    if (!expanded) return;
+    if (!expanded || !stackVisible) return;
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.isComposing) return;
       event.preventDefault();
@@ -52,7 +53,7 @@ export function PreviewSessionCards({ cards, stopped, onStop, onTakeOver, onResu
     };
     window.addEventListener("keydown", onEscape, true);
     return () => window.removeEventListener("keydown", onEscape, true);
-  }, [expanded]);
+  }, [expanded, stackVisible]);
   useEffect(() => {
     setPinned((old) => {
       let changed = false;
@@ -94,7 +95,7 @@ export function PreviewSessionStack({ onOpenThread, threadId }: { readonly onOpe
   const { cards, stopped, client } = useComputerUseSessions();
   const ref = threadId ? scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)) : null;
   const panelOpen = useRightPanelStore((state) => ref ? selectActiveRightPanel(state.byThreadKey, ref) !== null : false);
-  const shown = usePreviewSessionStack((state) => threadId ? state.shown[threadId] !== false : true);
+  const shown = usePreviewSessionStack((state) => threadId ? state.shown[threadId] !== false && (!state.narrow[threadId] || Boolean(state.revealed[threadId])) : true);
   const takeOver = (card: PreviewCard) => {
     if (!client) return;
     void client.stopComputerUse("Taken over by you");
@@ -110,6 +111,5 @@ export function PreviewSessionStack({ onOpenThread, threadId }: { readonly onOpe
     useRightPanelStore.getState().openBrowser(ref, matches[0]!.tabId);
   };
   const selectedCards = threadId ? cards.filter((card) => card.threadId === threadId) : cards;
-  if (panelOpen || !shown) return null;
-  return <PreviewSessionStackSurface anchorKey={threadId}><PreviewSessionCards threadId={threadId} cards={selectedCards} stopped={stopped} onStop={(card) => { if (client && card.threadId) void client.command({ type: "stop_thread", threadId: card.threadId }); }} onTakeOver={takeOver} onResume={() => { void client?.resumeComputerUse(); }} /></PreviewSessionStackSurface>;
+  return <PreviewSessionStackSurface anchorKey={threadId} dockedHidden={panelOpen || !shown}><PreviewSessionCards stackVisible={!panelOpen && shown} threadId={threadId} cards={selectedCards} stopped={stopped} onStop={(card) => { if (client && card.threadId) void client.command({ type: "stop_thread", threadId: card.threadId }); }} onTakeOver={takeOver} onResume={() => { void client?.resumeComputerUse(); }} /></PreviewSessionStackSurface>;
 }
