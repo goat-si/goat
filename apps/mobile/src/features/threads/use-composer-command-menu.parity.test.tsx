@@ -311,6 +311,90 @@ async function mountMenu(input: {
 }
 
 describe("mobile composer trigger parity with GOAT 2 desktop ($ / @ / /)", () => {
+  it("$ lists the host's skills for the thread's provider on codex and claude rows (GOAT 2 providers frame)", async () => {
+    const notes = makeSkill("goat:team-notes", {
+      displayName: "Team notes",
+      path: "/data/skills/team-notes",
+      scope: "goat",
+    });
+    const common = makeSkill("common", { path: "/home/me/.agents/skills/common", scope: "agents" });
+    const loop = makeSkill("cxc-loop", {
+      displayName: "cxc-loop",
+      description: "Codex completion loop",
+      path: "/home/me/.codex/skills/loop",
+      scope: "codex",
+    });
+    const claudeOnly = makeSkill("claude-only", {
+      path: "/home/me/.claude/skills/claude-only",
+      scope: "claude",
+    });
+    // As the host sends them: own harness, shared, then the other harness.
+    const codex = makeProvider([notes, loop, common, claudeOnly]);
+    const claude = {
+      ...makeProvider([notes, claudeOnly, common, loop]),
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      driver: ProviderDriverKind.make("claudeAgent"),
+    } as ServerProvider;
+
+    // Section and id of each row; every row also lists the shared GOAT and .agents skills.
+    const rows = (mounted: Awaited<ReturnType<typeof mountMenu>>) =>
+      mounted.state.menu?.items
+        .map((item) => `${(item as { readonly section?: string }).section}|${item.id}`)
+        .sort();
+    const providers = [codex, claude];
+    const onCodex = await mountMenu({ initialDraft: "$", provider: codex, providers });
+    try {
+      expect(rows(onCodex)).toEqual([
+        "Built-in|skill:browser",
+        "Built-in|skill:screen-code",
+        "Codex|skill:cxc-loop",
+        "Global & Workspace|skill:common",
+        "Global & Workspace|skill:goat:team-notes",
+        "Other harnesses|skill-harness-group:claude",
+      ]);
+      const claudeGroup = onCodex.state.menu?.items.find(
+        (item) => item.id === "skill-harness-group:claude",
+      );
+      expect(claudeGroup).toMatchObject({ count: 1 });
+      await act(async () => onCodex.state.setDraft?.("$loop"));
+      await act(async () => onCodex.state.menu?.onSelectionChange({ start: 5, end: 5 }));
+      const loop = onCodex.state.menu?.items.find((item) => item.id === "skill:cxc-loop");
+      if (!loop) throw new Error("Expected cxc-loop for $loop");
+      await act(async () => onCodex.state.menu?.onSelect(loop));
+      expect(onCodex.state.draft).toBe("$cxc-loop ");
+    } finally {
+      await onCodex.cleanup();
+    }
+
+    const onClaude = await mountMenu({ initialDraft: "$", provider: claude, providers });
+    try {
+      expect(rows(onClaude)).toEqual([
+        "Built-in|skill:browser",
+        "Built-in|skill:screen-code",
+        "Claude|skill:claude-only",
+        "Global & Workspace|skill:common",
+        "Global & Workspace|skill:goat:team-notes",
+        "Other harnesses|skill-harness-group:codex",
+      ]);
+    } finally {
+      await onClaude.cleanup();
+    }
+
+    // A Claude-only machine still finds the Codex skill the send path would resolve.
+    const claudeAlone = await mountMenu({ initialDraft: "$", provider: claude, providers: [claude] });
+    try {
+      const codexGroup = claudeAlone.state.menu?.items.find(
+        (item) => item.id === "skill-harness-group:codex",
+      );
+      expect(codexGroup).toMatchObject({ count: 1, label: "Codex" });
+      await act(async () => claudeAlone.state.setDraft?.("$cxc"));
+      await act(async () => claudeAlone.state.menu?.onSelectionChange({ start: 4, end: 4 }));
+      expect(rows(claudeAlone)).toContain("Other harnesses|skill:cxc-loop");
+    } finally {
+      await claudeAlone.cleanup();
+    }
+  });
+
   it("$ triggers after '(' and rejects non-letter punctuation like '$!', matches multi-token & Hangul choseong, shows empty popover when no skills match, and swallows trailing space on insert", async () => {
     const provider = makeProvider([
       makeSkill("cxc-loop", {

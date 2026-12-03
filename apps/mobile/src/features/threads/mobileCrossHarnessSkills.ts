@@ -71,9 +71,17 @@ export function buildMobileSkillSearchFields(skill: ServerProviderSkill): Mobile
   return { primary: displayName, aliases, secondary };
 }
 
+/** The host lists `.agents` skills (every harness reads them) with scope `agents`. */
+function isSharedAgentsSkill(skill: ServerProviderSkill): boolean {
+  return skill.scope?.trim().toLowerCase() === "agents";
+}
+
 function zone1EmptySection(skill: ServerProviderSkill, activeHarnessLabel: string | null): string {
   const kind = resolveProviderSkillSourceKind(skill);
-  if (kind === "goat" || kind === "repo" || kind === "project") return "Global & Workspace";
+  // Desktop skillRanking.ts tier 0: workspace, GOAT and .agents.
+  if (kind === "goat" || kind === "repo" || kind === "project" || isSharedAgentsSkill(skill)) {
+    return "Global & Workspace";
+  }
   if (kind === "builtin") return "Built-in";
   return activeHarnessLabel ?? "Provider skills";
 }
@@ -81,7 +89,7 @@ function zone1EmptySection(skill: ServerProviderSkill, activeHarnessLabel: strin
 function zone1StateBonus(skill: ServerProviderSkill): number {
   const kind = resolveProviderSkillSourceKind(skill);
   if (kind === "repo" || kind === "project") return 3;
-  if (kind === "goat") return 2;
+  if (kind === "goat" || isSharedAgentsSkill(skill)) return 2;
   if (kind === "builtin") return 0;
   return 1;
 }
@@ -92,36 +100,55 @@ interface OtherHarnessSkillBucket {
   readonly skills: ReadonlyArray<ServerProviderSkill>;
 }
 
+const HARNESS_SCOPES: ReadonlySet<string> = new Set(["antigravity", "codex", "claude"]);
+
+/** The host scopes each skill by its root, and a row also lists the other harnesses' skills. */
+function harnessScopeOf(skill: ServerProviderSkill): string | null {
+  const scope = skill.scope?.trim().toLowerCase();
+  return scope !== undefined && HARNESS_SCOPES.has(scope) ? scope : null;
+}
+
+function isOtherHarnessSkill(skill: ServerProviderSkill, activeHarnessKey: string | null): boolean {
+  const harness = harnessScopeOf(skill);
+  return harness !== null && harness !== activeHarnessKey;
+}
+
 function collectOtherHarnessSkillBuckets(input: {
   readonly activeSkills: ReadonlyArray<ServerProviderSkill>;
+  /** The thread provider's whole row, other harnesses' skills included. */
+  readonly rowSkills: ReadonlyArray<ServerProviderSkill>;
   readonly activeHarnessKey: string | null;
   readonly allProviders: ReadonlyArray<ServerProvider>;
   readonly projectCwd: string | null;
 }): ReadonlyArray<OtherHarnessSkillBucket> {
   const activeNames = new Set(input.activeSkills.map((skill) => skill.name.trim().toLowerCase()));
   const byHarness = new Map<string, { label: string; skills: ServerProviderSkill[] }>();
-
-  for (const provider of input.allProviders) {
-    const harness = resolveMobileHarnessKey(provider.driver);
-    if (!harness || harness === input.activeHarnessKey) continue;
-    const providerSkills = resolveProviderSkillsForCwd(provider, input.projectCwd).filter(
-      (skill) => {
-        if (!isProviderSkillUserInvocable(skill)) return false;
-        const sourceKind = resolveProviderSkillSourceKind(skill);
-        if (sourceKind === "goat" || sourceKind === "builtin") return false;
-        return !activeNames.has(skill.name.trim().toLowerCase());
-      },
-    );
-    if (providerSkills.length === 0) continue;
+  // A harness-scoped skill goes to its own harness; any other skill to its provider's.
+  const consider = (skill: ServerProviderSkill, provider: ServerProvider | null) => {
+    if (!isProviderSkillUserInvocable(skill)) return;
+    const sourceKind = resolveProviderSkillSourceKind(skill);
+    if (sourceKind === "goat" || sourceKind === "builtin") return;
+    if (activeNames.has(skill.name.trim().toLowerCase())) return;
+    const scoped = harnessScopeOf(skill);
+    const harness = scoped ?? (provider ? resolveMobileHarnessKey(provider.driver) : null);
+    if (!harness || harness === input.activeHarnessKey) return;
     let bucket = byHarness.get(harness);
     if (!bucket) {
       bucket = {
-        label: formatMobileHarnessLabel(harness, provider.displayName),
+        label: formatMobileHarnessLabel(harness, scoped ? null : provider?.displayName),
         skills: [],
       };
       byHarness.set(harness, bucket);
     }
-    bucket.skills.push(...providerSkills);
+    bucket.skills.push(skill);
+  };
+
+  for (const skill of input.rowSkills) consider(skill, null);
+  for (const provider of input.allProviders) {
+    if (resolveMobileHarnessKey(provider.driver) === input.activeHarnessKey) continue;
+    for (const skill of resolveProviderSkillsForCwd(provider, input.projectCwd)) {
+      consider(skill, provider);
+    }
   }
 
   const out: OtherHarnessSkillBucket[] = [];
@@ -166,15 +193,18 @@ export function buildMobileSkillTriggerItems(input: {
   readonly getUsage?: (id: string) => MobileMentionUsageRecord | undefined;
   readonly now: number;
 }): ComposerCommandItem[] {
-  const enabledActive = dedupeProviderSkillsByName(
-    input.activeSkills.filter(isProviderSkillUserInvocable),
-  );
   const activeHarnessKey = resolveMobileHarnessKey(input.selectedProviderStatus?.driver);
+  const enabledActive = dedupeProviderSkillsByName(
+    input.activeSkills.filter(
+      (skill) => isProviderSkillUserInvocable(skill) && !isOtherHarnessSkill(skill, activeHarnessKey),
+    ),
+  );
   const activeHarnessLabel = activeHarnessKey
     ? formatMobileHarnessLabel(activeHarnessKey, input.selectedProviderStatus?.displayName)
     : null;
   const otherBuckets = collectOtherHarnessSkillBuckets({
     activeSkills: enabledActive,
+    rowSkills: input.activeSkills,
     activeHarnessKey,
     allProviders: input.allProviders,
     projectCwd: input.projectCwd,

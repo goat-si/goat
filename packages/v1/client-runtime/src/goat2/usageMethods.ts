@@ -64,6 +64,8 @@ export interface Goat2UsageSummaryInput extends Partial<UsageSummaryInput> {
 
 interface RefreshProvidersInput {
   readonly instanceId?: string;
+  /** The composer's workspace refresh: the host scans this checkout's commands and skills. */
+  readonly cwd?: string;
   readonly refreshModels?: boolean;
   readonly omitProviders?: boolean;
 }
@@ -923,6 +925,7 @@ export function refreshGoat2Providers(
 ): Effect.Effect<ServerProviderUpdatedPayload, ProviderSetupError> {
   const raw = input && typeof input === "object" ? (input as RefreshProvidersInput) : undefined;
   const instanceId = trimNonEmpty(raw?.instanceId);
+  const cwd = trimNonEmpty(raw?.cwd);
   const refreshModels = typeof raw?.refreshModels === "boolean" ? raw.refreshModels : undefined;
   const errorInstanceId = Option.getOrElse(
     decodeProviderInstanceIdOption(instanceId),
@@ -931,6 +934,7 @@ export function refreshGoat2Providers(
   const body: CommandBody = {
     type: "refresh_providers",
     ...(instanceId !== undefined ? { instanceId } : {}),
+    ...(cwd !== undefined ? { cwd } : {}),
     ...(refreshModels !== undefined ? { refreshModels } : {}),
   };
 

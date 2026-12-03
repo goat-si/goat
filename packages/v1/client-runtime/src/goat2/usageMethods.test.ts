@@ -599,6 +599,28 @@ it("forwards serverRefreshProviders with optional fields and maps command errors
   });
 });
 
+it("forwards the composer's workspace refresh cwd so the host scans that checkout", async () => {
+  const host = makeHostDouble({ command: () => ({ type: "command_result", ok: true }) });
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, {
+          recordIdentity: false,
+        });
+        yield* session.client[WS_METHODS.serverRefreshProviders]({
+          instanceId: ProviderInstanceId.make("codex"),
+          cwd: "/repo/app",
+        });
+      }),
+    ),
+  );
+  const refreshFrames = host.sent.filter((frame) => frame.type === "refresh_providers");
+  expect(refreshFrames).toEqual([
+    expect.objectContaining({ type: "refresh_providers", instanceId: "codex", cwd: "/repo/app" }),
+  ]);
+});
+
+
 it("handles serverRefreshUsageRates as a valid UsagePricing no-op without sending wire frames", async () => {
   const host = makeHostDouble();
   const pricing = await Effect.runPromise(
