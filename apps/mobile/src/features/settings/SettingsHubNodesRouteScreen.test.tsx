@@ -25,6 +25,23 @@ type Target = {
     environment?: { capabilities: { hubProxy?: boolean } };
   };
 };
+const language = vi.hoisted(() => ({ locale: "en" }));
+vi.mock("../../i18n/I18nProvider", async () => {
+  const { hashSource } = await import("generaltranslation/id");
+  const { default: chinese } = await import("../../i18n/translations/zh.json");
+  return {
+    useFormattingLocale: () => language.locale,
+    useGT:
+      () =>
+      (source: string, values: Record<string, string | number> = {}) => {
+        const key = hashSource({ source, dataFormat: "ICU" });
+        const text = language.locale === "zh" ? (chinese as Record<string, string>)[key] : source;
+        if (text === undefined) throw new Error(`Missing test translation for ${source}`);
+        return text.replace(/\{(\w+)\}/g, (match, name: string) => String(values[name] ?? match));
+      },
+  };
+});
+
 const state = vi.hoisted(() => ({
   revision: 0,
   listeners: new Set<() => void>(),
@@ -248,6 +265,22 @@ it("uses the Settings selected hub for device queries and named row actions", as
     environmentId: second.environmentId,
     input: { nodeId: device.nodeId },
   });
+});
+
+it("localizes device actions while dispatching the selected node ID", async () => {
+  language.locale = "zh";
+  try {
+    state.selectedIds = new Set([second.environmentId]);
+    state.selectedTargets = [second];
+    await render();
+    await act(async () => button("检查 Lab server").click());
+    expect(state.check).toHaveBeenCalledWith({
+      environmentId: second.environmentId,
+      input: { nodeId: device.nodeId },
+    });
+  } finally {
+    language.locale = "en";
+  }
 });
 
 it("requires an explicit hub choice when several Settings targets apply", async () => {
