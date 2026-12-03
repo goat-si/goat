@@ -3,6 +3,7 @@ import {
   ProjectId,
   ThreadId,
   roomAudienceTokens,
+  roomMemberThreadId,
   roomMentionTokens,
   resolveRoomMention,
   type RoomProvider,
@@ -70,19 +71,33 @@ export const makeRoomStore = Effect.gen(function* () {
     if (!room) return null;
     const roster = yield* members(p);
     const rows = yield* sql<
-      Omit<RoomMessage, "reference"> & { request: string; reference: string | null }
+      Omit<RoomMessage, "reference"> & {
+        request: string;
+        reference: string | null;
+        root: number | null;
+        ordinal: number | null;
+      }
     >`
-        SELECT seq,author,body AS text,posted_at AS postedAt,activity_at AS activityAt,request,reference
+        WITH page AS (
+        SELECT root,seq,author,body AS text,posted_at AS postedAt,activity_at AS activityAt,request,reference
         FROM super_room_messages
         WHERE project=${p} AND seq<${before ?? Number.MAX_SAFE_INTEGER}
         ORDER BY seq DESC LIMIT 50
+        ), questions AS (
+          SELECT seq, ROW_NUMBER() OVER (ORDER BY seq) AS ordinal
+          FROM super_room_messages WHERE project=${p} AND author IS NULL
+          AND seq <= (SELECT MAX(root) FROM page)
+        )
+        SELECT page.*, questions.ordinal FROM page LEFT JOIN questions ON questions.seq=page.root
+        ORDER BY page.seq DESC
       `;
-    const messages = yield* Effect.forEach(rows, ({ request, reference, ...row }) =>
+    const messages = yield* Effect.forEach(rows, ({ request, reference, root, ordinal, ...row }) =>
       Effect.gen(function* () {
         // The writer uses reply:<source seq>:<target handle> as its durable deduplication key.
         const match = row.author && /^reply:(\d+):/.exec(request);
         return {
           ...row,
+          ...(root != null && ordinal != null ? { question: { seq: root, number: ordinal } } : {}),
           ...(match ? { parentSeq: Number(match[1]) } : {}),
           ...(reference ? { reference: yield* decodeReference(reference) } : {}),
         };
@@ -99,8 +114,14 @@ export const makeRoomStore = Effect.gen(function* () {
         `
         : [];
     const deliveries = messages.length
-      ? yield* sql<Omit<SuperRoomView["deliveries"][number], "retryable"> & { generation: number }>`
+      ? yield* sql<
+          Omit<SuperRoomView["deliveries"][number], "retryable"> & {
+            generation: number;
+            previewRun: string | null;
+          }
+        >`
           SELECT d.seq,d.handle,d.state,d.detail,d.tokens,d.generation,
+            CASE WHEN d.state='running' THEN d.run END AS previewRun,
             d.root AS rootSeq,reply.seq AS resultSeq,member.thread AS threadId,
             CASE WHEN m.author IS NOT NULL AND d.state='queued' AND d.checked=0 THEN d.attempt END AS cancellableAttempt,
             CASE WHEN m.author IS NOT NULL AND d.state='running' AND d.run IS NOT NULL THEN d.attempt END AS runningAttempt
@@ -148,7 +169,7 @@ export const makeRoomStore = Effect.gen(function* () {
         yield* sql`UPDATE super_room_members SET model=${model} WHERE project=${p} AND handle=${handle}`;
       return;
     }
-    const thread = "room-" + (yield* randomUuidV4);
+    const thread = roomMemberThreadId(yield* randomUuidV4);
     yield* sql`INSERT INTO super_room_members(project,handle,thread,model)
       VALUES (${p},${handle},${thread},${model})`;
   });
@@ -169,7 +190,7 @@ export const makeRoomStore = Effect.gen(function* () {
         FROM super_rooms WHERE owner=${project} ON CONFLICT(project) DO NOTHING RETURNING project`;
       if (inserted.length) {
         for (const member of yield* members(p)) {
-          const thread = "room-" + (yield* randomUuidV4);
+          const thread = roomMemberThreadId(yield* randomUuidV4);
           yield* sql`INSERT INTO super_room_members(project,handle,thread,model) VALUES (${dest},${member.handle},${thread},${member.model})`;
         }
       }
@@ -183,7 +204,8 @@ export const makeRoomStore = Effect.gen(function* () {
         ON CONFLICT(project) DO NOTHING RETURNING project`;
       if (inserted.length) {
         for (const provider of providers) {
-          if (provider.modelSelection.instanceId !== DEV_REPLAY_INSTANCE_ID) yield* join(p, provider);
+          if (provider.modelSelection.instanceId !== DEV_REPLAY_INSTANCE_ID)
+            yield* join(p, provider);
         }
       }
       return;
@@ -450,9 +472,15 @@ export const makeRoomStore = Effect.gen(function* () {
     }>`SELECT COUNT(*) AS n FROM super_room_deliveries WHERE root=${j.root} AND seq!=root AND state!='limited'`;
     let remaining = room.handoff_limit - (used?.n ?? 0);
     const invited = (yield* members(j.roomKey)).map((m) => m.handle);
+    const assigned = new Set(
+      (yield* sql<{ handle: string }>`
+      SELECT handle FROM super_room_deliveries WHERE root=${j.root} AND state!='limited'
+    `).map((delivery) => delivery.handle),
+    );
     for (const target of reply.targets) {
       const provider = providers.find((entry) => entry.handle === target);
-      if (!invited.includes(target) || !provider) continue;
+      if (!invited.includes(target) || !provider || assigned.has(target)) continue;
+      assigned.add(target);
       if (remaining > 0) yield* join(j.roomKey, provider);
       yield* sql`
         INSERT INTO super_room_deliveries(seq,handle,root,generation,state)

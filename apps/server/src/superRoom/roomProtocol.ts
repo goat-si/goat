@@ -70,3 +70,26 @@ export function publicRoomReply(final: string, author: string, roster: readonly 
       : [],
   };
 }
+
+/** A preview is display-only. Never return a handoff target from incomplete output. */
+export function publicRoomPreview(text: string, streaming: boolean, ambiguousReasoning: boolean) {
+  // Some clients omit the opening reasoning tag. Until the closing boundary arrives,
+  // even a leading ROOM_REPLY can be an example in their private reasoning.
+  if (streaming && ambiguousReasoning && !text.includes("</mm:think>")) return null;
+  const lastBreak = text.lastIndexOf("\n");
+  const tail = text.slice(lastBreak + 1).trimStart();
+  if (lastBreak >= 0 && tail && ("HANDOFF:".startsWith(tail) || tail.startsWith("HANDOFF:"))) {
+    text = text.slice(0, lastBreak);
+  }
+  // A chunk can end inside a reasoning delimiter.
+  const lastTag = text.lastIndexOf("<");
+  if (
+    lastTag >= 0 &&
+    ["<mm:think>", "</mm:think>"].some(
+      (tag) => text.length - lastTag < tag.length && tag.startsWith(text.slice(lastTag)),
+    )
+  ) {
+    text = text.slice(0, lastTag);
+  }
+  return publicRoomReply(text, "", [])?.text ?? null;
+}

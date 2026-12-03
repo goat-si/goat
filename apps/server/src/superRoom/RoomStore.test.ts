@@ -7,7 +7,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Path from "effect/Path";
 import { runMigrations } from "../persistence/Migrations.ts";
 import { makeRoomStore } from "./RoomStore.ts";
-import { publicRoomReply, roomPrompt } from "./roomProtocol.ts";
+import { publicRoomPreview, publicRoomReply, roomPrompt } from "./roomProtocol.ts";
 
 const project = ProjectId.make("checkout");
 const roster = ["developer", "tester", "reviewer"].map((handle) => ({
@@ -71,16 +71,28 @@ it.effect("a correction is shared without waking anyone and each named member ge
 
 it.effect("concurrent public replies share one handoff budget across the whole chain", () =>
   Effect.gen(function* () {
-    const { store, post } = yield* fixture;
+    const { store } = yield* fixture;
+    const available = [...roster, { ...roster[0]!, handle: ProviderInstanceId.make("designer") }];
+    for (const handle of ["developer", "designer"]) {
+      yield* store.change(project, { kind: "membership", active: true, handle }, available);
+    }
+    const post = (requestId: string, text: string) =>
+      store.change(project, { kind: "post", requestId, text }, available);
     yield* post("work", "@tester @reviewer verify abc123");
     const jobs = yield* store.pending;
     for (const j of jobs) yield* store.sent(j, j.handle);
     const finish = (j: (typeof jobs)[number]) =>
       store.finish(
         { ...j, run: j.handle },
-        { text: "Please check.", targets: [j.handle === "tester" ? "reviewer" : "tester"] },
+        {
+          text: "Please check.",
+          targets: [
+            j.handle === "tester" ? "reviewer" : "tester",
+            j.handle === "tester" ? "developer" : "designer",
+          ],
+        },
         24,
-        roster,
+        available,
       );
     yield* Effect.forEach(jobs, finish, { concurrency: 2 });
     yield* finish(jobs[0]!);
@@ -99,6 +111,13 @@ it.effect("concurrent public replies share one handoff budget across the whole c
       "limited",
       "queued",
     ]);
+    assert.deepEqual(
+      view!.deliveries
+        .filter((d) => d.seq !== d.rootSeq)
+        .map((d) => d.handle)
+        .sort(),
+      ["designer", "developer"],
+    );
     assert.equal(
       view!.deliveries.filter((d) => d.state === "done").reduce((n, d) => n + (d.tokens ?? 0), 0),
       48,
@@ -674,7 +693,7 @@ it.effect(
       assert.include(prompt, other.text);
       assert.notInclude(prompt, "inspect the newer question");
       assert.deepEqual(
-        (yield* store.read(project))?.messages.at(-1)?.reference,
+        (yield* store.read(project))?.messages.find((m) => m.seq === j.seq)?.reference,
         duplicate.reference,
       );
       assert.isTrue(
@@ -695,6 +714,15 @@ it.effect(
           ),
         ),
       );
+      yield* store.sent(j, "comparison");
+      yield* store.finish(
+        { ...j, run: "comparison" },
+        { text: "Compared", targets: [] },
+        null,
+        roster,
+      );
+      const latestAnswer = (yield* store.read(project))!.messages.at(-1)!;
+      assert.deepEqual(latestAnswer.question, { seq: j.seq, number: 3 });
     }).pipe(Effect.provide(db)),
 );
 
@@ -797,3 +825,15 @@ it.effect("fences running handoff stops by room, attempt, and run even after pub
     );
   }).pipe(Effect.provide(db)),
 );
+
+it("shows only explicitly published fragments and withholds partial control lines", () => {
+  assert.isNull(publicRoomPreview("ROOM_RE", true, false));
+  assert.isNull(publicRoomPreview("ROOM_REPLY: private draft</mm:think>", true, true));
+  assert.isNull(publicRoomPreview("ROOM_REPLY: private draft", true, true));
+  assert.equal(
+    publicRoomPreview("<mm:think>draft</mm:think>ROOM_REPLY: Ready", true, true),
+    "Ready",
+  );
+  assert.equal(publicRoomPreview("ROOM_REPLY: Ready\nHAND", true, false), "Ready");
+  assert.equal(publicRoomPreview("ROOM_REPLY: Ready\nHANDOFF: @tester", true, false), "Ready");
+});

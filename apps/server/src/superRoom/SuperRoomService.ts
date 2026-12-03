@@ -25,7 +25,7 @@ import { makeRoomStore, type RoomWork } from "./RoomStore.ts";
 import { ProviderRegistry } from "../provider/ProviderRegistryService.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { roomProviders } from "./roomProviders.ts";
-import { publicRoomReply } from "./roomProtocol.ts";
+import { publicRoomPreview, publicRoomReply } from "./roomProtocol.ts";
 
 export class SuperRoomService extends Context.Service<
   SuperRoomService,
@@ -166,7 +166,7 @@ export const layer = Layer.effect(
       if (run.status !== "completed") return;
       const { turnItems } = yield* threads.getThreadRecords(j.thread, ["turnItems"], {
         turnItemRunId: runId,
-        turnItemTypes: ["assistant_message"],
+        turnItemTypes: ["assistant_message", "approval_request"],
       });
       const item = turnItems.findLast(
         (i) =>
@@ -185,7 +185,18 @@ export const layer = Layer.effect(
             )
           : null;
       if (!reply) {
-        yield* store.fail(j, "The member finished without publishing a ROOM_REPLY.");
+        const ids = turnItems.flatMap((i) => (i.type === "approval_request" ? [i.requestId] : []));
+        const requests = ids.length
+          ? (yield* threads.getThreadRecords(j.thread, ["runtimeRequests"], {
+              runtimeRequestIds: ids,
+            })).runtimeRequests
+          : [];
+        yield* store.fail(
+          j,
+          requests.some((r) => r.decision === "decline")
+            ? "An approval was declined during this run. The member did not publish a reply."
+            : "The member finished without publishing a ROOM_REPLY.",
+        );
         return;
       }
       let tokens: number | null = null;
@@ -245,19 +256,44 @@ export const layer = Layer.effect(
         Stream.mapEffect(() => store.directory),
         Stream.mapError(storageError),
       ),
-      read: Effect.fn("SuperRoomService.read")((p, before, roomId) =>
-        directory(p).pipe(
-          Effect.flatMap((providers) =>
-            store.read(p, before, roomId).pipe(
-              Effect.map((room) => ({
-                ...(room ?? { enabled: true, limit: 2, members: [], messages: [], deliveries: [] }),
-                providers,
-              })),
-            ),
-          ),
-          Effect.mapError(storageError),
-        ),
-      ),
+      read: Effect.fn("SuperRoomService.read")(function* (
+        p: ProjectId,
+        before?: number,
+        roomId?: string,
+      ) {
+        const providers = yield* directory(p);
+        const room = yield* store.read(p, before, roomId);
+        if (!room)
+          return { enabled: true, limit: 2, members: [], messages: [], deliveries: [], providers };
+        const deliveries = yield* Effect.forEach(
+          room.deliveries,
+          ({ previewRun, ...delivery }) =>
+            Effect.gen(function* () {
+              if (!previewRun || !delivery.threadId) return delivery;
+              const records = yield* threads
+                .getThreadRecords(delivery.threadId, ["turnItems"], {
+                  turnItemRunId: RunId.make(previewRun),
+                  turnItemTypes: ["assistant_message"],
+                })
+                .pipe(Effect.orElseSucceed(() => null));
+              const item = records?.turnItems.findLast(
+                (i) =>
+                  i.type === "assistant_message" &&
+                  i.phase !== "commentary" &&
+                  i.delivery !== "async",
+              );
+              if (item?.type !== "assistant_message") return delivery;
+              const member = room.members.find((m) => m.handle === delivery.handle);
+              const ambiguousReasoning = /minimax/i.test(
+                delivery.handle + " " + (member?.modelSelection.model ?? ""),
+              );
+              const preview = publicRoomPreview(item.text, item.streaming, ambiguousReasoning);
+              return preview ? { ...delivery, preview } : delivery;
+            }),
+          { concurrency: 4 },
+        );
+        return { ...room, providers, deliveries };
+      }, Effect.mapError(storageError)),
       change: Effect.fn("SuperRoomService.change")((p, c, roomId) =>
         directory(p).pipe(
           Effect.flatMap((providers) =>

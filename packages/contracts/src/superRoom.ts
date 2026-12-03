@@ -12,6 +12,11 @@ import {
 import { ProviderInstanceId } from "./providerInstance.ts";
 import { ModelSelection } from "./modelSelection.ts";
 
+// Room member execution IDs are allocated before any directory subscription can arrive.
+export const roomMemberThreadId = (uuid: string) => ThreadId.make("room-" + uuid);
+export const isRoomMemberThreadId = (id: string) =>
+  /^room-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id);
+
 export const ROOM_MESSAGE_LIMIT = 4000;
 const Handle = Schema.String.check(Schema.isPattern(/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/));
 const HandoffLimit = NonNegativeInt.check(Schema.isLessThanOrEqualTo(8));
@@ -34,6 +39,7 @@ const RoomMessage = Schema.Struct({
   seq: NonNegativeInt,
   author: Schema.NullOr(Handle),
   postedAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  question: Schema.optionalKey(Schema.Struct({ seq: NonNegativeInt, number: NonNegativeInt })),
   parentSeq: Schema.optionalKey(NonNegativeInt),
   reference: Schema.optionalKey(RoomReference),
   /** First known dispatch for a legacy user message, or run completion for a legacy reply. */
@@ -46,6 +52,7 @@ const Delivery = Schema.Struct({
   handle: Handle,
   state: Schema.Literals(["queued", "running", "failed", "done", "stopped", "limited"]),
   rootSeq: Schema.optionalKey(NonNegativeInt),
+  preview: Schema.optionalKey(Text),
   resultSeq: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
   threadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
   /** Attempt that may still be cancelled before dispatch begins. */
