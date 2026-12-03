@@ -594,6 +594,14 @@ pub enum Msg {
         follow_up_mode: Option<goat2_contracts::FollowUpMode>,
         reply: Reply<()>,
     },
+    /// A startup reconciliation, conditional on the profile and card still matching its decision.
+    ReconcileBotProvider {
+        bot_id: goat2_contracts::BotId,
+        selection: goat2_contracts::ModelSelection,
+        expected_profile: goat2_contracts::ModelSelection,
+        expected: goat2_contracts::ModelSelection,
+        reply: Reply<()>,
+    },
     /// P5-W A4: stop a warm idle engine session before restoring or rebinding a worktree so the
     /// next turn never runs inside an old or deleted folder. Refused if the thread is not idle.
     StopIdleForWorkspace(Option<u64>, Reply<()>),
@@ -710,6 +718,7 @@ impl std::fmt::Debug for Msg {
             Msg::OpenTui(..) => "open_tui",
             Msg::TuiReleased => "tui_released",
             Msg::SwitchProvider { .. } => "switch_provider",
+            Msg::ReconcileBotProvider { .. } => "reconcile_bot_provider",
             Msg::Stop { .. } => "stop",
             Msg::CancelTask { .. } => "cancel_task",
             Msg::Interrupt { .. } => "interrupt",
@@ -1335,6 +1344,7 @@ fn refuse_deleted(msg: Msg) {
     match msg {
         Msg::Input(_, reply) | Msg::TracedInput(_, reply, _) => drop(reply.send(Err(gone()))),
         Msg::SwitchProvider { reply, .. } => drop(reply.send(Err(gone()))),
+        Msg::ReconcileBotProvider { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::Stop {
             reply: Some(reply), ..
         } => drop(reply.send(Err(gone()))),
@@ -1975,6 +1985,42 @@ impl Actor {
                     follow_up_mode,
                 ))
                 .await;
+                let _ = reply.send(result);
+            }
+            Msg::ReconcileBotProvider {
+                bot_id,
+                selection,
+                expected_profile,
+                expected,
+                reply,
+            } => {
+                #[cfg(test)]
+                super::commands::pause_test_memory(&format!("switch-pause:{}", self.id)).await;
+                let current = self.host.bot(&bot_id);
+                let card = self.host.inner.store.card(&self.id);
+                let valid = current.is_some_and(|bot| {
+                    bot.archived_at.is_none()
+                        && bot.session_thread_id == self.id
+                        && bot.default_model_selection == expected_profile
+                }) && card
+                    .is_some_and(|card| crate::bot::registry::thread_selection(&card) == expected)
+                    && self
+                        .host
+                        .inner
+                        .providers
+                        .instance(selection.instance_id.as_str())
+                        .is_some_and(|instance| instance.enabled)
+                    && self
+                        .host
+                        .inner
+                        .providers
+                        .model_elsewhere(selection.instance_id.as_str(), &selection.model)
+                        .is_none();
+                let result = if valid {
+                    Box::pin(self.switch_provider(selection, true, None, None)).await
+                } else {
+                    Ok(())
+                };
                 let _ = reply.send(result);
             }
             Msg::OpenTui(size, reply) => {

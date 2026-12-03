@@ -276,9 +276,9 @@ pub fn resolve(models: &[ServerProviderModel], driver: &str, selected: &str) -> 
 /// fell back to Codex at boot before the catalog arrived, while only Claude / Antigravity / Grok
 /// is enabled), move that unstarted bot to the best available enabled provider's default model.
 /// Started bots and enabled providers with models are never moved across providers.
-pub(crate) fn reconcile(host: &Host) {
+fn reconcile(host: &Host, probe_only: bool) -> bool {
     let Some(list) = host.inner.providers.current() else {
-        return;
+        return false;
     };
     for bot in host.bots_snapshot() {
         if bot.archived_at.is_some() {
@@ -308,6 +308,9 @@ pub(crate) fn reconcile(host: &Host) {
                 }
                 if next == old {
                     continue;
+                }
+                if probe_only {
+                    return true;
                 }
                 // The bot thread first, decided on its current card: only while it still runs
                 // exactly the old default (a model or options a person picked since stay).
@@ -367,6 +370,9 @@ pub(crate) fn reconcile(host: &Host) {
                 if next.instance_id == old.instance_id {
                     continue;
                 }
+                if probe_only {
+                    return true;
+                }
                 let mut emitted = false;
                 let moved = host.append_decided(thread, |card| {
                     if card.engine.model_selection == old
@@ -413,53 +419,103 @@ pub(crate) fn reconcile(host: &Host) {
             }
         }
     }
+    false
 }
 
 /// Finish any deferred bot provider switch saved on disk before a restart (e.g. a switch made
 /// while a run was active, before the host shut down and settled that run).
-async fn reconcile_deferred_switches(host: &Host) {
-    for bot in host.bots_snapshot() {
-        if bot.archived_at.is_some() {
+fn deferred_candidates(host: &Host) -> Vec<goat2_contracts::BotProfile> {
+    host.bots_snapshot()
+        .into_iter()
+        .filter(|bot| {
+            bot.archived_at.is_none()
+                && host
+                    .inner
+                    .store
+                    .card(&bot.session_thread_id)
+                    .is_some_and(|card| {
+                        card.engine.provider_instance_id != bot.default_model_selection.instance_id
+                    })
+                && host
+                    .inner
+                    .providers
+                    .instance(bot.default_model_selection.instance_id.as_str())
+                    .is_some_and(|instance| instance.enabled)
+                && host
+                    .inner
+                    .providers
+                    .model_elsewhere(
+                        bot.default_model_selection.instance_id.as_str(),
+                        &bot.default_model_selection.model,
+                    )
+                    .is_none()
+        })
+        .collect()
+}
+
+/// Serialize reconciliation passes, but hold command admission only while making decisions and
+/// enqueueing actor work. The actor rechecks each decision when it reaches the mailbox.
+async fn reconcile_locked(host: &Host) {
+    let _pass = host.inner.bot_reconcile_lock.lock().await;
+    if deferred_candidates(host).is_empty() && !reconcile(host, true) {
+        return;
+    }
+    let candidates = deferred_candidates(host);
+    for candidate in candidates {
+        let commands = host.inner.command_lock.lock("reconcile_bots").await;
+        let Some(bot) = host.bot(&candidate.bot_id) else {
             continue;
-        }
+        };
         let Some(card) = host.inner.store.card(&bot.session_thread_id) else {
             continue;
         };
-        if card.engine.provider_instance_id == bot.default_model_selection.instance_id {
-            continue;
-        }
-        if !host
-            .inner
-            .providers
-            .instance(bot.default_model_selection.instance_id.as_str())
-            .is_some_and(|i| i.enabled)
+        if bot.archived_at.is_some()
+            || card.engine.provider_instance_id == bot.default_model_selection.instance_id
+            || !host
+                .inner
+                .providers
+                .instance(bot.default_model_selection.instance_id.as_str())
+                .is_some_and(|instance| instance.enabled)
+            || host
+                .inner
+                .providers
+                .model_elsewhere(
+                    bot.default_model_selection.instance_id.as_str(),
+                    &bot.default_model_selection.model,
+                )
+                .is_some()
         {
             continue;
         }
-        if let Err(err) = super::commands::apply_bot_model_selection(
-            host,
+        let selection = sanitize_selection_options(host, &bot.default_model_selection, true);
+        let (reply, result) = tokio::sync::oneshot::channel();
+        let sent = host.send(
             &bot.session_thread_id,
-            &bot.default_model_selection,
-        )
-        .await
-        {
-            tracing::warn!(
-                bot = %bot.bot_id,
-                thread = %bot.session_thread_id,
-                reason = %err.reason,
-                message = %err.message,
-                "deferred bot provider switch not reconciled on start"
-            );
+            crate::core::actor::Msg::ReconcileBotProvider {
+                bot_id: bot.bot_id.clone(),
+                selection,
+                expected_profile: bot.default_model_selection.clone(),
+                expected: super::registry::thread_selection(&card),
+                reply,
+            },
+        );
+        drop(commands);
+        if !sent {
+            tracing::warn!(bot = %bot.bot_id, "deferred bot provider actor unavailable");
+            continue;
+        }
+        match result.await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                tracing::warn!(bot = %bot.bot_id, thread = %bot.session_thread_id, reason = ?err, "deferred bot provider switch not reconciled on start")
+            }
+            Err(_) => tracing::warn!(bot = %bot.bot_id, "deferred bot provider actor stopped"),
         }
     }
-}
-
-/// [reconcile] under the host's command lock, so it never interleaves with update_bot,
-/// change_thread or create_bot (every model change of a bot is one serialized step).
-async fn reconcile_locked(host: &Host) {
-    let _commands = host.inner.command_lock.lock("reconcile_bots").await;
-    reconcile_deferred_switches(host).await;
-    reconcile(host);
+    if reconcile(host, true) {
+        let _commands = host.inner.command_lock.lock("reconcile_bots").await;
+        reconcile(host, false);
+    }
 }
 
 /// Reconcile once soon (a bot was created after the catalog was published).
@@ -477,6 +533,18 @@ pub(crate) fn start(host: &Host) {
     let task = tokio::spawn(async move {
         reconcile_locked(&h).await;
         while rx.changed().await.is_ok() {
+            // Wait for a quiet catalog window, consuming intermediate probe publications.
+            loop {
+                if tokio::time::timeout(std::time::Duration::from_millis(100), rx.changed())
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+                if rx.has_changed().is_err() {
+                    return;
+                }
+            }
             reconcile_locked(&h).await;
         }
     });
@@ -486,6 +554,114 @@ pub(crate) fn start(host: &Host) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn no_op_reconcile_does_not_wait_for_command_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            std::sync::Arc::new(store),
+            std::sync::Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        let _held = host.inner.command_lock.lock("test").await;
+        tokio::time::timeout(std::time::Duration::from_secs(1), reconcile_locked(&host))
+            .await
+            .expect("a no-op reconciliation must not acquire the command lock");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn slow_reconcile_does_not_block_other_send_and_ignores_stale_decision() {
+        use crate::api::WsHost;
+        use crate::engine::{
+            EngineFactory,
+            fake::{FakeEngine, FakeScript},
+        };
+        use std::{collections::BTreeMap, sync::Arc, time::Duration};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let factories: BTreeMap<String, Arc<dyn EngineFactory>> = ["codex", "claudeAgent"]
+            .into_iter()
+            .map(|name| {
+                (
+                    name.to_owned(),
+                    Arc::new(FakeEngine::new(FakeScript::default())) as Arc<dyn EngineFactory>,
+                )
+            })
+            .collect();
+        let host = Host::open_with_factories(
+            crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            factories,
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let bot = host.bots_snapshot().into_iter().next().unwrap();
+        let old = bot.default_model_selection.clone();
+        let desired = ModelSelection {
+            instance_id: "claudeAgent".into(),
+            model: "test-model".into(),
+            options: None,
+        };
+        super::super::registry::update_bot(&host, &bot.bot_id, |b| {
+            b.default_model_selection = desired
+        })
+        .unwrap();
+        let other: crate::api::Command = serde_json::from_value(serde_json::json!({
+            "type":"start_thread", "reqId":"r", "clientRequestId":"other-start", "kind":"user", "modelSelection": old
+        }))
+        .unwrap();
+        let other_id = host.command(other).await.unwrap().thread_id.unwrap();
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        crate::core::commands::MEMORY_TEST_PAUSE
+            .lock()
+            .unwrap()
+            .insert(
+                format!("switch-pause:{}", bot.session_thread_id),
+                crate::core::commands::MergeTestPause {
+                    entered: entered_tx,
+                    release: release_rx,
+                },
+            );
+        let worker_host = host.clone();
+        let worker = tokio::spawn(async move { reconcile_locked(&worker_host).await });
+        tokio::time::timeout(Duration::from_secs(10), entered_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        let other: crate::api::Command = serde_json::from_value(serde_json::json!({
+            "type":"send_input", "reqId":"r", "clientRequestId":"other-send", "threadId":other_id, "text":"hello", "mode":"followup"
+        })).unwrap();
+        let sent = tokio::time::timeout(Duration::from_secs(2), host.command(other)).await;
+        // A later profile edit supersedes the queued reconciliation without being overwritten.
+        super::super::registry::update_bot(&host, &bot.bot_id, |b| {
+            b.default_model_selection = old.clone();
+            b.name = "Edited".into();
+        })
+        .unwrap();
+        let _ = release_tx.send(());
+        assert!(
+            sent.expect("other thread send blocked by reconciliation")
+                .is_ok()
+        );
+        worker.await.unwrap();
+        let after = host.bot(&bot.bot_id).unwrap();
+        assert_eq!(after.name, "Edited");
+        assert_eq!(after.default_model_selection, old);
+        assert_eq!(
+            super::super::registry::thread_selection(
+                &host.store().card(&bot.session_thread_id).unwrap()
+            ),
+            old
+        );
+        host.shutdown().await;
+    }
 
     fn m(slug: &str, default: bool) -> ServerProviderModel {
         serde_json::from_value(serde_json::json!({

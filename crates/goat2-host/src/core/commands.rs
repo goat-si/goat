@@ -2569,7 +2569,7 @@ fn spawn_detached_start(host: &Host, start: DetachedStart) {
 }
 
 #[cfg(test)]
-static MEMORY_TEST_PAUSE: std::sync::LazyLock<
+pub(crate) static MEMORY_TEST_PAUSE: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, MergeTestPause>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
@@ -2619,9 +2619,9 @@ static MERGE_TEST_FAIL_SETTLEMENT: std::sync::LazyLock<
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
 
 #[cfg(test)]
-struct MergeTestPause {
-    entered: tokio::sync::oneshot::Sender<()>,
-    release: tokio::sync::oneshot::Receiver<()>,
+pub(crate) struct MergeTestPause {
+    pub(crate) entered: tokio::sync::oneshot::Sender<()>,
+    pub(crate) release: tokio::sync::oneshot::Receiver<()>,
 }
 
 #[cfg(test)]
