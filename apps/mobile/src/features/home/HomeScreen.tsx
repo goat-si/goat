@@ -110,6 +110,7 @@ import { SwipeableScrollGateProvider, useSwipeableScrollGate } from "./thread-sw
 import { useFabScroll } from "./FabScrollContext";
 import { holdLaunchSplashForHomeRows, settleLaunchSplashHomeRows } from "./home-launch-splash";
 import { useWorkspaceTabs } from "../workspace/WorkspaceTabsContext";
+import { WorkspaceTabHeaderAboveContext } from "../workspace/workspace-tab-header-context";
 import { ThreadListFilters } from "./ThreadListFilters";
 import { DecisionInboxRow } from "../decisions/DecisionInboxRow";
 import { deriveHomeEmptyState, NO_THREADS_DETAIL } from "./home-empty-state";
@@ -222,6 +223,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const openSwipeableRef = useRef<SwipeableMethods | null>(null);
   const homeScrollGesture = useNativeGesture();
   const insets = useSafeAreaInsets();
+  const tabHeaderAbove = use(WorkspaceTabHeaderAboveContext);
   const { fabClearance } = useAndroidControlSizing();
   const screenMetrics = useNativeLayoutMetrics();
   const contentSideInsets = usesNativeWorkspaceColumns
@@ -759,7 +761,7 @@ export function HomeScreen(props: HomeScreenProps) {
           )}
           style={{
             paddingBottom: Platform.OS === "ios" ? iosBottomClearance : Math.max(insets.bottom, 24),
-            paddingTop: NATIVE_LIQUID_GLASS_SUPPORTED ? insets.top + 72 : 0,
+            paddingTop: NATIVE_LIQUID_GLASS_SUPPORTED && !tabHeaderAbove ? insets.top + 72 : 0,
             paddingLeft: (emptyState.showSkeleton ? 0 : 32) + (contentSideInsets?.left ?? 0),
             paddingRight: (emptyState.showSkeleton ? 0 : 32) + (contentSideInsets?.right ?? 0),
           }}

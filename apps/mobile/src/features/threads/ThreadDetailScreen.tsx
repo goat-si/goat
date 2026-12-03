@@ -171,6 +171,7 @@ import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useGlobalVoiceInput } from "../voice-input/VoiceInputProvider";
 import { useOfflineSnapshotAge } from "../connection/useOfflineSnapshotAge";
 import { threadVisitTracker } from "./threadVisitTracker";
+import { threadWorkspaceCwd } from "./threadWorkspaceCwd";
 export type { ThreadDetailScreenProps } from "./ThreadDetailScreenProps";
 import { redirectDecline } from "./redirectDecline";
 import type { ThreadDetailScreenProps } from "./ThreadDetailScreenProps";
@@ -1708,7 +1709,11 @@ function ThreadDetailBody(
                         activeThreadBusy={props.activeThreadBusy}
                         canStopThread={props.canStopThread}
                         environmentId={props.environmentId}
-                        projectCwd={props.threadCwd ?? props.projectWorkspaceRoot}
+                        projectCwd={threadWorkspaceCwd({
+                          threadCwd: props.threadCwd,
+                          projectWorkspaceRoot: props.projectWorkspaceRoot,
+                          isDraft: props.draftMode !== undefined,
+                        })}
                         // Keep follow-ups in the draft until server creation succeeds, or rejection strands them in the outbox.
                         sendBlockedReason={
                           props.cloudState.composerBlockReason ??

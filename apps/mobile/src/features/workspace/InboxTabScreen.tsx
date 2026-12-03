@@ -21,7 +21,6 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
-import { GlassSurface } from "../../components/ui/GlassSurface";
 import { useSafeGT } from "../../i18n/safeGT";
 import { cn } from "../../lib/cn";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
@@ -55,7 +54,11 @@ import {
 import { HumanHandoffCard } from "../threads/HumanHandoffCard";
 import { PendingApprovalCard } from "../threads/PendingApprovalCard";
 import { PendingUserInputBody } from "../threads/PendingUserInputBody";
-import { AccountAvatarButton } from "./AccountMenuPopover";
+import {
+  WorkspaceTabHeader,
+  WorkspaceTabHeaderButton,
+  WorkspaceTabHeaderTitle,
+} from "./WorkspaceTabHeader";
 import { useSelectWorkspaceDetail } from "./useSelectWorkspaceDetail";
 import { WorkspaceBotGlyph } from "./WorkspaceBotGlyph";
 import { museDockBottomClearance } from "./WorkspaceMuseDock";
@@ -303,41 +306,37 @@ export function InboxTabScreen(props: { readonly onOpenAccountMenu: () => void }
     demoCount: demo.inbox.length,
     summaryCount: summary.count,
   });
-  const accountInitial = demo.enabled ? demo.accountName : "G";
-
   return (
-    <View className="flex-1 bg-screen" style={{ paddingTop: insets.top }}>
-      {/* Top Bar: left Account button, centered Inbox title + tabular badge, right history button */}
-      <View className="flex-row items-center justify-between px-4 pt-2 pb-2">
-        <AccountAvatarButton label={accountInitial} onPress={props.onOpenAccountMenu} />
-        <View className="flex-row items-center gap-2">
-          <Text className="font-goat-semibold text-[17px] text-foreground">{gt("Inbox")}</Text>
-          {badgeCount > 0 ? (
-            <View
-              testID="inbox-header-badge"
-              accessibilityLabel={gt("{count} pending", { count: badgeCount })}
-              className="min-w-[22px] items-center justify-center rounded-full bg-primary px-1.5 py-0.5"
-            >
-              <Text
-                tabular
-                className="font-goat-semibold text-2xs leading-[16px] text-primary-foreground"
+    <View className="flex-1 bg-screen">
+      <WorkspaceTabHeader
+        onOpenAccountMenu={props.onOpenAccountMenu}
+        title={
+          <View className="flex-row items-center gap-2">
+            <WorkspaceTabHeaderTitle>{gt("Inbox")}</WorkspaceTabHeaderTitle>
+            {badgeCount > 0 ? (
+              <View
+                testID="inbox-header-badge"
+                accessibilityLabel={gt("{count} pending", { count: badgeCount })}
+                className="min-w-[22px] items-center justify-center rounded-full bg-primary px-1.5 py-0.5"
               >
-                {badgeCount}
-              </Text>
-            </View>
-          ) : null}
-        </View>
-        <GlassSurface style={{ width: 44, height: 44, borderRadius: 22 }}>
-          <Pressable
-            accessibilityRole="button"
+                <Text
+                  tabular
+                  className="font-goat-semibold text-2xs leading-[16px] text-primary-foreground"
+                >
+                  {badgeCount}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+        }
+        trailing={
+          <WorkspaceTabHeaderButton
             accessibilityLabel={gt("Decision history")}
+            icon="clock"
             onPress={() => navigation.navigate("SettingsDecisionInbox")}
-            className="flex-1 items-center justify-center active:opacity-75"
-          >
-            <SymbolView name="clock" size={18} tintColorClassName="accent-icon" />
-          </Pressable>
-        </GlassSurface>
-      </View>
+          />
+        }
+      />
 
       {inboxVisible ? (
         <FocusedInboxContent

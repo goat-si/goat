@@ -206,6 +206,7 @@ vi.mock("../settings/settings-navigation", () => ({
 }));
 vi.mock("../showcase/mobilePreviewDemo", () => ({
   dismissMobileDemoInboxItem: vi.fn(),
+  isMobilePreviewDemoAllowed: () => false,
   useMobilePreviewDemoState: () => ({ enabled: false, inbox: [], accountName: "G" }),
 }));
 vi.mock("../threads/HumanHandoffCard", () => ({
@@ -256,6 +257,29 @@ describe("InboxTabScreen 30-machine Grouped Inbox", () => {
   });
 
   it("renders Grouped Inbox by default with machine groups, kind filters, and Focus toggle", () => {
+    mocks.summaryCount = 2;
+    mocks.queue = [];
+    const headerHost = document.createElement("div");
+    const headerRoot = createRoot(headerHost);
+    act(() => {
+      headerRoot.render(<InboxTabScreen onOpenAccountMenu={() => {}} />);
+    });
+    // Owner report 2026-12-04: one shared tab header on Bots, Threads, Inbox and Library.
+    const header = headerHost.querySelector('[data-testid="workspace-tab-header"]');
+    expect(header?.querySelector('[data-testid="workspace-tab-header-leading"] button')).not.toBeNull();
+    expect(
+      header?.querySelector('[data-testid="workspace-tab-header-title"]')?.textContent,
+    ).toContain("Inbox");
+    expect(
+      header?.querySelector('[data-testid="workspace-tab-header-title"] [data-testid="inbox-header-badge"]'),
+    ).not.toBeNull();
+    expect(
+      header?.querySelector(
+        '[data-testid="workspace-tab-header-trailing"] button[aria-label="Decision history"]',
+      ),
+    ).not.toBeNull();
+    act(() => headerRoot.unmount());
+
     mocks.summaryCount = 2;
     mocks.queue = [
       {

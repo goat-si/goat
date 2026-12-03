@@ -16,17 +16,23 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/goat2') }}
+  # Pull requests: a new push cancels the running check. Branch pushes (goat2): the running CI always finishes and
+  # only the newest push waits behind it (GitHub replaces an older waiting run), so landed heads get a finished
+  # result at the cost of at most one run in flight. Cancelling on goat2 pushes left 49 of 60 runs unfinished
+  # (2026-12-03, pushes every 5.8 min against a 27-min Rust job).
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  rust:
-    name: Rust
+  # Rust is three jobs so landing waits on the slowest test shard instead of one 27-minute job (CI run
+  # 47138377133: clippy 4 min, then 11m45s compiling and 9m15s running tests, nearly all goat2-host).
+  # "Rust" stays the required check name (scripts/goat2-release.ts REQUIRED_CI_JOBS, goat2-release.yml).
+  rust-lint:
+    name: Rust lint
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
-      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -37,10 +43,52 @@ jobs:
         with:
           toolchain: "1.95"
           components: rustfmt, clippy
+      # rust-cache hashes every installed toolchain into its key; the runner image's own stable (1.100.0 on one image
+      # version, another on the next) split the key and missed the cache on about half the shards. Keep only the pin.
+      - name: Remove toolchains other than the pinned 1.95
+        run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
 
-      # Preserve external dependency cache when a test fails (cache-workspace-crates stays false).
+      # Preserve external dependency cache when a lint fails (cache-workspace-crates stays false).
       - uses: Swatinem/rust-cache@v2
         with:
+          cache-on-failure: true
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      # Checks all workspace targets and runs Clippy in one pass, avoiding a duplicate workspace-crate check.
+      - name: Check and lint workspace targets (Clippy)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  rust-tests:
+    name: Rust tests (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # scripts/ci-rust-tests.sh picks each shard's test targets from cargo metadata; the host-it-<i>-of-<n>
+        # entries must cover i = 1..n.
+        shard: [core, host-crates, host-lib, host-it-1-of-3, host-it-2-of-3, host-it-3-of-3]
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95"
+      # rust-cache hashes every installed toolchain into its key; the runner image's own stable (1.100.0 on one image
+      # version, another on the next) split the key and missed the cache on about half the shards. Keep only the pin.
+      - name: Remove toolchains other than the pinned 1.95
+        run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
+
+      # One dependency cache per shard: each shard builds a different set of test targets.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.shard }}
           cache-on-failure: true
 
       # ort-sys records a link path under its separate download cache, which
@@ -60,29 +108,31 @@ jobs:
       - name: Install Node dependencies for host tests
         run: pnpm install --frozen-lockfile
 
-      - name: Check formatting
-        run: cargo fmt --check
-
-      # Checks all workspace targets and runs Clippy in one pass, avoiding a duplicate workspace-crate check.
-      - name: Check and lint workspace targets (Clippy)
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
       # goat2-host screen supervisor tests spawn target/debug/goat2-screen-cell,
       # which a scoped `cargo test -p goat2-host` does not build automatically.
       - name: Build screen-cell helper for host tests
         run: cargo build --locked -p goat2-screen-cell
 
-      - name: Run core Rust tests
-        # --no-fail-fast: every failing test binary shows up in one run (any failure still fails the job).
-        run: >-
-          cargo test --locked --no-fail-fast
-          -p goat2-contracts
-          -p goat2-memory
-          -p goat2-mesh
-          -p goat2-control
-          -p goat2-thread-store
-          -p goat2-host
+      # --no-fail-fast inside: every failing test binary shows up in one run (any failure still fails the job).
+      - name: Run Rust tests (${{ matrix.shard }})
+        run: scripts/ci-rust-tests.sh "${{ matrix.shard }}"
 
+  rust:
+    name: Rust
+    needs: [rust-lint, rust-tests]
+    # always(): a failed, cancelled or skipped lint or shard turns this check red; a skipped required check
+    # would count as passing.
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require Rust lint and every test shard
+        env:
+          LINT_RESULT: ${{ needs.rust-lint.result }}
+          TESTS_RESULT: ${{ needs.rust-tests.result }}
+        run: |
+          echo "Rust lint: $LINT_RESULT; Rust test shards: $TESTS_RESULT"
+          [ "$LINT_RESULT" = success ] && [ "$TESTS_RESULT" = success ]
   pen:
     name: Pen (Go)
     runs-on: ubuntu-latest

@@ -32,6 +32,7 @@ import { useMediaActions } from "../../state/mediaActions";
 import { type MediaActionsSource } from "../../lib/mediaActionsSource";
 import { useThreadSelection } from "../../state/use-thread-selection";
 import { useSelectedThreadWorktree } from "../../state/use-selected-thread-worktree";
+import { resolveThreadFilesCwd } from "./threadFilesCwd";
 import { useProjects } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentPresentation } from "../../state/presentation";
@@ -290,11 +291,12 @@ function useThreadFilesWorkspace(params: {
   } | null;
 
   return {
-    cwd:
-      routeCwd ??
-      matchedProject?.workspaceRoot ??
-      (threadId !== null ? selectedThreadCwd ?? project?.workspaceRoot : null) ??
-      null,
+    cwd: resolveThreadFilesCwd({
+      routeCwd,
+      routeProjectRoot: matchedProject?.workspaceRoot,
+      threadId,
+      selectedThreadCwd,
+    }),
     environmentId,
     projectName:
       routeProjectName ??

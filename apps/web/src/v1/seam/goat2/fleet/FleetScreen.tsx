@@ -5,6 +5,7 @@ import { useState, type CSSProperties, type ReactNode } from "react";
 import type { FleetSnapshot as Goat2FleetSnapshot } from "@goat2/contracts-rs";
 import type { FleetMachine } from "@goat/client-runtime/state/fleet";
 import { useWebT, webT, type WebTranslationKey, type WebTranslationVars } from "../../../../i18n/index.ts";
+import { useProviderEntries } from "../../../../providers/context.tsx";
 import {
   isControlPlaneDegraded,
   type HostControlPlaneMetadata,
@@ -213,7 +214,9 @@ export function useGoat2FleetView(
   refused = false,
 ): Goat2FleetView | null {
   const [adapt] = useState(() => createGoat2FleetAdapter());
-  return snapshot === null ? null : adapt(snapshot, live, refused);
+  // The host's provider list names each agent row's instance (logo and display name), as v1's fleet provider lookup.
+  const providers = useProviderEntries();
+  return snapshot === null ? null : adapt(snapshot, live, refused, providers);
 }
 
 function Message({ children }: { readonly children: ReactNode }) {
