@@ -18,19 +18,30 @@ async function startHost(data: string) {
   });
   host.stderr.resume();
   const lines = createInterface({ input: host.stdout });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const abort = new AbortController();
   try {
     const [line] = await Promise.race([
-      once(lines, "line") as Promise<[string]>,
-      once(host, "exit").then(() => { throw new Error("Host exited before readiness"); }),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Host readiness timed out")), 20_000)),
+      once(lines, "line", { signal: abort.signal }) as Promise<[string]>,
+      once(host, "exit", { signal: abort.signal }).then(() => { throw new Error("Host exited before readiness"); }),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("Host readiness timed out")), 20_000); }),
     ]);
-    return { host, wsUrl: (JSON.parse(line) as { wsUrl: string }).wsUrl };
-  } finally { lines.close(); host.stdout.resume(); }
+    const wsUrl = (JSON.parse(line) as { wsUrl?: string }).wsUrl;
+    if (!wsUrl) throw new Error("Host readiness omitted wsUrl");
+    return { host, wsUrl };
+  } catch (error) {
+    await stopHost(host);
+    throw error;
+  } finally { clearTimeout(timer); abort.abort(); lines.close(); host.stdout.resume(); }
 }
 async function stopHost(host: ChildProcessWithoutNullStreams) {
-  const exited = host.exitCode !== null || host.signalCode !== null ? Promise.resolve() : once(host, "exit").then(() => {});
+  if (host.exitCode !== null || host.signalCode !== null || host.pid === undefined) return;
+  const exited = once(host, "exit").then(() => {});
+  let timer: ReturnType<typeof setTimeout> | undefined;
   host.stdin.end();
-  if (!await Promise.race([exited.then(() => true), new Promise<false>((done) => setTimeout(() => done(false), 5000))])) {
+  const stopped = await Promise.race([exited.then(() => true), new Promise<false>((done) => { timer = setTimeout(() => done(false), 5000); })]);
+  clearTimeout(timer);
+  if (!stopped) {
     host.kill("SIGKILL"); await exited;
   }
 }
