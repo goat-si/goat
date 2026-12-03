@@ -72,10 +72,11 @@ export function useManualCompaction(input: {
   const { threadId, provider, disabledReason } = input;
   const client = useClient();
   const view = useThreadView(threadId);
-  const [pending, setPending] = useState<PendingCompaction | null>(null);
+  const [pendingByThread, setPendingByThread] = useState<Record<string, PendingCompaction>>({});
   const [error, setError] = useState<{ readonly threadId: string; readonly message: string } | null>(null);
-  const [timedOutId, setTimedOutId] = useState<string | null>(null);
-  const requestId = pending?.threadId === threadId ? pending.clientRequestId : null;
+  const [timedOutIds, setTimedOutIds] = useState<ReadonlySet<string>>(() => new Set());
+  const pending = threadId ? pendingByThread[threadId] ?? null : null;
+  const requestId = pending?.clientRequestId ?? null;
   const outboxEntry = useHostSelector((state) =>
     requestId
       ? state.outbox.find((entry) => entry.clientRequestId === requestId) ?? null
@@ -86,12 +87,16 @@ export function useManualCompaction(input: {
     : null;
 
   const outboxFailed = outboxEntry?.status === "failed";
-  const timedOut = requestId !== null && timedOutId === requestId && !run?.inputId;
+  const timedOut = requestId !== null && timedOutIds.has(requestId) && view?.caughtUp === true && !run?.inputId;
   if (pending && requestId && (run?.finished || run?.failure || outboxFailed || timedOut)) {
     setError(run?.finished
       ? (run.finished.outcome === "completed" ? null : { threadId: pending.threadId, message: run.finished.reason ?? `Compaction ${run.finished.outcome}.` })
       : { threadId: pending.threadId, message: run?.failure ?? (outboxFailed ? outboxEntry?.error ?? "The host did not accept the compaction request." : "The provider did not start compaction. Check the thread and try again.") });
-    setPending(null);
+    setPendingByThread((current) => {
+      const next = { ...current };
+      delete next[pending.threadId];
+      return next;
+    });
   }
 
   const supported = threadId !== null && providerSupportsManualCompaction(provider);
@@ -100,8 +105,10 @@ export function useManualCompaction(input: {
     if (!supported || !threadId || disabledReason || pending) return;
     setError(null);
     const entry = client.sendMessage({ threadId }, "/compact", "followup");
-    setPending({ threadId, clientRequestId: entry.clientRequestId });
-    window.setTimeout(() => setTimedOutId(entry.clientRequestId), MANUAL_COMPACTION_START_TIMEOUT_MS);
+    setPendingByThread((current) => ({ ...current, [threadId]: { threadId, clientRequestId: entry.clientRequestId } }));
+    window.setTimeout(() => {
+      setTimedOutIds((current) => new Set(current).add(entry.clientRequestId));
+    }, MANUAL_COMPACTION_START_TIMEOUT_MS);
   }, [client, disabledReason, pending, supported, threadId]);
 
   return {
