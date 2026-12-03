@@ -62,7 +62,8 @@ class FakeTransport implements Transport {
     for (const cb of this.frameCbs) cb(frame);
   }
 
-  close(): void {}
+  close(): void { this.state = "closed"; for (const cb of this.stateCbs) cb("closed"); }
+  open(): void { this.state = "open"; for (const cb of this.stateCbs) cb("open"); }
 }
 
 function makeProject(id: string, title: string, workspaceRoot: string): WireProject {
@@ -174,6 +175,38 @@ async function openContextMenuOnRow(container: HTMLElement, threadId: string): P
 }
 
 describe("W8-5b: sidebar thread menu 'project-settings' wired to live Settings › Projects", () => {
+  it("shows a worktree thread delivered after a disconnected start", async () => {
+    localStorage.clear();
+    Object.defineProperty(document, "fonts", { configurable: true, value: { addEventListener() {}, removeEventListener() {} } });
+    const transport = new FakeTransport([makeProject("proj-alpha", "Alpha Workspace", "/repo")]);
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const ui = new UiStore({ mode: "threads", threadId: null, sidebarOpen: true }, null);
+    await act(async () => {
+      root.render(createElement(HostProvider, {
+        value: { client, now: () => new Date("2026-11-30T12:10:00.000Z"), desktop: false, build: null },
+        children: createElement(App, { ui, scene: null }),
+      }));
+    });
+    cleanup = () => { act(() => root.unmount()); client.close(); container.remove(); };
+    const start = client.startThread({ type: "start_thread", kind: "user", cwd: "/repo", workspaceStrategy: { type: "worktree", baseRef: "HEAD" } });
+    await act(async () => { transport.close(); });
+    expect(await start).toMatchObject({ ok: false, error: { code: "unknown_outcome" } });
+    await act(async () => { transport.open(); });
+    const subscription = transport.sent.findLast((f) => f.type === "subscribe_cards");
+    if (!subscription || subscription.type !== "subscribe_cards") throw new Error("no card subscription");
+    const card = { ...makeCard("late-worktree", "Late worktree", "proj-alpha", "/repo"), workspace: { mode: "worktree", root: "/repo", worktreePath: "/repo/worktrees/late", branch: "late", preparation: "ready" } } as ThreadCard;
+    await act(async () => {
+      transport.emit({ type: "card_changed", subId: subscription.subId, card });
+      transport.emit({ type: "cards_caught_up", subId: subscription.subId, cursor: { epoch: "e1", cardSeq: 1 } });
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    });
+    expect(client.getSnapshot().state.cards["late-worktree"]).toBeDefined();
+    await vi.waitFor(() => expect(container.querySelector('[data-sidebar-row*="late-worktree"]')?.textContent).toContain("Late worktree"));
+  });
+
   it("opens Settings › Projects in App with the thread's projectId focused when picking 'Project settings'", async () => {
     const projects = [
       makeProject("proj-alpha", "Alpha Workspace", "/Users/dev/alpha"),

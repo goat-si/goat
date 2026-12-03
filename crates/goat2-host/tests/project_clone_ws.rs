@@ -16,6 +16,7 @@ struct Harness {
     host: Host,
     server: tokio::task::JoinHandle<()>,
     socket: Socket,
+    addr: std::net::SocketAddr,
 }
 impl Harness {
     async fn new(data: &Path, root: &Path, git: Option<std::path::PathBuf>) -> Self {
@@ -51,6 +52,7 @@ impl Harness {
             host,
             server,
             socket,
+            addr,
         }
     }
     async fn send(&mut self, value: Value) {
@@ -180,6 +182,90 @@ async fn clone_registers_only_after_success_and_replays() {
     let cancel = h.until(|f| f["reqId"] == "r4").await;
     assert_eq!(cancel["value"]["projectCloneAction"]["applied"], false);
     assert!(root.join("clone/README.md").exists());
+    h.end().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn disconnected_client_can_observe_late_clone_registration() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = scratch();
+    let source = tmp.path().join("source");
+    let root = tmp.path().join("root");
+    let data = tmp.path().join("data");
+    for dir in [&source, &root, &data] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    git(&source, &["init", "-q", "-b", "main"]);
+    std::fs::write(source.join("README.md"), "late clone\n").unwrap();
+    git(&source, &["add", "README.md"]);
+    git(&source, &["commit", "-qm", "init"]);
+    let ready = tmp.path().join("ready");
+    let release = tmp.path().join("release");
+    let wrapper = tmp.path().join("git-wrapper");
+    std::fs::write(&wrapper, format!(
+        "#!/bin/sh\ntouch '{}'\ni=0\nwhile [ ! -f '{}' ]; do i=$((i+1)); [ $i -lt 200 ] || exit 1; sleep 0.05; done\nexec git \"$@\"\n",
+        ready.display(), release.display()
+    )).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut h = Harness::new(&data, &root, Some(wrapper)).await;
+    let destination = root.join("existing-empty");
+    std::fs::create_dir(&destination).unwrap();
+    h.send(json!({"type":"clone_project","reqId":"start","clientRequestId":"late-clone","remoteUrl":format!("file://{}", source.display()),"destinationPath":destination.display().to_string()})).await;
+    let started = h.until(|f| f["reqId"] == "start").await;
+    assert_eq!(started["ok"], true);
+    let clone_id = started["value"]["projectCloneStarted"]["cloneId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !ready.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("git wrapper started");
+    h.socket.close(None).await.unwrap();
+    std::fs::write(&release, "go").unwrap();
+    (h.socket, _) = tokio_tungstenite::connect_async(format!("ws://{}/ws?token=ui-token", h.addr))
+        .await
+        .unwrap();
+    h.send(json!({"type":"subscribe_project_clones","subId":"clones"}))
+        .await;
+    let done = h
+        .until(|f| {
+            f["type"] == "project_clones"
+                && f["clones"].as_array().is_some_and(|clones| {
+                    clones
+                        .iter()
+                        .any(|c| c["cloneId"] == clone_id && c["phase"] == "done")
+                })
+        })
+        .await;
+    let clone = done["clones"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["cloneId"] == clone_id)
+        .unwrap();
+    let project_id = clone["projectId"].as_str().unwrap();
+    h.send(json!({"type":"subscribe_projects","subId":"projects"}))
+        .await;
+    let projects = h
+        .until(|f| f["type"] == "projects" && f["subId"] == "projects")
+        .await;
+    assert!(
+        projects["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["id"] == project_id
+                && p["workspaceRoot"] == destination.canonicalize().unwrap().display().to_string())
+    );
+    assert_eq!(
+        std::fs::read_to_string(destination.join("README.md")).unwrap(),
+        "late clone\n"
+    );
     h.end().await;
 }
 

@@ -543,7 +543,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       inFlight: inFlightConfirmations.current,
       onConfirmed: () => {
         setSidebarError(null);
-        void client.command({ type: "delete_thread", threadId }).then((r) => {
+        void client.deleteThread(threadId).then((r) => {
           if (!r.ok) { setSidebarError("Failed to delete thread: " + (r.error?.message ?? "the host did not take this.")); return; }
           // Decided on the view as it is when the host answers: a thread opened meanwhile stays open.
           setUi((s) => (s.threadId === threadId ? { threadId: null } : {}));

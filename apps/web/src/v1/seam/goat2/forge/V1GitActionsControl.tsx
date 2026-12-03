@@ -245,6 +245,7 @@ function LocalGitActionsControl({
     readonly error: string | null;
   }>({ scope: currentScope, status: null, error: null });
   const [isBusy, setIsBusy] = useState(false);
+  const actionBusy = useRef(false);
   const [activeDialog, setActiveDialog] = useState<GitDialogAction | null>(null);
   const [commitMessage, setCommitMessage] = useState("");
   const [prTitle, setPrTitle] = useState("");
@@ -389,7 +390,7 @@ function LocalGitActionsControl({
     readonly prBody?: string;
     readonly skipDefaultBranchPrompt?: boolean;
   }) {
-    if (!gitCwd || isBusy || draftWriteBlocked) return;
+    if (!gitCwd || actionBusy.current || draftWriteBlocked) return;
     const actionBranch = gitStatus?.refName ?? null;
     const includesCommit =
       input.action === "commit" || input.action === "commit_push" || input.action === "commit_push_pr";
@@ -411,8 +412,7 @@ function LocalGitActionsControl({
       });
       return;
     }
-
-    setIsBusy(true);
+    actionBusy.current = true; setIsBusy(true);
     try {
       const result = await port.runGitAction({
         cwd: gitCwd,
@@ -468,10 +468,9 @@ function LocalGitActionsControl({
         description: error instanceof Error ? error.message : "Unable to run Git action.",
       });
     } finally {
-      setIsBusy(false);
+      actionBusy.current = false; setIsBusy(false);
     }
   }
-
   function handleQuickActionClick() {
     if (quickAction.disabled || draftWriteBlocked) return;
     if (quickAction.kind === "run_action" && quickAction.action) {
