@@ -2784,11 +2784,12 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
 async fn plan_mode_hard_refuses_control_plane_writes_even_in_full_access() {
     let probe = sample_probe(None, vec![sample_model("gpt-6.1-terra", Some(false))]);
     let (host, codex, dir) = make_host(probe).await;
+    codex.set_supports_plan_mode(true);
     let cwd = dir.path().display().to_string();
     let tid = host
         .command(ClientFrame::StartThread {
             context_records: None,
-            interaction_mode: None,
+            interaction_mode: Some(goat2_contracts::ProviderInteractionMode::Plan),
             attachments: None,
             machine: None,
             req_id: "r-plan".into(),

@@ -1758,7 +1758,6 @@
     }
   },
   "required": [
-    "planMode",
     "instanceId",
     "driver",
     "enabled",

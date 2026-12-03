@@ -2404,9 +2404,7 @@ fn plan_mode_support(
     probe: &goat2_contracts::ProviderProbeResult,
     enabled: bool,
 ) -> goat2_contracts::ProviderPlanMode {
-    let supported = enabled
-        && matches!(driver, "codex" | "cursor" | "opencode")
-        && factory.supports_plan_mode(probe);
+    let supported = enabled && driver == "codex" && factory.supports_plan_mode(probe);
     let reason = if supported {
         None
     } else if !enabled {
@@ -2964,10 +2962,17 @@ mod model_elsewhere_tests {
             crate::engine::fake::FakeEngine::new(crate::engine::fake::FakeScript::default());
         engine.set_supports_plan_mode(true);
         let probe = entry("codex", "codex", None, &[]).probe;
-        for driver in ["codex", "cursor", "opencode"] {
+        for driver in ["codex"] {
             assert!(plan_mode_support(driver, &engine, &probe, true).supported);
         }
-        for driver in ["claudeAgent", "acpRegistry", "pi", "unknown"] {
+        for driver in [
+            "cursor",
+            "opencode",
+            "claudeAgent",
+            "acpRegistry",
+            "pi",
+            "unknown",
+        ] {
             let result = plan_mode_support(driver, &engine, &probe, true);
             assert!(!result.supported);
             assert_eq!(

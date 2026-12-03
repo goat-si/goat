@@ -64,7 +64,7 @@ const agentAuth = (instanceId: string): ProviderAuthState => ({
  * fx are installed but not added (catalog "On this Mac"); Muse is off and not installed (catalog "1-click install"). */
 export function demoProviderEntries(at: string): ServerProviderEntry[] {
   const e = (instanceId: string, driver: string, p: ProviderProbeResult, extra: Partial<ServerProviderEntry> = {}): ServerProviderEntry => {
-    const supported = ["codex", "cursor"].includes(driver) || (driver === "opencode" && Number(p.version?.trim().replace(/^v/, "").split(".")[0]) >= 2);
+    const supported = driver === "codex";
     return { instanceId, driver, showInteractionModeToggle: supported, planMode: supported ? { supported: true } : { supported: false, reason: "the selected provider does not support Plan mode" }, enabled: true, capabilities: CAPABILITIES as ProviderCapabilities, probe: p, ...extra };
   };
   const codexModels = [codexModel("gpt-6.1-sol", "GPT-6.1 Sol", true, true), codexModel("gpt-6.1-terra", "GPT-6.1 Terra"), codexModel("gpt-6-luna", "GPT-6 Luna"), codexModel("gpt-6-astra", "GPT-6 Astra")];
@@ -274,6 +274,7 @@ export class FakeProviders {
         if (f.acpAgentId && !a && !prev) return { ok: false, error: { code: "not_found", reason: "agent_not_found", message: `${f.acpAgentId} is not in the ACP registry.`, retryable: false } };
         const base: ServerProviderEntry = prev ?? {
           instanceId: f.instanceId, driver: f.driver, enabled: f.enabled, capabilities: CAPABILITIES as ProviderCapabilities, setup: setup(true, true),
+          planMode: f.driver === "codex" ? { supported: true } : { supported: false, reason: "the selected provider does not support Plan mode" },
           probe: probe(this.now(), { installed: true, version: a?.version ?? null, status: "warning", auth: { status: "unauthenticated" },
             models: [model("default", `${a?.name ?? f.driver} default`, true)], message: "Not signed in" }),
           ...(f.driver === "acpRegistry" ? { authFlow: agentAuth(f.instanceId) } : {}),

@@ -2014,7 +2014,8 @@ impl Actor {
         dispatch.phase = DispatchPhase::Sending;
         let settings = &dispatch.settings;
         let selection = &settings.model_selection;
-        let defaults = runtime::runtime_defaults(settings.runtime_mode.clone());
+        let defaults =
+            runtime::turn_defaults(settings.runtime_mode.clone(), &settings.interaction_mode);
         let effort = runtime::reasoning_effort(selection);
         let client_id = dispatch.inputs.first().map(|i| i.input_id.to_string());
         let mut params = turn_start_params(

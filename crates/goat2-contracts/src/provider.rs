@@ -481,7 +481,7 @@ pub enum ProviderCodeMode {
 
 /// One row of the `providers` frame: the v1 `ServerProvider` fields the UI needs, with the probe result
 /// and any running sign-in or install flow.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderPlanMode {
     pub supported: bool,
@@ -490,9 +490,17 @@ pub struct ProviderPlanMode {
     pub reason: Option<String>,
 }
 
+impl ProviderPlanMode {
+    fn is_unspecified(&self) -> bool {
+        !self.supported && self.reason.is_none()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerProviderEntry {
+    #[serde(default, skip_serializing_if = "ProviderPlanMode::is_unspecified")]
+    #[ts(optional, as = "Option<ProviderPlanMode>")]
     pub plan_mode: ProviderPlanMode,
     #[serde(default, skip_serializing_if = "crate::serde_util::is_false")]
     #[ts(optional, as = "Option<bool>")]

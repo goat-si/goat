@@ -48,6 +48,25 @@ pub fn runtime_defaults(mode: RuntimeMode) -> RuntimeDefaults {
     }
 }
 
+/// Plan turns cannot request approval to escape the read-only sandbox.
+pub fn turn_defaults(
+    mode: RuntimeMode,
+    interaction: &goat2_contracts::ProviderInteractionMode,
+) -> RuntimeDefaults {
+    if matches!(
+        interaction,
+        goat2_contracts::ProviderInteractionMode::Default
+    ) {
+        runtime_defaults(mode)
+    } else {
+        RuntimeDefaults {
+            approval_policy: json!("never"),
+            approvals_reviewer: "user",
+            sandbox_policy: json!({ "type": "readOnly" }),
+        }
+    }
+}
+
 /// The interactive `codex`'s `-c` overrides for a runtime mode: the approval policy, reviewer and
 /// sandbox of [runtime_defaults], which GOAT's app-server sends with every turn. The CLI's config
 /// (codex 0.167.0) refuses `approval_policy = "untrusted"` ("no longer supported"); the closest
@@ -183,5 +202,29 @@ mod forward_mode_tests {
             runtime_defaults(RuntimeMode::Unknown("future".into())),
             runtime_defaults(RuntimeMode::ApprovalRequired),
         );
+    }
+
+    #[test]
+    fn plan_turns_never_allow_sandbox_escalation() {
+        for mode in [
+            RuntimeMode::ApprovalRequired,
+            RuntimeMode::AutoAcceptEdits,
+            RuntimeMode::Auto,
+            RuntimeMode::FullAccess,
+        ] {
+            let plan = turn_defaults(
+                mode.clone(),
+                &goat2_contracts::ProviderInteractionMode::Plan,
+            );
+            assert_eq!(plan.sandbox_policy, json!({"type": "readOnly"}));
+            assert_eq!(plan.approval_policy, json!("never"));
+            assert_eq!(
+                turn_defaults(
+                    mode.clone(),
+                    &goat2_contracts::ProviderInteractionMode::Default
+                ),
+                runtime_defaults(mode)
+            );
+        }
     }
 }

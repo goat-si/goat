@@ -9523,11 +9523,12 @@ mod tests {
         cwd: &str,
         runtime_mode: RuntimeMode,
         options: Option<Vec<goat2_contracts::ProviderOptionSelection>>,
+        interaction_mode: Option<goat2_contracts::ProviderInteractionMode>,
     ) -> (ThreadId, Caller) {
         let id = host
             .command(ClientFrame::StartThread {
                 context_records: None,
-                interaction_mode: None,
+                interaction_mode,
                 attachments: None,
                 machine: None,
                 req_id: "r".into(),
@@ -9809,6 +9810,7 @@ mod tests {
     async fn plan_mode_hard_refuses_cua_and_write_actions_with_plan_mode_read_only() {
         let desk = Arc::new(HostDesk::default());
         let (host, codex, dir) = make_host_with_desk(Some(desk)).await;
+        codex.set_supports_plan_mode(true);
         let cwd = dir.path().display().to_string();
         let plan_opts = Some(vec![goat2_contracts::ProviderOptionSelection {
             id: "interactionMode".to_owned(),
@@ -9821,6 +9823,7 @@ mod tests {
             &cwd,
             RuntimeMode::FullAccess,
             plan_opts,
+            Some(goat2_contracts::ProviderInteractionMode::Plan),
         )
         .await;
 
@@ -9873,7 +9876,7 @@ mod tests {
             "read-only pull_request.list should succeed in Plan mode: {pr_list:?}"
         );
 
-        // `planMode: true` flag option and `agent: "plan"` also hard-refuse CUA and writes.
+        // Explicit Plan remains read-only alongside legacy provider options.
         let (_tid2, caller2) = start_thread_with_options(
             &host,
             &codex,
@@ -9884,6 +9887,7 @@ mod tests {
                 id: "planMode".to_owned(),
                 value: goat2_contracts::ProviderOptionSelectionValue::Flag(true),
             }]),
+            Some(goat2_contracts::ProviderInteractionMode::Plan),
         )
         .await;
         let cua_plan = handle_host(
@@ -9906,6 +9910,7 @@ mod tests {
 
         // Forward-compatible `RuntimeMode::Unknown("plan")` card is also detected as Plan mode.
         let mut unknown_plan_card = host.store().card(&tid).unwrap();
+        unknown_plan_card.engine.interaction_mode = None;
         unknown_plan_card.engine.model_selection.options = None;
         unknown_plan_card.engine.runtime_mode = RuntimeMode::Unknown("plan".to_owned());
         assert!(crate::core::is_plan_mode_card(&unknown_plan_card));
@@ -10080,6 +10085,7 @@ mod tests {
     #[tokio::test]
     async fn plan_mode_blocks_mcp_dispatch_writes_terminal_screen_and_child_escalation() {
         let (host, codex, dir) = make_host_with_desk(None).await;
+        codex.set_supports_plan_mode(true);
         let cwd = dir.path().display().to_string();
 
         // Start in Default so a non-Plan child predates the parent's change to Plan.
@@ -10089,6 +10095,7 @@ mod tests {
             "plan-common-dispatch",
             &cwd,
             RuntimeMode::FullAccess,
+            None,
             None,
         )
         .await;
@@ -10130,7 +10137,7 @@ mod tests {
                 }]),
             }),
             runtime_mode: None,
-            interaction_mode: None,
+            interaction_mode: Some(goat2_contracts::ProviderInteractionMode::Plan),
             follow_up_mode: None,
         })
         .await
