@@ -108,12 +108,13 @@ function setStore(next: SnoozeStore) {
 }
 
 function fromHost(settings: HostSettings): SnoozeStore {
-  const { known, unknownCount } = narrowHostSnoozePresets(settings.snoozePresets);
+  // Older hosts omit these fields; use the same defaults as the host's settings contract.
+  const { known, unknownCount } = narrowHostSnoozePresets(settings.snoozePresets === undefined ? DEFAULT_SNOOZE_PRESETS : settings.snoozePresets);
   return {
     settings: {
       snoozePresets: known,
-      snoozeLimitedThreads: settings.snoozeLimitedThreads,
-      autoResumeLimitedThreads: settings.autoResumeLimitedThreads,
+      snoozeLimitedThreads: settings.snoozeLimitedThreads === undefined ? false : settings.snoozeLimitedThreads,
+      autoResumeLimitedThreads: settings.autoResumeLimitedThreads === undefined ? false : settings.autoResumeLimitedThreads,
     },
     status: "live",
     unknownPresetCount: unknownCount,

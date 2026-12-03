@@ -990,14 +990,14 @@ export class HostClient {
     if (frame.type === "error" && frame.subId !== undefined && frame.subId === this.settingsSubId) {
       this.lastSettings = null;
       this.lastExternalMcpInjectionEnabled = false;
-      for (const cb of this.settingsWatchers) cb(null);
+      this.notifySettingsWatchers(null);
       return;
     }
     if (frame.type === "settings") {
       if (frame.subId !== this.settingsSubId) return; // a stale subscription's settings
       this.lastSettings = frame.settings;
       this.lastExternalMcpInjectionEnabled = frame.externalMcpInjectionEnabled === true;
-      for (const cb of this.settingsWatchers) cb(frame.settings);
+      this.notifySettingsWatchers(frame.settings);
       return;
     }
     if (frame.type === "appearance_updated") {
@@ -2302,6 +2302,13 @@ export class HostClient {
   private subscribeSettings() {
     this.settingsSubId = `settings-${++this.subCounter}`;
     this.send({ type: "subscribe_settings", subId: this.settingsSubId });
+  }
+
+  private notifySettingsWatchers(settings: HostSettings | null) {
+    for (const cb of this.settingsWatchers) {
+      try { cb(settings); }
+      catch (error) { console.error("Host settings watcher failed", error); }
+    }
   }
 
   /** Create or update an external MCP server (W4-3). */

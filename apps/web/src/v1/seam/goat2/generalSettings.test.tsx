@@ -34,6 +34,7 @@ import {
 } from "./generalSettingsHost";
 import {
   DEFAULT_GENERAL_SNOOZE_SETTINGS,
+  connectSnoozeSettings,
   __setHostSnoozeSettingsForTests,
   getSnoozeSettingsStore,
   narrowHostSnoozePresets,
@@ -48,6 +49,7 @@ import {
   updateSnoozeSettings,
   withSnoozeWhen,
 } from "./generalSnoozePrefs";
+import { __resetNewThreadDraftForTests, chooseNewThreadEnvMode, readNewThreadDraft, setNewWorktreesStartFromOrigin } from "./newThreadDraft";
 import { GeneralSettingsScreen } from "./GeneralSettingsScreen";
 import { V1I18n } from "./i18n";
 import { setGoat2Location } from "../npm/tanstack-react-router";
@@ -595,6 +597,34 @@ describe("generalSettingsHost pure helpers and wire integration", () => {
 });
 
 describe("generalSnoozePrefs persistence and preset helpers", () => {
+  it("lets older settings frames reach the new-thread draft when snooze fields are absent", () => {
+    __resetNewThreadDraftForTests();
+    const transport = new ManualTransport("open");
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const stopSnooze = connectSnoozeSettings(client);
+    const stopDraft = client.watchSettings((settings) => setNewWorktreesStartFromOrigin(settings?.newWorktreesStartFromOrigin));
+    const subId = transport.lastSettingsSubId()!;
+    const emit = (value?: boolean) => transport.emit({ type: "settings", subId, settings: { goatBotAlerts: "needs_you", ...(value === undefined ? {} : { newWorktreesStartFromOrigin: value }) } as HostSettings });
+    try {
+      emit(false);
+      expect(getSnoozeSettings()).toEqual(DEFAULT_GENERAL_SNOOZE_SETTINGS);
+      chooseNewThreadEnvMode("worktree");
+      expect(readNewThreadDraft().workspace.startFromOrigin).toBe(false);
+      emit(true);
+      expect(readNewThreadDraft().workspace.startFromOrigin).toBe(false);
+      chooseNewThreadEnvMode("local");
+      emit(undefined);
+      chooseNewThreadEnvMode("worktree");
+      expect(readNewThreadDraft().workspace.startFromOrigin).toBe(true);
+      chooseNewThreadEnvMode("local");
+      transport.emit({ type: "settings", subId, settings: { ...DEFAULT_HOST_SETTINGS, newWorktreesStartFromOrigin: false, snoozePresets: [{ kind: "after", minutes: 30 }], snoozeLimitedThreads: true, autoResumeLimitedThreads: true } });
+      expect(getSnoozeSettings()).toEqual({ snoozePresets: [{ kind: "after", minutes: 30 }], snoozeLimitedThreads: true, autoResumeLimitedThreads: true });
+      chooseNewThreadEnvMode("worktree");
+      expect(readNewThreadDraft().workspace.startFromOrigin).toBe(false);
+    } finally {
+      stopDraft(); stopSnooze(); client.close(); __resetNewThreadDraftForTests();
+    }
+  });
   it("saves only the changed fields on the host, shows them at once, and rejects invalid preset lists", async () => {
     const command = vi.fn(async () => ({ ok: true }) as never);
     __liveSnoozeHostForTests(command);

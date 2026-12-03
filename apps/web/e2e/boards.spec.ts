@@ -2,7 +2,7 @@
 // the board's jpg, written to e2e/out/<id>-sbs.png, plus screen-level assertions and click-throughs.
 import { expect, test, type Page } from "@playwright/test";
 import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
-import { item } from "../src/host/fakeHost.ts";
+import { defaultFakeHostSettings, item } from "../src/host/fakeHost.ts";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -1730,11 +1730,14 @@ test("New worktree follows the host's newWorktreesStartFromOrigin setting (lane 
   await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
   const toolbar = page.locator("[data-new-thread-toolbar]");
   await expect(toolbar).toContainText("Local");
-  const settings = (value: boolean | undefined) => page.evaluate((v) => {
-    const fake = (window as unknown as { __goat2Fake: { settingsSubs: Set<string>; emit: (f: unknown) => void } }).__goat2Fake;
-    // An older host omits the field (v === undefined).
-    for (const subId of fake.settingsSubs) fake.emit({ type: "settings", subId, settings: { goatBotAlerts: "needs_you", ...(v === undefined ? {} : { newWorktreesStartFromOrigin: v }) } });
-  }, value);
+  const settings = (value: boolean | undefined) => {
+    // An older host omits the field when value is undefined.
+    const { newWorktreesStartFromOrigin: _origin, ...defaults } = defaultFakeHostSettings();
+    return page.evaluate((settings) => {
+      const fake = (window as unknown as { __goat2Fake: { settingsSubs: Set<string>; emit: (f: unknown) => void } }).__goat2Fake;
+      for (const subId of fake.settingsSubs) fake.emit({ type: "settings", subId, settings });
+    }, { ...defaults, ...(value === undefined ? {} : { newWorktreesStartFromOrigin: value }) });
+  };
   // The person turned the setting off: the host's settings feed now says false.
   await settings(false);
   await toolbar.locator("[data-composer-context-control]").filter({ hasText: "Local" }).first().click();
