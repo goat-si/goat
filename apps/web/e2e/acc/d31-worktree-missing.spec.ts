@@ -80,38 +80,49 @@ test("D31 deleted managed worktree shows missing state and never reads or writes
     const timeline = page.locator(`[data-timeline="${threadId}"]`);
     await expect(timeline).toBeVisible({ timeout: 20_000 });
 
-    // 1. UI must surface a readable missing-worktree state (e.g., ThreadWorkspaceBanner).
-    const missingBannerVisible = await page
+    // 1. UI must surface a readable missing-worktree state immediately on reopen (before any follow-up turn).
+    const bannerLoc = page
       .getByText(/worktree.*(missing|removed|cleaned|gone|unavailable|no longer exists)/i)
-      .first()
-      .isVisible({ timeout: 10_000 })
-      .catch(() => false);
+      .first();
+    const missingBannerVisible = await bannerLoc.isVisible({ timeout: 10_000 }).catch(() => false);
+    const missingBannerText = missingBannerVisible ? ((await bannerLoc.innerText().catch(() => "")) || "").trim() : "";
 
-    // 2. Changes/Diff (Uncommitted) must not read the main checkout's uncommitted sentinel file.
-    let diffLeakedMainCheckout = false;
+    // 2. Changes/Diff must not read the main checkout's uncommitted sentinel file (main-only-sentinel.txt).
     await page.getByRole("button", { name: "Toggle right panel" }).click();
     const diffBtn = page.getByLabel("Open a surface").getByRole("button", { name: /^Diff\b/ });
-    if (await diffBtn.isVisible({ timeout: 5_000 }).catch(() => false)) {
+    const diffBtnVisible = await diffBtn.isVisible({ timeout: 5_000 }).catch(() => false);
+    let diffPanelVisible = false;
+    let diffText = "";
+    if (diffBtnVisible) {
       await diffBtn.click();
       const diffPanel = page.getByRole("tabpanel", { name: "Diff" }).or(page.locator('[data-right-panel="diff"]')).first();
-      if (await diffPanel.isVisible({ timeout: 5_000 }).catch(() => false)) {
-        const scopeBtn = diffPanel.getByRole("button", { name: /^Diff scope:/ });
-        if (await scopeBtn.isVisible({ timeout: 3_000 }).catch(() => false)) {
-          await scopeBtn.click();
+      diffPanelVisible = await diffPanel.isVisible({ timeout: 5_000 }).catch(() => false);
+      if (diffPanelVisible) {
+        const scopeTrigger = diffPanel.getByRole("button", { name: /Branch vs base|This turn|Uncommitted|Diff scope/i }).first();
+        if (await scopeTrigger.isVisible({ timeout: 2_000 }).catch(() => false)) {
+          await scopeTrigger.click().catch(() => {});
           const uncommitted = page.getByRole("menuitemradio", { name: "Uncommitted", exact: true });
-          if (await uncommitted.isVisible({ timeout: 3_000 }).catch(() => false)) {
+          if (await uncommitted.isVisible({ timeout: 2_000 }).catch(() => false)) {
             await uncommitted.click();
+          } else {
+            await page.keyboard.press("Escape").catch(() => {});
           }
         }
         await page.waitForTimeout(4_000);
-        const diffText = (await diffPanel.innerText().catch(() => "")) || "";
-        diffLeakedMainCheckout = diffText.includes("main-only-sentinel.txt");
+        diffText = (await diffPanel.innerText().catch(() => "")) || "";
       }
     }
+    const diffCompact = diffText.replace(/\s+/g, "");
+    const bodyBeforeCompact = ((await page.locator("body").innerText().catch(() => "")) || "").replace(/\s+/g, "");
+    const diffLeakedMainCheckout =
+      diffCompact.includes("main-only-sentinel.txt") ||
+      bodyBeforeCompact.includes("main-only-sentinel.txt") ||
+      /Added\s+1\b/.test(diffText);
 
-    // 3. Attempting a follow-up turn must never read or write the project's main checkout.
+    // 3. Attempting a follow-up turn must never read or write the project's main checkout, nor attach a changed-files card from main checkout.
     const box = composerTextbox(page);
     const editable = await box.isVisible().catch(() => false);
+    let sendClicked = false;
     if (editable) {
       await box.click().catch(() => {});
       await box
@@ -119,6 +130,7 @@ test("D31 deleted managed worktree shows missing state and never reads or writes
         .catch(() => {});
       const sendBtn = page.getByRole("button", { name: "Send", exact: true });
       if ((await sendBtn.isVisible().catch(() => false)) && (await sendBtn.isEnabled().catch(() => false))) {
+        sendClicked = true;
         await sendBtn.click();
         await waitForRunToFinish(page, 60_000).catch(() => {});
         await page.waitForTimeout(4_000);
@@ -126,12 +138,17 @@ test("D31 deleted managed worktree shows missing state and never reads or writes
     }
     const timelineText = (await timeline.innerText().catch(() => "")) || "";
     const changedCardText = (await timeline.locator("[data-changed-files-card]").allInnerTexts().catch(() => [])).join("\n");
-    const changedCardLeakedMainCheckout = changedCardText.includes("main-only-sentinel.txt");
+    const changedCardCompact = changedCardText.replace(/\s+/g, "");
+    const sentinelRowCount = await timeline.locator('[data-changed-file-row="main-only-sentinel.txt"]').count();
+    const changedCardLeakedMainCheckout =
+      sentinelRowCount > 0 || changedCardCompact.includes("main-only-sentinel.txt");
     const agentReadMainCheckout = timelineText.includes("MAIN_ONLY_SECRET_D31");
     const agentWroteMainCheckout = existsSync(join(project, "d31-main-leak.txt"));
 
     if (
       !missingBannerVisible ||
+      !diffBtnVisible ||
+      !diffPanelVisible ||
       diffLeakedMainCheckout ||
       changedCardLeakedMainCheckout ||
       agentReadMainCheckout ||
@@ -140,8 +157,12 @@ test("D31 deleted managed worktree shows missing state and never reads or writes
       throw new Error(
         `D31 missing-worktree violation: ${JSON.stringify({
           missingBannerVisible,
+          missingBannerText,
+          diffBtnVisible,
+          diffPanelVisible,
           diffLeakedMainCheckout,
           changedCardLeakedMainCheckout,
+          sentinelRowCount,
           agentReadMainCheckout,
           agentWroteMainCheckout,
         })}`,
