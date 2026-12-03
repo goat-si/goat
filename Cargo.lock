@@ -1495,6 +1495,16 @@ dependencies = [
 [[package]]
 name = "goat2-host-skills"
 version = "0.0.0"
+dependencies = [
+ "goat2-contracts",
+ "goat2-engine-api",
+ "libc",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "toml 1.2.3+spec-1.1.0",
+]
 
 [[package]]
 name = "goat2-host-speech"

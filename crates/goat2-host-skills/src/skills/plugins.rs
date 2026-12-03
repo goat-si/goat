@@ -22,7 +22,7 @@ const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 
 /// Strictly validates a plugin or marketplace identifier component (`[A-Za-z0-9._-]`, rejecting
 /// empty strings, `.`, `..`, embedded `..`, path separators, NUL, or control characters).
-pub(crate) fn is_valid_plugin_component(component: &str) -> bool {
+pub fn is_valid_plugin_component(component: &str) -> bool {
     !component.is_empty()
         && component != "."
         && component != ".."
@@ -48,7 +48,7 @@ fn parse_plugin_key(key: &str) -> Option<(&str, &str)> {
 /// segments lexicographically. Treats missing trailing segments (`End`) as strictly between
 /// string pre-release segments and numeric segments (`Str(_) < End < Num(_)`), yielding a
 /// mathematically transitive total order with raw-string tie-breaking.
-pub(crate) fn compare_versions(a: &str, b: &str) -> Ordering {
+pub fn compare_versions(a: &str, b: &str) -> Ordering {
     #[derive(Eq, PartialEq)]
     enum Seg<'a> {
         Str(&'a str),
