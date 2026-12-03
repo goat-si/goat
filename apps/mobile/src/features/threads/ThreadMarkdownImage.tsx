@@ -433,7 +433,7 @@ export function ThreadMarkdownDirectImage(props: {
           ? "svg"
           : undefined
       }
-      unavailable={routed.uri === null}
+      unavailable={routed.uri === null && routed.loading !== true}
       unavailableDetail={routed.reason}
       alt={props.alt}
       actionsSource={actionsSource}

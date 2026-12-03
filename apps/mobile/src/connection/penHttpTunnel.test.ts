@@ -497,4 +497,54 @@ describe("penHttpTunnel", () => {
     expect(mocks.files.has(uriC)).toBe(true);
     expect(mocks.deletedFiles).toContain(uriB);
   });
+
+  it("keeps an in-flight download deduplicated across caller abort and remount without exposing partial files", async () => {
+    let finishFetch!: () => void;
+    let writtenSinkPath = "";
+    mocks.fetchToSink.mockImplementationOnce(async (opts: { sinkPath: string }) => {
+      writtenSinkPath = opts.sinkPath;
+      // Native sink creates the output file before bytes finish streaming.
+      mocks.files.set(opts.sinkPath, new Uint8Array(0));
+      await new Promise<void>((resolve) => {
+        finishFetch = () => {
+          mocks.files.set(opts.sinkPath, new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
+          resolve();
+        };
+      });
+      return { status: 200, headers: {}, contentType: "image/png", bytesWritten: 4 };
+    });
+
+    const abortFirst = new AbortController();
+    const first = fetchPenAssetToCache({
+      target: penTarget,
+      relativeUrl: "/api/assets/tok-race/photo.png",
+      signal: abortFirst.signal,
+    });
+    await vi.waitFor(() => expect(mocks.fetchToSink).toHaveBeenCalledTimes(1));
+
+    // Caller 1 unmounts mid-download and aborts its signal.
+    abortFirst.abort();
+    await expect(first).rejects.toThrow("Request aborted.");
+
+    // Caller 2 remounts immediately while the underlying Pen fetch is still writing.
+    let secondSettled = false;
+    const second = fetchPenAssetToCache({
+      target: penTarget,
+      relativeUrl: "/api/assets/tok-race/photo.png",
+    }).then((uri) => {
+      secondSettled = true;
+      return uri;
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(secondSettled).toBe(false);
+    expect(mocks.fetchToSink).toHaveBeenCalledTimes(1);
+
+    finishFetch();
+    const resolvedUri = await second;
+    expect(resolvedUri).toMatch(/^file:\/\/\/cache\/goat-pen-media-cache\/[0-9a-f]+\.png$/);
+    expect(mocks.files.get(resolvedUri)?.byteLength).toBe(4);
+    expect(writtenSinkPath).not.toBe("");
+    expect(mocks.fetchToSink).toHaveBeenCalledTimes(1);
+  });
 });

@@ -12,6 +12,7 @@ import {
   fetchPenAssetToCache,
   isPenHttpUrl,
   isPenTarget,
+  peekPenAssetCache,
 } from "../connection/penHttpTunnel";
 import { appAtomRegistry } from "../state/atom-registry";
 import { environmentSession, usePreparedConnection } from "../state/session";
@@ -70,7 +71,7 @@ export function mobileMediaConnection(
 export function useEnvironmentMediaUri(
   environmentId: EnvironmentId | null,
   uri: string,
-): { readonly uri: string | null; readonly reason?: string } {
+): { readonly uri: string | null; readonly reason?: string; readonly loading?: boolean } {
   const prepared = usePreparedConnection(environmentId);
   const environment = mobileMediaConnection(prepared);
   const url = normalizeNativeMarkdownUrl(uri);
@@ -122,7 +123,11 @@ export function useEnvironmentMediaUri(
         ? { uri: penState.uri, reason: penState.reason }
         : { uri: penState.uri };
     }
-    return { uri: null };
+    const cachedUri = peekPenAssetCache(penTarget, url);
+    if (cachedUri !== null) {
+      return { uri: cachedUri };
+    }
+    return { uri: null, loading: true };
   }
   const routed = resolveMobileLoopbackUrl(environment, url);
   return routed._tag === "Open" ? { uri: routed.url } : { uri: null, reason: routed.reason };

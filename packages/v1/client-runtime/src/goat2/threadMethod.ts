@@ -472,7 +472,27 @@ export function subscribeGoat2Thread(
         const dirtyTextItemIds = new Set<string>();
         let textFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
-        // O(1) incremental active-item streaming cache (avoids O(M) projectGoat2Thread on live item updates).
+        const syncStateAttachments = (nextState: Goat2ThreadState) => {
+          for (const line of nextState.lines) {
+            if (line.type === "input.accepted" && line.attachments !== undefined) {
+              for (const att of line.attachments) {
+                recordGoat2AttachmentThread(wire, att.id, input.threadId);
+              }
+            } else if (
+              line.type === "item.completed" &&
+              isKnownTurnItem(line.item) &&
+              (line.item.type === "user_message" || line.item.type === "assistant_message") &&
+              line.item.attachments !== undefined
+            ) {
+              for (const att of line.item.attachments) {
+                recordGoat2AttachmentThread(wire, att.id, input.threadId);
+              }
+            }
+          }
+        };
+        if (state.lines.length > 0) {
+          syncStateAttachments(state);
+        }
         const streamCache = createIncrementalThreadStreamCache(input.threadId);
 
         const next = () => ++sequence;
@@ -807,6 +827,8 @@ export function subscribeGoat2Thread(
                     (switchKey !== "unloaded" && switchKey !== projectedSwitchKey)
                   ) {
                     emit(emitSnapshot());
+                  } else {
+                    syncStateAttachments(state);
                   }
                   emit({ kind: "synchronized" });
                   saveCursor();
