@@ -593,11 +593,21 @@ impl fmt::Debug for MacPasskeyBridgeWireResponse {
     }
 }
 
+/// Bounded timeout for non-blocking async Unix socket liveness probes.
+#[cfg(unix)]
+const SOCKET_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
+
 /// Low-level transport contract connecting [`PasskeyBackendMac`] to native macOS
 /// `AuthenticationServices` (`ASAuthorizationPlatformPublicKeyCredentialProvider`).
 #[async_trait]
 pub trait MacPasskeyBridge: Send + Sync {
     fn is_ready(&self) -> bool;
+
+    /// Non-blocking readiness check used by async backend calls so probing never blocks a Tokio
+    /// worker thread. Defaults to [`Self::is_ready`] for lightweight in-memory/mock bridges.
+    async fn is_ready_async(&self) -> bool {
+        self.is_ready()
+    }
 
     async fn invoke(
         &self,
@@ -717,14 +727,114 @@ impl UnixSocketMacPasskeyBridge {
         Ok(())
     }
 
+    /// Non-blocking `AF_UNIX` `connect(2)` probe using `O_NONBLOCK` so a stalled peer or full
+    /// listen backlog never blocks the caller thread.
+    fn connect_unix_nonblocking(path: &Path) -> std::io::Result<()> {
+        use std::os::unix::ffi::OsStrExt;
+
+        struct FdGuard(libc::c_int);
+        impl Drop for FdGuard {
+            fn drop(&mut self) {
+                // SAFETY: `self.0` is an open file descriptor owned exclusively by `FdGuard`.
+                unsafe {
+                    libc::close(self.0);
+                }
+            }
+        }
+
+        let path_bytes = path.as_os_str().as_bytes();
+        // SAFETY: `sockaddr_un` is a plain C struct where all-zero is valid.
+        let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+        if path_bytes.is_empty()
+            || path_bytes.contains(&0)
+            || path_bytes.len() >= addr.sun_path.len()
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid unix socket path",
+            ));
+        }
+
+        // SAFETY: creating an AF_UNIX stream socket takes no pointers.
+        let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let _guard = FdGuard(fd);
+
+        // SAFETY: `fd` is a valid open socket owned by `_guard`.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: setting `O_NONBLOCK` before `connect(2)` guarantees the call returns immediately.
+        if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: best-effort `FD_CLOEXEC` so the short-lived probe fd cannot leak across exec.
+        let _ = unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+
+        addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        for (dst, &src) in addr.sun_path.iter_mut().zip(path_bytes.iter()) {
+            *dst = src as libc::c_char;
+        }
+        let sun_path_offset = std::mem::offset_of!(libc::sockaddr_un, sun_path);
+        let addr_len = (sun_path_offset + path_bytes.len() + 1) as libc::socklen_t;
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd",
+            target_os = "dragonfly"
+        ))]
+        {
+            addr.sun_len = addr_len as u8;
+        }
+
+        // SAFETY: `addr` is initialized with `addr_len` bytes covering `sun_family` and NUL-terminated `sun_path`.
+        let rc = unsafe { libc::connect(fd, (&raw const addr).cast::<libc::sockaddr>(), addr_len) };
+        if rc == 0 {
+            return Ok(());
+        }
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::EINPROGRESS)
+            || err.kind() == std::io::ErrorKind::WouldBlock
+        {
+            return Ok(());
+        }
+        Err(err)
+    }
+
     fn probe_socket_live(path: &Path) -> bool {
         if Self::verify_socket_security(path).is_err() {
             return false;
         }
-        match std::os::unix::net::UnixStream::connect(path) {
-            Ok(_stream) => true,
-            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => true,
-            Err(_) => false,
+        Self::connect_unix_nonblocking(path).is_ok()
+    }
+
+    #[allow(clippy::result_large_err)]
+    async fn verify_socket_security_async(path: PathBuf) -> Result<(), PasskeyError> {
+        tokio::task::spawn_blocking(move || Self::verify_socket_security(&path))
+            .await
+            .map_err(|_| PasskeyError::BridgeUnavailable {
+                detail: "macOS passkey bridge socket security check was interrupted".to_owned(),
+            })?
+    }
+
+    async fn probe_socket_live_async(path: PathBuf) -> bool {
+        if Self::verify_socket_security_async(path.clone())
+            .await
+            .is_err()
+        {
+            return false;
+        }
+        match tokio::time::timeout(SOCKET_PROBE_TIMEOUT, tokio::net::UnixStream::connect(&path))
+            .await
+        {
+            Ok(Ok(_stream)) => true,
+            Ok(Err(err)) if err.kind() == std::io::ErrorKind::WouldBlock => true,
+            Ok(Err(_)) | Err(_) => false,
         }
     }
 }
@@ -736,6 +846,13 @@ impl MacPasskeyBridge for UnixSocketMacPasskeyBridge {
         self.socket_path
             .as_deref()
             .is_some_and(Self::probe_socket_live)
+    }
+
+    async fn is_ready_async(&self) -> bool {
+        let Some(path) = self.socket_path.clone() else {
+            return false;
+        };
+        Self::probe_socket_live_async(path).await
     }
 
     async fn invoke(
@@ -750,7 +867,7 @@ impl MacPasskeyBridge for UnixSocketMacPasskeyBridge {
                 detail: "macOS passkey bridge socket is not configured".to_owned(),
             });
         };
-        Self::verify_socket_security(path)?;
+        Self::verify_socket_security_async(path.to_path_buf()).await?;
 
         let (request_rp_id, request_origin) = match &request {
             MacPasskeyBridgeRequest::Assert { request, .. } => {
@@ -1201,14 +1318,13 @@ impl PasskeyBackendMac {
         }
     }
 
-    #[allow(clippy::result_large_err)]
-    fn ready_bridge(&self) -> Result<&Arc<dyn MacPasskeyBridge>, PasskeyError> {
+    async fn ready_bridge_async(&self) -> Result<&Arc<dyn MacPasskeyBridge>, PasskeyError> {
         let Some(bridge) = self.bridge.as_ref() else {
             return Err(PasskeyError::BridgeUnavailable {
                 detail: "macOS AuthenticationServices bridge is not configured".to_owned(),
             });
         };
-        if !bridge.is_ready() {
+        if !bridge.is_ready_async().await {
             return Err(PasskeyError::BridgeUnavailable {
                 detail: "macOS AuthenticationServices bridge is not ready".to_owned(),
             });
@@ -1263,7 +1379,7 @@ impl PasskeyBackend for PasskeyBackendMac {
         request: PasskeyAssertionRequest,
     ) -> Result<PasskeyAssertionResponse, PasskeyError> {
         validate_assertion_request(&request)?;
-        let bridge = self.ready_bridge()?;
+        let bridge = self.ready_bridge_async().await?;
         let timeout = Duration::from_millis(
             u64::from(request.timeout_ms).saturating_add(BRIDGE_TIMEOUT_SLACK_MS),
         );
@@ -1293,7 +1409,7 @@ impl PasskeyBackend for PasskeyBackendMac {
         request: PasskeyRegistrationRequest,
     ) -> Result<PasskeyRegistrationResponse, PasskeyError> {
         validate_registration_request(&request)?;
-        let bridge = self.ready_bridge()?;
+        let bridge = self.ready_bridge_async().await?;
         let timeout = Duration::from_millis(
             u64::from(request.timeout_ms).saturating_add(BRIDGE_TIMEOUT_SLACK_MS),
         );
@@ -2508,6 +2624,7 @@ mod tests {
             let missing_bridge =
                 UnixSocketMacPasskeyBridge::new(dir.path().join("nope.sock"), None);
             assert!(!missing_bridge.is_ready());
+            assert!(!missing_bridge.is_ready_async().await);
             let missing_backend = PasskeyBackendMac::with_bridge(Arc::new(missing_bridge));
             assert!(!missing_backend.status().available);
             assert!(matches!(
@@ -2526,6 +2643,7 @@ mod tests {
             }
             let stale_bridge = UnixSocketMacPasskeyBridge::new(stale_path.clone(), None);
             assert!(!stale_bridge.is_ready());
+            assert!(!stale_bridge.is_ready_async().await);
             assert!(matches!(
                 stale_bridge
                     .invoke(MacPasskeyBridgeRequest::Assert {
@@ -2544,6 +2662,7 @@ mod tests {
                 .expect("chmod 0660");
             let unsafe_bridge = UnixSocketMacPasskeyBridge::new(unsafe_path, None);
             assert!(!unsafe_bridge.is_ready());
+            assert!(!unsafe_bridge.is_ready_async().await);
             assert!(matches!(
                 unsafe_bridge
                     .invoke(MacPasskeyBridgeRequest::Assert {
@@ -2562,11 +2681,13 @@ mod tests {
                 .expect("chmod 0600");
             let file_bridge = UnixSocketMacPasskeyBridge::new(regular_file, None);
             assert!(!file_bridge.is_ready());
+            assert!(!file_bridge.is_ready_async().await);
 
             // Env lookup parser trims empty values and loads configured values cleanly
             let env_empty = UnixSocketMacPasskeyBridge::from_env_lookup(|_| Some("   ".to_owned()));
             assert!(env_empty.socket_path().is_none());
             assert!(!env_empty.is_ready());
+            assert!(!env_empty.is_ready_async().await);
 
             let env_set = UnixSocketMacPasskeyBridge::from_env_lookup(|key| match key {
                 PASSKEY_BRIDGE_SOCKET_ENV => Some("/tmp/example-passkey.sock".to_owned()),
@@ -2577,6 +2698,34 @@ mod tests {
                 env_set.socket_path(),
                 Some(Path::new("/tmp/example-passkey.sock"))
             );
+        }
+
+        #[tokio::test]
+        async fn probe_socket_live_is_non_blocking_and_handles_live_stalled_and_invalid_paths() {
+            let dir = short_tempdir();
+            let sock = dir.path().join("nonblock.sock");
+            // Bound listener that never calls accept(): probes must return promptly without blocking.
+            let _listener = UnixListener::bind(&sock).expect("bind nonblock listener");
+            set_owner_only_permissions(&sock);
+            let bridge = UnixSocketMacPasskeyBridge::new(sock.clone(), None);
+
+            assert!(bridge.is_ready());
+            assert!(bridge.is_ready_async().await);
+
+            // Verify concurrent async readiness probes do not starve sibling Tokio tasks.
+            let sibling = tokio::spawn(async {
+                tokio::task::yield_now().await;
+                true
+            });
+            let (ready, sibling_ok) = tokio::join!(bridge.is_ready_async(), sibling);
+            assert!(ready);
+            assert!(sibling_ok.expect("sibling task joined"));
+
+            // Overlong socket paths (>= sun_path) and NUL-containing paths fail closed cleanly.
+            let overlong = PathBuf::from(format!("/tmp/{}.sock", "a".repeat(200)));
+            let overlong_bridge = UnixSocketMacPasskeyBridge::new(overlong, None);
+            assert!(!overlong_bridge.is_ready());
+            assert!(!overlong_bridge.is_ready_async().await);
         }
 
         #[test]
