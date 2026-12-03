@@ -1,7 +1,11 @@
 // Adapted from apps/desktop/src/updates/releaseNotes.test.ts:1-48 and DesktopUpdates.automatic.test.ts @ 916b5ccc1b2; channel cases are GOAT 2-specific.
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { resolveDefaultDesktopUpdateChannel, usesNightlyDesktopState } from "./updateChannels.ts";
+import {
+  isDesktopUpdateChannelLocked,
+  resolveDefaultDesktopUpdateChannel,
+  usesNightlyDesktopState,
+} from "./updateChannels.ts";
 import { normalizeDesktopUpdateReleaseNotes } from "./releaseNotes.ts";
 import { downloadWithNetworkRetry } from "./automaticDownloadRetry.ts";
 
@@ -11,6 +15,14 @@ test("channel selection recognizes Dev and retains v1 preview state behavior", (
   assert.equal(resolveDefaultDesktopUpdateChannel("1.0.0-nightly.20260828.1213"), "nightly");
   assert.equal(resolveDefaultDesktopUpdateChannel("1.0.0-preview.20260828.1213"), "latest");
   assert.equal(usesNightlyDesktopState("1.0.0-preview.20260828.1213"), true);
+});
+
+test("GOAT 2 (Nightly) is locked to the nightly channel whatever its version string", () => {
+  assert.equal(resolveDefaultDesktopUpdateChannel("0.0.2100", "si.goat.goat2.nightly"), "nightly");
+  assert.equal(isDesktopUpdateChannelLocked("si.goat.goat2.nightly"), true);
+  assert.equal(isDesktopUpdateChannelLocked("si.goat.goat2.dev"), true);
+  assert.equal(isDesktopUpdateChannelLocked(undefined), false);
+  assert.equal(isDesktopUpdateChannelLocked("si.goat.goat2"), false);
 });
 
 test("release notes show newest changes and count all changes", () => {

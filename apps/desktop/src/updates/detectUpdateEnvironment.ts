@@ -1,6 +1,10 @@
 import { accessSync, constants, statfsSync } from "node:fs";
 import { dirname } from "node:path";
-import { resolveDefaultDesktopUpdateChannel, type DesktopUpdateChannel } from "./updateChannels.ts";
+import {
+  isDesktopUpdateChannelLocked,
+  resolveDefaultDesktopUpdateChannel,
+  type DesktopUpdateChannel,
+} from "./updateChannels.ts";
 import {
   classifyDesktopUpdateInstallation,
   getDesktopUpdateInstallationMessage,
@@ -148,6 +152,8 @@ export function resolveInitialDesktopUpdateChannel(input: {
 }): DesktopUpdateChannel {
   const defaultChannel = resolveDefaultDesktopUpdateChannel(input.appVersion, input.bundleId);
   if (defaultChannel === "dev") return "dev";
+  // GOAT 2 (Nightly) ignores a saved channel: it is locked to nightly.
+  if (isDesktopUpdateChannelLocked(input.bundleId)) return defaultChannel;
   if (input.savedChannel === "latest" || input.savedChannel === "nightly") {
     return input.savedChannel;
   }

@@ -239,13 +239,17 @@ async fn probe(launch: &DriverLaunch) -> Probe {
     }
 }
 
-/// The app a person grants: the Dev build has its own name and grants.
+/// The app a person grants: the Dev and Nightly builds have their own names and grants.
 pub fn app_name(host: &HostTcc) -> &'static str {
     match host {
         HostTcc::Responsible {
             bundle_id: Some(id),
             ..
         } if id == "si.goat.goat2.dev" => "GOAT 2 (Dev)",
+        HostTcc::Responsible {
+            bundle_id: Some(id),
+            ..
+        } if id == "si.goat.goat2.nightly" => "GOAT 2 (Nightly)",
         _ => "GOAT 2",
     }
 }
@@ -535,6 +539,13 @@ mod tests {
             bundle_id: Some(bundle.into()),
             team_id,
         }
+    }
+
+    #[test]
+    fn dev_and_nightly_apps_have_their_own_names() {
+        assert_eq!(app_name(&goat("si.goat.goat2.dev")), "GOAT 2 (Dev)");
+        assert_eq!(app_name(&goat("si.goat.goat2.nightly")), "GOAT 2 (Nightly)");
+        assert_eq!(app_name(&goat("si.goat.goat2")), "GOAT 2");
     }
 
     fn status(

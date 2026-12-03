@@ -172,6 +172,12 @@ describe("detectUpdateEnvironment", () => {
       }),
       "latest",
     );
+    for (const savedChannel of ["latest", "dev", "nightly", undefined]) {
+      assert.equal(
+        resolveInitialDesktopUpdateChannel({ appVersion: "0.0.2100", bundleId: "si.goat.goat2.nightly", savedChannel }),
+        "nightly",
+      );
+    }
   });
 
   it("assembles full detected environment", () => {

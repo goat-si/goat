@@ -69,6 +69,19 @@ describe("deepLinks", () => {
       ["goat2-dev", "goat-thread"],
     );
 
+    // GOAT 2 (Nightly): only its own scheme, even with the opt-in inherited from the environment.
+    assert.deepEqual(
+      resolveProtocolRegistrationSchemes({
+        isDevelopment: true,
+        isPackaged: true,
+        platform: "darwin",
+        env: { GOAT2_REGISTER_THREAD_PROTOCOL: "1" },
+        desktopScheme: "goat2-nightly",
+        allowThreadProtocol: false,
+      }),
+      ["goat2-nightly"],
+    );
+
     // Stable packaged: registers goat2 and goat-thread.
     assert.deepEqual(
       resolveProtocolRegistrationSchemes({

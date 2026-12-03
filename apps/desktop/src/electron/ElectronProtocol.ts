@@ -9,6 +9,8 @@ export const DESKTOP_HOST = "app";
 // GOAT 2 (Dev) must share nothing with GOAT v1 ("goat" / "goat-dev"); release GOAT 2 gets "goat2" later.
 const DESKTOP_PRODUCTION_SCHEME = "goat2";
 const DESKTOP_DEVELOPMENT_SCHEME = "goat2-dev";
+// GOAT 2 (Nightly) runs beside the Dev app with its own origin (apps/desktop/src/app/desktopChannel.ts).
+const DESKTOP_NIGHTLY_SCHEME = "goat2-nightly";
 
 /** The scheme the renderer is served from. */
 export function getDesktopScheme(isDevelopment: boolean): string {
@@ -21,6 +23,10 @@ export function getDesktopOrigin(isDevelopment: boolean): string {
 
 export function getDesktopUrl(isDevelopment: boolean): string {
   return `${getDesktopOrigin(isDevelopment)}/`;
+}
+
+export function getDesktopUrlForScheme(scheme: string): string {
+  return `${scheme}://${DESKTOP_HOST}/`;
 }
 
 export function makeDesktopContentSecurityPolicy(scheme: string): string {
@@ -74,6 +80,7 @@ export function registerDesktopSchemePrivilegesSync(
     // Dev stays off: Vite serves changing code at stable URLs.
     { scheme: DESKTOP_PRODUCTION_SCHEME, privileges: { ...privileges, codeCache: true } },
     { scheme: DESKTOP_DEVELOPMENT_SCHEME, privileges },
+    { scheme: DESKTOP_NIGHTLY_SCHEME, privileges },
     ...extraSchemes,
   ]);
 }

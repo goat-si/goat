@@ -3,10 +3,15 @@
 #   goat2-host (cargo --release, kache via ~/.cargo/config.toml) + apps/web (vite) + apps/desktop (tsc)
 #   -> Electron.app renamed to "GOAT 2 (Dev).app", bundle id si.goat.goat2.dev, ad-hoc signed.
 # Identity (docs/structure/10_processes.md): data ~/.goat2-dev, host port 3873, nothing shared with GOAT v1.
+# --channel nightly builds "GOAT 2 (Nightly)" instead (owner 2026-12-03): bundle id si.goat.goat2.nightly, data
+# ~/.goat2 (Release Pen channel, the existing ~/.goat2/pen node), host port 3874, renderer scheme goat2-nightly,
+# its own computer use helper (si.goat.goat2.nightly.computer-use), Developer ID signing required. The channel is
+# stamped into build-info.json, so the app needs no environment variable (apps/desktop/src/app/desktopChannel.ts).
 #
-# Usage: scripts/build-dev-app.sh [--no-install] [--no-open] [--with-tests | --skip-tests] [--sign-identity <id> | --ad-hoc]
+# Usage: scripts/build-dev-app.sh [--channel dev|nightly] [--no-install] [--no-open] [--with-tests | --skip-tests] [--sign-identity <id> | --ad-hoc]
+#   --channel     dev (default) or nightly; both apps install and run side by side
 #   (default)     build origin/goat2 and install it here
-#   --no-install  build the checkout this script lives in, into build/goat2-dev/ (lane testing)
+#   --no-install  build the checkout this script lives in, into build/goat2-<channel>/ (lane testing)
 #   --no-open     do not relaunch the app after installing (it is relaunched only if it was running)
 #   --with-tests  also run the full test gate before building: pnpm -r typecheck, cargo test --workspace --locked
 #                 and the macOS real-FSEvents test (opt-in since owner 2026-12-01, 3-tier smart verification)
@@ -34,8 +39,7 @@
 #   pnpm -r typecheck or cargo test --workspace --locked fails. --locked refuses an out-of-date Cargo.lock.
 set -euo pipefail
 
-APP_NAME="GOAT 2 (Dev)"
-BUNDLE_ID="si.goat.goat2.dev"
+CHANNEL="dev"
 INSTALL_DIR="/Applications"
 INSTALL=1
 OPEN=1
@@ -45,6 +49,11 @@ OUT_TAG_ARG=""
 SIGN_IDENTITY_ARG="${GOAT2_MAC_SIGN_IDENTITY:-}"
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --channel)
+      CHANNEL="${2:-}"
+      [[ "$CHANNEL" == "dev" || "$CHANNEL" == "nightly" ]] || { echo "--channel needs dev or nightly" >&2; exit 2; }
+      shift
+      ;;
     --no-install) INSTALL=0 ;;
     --no-open) OPEN=0 ;;
     --with-tests) RUN_TESTS=1 ;;
@@ -71,13 +80,35 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 
+# Channel identity: keep in step with apps/desktop/src/app/desktopChannel.ts and scripts/build-computer-use-helper.sh.
+case "$CHANNEL" in
+  dev)
+    APP_NAME="GOAT 2 (Dev)"
+    BUNDLE_ID="si.goat.goat2.dev"
+    APP_SCHEME="goat2-dev"
+    CU_HELPER_ID="si.goat.goat2.dev.computer-use"
+    ;;
+  nightly)
+    APP_NAME="GOAT 2 (Nightly)"
+    BUNDLE_ID="si.goat.goat2.nightly"
+    APP_SCHEME="goat2-nightly"
+    CU_HELPER_ID="si.goat.goat2.nightly.computer-use"
+    # goat2-host pins nightly bundles to the GOAT Developer ID team (cua/permissions.rs) and the nightly
+    # computer use helper refuses ad-hoc signing (build-computer-use-helper.sh).
+    if [[ "$SIGN_IDENTITY_ARG" == "-" ]]; then
+      echo "GOAT 2 (Nightly) needs a Developer ID signature; --ad-hoc is Dev only" >&2
+      exit 2
+    fi
+    ;;
+esac
+
 if [[ -n "$SIGN_IDENTITY_ARG" && "$SIGN_IDENTITY_ARG" != "-" && "$SIGN_IDENTITY_ARG" != "auto" ]]; then
   # Reject newlines, quotes, and shell metacharacters (prevents injection across local/SSH signing).
   [[ "$SIGN_IDENTITY_ARG" =~ ^[A-Za-z0-9.,:_\(\)/+[:space:]@-]+$ ]] \
     || { echo "invalid --sign-identity / GOAT2_MAC_SIGN_IDENTITY value: contains unsupported characters" >&2; exit 2; }
 fi
 
-[[ "$(uname -s)" == "Darwin" ]] || { echo "GOAT 2 (Dev) packaging is macOS only" >&2; exit 1; }
+[[ "$(uname -s)" == "Darwin" ]] || { echo "$APP_NAME packaging is macOS only" >&2; exit 1; }
 # GOAT2_DEV_INSPECT=1 builds an app that still accepts a Node inspector (--inspect, SIGUSR1); by default
 # the Electron fuse is off, so no other process can attach to the installed Dev app (owner 2026-11-30).
 GOAT2_DEV_INSPECT="${GOAT2_DEV_INSPECT:-}"
@@ -265,9 +296,9 @@ cu_helper_check() {
   id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$helper/Contents/Info.plist" 2>/dev/null || true)"
   cdhash="$(codesign -dvvv "$helper" 2>&1 | sed -n 's/^CDHash=//p')"
   driver="$(env -i "$helper/Contents/Resources/cua-driver/cua-driver" --version 2>&1 || true)"
-  [[ "$id" == "si.goat.goat2.dev.computer-use" && "$cdhash" == "$want_cdhash" \
+  [[ "$id" == "$CU_HELPER_ID" && "$cdhash" == "$want_cdhash" \
     && "$driver" == "cua-driver $want_driver" ]] && codesign --verify --strict --deep "$helper" \
-    || { echo "the embedded computer use helper is '$id' cdhash '$cdhash' driver '$driver' (expected si.goat.goat2.dev.computer-use, $want_cdhash, cua-driver $want_driver) or does not verify: not installing" >&2; return 1; }
+    || { echo "the embedded computer use helper is '$id' cdhash '$cdhash' driver '$driver' (expected $CU_HELPER_ID, $want_cdhash, cua-driver $want_driver) or does not verify: not installing" >&2; return 1; }
 }
 
 install_app() {
@@ -376,13 +407,14 @@ if [[ $INSTALL == 1 ]]; then
     # script itself still runs with `< /dev/null` so no build step reads from ssh.
     {
       printf 'GOAT2_DEV_INSPECT=%q\n' "$GOAT2_DEV_INSPECT"
+      printf 'CHANNEL=%q\n' "$CHANNEL"
       printf 'REMOTE_SCRIPT=%q\n' "$REMOTE_SCRIPT"
       printf 'SHA=%q\n' "$SHA"
       printf 'OUT_TAG=%q\n' "$OUT_TAG"
       printf 'TEST_FLAG=%q\n' "$TEST_FLAG"
       printf 'SIGN_IDENTITY_ARG=%q\n' "$SIGN_IDENTITY_ARG"
       cat <<'REMOTE_BUILD_EOF'
-args=(--build-sha "$SHA" --out-tag "$OUT_TAG" "$TEST_FLAG")
+args=(--channel "$CHANNEL" --build-sha "$SHA" --out-tag "$OUT_TAG" "$TEST_FLAG")
 if [[ "$SIGN_IDENTITY_ARG" == "-" ]]; then
   args+=(--ad-hoc)
 elif [[ -n "$SIGN_IDENTITY_ARG" ]]; then
@@ -587,7 +619,7 @@ CUA_DRIVER_DIR="$(dirname "$CUA_DRIVER_BIN")"
 # grants) across GOAT 2 (Dev) rebuilds. It runs in place from Contents/Helpers (v1 runs ad-hoc
 # helpers in place) and is never re-signed by the app signing below.
 echo "==> computer use helper"
-HELPER_SIGN_ARGS=(--channel dev)
+HELPER_SIGN_ARGS=(--channel "$CHANNEL")
 if [[ "$SIGN_IDENTITY_ARG" == "-" ]]; then
   HELPER_SIGN_ARGS+=(--ad-hoc)
 elif [[ -n "$SIGN_IDENTITY_ARG" && "$SIGN_IDENTITY_ARG" != "auto" ]]; then
@@ -596,11 +628,10 @@ fi
 CU_HELPER="$("$REPO/scripts/build-computer-use-helper.sh" "${HELPER_SIGN_ARGS[@]}")" \
   || { echo "the computer use helper could not be built: not building $APP_NAME" >&2; exit 1; }
 CU_HELPER_NAME="$(basename "$CU_HELPER")"
-CU_HELPER_ID="si.goat.goat2.dev.computer-use"
 CU_HELPER_CDHASH="$(codesign -dvvv "$CU_HELPER" 2>&1 | sed -n 's/^CDHash=//p')"
 [[ -n "$CU_HELPER_CDHASH" ]] || { echo "the computer use helper has no code directory hash: not building $APP_NAME" >&2; exit 1; }
 
-OUT="$REPO/build/goat2-dev"
+OUT="$REPO/build/goat2-$CHANNEL"
 APP="$OUT/$APP_NAME.app"
 echo "==> assembling $APP"
 rm -rf "$OUT"
@@ -639,13 +670,13 @@ plist_set NSCalendarsUsageDescription "Commands you run in GOAT 2 may need acces
 plist_set NSCalendarsFullAccessUsageDescription "Commands you run in GOAT 2 may need to read and write your calendar events." "$INFO"
 plist_set NSCalendarsWriteOnlyAccessUsageDescription "Commands you run in GOAT 2 may need to add events to your calendars." "$INFO"
 plist_set NSMicrophoneUsageDescription "GOAT 2 uses this Mac's microphone for commands run by terminals and coding agents. After you allow access, those commands can record without asking again." "$INFO"
-# Links to the app's own origin (goat2-dev://app/...) open in GOAT 2 (Dev) (apps/desktop/src/main.ts).
+# Links to the app's own origin (goat2-dev://app/... or goat2-nightly://app/...) open in this app (apps/desktop/src/main.ts).
 plist "Delete :CFBundleURLTypes" "$INFO" 2>/dev/null || true
 plist "Add :CFBundleURLTypes array" "$INFO"
 plist "Add :CFBundleURLTypes:0 dict" "$INFO"
 plist "Add :CFBundleURLTypes:0:CFBundleURLName string $APP_NAME" "$INFO"
 plist "Add :CFBundleURLTypes:0:CFBundleURLSchemes array" "$INFO"
-plist "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string goat2-dev" "$INFO"
+plist "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string $APP_SCHEME" "$INFO"
 for helper in "$APP/Contents/Frameworks/Electron Helper"*.app; do
   suffix="$(basename "$helper" .app)"
   suffix="${suffix#Electron Helper}"            # "", " (GPU)", " (Plugin)", " (Renderer)"
@@ -677,10 +708,10 @@ cp assets/goat2/goat2-512.png "$APP_STAGE/icon.png"
 cp -R apps/desktop/dist "$APP_STAGE/dist"
 cp -R apps/web/dist "$APP_STAGE/web"
 cat > "$APP_STAGE/package.json" <<EOF
-{ "name": "goat2-dev", "productName": "$APP_NAME", "version": "0.0.$BUILD_NUMBER", "type": "module", "main": "dist/main.js" }
+{ "name": "goat2-$CHANNEL", "productName": "$APP_NAME", "version": "0.0.$BUILD_NUMBER", "type": "module", "main": "dist/main.js" }
 EOF
 cat > "$APP_STAGE/build-info.json" <<EOF
-{ "commit": "$COMMIT", "sha": "$SHA", "branch": "$BRANCH", "dirty": $DIRTY, "builtAt": "$BUILT_AT", "inspect": $([[ "$GOAT2_DEV_INSPECT" == "1" ]] && echo true || echo false) }
+{ "commit": "$COMMIT", "sha": "$SHA", "branch": "$BRANCH", "dirty": $DIRTY, "builtAt": "$BUILT_AT", "inspect": $([[ "$GOAT2_DEV_INSPECT" == "1" ]] && echo true || echo false), "channel": "$CHANNEL" }
 EOF
 echo "==> packing Resources/app.asar + ElectronAsarIntegrity"
 node apps/desktop/scripts/pack-app-asar.ts "$APP_STAGE" "$RES/app.asar" --info-plist "$INFO" --key Resources/app.asar

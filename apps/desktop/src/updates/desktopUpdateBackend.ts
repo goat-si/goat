@@ -30,6 +30,7 @@ import {
   type DetectedUpdateEnvironment,
 } from "./detectUpdateEnvironment.ts";
 import {
+  isDesktopUpdateChannelLocked,
   resolveDefaultDesktopUpdateChannel,
   type DesktopUpdateChannel,
 } from "./updateChannels.ts";
@@ -85,6 +86,8 @@ export interface CreateDesktopUpdaterBackendOptions<
   readonly appVersion: string;
   readonly isPackaged: boolean;
   readonly isDevChannel: boolean;
+  /** CFBundleIdentifier of a channel build (apps/desktop/src/app/desktopChannel.ts); Nightly locks its channel. */
+  readonly bundleId?: string;
   readonly userDataDir: string;
   readonly execPath: string;
   readonly appPath?: string;
@@ -116,6 +119,8 @@ export interface DesktopUpdaterBackend {
   readonly storage: FileUpdateStorage;
   readonly environment: DetectedUpdateEnvironment;
   readonly buildDefaultChannel: DesktopUpdateChannel;
+  /** False when this build has no update feed: nothing checks or downloads, and no menu item offers it. */
+  readonly hasUpdateFeed: boolean;
   readonly bundlePath: string | undefined;
   readonly releaseKeyResolution: ReleasePublicKeyResolution;
   configure(): void;
@@ -449,9 +454,10 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
   const macAppBundlePath =
     platform === "darwin" ? resolveMacAppBundlePath(bundlePath ?? options.execPath) : null;
 
+  const channelBundleId = options.isDevChannel ? "si.goat.goat2.dev" : options.bundleId;
   const environment = detectUpdateEnvironment({
     appVersion: options.appVersion,
-    ...(options.isDevChannel ? { bundleId: "si.goat.goat2.dev" } : {}),
+    ...(channelBundleId !== undefined ? { bundleId: channelBundleId } : {}),
     savedChannel: readSavedChannelSync(updatesDir),
     platform,
     arch,
@@ -464,8 +470,9 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
   });
   const buildDefaultChannel = resolveDefaultDesktopUpdateChannel(
     options.appVersion,
-    options.isDevChannel ? "si.goat.goat2.dev" : undefined,
+    channelBundleId,
   );
+  const channelLocked = !options.isDevChannel && isDesktopUpdateChannelLocked(channelBundleId);
 
   const releaseKeyResolution = resolveDesktopReleasePublicKeys({
     isPackaged: options.isPackaged,
@@ -555,6 +562,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     ipcMain: options.ipcMain,
     updates,
     buildDefaultChannel,
+    ...(channelLocked ? { channelLocked: true } : {}),
     isTrustedInvoke: options.isTrustedInvoke,
     getBroadcastTargets: options.getBroadcastTargets,
     ...(typeof options.runningWork.refresh === "function"
@@ -573,9 +581,16 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     storage,
     environment,
     buildDefaultChannel,
+    hasUpdateFeed: feedBaseUrl !== null,
     bundlePath,
     releaseKeyResolution,
     configure(): void {
+      // GOAT 2 (Nightly) has no update feed yet: it never checks or downloads in the background, where
+      // each check would only fail with "Update feed URL is not configured".
+      if (channelLocked && feedBaseUrl === null) {
+        options.log?.(`updates: no update feed for the ${environment.channel} channel; automatic checks are off`);
+        return;
+      }
       updates.configure();
     },
     isQuittingForUpdate(): boolean {

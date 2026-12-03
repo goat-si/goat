@@ -105,6 +105,11 @@ export function resolveProtocolRegistrationSchemes(options: {
   readonly platform: NodeJS.Platform;
   readonly env: NodeJS.ProcessEnv;
   readonly desktopScheme?: string;
+  /**
+   * False for GOAT 2 (Nightly): it never registers goat-thread, even with GOAT2_REGISTER_THREAD_PROTOCOL=1
+   * inherited from the environment, so GOAT 1 keeps its thread links. Defaults to true (Dev and Stable unchanged).
+   */
+  readonly allowThreadProtocol?: boolean;
 }): readonly string[] {
   const schemes: string[] = [];
   const desktopScheme =
@@ -113,7 +118,8 @@ export function resolveProtocolRegistrationSchemes(options: {
     schemes.push(desktopScheme);
   }
   const registerThreadProtocol =
-    (!options.isDevelopment && options.isPackaged) || options.env.GOAT2_REGISTER_THREAD_PROTOCOL === "1";
+    options.allowThreadProtocol !== false &&
+    ((!options.isDevelopment && options.isPackaged) || options.env.GOAT2_REGISTER_THREAD_PROTOCOL === "1");
   if (registerThreadProtocol && !schemes.includes(GOAT_THREAD_LINK_PROTOCOL)) {
     schemes.push(GOAT_THREAD_LINK_PROTOCOL);
   }
@@ -132,6 +138,7 @@ export function registerDefaultProtocolClients(
     readonly platform: NodeJS.Platform;
     readonly env: NodeJS.ProcessEnv;
     readonly desktopScheme?: string;
+    readonly allowThreadProtocol?: boolean;
     readonly execPath: string;
     readonly argv: readonly string[];
     readonly defaultApp?: boolean;

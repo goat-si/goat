@@ -27,6 +27,7 @@ flowchart LR
 | Build | App | Bundle id | Data dir | Host port |
 |---|---|---|---|---|
 | Dev (Part 1) | `/Applications/GOAT 2 (Dev).app` | `si.goat.goat2.dev` | `~/.goat2-dev` | 3873 (GOAT v1 uses 3773/3774) |
+| Nightly (owner 2026-12-03, `build-dev-app.sh --channel nightly`) | `/Applications/GOAT 2 (Nightly).app` | `si.goat.goat2.nightly` | `~/.goat2` (Release Pen channel, the existing `~/.goat2/pen` node, so the TestFlight phone pairs) | 3874 |
 | Release (later) | `GOAT 2.app` | `si.goat.goat2` | `~/.goat2` | later |
 
 GOAT v1 Nightly is a separate app with its own data (`~/.goat/desktop-nightly`); nothing is shared.
@@ -68,7 +69,7 @@ pid, startedAt), and `/health` reports the same pid, instance, ownerId, startedA
   `-webkit-app-region: drag` (controls `no-drag`), traffic-light area x16..~84 left empty in the desktop build.
 - Preload `window.goat2Host = {wsUrl, token, build: {commit, branch, builtAt}}`; Dev builds show the stamp in the top bar.
 - `scripts/build-dev-app.sh` installs only from branch `goat2` and refuses unless `pnpm -r typecheck` and `cargo test --workspace --locked` pass.
-- Renderer origin: custom scheme `goat2-dev://app` (v1 naming pattern, never v1's `goat` / `goat-dev`); `goat2-dev://app/...` links open in the Dev app (single instance + open-url, lifted from v1).
+- Renderer origin: custom scheme `goat2-dev://app` (v1 naming pattern, never v1's `goat` / `goat-dev`); `goat2-dev://app/...` links open in the Dev app (single instance + open-url, lifted from v1). Nightly uses `goat2-nightly://app`; its single-instance lock and Electron user data live in `<data dir>/desktop`, so both apps run at once. The channel is stamped into the bundle's `build-info.json` (`apps/desktop/src/app/desktopChannel.ts`); a bundle without the stamp is Dev. Neither registers v1's `goat-thread` links. Nightly's updater is locked to the nightly channel and, with no feed yet, never checks or downloads.
 - A host that exits 0 before its ready line / `/health` is not restarted ("host not running"); ready-then-exit or non-zero exit restarts with v1 backoff.
 
 - Part 2 (planned, P2-S): Cursor, OpenCode, Muse threads run one `apps/engine-helper` Node process per thread (own process group, nice +10), so a helper/SDK crash ends only that thread. Pi/OmO run one `--mode rpc` process per thread driven from Rust. Same shape as one Codex app-server per thread.

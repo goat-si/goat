@@ -84,11 +84,16 @@ import {
 import { createCuaSafetyBridge } from "./cua/cuaSafetyBridge.ts";
 import { RotatingLogFile } from "./app/RotatingLogFile.ts";
 import {
-  getDesktopScheme,
-  getDesktopUrl,
+  getDesktopUrlForScheme,
   registerDesktopProtocol,
   registerDesktopSchemePrivilegesSync,
 } from "./electron/ElectronProtocol.ts";
+import {
+  desktopChannelIdentity,
+  resolveDesktopBuildChannel,
+  resolveDesktopDataDir,
+  resolveDesktopHostPort,
+} from "./app/desktopChannel.ts";
 import * as DesktopAppSettings from "./settings/DesktopAppSettings.ts";
 import { DesktopShellEnvironment } from "./shell/DesktopShellEnvironment.ts";
 import {
@@ -158,20 +163,26 @@ import { installDesktopPasskeyIpc } from "./passkeys/DesktopPasskeyIpc.ts";
 import { MacPasskeyExecutor } from "./passkeys/MacPasskeyExecutor.ts";
 import { PasskeyBridgeServer } from "./passkeys/PasskeyBridgeServer.ts";
 
-/** Shown in the menu, About and the title bar. */
-const DISPLAY_NAME = "GOAT 2 (Dev)";
-// v1 DesktopAppIdentity.configure: the runtime name has no parentheses, because Electron keeps
-// them in its User-Agent token, which breaks Turnstile in browser sessions.
-const RUNTIME_APP_NAME = "GOAT 2 Dev";
-// Part 1 ships only the Dev channel, packaged or not: renderer scheme goat2-dev, never v1's goat / goat-dev.
-const IS_DEV_CHANNEL = true;
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../../..");
+// The build channel is stamped into build-info.json when the app is packaged (scripts/build-dev-app.sh
+// --channel); unpackaged runs and bundles without a stamp are Dev (apps/desktop/src/app/desktopChannel.ts).
+const build = readBuildInfo();
+const CHANNEL = desktopChannelIdentity(resolveDesktopBuildChannel(build.channel));
+/** Shown in the menu, About and the title bar. */
+const DISPLAY_NAME = CHANNEL.displayName;
+// v1 DesktopAppIdentity.configure: the runtime name has no parentheses, because Electron keeps
+// them in its User-Agent token, which breaks Turnstile in browser sessions.
+const RUNTIME_APP_NAME = CHANNEL.runtimeAppName;
+// Dev and Nightly are both pre-release channels: renderer schemes goat2-dev / goat2-nightly, never v1's
+// goat / goat-dev, and neither registers v1's goat-thread links (deepLinks.ts). Only Dev uses the dev
+// update channel; Nightly is locked to the nightly one (updates/updateChannels.ts).
+const IS_DEV_CHANNEL = CHANNEL.channel === "dev";
 // Dev build identity (docs/structure/10_processes.md): own data dir and host port, nothing shared with GOAT v1.
 // Absolute once, here: the host's env, its cwd and the host.json look-up must name the same folder
 // (a relative GOAT2_DATA_DIR with cwd=DATA_DIR would put host.json one level deeper).
-const DATA_DIR = resolve(process.env.GOAT2_DATA_DIR ?? join(homedir(), ".goat2-dev"));
-const HOST_PORT = Number(process.env.GOAT2_HOST_PORT ?? 3873);
+const DATA_DIR = resolveDesktopDataDir(CHANNEL, process.env, homedir());
+const HOST_PORT = resolveDesktopHostPort(CHANNEL, process.env);
 
 // v1 DesktopWindow.ts constants.
 const MAIN_WINDOW_BOUNDS_PERSIST_DEBOUNCE_MS = 500;
@@ -205,6 +216,8 @@ interface BuildInfo {
   readonly builtAt: string | null;
   /** The build kept the Node inspector (GOAT2_DEV_INSPECT=1 at build time). */
   readonly inspect?: boolean;
+  /** Build channel stamped by scripts/build-dev-app.sh --channel; absent means Dev. */
+  readonly channel?: string;
 }
 
 function readBuildInfo(): BuildInfo {
@@ -231,7 +244,6 @@ registerDesktopSchemePrivilegesSync([LOCAL_PREVIEW_CUSTOM_SCHEME]);
 app.setName(RUNTIME_APP_NAME);
 app.setPath("userData", join(DATA_DIR, "desktop"));
 
-const build = readBuildInfo();
 const versionLabel = `${build.branch} ${build.commit}${build.dirty ? "+dirty" : ""}`;
 const hostBinary = app.isPackaged
   ? join(process.resourcesPath, "bin", "goat2-host")
@@ -239,9 +251,9 @@ const hostBinary = app.isPackaged
 const webRoot = app.isPackaged
   ? join(app.getAppPath(), "web")
   : (process.env.GOAT2_WEB_DIST ?? join(REPO_ROOT, "apps", "web", "dist"));
-const scheme = getDesktopScheme(IS_DEV_CHANNEL);
+const scheme = CHANNEL.scheme;
 const applicationUrl =
-  !app.isPackaged && process.env.GOAT2_WEB_URL ? process.env.GOAT2_WEB_URL : getDesktopUrl(IS_DEV_CHANNEL);
+  !app.isPackaged && process.env.GOAT2_WEB_URL ? process.env.GOAT2_WEB_URL : getDesktopUrlForScheme(scheme);
 const windowStateFile = join(app.getPath("userData"), "window-state.json");
 
 const logsDir = join(DATA_DIR, "logs");
@@ -997,6 +1009,7 @@ const desktopUpdaterBackend = createDesktopUpdaterBackend({
   appVersion: app.getVersion(),
   isPackaged: app.isPackaged,
   isDevChannel: IS_DEV_CHANNEL,
+  bundleId: CHANNEL.bundleId,
   userDataDir: app.getPath("userData"),
   execPath: process.execPath,
   appPath: app.getAppPath(),
@@ -1502,7 +1515,10 @@ if (!app.requestSingleInstanceLock()) {
     });
     registerDesktopProtocol(scheme, webRoot);
     registerDefaultProtocolClients(app, {
-      isDevelopment: IS_DEV_CHANNEL,
+      // Dev and Nightly are pre-release: they register only their own scheme, never v1's goat-thread.
+      // Nightly also ignores GOAT2_REGISTER_THREAD_PROTOCOL=1 (Dev keeps that opt-in).
+      isDevelopment: true,
+      allowThreadProtocol: IS_DEV_CHANNEL,
       isPackaged: app.isPackaged,
       platform: process.platform,
       env: process.env,
@@ -1582,7 +1598,7 @@ if (!app.requestSingleInstanceLock()) {
       platform: process.platform,
       startHost,
       restartHost,
-      ...(!IS_DEV_CHANNEL
+      ...(!IS_DEV_CHANNEL && desktopUpdaterBackend.hasUpdateFeed
         ? {
             checkForUpdates: () => {
               activateTrayWindow();

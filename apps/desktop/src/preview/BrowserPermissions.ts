@@ -83,6 +83,7 @@ const NEVER_EXTERNAL_PROTOCOLS: ReadonlySet<string> = new Set([
   "filesystem:",
   "goat2:",
   "goat2-dev:",
+  "goat2-nightly:",
   "goat2-local-preview:",
   "http:",
   "https:",

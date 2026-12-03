@@ -889,4 +889,51 @@ describe("createDesktopUpdaterBackend", () => {
       backend.dispose();
     }
   });
+
+  it("GOAT 2 (Nightly) without a feed stays on nightly and never checks or downloads", async () => {
+    const dir = await makeTempDir();
+    const ipcMain = new FakeIpcMain();
+    let fetchCalls = 0;
+    const logs: string[] = [];
+    const backend = createDesktopUpdaterBackend({
+      appVersion: "0.0.2100",
+      isPackaged: true,
+      isDevChannel: false,
+      bundleId: "si.goat.goat2.nightly",
+      userDataDir: join(dir, "userData"),
+      execPath: join(dir, "GOAT 2 (Nightly).app", "Contents", "MacOS", "GOAT 2 (Nightly)"),
+      resourcesPath: join(dir, "missing-resources"),
+      platform: "darwin",
+      arch: "arm64",
+      env: { GOAT2_UPDATE_FEED_URL: "https://attacker.example.com/feed" },
+      fetch: async () => {
+        fetchCalls += 1;
+        return new Response("{}", { status: 200 });
+      },
+      runningWork: makeIdleWork(),
+      ipcMain,
+      isTrustedInvoke: (event) => event === trustedEvent,
+      getBroadcastTargets: () => [],
+      askInstall: async () => "now",
+      openVerifiedArtifact: async () => "",
+      quitApp: () => undefined,
+      log: (line) => logs.push(line),
+    });
+    try {
+      assert.equal(backend.buildDefaultChannel, "nightly");
+      assert.equal(backend.environment.channel, "nightly");
+      assert.equal(backend.hasUpdateFeed, false);
+      backend.configure();
+      assert.ok(logs.some((line) => line.includes("automatic checks are off")));
+      const check = (await ipcMain.invoke(IPC_CHANNELS.UPDATE_CHECK, trustedEvent)) as { checked: boolean };
+      assert.equal(check.checked, false);
+      await assert.rejects(
+        () => ipcMain.invoke(IPC_CHANNELS.UPDATE_SET_CHANNEL, trustedEvent, "latest"),
+        /Nightly build/,
+      );
+      assert.equal(fetchCalls, 0);
+    } finally {
+      backend.dispose();
+    }
+  });
 });

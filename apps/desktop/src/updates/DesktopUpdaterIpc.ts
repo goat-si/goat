@@ -30,6 +30,8 @@ export interface InstallDesktopUpdaterIpcOptions<TEvent extends UpdaterIpcEvent 
   >;
   /** Build's default channel: enforces Dev lock-in (Dev cannot leave "dev"; non-Dev cannot enter "dev"). */
   readonly buildDefaultChannel?: DesktopUpdateChannel;
+  /** GOAT 2 (Nightly): the build cannot leave its default channel at all. */
+  readonly channelLocked?: boolean;
   readonly isTrustedInvoke: (event: TEvent) => boolean;
   readonly getBroadcastTargets: () => Iterable<UpdaterBroadcastTarget>;
   readonly beforeInstall?: () => Promise<unknown>;
@@ -80,6 +82,9 @@ export function installDesktopUpdaterIpc<TEvent extends UpdaterIpcEvent = Update
       }
       if (options.buildDefaultChannel === "dev" && channel !== "dev") {
         throw new Error("Cannot change the desktop update channel in a Dev build.");
+      }
+      if (options.channelLocked === true && channel !== options.buildDefaultChannel) {
+        throw new Error("Cannot change the desktop update channel in a Nightly build.");
       }
       if (
         options.buildDefaultChannel !== undefined &&

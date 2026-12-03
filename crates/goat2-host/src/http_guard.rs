@@ -55,7 +55,9 @@ type HmacSha256 = Hmac<Sha256>;
 pub const DEFAULT_ALLOWED_HOSTS: &[&str] = &["127.0.0.1", "localhost", "::1"];
 
 /// Exact Electron desktop renderer origins (see `apps/desktop/src/electron/ElectronProtocol.ts`).
-pub const DESKTOP_RENDERER_ORIGINS: &[&str] = &["goat2://app", "goat2-dev://app"];
+/// `goat2-nightly://app` is GOAT 2 (Nightly), which runs beside the Dev app (apps/desktop/src/app/desktopChannel.ts).
+pub const DESKTOP_RENDERER_ORIGINS: &[&str] =
+    &["goat2://app", "goat2-dev://app", "goat2-nightly://app"];
 
 /// Default GOAT 2 Vite dev server origins (see `apps/web/vite.config.ts`, port 5733).
 pub const DEFAULT_DEV_ORIGINS: &[&str] = &[
@@ -1362,6 +1364,7 @@ mod tests {
         for origin in [
             "goat2://app",
             "goat2-dev://app",
+            "goat2-nightly://app",
             "http://localhost:5733",
             "http://127.0.0.1:5733",
             "http://[::1]:5733",
@@ -1698,6 +1701,7 @@ mod tests {
         );
         assert!(release_cfg.allowed_origins.contains("goat2://app"));
         assert!(release_cfg.allowed_origins.contains("goat2-dev://app"));
+        assert!(release_cfg.allowed_origins.contains("goat2-nightly://app"));
 
         let logs = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
         assert!(logs.contains(DEV_ALLOWED_ORIGINS_ENV), "{logs}");

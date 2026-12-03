@@ -349,4 +349,34 @@ describe("DesktopUpdaterIpc", () => {
     assert.deepEqual(feed.calls, []);
     controller.dispose();
   });
+
+  it("keeps GOAT 2 (Nightly) on the nightly channel", async () => {
+    const ipcMain = new FakeIpcMain();
+    const feed = new FakeUpdateFeed();
+    const updates = new DesktopUpdates({
+      currentVersion: "0.0.2100",
+      channel: "nightly",
+      updater: feed,
+      storage: new FakeUpdateStorage(),
+      runningWork: new FakeWork(),
+      askInstall: async () => "now",
+    });
+    const trustedEvent: UpdaterIpcEvent = { sender: { trusted: true }, senderFrame: { top: true } };
+    const controller = installDesktopUpdaterIpc({
+      ipcMain,
+      updates,
+      buildDefaultChannel: "nightly",
+      channelLocked: true,
+      isTrustedInvoke: (event) => event === trustedEvent,
+      getBroadcastTargets: () => [],
+    });
+    for (const channel of ["latest", "dev"]) {
+      await assert.rejects(
+        () => ipcMain.invoke(IPC_CHANNELS.UPDATE_SET_CHANNEL, trustedEvent, channel),
+        /Cannot (change the desktop update channel in a Nightly build|switch a release or nightly build to the dev)/,
+      );
+    }
+    assert.deepEqual(feed.calls, []);
+    controller.dispose();
+  });
 });
