@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "./client.ts";
 import type { FleetUpdateCheckAnswer, FleetUpdateCheckInput } from "./fleetUpdateRpc.ts";
 import { fleetUpdateProbe } from "./fleetUpdateProbe.ts";
+import { countFleetUpdateMachines } from "../v1/seam/goat2/updates/updateEverything.logic.ts";
 
 const partial: FleetUpdateCheckAnswer = { ok: true, value: { checkedAt: "", checkingMore: true, appAndServers: [], runtimes: [] } };
 const settled: FleetUpdateCheckAnswer = { ok: true, value: { ...partial.value, checkingMore: false } };
@@ -53,9 +54,10 @@ describe("connection-scoped fleet update probe", () => {
       expect(h.check).toHaveBeenCalledTimes(index + 2);
       h.reply(partial); await flush();
     }
-    expect(probe.getSnapshot().stopped).toBe(true);
+    expect(probe.getSnapshot().stopped).toBe(false);
     await vi.advanceTimersByTimeAsync(60000);
-    expect(h.check).toHaveBeenCalledTimes(4);
+    expect(h.check).toHaveBeenCalledTimes(5);
+    h.reply(settled); await flush();
     h.connect(false);
   });
 
@@ -82,21 +84,18 @@ describe("connection-scoped fleet update probe", () => {
     h.connect(false);
   });
 
-  it("defers the reconnect check while an outbox entry is queued, then sending", async () => {
+  it("checks with queued entries and wakes after sending ends while entries remain queued", async () => {
     vi.useFakeTimers();
     const h = harness();
+    h.setOutbox("queued");
     const probe = fleetUpdateProbe(h.client);
     probe.subscribeAuto(() => {});
-    h.reply(settled); await flush();
-    h.connect(false);
-    h.setOutbox("queued");
-    h.connect(true);
-    await vi.advanceTimersByTimeAsync(30_000);
     expect(h.check).toHaveBeenCalledTimes(1);
+    h.reply(partial); await flush();
     h.setOutbox("sending");
     await vi.advanceTimersByTimeAsync(5_000);
     expect(h.check).toHaveBeenCalledTimes(1);
-    h.setOutbox(null);
+    h.setOutbox("queued");
     await vi.advanceTimersByTimeAsync(1_999);
     expect(h.check).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1);
@@ -105,28 +104,25 @@ describe("connection-scoped fleet update probe", () => {
     h.connect(false);
   });
 
-  it("gives the next periodic round a fresh three-retry budget", async () => {
+  it("polls partial answers for five minutes and stops on settlement without overlapping checks", async () => {
     vi.useFakeTimers();
     const h = harness();
     const probe = fleetUpdateProbe(h.client);
     probe.subscribeAuto(() => {});
-    h.reply(partial); await flush();
-    for (const delay of [5_000, 15_000, 60_000]) {
-      await vi.advanceTimersByTimeAsync(delay);
+    for (const delay of [5_000, 15_000, 60_000, 60_000, 60_000, 60_000, 60_000]) {
       h.reply(partial); await flush();
-    }
-    expect(h.check).toHaveBeenCalledTimes(4);
-    await vi.advanceTimersByTimeAsync(30 * 60_000);
-    expect(h.check).toHaveBeenCalledTimes(5);
-    h.reply(partial); await flush();
-    for (const [index, delay] of [5_000, 15_000, 60_000].entries()) {
+      const previous = h.check.mock.calls.length;
       await vi.advanceTimersByTimeAsync(delay - 1);
-      expect(h.check).toHaveBeenCalledTimes(5 + index);
+      expect(h.check).toHaveBeenCalledTimes(previous);
       await vi.advanceTimersByTimeAsync(1);
-      expect(h.check).toHaveBeenCalledTimes(6 + index);
-      h.reply(partial); await flush();
+      expect(h.check).toHaveBeenCalledTimes(previous + 1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.check).toHaveBeenCalledTimes(previous + 1);
     }
-    expect(probe.getSnapshot().stopped).toBe(true);
+    h.reply(settled); await flush();
+    expect(probe.getSnapshot().settled).toEqual(settled.value);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.check).toHaveBeenCalledTimes(8);
     h.connect(false);
   });
 
@@ -138,6 +134,72 @@ describe("connection-scoped fleet update probe", () => {
     h.reply(settled); await flush();
     for (let i = 0; i < 5; i++) probe.subscribeView(() => {})();
     expect(h.check).toHaveBeenCalledTimes(1);
+    h.connect(false);
+  });
+
+  it("keeps polling after a host-specific settled reply while the fleet round is partial", async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    const probe = fleetUpdateProbe(h.client);
+    probe.start();
+    h.reply(partial); await flush();
+    const hostRequest = probe.request({ force: true, hosts: ["remote"] });
+    h.reply(settled); await hostRequest; await flush();
+    expect(probe.getSnapshot().latest?.checkingMore).toBe(true);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(h.check).toHaveBeenCalledTimes(3);
+    expect(h.check).toHaveBeenLastCalledWith({});
+    h.reply(settled); await flush();
+    expect(probe.getSnapshot().latest?.checkingMore).toBe(false);
+    h.connect(false);
+  });
+
+  it("retains partial results and retries transient failures at the capped cadence", async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    const probe = fleetUpdateProbe(h.client);
+    probe.start();
+    const positive = { ok: true as const, value: { ...partial.value, appAndServers: [{ id: "one", kind: "app" as const, hostId: "one", hostName: "One", status: "update_available" as const }] } };
+    h.reply(positive); await flush();
+    for (const delay of [5_000, 15_000, 60_000, 60_000]) {
+      await vi.advanceTimersByTimeAsync(delay);
+      h.reply({ ok: false, unsupported: false }); await flush();
+      expect(probe.getSnapshot().latest).toEqual(positive.value);
+      expect(probe.getSnapshot().answer).toEqual({ ok: false, unsupported: false });
+    }
+    expect(h.check).toHaveBeenCalledTimes(5);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.check).toHaveBeenCalledTimes(6);
+    h.reply(settled); await flush();
+    h.connect(false);
+  });
+
+  it("retains a positive partial count across disconnect and reconnect failure until a newer answer", async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    const probe = fleetUpdateProbe(h.client);
+    const positive = { ok: true as const, value: { ...partial.value, appAndServers: [{ id: "one", kind: "app" as const, hostId: "one", hostName: "One", status: "update_available" as const }] } };
+    const count = () => {
+      const state = probe.getSnapshot();
+      return state.displayedCount ?? countFleetUpdateMachines(state.latest ?? state.settled, {});
+    };
+    probe.start();
+    h.reply(positive); await flush();
+    expect(count()).toBe(1);
+    h.connect(false);
+    expect(probe.getSnapshot().latest).toEqual(positive.value);
+    expect(count()).toBe(1);
+    h.connect(true);
+    h.reply({ ok: false, unsupported: false }); await flush();
+    expect(probe.getSnapshot().latest).toEqual(positive.value);
+    expect(count()).toBe(1);
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(h.check).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.check).toHaveBeenCalledTimes(3);
+    h.reply(settled); await flush();
+    expect(probe.getSnapshot().latest).toEqual(settled.value);
+    expect(count()).toBe(0);
     h.connect(false);
   });
 
@@ -157,7 +219,7 @@ describe("connection-scoped fleet update probe", () => {
     h.connect(false);
     expect(probe.getSnapshot().settled).toEqual(settled.value);
     expect(probe.getSnapshot().displayedCount).toBe(7);
-    expect(probe.getSnapshot().capability).toBe("unknown");
+    expect(probe.getSnapshot().capability).toBe("supported");
     h.connect(true);
     expect(h.check).toHaveBeenCalledTimes(3);
     h.reply(settled); await flush();

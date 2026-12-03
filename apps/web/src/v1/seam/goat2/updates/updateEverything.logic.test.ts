@@ -305,11 +305,12 @@ describe("tab counts, actionable counts, and default active tab", () => {
     expect(countFleetUpdateMachines(check, { "app:local": { status: "succeeded" } })).toBe(1);
   });
 
-  it("keeps a partial check neutral and counts a late duplicate only once when settled", () => {
+  it("counts positive partial results and counts a late duplicate only once", () => {
     const app = appServer({ id: "app:local", kind: "app", hostId: "local", hostName: "Local" });
     const runtime = runtimeItem({ id: "runtime:local", hostId: "local", hostName: "Local", runtime: "codex", runtimeLabel: "Codex" });
-    expect(countFleetUpdateMachines(makeCheck([app], [], true), {})).toBeNull();
-    expect(countFleetUpdateMachines(makeCheck([app], [runtime], true), {})).toBeNull();
+    expect(countFleetUpdateMachines(makeCheck([], [], true), {})).toBeNull();
+    expect(countFleetUpdateMachines(makeCheck([app], [], true), {})).toBe(1);
+    expect(countFleetUpdateMachines(makeCheck([app], [runtime], true), {})).toBe(1);
     expect(countFleetUpdateMachines(makeCheck([app], [runtime]), {})).toBe(1);
     expect(countFleetUpdateMachines({ ...makeCheck([app], [runtime]), timedOutHosts: ["remote"] }, {})).toBe(1);
     expect(countFleetUpdateMachines({ ...makeCheck([app], [runtime]), errors: [{ host: "remote", error: "unreachable" }] }, {})).toBe(1);

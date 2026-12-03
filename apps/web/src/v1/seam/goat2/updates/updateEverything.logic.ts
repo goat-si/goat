@@ -278,13 +278,13 @@ export function countFleetUpdateTabs(
   };
 }
 
-// Wait for the round to settle; failed targets do not invalidate completed results.
+// Show confirmed partial results; an empty partial round is still unknown.
 // Tab counts remain row counts.
 export function countFleetUpdateMachines(
   check: FleetUpdateCheckResult | null,
   rowProgress: RowProgressMap,
 ): number | null {
-  if (!check || check.checkingMore) return null;
+  if (!check) return null;
   const hosts = new Set<string>();
   for (const item of check.appAndServers) {
     if (isSelectableAppServerItem(item, rowProgress[item.id])) {
@@ -296,7 +296,7 @@ export function countFleetUpdateMachines(
       hosts.add(item.targetId ?? item.hostId);
     }
   }
-  return hosts.size;
+  return hosts.size === 0 && check.checkingMore ? null : hosts.size;
 }
 
 export function countSelectedActionable(

@@ -27,7 +27,7 @@ export interface ProviderUpdatesActionProps {
 }
 
 const NOOP_SUBSCRIBE = () => () => {};
-const EMPTY: FleetProbeSnapshot = { answer: null, settled: null, checking: false, stopped: false, capability: "unknown", displayedCount: null };
+const EMPTY: FleetProbeSnapshot = { answer: null, latest: null, settled: null, checking: false, stopped: false, capability: "unknown", displayedCount: null };
 const getEmpty = () => EMPTY;
 
 export function ProviderUpdatesAction({
@@ -49,8 +49,8 @@ export function ProviderUpdatesAction({
   );
 
   const [open, setOpen] = useState<boolean>(defaultOpen);
-  const snapshot = shared.answer?.ok ? shared.answer.value : shared.settled;
-  const totalCount = shared.displayedCount ?? countFleetUpdateMachines(shared.settled, {});
+  const snapshot = shared.latest ?? shared.settled;
+  const totalCount = shared.displayedCount ?? countFleetUpdateMachines(snapshot, {}) ?? countFleetUpdateMachines(shared.settled, {});
   const capability = shared.capability;
 
   if (!client) {

@@ -8,13 +8,14 @@ const unavailable: FleetUpdateCheckAnswer = { ok: false, unsupported: false };
 
 export interface FleetProbeSnapshot {
   readonly answer: FleetUpdateCheckAnswer | null;
+  readonly latest: FleetUpdateCheckResult | null;
   readonly settled: FleetUpdateCheckResult | null;
   readonly checking: boolean;
   readonly stopped: boolean;
   readonly capability: "unknown" | "supported" | "unsupported";
   readonly displayedCount: number | null;
 }
-const EMPTY: FleetProbeSnapshot = { answer: null, settled: null, checking: false, stopped: false, capability: "unknown", displayedCount: null };
+const EMPTY: FleetProbeSnapshot = { answer: null, latest: null, settled: null, checking: false, stopped: false, capability: "unknown", displayedCount: null };
 
 /** One scheduler per host client, independent of how often the rail or dialog mounts. */
 export class FleetUpdateProbe {
@@ -28,7 +29,6 @@ export class FleetUpdateProbe {
   private active = false;
   private connected: boolean;
   private sending: boolean;
-  private outboxBusy: boolean;
   private quietUntil = 0;
   private retries = 0;
   private lastCheck = 0;
@@ -39,7 +39,6 @@ export class FleetUpdateProbe {
     this.client = client;
     this.connected = client.getSnapshot().connection === "open";
     this.sending = client.outbox.list().some((entry) => entry.status === "sending");
-    this.outboxBusy = client.outbox.list().some((entry) => entry.status === "queued" || entry.status === "sending");
     const lastSendEnd = client.getOutboxLastSendEnd();
     this.quietUntil = lastSendEnd ? lastSendEnd + QUIET : 0;
     client.outbox.subscribe(() => this.onOutbox());
@@ -81,17 +80,16 @@ export class FleetUpdateProbe {
       for (const item of this.pending.splice(0)) item.resolve(unavailable);
       this.retries = 0;
       this.lastCheck = 0;
-      this.state = { ...EMPTY, settled: this.state.settled, displayedCount: this.state.displayedCount };
+      this.state = { ...EMPTY, latest: this.state.latest, settled: this.state.settled, displayedCount: this.state.displayedCount,
+        capability: this.state.latest && this.state.capability === "supported" ? "supported" : "unknown" };
       for (const listener of this.listeners) listener();
     } else if (this.active) void this.request();
   }
   private onOutbox() {
     const sending = this.client.outbox.list().some((entry) => entry.status === "sending");
-    const busy = this.client.outbox.list().some((entry) => entry.status === "queued" || entry.status === "sending");
     if (this.sending && !sending) this.quietUntil = Date.now() + QUIET;
     this.sending = sending;
-    this.outboxBusy = busy;
-    if (this.pending.length && !busy) this.drain();
+    if (this.pending.length && !sending) this.drain();
   }
   private schedule(delay: number, retry: boolean) {
     clearTimeout(this.timer);
@@ -120,7 +118,7 @@ export class FleetUpdateProbe {
     return promise;
   }
   private drain(retry = false) {
-    if (!this.connected || this.inFlight || !this.pending.length || this.outboxBusy) return;
+    if (!this.connected || this.inFlight || !this.pending.length || this.sending) return;
     const wait = this.quietUntil - Date.now();
     if (wait > 0) {
       clearTimeout(this.timer);
@@ -140,7 +138,7 @@ export class FleetUpdateProbe {
       if (generation !== this.generation) return;
       this.inFlight = null;
       this.inFlightInput = null;
-      const previous = this.state.answer?.ok ? this.state.answer.value : this.state.settled;
+      const previous = this.state.latest ?? this.state.settled;
       const hosts = item.input.hosts;
       const merged: FleetUpdateCheckAnswer = answer.ok && hosts && previous ? { ok: true, value: {
         ...answer.value,
@@ -151,14 +149,15 @@ export class FleetUpdateProbe {
         checkingMore: previous.checkingMore || answer.value.checkingMore,
       } } : answer;
       const settled = merged.ok && !merged.value.checkingMore ? merged.value : this.state.settled;
-      const stopped = answer.ok && answer.value.checkingMore && this.retries >= BACKOFF.length;
-      this.publish({ answer: merged, settled, checking: false, stopped,
-        ...(merged.ok && !merged.value.checkingMore ? { displayedCount: null } : {}),
+      const latest = merged.ok ? merged.value : this.state.latest;
+      this.publish({ answer: merged, latest, settled, checking: false, stopped: false,
+        ...(merged.ok ? { displayedCount: null } : {}),
         capability: answer.ok ? "supported" : answer.unsupported ? "unsupported" : this.state.capability });
       if (this.pending.length) { this.drain(); return; }
-      if (answer.ok && answer.value.checkingMore && !stopped) {
-        const delay = BACKOFF[this.retries++];
-        if (delay !== undefined) this.schedule(delay, true);
+      if ((answer.ok || !answer.unsupported) && latest?.checkingMore) {
+        const delay = BACKOFF[Math.min(this.retries, BACKOFF.length - 1)] ?? 60_000;
+        this.retries++;
+        this.schedule(delay, true);
       } else if (answer.ok || !answer.unsupported) {
         this.schedule(Math.max(0, this.lastCheck + PERIOD - Date.now()), false);
       }
