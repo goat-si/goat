@@ -6,6 +6,7 @@
 pub mod commands;
 pub mod envelope;
 mod mcp_args;
+mod mcp_model_target;
 
 use std::sync::Arc;
 
@@ -23,6 +24,10 @@ pub use envelope::{
     SurfaceResult,
 };
 pub use mcp_args::*;
+pub use mcp_model_target::{
+    LAUNCH_MODEL_EXAMPLE, TASK_TARGET_EXAMPLE, TaskCreateTarget, model_shape_hint,
+    with_model_shape_hint,
+};
 
 /// `terminal.list` arguments (v1 `AgentTerminalEmptyInput`, agentTerminal.ts:5).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

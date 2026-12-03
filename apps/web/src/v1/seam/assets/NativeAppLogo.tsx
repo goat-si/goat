@@ -138,6 +138,9 @@ export function NativeAppLogo(props: NativeAppLogoProps) {
         aria-hidden="true"
         decoding="async"
         className="hidden"
+        // Inline, so v1's unlayered `.chat-markdown img` / `.chat-markdown-file-link > img` display rules (index.css)
+        // cannot show the preload in a message; the layered `hidden` utility loses to them.
+        style={{ display: "none" }}
         data-native-app-logo-preload="true"
         onLoad={handleLoad}
         onError={handleError}

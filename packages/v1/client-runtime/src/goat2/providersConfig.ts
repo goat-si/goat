@@ -328,7 +328,9 @@ export function toV1ServerProvider(
     models: Array.isArray(probe.models) ? probe.models.map(sanitizeModel) : probe.models,
     slashCommands,
     skills,
-    ...(catalogDigest !== undefined ? { catalogDigest } : {}),
+    // A GOAT 2 frame carries the digest's full lists, so they are loaded: without this the v1
+    // projection would hold the first frame's lists for good (withHeldProviderCatalogs).
+    ...(catalogDigest !== undefined ? { catalogDigest, loadedCatalogDigest: catalogDigest } : {}),
     ...(workspaceSnapshots !== undefined ? { workspaceSnapshots } : {}),
     ...(usageLimits !== null ? { usageLimits } : {}),
   });

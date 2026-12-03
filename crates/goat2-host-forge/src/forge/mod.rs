@@ -1,0 +1,1130 @@
+//! On-demand pull request reads with visibility leases and credential-scoped caching.
+//!
+//! Detail TTL/capacity and shared flights are adapted from GOAT v1 @ 25cd07b7ba5:
+//! `apps/server/src/pullRequest/PullRequestService.ts:158-177` and
+//! `apps/server/src/git/prLookupFlights.ts:12-41`.
+
+use std::{
+    collections::HashMap,
+    error::Error,
+    num::NonZeroU32,
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use async_trait::async_trait;
+use futures_util::future::{AbortHandle, Abortable, BoxFuture, FutureExt, Shared};
+use goat2_contracts::{PullRequestState, PullRequestSummary};
+use tokio::sync::watch;
+
+pub mod credentials;
+pub mod git_actions;
+pub mod helper;
+pub mod host;
+pub mod protocol;
+
+use protocol::{ForgeProviderStatus, PullRequestActivity, PullRequestDetail};
+
+use crate::secrets::SecretValue;
+use credentials::{CredentialId, CredentialIdentity, CredentialSnapshot, CredentialSource};
+
+const DETAIL_TTL: Duration = Duration::from_secs(60);
+const MERGED_DETAIL_TTL: Duration = Duration::from_secs(10 * 60);
+const CACHE_CAPACITY: usize = 128;
+const MAX_FLIGHTS: usize = 64;
+const MAX_WAITERS: usize = 64;
+static NEXT_SURFACE_ID: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PullRequestRef {
+    pub cwd: PathBuf,
+    pub host: String,
+    pub repository: String,
+    pub number: NonZeroU32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PullRequestListRef {
+    pub cwd: PathBuf,
+    pub host: String,
+    pub repository: String,
+    pub query: Option<String>,
+    pub state: goat2_contracts::PullRequestListState,
+    pub involvement: goat2_contracts::PullRequestInvolvement,
+    pub limit: u8,
+    pub cursor: Option<goat2_contracts::PullRequestListCursor>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum RequestKey {
+    Single(PullRequestRef),
+    List(PullRequestListRef),
+}
+
+impl RequestKey {
+    fn host(&self) -> &str {
+        match self {
+            Self::Single(r) => &r.host,
+            Self::List(r) => &r.host,
+        }
+    }
+}
+
+pub type ForgeBackendError = Box<dyn Error + Send + Sync + 'static>;
+
+/// Compatibility backend for the credential-free WP1 fake helper only. Real adapters must use
+/// `ScopedForgeBackend`, which is passed the admitted snapshot at dispatch.
+#[async_trait]
+pub trait ForgeBackend: Send + Sync + 'static {
+    async fn read_pull_request(
+        &self,
+        request: &PullRequestRef,
+    ) -> Result<PullRequestSummary, ForgeBackendError>;
+    async fn read_detail(
+        &self,
+        _request: &PullRequestRef,
+    ) -> Result<PullRequestDetail, ForgeBackendError> {
+        Err(Box::new(ForgeError::Unavailable))
+    }
+    async fn read_providers(
+        &self,
+        _request: &PullRequestRef,
+    ) -> Result<Vec<ForgeProviderStatus>, ForgeBackendError> {
+        Err(Box::new(ForgeError::Unavailable))
+    }
+    async fn read_activity(
+        &self,
+        _request: &PullRequestRef,
+    ) -> Result<PullRequestActivity, ForgeBackendError> {
+        Err(Box::new(ForgeError::Unavailable))
+    }
+}
+
+/// A real adapter builds the credential-bearing frame synchronously while the snapshot is
+/// current. Queued transports must evaluate the supplied fence at the write boundary, before
+/// any bytes leave the process. Rotation after that write is an in-flight request; the service
+/// fences its completion. Never reread ambient credentials or substitute another account.
+pub trait ScopedForgeBackend: Send + Sync + 'static {
+    fn dispatch_list(
+        &self,
+        _request: &PullRequestListRef,
+        _context: &ExecutionContext,
+        _identity: &CredentialIdentity,
+        _value: Option<&SecretValue>,
+        _fence: DispatchFence,
+    ) -> Result<BoxFuture<'static, Result<ForgeRead, ForgeBackendError>>, ForgeBackendError> {
+        Err(Box::new(ForgeError::Unavailable))
+    }
+    /// Compatibility seam for adapters that initiate summary dispatch synchronously.
+    fn dispatch(
+        &self,
+        request: &PullRequestRef,
+        context: &ExecutionContext,
+        identity: &CredentialIdentity,
+        value: &SecretValue,
+    ) -> Result<BoxFuture<'static, Result<PullRequestSummary, ForgeBackendError>>, ForgeBackendError>;
+
+    /// Prepare one admitted operation. Queued transports must honor `fence` on first write.
+    fn dispatch_operation(
+        &self,
+        request: &PullRequestRef,
+        context: &ExecutionContext,
+        identity: &CredentialIdentity,
+        value: Option<&SecretValue>,
+        _fence: DispatchFence,
+    ) -> Result<BoxFuture<'static, Result<ForgeRead, ForgeBackendError>>, ForgeBackendError> {
+        if context.operation != ForgeOperation::PullRequestSummary {
+            return Err(Box::new(ForgeError::Unavailable));
+        }
+        let read = self.dispatch(
+            request,
+            context,
+            identity,
+            value.ok_or(ForgeError::Unavailable)?,
+        )?;
+        Ok(async move { read.await.map(ForgeRead::Summary) }.boxed())
+    }
+}
+
+/// A credential and lease generation check for the transport's first actual write.
+#[derive(Clone)]
+pub struct DispatchFence {
+    snapshot: CredentialSnapshot,
+    state: Arc<Mutex<State>>,
+    invalidated: Arc<AtomicBool>,
+}
+impl DispatchFence {
+    /// Execute a synchronous first-write attempt while this snapshot remains current. A writer
+    /// whose attempt is pending must call this again before its next attempt. The callback must
+    /// not await or re-enter the credential store or ForgeService.
+    pub fn run<T>(&self, action: impl FnOnce() -> T) -> Result<T, ForgeError> {
+        self.snapshot
+            .if_current(&self.state, || {
+                if self.invalidated.load(Ordering::SeqCst) {
+                    Err(ForgeError::Invalidated)
+                } else {
+                    Ok(action())
+                }
+            })
+            .map_err(map_credential_error)?
+    }
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(untagged)]
+pub enum ForgeRead {
+    Summary(PullRequestSummary),
+    Detail(PullRequestDetail),
+    Activity(PullRequestActivity),
+    Providers(Vec<ForgeProviderStatus>),
+    List(goat2_contracts::PullRequestListResult),
+}
+
+/// Machine/host execution identity selected by the caller; it must distinguish execution contexts
+/// whose paths or credentials can differ. The operation is part of the cache and flight key.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ExecutionContext {
+    pub execution: String,
+    pub operation: ForgeOperation,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ForgeOperation {
+    PullRequestSummary,
+    PullRequestDetail,
+    PullRequestActivity,
+    ProviderStatus,
+    PullRequestList,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SurfaceId(u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ForgeError {
+    #[error("pull request surface is closed")]
+    SurfaceClosed,
+    #[error("pull request read invalidated")]
+    Invalidated,
+    #[error("forge driver unavailable")]
+    Unavailable,
+    #[error("forge authentication required")]
+    Unauthenticated,
+    #[error("forge access forbidden")]
+    Forbidden,
+    #[error("invalid forge request")]
+    BadRequest,
+    #[error("no repository origin found")]
+    NoRepository,
+    #[error("pull request not found")]
+    NotFound,
+    #[error("pull request read cancelled")]
+    Cancelled,
+    #[error("pull request read timed out")]
+    Timeout,
+    #[error("This GitLab list is too large to load at once; narrow it with filters")]
+    PayloadTooLarge,
+    #[error("Cursor Origin pull request lists are unavailable until the account can be verified.")]
+    OriginViewerUnavailable,
+    #[error("forge transport failed")]
+    Transport,
+    #[error("forge is busy")]
+    Busy,
+    #[error("forge rate limit reached")]
+    RateLimited { retry_at: Option<u64> },
+    #[error("pull request read failed")]
+    BackendFailed,
+}
+
+type ReadResult = Result<ForgeRead, ForgeError>;
+type SharedRead = Shared<BoxFuture<'static, ReadResult>>;
+trait Clock: Send + Sync {
+    fn now(&self) -> Instant;
+}
+struct SystemClock;
+impl Clock for SystemClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum ReadScope {
+    Fake(ForgeOperation),
+    Credential {
+        context: ExecutionContext,
+        identity: CredentialIdentity,
+    },
+}
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ReadKey {
+    request: RequestKey,
+    scope: ReadScope,
+}
+impl ReadKey {
+    fn credential_id(&self) -> Option<&CredentialId> {
+        match &self.scope {
+            ReadScope::Credential { identity, .. } => identity.configured().map(|(id, _)| id),
+            ReadScope::Fake(_) => None,
+        }
+    }
+}
+struct CacheEntry {
+    value: ForgeRead,
+    stored_at: Instant,
+    expires_at: Instant,
+}
+struct Flight {
+    identity: Arc<()>,
+    future: SharedRead,
+    abort: AbortHandle,
+    waiters: usize,
+    waiters_by_surface: HashMap<SurfaceId, usize>,
+}
+struct Generation {
+    invalidated: Arc<AtomicBool>,
+    waiters: usize,
+}
+struct AdmittedValue {
+    value: SecretValue,
+    waiters: usize,
+}
+#[derive(Clone)]
+enum SurfaceScope {
+    Fake,
+    Credential {
+        context: ExecutionContext,
+        source: Arc<dyn CredentialSource>,
+    },
+}
+struct Surface {
+    request: RequestKey,
+    scope: SurfaceScope,
+    closed: watch::Sender<bool>,
+}
+#[derive(Default)]
+struct State {
+    surfaces: HashMap<SurfaceId, Surface>,
+    cache: HashMap<ReadKey, CacheEntry>,
+    flights: HashMap<ReadKey, Flight>,
+    generations: HashMap<ReadKey, Generation>,
+    admitted_values: HashMap<CredentialIdentity, AdmittedValue>,
+    fresh_flights: usize,
+}
+#[derive(Clone)]
+enum Backend {
+    Fake(Arc<dyn ForgeBackend>),
+    Scoped(Arc<dyn ScopedForgeBackend>),
+}
+
+/// In-memory reader. Clones share leases, 60-second (10-minute merged) cache and flights.
+#[derive(Clone)]
+pub struct ForgeService {
+    backend: Backend,
+    state: Arc<Mutex<State>>,
+    clock: Arc<dyn Clock>,
+}
+impl ForgeService {
+    /// WP1 compatibility: a credential-free fake-only scope. Never use for a real provider.
+    pub fn new(backend: Arc<dyn ForgeBackend>) -> Self {
+        Self::construct(Backend::Fake(backend))
+    }
+    /// Real adapters must use this constructor and `open_scoped_surface`.
+    pub fn with_credentials(backend: Arc<dyn ScopedForgeBackend>) -> Self {
+        Self::construct(Backend::Scoped(backend))
+    }
+    /// True when backed by a credential-scoped production backend (`open_scoped_surface` /
+    /// `read_fresh_scoped`). False for credential-free fake test backends.
+    pub fn is_scoped(&self) -> bool {
+        matches!(self.backend, Backend::Scoped(_))
+    }
+    fn construct(backend: Backend) -> Self {
+        Self {
+            backend,
+            state: Arc::new(Mutex::new(State::default())),
+            clock: Arc::new(SystemClock),
+        }
+    }
+    /// Open a credential-free WP1 fake surface. No I/O is started here.
+    pub fn open_surface(&self, request: PullRequestRef) -> SurfaceId {
+        assert!(
+            matches!(self.backend, Backend::Fake(_)),
+            "fake surfaces require a fake backend"
+        );
+        self.open(RequestKey::Single(request), SurfaceScope::Fake)
+    }
+    /// Open a credential-scoped surface. The source is read only after the lease is admitted.
+    pub fn open_scoped_surface(
+        &self,
+        request: PullRequestRef,
+        context: ExecutionContext,
+        source: Arc<dyn CredentialSource>,
+    ) -> Result<SurfaceId, ForgeError> {
+        if !matches!(self.backend, Backend::Scoped(_))
+            || context.execution.trim().is_empty()
+            || context.execution != context.execution.trim()
+            || context.execution.chars().any(char::is_control)
+            || !valid_repository(&request.repository)
+        {
+            return Err(ForgeError::Unavailable);
+        }
+        Ok(self.open(
+            RequestKey::Single(request),
+            SurfaceScope::Credential { context, source },
+        ))
+    }
+    fn open(&self, request: RequestKey, scope: SurfaceScope) -> SurfaceId {
+        let id = SurfaceId(
+            NEXT_SURFACE_ID
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                .expect("surface ID space exhausted"),
+        );
+        let (closed, _) = watch::channel(false);
+        self.state
+            .lock()
+            .expect("forge state poisoned")
+            .surfaces
+            .insert(
+                id,
+                Surface {
+                    request,
+                    scope,
+                    closed,
+                },
+            );
+        id
+    }
+    /// Closing a lease cancels only its waiters; a shared call survives while another lease waits.
+    pub fn close_surface(&self, id: SurfaceId) -> bool {
+        let cancelled = {
+            let mut state = self.state.lock().expect("forge state poisoned");
+            let Some(surface) = state.surfaces.remove(&id) else {
+                return false;
+            };
+            surface.closed.send_replace(true);
+            let mut empty = Vec::new();
+            for (key, flight) in &mut state.flights {
+                flight.waiters -= flight.waiters_by_surface.remove(&id).unwrap_or(0);
+                if flight.waiters == 0 {
+                    empty.push(key.clone());
+                }
+            }
+            empty
+                .into_iter()
+                .filter_map(|key| state.flights.remove(&key))
+                .collect::<Vec<_>>()
+        };
+        for flight in cancelled {
+            flight.abort.abort();
+        }
+        true
+    }
+    /// Invalidates every credential scope for this exact PR and prevents stale completions.
+    pub fn invalidate(&self, request: &PullRequestRef) {
+        invalidate_matching(&self.state, |key| {
+            key.request == RequestKey::Single(request.clone())
+        });
+    }
+
+    /// Acquire identity only after lease admission and before consulting cache or flights.
+    pub async fn read(&self, id: SurfaceId) -> Result<PullRequestSummary, ForgeError> {
+        match self
+            .read_operation(id, ForgeOperation::PullRequestSummary, false)
+            .await?
+        {
+            ForgeRead::Summary(value) => Ok(value),
+            _ => Err(ForgeError::Transport),
+        }
+    }
+    pub async fn read_detail(&self, id: SurfaceId) -> Result<PullRequestDetail, ForgeError> {
+        match self
+            .read_operation(id, ForgeOperation::PullRequestDetail, false)
+            .await?
+        {
+            ForgeRead::Detail(value) => Ok(value),
+            _ => Err(ForgeError::Transport),
+        }
+    }
+    pub async fn read_providers(
+        &self,
+        id: SurfaceId,
+    ) -> Result<Vec<ForgeProviderStatus>, ForgeError> {
+        match self
+            .read_operation(id, ForgeOperation::ProviderStatus, false)
+            .await?
+        {
+            ForgeRead::Providers(value) => Ok(value),
+            _ => Err(ForgeError::Transport),
+        }
+    }
+    /// Perform one independent read and close its lease even if the future is dropped.
+    pub async fn read_fresh(
+        &self,
+        request: PullRequestRef,
+        operation: ForgeOperation,
+    ) -> ReadResult {
+        if !matches!(self.backend, Backend::Fake(_)) {
+            return Err(ForgeError::Unavailable);
+        }
+        let lease = self.open_fresh(RequestKey::Single(request), SurfaceScope::Fake)?;
+        let id = lease.id;
+        self.read_operation(id, operation, true).await
+    }
+    /// Credential-scoped counterpart to `read_fresh`.
+    pub async fn read_fresh_scoped(
+        &self,
+        request: PullRequestRef,
+        context: ExecutionContext,
+        source: Arc<dyn CredentialSource>,
+    ) -> ReadResult {
+        let operation = context.operation;
+        if !matches!(self.backend, Backend::Scoped(_))
+            || context.execution.trim().is_empty()
+            || context.execution != context.execution.trim()
+            || context.execution.chars().any(char::is_control)
+            || !valid_repository(&request.repository)
+        {
+            return Err(ForgeError::Unavailable);
+        }
+        let lease = self.open_fresh(
+            RequestKey::Single(request),
+            SurfaceScope::Credential { context, source },
+        )?;
+        let id = lease.id;
+        self.read_operation(id, operation, true).await
+    }
+    pub async fn read_list_scoped(
+        &self,
+        request: PullRequestListRef,
+        context: ExecutionContext,
+        source: Arc<dyn CredentialSource>,
+    ) -> ReadResult {
+        if !self.is_scoped()
+            || context.operation != ForgeOperation::PullRequestList
+            || context.execution.trim().is_empty()
+            || !valid_repository(&request.repository)
+        {
+            return Err(ForgeError::Unavailable);
+        }
+        let lease = self.open_fresh(
+            RequestKey::List(request),
+            SurfaceScope::Credential { context, source },
+        )?;
+        self.read_operation(lease.id, ForgeOperation::PullRequestList, true)
+            .await
+    }
+    fn open_fresh(
+        &self,
+        request: RequestKey,
+        scope: SurfaceScope,
+    ) -> Result<FreshLease, ForgeError> {
+        let admission = {
+            let mut state = self.state.lock().expect("forge state poisoned");
+            if state.fresh_flights >= MAX_FLIGHTS {
+                return Err(ForgeError::Busy);
+            }
+            state.fresh_flights += 1;
+            // Owns the reservation from here: a panic in open() still releases it.
+            FreshAdmission {
+                state: self.state.clone(),
+            }
+        };
+        let id = self.open(request, scope);
+        Ok(FreshLease {
+            service: self.clone(),
+            id,
+            _admission: admission,
+        })
+    }
+    async fn read_operation(
+        &self,
+        id: SurfaceId,
+        operation: ForgeOperation,
+        fresh: bool,
+    ) -> ReadResult {
+        let (request, scope, mut closed) = {
+            let state = self.state.lock().expect("forge state poisoned");
+            let surface = state.surfaces.get(&id).ok_or(ForgeError::SurfaceClosed)?;
+            (
+                surface.request.clone(),
+                surface.scope.clone(),
+                surface.closed.subscribe(),
+            )
+        };
+        if match &scope {
+            SurfaceScope::Fake => false,
+            SurfaceScope::Credential { context, .. } => context.operation != operation,
+        } {
+            return Err(ForgeError::Unavailable);
+        }
+        let (key_scope, snapshot) = match &scope {
+            SurfaceScope::Fake => (ReadScope::Fake(operation), None),
+            SurfaceScope::Credential { context, source } => {
+                let snapshot = tokio::select! {
+                    biased;
+                    _ = closed.changed() => return Err(ForgeError::SurfaceClosed),
+                    snapshot = source.snapshot() => snapshot.map_err(map_credential_error)?,
+                };
+                if !request_matches_origin(request.host(), snapshot.identity().origin()) {
+                    return Err(ForgeError::Unavailable);
+                }
+                (
+                    ReadScope::Credential {
+                        context: context.clone(),
+                        identity: snapshot.identity().clone(),
+                    },
+                    Some(snapshot),
+                )
+            }
+        };
+        // Provider discovery sends only cwd and credential. PR identity must not split its
+        // flights, while execution context and the complete credential identity still do.
+        let request = if operation == ForgeOperation::ProviderStatus
+            && matches!(scope, SurfaceScope::Credential { .. })
+        {
+            let RequestKey::Single(request) = request else {
+                return Err(ForgeError::Unavailable);
+            };
+            RequestKey::Single(PullRequestRef {
+                cwd: request.cwd,
+                host: String::new(),
+                repository: String::new(),
+                number: NonZeroU32::MIN,
+            })
+        } else {
+            request
+        };
+        let key = ReadKey {
+            request,
+            scope: key_scope,
+        };
+        let admit = || self.admit(id, &key, &scope, snapshot.as_ref(), fresh);
+        let admitted = if let Some(snapshot) = &snapshot {
+            snapshot
+                .if_current(&self.state, admit)
+                .map_err(map_credential_error)?
+        } else {
+            admit()
+        }?;
+        let (generation, future, guard) = match admitted {
+            Admission::Cached(summary) => return Ok(summary),
+            Admission::Flight(generation, future, guard) => (generation, future, guard),
+        };
+        let result = tokio::select! {
+            biased;
+            _ = closed.changed() => return Err(ForgeError::SurfaceClosed),
+            result = future => result,
+        };
+        // A shared future can already be complete when another waiter is polled. Check that
+        // waiter's source again, so a vault rotation between waiter completions fences the old
+        // result and its cached entry even though the stored reference/generation did not change.
+        if let (SurfaceScope::Credential { source, .. }, Some(snapshot)) = (&scope, &snapshot) {
+            if generation.load(Ordering::SeqCst) {
+                return Err(ForgeError::Invalidated);
+            }
+            let fresh = tokio::select! {
+                biased;
+                _ = closed.changed() => return Err(ForgeError::SurfaceClosed),
+                fresh = source.snapshot() => fresh,
+            };
+            match fresh {
+                Ok(fresh) if fresh.identity() == snapshot.identity() => {}
+                Ok(_) => {
+                    invalidate_matching(&self.state, |old| old == &key);
+                    return Err(ForgeError::Invalidated);
+                }
+                Err(error) => {
+                    invalidate_matching(&self.state, |old| old == &key);
+                    return Err(map_credential_error(error));
+                }
+            }
+        }
+        let finish = || self.finish(id, &key, &generation, &guard, result);
+        let completed = if let Some(snapshot) = &snapshot {
+            snapshot
+                .if_current(&self.state, finish)
+                .map_err(map_credential_error)?
+        } else {
+            finish()
+        };
+        drop(guard);
+        completed
+    }
+
+    fn admit(
+        &self,
+        id: SurfaceId,
+        key: &ReadKey,
+        scope: &SurfaceScope,
+        snapshot: Option<&CredentialSnapshot>,
+        fresh: bool,
+    ) -> Result<Admission, ForgeError> {
+        let mut state = self.state.lock().expect("forge state poisoned");
+        if !state.surfaces.contains_key(&id) {
+            return Err(ForgeError::SurfaceClosed);
+        }
+        // A newly observed vault value invalidates every old fingerprint for that configured id.
+        if let Some(credential_id) = key.credential_id() {
+            let ReadScope::Credential { identity, .. } = &key.scope else {
+                unreachable!()
+            };
+            invalidate_locked(&mut state, |old| match &old.scope {
+                ReadScope::Credential {
+                    identity: previous, ..
+                } => old.credential_id() == Some(credential_id) && previous != identity,
+                ReadScope::Fake(_) => false,
+            });
+        }
+        let now = self.clock.now();
+        if !fresh && let Some(entry) = state.cache.get(key) {
+            if now < entry.expires_at {
+                if snapshot
+                    .and_then(|s| s.value())
+                    .is_some_and(|value| contains_value(&entry.value, value))
+                    || state
+                        .admitted_values
+                        .values()
+                        .any(|admitted| contains_value(&entry.value, &admitted.value))
+                {
+                    state.cache.remove(key);
+                    return Err(ForgeError::Transport);
+                }
+                return Ok(Admission::Cached(entry.value.clone()));
+            }
+            state.cache.remove(key);
+        }
+        if !fresh && let Some(flight) = state.flights.get(key) {
+            if flight.waiters >= MAX_WAITERS {
+                return Err(ForgeError::Busy);
+            }
+        } else if !fresh && state.flights.len() >= MAX_FLIGHTS {
+            return Err(ForgeError::Busy);
+        }
+        let generation = state
+            .generations
+            .entry(key.clone())
+            .or_insert_with(|| Generation {
+                invalidated: Arc::new(AtomicBool::new(false)),
+                waiters: 0,
+            });
+        generation.waiters += 1;
+        let invalidated = generation.invalidated.clone();
+        let admitted_identity = snapshot.and_then(|snapshot| {
+            snapshot.value().map(|value| {
+                let identity = snapshot.identity().clone();
+                let admitted = state
+                    .admitted_values
+                    .entry(identity.clone())
+                    .or_insert_with(|| AdmittedValue {
+                        value: value.clone(),
+                        waiters: 0,
+                    });
+                admitted.waiters += 1;
+                identity
+            })
+        });
+        let make_flight = || {
+            let (abort, registration) = AbortHandle::new_pair();
+            let read = self.make_read(
+                key.clone(),
+                scope.clone(),
+                snapshot.cloned(),
+                invalidated.clone(),
+            );
+            let future = async move {
+                Abortable::new(read, registration)
+                    .await
+                    .unwrap_or(Err(ForgeError::SurfaceClosed))
+            }
+            .boxed()
+            .shared();
+            Flight {
+                identity: Arc::new(()),
+                future,
+                abort,
+                waiters: 0,
+                waiters_by_surface: HashMap::new(),
+            }
+        };
+        if fresh {
+            let flight = make_flight();
+            let guard = ReadGuard {
+                state: self.state.clone(),
+                key: key.clone(),
+                identity: flight.identity,
+                generation: invalidated.clone(),
+                surface: id,
+                admitted_identity,
+                fresh: true,
+            };
+            return Ok(Admission::Flight(invalidated, flight.future, guard));
+        }
+        let flight = state.flights.entry(key.clone()).or_insert_with(make_flight);
+        flight.waiters += 1;
+        *flight.waiters_by_surface.entry(id).or_default() += 1;
+        let guard = ReadGuard {
+            state: self.state.clone(),
+            key: key.clone(),
+            identity: flight.identity.clone(),
+            generation: invalidated.clone(),
+            surface: id,
+            admitted_identity,
+            fresh: false,
+        };
+        Ok(Admission::Flight(invalidated, flight.future.clone(), guard))
+    }
+
+    fn make_read(
+        &self,
+        key: ReadKey,
+        scope: SurfaceScope,
+        snapshot: Option<CredentialSnapshot>,
+        generation: Arc<AtomicBool>,
+    ) -> BoxFuture<'static, ReadResult> {
+        let backend = self.backend.clone();
+        let state = self.state.clone();
+        async move {
+            match (backend, scope, snapshot) {
+                (Backend::Fake(backend), SurfaceScope::Fake, None) => {
+                    let ReadScope::Fake(operation) = key.scope else {
+                        return Err(ForgeError::Unavailable);
+                    };
+                    let RequestKey::Single(request) = &key.request else {
+                        return Err(ForgeError::Unavailable);
+                    };
+                    match operation {
+                        ForgeOperation::PullRequestSummary => backend
+                            .read_pull_request(request)
+                            .await
+                            .map(ForgeRead::Summary),
+                        ForgeOperation::PullRequestDetail => {
+                            backend.read_detail(request).await.map(ForgeRead::Detail)
+                        }
+                        ForgeOperation::PullRequestActivity => backend
+                            .read_activity(request)
+                            .await
+                            .map(ForgeRead::Activity),
+                        ForgeOperation::ProviderStatus => backend
+                            .read_providers(request)
+                            .await
+                            .map(ForgeRead::Providers),
+                        ForgeOperation::PullRequestList => {
+                            Err(Box::new(ForgeError::Unavailable) as ForgeBackendError)
+                        }
+                    }
+                    .map_err(map_backend_error)
+                }
+                (
+                    Backend::Scoped(backend),
+                    SurfaceScope::Credential { context, source },
+                    Some(snapshot),
+                ) => {
+                    let fresh = source.snapshot().await.map_err(map_credential_error)?;
+                    if fresh.identity() != snapshot.identity() {
+                        invalidate_matching(&state, |old| old == &key);
+                        return Err(ForgeError::Invalidated);
+                    }
+                    // Synchronous dispatch under the same store -> service lock order used by rotation.
+                    let dispatch = snapshot
+                        .if_current(&state, || {
+                            let _state = state.lock().expect("forge state poisoned");
+                            if generation.load(Ordering::SeqCst) {
+                                return Err(ForgeError::Invalidated);
+                            }
+                            match &key.request {
+                                RequestKey::Single(request) => backend.dispatch_operation(
+                                    request,
+                                    &context,
+                                    snapshot.identity(),
+                                    snapshot.value(),
+                                    DispatchFence {
+                                        snapshot: snapshot.clone(),
+                                        state: state.clone(),
+                                        invalidated: generation.clone(),
+                                    },
+                                ),
+                                RequestKey::List(request) => backend.dispatch_list(
+                                    request,
+                                    &context,
+                                    snapshot.identity(),
+                                    snapshot.value(),
+                                    DispatchFence {
+                                        snapshot: snapshot.clone(),
+                                        state: state.clone(),
+                                        invalidated: generation.clone(),
+                                    },
+                                ),
+                            }
+                            .map_err(map_backend_error)
+                        })
+                        .map_err(map_credential_error)??;
+                    let result = dispatch.await.map_err(map_backend_error)?;
+                    if !matches!(
+                        (&context.operation, &result),
+                        (ForgeOperation::PullRequestSummary, ForgeRead::Summary(_))
+                            | (ForgeOperation::PullRequestDetail, ForgeRead::Detail(_))
+                            | (ForgeOperation::PullRequestActivity, ForgeRead::Activity(_))
+                            | (ForgeOperation::ProviderStatus, ForgeRead::Providers(_))
+                            | (ForgeOperation::PullRequestList, ForgeRead::List(_))
+                    ) {
+                        return Err(ForgeError::Transport);
+                    }
+                    // Detect a source rotation observed while the provider was running, including
+                    // a vault value changing without a configured generation change.
+                    let fresh = source.snapshot().await.map_err(map_credential_error)?;
+                    if fresh.identity() != snapshot.identity() {
+                        invalidate_matching(&state, |old| old == &key);
+                        return Err(ForgeError::Invalidated);
+                    }
+                    if snapshot
+                        .value()
+                        .is_some_and(|value| contains_value(&result, value))
+                    {
+                        return Err(ForgeError::Transport);
+                    }
+                    Ok(result)
+                }
+                _ => Err(ForgeError::Unavailable),
+            }
+        }
+        .boxed()
+    }
+    fn finish(
+        &self,
+        id: SurfaceId,
+        key: &ReadKey,
+        generation: &Arc<AtomicBool>,
+        guard: &ReadGuard,
+        result: ReadResult,
+    ) -> ReadResult {
+        let mut state = self.state.lock().expect("forge state poisoned");
+        if generation.load(Ordering::SeqCst) {
+            return Err(ForgeError::Invalidated);
+        }
+        let result = match result {
+            Ok(summary)
+                if state
+                    .admitted_values
+                    .values()
+                    .any(|admitted| contains_value(&summary, &admitted.value)) =>
+            {
+                Err(ForgeError::Transport)
+            }
+            other => other,
+        };
+        if !guard.fresh
+            && state
+                .flights
+                .get(key)
+                .is_some_and(|flight| Arc::ptr_eq(&flight.identity, &guard.identity))
+        {
+            state.flights.remove(key);
+            if let Ok(summary) = &result {
+                let ttl = match summary {
+                    ForgeRead::Summary(value) if value.state == PullRequestState::Merged => {
+                        MERGED_DETAIL_TTL
+                    }
+                    ForgeRead::Detail(value) if value.summary.state == PullRequestState::Merged => {
+                        MERGED_DETAIL_TTL
+                    }
+                    ForgeRead::Providers(_) => Duration::ZERO,
+                    _ => DETAIL_TTL,
+                };
+                if !ttl.is_zero() {
+                    let now = self.clock.now();
+                    state.cache.retain(|_, entry| now < entry.expires_at);
+                    if state.cache.len() >= CACHE_CAPACITY
+                        && let Some(oldest) = state
+                            .cache
+                            .iter()
+                            .min_by_key(|(_, entry)| entry.stored_at)
+                            .map(|(key, _)| key.clone())
+                    {
+                        state.cache.remove(&oldest);
+                    }
+                    state.cache.insert(
+                        key.clone(),
+                        CacheEntry {
+                            value: summary.clone(),
+                            stored_at: now,
+                            expires_at: now + ttl,
+                        },
+                    );
+                }
+            }
+        }
+        if state.surfaces.contains_key(&id) {
+            result
+        } else {
+            Err(ForgeError::SurfaceClosed)
+        }
+    }
+}
+
+enum Admission {
+    Cached(ForgeRead),
+    Flight(Arc<AtomicBool>, SharedRead, ReadGuard),
+}
+fn map_backend_error(error: ForgeBackendError) -> ForgeError {
+    error
+        .downcast_ref::<ForgeError>()
+        .copied()
+        .unwrap_or(ForgeError::BackendFailed)
+}
+fn map_credential_error(error: credentials::CredentialError) -> ForgeError {
+    match error {
+        credentials::CredentialError::Changed => ForgeError::Invalidated,
+        _ => ForgeError::Unavailable,
+    }
+}
+fn valid_repository(repository: &str) -> bool {
+    repository.len() <= 2048
+        && !repository.chars().any(char::is_control)
+        && repository.split('/').count() >= 2
+        && repository
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != ".." && part == part.trim())
+}
+fn request_matches_origin(host: &str, origin: &str) -> bool {
+    if host.contains(['/', '@', '?', '#', '\\']) || host.trim() != host {
+        return false;
+    }
+    let Ok(origin_url) = url::Url::parse(origin) else {
+        return false;
+    };
+    let Ok(authority) = url::Url::parse(&format!("{}://{}/", origin_url.scheme(), host)) else {
+        return false;
+    };
+    authority.origin().ascii_serialization() == origin
+        && authority.username().is_empty()
+        && authority.password().is_none()
+}
+fn contains_value<T: serde::Serialize>(summary: &T, value: &SecretValue) -> bool {
+    fn walk(value: &serde_json::Value, secret: &str) -> bool {
+        match value {
+            serde_json::Value::String(s) => s.contains(secret),
+            serde_json::Value::Array(items) => items.iter().any(|v| walk(v, secret)),
+            serde_json::Value::Object(items) => items.values().any(|v| walk(v, secret)),
+            _ => false,
+        }
+    }
+    serde_json::to_value(summary).map_or(true, |result| walk(&result, value.expose()))
+}
+fn invalidate_matching(state: &Arc<Mutex<State>>, matches: impl Fn(&ReadKey) -> bool) {
+    let mut state = state.lock().expect("forge state poisoned");
+    invalidate_locked(&mut state, matches);
+}
+fn invalidate_locked(state: &mut State, matches: impl Fn(&ReadKey) -> bool) {
+    state.cache.retain(|key, _| !matches(key));
+    state.generations.retain(|key, generation| {
+        if matches(key) {
+            generation.invalidated.store(true, Ordering::SeqCst);
+            false
+        } else {
+            true
+        }
+    });
+    let keys: Vec<_> = state
+        .flights
+        .keys()
+        .filter(|key| matches(key))
+        .cloned()
+        .collect();
+    for key in keys {
+        if let Some(flight) = state.flights.remove(&key) {
+            flight.abort.abort();
+        }
+    }
+}
+fn invalidate_credential_state(state: &Arc<Mutex<State>>, id: &CredentialId) {
+    invalidate_matching(state, |key| key.credential_id() == Some(id));
+}
+
+struct ReadGuard {
+    state: Arc<Mutex<State>>,
+    key: ReadKey,
+    identity: Arc<()>,
+    generation: Arc<AtomicBool>,
+    surface: SurfaceId,
+    admitted_identity: Option<CredentialIdentity>,
+    fresh: bool,
+}
+impl Drop for ReadGuard {
+    fn drop(&mut self) {
+        let cancelled = {
+            let mut state = self.state.lock().expect("forge state poisoned");
+            if let Some(identity) = &self.admitted_identity {
+                let admitted = state
+                    .admitted_values
+                    .get_mut(identity)
+                    .expect("admitted credential");
+                admitted.waiters -= 1;
+                if admitted.waiters == 0 {
+                    state.admitted_values.remove(identity);
+                }
+            }
+            if let Some(generation) = state.generations.get_mut(&self.key)
+                && Arc::ptr_eq(&generation.invalidated, &self.generation)
+            {
+                generation.waiters -= 1;
+                if generation.waiters == 0 {
+                    state.generations.remove(&self.key);
+                }
+            }
+            let remove = if !self.fresh
+                && let Some(flight) = state.flights.get_mut(&self.key)
+                && Arc::ptr_eq(&flight.identity, &self.identity)
+            {
+                if let Some(count) = flight.waiters_by_surface.get_mut(&self.surface) {
+                    *count -= 1;
+                    flight.waiters -= 1;
+                    if *count == 0 {
+                        flight.waiters_by_surface.remove(&self.surface);
+                    }
+                }
+                flight.waiters == 0
+            } else {
+                false
+            };
+            if remove {
+                state.flights.remove(&self.key)
+            } else {
+                None
+            }
+        };
+        if let Some(flight) = cancelled {
+            flight.abort.abort();
+        }
+    }
+}
+
+struct FreshLease {
+    service: ForgeService,
+    id: SurfaceId,
+    _admission: FreshAdmission,
+}
+impl Drop for FreshLease {
+    fn drop(&mut self) {
+        self.service.close_surface(self.id);
+    }
+}
+
+/// One reserved fresh-read slot, released when dropped (after the lease closes its surface).
+struct FreshAdmission {
+    state: Arc<Mutex<State>>,
+}
+impl Drop for FreshAdmission {
+    fn drop(&mut self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.fresh_flights = state.fresh_flights.saturating_sub(1);
+    }
+}
+
+#[cfg(test)]
+mod tests;

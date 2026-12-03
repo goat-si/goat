@@ -1,9 +1,15 @@
 // GOAT 2 fleet feed -> the shapes Fleet components draw. The host sends whole machine records with its own counters
 // (no thread walk in the client), so this is one pass over machines, cached by the snapshot's identity: an unchanged
 // snapshot returns the same objects and the memoized graph does not redraw.
-import type { FleetMachine as Goat2FleetMachine, FleetSnapshot as Goat2FleetSnapshot, HostSample } from "@goat2/contracts-rs";
-import type { EnvironmentId, HostStatusEntry, HostStatusMetrics } from "@goat/contracts";
-import type { FleetMachine, FleetSnapshot } from "@goat/client-runtime/state/fleet";
+import type {
+  FleetMachine as Goat2FleetMachine,
+  FleetSnapshot as Goat2FleetSnapshot,
+  HostSample,
+  ServerProviderEntry,
+} from "@goat2/contracts-rs";
+import { ProviderDriverKind, ProviderInstanceId, type EnvironmentId, type HostStatusEntry, type HostStatusMetrics } from "@goat/contracts";
+import type { FleetAgent, FleetMachine, FleetSnapshot } from "@goat/client-runtime/state/fleet";
+import { resolveProviderInstanceDisplayName } from "@goat/client-runtime/state/provider-instance-display";
 import { UNKNOWN_FLEET_CONNECTION, type FleetConnection } from "@goat/client-runtime/state/fleet-connection";
 import { fleetMachineHeat, NO_FLEET_HEAT, type FleetMachineHeat } from "@goat/client-runtime/state/fleet-heat";
 import {
@@ -113,7 +119,27 @@ function entryOf(sample: HostSample | null | undefined, live: boolean, seenAt: n
     : ({ host: null, reachability: "unreachable", lastKnown: true, metrics } as HostStatusEntry);
 }
 
-function machineOf(record: Goat2FleetMachine): FleetMachine {
+type AgentIdentity = Pick<FleetAgent, "label" | "driver">;
+
+/**
+ * Instance id -> display name and driver, from the host's providers feed (FleetMachineWork: "labels supplied by the
+ * providers feed", crates/goat2-contracts/src/machine.rs). v1 buildFleet's provider lookup (fleetPage.ts:282-289): an
+ * instance the list does not name keeps its id as label and no driver, which the graph draws as "?".
+ */
+function providerLookup(providers: ReadonlyArray<ServerProviderEntry> | null): ReadonlyMap<string, AgentIdentity> {
+  const byId = new Map<string, AgentIdentity>();
+  for (const provider of providers ?? []) {
+    const driver = ProviderDriverKind.make(provider.driver);
+    const instanceId = ProviderInstanceId.make(provider.instanceId);
+    byId.set(provider.instanceId, {
+      label: resolveProviderInstanceDisplayName({ instanceId, driver, displayName: provider.displayName }),
+      driver,
+    });
+  }
+  return byId;
+}
+
+function machineOf(record: Goat2FleetMachine, providers: ReadonlyMap<string, AgentIdentity>): FleetMachine {
   const work = (
     record as {
       work?: {
@@ -140,10 +166,12 @@ function machineOf(record: Goat2FleetMachine): FleetMachine {
     running,
     attention: work?.attention ?? 0,
     reported: 0,
+    // v1 rule (fleet.ts:617-690): one node per provider instance with counted threads; a ready provider without
+    // work gets none. The host sends exactly those rows.
     agents: (work?.agents ?? []).map((agent) => ({
       key: agent.instanceId,
-      label: agent.instanceId,
-      driver: null,
+      label: providers.get(agent.instanceId)?.label ?? agent.instanceId,
+      driver: providers.get(agent.instanceId)?.driver ?? null,
       running: agent.running,
       attention: agent.attention,
       reported: 0,
@@ -152,17 +180,31 @@ function machineOf(record: Goat2FleetMachine): FleetMachine {
 }
 
 /**
- * One view per (snapshot, live, refused); the previous heat tiers carry hysteresis across snapshots.
+ * One view per (snapshot, live, refused, providers); the previous heat tiers carry hysteresis across snapshots.
  */
 export function createGoat2FleetAdapter(now: () => number = Date.now) {
   let lastInput: Goat2FleetSnapshot | null = null;
   let lastLive = false;
   let lastRefused = false;
+  let lastProviders: ReadonlyArray<ServerProviderEntry> | null = null;
   let lastView: Goat2FleetView | null = null;
-  return (input: Goat2FleetSnapshot, connected: boolean, refused = false): Goat2FleetView => {
+  return (
+    input: Goat2FleetSnapshot,
+    connected: boolean,
+    refused = false,
+    providerEntries: ReadonlyArray<ServerProviderEntry> | null = null,
+  ): Goat2FleetView => {
     const live = connected && !refused;
-    if (lastView !== null && input === lastInput && live === lastLive && refused === lastRefused) return lastView;
+    if (
+      lastView !== null &&
+      input === lastInput &&
+      live === lastLive &&
+      refused === lastRefused &&
+      providerEntries === lastProviders
+    )
+      return lastView;
     const seenAt = now();
+    const providers = providerLookup(providerEntries);
     const machines: FleetMachine[] = [];
     const connections = new Map<string, FleetConnection>();
     const heat = new Map<string, FleetMachineHeat>();
@@ -176,7 +218,7 @@ export function createGoat2FleetAdapter(now: () => number = Date.now) {
     let allRunningKnown = true;
     let allAttentionKnown = true;
     for (const record of input.machines) {
-      const machine = machineOf(record);
+      const machine = machineOf(record, providers);
       machines.push(machine);
       records.set(machine.id, record);
       connections.set(machine.id, connectionOf(record, live, refused));
@@ -247,6 +289,7 @@ export function createGoat2FleetAdapter(now: () => number = Date.now) {
     lastInput = input;
     lastLive = live;
     lastRefused = refused;
+    lastProviders = providerEntries;
     lastView = view;
     return view;
   };

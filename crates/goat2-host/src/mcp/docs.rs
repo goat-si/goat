@@ -165,7 +165,7 @@ GOAT abstracts coding-agent runtimes behind configured provider instances so thr
 
 ## Selecting Models per Thread
 
-- Pass `modelSelection` (`instanceId`, `model`, and optional `options`) to `thread.launch`, or `target` (`providerInstanceId`, `model`, `options`) to `task.create`, to pin a specific provider instance and model.
+- Pass `modelSelection` (`instanceId`, `model`, and optional `options`) to `thread.launch`, or `target` (`providerInstanceId`, `model`, `options`) to `task.create` and `thread.start`, to pin a specific provider instance and model. Example: `task.create` with `target:{providerInstanceId:"codex", model:"gpt-6.1-terra", options:[{id:"reasoningEffort", value:"xhigh"}]}`; `thread.launch` with `modelSelection:{instanceId:"codex", model:"gpt-6.1-terra", options:[...]}`. Each tool also accepts the other's provider field as an alias (`target.instanceId`, `modelSelection.providerInstanceId`); sending both with different values is refused.
 - When a provider check fails, inspect the reported reason before launching threads against that instance.
 "#,
     },

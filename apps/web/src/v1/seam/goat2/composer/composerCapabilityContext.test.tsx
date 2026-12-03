@@ -178,7 +178,7 @@ describe("composerCapabilityContext — GOAT 1 <goat_context version=\"1\"> seri
     ).toBeNull();
   });
 
-  it("projects sent capability messages in projectGoat2Thread and renders clean @Browser / @Computer chips via UserMessageContextReferenceChip", () => {
+  it("projects sent capability messages in projectGoat2Thread and renders clean Browser / Computer chips via UserMessageContextReferenceChip", () => {
     const sentPrompt = expandCapabilityChipsForSend(
       "Run [@Browser](capability:browser) and [@Computer](capability:computer-use) check",
     );
@@ -280,12 +280,15 @@ describe("composerCapabilityContext — GOAT 1 <goat_context version=\"1\"> seri
       '[data-capability-reference="capability_computer-use"]',
     );
     expect(browserChip).not.toBeNull();
-    expect(browserChip?.textContent).toBe("@Browser");
+    // A capability is not a person or file mention: icon + label, no '@' (v1 CapabilityContextChip.tsx:36-57).
+    expect(browserChip?.textContent).toBe("Browser");
     expect(browserChip?.getAttribute("aria-label")).toContain("Browser");
     expect(computerChip).not.toBeNull();
-    expect(computerChip?.textContent).toBe("@Computer");
+    expect(computerChip?.textContent).toBe("Computer");
     expect(computerChip?.getAttribute("aria-label")).toContain("Computer");
     expect(hostEl.textContent).not.toContain("<goat_context");
+    expect(hostEl.textContent).not.toContain("@");
+    expect(hostEl.textContent).not.toContain("[Capability");
   });
 
   it("round-trips collapseCapabilityContextForDraft from both provider payload and extracted display text", () => {

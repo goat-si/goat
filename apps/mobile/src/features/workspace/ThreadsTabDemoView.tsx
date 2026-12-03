@@ -5,9 +5,9 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
-import { GlassSurface } from "../../components/ui/GlassSurface";
 import { useMobilePreviewDemoState, type DemoThreadItem } from "../showcase/mobilePreviewDemo";
-import { AccountAvatarButton } from "./AccountMenuPopover";
+import { ThreadsTabTitle } from "./ThreadsTabHeader";
+import { WorkspaceTabHeader, WorkspaceTabHeaderButton } from "./WorkspaceTabHeader";
 import { museDockBottomClearance } from "./WorkspaceMuseDock";
 
 function DemoThreadRow(props: {
@@ -103,39 +103,19 @@ export function ThreadsTabDemoView(props: {
   });
 
   return (
-    <View className="flex-1 bg-screen" style={{ paddingTop: insets.top }}>
-      <View className="flex-row items-center justify-between px-4 pt-2 pb-2">
-        <View className="flex-row items-center gap-2.5">
-          <AccountAvatarButton label={demo.accountName} onPress={props.onOpenAccountMenu} />
-          <View className="flex-row items-center gap-1">
-            <Text className="font-goat-bold text-[20px] text-foreground">Threads</Text>
-            <SymbolView name="chevron.down" size={12} tintColorClassName="accent-icon-muted" />
-          </View>
-        </View>
-
-        <View className="flex-row items-center gap-2">
-          <GlassSurface style={{ width: 38, height: 38, borderRadius: 19 }}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Search threads"
-              onPress={() => {}}
-              className="flex-1 items-center justify-center"
-            >
-              <SymbolView name="magnifyingglass" size={17} tintColorClassName="accent-icon" />
-            </Pressable>
-          </GlassSurface>
-          <GlassSurface style={{ width: 38, height: 38, borderRadius: 19 }}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="New thread"
-              onPress={props.onNewTask}
-              className="flex-1 items-center justify-center"
-            >
-              <SymbolView name="square.and.pencil" size={17} tintColorClassName="accent-icon" />
-            </Pressable>
-          </GlassSurface>
-        </View>
-      </View>
+    <View className="flex-1 bg-screen">
+      {/* Same header as the live Threads tab; the Muse dock below carries New chat. */}
+      <WorkspaceTabHeader
+        onOpenAccountMenu={props.onOpenAccountMenu}
+        title={<ThreadsTabTitle />}
+        trailing={
+          <WorkspaceTabHeaderButton
+            accessibilityLabel="Search threads"
+            icon="magnifyingglass"
+            onPress={() => {}}
+          />
+        }
+      />
 
       <ScrollView
         className="flex-1"

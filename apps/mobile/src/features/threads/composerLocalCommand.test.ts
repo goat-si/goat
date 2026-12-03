@@ -7,5 +7,7 @@ it("classifies offered local commands without changing ordinary redirects", () =
   expect(mobileComposerLocalCommand("/usage-limits", input)).toBe(true);
   expect(mobileComposerLocalCommand("/feedback details", input)).toBe(true);
   expect(mobileComposerLocalCommand("/fork", input)).toBe(true);
+  expect(mobileComposerLocalCommand("/status", input)).toBe(true);
+  expect(mobileComposerLocalCommand(" /STATUS ", { ...input, inThread: false })).toBe(true);
   expect(mobileComposerLocalCommand("ordinary", input)).toBe(false);
 });

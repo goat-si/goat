@@ -72,13 +72,13 @@ const CHILD_WORK_TASK_ONLY_NATIVE: &str = "- Child work: `task.create` delegates
 
 const CHILD_WORK_TASK_ONLY_NO_NATIVE: &str = "- Child work: `task.create` delegates a bounded research, review, or implementation slice that reports here, including when the child uses your provider and model (and on another host via `target.host`); put any options in `target` and check the returned selection. Each review round is a new task with the brief, prior findings, and open objections; intermediate local rounds may pass `continueFrom` with `role:\"review\"` to keep the reviewer; the final pre-merge approval uses a fresh reviewer.";
 
-const RULE_MODELS_TASK_NATIVE: &str = "- Models: `provider.list` is the live catalog, custom models included; a native subagent tool's list is not. Use native subagents only for same-provider foreground work here without model options; otherwise `task.create` with the options in its `target`, then check the returned selection.";
+const RULE_MODELS_TASK_NATIVE: &str = "- Models: `provider.list` is the live catalog, custom models included; a native subagent tool's list is not. Use native subagents only for same-provider foreground work here without model options; otherwise `task.create` with `target:{providerInstanceId, model, options}`, then check the returned selection.";
 
-const RULE_MODELS_TASK_NO_NATIVE: &str = "- Models: `provider.list` is the live catalog, custom models included. Put provider instance, model, and options in `target` on `task.create`, then check the returned selection.";
+const RULE_MODELS_TASK_NO_NATIVE: &str = "- Models: `provider.list` is the live catalog, custom models included. Put provider instance, model, and options in `target:{providerInstanceId, model, options}` on `task.create`, then check the returned selection.";
 
-const RULE_MODELS_START_NATIVE: &str = "- Models: `provider.list` is the live catalog, custom models included; a native subagent tool's list is not. Use native subagents only for same-provider foreground work here without model options; otherwise `thread.start` with the options in its `target`, then check the returned selection.";
+const RULE_MODELS_START_NATIVE: &str = "- Models: `provider.list` is the live catalog, custom models included; a native subagent tool's list is not. Use native subagents only for same-provider foreground work here without model options; otherwise `thread.start` with `target:{providerInstanceId, model, options}`, then check the returned selection.";
 
-const RULE_MODELS_START_NO_NATIVE: &str = "- Models: `provider.list` is the live catalog, custom models included. Put provider instance, model, and options in `target` on `thread.start`, then check the returned selection.";
+const RULE_MODELS_START_NO_NATIVE: &str = "- Models: `provider.list` is the live catalog, custom models included. Put provider instance, model, and options in `target:{providerInstanceId, model, options}` on `thread.start`, then check the returned selection.";
 
 const RULE_REMOTE_AGENTS: &str = "- Remote agents: `host` args dispatch to linked hosts. No remote DBs. Use shared `terminal.*` only for user-asked shell work; if a terminal grant is denied, ask the user and never use a hidden shell. Heavy/parallel work: pick the top `host.status {placement:{}}` host; avoid heavy work on critical hosts.";
 
@@ -1284,8 +1284,7 @@ mod tests {
         assert!(disabled.contains("including when the child uses your provider and model"));
         assert!(!disabled.contains("native subagents only for same-provider"));
         assert!(
-            disabled
-                .contains("Put provider instance, model, and options in `target` on `task.create`")
+            disabled.contains("`target:{providerInstanceId, model, options}` on `task.create`")
         );
     }
 
@@ -1295,7 +1294,7 @@ mod tests {
         let models_start = |p: &str| matches!(p, "provider.list" | "thread.start");
         let text = orchestration_with_options(models_start, true);
         assert!(text.contains("- Models: `provider.list`"));
-        assert!(text.contains("otherwise `thread.start` with the options in its `target`"));
+        assert!(text.contains("`thread.start` with `target:{providerInstanceId, model, options}`"));
         assert!(!text.contains("task.create"));
         assert_rule_lines_name_only_listed_paths(&text, models_start);
 

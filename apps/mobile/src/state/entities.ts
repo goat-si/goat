@@ -278,3 +278,14 @@ export function useThreadReportedModelSelection(ref: ScopedThreadRef | null) {
     selectReportedModelSelection,
   );
 }
+
+export function readThreadContextUsage(ref: ScopedThreadRef | null) {
+  if (ref === null) return null;
+  const detail = appAtomRegistry.get(environmentThreadDetails.threadAtom(ref));
+  const providerThreads = detail?.projection.providerThreads ?? [];
+  for (let index = providerThreads.length - 1; index >= 0; index -= 1) {
+    const candidate = providerThreads[index]?.contextUsage ?? null;
+    if (candidate !== null) return candidate;
+  }
+  return null;
+}

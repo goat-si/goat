@@ -2115,7 +2115,7 @@ impl Service {
             } else if path == "code.run" {
                 "invalid code run arguments".into()
             } else {
-                err.to_string()
+                api::with_model_shape_hint(path, &args, err.to_string())
             };
             return invalid(e, message);
         }

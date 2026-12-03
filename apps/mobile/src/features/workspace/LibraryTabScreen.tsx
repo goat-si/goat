@@ -7,7 +7,6 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
-import { GlassSurface } from "../../components/ui/GlassSurface";
 import { Chip } from "../../components/ui/Chip";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useProjects, useThreadShells } from "../../state/entities";
@@ -33,7 +32,11 @@ import {
   isMobilePreviewDemoAllowed,
   useMobilePreviewDemoState,
 } from "../showcase/mobilePreviewDemo";
-import { AccountAvatarButton } from "./AccountMenuPopover";
+import {
+  WorkspaceTabHeader,
+  WorkspaceTabHeaderButton,
+  WorkspaceTabHeaderTitle,
+} from "./WorkspaceTabHeader";
 import { museDockBottomClearance } from "./WorkspaceMuseDock";
 
 type LibrarySegment = "files" | "memory";
@@ -248,8 +251,6 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
     });
   };
 
-  const accountInitial = demoEnabled ? demo.accountName : "G";
-
   const renderPairMachineCard = (title: string, body: string) => (
     <View className="rounded-[20px] border border-border bg-card p-5">
       <Text className="font-goat-semibold text-[15px] text-foreground">{title}</Text>
@@ -273,29 +274,18 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
   );
 
   return (
-    <View className="flex-1 bg-screen" style={{ paddingTop: insets.top }}>
-      {/* Top Bar */}
-      <View className="flex-row items-center justify-between px-4 pt-2 pb-1">
-        <AccountAvatarButton label={accountInitial} onPress={props.onOpenAccountMenu} />
-        <GlassSurface style={{ width: 38, height: 38, borderRadius: 19 }}>
-          <Pressable
-            accessibilityRole="button"
+    <View className="flex-1 bg-screen">
+      <WorkspaceTabHeader
+        onOpenAccountMenu={props.onOpenAccountMenu}
+        title={<WorkspaceTabHeaderTitle>{gt("Library")}</WorkspaceTabHeaderTitle>}
+        trailing={
+          <WorkspaceTabHeaderButton
             accessibilityLabel={gt("Filter library")}
+            icon={searchOpen ? "xmark" : "magnifyingglass"}
             onPress={handleToggleSearch}
-            className="flex-1 items-center justify-center active:opacity-75"
-          >
-            <SymbolView
-              name={searchOpen ? "xmark" : "magnifyingglass"}
-              size={18}
-              tintColorClassName="accent-icon"
-            />
-          </Pressable>
-        </GlassSurface>
-      </View>
-
-      <Text className="px-4 pt-1 pb-2.5 font-goat-semibold text-[28px] leading-[34px] text-foreground">
-        {gt("Library")}
-      </Text>
+          />
+        }
+      />
 
       {/* Inline Search Input */}
       {!demoEnabled && searchOpen ? (

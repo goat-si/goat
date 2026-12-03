@@ -66,6 +66,9 @@ fn short_secret(name: &str, value: &str) -> Option<String> {
 
 pub(crate) use goat2_host_engines::providers::settings;
 pub use goat2_host_engines::providers::usage_ledger;
+use goat2_host_engines::providers::workspace::{WorkspaceInventory, merge_workspace};
+
+use crate::skills::provider::{list_for_provider, merge_provider_skills};
 
 /// v1 `ProviderDriverKind` of registry agents: an instance names its agent with `acpAgentId`.
 const ACP_REGISTRY: &str = "acpRegistry";
@@ -211,13 +214,9 @@ struct State {
     /// Bumped by every applied settings write; a writer checks it did not move between its
     /// read and its apply (all writers hold `Providers::writer`, so it never does).
     settings_version: u64,
-}
-
-#[derive(Clone)]
-struct WorkspaceInventory {
-    snapshot: goat2_contracts::ServerProviderWorkspaceSnapshot,
-    commands_inherited: bool,
-    skills_inherited: bool,
+    /// Per instance, the host's machine-wide skill scan, kept apart from the driver's own list so
+    /// a cwd snapshot inheriting the machine list never revives an older scan.
+    host_skills: HashMap<String, Vec<goat2_contracts::ServerProviderSkill>>,
 }
 
 pub struct Providers {
@@ -333,6 +332,7 @@ impl Providers {
                 ready: false,
                 secrets,
                 settings_version: 0,
+                host_skills: HashMap::new(),
             }),
             writer: Mutex::new(()),
             list: watch::channel(None).0,
@@ -721,6 +721,7 @@ impl Providers {
                 let result =
                     tokio::time::timeout(PROBE_DEADLINE, factory.probe_workspace(&target, &cwd))
                         .await;
+                let cwd_skills = host_skills(&host, &instance.driver, Some(&cwd)).await;
                 let providers = &host.inner.providers;
                 let mut state = providers.state.lock().expect("providers");
                 let key = (instance.instance_id.clone(), cwd.clone());
@@ -737,7 +738,15 @@ impl Providers {
                 state.workspace_generations.remove(&key);
                 let result = match result {
                     Ok(Ok(result)) => result,
-                    Ok(Err(EngineError::Unsupported(_))) => return Ok(()),
+                    // No discovery of its own: the host's skills, the machine's commands.
+                    Ok(Err(EngineError::Unsupported(_))) => {
+                        goat2_engine_api::WorkspaceProbeResult {
+                            slash_commands: None,
+                            slash_commands_pending: false,
+                            skills: None,
+                            checked_at: crate::util::now_rfc3339(),
+                        }
+                    }
                     Ok(Err(_)) | Err(_) => {
                         return Err(ProviderRefusal::Internal(
                             "Provider workspace discovery failed.".into(),
@@ -752,7 +761,9 @@ impl Providers {
                     .iter()
                     .position(|item| item.snapshot.cwd == cwd)
                     .map(|index| inventories.remove(index));
-                inventories.push(merge_workspace(cwd, result, previous, &machine));
+                let mut inventory = merge_workspace(cwd, result, previous, &machine);
+                inventory.host_skills = cwd_skills;
+                inventories.push(inventory);
                 if inventories.len() > 16 {
                     inventories.remove(0);
                 }
@@ -860,6 +871,10 @@ impl Providers {
                         ),
                     }
                 };
+                let machine_skills = match target {
+                    Some(_) => host_skills(host, &i.driver, None).await,
+                    None => Vec::new(),
+                };
                 // A turned-off registry instance keeps no sign-in (v1 driverSnapshots.ts:71-78).
                 let turned_off = !i.enabled && i.driver == ACP_REGISTRY;
                 // The result is written and published as soon as it is in; sign-in methods
@@ -880,6 +895,7 @@ impl Providers {
                         || (marker && row_gen < generation);
                     if applied {
                         state.probes.insert(id.clone(), probe);
+                        state.host_skills.insert(id.clone(), machine_skills);
                         state.row_gens.insert(id.clone(), generation);
                         if turned_off {
                             self.forget_registry_sign_in(&mut state, i);
@@ -2086,6 +2102,12 @@ impl Providers {
                 continue;
             };
             let mut probe = probe.clone();
+            let own_skills = probe.skills.take();
+            let machine_skills = state.host_skills.get(&instance.instance_id);
+            probe.skills = merge_provider_skills(
+                machine_skills.cloned().unwrap_or_default(),
+                own_skills.clone(),
+            );
             // v1 applyAcpRegistryUrlAuthAction (driverSnapshots.ts:108-120): a registry agent's
             // sign-in waiting for consent is the row's action.
             if let Some(registry) = self
@@ -2129,9 +2151,14 @@ impl Providers {
                                     snapshot.slash_commands =
                                         probe.slash_commands.clone().unwrap_or_default();
                                 }
-                                if inventory.skills_inherited {
-                                    snapshot.skills = probe.skills.clone().unwrap_or_default();
-                                }
+                                let own = if inventory.skills_inherited {
+                                    own_skills.clone()
+                                } else {
+                                    Some(snapshot.skills)
+                                };
+                                snapshot.skills =
+                                    merge_provider_skills(inventory.host_skills.clone(), own)
+                                        .unwrap_or_default();
                                 snapshot
                             })
                             .collect()
@@ -2286,6 +2313,32 @@ fn unknown_auth() -> ServerProviderAuth {
         .expect("an auth with only a status decodes")
 }
 
+/// The skills a thread on `driver` can name with `$` in `cwd` (goat2-host-skills provider.rs).
+async fn host_skills(
+    host: &Host,
+    driver: &str,
+    cwd: Option<&str>,
+) -> Vec<goat2_contracts::ServerProviderSkill> {
+    let (skills, settings) = (host.inner.skills.clone(), host.inner.settings.get());
+    let home = host.inner.opts.skills_home_dir.clone();
+    let (driver, cwd) = (driver.to_owned(), cwd.map(PathBuf::from));
+    tokio::task::spawn_blocking(move || {
+        list_for_provider(
+            &skills,
+            &settings.disabled_global_skills,
+            &settings.disabled_built_in_skills,
+            home.as_deref(),
+            cwd.as_deref(),
+            &driver,
+        )
+    })
+    .await
+    .unwrap_or_else(|error| {
+        tracing::warn!(%error, "provider skill listing stopped");
+        Vec::new()
+    })
+}
+
 /// The instances file, readable by this user only (it can hold paths).
 impl Providers {
     /// The in-memory half of a settings write, after both files are saved. The writer read
@@ -2329,53 +2382,6 @@ fn invalidate_probes(state: &mut State, instance_id: &str) {
     forget_usage(state, instance_id);
 }
 
-fn merge_workspace(
-    cwd: String,
-    result: goat2_engine_api::WorkspaceProbeResult,
-    previous: Option<WorkspaceInventory>,
-    machine: &ProviderProbeResult,
-) -> WorkspaceInventory {
-    let fallback_commands = || {
-        previous
-            .as_ref()
-            .map(|p| (p.snapshot.slash_commands.clone(), p.commands_inherited))
-            .unwrap_or_else(|| (machine.slash_commands.clone().unwrap_or_default(), true))
-    };
-    let (slash_commands, commands_inherited) = if result.slash_commands_pending {
-        previous
-            .as_ref()
-            .map(|p| (p.snapshot.slash_commands.clone(), p.commands_inherited))
-            .or_else(|| result.slash_commands.map(|commands| (commands, false)))
-            .unwrap_or_else(fallback_commands)
-    } else {
-        result
-            .slash_commands
-            .map(|commands| (commands, false))
-            .unwrap_or_else(fallback_commands)
-    };
-    let (skills, skills_inherited) =
-        result
-            .skills
-            .map(|skills| (skills, false))
-            .unwrap_or_else(|| {
-                previous
-                    .as_ref()
-                    .map(|p| (p.snapshot.skills.clone(), p.skills_inherited))
-                    .unwrap_or_else(|| (machine.skills.clone().unwrap_or_default(), true))
-            });
-    WorkspaceInventory {
-        snapshot: goat2_contracts::ServerProviderWorkspaceSnapshot {
-            cwd,
-            checked_at: result.checked_at,
-            slash_commands,
-            skills,
-            slash_commands_pending: result.slash_commands_pending.then_some(true),
-        },
-        commands_inherited,
-        skills_inherited,
-    }
-}
-
 #[cfg(test)]
 mod workspace_inventory_tests {
     use super::*;
@@ -2413,40 +2419,6 @@ mod workspace_inventory_tests {
             skills,
             checked_at: "2026-12-02T00:00:00Z".into(),
         }
-    }
-    #[test]
-    fn pending_keeps_previous_commands_while_skills_replace_and_empty_clears() {
-        let mut machine = status_only(ServerProviderState::Ready, "");
-        machine.slash_commands = Some(vec![command("machine")]);
-        machine.skills = Some(vec![skill("machine")]);
-        let first = merge_workspace(
-            "/one".into(),
-            result(Some(vec![command("local")]), false, None),
-            None,
-            &machine,
-        );
-        assert!(!first.commands_inherited && first.skills_inherited);
-        let pending = merge_workspace(
-            "/one".into(),
-            result(
-                Some(vec![command("partial")]),
-                true,
-                Some(vec![skill("local")]),
-            ),
-            Some(first),
-            &machine,
-        );
-        assert_eq!(pending.snapshot.slash_commands, vec![command("local")]);
-        assert_eq!(pending.snapshot.skills, vec![skill("local")]);
-        assert!(!pending.skills_inherited);
-        let cleared = merge_workspace(
-            "/one".into(),
-            result(Some(vec![]), false, None),
-            Some(pending),
-            &machine,
-        );
-        assert!(cleared.snapshot.slash_commands.is_empty());
-        assert_eq!(cleared.snapshot.skills, vec![skill("local")]);
     }
 
     struct WorkspaceFactory {
@@ -2510,7 +2482,8 @@ mod workspace_inventory_tests {
         use std::sync::atomic::AtomicUsize;
         let dir = crate::server::test_support::private_tempdir();
         let path = dir.path().to_path_buf();
-        let opts = crate::core::HostOptions::new(path.clone(), 1, "test".into(), "/tmp".into());
+        let mut opts = crate::core::HostOptions::new(path.clone(), 1, "test".into(), "/tmp".into());
+        opts.skills_home_dir = Some(path.join("no-home")); // only the driver's own skills
         let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
         let stall = crate::stall::StallRecorder::open(&path).unwrap();
         let factory = Arc::new(WorkspaceFactory {

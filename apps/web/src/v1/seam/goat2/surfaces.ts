@@ -260,6 +260,7 @@ export const AboutSettingsScreen: typeof Api.AboutSettingsScreen = lazy(() => im
 export const V1FleetScreen: typeof Api.V1FleetScreen = FleetScreen;
 export const V1FleetSidebar: typeof Api.V1FleetSidebar = FleetSidebar;
 export const V1UsageScreen: typeof Api.V1UsageScreen = lazy(() => import("./usage/V1UsageScreen.tsx").then((m) => ({ default: m.V1UsageScreen })));
+export const V1PullRequestsScreen: typeof Api.V1PullRequestsScreen = lazy(() => import("./forge/V1PullRequestsScreen.tsx").then((m) => ({ default: m.V1PullRequestsScreen })));
 export const V1QRCodeSvg: typeof Api.V1QRCodeSvg = QRCodeSvg;
 
 // The host's entries are validated where they enter v1 (toServerProvider decodes with v1's ServerProvider schema),

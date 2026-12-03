@@ -73,6 +73,15 @@ goat2-host-cua.workspace = true
 goat2-host-projects.workspace = true
 goat2-host-forge.workspace = true
 goat2-host-terminal.workspace = true
+goat2-host-device.workspace = true
+goat2-host-service.workspace = true
+goat2-host-mesh.workspace = true
+goat2-host-mcp-catalog.workspace = true
+goat2-host-ports.workspace = true
+goat2-host-core.workspace = true
+goat2-host-ws.workspace = true
+goat2-host-mcp.workspace = true
+goat2-host-cli.workspace = true
 # Client side of the remote card links (R-D S10; owner 2026-11-30, docs/structure/40_deps); default features: no TLS.
 tokio-tungstenite.workspace = true
 serde.workspace = true
@@ -126,10 +135,25 @@ goat2-host-worktree = { workspace = true, features = ["test-support"] }
 goat2-host-diagnostics = { workspace = true, features = ["test-support"] }
 # Checkpoint test hooks used by core's restore test, and the long test baseline budget (PART_HOT section 6).
 goat2-host-checkpoint = { workspace = true, features = ["test-support"] }
+# Computer-use audit log test helpers armed by the facade's desk tests (PART_HOT section 6).
+goat2-host-cua = { workspace = true, features = ["test-support"] }
 # The tab relay test switch and fake desktop used by core's screen tests (PART_HOT section 6).
 goat2-host-screen = { workspace = true, features = ["test-support"] }
 # Memory watcher test hooks called by the facade's memory service tests (PART_HOT section 6).
 goat2-host-memory = { workspace = true, features = ["test-support"] }
+goat2-host-assets = { workspace = true, features = ["test-support"] }
+# PART_HOT Wave 2 crates (W2-0): test-support on from the start so lanes never edit this file.
+goat2-host-device = { workspace = true, features = ["test-support"] }
+goat2-host-service = { workspace = true, features = ["test-support"] }
+goat2-host-mesh = { workspace = true, features = ["test-support"] }
+goat2-host-mcp-catalog = { workspace = true, features = ["test-support"] }
+goat2-host-ports = { workspace = true, features = ["test-support"] }
+goat2-host-core = { workspace = true, features = ["test-support"] }
+goat2-host-ws = { workspace = true, features = ["test-support"] }
+goat2-host-mcp = { workspace = true, features = ["test-support"] }
+goat2-host-cli = { workspace = true, features = ["test-support"] }
+# The fake herdr-core and the TUI launcher hook used by the facade's terminal, ws, core and worktree tests.
+goat2-host-terminal = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 jsonschema.workspace = true
 tempfile.workspace = true

@@ -745,7 +745,7 @@ HC_VERSION="0.1.22"
 HC_URL="https://releases.herdr.dev/core/$HC_VERSION/herdr-core-macos-aarch64.tar.gz"
 HC_SHA256="90798daadefa8d126b90ef0bcdbe9c7dda9c6cfbf011a247065ab5da348f350e"
 echo "==> herdr-core hc $HC_VERSION"
-HC_PINNED="$(sed -n 's/^pub const HC_PINNED_VERSION: &str = "\(.*\)";$/\1/p' crates/goat2-host/src/terminal/mod.rs)"
+HC_PINNED="$(sed -n 's/^pub const HC_PINNED_VERSION: &str = "\(.*\)";$/\1/p' crates/goat2-host-terminal/src/terminal/mod.rs)"
 [[ "$HC_PINNED" == "$HC_VERSION" ]] \
   || { echo "goat2-host pins hc '$HC_PINNED', this script bundles $HC_VERSION: not building" >&2; exit 1; }
 [[ "$(uname -m)" == "arm64" ]] || { echo "the bundled hc is macos-aarch64; this Mac is $(uname -m)" >&2; exit 1; }
@@ -770,7 +770,7 @@ tar -xzf "$HC_TARBALL" -C "$HC_STAGE" herdr-core LICENSE THIRD-PARTY-NOTICES
 # a packaged goat2-host runs computer use only through that helper and never an inherited GOAT2_CUA_DRIVER. MIT: LICENSE and THIRD_PARTY_NOTICES.md ship in the helper (Resources/notices). Cached
 # in fetch-cua-driver.sh's own folder (~/.cache/goat2/cua-driver/<version>/<platform>); it re-checks a cached
 # copy every build.
-CUA_DRIVER_VERSION="$(sed -n 's/^pub const DRIVER_VERSION: \&str = "\(.*\)";$/\1/p' crates/goat2-host/src/cua/pin.rs)"
+CUA_DRIVER_VERSION="$(sed -n 's/^pub const DRIVER_VERSION: \&str = "\(.*\)";$/\1/p' crates/goat2-host-cua/src/cua/pin.rs)"
 echo "==> goat-cu cua-driver $CUA_DRIVER_VERSION"
 CUA_DRIVER_BIN="$("$REPO/scripts/fetch-cua-driver.sh")" \
   || { echo "the pinned cua-driver could not be fetched and proved: not building $APP_NAME" >&2; exit 1; }

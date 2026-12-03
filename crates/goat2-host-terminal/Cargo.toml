@@ -1,7 +1,7 @@
 [package]
 name = "goat2-host-terminal"
 version = "0.0.0"
-description = "GOAT 2 host: terminal. Planned (PART_HOT Wave 1c); empty until its lane moves the code."
+description = "GOAT 2 host: terminals (herdr-core client, terminal service, replay buffers, TUI launch relay), moved out of goat2-host (PART_HOT Wave 1c)."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -13,3 +13,25 @@ workspace = true
 # Layer check (docs/structure/41_host_crates.md, scripts/check-layers.py).
 [package.metadata.goat2]
 layer = 3
+
+[features]
+# The fake herdr-core (`terminal::fake_core`) and `TerminalService::set_launcher`, used by goat2-host's
+# terminal, ws, core and worktree tests; turned on only from goat2-host's dev-dependencies.
+test-support = ["dep:tempfile"]
+
+[dependencies]
+goat2-engine-api.workspace = true
+goat2-host-engines.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+toml.workspace = true
+uuid.workspace = true
+tempfile = { workspace = true, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -103,7 +103,7 @@ describe("Timeline UX closures", () => {
     expect(disconnected._tag).toBe("Failure");
   });
 
-  it("MarkdownFileLink opens files in right panel on click and stays code when inert", () => {
+  it("MarkdownFileLink opens files in right panel on click and stays a plain link-style chip when inert", () => {
     const onOpenInPanel = vi.fn();
     const host = render(
       createElement(MarkdownFileLink, {
@@ -122,7 +122,9 @@ describe("Timeline UX closures", () => {
     cleanup?.();
     const inertHost = render(createElement(MarkdownFileLink, { label: "README.md" }));
     expect(inertHost.querySelector("button")).toBeNull();
-    expect(inertHost.querySelector("code")?.textContent).toBe("README.md");
+    // Drawn as v1's file link (MarkdownFileLink.tsx:345-393 @ GOAT 1 HEAD): a ContextChip, not an inline code pill.
+    expect(inertHost.querySelector("code")).toBeNull();
+    expect(inertHost.querySelector('[data-context-chip-appearance="link"]')?.textContent).toBe("README.md");
   });
 
   it("MarkdownThreadLink resolves card title and navigates to linked thread", () => {

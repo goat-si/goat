@@ -12,6 +12,7 @@
 pub mod builtin;
 pub mod frontmatter;
 pub mod plugins;
+pub mod provider;
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -145,6 +146,17 @@ impl GlobalSkills {
     ///
     /// Missing or unreadable roots and skill folders are skipped cleanly; never fails.
     pub fn list_unified(&self, opts: &SkillListOptions<'_>) -> GlobalSkillsInventory {
+        self.list_unified_for(opts, None)
+    }
+
+    /// [GlobalSkills::list_unified] with the roots in a thread's order for its harness
+    /// `active_source` (that harness ahead of `.agents` and the other harnesses), so the entry a
+    /// physical or byte-identical duplicate keeps is the one the send path resolves.
+    pub(crate) fn list_unified_for(
+        &self,
+        opts: &SkillListOptions<'_>,
+        active_source: Option<SkillSource>,
+    ) -> GlobalSkillsInventory {
         let disabled_global: HashSet<&str> = opts
             .disabled_global_skills
             .iter()
@@ -160,7 +172,7 @@ impl GlobalSkills {
             &self.root,
             opts.cwd,
             opts.home_dir,
-            None,
+            active_source,
             true,
         );
 

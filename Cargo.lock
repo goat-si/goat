@@ -1271,24 +1271,33 @@ dependencies = [
  "goat2-host-assets",
  "goat2-host-channels",
  "goat2-host-checkpoint",
+ "goat2-host-cli",
+ "goat2-host-core",
  "goat2-host-cua",
+ "goat2-host-device",
  "goat2-host-diagnostics",
  "goat2-host-engines",
  "goat2-host-forge",
  "goat2-host-gateway",
  "goat2-host-kit",
+ "goat2-host-mcp",
+ "goat2-host-mcp-catalog",
  "goat2-host-memory",
+ "goat2-host-mesh",
  "goat2-host-peer",
+ "goat2-host-ports",
  "goat2-host-projects",
  "goat2-host-screen",
  "goat2-host-search",
  "goat2-host-secrets",
+ "goat2-host-service",
  "goat2-host-skills",
  "goat2-host-speech",
  "goat2-host-store",
  "goat2-host-terminal",
  "goat2-host-testkit",
  "goat2-host-worktree",
+ "goat2-host-ws",
  "goat2-memory",
  "goat2-mesh",
  "goat2-sandbox",
@@ -1338,6 +1347,34 @@ dependencies = [
 [[package]]
 name = "goat2-host-assets"
 version = "0.0.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "flate2",
+ "futures-util",
+ "goat2-contracts",
+ "goat2-engine-api",
+ "goat2-host-api",
+ "goat2-host-kit",
+ "goat2-host-store",
+ "ignore",
+ "libc",
+ "notify",
+ "rand 0.9.5",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+ "zip",
+]
 
 [[package]]
 name = "goat2-host-channels"
@@ -1382,7 +1419,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "goat2-host-cli"
+version = "0.0.0"
+
+[[package]]
+name = "goat2-host-core"
+version = "0.0.0"
+
+[[package]]
 name = "goat2-host-cua"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "cua-driver-contract",
+ "futures-util",
+ "goat2-contracts",
+ "goat2-host-api",
+ "goat2-host-kit",
+ "goat2-host-screen",
+ "libc",
+ "regex",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "goat2-host-device"
 version = "0.0.0"
 
 [[package]]
@@ -1430,6 +1501,26 @@ dependencies = [
 [[package]]
 name = "goat2-host-forge"
 version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "futures-util",
+ "goat2-contracts",
+ "goat2-host-secrets",
+ "goat2-host-worktree",
+ "hmac",
+ "libc",
+ "rand 0.9.5",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+]
 
 [[package]]
 name = "goat2-host-gateway"
@@ -1482,6 +1573,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "goat2-host-mcp"
+version = "0.0.0"
+
+[[package]]
+name = "goat2-host-mcp-catalog"
+version = "0.0.0"
+
+[[package]]
 name = "goat2-host-memory"
 version = "0.0.0"
 dependencies = [
@@ -1510,6 +1609,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "goat2-host-mesh"
+version = "0.0.0"
+
+[[package]]
 name = "goat2-host-peer"
 version = "0.0.0"
 dependencies = [
@@ -1524,8 +1627,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "goat2-host-ports"
+version = "0.0.0"
+
+[[package]]
 name = "goat2-host-projects"
 version = "0.0.0"
+dependencies = [
+ "chrono",
+ "goat2-contracts",
+ "goat2-host-assets",
+ "goat2-host-testkit",
+ "goat2-host-worktree",
+ "goat2-secret-redaction",
+ "libc",
+ "rand 0.9.5",
+ "regex",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "unicode-normalization",
+ "unicode-segmentation",
+ "url",
+ "uuid",
+]
 
 [[package]]
 name = "goat2-host-screen"
@@ -1557,6 +1685,25 @@ dependencies = [
 [[package]]
 name = "goat2-host-search"
 version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "futures-util",
+ "goat2-contracts",
+ "goat2-host-engines",
+ "goat2-host-store",
+ "goat2-thread-store",
+ "libc",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "unicode-general-category",
+ "unicode-normalization",
+]
 
 [[package]]
 name = "goat2-host-secrets"
@@ -1585,6 +1732,10 @@ dependencies = [
  "url",
  "uuid",
 ]
+
+[[package]]
+name = "goat2-host-service"
+version = "0.0.0"
 
 [[package]]
 name = "goat2-host-skills"
@@ -1635,6 +1786,18 @@ dependencies = [
 [[package]]
 name = "goat2-host-terminal"
 version = "0.0.0"
+dependencies = [
+ "goat2-engine-api",
+ "goat2-host-engines",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "uuid",
+]
 
 [[package]]
 name = "goat2-host-testkit"
@@ -1663,6 +1826,10 @@ dependencies = [
  "tracing",
  "uuid",
 ]
+
+[[package]]
+name = "goat2-host-ws"
+version = "0.0.0"
 
 [[package]]
 name = "goat2-memory"

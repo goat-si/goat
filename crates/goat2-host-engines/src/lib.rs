@@ -7,11 +7,12 @@
 
 pub mod engine;
 
-/// The parts of the host's `providers` module that need no `Host`: instance settings and the
-/// usage ledger.
+/// The parts of the host's `providers` module that need no `Host`: instance settings, the
+/// usage ledger and the per-cwd workspace inventories.
 pub mod providers {
     pub mod settings;
     pub mod usage_ledger;
+    pub mod workspace;
 }
 
 // Moved out of goat2-host: the old in-crate path `crate::util::...` keeps resolving.

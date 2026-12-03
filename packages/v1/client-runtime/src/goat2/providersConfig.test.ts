@@ -475,3 +475,89 @@ it("preserves provider slashCommands, skills, workspaceSnapshots, showInteractio
     }),
   ]);
 });
+
+it("keeps each later providers frame's skills on the phone projection, for every provider", async () => {
+  // The host sends full lists in every frame; its catalogDigest is no on-demand marker.
+  const skill = (name: string, scope: string) => ({
+    name,
+    path: `/home/me/.${scope}/skills/${name}`,
+    scope,
+    enabled: true,
+  });
+  const probing = (instanceId: string, driver: string) =>
+    makeProviderEntry(instanceId, driver, { catalogDigest: `${instanceId}-empty` });
+  const listed = (instanceId: string, driver: string, own: string, scope: string) => {
+    const entry = makeProviderEntry(instanceId, driver, { catalogDigest: `${instanceId}-listed` });
+    return {
+      ...entry,
+      probe: {
+        ...entry.probe,
+        skills: [skill("goat:team-notes", "goat"), skill(own, scope), skill("common", "agents")],
+      },
+    };
+  };
+  let providerSubId = "";
+  const host = makeHostDouble({
+    onSend(frame, { push }) {
+      if (frame.type === "subscribe_providers") {
+        providerSubId = frame.subId;
+        push({
+          type: "providers",
+          subId: frame.subId,
+          providers: [probing("codex", "codex"), probing("claudeAgent", "claudeAgent")],
+        });
+      }
+    },
+  });
+
+  const events = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, {
+          recordIdentity: false,
+        });
+        yield* session.ready;
+        const collected: ServerConfigStreamEvent[] = [];
+        const sawInitial = yield* Deferred.make<void>();
+        const fiber = yield* Effect.forkChild(
+          session.subscribeServerConfig().pipe(
+            Stream.take(3),
+            Stream.runForEach((event) =>
+              Effect.sync(() => {
+                collected.push(event);
+              }).pipe(
+                Effect.andThen(
+                  Effect.suspend(() =>
+                    collected.length === 2 ? Deferred.succeed(sawInitial, undefined) : Effect.void,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        yield* Deferred.await(sawInitial);
+        host.push({
+          type: "providers",
+          subId: providerSubId,
+          providers: [
+            listed("codex", "codex", "cxc-loop", "codex"),
+            listed("claudeAgent", "claudeAgent", "claude-only", "claude"),
+          ],
+        });
+        yield* Fiber.join(fiber);
+        return collected;
+      }),
+    ),
+  );
+
+  let projection: Option.Option<ServerConfigProjection> = Option.none();
+  for (const event of events) {
+    projection = applyServerConfigProjection(projection, event);
+  }
+  const providers = Option.getOrThrow(projection).config.providers;
+  const skillNames = (instanceId: string) =>
+    providers.find((provider) => provider.instanceId === instanceId)?.skills.map((s) => s.name);
+  expect(skillNames("codex")).toEqual(["goat:team-notes", "cxc-loop", "common"]);
+  expect(skillNames("claudeAgent")).toEqual(["goat:team-notes", "claude-only", "common"]);
+});
+

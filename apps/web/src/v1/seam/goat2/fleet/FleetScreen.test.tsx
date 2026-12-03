@@ -3,7 +3,12 @@ import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FleetSnapshot, HostSample } from "@goat2/contracts-rs";
+import { ProviderDriverKind } from "@goat/contracts";
 import { setWebLocaleForTest } from "../../../../i18n/index.ts";
+import { ProvidersProvider } from "../../../../providers/context.tsx";
+import type { HostProviderPort } from "../../../../providers/hostProviderPort.ts";
+import type { ServerProviderEntry } from "../../../../providers/wire.ts";
+import { providerClients } from "../../../components/settings/providerDriverMeta";
 import { V1I18n } from "../i18n.tsx";
 import { FleetScreen, FleetSidebar } from "./FleetScreen.tsx";
 import { installGraphJsdomShims, keyDownEvent } from "./fleetTestShims.ts";
@@ -906,5 +911,65 @@ describe("Fleet fluid wide-screen layout, summary strip, overflow actions, filte
       act(() => root.unmount());
       container.remove();
     });
+  });
+});
+
+describe("Fleet graph provider nodes (owner report 2026-12-04: codex drawn as '?')", () => {
+  // v1 buildFleet (packages/client-runtime/src/state/fleet.ts:617-690) draws one node per provider instance with counted
+  // threads, its logo from the instance's driver; a ready provider without work gets no node.
+  const providers = [
+    { instanceId: "codex", driver: "codex", displayName: "Codex", enabled: true, capabilities: {}, probe: { status: "ready" } },
+    { instanceId: "antigravity", driver: "antigravity", displayName: "Antigravity", enabled: true, capabilities: {}, probe: { status: "ready" } },
+  ] as unknown as ServerProviderEntry[];
+  const port = {
+    subscribe: (cb: (list: ServerProviderEntry[]) => void) => {
+      cb(providers);
+      return () => {};
+    },
+    onRefused: () => () => {},
+    watchState: () => () => {},
+  } as unknown as HostProviderPort;
+  const working: FleetSnapshot = {
+    machines: [
+      {
+        status: { machine: { nodeId: "dev-1", name: "Mac Studio" }, state: "online", version: "1" },
+        sample,
+        work: { running: 1, attention: 0, agents: [{ instanceId: "codex", running: 1, attention: 0 }] },
+      },
+    ],
+  };
+
+  it("draws the Codex logo for a running codex thread and no node for an idle ready Antigravity", () => {
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    const shims = installGraphJsdomShims();
+    cleanupShims = shims.restore;
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <ProvidersProvider port={port}>
+          <V1I18n>
+            <FleetScreen snapshot={working} unavailable={null} live tab="table" onTab={vi.fn()}
+              selectedMachineId={null} onSelectMachine={vi.fn()} onOpenSettings={vi.fn()} />
+          </V1I18n>
+        </ProvidersProvider>,
+      );
+    });
+    act(() => shims.flushResize());
+    activeUnmounts.push(() => {
+      act(() => root.unmount());
+      container.remove();
+    });
+
+    const agentNodes = [...container.querySelectorAll("svg g > title")]
+      .filter((title) => title.textContent?.includes(" · ") && !title.textContent.startsWith("Mac Studio"))
+      .map((title) => title.parentElement!);
+    expect(agentNodes.map((node) => node.querySelector("title")?.textContent?.split(" · ")[0])).toEqual(["Codex"]);
+    const codex = agentNodes[0]!;
+    const glyph = codex.querySelector(":scope > svg");
+    const codexIcon = providerClients.get(ProviderDriverKind.make("codex"))?.icon;
+    expect(glyph?.getAttribute("viewBox")).toBe(codexIcon ? codexIcon.viewBox : "100 100 411 411");
+    expect([...codex.querySelectorAll(":scope > text")].map((t) => t.textContent)).not.toContain("?");
   });
 });

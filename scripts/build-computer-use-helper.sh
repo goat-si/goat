@@ -99,7 +99,7 @@ fi
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="$REPO/apps/desktop/native/computer-use-helper"
-VERSION="$(sed -n 's/^pub const DRIVER_VERSION: \&str = "\(.*\)";$/\1/p' "$REPO/crates/goat2-host/src/cua/pin.rs")"
+VERSION="$(sed -n 's/^pub const DRIVER_VERSION: \&str = "\(.*\)";$/\1/p' "$REPO/crates/goat2-host-cua/src/cua/pin.rs")"
 DRIVER_BIN="$("$REPO/scripts/fetch-cua-driver.sh")" \
   || { echo "build-computer-use-helper: the pinned cua-driver could not be fetched and proved" >&2; exit 1; }
 DRIVER_DIR="$(dirname "$DRIVER_BIN")"

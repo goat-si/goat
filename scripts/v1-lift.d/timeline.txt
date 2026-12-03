@@ -103,7 +103,7 @@ adapted:apps/web/src/components/chat/ComposerPendingUserInputPanel.tsx 8808e1b7b
 apps/web/src/components/chat/ComposerPrimaryActions.tsx
 apps/web/src/composerPlaceholder.ts
 apps/web/src/components/chat/ComposerBanner.tsx
-apps/web/src/components/chat/ComposerBannerStack.tsx
+adapted:apps/web/src/components/chat/ComposerBannerStack.tsx 2acb6e649e08d30036280c20dd143474024beef1c68e30c4ed7d7c3bea3e4ec5  # GOAT 2 (W2): deduplicate narrow-width (i) overflow popover to a single trigger displaying title + description
 apps/web/src/components/chat/backgroundThread.ts
 apps/web/src/components/ui/checkbox.tsx
 apps/web/src/pendingUserInput.ts

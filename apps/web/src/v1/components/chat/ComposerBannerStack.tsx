@@ -321,6 +321,107 @@ export function NoticeText({
   );
 }
 
+function isElementOverflowing(
+  element: HTMLElement,
+  range: Range,
+  recoveredWidth: number,
+): boolean {
+  if (getComputedStyle(element).position === "absolute") return true;
+  return [element, ...element.querySelectorAll("*")].some((node) => {
+    // A range spans laid-out content only; scrollWidth also counts positioned layers
+    // such as a link's touch hit area, which overflow without cutting any text.
+    // The two rects can disagree by float rounding (~0.00001px on phones); real
+    // overflow is at least one layout unit, 1/64 of a device pixel.
+    range.selectNodeContents(node);
+    return (
+      range.getBoundingClientRect().width >
+      node.getBoundingClientRect().width + recoveredWidth + SUBPIXEL_ROUNDING
+    );
+  });
+}
+
+function NoticeContent({
+  title,
+  description,
+}: {
+  readonly title: ReactNode;
+  readonly description?: ReactNode;
+}) {
+  const titleRef = useRef<HTMLSpanElement>(null);
+  const descriptionRef = useRef<HTMLSpanElement>(null);
+  const detailsRef = useRef<HTMLButtonElement>(null);
+  const [showDetails, setShowDetails] = useState(false);
+
+  useLayoutEffect(() => {
+    const titleEl = titleRef.current;
+    const descEl = descriptionRef.current;
+    const targets = [titleEl, descEl].filter((el): el is HTMLSpanElement => el !== null);
+    if (targets.length === 0) return;
+    const range = document.createRange();
+    const measure = () => {
+      // Ignore the space taken by the single details button itself so it cannot
+      // sustain its own overflow after the text would otherwise fit.
+      const recoveredWidth = detailsRef.current ? detailsRef.current.offsetWidth + 4 : 0;
+      setShowDetails(targets.some((el) => isElementOverflowing(el, range, recoveredWidth)));
+    };
+    measure();
+    const stopObserving = observeResize(targets, measure);
+    const mutations = new MutationObserver(measure);
+    for (const target of targets) {
+      mutations.observe(target, { childList: true, subtree: true, characterData: true });
+    }
+    return () => {
+      stopObserving();
+      mutations.disconnect();
+    };
+  }, [Boolean(description)]);
+
+  return (
+    <span className="contents">
+      <span ref={titleRef} className="min-w-0 truncate font-medium leading-7 sm:leading-6">
+        {title}
+      </span>
+      {description ? (
+        <span
+          ref={descriptionRef}
+          className="w-0 min-w-0 grow truncate text-muted-foreground @max-[400px]:sr-only"
+        >
+          {description}
+        </span>
+      ) : null}
+      {showDetails ? (
+        <Popover>
+          <PopoverTrigger
+            openOnHover
+            render={
+              <Button
+                ref={detailsRef}
+                size="icon-xs"
+                variant="ghost-muted"
+                aria-label={description ? "Show notice details" : "Show title details"}
+                className="flex-none self-center"
+              />
+            }
+          >
+            <InfoIcon />
+          </PopoverTrigger>
+          <PopoverPopup
+            aria-label="Notice details"
+            tooltipStyle
+            side="top"
+            className="max-w-[min(30rem,calc(100vw-2rem))] whitespace-normal wrap-anywhere [--inline-button-text-align:start] [--inline-button-white-space:normal] [&_[data-slot=inline-button]]:max-w-full"
+          >
+            <ComposerBanner.Scroll className="max-h-[min(var(--available-height),24rem,40dvh)]">
+              <div className="font-medium">{title}</div>
+              {description ? <div className="mt-0.5 text-muted-foreground">{description}</div> : null}
+            </ComposerBanner.Scroll>
+          </PopoverPopup>
+        </Popover>
+      ) : null}
+    </span>
+  );
+}
+
 function ComposerBannerStackAlert({
   item,
   attached,
@@ -355,20 +456,7 @@ function ComposerBannerStackAlert({
           {item.icon}
         </ComposerBanner.Icon>
         <ComposerBanner.Content className="whitespace-nowrap">
-          <NoticeText
-            detailsLabel="Show title details"
-            className="min-w-0 truncate font-medium leading-7 sm:leading-6"
-          >
-            {item.title}
-          </NoticeText>
-          {item.description ? (
-            <NoticeText
-              detailsLabel="Show notice details"
-              className="w-0 min-w-0 grow truncate text-muted-foreground @max-[400px]:sr-only"
-            >
-              {item.description}
-            </NoticeText>
-          ) : null}
+          <NoticeContent title={item.title} description={item.description} />
         </ComposerBanner.Content>
         {item.actions || item.onDismiss ? (
           <ComposerBanner.Actions>

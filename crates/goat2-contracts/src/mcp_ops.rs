@@ -160,14 +160,25 @@ impl<'de> Deserialize<'de> for ThreadStartMcpTarget {
         struct Raw {
             #[serde(default)]
             provider_instance_id: Option<String>,
+            /// Read as an alias of providerInstanceId (the thread.launch modelSelection
+            /// spelling); both at once must name the same instance.
+            #[serde(default)]
+            instance_id: Option<String>,
             #[serde(default)]
             model: Option<String>,
             #[serde(default)]
             options: Option<ThreadStartMcpOptions>,
         }
         let r = Raw::deserialize(d).map_err(|_| de::Error::custom("invalid thread start input"))?;
+        let provider_instance_id = match (r.provider_instance_id, r.instance_id) {
+            (Some(a), Some(b)) if a != b => {
+                return Err(de::Error::custom("invalid thread start input"));
+            }
+            (Some(a), _) => Some(a),
+            (None, b) => b,
+        };
         Ok(Self {
-            provider_instance_id: r.provider_instance_id,
+            provider_instance_id,
             model: r.model,
             options: r.options,
         })

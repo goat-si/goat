@@ -86,11 +86,31 @@ export function isSelectableRuntimeItem(
   item: FleetRuntimeUpdateItem,
   progress?: RowProgressState,
 ): boolean {
-  return (
-    item.status !== "up_to_date" &&
-    item.status !== "error" &&
-    !isTerminalOrUnknownProgress(progress)
-  );
+  return isRuntimeUpdate(item) && !isTerminalOrUnknownProgress(progress);
+}
+
+// A runtime row is an update only when the host named the newer version; a row whose
+// latest version is unknown is shown but never counted or selected.
+function isRuntimeUpdate(item: FleetRuntimeUpdateItem): boolean {
+  return item.status === "update_available" && (item.targetVersion?.trim() ?? "").length > 0;
+}
+
+const VERSION_UNKNOWN_REASONS = new Set([
+  "latest_version_unknown",
+  "unable to determine latest release version",
+]);
+const INTERNAL_REASON_CODE = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/u;
+
+export type FleetRowNote =
+  | { readonly kind: "version_unknown" }
+  | { readonly kind: "error"; readonly message: string | null };
+
+/** What a row says under its name; `message: null` means an internal code with no wording. */
+export function describeFleetRowNote(error: string | null | undefined): FleetRowNote | null {
+  const raw = error?.trim() ?? "";
+  if (raw.length === 0) return null;
+  if (VERSION_UNKNOWN_REASONS.has(raw)) return { kind: "version_unknown" };
+  return { kind: "error", message: INTERNAL_REASON_CODE.test(raw) ? null : raw };
 }
 
 export function isOpenCodexRuntime(item: FleetRuntimeUpdateItem): boolean {
@@ -262,8 +282,7 @@ export function countFleetUpdateTabs(
   for (const item of check.runtimes) {
     const progress = rowProgress[item.id];
     if (
-      item.status !== "up_to_date" &&
-      item.status !== "error" &&
+      isRuntimeUpdate(item) &&
       progress?.status !== "succeeded" &&
       progress?.status !== "skipped"
     ) {

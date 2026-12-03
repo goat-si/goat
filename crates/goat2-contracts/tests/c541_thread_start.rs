@@ -72,6 +72,39 @@ fn target_refusal_and_schema_model_conflict() {
     assert!(validator.is_valid(&json!({"task":"x","model":"a","target":{"model":null}})));
 }
 
+/// target.instanceId (the thread.launch modelSelection spelling) is an alias of
+/// providerInstanceId; it is written back canonically, and two different values are refused.
+#[test]
+fn target_instance_id_alias_roundtrips_canonically() {
+    let alias: goat2_contracts::ThreadStartMcpTarget =
+        serde_json::from_value(json!({"instanceId":"codex","model":"gpt-6.1-terra"})).unwrap();
+    assert_eq!(alias.provider_instance_id.as_deref(), Some("codex"));
+    assert_eq!(
+        serde_json::to_value(&alias).unwrap(),
+        json!({"providerInstanceId":"codex","model":"gpt-6.1-terra"})
+    );
+    let same: goat2_contracts::ThreadStartMcpTarget =
+        serde_json::from_value(json!({"providerInstanceId":"codex","instanceId":"codex"})).unwrap();
+    assert_eq!(same.provider_instance_id.as_deref(), Some("codex"));
+    let err = serde_json::from_value::<goat2_contracts::ThreadStartMcpTarget>(
+        json!({"providerInstanceId":"codex","instanceId":"claudeAgent"}),
+    )
+    .unwrap_err();
+    assert_eq!(err.to_string(), "invalid thread start input");
+    assert!(
+        serde_json::from_value::<goat2_contracts::ThreadStartMcpTarget>(
+            json!({"providerInstanceId":" codex ","instanceId":"codex"}),
+        )
+        .is_err()
+    );
+    let input: ThreadStartMcpInput =
+        serde_json::from_value(json!({"task":"x","target":{"instanceId":"codex"}})).unwrap();
+    assert_eq!(
+        input.target.unwrap().provider_instance_id.as_deref(),
+        Some("codex")
+    );
+}
+
 #[test]
 fn review_continuation_fields_roundtrip() {
     let value =

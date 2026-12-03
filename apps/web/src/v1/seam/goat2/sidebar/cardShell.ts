@@ -72,6 +72,12 @@ export interface Goat2SidebarCard {
   readonly needsYou: { readonly kind: string; readonly summary: string } | null;
   readonly latestAnswerExcerpt: string;
   readonly archivedAt: string | null;
+  /** When the thread was created (host ThreadCard.createdAt, C5-34). */
+  readonly createdAt?: string | null | undefined;
+  /** When the person/input side last changed (host ThreadCard.latestUserMessageAt, C5-34). */
+  readonly latestUserMessageAt?: string | null | undefined;
+  /** Maximum time of user input or run start/finish (host ThreadCard.lastActivityAt). */
+  readonly lastActivityAt?: string | null | undefined;
   readonly updatedAt: string;
   /** When the active run started (lane C goat2 cfd4cba): v1's "Working 3m" counts from it; absent means unknown. */
   readonly activeRunStartedAt?: string | null | undefined;
@@ -88,6 +94,7 @@ export interface Goat2SidebarCard {
   readonly needsYouAt?: string | null | undefined;
   readonly openAsks?: number | null | undefined;
   readonly latestRunCompletedAt?: string | null | undefined;
+  readonly latestRunOutcome?: string | null | undefined;
   readonly autoSettleDisabledAt?: string | null | undefined;
   /** A title regeneration in progress (host ThreadCard, lane C C5-7). */
   readonly titleRegeneration?: { readonly requestId: string } | null | undefined;
@@ -208,10 +215,27 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
           runId: nonEmptyTrimmed(card.forkedFrom.runId) ?? `fork-seq:${card.forkedFrom.seq}`,
         }
       : null;
+  // Any non-local workspace with a worktreePath (managed or unmanaged, local or remote) is a worktree checkout.
+  // Explicitly local checkouts (`mode: "local"`) ignore stale worktreePath values.
   const worktreePath =
-    card.workspace?.mode === "worktree" || (card.workspace?.mode == null && card.workspace?.managed === true)
-      ? nonEmptyTrimmed(card.workspace.worktreePath)
+    card.workspace?.mode !== "local"
+      ? nonEmptyTrimmed(card.workspace?.worktreePath)
       : null;
+  // Preserve real createdAt / latestUserMessageAt from ThreadCard so GOAT 1's threadLastPromptAt sort
+  // holds stable positions while runs stream updatedAt (threadSort.ts:32-64). Older cards without either
+  // field fall back to lastActivityAt / updatedAt.
+  const explicitCreatedAt = nonEmptyTrimmed(card.createdAt);
+  const createdAt = explicitCreatedAt ?? nonEmptyTrimmed(card.lastActivityAt) ?? card.updatedAt;
+  const explicitPromptAt = nonEmptyTrimmed(card.latestUserMessageAt);
+  const latestUserMessageAt = explicitPromptAt ?? (explicitCreatedAt !== null ? null : card.updatedAt);
+  const completedAt = nonEmptyTrimmed(card.latestRunCompletedAt) ?? card.updatedAt;
+  const completedMs = Date.parse(completedAt);
+  const updatedMs = Date.parse(card.updatedAt);
+  const readVisitedAt =
+    Number.isFinite(completedMs) && Number.isFinite(updatedMs) && completedMs > updatedMs
+      ? completedAt
+      : card.updatedAt;
+  const unreadVisitedMs = (Number.isFinite(completedMs) ? completedMs : updatedMs) - 1;
   return {
     createdBy: isSubagent || launchedBy !== undefined ? "agent" : "user",
     creationSource: isSubagent || launchedBy !== undefined ? "mcp" : "web",
@@ -246,9 +270,9 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
     forkedFrom,
     activeProviderThreadId: null,
     latestRunId,
-    latestRunStartedAt: latestRunId === null ? null : (live ? card.activeRunStartedAt : undefined) ?? card.updatedAt,
+    latestRunStartedAt: latestRunId === null ? null : (live ? card.activeRunStartedAt : undefined) ?? createdAt,
     // A finished or failed run has completed (v1 ranks an unseen completion, failed included, in Priority).
-    ...(live || latestRunId === null ? {} : { latestRunCompletedAt: card.updatedAt }),
+    ...(live || latestRunId === null ? {} : { latestRunCompletedAt: completedAt }),
     activeRunId: live ? latestRunId : null,
     // v1's working duration counts from here (resolveThreadWorkingStartedAt): the run's own start, or none (plain
     // "Working") while the host has not said; never the card's last update, which restarted the count on every change.
@@ -257,11 +281,11 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
     status: runStatus ?? (answered ? "completed" : "idle"),
     pendingRuntimeRequest: request,
     latestVisibleMessage: null,
-    latestUserMessageAt: card.updatedAt,
+    latestUserMessageAt,
     hasActionableProposedPlan: false,
     itemCount: 0,
     visibleItemCount: 0,
-    createdAt: card.updatedAt,
+    createdAt,
     updatedAt: card.updatedAt,
     archivedAt: card.archivedAt,
     settledOverride: card.settledOverride === "settled" || card.settledOverride === "active" ? card.settledOverride : null,
@@ -273,7 +297,7 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
     pinnedAt: card.pinnedAt ?? null,
     pinOrderKey: card.pinOrderKey ?? null,
     // v1 shows a completion as unseen only against a visit before it (a never-visited thread is not unseen).
-    lastVisitedAt: card.unread ? new Date(Date.parse(card.updatedAt) - 1).toISOString() : card.updatedAt,
+    lastVisitedAt: card.unread ? new Date(unreadVisitedMs).toISOString() : readVisitedAt,
     ...(opens ? { opens } : {}),
     deletedAt: null,
   };

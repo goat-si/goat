@@ -174,7 +174,7 @@ No filler, placeholders, TODO-only changes, stubs presented as working, or fallb
 - Keep transcripts, personal data, credentials and pairing links out of repositories, fixtures, pull requests and logs.
 
 ## Briefing a lane
-A subagent or delegated task does not see your conversation. Its brief states the problem, the base branch, the class and its verification floor; the acceptance criteria and the commands that prove them; the research expected, with sources; which subagents it may use; and how far delivery goes and what counts as done. Check what it reports against the diff and a fresh run."#;
+A subagent or delegated task does not see your conversation. Its brief states the problem, the base branch, the class and its verification floor; the acceptance criteria and the commands that prove them; the research expected, with sources; which subagents it may use; and how far delivery goes and what counts as done. When it names a provider or model for the child, it writes the exact call shape, e.g. task.create with target:{providerInstanceId:"codex", model:"gpt-6.1-terra", options:[{id:"reasoningEffort", value:"xhigh"}]} (thread.launch takes modelSelection:{instanceId, model, options}). Check what it reports against the diff and a fresh run."#;
 
 /// GOAT Docs built-in skill (ported from v1 `goatDocs.ts`), tailored accurately to which paths
 /// this host actually lists so it never sends agents to unserved tools.

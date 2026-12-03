@@ -1,7 +1,7 @@
 [package]
 name = "goat2-host-cua"
 version = "0.0.0"
-description = "GOAT 2 host: cua (minus desk.rs). Planned (PART_HOT Wave 1c); empty until its lane moves the code."
+description = "GOAT 2 host: computer use (cua minus its desk and desktop_apps glue), moved out of goat2-host (PART_HOT Wave 1c)."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -13,3 +13,40 @@ workspace = true
 # Layer check (docs/structure/41_host_crates.md, scripts/check-layers.py).
 [package.metadata.goat2]
 layer = 3
+
+[features]
+# Test helpers (audit log fault hooks and small-limit opens, a recorded test lease) that goat2-host's
+# desk tests use; turned on only from goat2-host's dev-dependencies.
+test-support = []
+
+[dependencies]
+goat2-contracts.workspace = true
+goat2-host-api.workspace = true
+goat2-host-kit.workspace = true
+goat2-host-screen.workspace = true
+# goat-cu's cua-driver request/result records, pinned in the root Cargo.toml.
+cua-driver-contract.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+futures-util.workspace = true
+regex.workspace = true
+rmcp.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+# The v1 golden replay (desktop/golden_tests.rs) parses JS-written floats exactly; in goat2-host this came
+# from jsonschema's dev-dependency, so the moved test asks for it itself (test builds only).
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+tokio = { workspace = true, features = ["test-util"] }
+tempfile.workspace = true
+# Captures the audit log's tracing output in its tests.
+tracing-subscriber.workspace = true

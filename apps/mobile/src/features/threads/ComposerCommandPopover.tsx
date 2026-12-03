@@ -73,6 +73,16 @@ export type ComposerCommandItem = (
       readonly skill: ServerProviderSkill;
       readonly label: string;
       readonly description: string;
+      readonly harnessLabel?: string;
+    }
+  | {
+      readonly id: string;
+      readonly type: "skill-harness-group";
+      readonly harness: string;
+      readonly count: number;
+      readonly expanded: boolean;
+      readonly label: string;
+      readonly description: string;
     }
   | MobileMentionCategoryItem
   | ComposerCapabilityItem
@@ -141,6 +151,8 @@ function itemIcon(item: ComposerCommandItem): AppSymbolName | null {
       return "terminal";
     case "skill":
       return SKILL_SOURCE_SYMBOL_BY_KIND[resolveProviderSkillSourceKind(item.skill)];
+    case "skill-harness-group":
+      return item.expanded ? "chevron.down" : "chevron.right";
     case "category":
       switch (item.prefix) {
         case "@skill:":
@@ -240,14 +252,26 @@ const CommandRow = memo(function CommandRow(props: {
       : props.item.description;
   const skillSourceLabel =
     props.item.type === "skill"
-      ? SKILL_SOURCE_LABEL_BY_KIND[resolveProviderSkillSourceKind(props.item.skill)]
+      ? (props.item.harnessLabel ??
+        SKILL_SOURCE_LABEL_BY_KIND[resolveProviderSkillSourceKind(props.item.skill)])
       : null;
 
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityLabel={
+        props.item.type === "skill-harness-group"
+          ? `${props.item.label}, ${props.item.description}`
+          : undefined
+      }
       accessibilityHint={inactive ? description : undefined}
-      accessibilityState={inert ? { disabled: true } : undefined}
+      accessibilityState={
+        props.item.type === "skill-harness-group"
+          ? { expanded: props.item.expanded }
+          : inert
+            ? { disabled: true }
+            : undefined
+      }
       onPress={props.onPress}
       className="flex-row items-center gap-2.5 border-border px-3.5 py-2.5 active:opacity-60"
       style={{ borderBottomWidth: props.isLast ? 0 : StyleSheet.hairlineWidth }}
