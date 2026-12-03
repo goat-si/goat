@@ -1998,28 +1998,88 @@ async fn branch_scope_finds_the_base_when_a_tag_shares_the_branch_name() {
 #[tokio::test]
 async fn restore_refuses_a_folder_that_is_not_the_threads_worktree_and_deletes_nothing() {
     let fx = Fixture::new();
-    fx.run_turn("run-1", |repo| write(repo, "a.txt", "turn1\n"))
-        .await;
+    let subdir = fx.repo.join("packages/app");
+    std::fs::create_dir_all(&subdir).unwrap();
+    fx.run_turn("run-1", |repo| {
+        write(repo, "a.txt", "turn1\n");
+        write(repo, "packages/app/pkg.txt", "pkg-turn1\n");
+    })
+    .await;
     write(&fx.repo, "a.txt", "owner-edit\n");
+    write(&fx.repo, "packages/app/pkg.txt", "pkg-owner-edit\n");
     write(&fx.repo, "untracked-owner.txt", "keep me\n");
+
     let other = tempfile::tempdir().unwrap();
     let wt = other.path().to_string_lossy().into_owned();
 
+    // 1) Completely different directory must be refused and delete nothing.
     let refused = fx
         .svc
-        .restore_checkpoint_checked(&fx.thread, fx.cwd(), Some(&wt), 1, || Ok(()))
+        .restore_checkpoint_checked(&fx.thread, fx.cwd(), &wt, 1, || Ok(()))
         .await;
-    assert!(
-        matches!(refused, Err(RestoreCheckpointError::Unsupported(_))),
-        "{refused:?}"
-    );
+    match refused {
+        Err(RestoreCheckpointError::Unsupported(msg)) => {
+            assert!(
+                msg.contains("Rewinding the conversation still works"),
+                "{msg}"
+            );
+        }
+        other => panic!("expected Unsupported refusal, got {other:?}"),
+    }
     let undo = fx
         .svc
-        .undo_restore_checked(&fx.thread, fx.cwd(), Some(&wt), || Ok(()))
+        .undo_restore_checked(&fx.thread, fx.cwd(), &wt, || Ok(()))
         .await;
     assert!(
         matches!(undo, Err(RestoreCheckpointError::Unsupported(_))),
         "{undo:?}"
+    );
+
+    // 2) Sibling prefix trap (`/tmp/.../wt-other` vs `/tmp/.../wt`) must be refused
+    //    (component-wise Path::starts_with, never string prefix matching).
+    let prefix_root = tempfile::tempdir().unwrap();
+    let wt_dir = prefix_root.path().join("wt");
+    let wt_sibling = prefix_root.path().join("wt-other");
+    std::fs::create_dir_all(&wt_dir).unwrap();
+    std::fs::create_dir_all(&wt_sibling).unwrap();
+    let prefix_refused = super::restore::validate_restore_directory(&wt_sibling, &wt_dir);
+    assert!(
+        matches!(prefix_refused, Err(RestoreCheckpointError::Unsupported(_))),
+        "sibling prefix must be refused: {prefix_refused:?}"
+    );
+
+    // 3) Missing / cleaned-up worktree directory must be refused with conversation-rewind guidance.
+    let missing_wt = other.path().join("cleaned-up-wt");
+    let missing_refused = fx
+        .svc
+        .restore_checkpoint_checked(
+            &fx.thread,
+            fx.cwd(),
+            &missing_wt.to_string_lossy(),
+            1,
+            || Ok(()),
+        )
+        .await;
+    match missing_refused {
+        Err(RestoreCheckpointError::Unsupported(msg)) => {
+            assert!(
+                msg.contains("Rewinding the conversation still works"),
+                "{msg}"
+            );
+        }
+        other => panic!("expected Unsupported for missing worktree, got {other:?}"),
+    }
+
+    // 4) Lowest-level restore_worktree_to_commit itself enforces the boundary before git restore/clean.
+    let commit = capture::resolve_commit(&fx.repo, &checkpoint_ref(fx.thread.as_str(), 1))
+        .await
+        .unwrap()
+        .unwrap();
+    let direct_refused =
+        super::restore::restore_worktree_to_commit(&fx.repo, other.path(), &commit).await;
+    assert!(
+        matches!(direct_refused, Err(RestoreCheckpointError::Unsupported(_))),
+        "lowest-level restore must refuse outside expected root: {direct_refused:?}"
     );
     assert_eq!(
         std::fs::read_to_string(fx.repo.join("a.txt")).unwrap(),
@@ -2027,18 +2087,33 @@ async fn restore_refuses_a_folder_that_is_not_the_threads_worktree_and_deletes_n
     );
     assert!(
         fx.repo.join("untracked-owner.txt").exists(),
-        "restore must not delete files"
+        "restore must not delete untracked files when refused"
     );
 
-    // The thread's own worktree folder still restores.
+    // 5) A subfolder inside the worktree (e.g. a package directory) is allowed.
     let own = fx.cwd().to_owned();
+    let subdir_str = subdir.to_string_lossy().into_owned();
     fx.svc
-        .restore_checkpoint_checked(&fx.thread, fx.cwd(), Some(&own), 1, || Ok(()))
+        .restore_checkpoint_checked(&fx.thread, &subdir_str, &own, 1, || Ok(()))
+        .await
+        .expect("restore in a subfolder of the thread's worktree must succeed");
+    assert_eq!(
+        std::fs::read_to_string(fx.repo.join("packages/app/pkg.txt")).unwrap(),
+        "pkg-turn1\n"
+    );
+
+    // 6) The thread's own worktree root still restores completely.
+    fx.svc
+        .restore_checkpoint_checked(&fx.thread, fx.cwd(), &own, 1, || Ok(()))
         .await
         .expect("restore in the thread's own worktree");
     assert_eq!(
         std::fs::read_to_string(fx.repo.join("a.txt")).unwrap(),
         "turn1\n"
+    );
+    assert!(
+        !fx.repo.join("untracked-owner.txt").exists(),
+        "valid restore in own worktree cleans post-turn untracked files"
     );
 }
 

@@ -19,6 +19,7 @@ import { installForgePort, type ForgePort } from "../goat2/forge/forgePort";
 import { installPalettePort, type PaletteHostPort } from "../goat2/palette/palettePort";
 import { timelineHostAtom } from "../goat2/timeline/hostItems";
 import {
+  resolveForgeCwd,
   linkedPullRequestDetailAtom,
   pullRequestEnvironment,
   recordThreadPullRequestObservations,
@@ -111,6 +112,16 @@ describe("pullRequests seam", () => {
     installForgePort(null);
     installPalettePort(null);
     appAtomRegistry.set(timelineHostAtom, null);
+  });
+
+  it("selects the active thread execution cwd without changing project identity", () => {
+    const card = { projectId: "project-a", engine: { cwd: "/repo" }, effectiveCwd: "/worktree" };
+    const client = { getSnapshot: () => ({ state: { cards: { t: card } } }) } as unknown as HostClient;
+    installPalettePort({ activeThreadId: "t", cwd: "/repo" } as unknown as PaletteHostPort);
+    const input = { projectId: ProjectId.make("project-a"), host: "github.com", repository: "a/b", number: 1, cwd: null };
+    expect(resolveForgeCwd(input, client)).toBe("/worktree");
+    expect(resolveForgeCwd({ ...input, cwd: "/explicit" }, client)).toBe("/explicit");
+    expect(resolveForgeCwd({ ...input, projectId: ProjectId.make("project-b") }, client)).toBe("/repo");
   });
 
   it("useSharedPullRequestSummary loads via ForgePort and updates live on subscribePullRequest", async () => {

@@ -1,3 +1,4 @@
+import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
 // GOAT 2 seam (P5-T; owner 2026-11-30: port v1's sidebar thread context menu fully): the row menu is v1's
 // buildThreadActionMenuItems (lifted verbatim, components/threadActionMenu.logic.ts) over a host card, drawn by v1's
 // showContextMenuFallback (GOAT 2 has no native menu bridge). Items whose host command does not exist yet stay in
@@ -276,7 +277,11 @@ export function runThreadMenuPick(
       return;
     case "archive": return actions.archive();
     case "delete": return actions.delete();
-    case "copy-path": return actions.copy(card.engine.cwd, "path");
+    case "copy-path": {
+      const cwd = effectiveThreadCwd(card);
+      if (cwd) actions.copy(cwd, "path");
+      return;
+    }
     case "copy-branch": {
       const branch = card.workspace?.branch?.trim();
       if (branch) actions.copy(branch, "branch");

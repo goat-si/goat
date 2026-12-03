@@ -665,8 +665,9 @@ describe("ComposerTriggerMenu + useComposerTriggers DOM parity (badges, /skill:<
           providerInstanceId: "codex-main",
           modelSelection: { instanceId: "codex-main", model: "gpt-5.4" },
           runtimeMode: "full-access",
-          cwd: "/repo/worktrees/feat-status",
+          cwd: "/repo",
         },
+        effectiveCwd: "/repo/worktrees/feat-status",
         workspace: {
           mode: "worktree",
           root: "/repo",

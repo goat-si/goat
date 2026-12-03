@@ -1,3 +1,4 @@
+import { effectiveThreadCwd } from "../../../host/threadCwd.ts";
 // Seam (lane F, wp7 / Wave B-2): replaces v1 apps/web/src/state/v2ItemSupport.ts @916b5cc.
 // Exposes live GOAT 2 provider-session capabilities (enabling Turn Fork on forkable non-bot, non-side-chat,
 // connected threads via canForkProjectedAssistantItem) and checkpoint support for V2ItemInspector rollback.
@@ -191,7 +192,7 @@ export function makeProviderSession(
 ): OrchestrationV2ProviderSession {
   const cardId = card?.id ?? "unknown";
   const instanceId = card?.engine.providerInstanceId?.trim() || "codex";
-  const cwd = card?.engine.cwd || "/";
+  const cwd = effectiveThreadCwd(card) || "/";
   const model = card?.engine.modelSelection.model ?? null;
   const cacheKey = `${cardId}\0${instanceId}\0${cwd}\0${model ?? ""}\0${canFork ? "1" : "0"}\0${canCheckpointFilesystem ? "1" : "0"}`;
   const cached = providerSessionCache.get(cacheKey);

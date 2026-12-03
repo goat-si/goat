@@ -1852,24 +1852,26 @@ impl CheckpointService {
 
     /// Restore `cwd` to `turn`'s recorded checkpoint, capturing the current working tree into the
     /// thread's undo ref first so the person can undo the revert cleanly.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub async fn restore_checkpoint(
         &self,
         thread: &ThreadId,
         cwd: &str,
         turn: u32,
     ) -> Result<RestoredCheckpoint, RestoreCheckpointError> {
-        self.restore_checkpoint_checked(thread, cwd, None, turn, || Ok(()))
+        self.restore_checkpoint_checked(thread, cwd, cwd, turn, || Ok(()))
             .await
     }
 
     /// Same as [`Self::restore_checkpoint`], re-checking `check_idle` after acquiring
     /// `(thread_lock, lock_for(cwd))` so concurrent runs or subagents cannot race the restore.
+    /// `expected_dir` is the thread's resolved workspace root; `cwd` must equal it or be a
+    /// canonical subfolder within it.
     pub async fn restore_checkpoint_checked(
         &self,
         thread: &ThreadId,
         cwd: &str,
-        worktree: Option<&str>,
+        expected_dir: &str,
         turn: u32,
         check_idle: impl Fn() -> Result<(), RestoreCheckpointError>,
     ) -> Result<RestoredCheckpoint, RestoreCheckpointError> {
@@ -1879,28 +1881,29 @@ impl CheckpointService {
                 "No checkpoint found for turn {turn}."
             ))
         };
-        self.restore_ref(thread, cwd, worktree, &target_ref, missing, check_idle)
+        self.restore_ref(thread, cwd, expected_dir, &target_ref, missing, check_idle)
             .await
     }
 
     /// Undo the previous checkpoint revert by restoring the pre-revert safety snapshot (and
     /// capturing the current state as the new undo snapshot so undo-of-undo also works).
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub async fn undo_restore(
         &self,
         thread: &ThreadId,
         cwd: &str,
     ) -> Result<RestoredCheckpoint, RestoreCheckpointError> {
-        self.undo_restore_checked(thread, cwd, None, || Ok(()))
-            .await
+        self.undo_restore_checked(thread, cwd, cwd, || Ok(())).await
     }
 
     /// Same as [`Self::undo_restore`], re-checking `check_idle` after acquiring locks.
+    /// `expected_dir` is the thread's resolved workspace root; `cwd` must equal it or be a
+    /// canonical subfolder within it.
     pub async fn undo_restore_checked(
         &self,
         thread: &ThreadId,
         cwd: &str,
-        worktree: Option<&str>,
+        expected_dir: &str,
         check_idle: impl Fn() -> Result<(), RestoreCheckpointError>,
     ) -> Result<RestoredCheckpoint, RestoreCheckpointError> {
         let target_ref = undo_ref(thread.as_str());
@@ -1909,7 +1912,7 @@ impl CheckpointService {
                 "No revert undo snapshot is available for this thread.".into(),
             )
         };
-        self.restore_ref(thread, cwd, worktree, &target_ref, missing, check_idle)
+        self.restore_ref(thread, cwd, expected_dir, &target_ref, missing, check_idle)
             .await
     }
 
@@ -1917,25 +1920,19 @@ impl CheckpointService {
         &self,
         thread: &ThreadId,
         cwd: &str,
-        worktree: Option<&str>,
+        expected_dir: &str,
         target_ref: &str,
         missing: impl FnOnce() -> RestoreCheckpointError,
         check_idle: impl Fn() -> Result<(), RestoreCheckpointError>,
     ) -> Result<RestoredCheckpoint, RestoreCheckpointError> {
-        // Interim fail-closed guard (P0 data loss): restore overwrites and deletes files in the
-        // folder, so never run it for a worktree thread unless the folder is that worktree.
-        if let Some(worktree) = worktree.filter(|w| !w.trim().is_empty()) {
-            let canon = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
-            if canon(worktree) != canon(cwd) {
-                return Err(RestoreCheckpointError::Unsupported(
-                    "Rolling back files is temporarily unavailable for threads that run in a worktree."
-                        .into(),
-                ));
-            }
-        }
+        let cwd = PathBuf::from(cwd);
+        let expected_root = PathBuf::from(expected_dir);
+        // Fail closed before acquiring locks or writing refs if `cwd` is outside `expected_root`
+        // or the thread's workspace directory is missing. `restore_worktree_to_commit` enforces
+        // the exact same check again right before `git restore` and `git clean -fd`.
+        restore::validate_restore_directory(&cwd, &expected_root)?;
         // Wait for any pending end-of-turn seal before taking locks (lock order: thread, folder).
         self.wait_for_pending_seal(thread).await;
-        let cwd = PathBuf::from(cwd);
         let thread_lock = self.thread_lock(thread);
         let _thread_guard = thread_lock.lock().await;
         let lock = self.lock_for(&cwd);
@@ -2002,11 +1999,13 @@ impl CheckpointService {
         }
         restore::prune_expired_rescue_refs(&cwd, now_ms).await;
 
-        if let Err(err) = restore::restore_worktree_to_commit(&cwd, &target_commit).await {
+        if let Err(err) =
+            restore::restore_worktree_to_commit(&cwd, &expected_root, &target_commit).await
+        {
             // Best-effort automatic recovery back to the safety snapshot so a halfway error does
             // not leave a broken tree.
             if let Err(recovery_err) =
-                restore::restore_worktree_to_commit(&cwd, &safety.commit).await
+                restore::restore_worktree_to_commit(&cwd, &expected_root, &safety.commit).await
             {
                 tracing::warn!(
                     thread = %thread.as_str(),
@@ -2060,6 +2059,31 @@ pub async fn serve_diff(
     base_ref: Option<&str>,
 ) -> Option<DiffList> {
     let card = store.card(thread_id)?;
+    let cwd = match crate::worktree::wiring::resolve_existing_thread_cwd(&card) {
+        Ok(cwd) => cwd,
+        Err(err) => {
+            return Some(DiffList {
+                scope: scope.clone(),
+                state: DiffListState::Unavailable,
+                run_id: run_id.cloned(),
+                turn: None,
+                from: None,
+                to: None,
+                files: Vec::new(),
+                totals: CheckpointFileTotals {
+                    count: 0,
+                    additions: 0,
+                    deletions: 0,
+                },
+                base_ref: base_ref.map(str::to_owned),
+                head_ref: None,
+                turns: Vec::new(),
+                message: Some(err.to_string()),
+                has_undo: None,
+                restore_safety: None,
+            });
+        }
+    };
     // The latest run from the durable log first, then the active one: a run starting in between
     // reads as active (waiting), never as missing.
     let latest = store.latest_run_started(thread_id).ok().flatten();
@@ -2067,7 +2091,7 @@ pub async fn serve_diff(
     Some(
         svc.diff_list_with(
             thread_id,
-            &card.engine.cwd,
+            &cwd,
             scope,
             run_id,
             ignore_whitespace,
@@ -2092,20 +2116,15 @@ pub async fn serve_patch(
     let Some(card) = store.card(thread_id) else {
         return Err(("thread_not_found", "no such thread".to_owned()));
     };
-    svc.patch(
-        thread_id,
-        &card.engine.cwd,
-        from,
-        to,
-        paths,
-        ignore_whitespace,
-    )
-    .await
-    .map_err(|e| match e {
-        PatchError::Invalid(m) => ("bad_frame", m.to_owned()),
-        PatchError::NotRepository => ("not_repository", e.to_string()),
-        PatchError::Git(e) => ("git_error", e.to_string()),
-    })
+    let cwd = crate::worktree::wiring::resolve_existing_thread_cwd(&card)
+        .map_err(|err| ("worktree_missing", err.to_string()))?;
+    svc.patch(thread_id, &cwd, from, to, paths, ignore_whitespace)
+        .await
+        .map_err(|e| match e {
+            PatchError::Invalid(m) => ("bad_frame", m.to_owned()),
+            PatchError::NotRepository => ("not_repository", e.to_string()),
+            PatchError::Git(e) => ("git_error", e.to_string()),
+        })
 }
 
 /// The files a range changed, without git imports (v1 `CheckpointService.ts:534-566` and

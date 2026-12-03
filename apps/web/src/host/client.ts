@@ -1,6 +1,7 @@
 import { HostCapabilityFeed } from "./computerUsePermissions.ts";
 import { HostStatusFeed, type HostStatus } from "./hostStatus.ts";
 import { threadKey, threadKeyParts } from "./threadIdentity.ts";
+import { effectiveThreadCwd, isLegacyWorktreeCard, LEGACY_WORKTREE_UPDATE_REASON } from "./threadCwd.ts";
 // HostClient: owns the transport, the folded state (store.ts) and the outbox; React reads it via HostProvider.
 import type { StorageCleanupReport, StorageCleanupSettingsPatch } from "./wire.ts";
 import { goat2PerfHook } from "./perfHook.ts";
@@ -1533,6 +1534,31 @@ export class HostClient {
 
   /** Saves a workspace file (lane P3-F; v1 projects.writeFile): with `expectedVersion` only over that version. */
   workspaceWriteFile(input: Omit<CommandBody<"workspace_write_file">, "type">) {
+    const cards = Object.values(this.snapshot.state.cards);
+    const target = input.cwd.trim();
+    const matchedLegacy = cards.some(
+      (c) =>
+        isLegacyWorktreeCard(c) &&
+        (c.workspace?.worktreePath?.trim() === target ||
+          c.workspace?.root?.trim() === target ||
+          c.engine.cwd.trim() === target),
+    );
+    const matchedCurrent = cards.some(
+      (c) => !isLegacyWorktreeCard(c) && effectiveThreadCwd(c) === target,
+    );
+    if (matchedLegacy && !matchedCurrent) {
+      return Promise.resolve<CommandResult>({
+        type: "command_result",
+        reqId: newId(),
+        ok: false,
+        error: {
+          code: "failed_precondition",
+          reason: "worktree_host_update_required",
+          message: LEGACY_WORKTREE_UPDATE_REASON,
+          retryable: false,
+        },
+      });
+    }
     return this.command({ type: "workspace_write_file", ...input });
   }
 

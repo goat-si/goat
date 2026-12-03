@@ -81,6 +81,7 @@ pub fn phone_mesh_hello_for(services: &PhoneServices) -> MeshHello {
         "computer_use_stop".to_owned(),
         "host_memory".to_owned(),
         "usage_ledger".to_owned(),
+        crate::ws::peer::MESH_CAP_EFFECTIVE_CWD.to_owned(),
     ];
     if services.assets.is_some() || services.uploads.is_some() || services.speech.is_some() {
         capabilities.push("http_tunnel".to_owned());

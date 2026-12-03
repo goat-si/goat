@@ -1,3 +1,4 @@
+import { effectiveThreadCwd } from "../../../host/threadCwd.ts";
 // Seam (lane F, wp7 / Wave 2C): replaces v1 apps/web/src/state/assets.ts @916b5cc.
 // Wires assetEnvironment.createUrl through GOAT 2's host asset RPCs (`create_asset_url` / `workspace_asset_url`).
 // Listed in docs/PROVENANCE.md (v1 bridge table).
@@ -24,7 +25,7 @@ const createUrl = Atom.family((target: AssetCreateTarget) =>
     }
     const resource = target.input.resource;
     const threadId = "threadId" in resource && typeof resource.threadId === "string" ? resource.threadId : null;
-    const cardCwd = threadId ? (client.getSnapshot().state.cards[threadId]?.engine.cwd ?? null) : null;
+    const cardCwd = threadId ? (effectiveThreadCwd(client.getSnapshot().state.cards[threadId])) : null;
     const cwd = target.input.cwd ?? (resource._tag === "draft-workspace-file" ? resource.cwd : cardCwd);
     let cancelled = false;
     get.addFinalizer(() => {

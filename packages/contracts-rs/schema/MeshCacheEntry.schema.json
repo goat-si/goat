@@ -608,6 +608,10 @@
           "$ref": "#/$defs/IsoDateTime",
           "description": "When the thread was created (C5-34, M-B for the mobile list's ordering fallback and side\nchats; v1 thread shell `createdAt`, orchestrationV2.ts:2052 @916b5ccc1b2): the\n`thread.created` line's `at`, set once by the store's fold and never changed.\nAbsent-only; null is invalid. Absent means unknown, and may stay so: a thread whose card\nwas folded before lane A's fold of this field is not backfilled (the store keeps a valid\n`card.json` and folds only the lines after it, and a compacted log replays from its\ncheckpoint), and neither is a `thread.created` line whose `at` is not a valid timestamp\nor a card relayed from an older host. A client then falls back to `lastActivityAt` or\n`updatedAt`."
         },
+        "effectiveCwd": {
+          "description": "Effective thread working directory, populated by the host store. Absent-only; null is invalid.",
+          "type": "string"
+        },
         "engine": {
           "$ref": "#/$defs/EngineConfig"
         },

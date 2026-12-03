@@ -45,6 +45,25 @@ function render(node: ReturnType<typeof createElement>) {
 }
 
 describe("turnDiffSummaries & ChangedFilesCard", () => {
+  it("reloads a settled turn diff when the effective cwd changes", async () => {
+    let card = blankCard("t", "user", "test", "2026-01-01T00:00:00Z", { botId: null, parent: null, model: "m", cwd: "/repo" });
+    const listeners = new Set<() => void>();
+    const vcsDiff = vi.fn(async () => ({ state: "ready", scope: "turn", runId: "r", files: [], totals: { count: 0, additions: 0, deletions: 0 }, turns: [] }));
+    let hasCards = false;
+    const client = { vcsDiff, setDocumentHidden: () => {}, getSnapshot: () => hasCards ? ({ connection: "open", state: { cards: { t: card } } }) : ({ connection: "open" }), subscribe: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn); } } as unknown as HostClient;
+    const summary = { runId: "r", files: [], filesTotal: { count: 0, additions: 0, deletions: 0 } } as Parameters<typeof useTurnDiffFromHost>[0];
+    function Probe() { useTurnDiffFromHost(summary, "t"); return null; }
+    render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><Probe /></HostProvider>);
+    await act(async () => { await Promise.resolve(); });
+    expect(vcsDiff).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      hasCards = true;
+      card = { ...card, effectiveCwd: "/worktree" };
+      for (const listener of listeners) listener();
+      await Promise.resolve();
+    });
+    expect(vcsDiff).toHaveBeenCalledTimes(2);
+  });
   it("waits for run.finished even after an interim assistant message, including replay", () => {
     const t = "2026-11-30T00:00:00.000Z";
     const lines: LogLine[] = [

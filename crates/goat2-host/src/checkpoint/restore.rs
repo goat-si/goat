@@ -423,11 +423,48 @@ async fn restore_checkpoint_files(
     Ok(())
 }
 
+/// Lowest-level directory boundary check for checkpoint file restore and cleanup (`git restore`
+/// and `git clean -fd`). Refuses to modify or delete files unless `cwd` resolves to `expected_root`
+/// or a subfolder inside it using canonical component-wise path matching (never string prefixes).
+pub(crate) fn validate_restore_directory(
+    cwd: &Path,
+    expected_root: &Path,
+) -> Result<(), RestoreCheckpointError> {
+    if expected_root.as_os_str().is_empty() || cwd.as_os_str().is_empty() {
+        return Err(RestoreCheckpointError::Unsupported(
+            "Cannot restore files because this thread's workspace folder is unavailable. Rewinding the conversation still works; only files are not restored."
+                .into(),
+        ));
+    }
+    let canon_expected = std::fs::canonicalize(expected_root).map_err(|_| {
+        RestoreCheckpointError::Unsupported(
+            "Cannot restore files because this thread's workspace folder is no longer available. Rewinding the conversation still works; only files are not restored."
+                .into(),
+        )
+    })?;
+    let canon_cwd = std::fs::canonicalize(cwd).map_err(|_| {
+        RestoreCheckpointError::Unsupported(
+            "Cannot restore files because this thread's workspace folder is no longer available. Rewinding the conversation still works; only files are not restored."
+                .into(),
+        )
+    })?;
+    if !canon_cwd.starts_with(&canon_expected) {
+        return Err(RestoreCheckpointError::Unsupported(
+            "Refused to restore files outside this thread's workspace folder. Rewinding the conversation still works; only files are not restored."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Restores `cwd` to the exact tree of `commit_oid` (v1 `GitVcsDriver.ts:1519-1580`).
 pub(crate) async fn restore_worktree_to_commit(
     cwd: &Path,
+    expected_root: &Path,
     commit_oid: &str,
 ) -> Result<(), RestoreCheckpointError> {
+    validate_restore_directory(cwd, expected_root)?;
+
     let tracked = Git::new(
         cwd,
         [

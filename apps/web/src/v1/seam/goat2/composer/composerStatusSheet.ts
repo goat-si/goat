@@ -1,3 +1,4 @@
+import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
 // One-shot session status summary sheet opened by `/status` in the composer (U-23c).
 // Uses an external store (`useSyncExternalStore`) so the sheet stays ephemeral, zero-effect,
 // and cleanly scoped per active thread.
@@ -124,9 +125,7 @@ function resolveWorkspaceLabel(
   const ws = card?.workspace;
   const branch = ws?.branch?.trim() || "";
   const path =
-    ws?.worktreePath?.trim() ||
-    ws?.root?.trim() ||
-    card?.engine?.cwd?.trim() ||
+    effectiveThreadCwd(card)?.trim() ||
     cwd?.trim() ||
     "";
   const isWorktree = Boolean(ws?.worktreePath && ws.mode === "worktree");

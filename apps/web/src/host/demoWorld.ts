@@ -13,7 +13,7 @@ export function withWorktreeRestore(world: FakeWorld): FakeWorld {
     const entry = world.threads[id];
     if (!entry) continue;
     const path = `/demo/worktrees/${id}`;
-    entry.card = { ...entry.card, workspace: { mode: "worktree", root: "/demo/repo", worktreePath: path, branch: id, baseRef: "main", managed: true, preparation: null }, engine: { ...entry.card.engine, cwd: path } };
+    entry.card = { ...entry.card, workspace: { mode: "worktree", root: "/demo/repo", worktreePath: path, branch: id, baseRef: "main", managed: true, preparation: null }, effectiveCwd: path };
   }
   return world;
 }

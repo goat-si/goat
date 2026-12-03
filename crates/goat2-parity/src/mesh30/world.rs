@@ -208,6 +208,7 @@ impl World {
                     engine_ref: None,
                     status,
                     active_run_id: None,
+                    effective_cwd: None,
                     active_run_started_at: None,
                     created_at: None,
                     latest_user_message_at: None,

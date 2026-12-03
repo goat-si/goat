@@ -86,7 +86,11 @@ launchedBy?: LaunchLineage,
 /**
  * The main thread for a side chat (v1 `sideChatOf`).
  */
-sideChatOf?: ThreadId, engine: EngineConfig, engineRef: EngineRef | null, status: ThreadStatus, needsYou: NeedsYou | null,
+sideChatOf?: ThreadId, engine: EngineConfig,
+/**
+ * Effective thread working directory, populated by the host store. Absent-only; null is invalid.
+ */
+effectiveCwd?: string, engineRef: EngineRef | null, status: ThreadStatus, needsYou: NeedsYou | null,
 /**
  * Active run for per-row lifecycle, absent-only. A child with status `needs_you` and an
  * active run is still running; `latestRunOutcome` describes only the last finished run.

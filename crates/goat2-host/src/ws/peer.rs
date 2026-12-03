@@ -49,7 +49,9 @@ pub const MESH_CAP_MUX: &str = "mux/1";
 pub const MESH_CAP_SEARCH_THREADS: &str = "search_threads/1";
 /// Peer serves this host's thread views without forwarding to another machine.
 pub const MESH_CAP_UI_THREAD_VIEW: &str = "ui_thread_view/1";
-pub const MESH_CAPABILITIES: [&str; 12] = [
+/// Peer populates host-owned `ThreadCard.effectiveCwd` and refuses missing worktrees fail-closed.
+pub const MESH_CAP_EFFECTIVE_CWD: &str = "effective_cwd/1";
+pub const MESH_CAPABILITIES: [&str; 13] = [
     "cards",
     "host_status",
     "usage",
@@ -62,6 +64,7 @@ pub const MESH_CAPABILITIES: [&str; 12] = [
     MESH_CAP_MUX,
     MESH_CAP_SEARCH_THREADS,
     MESH_CAP_UI_THREAD_VIEW,
+    MESH_CAP_EFFECTIVE_CWD,
 ];
 
 /// This host's default `mesh_hello` (does not advertise `remote_update/1` unless a live

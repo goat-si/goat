@@ -520,6 +520,15 @@ pub struct ThreadCard {
     #[ts(optional)]
     pub side_chat_of: Option<ThreadId>,
     pub engine: EngineConfig,
+    /// Effective thread working directory, populated by the host store. Absent-only; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub effective_cwd: Option<String>,
     pub engine_ref: Option<EngineRef>,
     pub status: ThreadStatus,
     pub needs_you: Option<NeedsYou>,
@@ -789,6 +798,28 @@ fn check_chars(field: &'static str, value: &str, max: usize) -> Result<(), Limit
 }
 
 impl ThreadCard {
+    /// Resolve the thread's worktree, workspace root, or engine directory, in that order.
+    pub fn resolved_cwd(&self) -> &str {
+        if let Some(workspace) = &self.workspace {
+            if let Some(wt) = workspace
+                .worktree_path
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+            {
+                return wt;
+            }
+            if !workspace.root.trim().is_empty() {
+                return &workspace.root;
+            }
+        }
+        &self.engine.cwd
+    }
+
+    pub fn resolved_cwd_option(&self) -> Option<String> {
+        let cwd = self.resolved_cwd();
+        (!cwd.trim().is_empty()).then(|| cwd.to_owned())
+    }
+
     /// Check every bounded text field. Writers clamp with [crate::text::clamp_chars] first.
     pub fn check_limits(&self) -> Result<(), LimitViolation> {
         check_chars("title", &self.title, CARD_TITLE_MAX_CHARS)?;

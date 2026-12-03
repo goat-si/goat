@@ -491,7 +491,7 @@ pub(crate) fn workspace_env(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn open(
+pub(crate) async fn open(
     host: &dyn WsHost,
     service: &TerminalService,
     client_request_id: &str,
@@ -514,7 +514,9 @@ async fn open(
         .store()
         .card(thread_id)
         .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
-    let cwd = cwd.unwrap_or(card.engine.cwd);
+    let resolved_cwd = crate::worktree::wiring::resolve_existing_thread_cwd(&card)
+        .map_err(|err| command_error(Reason::NotAvailable, err.to_string()))?;
+    let cwd = cwd.unwrap_or(resolved_cwd);
     let env = workspace_env_for_data_dir(card.workspace, service.data_dir());
     let (info, deduped) = service
         .open_once(

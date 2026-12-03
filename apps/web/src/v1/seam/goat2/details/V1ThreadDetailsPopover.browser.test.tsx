@@ -64,13 +64,13 @@ function providerWithUsage(status?: "stale" | "unavailable", override?: Partial<
   };
 }
 
-async function mount(projectId: string | null, width: number, cwd?: string, providers?: HostProviderPort, agents: ReactNode = <div>Agents slot</div>, workspace?: ThreadCard["workspace"]) {
+async function mount(projectId: string | null, width: number, cwd?: string, providers?: HostProviderPort, agents: ReactNode = <div>Agents slot</div>, workspace?: ThreadCard["workspace"], effectiveCwd?: string) {
   await page.viewport(width, 700);
   const container = document.createElement("div");
   container.style.cssText = "display:flex;flex-direction:column;height:100dvh;width:100%;position:relative";
   document.body.append(container);
   const root = createRoot(container);
-  const card = { ...fixture, projectId, ...(workspace === undefined ? {} : { workspace }), ...(cwd === undefined ? {} : { engine: { ...fixture.engine, cwd } }) } as ThreadCard;
+  const card = { ...fixture, projectId, ...(effectiveCwd === undefined ? {} : { effectiveCwd }), ...(workspace === undefined ? {} : { workspace }), ...(cwd === undefined ? {} : { engine: { ...fixture.engine, cwd } }) } as ThreadCard;
   const ref = rightPanelThreadRef(card.id);
   useRightPanelStore.getState().setThreadPanelOpen(ref, "inline", false);
   useRightPanelStore.getState().setThreadPanelOpen(ref, "popover", false);
@@ -152,7 +152,7 @@ it("mounts before project and forge feeds are ready, then recovers through refus
   const port = createTestForgePort({ enabled: true });
   installForgePort(createTestForgePort({ enabled: false }));
   setGoat2HostProjects([]);
-  const button = await mount(project.id, 600, "/engine/cwd", undefined, undefined, { ...fixture.workspace, mode: "worktree", worktreePath: "/actual/worktree" } as ThreadCard["workspace"]);
+  const button = await mount(project.id, 600, "/engine/cwd", undefined, undefined, { ...fixture.workspace, mode: "worktree", worktreePath: "/actual/worktree" } as ThreadCard["workspace"], "/actual/worktree");
   await userEvent.click(button);
   const popup = () => document.querySelector<HTMLElement>('[data-thread-details-panel="popover"]')!;
   await expect.poll(() => popup()?.textContent).toContain("/actual/worktree");
@@ -165,7 +165,8 @@ it("mounts before project and forge feeds are ready, then recovers through refus
   setGoat2HostProjects([project]);
   installForgePort({ ...port, getGitStatus: async (input) => { calls.push(input.cwd); return port.getGitStatus(input); } });
   expect(listedProjects().map((item) => item.id)).toContain(project.id);
-  await expect.poll(() => calls).toContain("/engine/cwd");
+  await expect.poll(() => calls).toContain("/actual/worktree");
+  expect(calls).not.toContain("/engine/cwd");
   await expect.poll(() => popup().textContent).not.toContain("Project details unavailable");
   await expect.poll(() => popup().querySelector('[data-thread-panel-run-context]')).not.toBeNull();
 });

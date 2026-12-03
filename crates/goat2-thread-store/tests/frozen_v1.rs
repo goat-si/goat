@@ -29,6 +29,8 @@ fn the_frozen_v1_sample_thread_loads_and_folds_to_its_card_file() {
             assert_eq!(card.latest_run_outcome, Some(LatestRunOutcome::Completed));
         }
         let mut old_shape = card.clone();
+        assert_eq!(card.effective_cwd, card.resolved_cwd_option());
+        old_shape.effective_cwd = None;
         old_shape.needs_you_at = None;
         old_shape.last_activity_at = None;
         old_shape.latest_run_completed_at = None;
@@ -54,6 +56,8 @@ fn the_frozen_v1_sample_thread_loads_and_folds_to_its_card_file() {
     std::fs::write(thread_dir.join("goat.jsonl"), LOG).unwrap();
     let (card, fold) = replay(dir.path(), id.as_str());
     let mut old_shape = card.clone();
+    assert_eq!(card.effective_cwd, card.resolved_cwd_option());
+    old_shape.effective_cwd = None;
     old_shape.needs_you_at = None;
     old_shape.last_activity_at = None;
     old_shape.latest_run_completed_at = None;

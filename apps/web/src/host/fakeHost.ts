@@ -1,3 +1,4 @@
+import { effectiveThreadCwd } from "./threadCwd.ts";
 // Fake host for verification and the public prototype only (?fake=<scene> or no host configured in the
 // browser prototype, marked "Demo" in the UI). It speaks the same frames as goat2-host
 // (crates/goat2-contracts subscribe.rs) and implements the commands per docs/structure/30_wire.md. It never
@@ -1277,7 +1278,8 @@ export class FakeHost implements Transport {
       this.emit({ ...this.fail("thread_not_found", "No such thread."), reqId });
       return;
     }
-    const cwd = frame.cwd ?? thread.card.engine.cwd;
+    const cwd = frame.cwd ?? effectiveThreadCwd(thread.card);
+    if (!cwd) { this.emit({ ...this.fail("invalid_request", "Thread has no working directory."), reqId }); return; }
     const args = JSON.stringify([threadId, cwd, shell ?? [], cols, rows]);
     const seen = this.terminalOpens.get(clientRequestId);
     if (seen) {
@@ -1375,7 +1377,9 @@ export class FakeHost implements Transport {
     // for Codex, "--resume <id>" for Claude; tui_tests.rs), and hc's title, empty until the program sets one
     // (herdr-core v0.1.22 terminals.rs creates the record with an empty title; only an OSC title changes it).
     const shell = [FAKE_TUI_PROGRAMS[native.driver], native.driver === "codex" ? "resume" : "--resume", native.id];
-    const terminal = this.terminals.open({ threadId: t.card.id, cols: frame.cols, rows: frame.rows, shell }, t.card.engine.cwd, {
+    const cwd = effectiveThreadCwd(t.card);
+    if (!cwd) return this.fail("invalid_request", "Thread has no working directory.");
+    const terminal = this.terminals.open({ threadId: t.card.id, cols: frame.cols, rows: frame.rows, shell }, cwd, {
       title: "", banner: `GOAT demo terminal UI: ${shell.join(" ")}\r\n`,
     });
     this.tuiTerminals.set(t.card.id, terminal.terminalId);
@@ -1435,7 +1439,7 @@ export class FakeHost implements Transport {
         const workspace = frame.worktree
           ? demoWorkspace(baseRoot, { type: "worktree", baseRef: source.card.workspace?.branch ?? "main" }, forkId)
           : source.card.workspace ?? null;
-        const cwd = workspace?.worktreePath ?? source.card.engine.cwd;
+        const cwd = workspace?.worktreePath ?? effectiveThreadCwd(source.card);
         const lastAssistant = [...sliceLines]
           .reverse()
           .find((l) => l.type === "item.completed" && isKnownTurnItem(l.item) && l.item.type === "assistant_message");
@@ -1444,12 +1448,14 @@ export class FakeHost implements Transport {
             ? lastAssistant.item.text.slice(0, 140)
             : source.card.latestAnswerExcerpt;
         const forkedFrom = { threadId: source.card.id, epoch: this.world.epoch, seq: sourceSeq, runId: frame.runId ?? null };
+        const { effectiveCwd: _effectiveCwd, ...sourceCard } = source.card;
         const forkedCard: ThreadCard = {
-          ...source.card,
+          ...sourceCard,
           id: forkId,
           title,
           parent: frame.parent ? { threadId: frame.parent, byItemId: "fork" } : null,
-          engine: { ...source.card.engine, cwd },
+          engine: { ...source.card.engine },
+          ...(cwd === null ? {} : { effectiveCwd: cwd }),
           engineRef: null,
           status: "idle",
           needsYou: null,
@@ -1772,7 +1778,7 @@ export class FakeHost implements Transport {
           // As P5-W's host (goat2 ef82434, core/commands.rs): only a thread's first message chooses its workspace.
           if (t.card.workspace || t.lines.some((l) => l.type === "input.accepted")) return this.fail("not_allowed", "The workspace is chosen with a thread's first message; this thread already has one.");
           t.card.workspace = demoWorkspace(t.card.engine.cwd, frame.workspaceStrategy, t.card.id);
-          t.card.engine = { ...t.card.engine, cwd: t.card.workspace.worktreePath ?? t.card.workspace.root };
+          t.card.effectiveCwd = t.card.workspace.worktreePath ?? t.card.workspace.root;
         }
         const inputId = `in-${frame.clientRequestId}`;
         // As the host: with no active run and nothing older waiting the input is admitted to start the next run
@@ -2007,7 +2013,7 @@ export class FakeHost implements Transport {
         if (frame.workspaceStrategy !== undefined) {
           // Without a cwd the host prepares in the main thread's folder (side chat) or its default folder (commands.rs).
           card.workspace = demoWorkspace(card.engine.cwd, frame.workspaceStrategy, id);
-          card.engine = { ...card.engine, cwd: card.workspace.worktreePath ?? card.workspace.root };
+          card.effectiveCwd = card.workspace.worktreePath ?? card.workspace.root;
         }
         const t: FakeThread = { card, lines: [] };
         this.world.threads[id] = t;
@@ -2647,6 +2653,7 @@ export class FakeHost implements Transport {
 export function blankCard(id: string, kind: ThreadCard["kind"], title: string, at: string, o: { botId: string | null; parent: ThreadCard["parent"]; model: string; cwd: string; projectId?: string | null }): ThreadCard {
   return {
     interactionMode: "default", id, kind, title, projectId: o.projectId ?? null, botId: o.botId, parent: o.parent,
+    ...(o.cwd.trim() ? { effectiveCwd: o.cwd.trim() } : {}),
     engine: { providerInstanceId: "codex", modelSelection: { instanceId: "codex", model: o.model }, runtimeMode: "full-access", cwd: o.cwd }, engineRef: null,
     status: "idle", needsYou: null, latestAnswerExcerpt: "", children: { running: 0, total: 0 }, archivedAt: null,
     followUpMode: kind === "bot" ? "followup" : "steer", updatedAt: at, epoch: "demo", appliedSeq: 0, cardSeq: ++cardSeqCounter,

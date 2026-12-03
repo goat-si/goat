@@ -2289,7 +2289,7 @@ impl Actor {
             .store
             .card(&self.id)
             .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
-        let native = card.engine_ref.ok_or_else(|| {
+        let native = card.engine_ref.clone().ok_or_else(|| {
             Refusal::new(
                 Reason::NotAllowed,
                 "Send a message in this thread to create an engine session first.",
@@ -2311,7 +2311,7 @@ impl Actor {
                 "The engine session has no usable native ID.",
             ));
         }
-        if !tokio::fs::metadata(&card.engine.cwd)
+        if !tokio::fs::metadata(card.resolved_cwd())
             .await
             .is_ok_and(|meta| meta.is_dir())
         {
@@ -2327,7 +2327,7 @@ impl Actor {
             .factory_for_start(card.engine.provider_instance_id.as_str())
             .map_err(|message| Refusal::passing(Reason::NotAvailable, message))?;
         // An instance home may be materialized and launch-argument files read: off the runtime.
-        let engine = card.engine.clone();
+        let engine = crate::worktree::wiring::engine_in_workspace(&card);
         let mut launch =
             tokio::task::spawn_blocking(move || factory.terminal_resume(&target, &native, &engine))
                 .await
@@ -2353,9 +2353,11 @@ impl Actor {
                 .filter(|s| !s.is_empty())
                 .map(std::path::PathBuf::from)
         });
+        let tui_cwd = crate::worktree::wiring::resolve_existing_thread_cwd(&card)
+            .map_err(|err| Refusal::new(Reason::NotAvailable, err.to_string()))?;
         if let Some(scratch_dir) = resolve_thread_scratch_dir(
             card.workspace.as_ref(),
-            &card.engine.cwd,
+            &tui_cwd,
             home.as_deref(),
             &self.host.inner.opts.data_dir,
         ) {
@@ -2373,7 +2375,7 @@ impl Actor {
         self.host
             .inner
             .terminals
-            .open_tui(self.id.as_str(), &card.engine.cwd, size, launch)
+            .open_tui(self.id.as_str(), &tui_cwd, size, launch)
             .await
             .map_err(|_| Refusal::new(Reason::NotAvailable, TUI_OPEN_FAILED))
     }
@@ -4831,11 +4833,10 @@ impl Actor {
         };
         // Never write `run.started` or start an engine while a `revert_checkpoint` restore is
         // mutating this folder (R2 P1-1): wait with no timeout budget until the restore finishes.
-        self.host
-            .inner
-            .checkpoints
-            .wait_while_restoring(&card.engine.cwd)
-            .await;
+        let checkpoint_cwd = crate::worktree::wiring::resolve_existing_thread_cwd(&card);
+        if let Ok(cwd) = &checkpoint_cwd {
+            self.host.inner.checkpoints.wait_while_restoring(cwd).await;
+        }
         let run_id = RunId::new(new_id("run"));
         let input_ids: Vec<InputId> = batch.iter().map(|q| q.input_id.clone()).collect();
         // The run before this one by the durable log, read before this run's run.started: only its
@@ -4875,11 +4876,22 @@ impl Actor {
         };
         // The folder before the run, when its checkpoint is missing (lane P3-D, v1
         // RunExecutionBaseline.ts): bounded by v1's 5 s budget, never fails the run.
-        self.host
-            .inner
-            .checkpoints
-            .before_run_with(&self.id, &card.engine.cwd, &run_id, previous_run)
-            .await;
+        match &checkpoint_cwd {
+            Ok(cwd) => {
+                self.host
+                    .inner
+                    .checkpoints
+                    .before_run_with(&self.id, cwd, &run_id, previous_run)
+                    .await;
+            }
+            Err(err) => {
+                tracing::warn!(
+                    thread = %self.id,
+                    %err,
+                    "skipping pre-run checkpoint because thread worktree is missing or unreadable"
+                );
+            }
+        }
         let settings = TurnSettings {
             run_id: Some(run_id.clone()),
             model_selection: card.engine.model_selection.clone(),
@@ -6546,10 +6558,21 @@ impl Actor {
         // run.finished is written so a list read never sees the run ended with no capture pending. The
         // capture is queued on its own task; the next run's baseline waits for it within its budget.
         if let Some(card) = self.host.inner.store.card(&self.id) {
-            self.host
-                .inner
-                .checkpoints
-                .after_run(&self.id, &card.engine.cwd, &run.run_id);
+            match crate::worktree::wiring::resolve_existing_thread_cwd(&card) {
+                Ok(cwd) => {
+                    self.host
+                        .inner
+                        .checkpoints
+                        .after_run(&self.id, &cwd, &run.run_id);
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        thread = %self.id,
+                        %err,
+                        "skipping post-run checkpoint seal because thread worktree is missing or unreadable"
+                    );
+                }
+            }
         }
         // Mark observed check in-flight BEFORE run.finished is appended (same rule as checkpoints
         // above), so a consumer woken by run.finished never sees a premature `pending: false`.

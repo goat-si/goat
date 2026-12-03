@@ -1,4 +1,6 @@
-import { useEffect, useState } from "react";
+import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
+import { findThreadCard } from "../../../../host/threadIdentity.ts";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import type { HostClient } from "../../../../host/client.ts";
 import { useCheckpointRollbackStore } from "../../state/checkpointRollback.ts";
@@ -73,7 +75,14 @@ export function useTurnDiffFromHost(turnSummary: TurnDiffSummary, threadId: stri
   const client = useOptionalHostClient();
   const isGitRepo = useTimelineIsGitRepo();
   const epoch = useCheckpointRollbackStore((s) => threadId ? (s.diffEpochByThread[threadId] ?? 0) : 0);
-  const key = `${threadId}\0${turnSummary.runId}\0${epoch}`;
+  const cwd = useSyncExternalStore(
+    client?.subscribe ?? (() => () => {}),
+    () => {
+      const cards = client?.getSnapshot()?.state?.cards;
+      return effectiveThreadCwd(threadId && cards ? findThreadCard(cards, threadId) : undefined);
+    },
+  );
+  const key = `${threadId}\0${turnSummary.runId}\0${epoch}\0${cwd ?? ""}`;
   const [result, setResult] = useState<{ client: HostClient; key: string; list: DiffList } | null>(null);
   const cached = client && threadId ? clientCache(client).get(key) : undefined;
   const hostDiff = cached && "list" in cached ? cached.list :

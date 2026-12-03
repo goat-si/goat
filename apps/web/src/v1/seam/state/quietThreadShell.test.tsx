@@ -303,6 +303,28 @@ describe("useQuietThreadShell & readThreadShell (TurnThreadCards unstubbing)", (
     expect(renderCount).toBe(3);
     expect(latestStatus).toBe("completed");
     expect(latestExcerpt).toBe("All checks green.");
+
+    // The field arriving with the same value is still a card transition.
+    await act(async () => {
+      const published = nextPublish(client);
+      emit({ type: "card_changed", subId: cardsSubId, card: {
+        ...initial, title: "Updated title", status: "idle", latestAnswerExcerpt: "All checks green.",
+        effectiveCwd: initial.engine.cwd, cardSeq: 15,
+      } });
+      await published;
+    });
+    expect(renderCount).toBe(4);
+
+    // An effective cwd can change without any change to the project cwd.
+    await act(async () => {
+      const published = nextPublish(client);
+      emit({ type: "card_changed", subId: cardsSubId, card: {
+        ...initial, title: "Updated title", status: "idle", latestAnswerExcerpt: "All checks green.",
+        effectiveCwd: "/worktrees/t-quiet", cardSeq: 16,
+      } });
+      await published;
+    });
+    expect(renderCount).toBe(5);
   });
 
   it("safely returns null from useQuietThreadShell outside HostProvider", () => {

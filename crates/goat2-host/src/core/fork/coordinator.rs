@@ -246,11 +246,7 @@ pub(crate) async fn fork_thread(
     let mut snapshot_repository = None;
     let fork_workspace = if let Some(options) = &worktree {
         let git = crate::worktree::git::Git::default();
-        let cwd = card
-            .workspace
-            .as_ref()
-            .and_then(|w| w.worktree_path.as_deref())
-            .unwrap_or(&card.engine.cwd);
+        let cwd = card.resolved_cwd();
         let cwd = std::path::Path::new(cwd);
         let head = git
             .stdout("fork", cwd, &["rev-parse", "--verify", "HEAD^{commit}"])
@@ -411,20 +407,10 @@ pub(crate) async fn fork_thread(
     };
 
     let native_created = engine_ref.is_some();
-    let source_root = snapshot_repository.unwrap_or_else(|| {
-        card.workspace
-            .as_ref()
-            .and_then(|w| w.worktree_path.as_deref())
-            .unwrap_or(&card.engine.cwd)
-            .to_owned()
-    });
+    let source_root = snapshot_repository.unwrap_or_else(|| card.resolved_cwd().to_owned());
     let snapshot_oid = snapshot.as_ref().map(|s| s.commit_oid.clone());
     let initial_workspace = if let Some(strategy) = &fork_workspace {
-        let cwd = card
-            .workspace
-            .as_ref()
-            .and_then(|w| w.worktree_path.as_deref())
-            .unwrap_or(&card.engine.cwd);
+        let cwd = card.resolved_cwd();
         Some(crate::worktree::prepare::initial_workspace(
             std::path::Path::new(cwd),
             strategy,

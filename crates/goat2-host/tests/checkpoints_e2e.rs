@@ -12,6 +12,48 @@ use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
+// Reuse the terminal tests' core protocol fixture with a real host and WebSocket router.
+#[cfg(unix)]
+use goat2_host::terminal::frame;
+// The shared core fixture also understands TUI handoffs, whose wire payload is crate-private.
+#[cfg(unix)]
+mod tui {
+    pub const LAUNCH_SOCKET: &str = "GOAT2_TERMINAL_LAUNCH_SOCKET";
+
+    #[derive(serde::Deserialize)]
+    pub struct Payload {
+        pub args: Vec<std::ffi::OsString>,
+        pub env: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    }
+}
+#[cfg(unix)]
+#[allow(dead_code)]
+#[path = "../src/terminal/fake_core.rs"]
+mod fake_core;
+
+#[cfg(unix)]
+struct Scratch(std::path::PathBuf);
+
+#[cfg(unix)]
+impl Scratch {
+    fn new() -> Self {
+        let path = std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME"))
+            .join(".cache/goat2/scratch/cs/checkpoints-managed-worktree");
+        if path.exists() {
+            std::fs::remove_dir_all(&path).expect("remove this test's previous scratch");
+        }
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
@@ -35,6 +77,320 @@ async fn ask(ws: &mut Ws, frame: Value) -> Value {
     let req = frame["reqId"].as_str().unwrap().to_owned();
     ws.send(Message::text(frame.to_string())).await.unwrap();
     until(ws, |f| f["reqId"] == req.as_str()).await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn managed_worktree_diff_rollback_and_terminal_use_the_same_directory() {
+    use goat2_host::core::{Host, HostOptions};
+    use goat2_host::stall::StallRecorder;
+    use goat2_host::store::LaneAStore;
+    use goat2_host::terminal::TerminalConfig;
+
+    let scratch = Scratch::new();
+    let repo = scratch.0.join("repo");
+    let data = scratch.0.join("data");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("a.txt"), "base\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "base"]);
+
+    let core = fake_core::FakeCore::start(vec![]).await;
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let (store, _) = LaneAStore::open(&data).unwrap();
+    let mut opts = HostOptions::new(data.clone(), 1, "ui-secret".into(), "/tmp".into());
+    opts.terminal_config = Some(TerminalConfig {
+        data_dir: data.clone(),
+        socket: core.socket.clone(),
+        hc_program: None,
+        history_lines: 5_000,
+        history_bytes: 1 << 20,
+    });
+    let host = Host::open(
+        opts,
+        Arc::new(store),
+        Arc::new(fake.clone()),
+        StallRecorder::open(&data).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = goat2_host::ws::router(Arc::new(host.clone()));
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token=ui-secret"))
+        .await
+        .unwrap();
+
+    let started = ask(
+        &mut ws,
+        json!({
+            "type":"start_thread", "reqId":"start", "clientRequestId":"start",
+            "kind":"user", "title":"worktree", "modelSelection":{"instanceId":"codex","model":"m"},
+            "cwd":repo.to_str().unwrap(), "text":"edit",
+            "workspaceStrategy":{"type":"worktree","baseRef":"main","startFromOrigin":false}
+        }),
+    )
+    .await;
+    assert_eq!(started["ok"], true, "{started}");
+    let thread_id = started["value"]["threadId"].as_str().unwrap().to_owned();
+    let tid = goat2_contracts::ThreadId::from(thread_id.as_str());
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while fake.active_turn(&tid).is_none() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("managed worktree and engine turn started");
+    let card = host.store().card(&tid).unwrap();
+    let worktree = std::path::PathBuf::from(
+        card.workspace
+            .as_ref()
+            .unwrap()
+            .worktree_path
+            .as_ref()
+            .unwrap(),
+    );
+    assert!(
+        worktree.starts_with(data.join("worktrees")),
+        "{}",
+        worktree.display()
+    );
+    assert_ne!(worktree, repo);
+    assert_eq!(card.effective_cwd.as_deref(), worktree.to_str());
+    assert_eq!(Path::new(card.resolved_cwd()), worktree.as_path());
+    assert!(
+        fake.start_cwds()
+            .iter()
+            .any(|(id, cwd, _)| { id == &tid && Path::new(cwd) == worktree.as_path() })
+    );
+
+    let main = ask(&mut ws, json!({
+        "type":"start_thread", "reqId":"main-start", "clientRequestId":"main-start",
+        "kind":"user", "title":"main checkout", "modelSelection":{"instanceId":"codex","model":"m"},
+        "cwd":repo.to_str().unwrap(), "text":"edit main"
+    })).await;
+    assert_eq!(main["ok"], true, "{main}");
+    let main_id = main["value"]["threadId"].as_str().unwrap().to_owned();
+    let main_tid = goat2_contracts::ThreadId::from(main_id.as_str());
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while fake.active_turn(&main_tid).is_none() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("main checkout engine turn started");
+    let main_card = host.store().card(&main_tid).unwrap();
+    assert_eq!(main_card.effective_cwd.as_deref(), repo.to_str());
+
+    // Each checkout has a distinct file, making cross-thread routing errors visible.
+    std::fs::write(repo.join("main-only.txt"), b"main checkout bytes\n").unwrap();
+    std::fs::write(worktree.join("a.txt"), "worktree edit\n").unwrap();
+    std::fs::write(worktree.join("file2.txt"), b"worktree untracked bytes\n").unwrap();
+    assert!(git(&worktree, &["status", "--porcelain"]).contains("?? file2.txt"));
+    let live = ask(
+        &mut ws,
+        json!({"type":"vcs_diff","reqId":"live","threadId":thread_id,"scope":"turn"}),
+    )
+    .await;
+    assert_eq!(live["diff"]["state"], "ready", "{live}");
+    assert_eq!(live["diff"]["totals"]["count"], 2, "{live}");
+    assert!(fake.finish_turn(&tid, "done"));
+    assert!(fake.finish_turn(&main_tid, "done main"));
+    let sealed = tokio::time::timeout(Duration::from_secs(30), async {
+        let mut n = 0;
+        loop {
+            n += 1;
+            let list = ask(&mut ws, json!({"type":"vcs_diff","reqId":format!("sealed-{n}"),"threadId":thread_id,"scope":"turn"})).await;
+            if list["diff"]["state"] == "ready" && list["diff"]["turns"][1]["status"] == "ready" {
+                break list;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }).await.expect("sealed checkpoint");
+    let paths: Vec<&str> = sealed["diff"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["a.txt", "file2.txt"]);
+    let main_sealed = tokio::time::timeout(Duration::from_secs(30), async {
+        let mut n = 0;
+        loop {
+            n += 1;
+            let list = ask(&mut ws, json!({"type":"vcs_diff","reqId":format!("main-sealed-{n}"),"threadId":main_id,"scope":"turn"})).await;
+            if list["diff"]["state"] == "ready" && list["diff"]["turns"][1]["status"] == "ready" {
+                break list;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }).await.expect("main checkout sealed checkpoint");
+    assert_eq!(main_sealed["diff"]["files"][0]["path"], "main-only.txt");
+    assert_eq!(main_sealed["diff"]["totals"]["count"], 1);
+
+    // Compare every available scope on both threads, with different staged and unstaged paths.
+    git(&worktree, &["add", "a.txt"]);
+    git(&repo, &["add", "main-only.txt"]);
+    for (scope, worktree_paths, main_paths) in [
+        ("turn", vec!["a.txt", "file2.txt"], vec!["main-only.txt"]),
+        ("thread", vec!["a.txt", "file2.txt"], vec!["main-only.txt"]),
+        (
+            "uncommitted",
+            vec!["a.txt", "file2.txt"],
+            vec!["main-only.txt"],
+        ),
+        ("staged", vec!["a.txt"], vec!["main-only.txt"]),
+        ("unstaged", vec!["file2.txt"], vec![]),
+        ("branch", vec!["a.txt", "file2.txt"], vec!["main-only.txt"]),
+    ] {
+        for (id, expected) in [(&thread_id, worktree_paths), (&main_id, main_paths)] {
+            let diff = ask(
+                &mut ws,
+                json!({
+                    "type":"vcs_diff", "reqId":format!("{scope}-{id}"), "threadId":id,
+                    "scope":scope, "baseRef":"main"
+                }),
+            )
+            .await;
+            assert_eq!(diff["diff"]["state"], "ready", "{diff}");
+            let paths: Vec<&str> = diff["diff"]["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| f["path"].as_str().unwrap())
+                .collect();
+            assert_eq!(paths, expected, "{scope}: {diff}");
+        }
+    }
+    for scope in ["tool-call", "pr"] {
+        for id in [&thread_id, &main_id] {
+            let diff = ask(
+                &mut ws,
+                json!({
+                    "type":"vcs_diff", "reqId":format!("{scope}-{id}"), "threadId":id, "scope":scope
+                }),
+            )
+            .await;
+            assert_eq!(diff["diff"]["state"], "unavailable", "{diff}");
+        }
+    }
+    let patch = ask(
+        &mut ws,
+        json!({
+            "type":"vcs_patch", "reqId":"patch", "threadId":thread_id,
+            "from":sealed["diff"]["from"], "to":sealed["diff"]["to"], "paths":["a.txt", "file2.txt"]
+        }),
+    )
+    .await;
+    let text = patch["patch"]["patch"].as_str().unwrap();
+    assert!(text.contains("+worktree edit\n"), "{patch}");
+    assert!(text.contains("+worktree untracked bytes\n"), "{patch}");
+    assert!(!text.contains("main checkout bytes"), "{patch}");
+
+    let terminal = ask(
+        &mut ws,
+        json!({
+            "type":"terminal_open", "reqId":"terminal", "clientRequestId":"terminal",
+            "threadId":thread_id, "cols":80, "rows":24
+        }),
+    )
+    .await;
+    assert_eq!(terminal["ok"], true, "{terminal}");
+    assert_eq!(
+        terminal["value"]["terminal"]["cwd"],
+        worktree.to_str().unwrap()
+    );
+    let terminal_id = terminal["value"]["terminal"]["terminalId"]
+        .as_str()
+        .unwrap();
+    let closed = ask(&mut ws, json!({
+        "type":"terminal_close", "reqId":"close", "clientRequestId":"close", "terminalId":terminal_id
+    })).await;
+    assert_eq!(closed["ok"], true, "{closed}");
+    let main_terminal = ask(
+        &mut ws,
+        json!({
+            "type":"terminal_open", "reqId":"main-terminal", "clientRequestId":"main-terminal",
+            "threadId":main_id, "cols":80, "rows":24
+        }),
+    )
+    .await;
+    assert_eq!(main_terminal["ok"], true, "{main_terminal}");
+    assert_eq!(
+        main_terminal["value"]["terminal"]["cwd"],
+        repo.to_str().unwrap()
+    );
+    let main_terminal_id = main_terminal["value"]["terminal"]["terminalId"]
+        .as_str()
+        .unwrap();
+    let closed = ask(
+        &mut ws,
+        json!({
+            "type":"terminal_close", "reqId":"main-close", "clientRequestId":"main-close",
+            "terminalId":main_terminal_id
+        }),
+    )
+    .await;
+    assert_eq!(closed["ok"], true, "{closed}");
+
+    let reverted = ask(
+        &mut ws,
+        json!({
+            "type":"revert_checkpoint", "reqId":"revert", "clientRequestId":"revert",
+            "threadId":thread_id, "turn":0, "restoreFiles":true
+        }),
+    )
+    .await;
+    assert_eq!(reverted["ok"], true, "{reverted}");
+    assert_eq!(
+        reverted["value"]["checkpointRevert"]["restoredFiles"], true,
+        "{reverted}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(worktree.join("a.txt")).unwrap(),
+        "base\n"
+    );
+    assert!(!worktree.join("file2.txt").exists());
+    assert!(!worktree.join("main-only.txt").exists());
+    assert!(!repo.join("file2.txt").exists());
+    assert_eq!(std::fs::read(repo.join("a.txt")).unwrap(), b"base\n");
+    assert_eq!(
+        std::fs::read(repo.join("main-only.txt")).unwrap(),
+        b"main checkout bytes\n"
+    );
+
+    let undo = ask(
+        &mut ws,
+        json!({
+            "type":"revert_checkpoint", "reqId":"undo", "clientRequestId":"undo",
+            "threadId":thread_id, "undo":true, "restoreFiles":true
+        }),
+    )
+    .await;
+    assert_eq!(undo["ok"], true, "{undo}");
+    assert_eq!(
+        std::fs::read_to_string(worktree.join("a.txt")).unwrap(),
+        "worktree edit\n"
+    );
+    assert_eq!(
+        std::fs::read(worktree.join("file2.txt")).unwrap(),
+        b"worktree untracked bytes\n"
+    );
+    assert_eq!(
+        std::fs::read(repo.join("main-only.txt")).unwrap(),
+        b"main checkout bytes\n"
+    );
+
+    drop(ws);
+    host.shutdown().await;
+    server.abort();
+    let _ = server.await;
+    drop(host);
 }
 
 fn git(cwd: &Path, args: &[&str]) -> String {

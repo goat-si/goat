@@ -1,3 +1,4 @@
+import { effectiveThreadCwd } from "./host/threadCwd.ts";
 import { openPaletteProject } from "./v1/seam/goat2/palette/openPaletteProject.ts";
 // GOAT 2 web UI. Layout and every visual value come from the Paper boards through generated parts
 // (src/paper/parts.tsx, scripts/paper-parts.py); this file only wires data and interaction.
@@ -662,7 +663,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         : ui.panelThreadId
         ? <WorkerPanel threadId={ui.panelThreadId} onBack={() => setUi({ panelThreadId: null })} onOpen={() => { responsiveRightPanel.closeOverlay(); setUi((s) => ({ mode: "threads", threadId: s.panelThreadId, panelThreadId: null })); }} />
         : bot.threadId && botDiffThreadId === bot.threadId && botDiffPanel.open
-          ? <V1Boundary style={{ display: "flex", flexDirection: "column", height: "100%" }}><button type="button" onClick={() => setBotDiffThreadId(null)}>Back to overview</button><V1ThreadRightPanel threadId={bot.threadId} cwd={bot.card?.engine.cwd ?? null} container={null} /></V1Boundary>
+          ? <V1Boundary style={{ display: "flex", flexDirection: "column", height: "100%" }}><button type="button" onClick={() => setBotDiffThreadId(null)}>Back to overview</button><V1ThreadRightPanel threadId={bot.threadId} cwd={effectiveThreadCwd(bot.card)} container={null} /></V1Boundary>
           : <Overview bot={bot} scene={scene} onOpenTask={(id) => setUi({ panelThreadId: id })} onOpenMemory={() => setUi({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: {} })} onEdit={() => { responsiveRightPanel.closeOverlay(); setUi({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId } }); }} />)
     : null;
   const botRightPanel = !botRightPanelContent ? null : responsiveRightPanel.overlayOpen ? (
@@ -716,7 +717,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   );
   const activePaletteThreadId = ui.mode === "threads" ? ui.threadId : null;
   const activePaletteCwd =
-    activePaletteThreadId ? (hostState.cards[activePaletteThreadId]?.engine.cwd ?? null) : null;
+    activePaletteThreadId ? (effectiveThreadCwd(hostState.cards[activePaletteThreadId])) : null;
 
   const commandPalette = (
     <V1CommandPalette
@@ -1034,7 +1035,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
   const activeProviderDriver =
     providerEntries?.find((p) => p.instanceId === modelSelection.instanceId)?.driver ?? null;
   const triggers = useV1ComposerTriggers({
-    cwd: bot.card?.engine.cwd ?? null,
+    cwd: effectiveThreadCwd(bot.card),
     threadId: bot.threadId,
     providers: providerEntries,
     providerDriver: activeProviderDriver,
@@ -1205,7 +1206,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
           streamKinds={view.streamKinds}
           running={fenced ? BOT_NO_RUNNING : view.running}
           stopped={fenced}
-          cwd={bot.card?.engine.cwd}
+          cwd={effectiveThreadCwd(bot.card) ?? undefined}
           onOpenThread={onOpenTask}
           awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null}
           history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, error: view.pageError ?? null, onLoadOlder: () => client.readOlder(botThreadId) }}

@@ -1,3 +1,4 @@
+import { effectiveThreadCwd, effectiveWritableThreadCwd } from "../host/threadCwd.ts";
 // Thread mode (T0 1N65-1, T1 1NEM-1, T4 1OXX-1). The boards were redrawn from GOAT v1 code
 // (origin/dev 916b5ccc: Sidebar Activity view, ChatHeader, MessagesTimeline, TimelineWorkGroupRows, WorkLog,
 // TurnFoldLabel, ChatComposer/ComposerSurface, QueuedRunsControl), so the generated parts carry v1's
@@ -404,7 +405,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const threadComposer = useMainComposer(ui.threadId ?? NEW_THREAD_COMPOSER);
   // P3-T: the header's terminal button is v1's "Toggle terminal drawer" (PanelLayoutControls) on the drawer state the
   // mod+j binding toggles (V1ThreadTerminal), with v1's shortcut label.
-  const terminalDrawer = useThreadTerminalDrawer(selected?.id ?? null, selected?.engine.cwd ?? null);
+  const terminalDrawer = useThreadTerminalDrawer(selected?.id ?? null, effectiveWritableThreadCwd(selected).cwd);
   const [workspaceRow, setWorkspaceRow] = useState<HTMLDivElement | null>(null);
   // G34: the open thread's composer area, measured by the terminal drawer for its height cap (v1 composerReservedHeight).
   const [composerArea, setComposerArea] = useState<HTMLDivElement | null>(null);
@@ -623,7 +624,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       rowRef={setWorkspaceRow} panelInline={panelInline} chatAway={panelInline && rightPanel.maximized}
       rightPanel={<V1Boundary data-right-panel-column="" style={{ display: "flex", flex: panelInline && rightPanel.maximized ? "1 1 0%" : "none", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
         <div data-sidebar-state={inlineSidebarOpen ? "expanded" : "collapsed"} style={{ display: "contents" }}>
-        <V1ThreadRightPanel threadId={ui.threadId} cwd={selected?.engine.cwd ?? null} container={workspaceRow} onOpenThread={open}
+        <V1ThreadRightPanel threadId={ui.threadId} cwd={effectiveThreadCwd(selected)} container={workspaceRow} onOpenThread={open}
           agentsCount={panelAgents.counts.total}
           agentsSurface={ui.threadId === null ? undefined : (key, revision) => <AgentsPanel key={ui.threadId!} threadId={ui.threadId!} client={client} selectedAgentKey={key} selectionRevision={revision} onOpenThread={open} onOpenAgent={openAgent} />}
           onAsk={threadComposer ? (page) => threadComposer.insert(askText(page)) : undefined}
@@ -663,15 +664,15 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       headerActions={selected ? (
         <>
           <V1ThreadPrChip
-            key={`pr-chip:${selected.id}:${selected.engine.cwd ?? ""}`}
+            key={`pr-chip:${selected.id}:${effectiveThreadCwd(selected)}`}
             threadId={selected.id}
-            cwd={selected.engine.cwd}
+            cwd={effectiveThreadCwd(selected)}
             onOpenPullRequest={(summary) => openThreadPullRequest(selected.id, summary)}
           />
           <V1GitActionsControl
-            key={`git-actions:${selected.id}:${selected.engine.cwd ?? ""}`}
+            key={`git-actions:${selected.id}:${effectiveWritableThreadCwd(selected).cwd}`}
             threadId={selected.id}
-            gitCwd={selected.engine.cwd}
+            gitCwd={effectiveWritableThreadCwd(selected).cwd}
             displayMode="toolbar"
             workspaceMutationId={`${selected.activeRunId ?? selected.latestRunCompletedAt ?? ""}`}
             onOpenChanges={() => toggleThreadDiffPanel(selected.id)}
@@ -709,7 +710,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           </V1StartedThreadCanvas>}
         </div>
         {nativePlace && <div style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column" }}>{nativeAgent ? <NativeAgentView key={nativeAgent.key} initial={nativeAgent} client={client} providers={providers ?? []} onParent={() => setUi({ nativeAgent: null })} /> : <div role="status">{nativeHistoryError ?? (panelAgents.complete ? "Agent activity is unavailable" : "Loading agent activity…")}</div>}</div>}
-        <V1ThreadTerminal threadId={selected?.id ?? null} cwd={selected?.engine.cwd ?? null} composerArea={composerArea} />
+        <V1ThreadTerminal threadId={selected?.id ?? null} cwd={effectiveWritableThreadCwd(selected).cwd} composerArea={composerArea} />
       </div>} />
     </V1StartedThreadDetailsProvider>
   );
@@ -1256,7 +1257,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
   const contextFallbackMaxTokens = resolveContextWindowFallbackMaxTokens(engineSelection, providerEntries);
   const contextModelName = resolveContextWindowModelDisplayName(engineSelection, providerEntries);
   const triggers = useV1ComposerTriggers({
-    cwd: card?.engine.cwd ?? newTarget.cwd ?? null,
+    cwd: effectiveThreadCwd(card) ?? newTarget.cwd ?? null,
     threadId: card?.id ?? null,
     providers: providerEntries,
     providerDriver: activeProviderDriver,
@@ -1426,7 +1427,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
           <V1ThreadTimeline parentThreadLink={card.parent ? { threadId: threadKey(card.parent.threadId, card.machine), title: parentCard?.title ?? "Parent thread" } : null} forkedFromLink={!card.parent && card.forkedFrom ? { threadId: threadKey(card.forkedFrom.threadId, card.machine), title: forkedFromCard?.title ?? "Parent thread" } : null} enableFind threadId={card.id} lines={view.lines} streaming={fenced ? NO_STREAMING : view.streaming} stopped={fenced} streamKinds={view.streamKinds} running={fenced ? NO_RUNNING : view.running} onOpenThread={onStarted}
             enableTurnFork={!card.sideChatOf && card.kind !== "bot" && !fenced}
-            enableCheckpointRollback={!card.sideChatOf && card.kind !== "bot" && !fenced && Boolean(card.engine.cwd)}
+            enableCheckpointRollback={!card.sideChatOf && card.kind !== "bot" && !fenced && Boolean(effectiveThreadCwd(card))}
             onSetComposerDraft={(text) => {
               dock.onInput(text);
               requestAnimationFrame(() => {
@@ -1436,7 +1437,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
             botName={bot?.name ?? null} locale={locale}
             conversationSubagents={agents.entries}
             {...(sideChatOf === undefined ? { onOpenAgentsPanel: (selectedAgentKey?: string) => agentPanel.openAgents(selectedAgentKey) } : {})}
-            cwd={card.engine.cwd} awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null}
+            cwd={effectiveThreadCwd(card) ?? undefined} awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null}
             history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, error: view.pageError ?? null, onLoadOlder: () => client.readOlder(viewId!) }}
             pending={pending}
             starting={!fenced && !prepFailed && thread.starting.length > 0}

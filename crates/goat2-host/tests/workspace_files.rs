@@ -9,7 +9,7 @@ use goat2_host::api::WsHost;
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::stall::StallRecorder;
-use goat2_host::store::LaneAStore;
+use goat2_host::store::{LaneAStore, ThreadStore};
 
 async fn host(data: &std::path::Path) -> Host {
     let (store, _) = LaneAStore::open(data).unwrap();
@@ -498,6 +498,103 @@ async fn workspace_search_frames_answer_and_reserve_their_key() {
     assert_eq!(
         missing["error"]["reason"], "workspace_root_not_found",
         "{missing}"
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn worktree_thread_authorizes_saves_only_in_its_worktree_not_main_checkout() {
+    let data = tempfile::tempdir().unwrap();
+    let main_repo = tempfile::tempdir().unwrap();
+    let worktree = tempfile::tempdir().unwrap();
+    let main_path = std::fs::canonicalize(main_repo.path()).unwrap();
+    let wt_path = std::fs::canonicalize(worktree.path()).unwrap();
+    let main_str = main_path.to_str().unwrap().to_owned();
+    let wt_str = wt_path.to_str().unwrap().to_owned();
+
+    let (store, _) = LaneAStore::open(data.path()).unwrap();
+    let store = Arc::new(store);
+    let make_bot_wt = |id: &str| {
+        let mut card: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
+            "../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        ))
+        .unwrap();
+        card.engine.cwd = main_str.clone();
+        let workspace: goat2_contracts::ThreadWorkspace =
+            serde_json::from_value(serde_json::json!({
+                "mode": "worktree",
+                "root": main_str,
+                "worktreePath": wt_str,
+                "branch": "goat2/bot-wt",
+                "baseRef": "main",
+                "managed": true,
+                "preparation": null
+            }))
+            .unwrap();
+        store
+            .create(
+                &goat2_contracts::ThreadId::new(id),
+                goat2_contracts::ThreadCreated {
+                    kind: ThreadKind::Bot,
+                    title: "bot-wt".into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: Some(workspace),
+                    client_request_id: None,
+                    request_hash: None,
+                    engine: card.engine,
+                    follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                },
+            )
+            .unwrap();
+    };
+    make_bot_wt("thr-bot-wt");
+
+    let opts = HostOptions {
+        idle_stop: Duration::from_secs(30),
+        memory_sample: Duration::from_secs(3600),
+        auto_settle_sweep: Duration::from_secs(3600),
+        ..HostOptions::new(
+            data.path().to_path_buf(),
+            1,
+            "ui-token".into(),
+            "/tmp".into(),
+        )
+    };
+    let host = Host::open(
+        opts,
+        store,
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(data.path()).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+
+    // Main checkout is NOT authorized by a worktree-only thread (user or bot).
+    let refused = host
+        .command(save("k-main", &main_str, "oops", None))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.reason, "workspace_path_outside_root");
+    assert!(!main_path.join("notes/a.md").exists());
+
+    // The thread's worktree IS authorized.
+    let ok = host
+        .command(save("k-wt", &wt_str, "in worktree", None))
+        .await
+        .unwrap();
+    assert_eq!(
+        ok.workspace_file_written.unwrap().relative_path,
+        "notes/a.md"
+    );
+    assert_eq!(
+        std::fs::read_to_string(wt_path.join("notes/a.md")).unwrap(),
+        "in worktree"
     );
     host.shutdown().await;
 }

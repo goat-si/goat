@@ -3210,10 +3210,11 @@ async fn execute_12(host: &Host, frame: Command) -> Executed {
                 .unwrap_or_else(|| crate::scheduled_tasks::derive_schedule_title(&prompt));
             let (creator_model_selection, creator_runtime_mode, creator_cwd) = bound_card
                 .map(|c| {
+                    let cwd = c.resolved_cwd().to_owned();
                     (
                         Some(c.engine.model_selection),
                         Some(c.engine.runtime_mode),
-                        Some(c.engine.cwd),
+                        Some(cwd),
                     )
                 })
                 .unwrap_or((None, None, None));
@@ -3598,23 +3599,23 @@ async fn execute_0(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             text_format,
             ..
         } => {
-            // Every thread's workspace root and worktree; a plain working folder only for a thread a
-            // person started (a bot runs from the host's default folder, often home, and a worker's
-            // folder is an agent's choice: neither may open that folder to saves).
+            // Every thread's existing resolved directory, gated to person-started threads or
+            // threads with a workspace (a bot without a workspace runs from the host's default
+            // folder, often home, and a worker's folder is an agent's choice: neither may open
+            // that folder to saves). Using `resolve_existing_thread_cwd` ensures a worktree thread
+            // (user or bot) authorizes only its live worktree — never the project's main checkout,
+            // and never after the worktree is removed or unreadable.
             let known: Vec<std::path::PathBuf> = store
                 .cards()
                 .into_iter()
-                .flat_map(|card| {
-                    let person = card.kind == goat2_contracts::ThreadKind::User;
-                    let workspace = card
-                        .workspace
-                        .map(|w| std::iter::once(w.root).chain(w.worktree_path));
-                    person
-                        .then_some(card.engine.cwd)
-                        .into_iter()
-                        .chain(workspace.into_iter().flatten())
+                .filter(|card| {
+                    card.kind == goat2_contracts::ThreadKind::User || card.workspace.is_some()
                 })
-                .filter(|path| !path.is_empty())
+                .filter_map(|card| {
+                    crate::worktree::wiring::resolve_existing_thread_cwd(&card)
+                        .ok()
+                        .filter(|p| !p.trim().is_empty())
+                })
                 .map(std::path::PathBuf::from)
                 .collect();
             let written = tokio::task::spawn_blocking(move || {
@@ -3935,7 +3936,7 @@ async fn execute_1(
                 .unwrap_or_else(|| {
                     main.as_ref().map_or_else(
                         || host.inner.opts.default_cwd.clone(),
-                        |card| card.engine.cwd.clone(),
+                        |card| card.resolved_cwd().to_owned(),
                     )
                 });
             let mut engine = match (model_selection, main.as_ref()) {
@@ -4263,40 +4264,47 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 return Err(command_error(Reason::ThreadNotFound, "thread not found").into());
             };
 
-            let card_worktree = card
-                .workspace
-                .as_ref()
-                .and_then(|w| w.worktree_path.clone());
-            let cwd = card.engine.cwd.clone();
+            let cwd = if restore_files {
+                match crate::worktree::wiring::resolve_existing_thread_cwd(&card) {
+                    Ok(path) => path,
+                    Err(err) => {
+                        return Err(Refused::passing(
+                            Reason::NotAvailable,
+                            format!(
+                                "{err} Rewinding the conversation still works; only files are not restored."
+                            ),
+                        ));
+                    }
+                }
+            } else {
+                card.resolved_cwd().to_owned()
+            };
             let canonical_cwd =
                 std::fs::canonicalize(&cwd).unwrap_or_else(|_| std::path::PathBuf::from(&cwd));
-            // Interim fail-closed guard (P0 data loss): checkpoints are captured and restored in
-            // card.engine.cwd, which for a managed-worktree thread can be the project's main
-            // checkout. Never write files for such a thread until the effective-cwd fix lands.
-            if restore_files
-                && let Some(worktree) = card
-                    .workspace
-                    .as_ref()
-                    .and_then(|w| w.worktree_path.as_deref())
-                    .filter(|p| !p.trim().is_empty())
-                && std::fs::canonicalize(worktree)
-                    .unwrap_or_else(|_| std::path::PathBuf::from(worktree))
-                    != canonical_cwd
-            {
-                return Err(Refused::passing_error(CommandError {
-                    code: Code::Unavailable,
-                    reason: "worktree_rollback_unavailable".to_string(),
-                    message: "Rolling back files is temporarily unavailable for threads that run in a worktree.".to_string(),
-                    retryable: false,
-                    details: None,
-                }));
-            }
             let check_idle = || -> Result<(), RestoreCheckpointError> {
                 let Some(fresh) = host.inner.store.card(&thread_id) else {
                     return Err(RestoreCheckpointError::Busy(
                         "Thread is no longer available.".into(),
                     ));
                 };
+                if restore_files {
+                    let fresh_cwd =
+                        crate::worktree::wiring::resolve_existing_thread_cwd(&fresh).map_err(
+                            |err| {
+                                RestoreCheckpointError::Unsupported(format!(
+                                    "{err} Rewinding the conversation still works; only files are not restored."
+                                ))
+                            },
+                        )?;
+                    let fresh_canon = std::fs::canonicalize(&fresh_cwd)
+                        .unwrap_or_else(|_| std::path::PathBuf::from(&fresh_cwd));
+                    if fresh_canon != canonical_cwd {
+                        return Err(RestoreCheckpointError::Unsupported(
+                            "Cannot restore files because this thread's workspace directory changed. Rewinding the conversation still works; only files are not restored."
+                                .into(),
+                        ));
+                    }
+                }
                 if crate::worktree::restore::card_is_busy(host, &fresh) {
                     return Err(RestoreCheckpointError::Busy(
                         "Interrupt the current turn before reverting checkpoints.".into(),
@@ -4307,9 +4315,9 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     && host.inner.store.cards().into_iter().any(|other| {
                         other.id != thread_id
                             && crate::worktree::restore::card_is_busy(host, &other)
-                            && !other.engine.cwd.trim().is_empty()
-                            && std::fs::canonicalize(&other.engine.cwd)
-                                .unwrap_or_else(|_| std::path::PathBuf::from(&other.engine.cwd))
+                            && !other.resolved_cwd().trim().is_empty()
+                            && std::fs::canonicalize(other.resolved_cwd())
+                                .unwrap_or_else(|_| std::path::PathBuf::from(other.resolved_cwd()))
                                 == canonical_cwd
                     })
                 {
@@ -4365,14 +4373,20 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             if cwd.trim().is_empty() {
                 return Err(Refused::passing(
                     Reason::NotAvailable,
-                    "This thread has no workspace directory.",
+                    "This thread has no workspace directory. Rewinding the conversation still works; only files are not restored.",
                 ));
             }
 
+            let expected_dir = card
+                .workspace
+                .as_ref()
+                .and_then(|w| w.worktree_path.as_deref())
+                .filter(|p| !p.trim().is_empty())
+                .unwrap_or(&cwd);
             let restored = if is_undo {
                 host.inner
                     .checkpoints
-                    .undo_restore_checked(&thread_id, &cwd, card_worktree.as_deref(), check_idle)
+                    .undo_restore_checked(&thread_id, &cwd, expected_dir, check_idle)
                     .await
             } else {
                 host.inner
@@ -4380,7 +4394,7 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     .restore_checkpoint_checked(
                         &thread_id,
                         &cwd,
-                        card_worktree.as_deref(),
+                        expected_dir,
                         turn.expect("validated above"),
                         check_idle,
                     )
@@ -5748,7 +5762,8 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 .as_ref()
                 .and_then(|tid| host.inner.store.card(tid))
                 .and_then(|card| {
-                    (!card.engine.cwd.is_empty()).then(|| std::path::PathBuf::from(card.engine.cwd))
+                    (!card.resolved_cwd().is_empty())
+                        .then(|| std::path::PathBuf::from(card.resolved_cwd()))
                 })
                 .or_else(|| {
                     cwd.as_deref()

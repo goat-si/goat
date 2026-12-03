@@ -1,3 +1,4 @@
+import { effectiveThreadCwd } from "../../../host/threadCwd.ts";
 // Seam (lane F, wp8 / thread sidebar; wired to GOAT 2 Forge): replaces v1 apps/web/src/state/pullRequests.ts @916b5cc.
 // Bridges linkedPullRequestDetailAtom, useSharedPullRequestSummary, and pullRequestEnvironment.detail to live HostClient / ForgePort
 // (`pull_request_get` and `subscribe_pull_request`) with clean degradation when forge is unavailable or disconnected.
@@ -114,24 +115,28 @@ function normalizePullRequestInput(input: unknown): NormalizedPullRequestInput |
   };
 }
 
-function resolveForgeCwd(
+export function resolveForgeCwd(
   input: NormalizedPullRequestInput,
   client: HostClient | null,
 ): string | null {
   if (input.cwd !== null) return input.cwd;
   const projects = listedProjects();
+  const palettePort = currentPalettePort();
+  const cards = client?.getSnapshot().state.cards;
+  const activeCard = palettePort?.activeThreadId ? cards?.[palettePort.activeThreadId] : undefined;
+  if (activeCard && (activeCard.projectId === input.projectId || input.projectId === "forge")) {
+    const cwd = effectiveThreadCwd(activeCard);
+    if (cwd) return cwd;
+  }
   const matched = projects.find((entry) => entry.id === input.projectId);
   if (matched && matched.workspaceRoot !== GOAT2_SCRATCH_ROOT && matched.workspaceRoot.trim().length > 0) {
     return matched.workspaceRoot;
   }
-  const palettePort = currentPalettePort();
   if (palettePort?.cwd && palettePort.cwd.trim().length > 0) {
     return palettePort.cwd;
   }
-  const cards = client?.getSnapshot().state.cards;
-  if (cards && palettePort?.activeThreadId) {
-    const activeWorkspace = cards[palettePort.activeThreadId]?.workspace;
-    const activeCwd = activeWorkspace?.worktreePath ?? activeWorkspace?.root;
+  if (cards && palettePort?.activeThreadId && !activeCard?.projectId) {
+    const activeCwd = effectiveThreadCwd(cards[palettePort.activeThreadId]);
     if (activeCwd && activeCwd.trim().length > 0) return activeCwd;
   }
   const currentProject = newThreadProject();
@@ -144,7 +149,7 @@ function resolveForgeCwd(
   if (firstProject) return firstProject.workspaceRoot;
   if (cards) {
     for (const card of Object.values(cards)) {
-      const cardCwd = card.workspace?.worktreePath ?? card.workspace?.root;
+      const cardCwd = effectiveThreadCwd(card);
       if (cardCwd && cardCwd.trim().length > 0) return cardCwd;
     }
   }

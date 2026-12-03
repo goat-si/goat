@@ -1,4 +1,5 @@
 import { RemoteSurfaceNotice } from "../remote/RemoteSurfaceNotice";
+import { effectiveThreadCwd, effectiveWritableThreadCwd } from "../../../../host/threadCwd.ts";
 import { PreviewSessionStack } from "../preview-sessions/PreviewSessionStack.tsx";
 // Started-thread adaptation of v1 ChatView.tsx:1016-1026, ThreadDetailsPanel.tsx:159-278 and
 // ThreadDetailsCard.tsx @7514fe58d14. The header toggle and canvas card share v1's handle, anchor,
@@ -148,10 +149,11 @@ function Details({ card, threadId, agents, density }: {
   const byFolder = card.projectId == null ? projectOfFolder(card.engine.cwd, projects) : null;
   const projectId = ProjectId.make(card.projectId ?? byFolder?.id ?? GOAT2_SCRATCH_PROJECT_ID);
   const project = projects.find((item) => item.id === projectId) ?? null;
-  const offersGit = card.machine != null || (projectId !== GOAT2_SCRATCH_PROJECT_ID && !!card.engine.cwd);
+  const writable = effectiveWritableThreadCwd(card);
+  const offersGit = card.machine != null || (projectId !== GOAT2_SCRATCH_PROJECT_ID && !!effectiveThreadCwd(card));
   const worktreePath = card.workspace?.mode === "worktree" ? card.workspace.worktreePath : null;
-  const workspacePath = worktreePath ?? card.engine.cwd;
-  const currentScope = `${threadId}\u0000${card.engine.cwd}`;
+  const workspacePath = effectiveThreadCwd(card);
+  const currentScope = `${threadId}\u0000${effectiveThreadCwd(card)}`;
   const showBranch = project && gitSnapshot?.scope === currentScope && gitSnapshot.enabled && !gitSnapshot.pending && !gitSnapshot.error && gitSnapshot.status?.isRepo;
   const envMode: "worktree" | "local" = worktreePath ? "worktree" : "local";
   const toolbar = {
@@ -167,10 +169,12 @@ function Details({ card, threadId, agents, density }: {
       {density === "full" ? (project && !card.machine ? <BranchToolbar layout="panel" panelSection="workspace" {...toolbar} /> :
         <div><div className={`${THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS} flex h-auto items-center break-all`}><FolderIcon className="mr-2 size-4 shrink-0 text-muted-foreground" aria-hidden />{workspacePath || "Workspace folder unavailable"}</div><div className="mx-2 my-2 text-xs text-muted-foreground">Project details unavailable{projectsUnavailable ? `: ${projectsUnavailable}` : ""}</div></div>) : null}
       {density !== "essential" && !card.machine ? <OpenInPicker keybindings={keybindings} environmentId={GOAT2_ENVIRONMENT_ID}
-        availableEditors={availableEditors} openInCwd={card.engine.cwd} enableShortcut={availableEditors.length > 0} displayMode="panel" /> : null}
-      {!card.machine && project && offersGit && (client ? (
+        availableEditors={availableEditors} openInCwd={effectiveThreadCwd(card)} enableShortcut={availableEditors.length > 0} displayMode="panel" /> : null}
+      {!card.machine && project && offersGit && (writable.disabledReason ? (
+        <div className="mx-2 my-1 text-xs text-muted-foreground" role="status">{writable.disabledReason}</div>
+      ) : client ? (
         <AppAtomRegistryProvider>
-          <ThreadProjectScriptsControl threadId={threadId} cwd={card.engine.cwd} displayMode="panel" />
+          <ThreadProjectScriptsControl threadId={threadId} cwd={writable.cwd} displayMode="panel" />
         </AppAtomRegistryProvider>
       ) : (
         <ProjectScriptsControl environmentId={GOAT2_ENVIRONMENT_ID} displayMode="panel"
@@ -180,7 +184,7 @@ function Details({ card, threadId, agents, density }: {
     </ThreadDetailsSection>
     {offersGit && <ThreadDetailsSection headingId="thread-details-version-control-heading" title="Version Control" showHeading={false} separated={density === "full"}>
       {card.machine ? <RemoteSurfaceNotice surface="Version control" machine={card.machine} /> : <>{showBranch ? <BranchToolbar layout="panel" panelSection="branch" {...toolbar} /> : null}
-      <GitActionsControl displayMode="panel" compact={density !== "full"} gitCwd={card.engine.cwd} workspaceMutationId={null}
+      <GitActionsControl displayMode="panel" compact={density !== "full"} gitCwd={writable.cwd} workspaceMutationId={null}
         onStatusChange={setGitSnapshot}
         onOpenProjectSettings={project ? () => { void navigate({ to: "/settings/projects", search: { projectId: project.id } }); } : undefined}
         activeThreadRef={{ environmentId: GOAT2_ENVIRONMENT_ID, threadId: id }}
@@ -224,7 +228,7 @@ export function V1ThreadDetailsPopover({ threadId, card }: StartedThreadDetailsP
   const { anchor, handle, presentation } = useStartedThreadDetails();
   const threadRef = startedThreadRef(threadId);
   const open = useRightPanelStore((state) => selectThreadPanelOpen(state.threadPanelVisibilityByThreadKey, threadRef, presentation));
-  const terminalDrawer = useThreadTerminalDrawer(threadId, card.engine.cwd);
+  const terminalDrawer = useThreadTerminalDrawer(threadId, effectiveWritableThreadCwd(card).cwd);
   const rightPanel = useThreadRightPanel(threadId);
   return <V1Boundary data-thread-details-toggle="" style={{ display: "flex", alignItems: "center" }}>
     <span ref={(element) => { anchor.current = element?.closest("[data-chat-header]") ?? element; }} style={{ display: "contents" }}>

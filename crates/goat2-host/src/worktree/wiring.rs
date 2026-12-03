@@ -15,16 +15,64 @@ use super::prepare::{
 };
 use crate::core::HostOptions;
 
+/// Typed error returned when a worktree thread's directory is missing or unreadable on disk.
+/// Callers must never fall back to `workspace.root` or `engine.cwd` when this error is returned.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum WorktreeCwdError {
+    #[error(
+        "The worktree for this thread no longer exists ({path}); restore it from its snapshot or continue in the project folder."
+    )]
+    WorktreeMissing { path: String },
+    #[error(
+        "The worktree for this thread is unreadable ({path}: {detail}); restore it from its snapshot or continue in the project folder."
+    )]
+    WorktreeUnreadable { path: String, detail: String },
+}
+
+/// Resolve a thread's execution directory on disk with fail-closed worktree semantics.
+///
+/// When a thread has a worktree (`workspace.worktree_path` or `workspace.mode == Worktree`), that
+/// directory must exist and be readable; a missing or unreadable worktree returns a typed
+/// [`WorktreeCwdError`] and never falls back to `workspace.root` or `engine.cwd`.
+pub fn resolve_existing_thread_cwd(card: &ThreadCard) -> Result<String, WorktreeCwdError> {
+    if let Some(workspace) = &card.workspace {
+        if let Some(wt) = workspace
+            .worktree_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return match std::fs::metadata(wt) {
+                Ok(meta) if meta.is_dir() => Ok(wt.to_owned()),
+                Ok(_) => Err(WorktreeCwdError::WorktreeUnreadable {
+                    path: wt.to_owned(),
+                    detail: "path is not a directory".to_owned(),
+                }),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    Err(WorktreeCwdError::WorktreeMissing {
+                        path: wt.to_owned(),
+                    })
+                }
+                Err(err) => Err(WorktreeCwdError::WorktreeUnreadable {
+                    path: wt.to_owned(),
+                    detail: err.to_string(),
+                }),
+            };
+        }
+        if workspace.mode == goat2_contracts::ThreadEnvMode::Worktree {
+            return Err(WorktreeCwdError::WorktreeMissing {
+                path: workspace.root.clone(),
+            });
+        }
+    }
+    Ok(card.resolved_cwd().to_owned())
+}
+
 /// The engine config a session starts with: its folder is the worktree when the thread has one
 /// (`engine.cwd = worktreePath ?? root`, PRD part5/worktree §2).
 pub fn engine_in_workspace(card: &ThreadCard) -> EngineConfig {
     let mut engine = card.engine.clone();
-    if let Some(workspace) = &card.workspace {
-        engine.cwd = workspace
-            .worktree_path
-            .clone()
-            .unwrap_or_else(|| workspace.root.clone());
-    }
+    engine.cwd = card.resolved_cwd().to_owned();
     engine
 }
 

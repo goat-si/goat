@@ -25,7 +25,7 @@ pub fn initial(
     seq: u64,
     at: &str,
 ) -> (ThreadCard, Fold) {
-    let card = ThreadCard {
+    let mut card = ThreadCard {
         interaction_mode: Default::default(),
         title_regeneration: None,
         last_title_regeneration: None,
@@ -41,6 +41,7 @@ pub fn initial(
         launched_by: created.launched_by.clone(),
         side_chat_of: created.side_chat_of.clone(),
         engine: created.engine.clone(),
+        effective_cwd: None,
         engine_ref: created.engine_ref.clone(),
         status: ThreadStatus::Idle,
         needs_you: None,
@@ -83,6 +84,7 @@ pub fn initial(
         native_agents_from: Some(seq),
         ..Fold::default()
     };
+    refresh_counts(&mut card, &fold);
     (card, fold)
 }
 
@@ -782,7 +784,9 @@ pub fn refresh_counts(card: &mut ThreadCard, fold: &Fold) -> bool {
         card.active_run_id.clone(),
         card.active_run_started_at.clone(),
         card.handoff_pending.clone(),
+        card.effective_cwd.clone(),
     );
+    card.effective_cwd = card.resolved_cwd_option();
     // C5-9: the card names the active run (absent when none), from the fold like the counts, so a
     // card cached by an older build is corrected wherever it is loaded.
     card.active_run_id = fold.active_run_id.clone();
@@ -830,6 +834,7 @@ pub fn refresh_counts(card: &mut ThreadCard, fold: &Fold) -> bool {
             card.active_run_id.clone(),
             card.active_run_started_at.clone(),
             card.handoff_pending.clone(),
+            card.effective_cwd.clone(),
         )
 }
 

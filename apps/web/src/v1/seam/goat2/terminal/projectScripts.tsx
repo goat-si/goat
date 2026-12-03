@@ -7,6 +7,8 @@ import type { EnvironmentProject } from "@goat/client-runtime/state/models";
 import { useEffect, useEffectEvent, useState, useSyncExternalStore } from "react";
 import type { ProjectsFeed } from "../../../../host/client.ts";
 import { useClient, useHostSelector, useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { findThreadCard } from "../../../../host/threadIdentity.ts";
+import { isLegacyWorktreeCard, LEGACY_WORKTREE_UPDATE_REASON } from "../../../../host/threadCwd.ts";
 import { useHostProjects } from "../../../../host/useHostProjects.ts";
 import { LAST_INVOKED_SCRIPT_BY_PROJECT_KEY, LastInvokedScriptByProjectSchema } from "../../../components/ChatView.logic";
 import ProjectScriptsControl from "../../../components/ProjectScriptsControl";
@@ -23,9 +25,9 @@ import {
 
 export function useThreadProjectScripts(threadId: string | null, cwd?: string | null): ThreadProjectScripts {
   const machine = useRemoteThreadMachine(threadId);
-  const projectId = useHostSelector((snapshot) => (threadId === null ? null : snapshot.state.cards[threadId]?.projectId));
+  const card = useHostSelector((snapshot) => (threadId === null ? undefined : snapshot.state.cards[threadId]));
   const projects = useHostProjects();
-  return threadProjectScriptsOf(machine ? null : projectId, projects, machine ? null : cwd);
+  return threadProjectScriptsOf(machine ? null : card?.projectId, projects, machine ? null : (card?.engine.cwd ?? cwd));
 }
 
 export function useProjectScriptRunError(threadId: string | null) {
@@ -39,10 +41,17 @@ export function useProjectScriptRunError(threadId: string | null) {
  * watches the projects feed only for a thread without a folder. */
 export function useThreadTerminalCwd(threadId: string | null, cwd: string | null): string | null {
   const client = useOptionalHostClient();
-  const projectId = useSyncExternalStore(client?.subscribe ?? noSubscribe, () =>
-    (client === null || threadId === null || cwd ? null : (client.getSnapshot().state.cards[threadId]?.projectId ?? null)));
+  const state = useSyncExternalStore(client?.subscribe ?? noSubscribe, () => {
+    if (client === null || threadId === null) return "none";
+    const card = findThreadCard(client.getSnapshot().state.cards, threadId);
+    if (isLegacyWorktreeCard(card)) return "legacy";
+    if (cwd) return "cwd";
+    return card?.projectId ? `project:${card.projectId}` : "none";
+  });
+  const projectId = state.startsWith("project:") ? state.slice("project:".length) : null;
   const [feed, setFeed] = useState<ProjectsFeed>(NO_PROJECTS);
   useEffect(() => (client === null || projectId === null ? undefined : client.watchProjects(setFeed)), [client, projectId]);
+  if (state === "legacy") return null;
   if (cwd) return cwd;
   return threadProjectScriptsOf(projectId, feed).project?.workspaceRoot || null;
 }
@@ -55,12 +64,18 @@ const noSubscribe = () => () => {};
 export function useProjectScriptRunner(threadId: string | null, cwd: string | null) {
   const client = useClient();
   const machine = useRemoteThreadMachine(threadId);
+  const legacyWorktree = useHostSelector((snapshot) =>
+    threadId !== null && isLegacyWorktreeCard(findThreadCard(snapshot.state.cards, threadId)));
   const [lastInvokedScriptByProjectId, setLastInvokedScriptByProjectId] = useLocalStorage(
     LAST_INVOKED_SCRIPT_BY_PROJECT_KEY,
     {},
     LastInvokedScriptByProjectSchema,
   );
   const run = threadId === null || machine !== null ? null : (script: ProjectScript, project: EnvironmentProject) => {
+    if (legacyWorktree) {
+      setProjectScriptRunError(threadId, LEGACY_WORKTREE_UPDATE_REASON);
+      return;
+    }
     const projectId = project.id;
     setLastInvokedScriptByProjectId((current) =>
       current[projectId as keyof typeof current] === script.id ? current : { ...current, [projectId]: script.id });
@@ -108,12 +123,17 @@ export function ThreadProjectScriptsControl({ threadId, cwd, displayMode = "pane
   readonly displayMode?: "toolbar" | "panel";
 }) {
   const machine = useRemoteThreadMachine(threadId);
+  const legacyWorktree = useHostSelector((snapshot) =>
+    threadId !== null && isLegacyWorktreeCard(findThreadCard(snapshot.state.cards, threadId)));
   const { project, inProject, scripts, unavailable } = useThreadProjectScripts(threadId, cwd);
   const client = useClient();
   const feed = useHostProjects();
   const actions = projectScriptActions(client, feed.projects.find((p) => p.id === project?.id), feed.projects, unavailable);
   const { run, lastInvokedScriptByProjectId } = useProjectScriptRunner(threadId, cwd);
   if (machine || !inProject || (project === null && unavailable === null)) return null;
+  if (legacyWorktree) {
+    return <div className="mx-2 my-1 text-xs text-muted-foreground" role="status">{LEGACY_WORKTREE_UPDATE_REASON}</div>;
+  }
   return (
     <ProjectScriptsControl
       environmentId={GOAT2_ENVIRONMENT_ID as EnvironmentId}

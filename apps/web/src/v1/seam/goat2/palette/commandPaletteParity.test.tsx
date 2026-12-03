@@ -75,6 +75,7 @@ function makeCard(id: string, title: string, overrides: Partial<ThreadCard> = {}
     snoozedUntil: undefined,
     autoSettleDisabledAt: undefined,
     titleRegeneration: undefined,
+    effectiveCwd: "/Users/dev/goat-app",
     engine: {
       providerInstanceId: "codex",
       modelSelection: { instanceId: "codex", model: "gpt-6" },
@@ -252,7 +253,7 @@ describe("Command Palette Parity: Per-Thread Actions, Project Pin/Update, and De
 
   describe("1. useThreadActionMenu live host command bridge", () => {
     it("bridges pin, unpin, settle, unsettle, snooze, unsnooze, auto-settle, regenerate-title, copy, archive, and delete", async () => {
-      const card = makeCard("t-act-1", "Implement OAuth refresh");
+      const card = makeCard("t-act-1", "Implement OAuth refresh", { effectiveCwd: "/Users/dev/worktrees/goat-app" });
       const { client } = await makeConnectedClient({ [card.id]: card });
       const commandSpy = vi.spyOn(client, "command").mockResolvedValue({
         type: "command_result",
@@ -364,7 +365,7 @@ describe("Command Palette Parity: Per-Thread Actions, Project Pin/Update, and De
         await latestMenu!.run("copy-thread");
         await latestMenu!.run("copy-thread-id");
       });
-      expect(writeText).toHaveBeenNthCalledWith(1, "/Users/dev/goat-app");
+      expect(writeText).toHaveBeenNthCalledWith(1, "/Users/dev/worktrees/goat-app");
       expect(writeText).toHaveBeenNthCalledWith(
         2,
         "[Implement OAuth refresh](goat-thread://v1/t-act-1)",

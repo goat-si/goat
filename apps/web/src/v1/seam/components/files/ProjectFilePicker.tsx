@@ -1,3 +1,4 @@
+import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
 // Seam (G20) for v1 apps/web/src/components/files/ProjectFilePicker.tsx @916b5ccc1b2:
 // Live workspace file quick-picker (Cmd+P) backed by host workspace_search_entries.
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
@@ -29,7 +30,7 @@ function resolveActiveThreadCwd(port: PaletteHostPort | null): {
   }
   const direct = port.cwd?.trim();
   if (direct) return { activeThreadId, cwd: direct };
-  const cardCwd = port.cards()?.[activeThreadId]?.engine.cwd?.trim();
+  const cardCwd = effectiveThreadCwd(port.cards()?.[activeThreadId])?.trim();
   return { activeThreadId, cwd: cardCwd || null };
 }
 

@@ -231,6 +231,7 @@ interface QuietCardKey {
   readonly engineModel: string;
   readonly engineRuntimeMode: string;
   readonly engineCwd: string;
+  readonly effectiveCwd: string | undefined;
 }
 
 function quietCardKeyOf(card: ThreadCard, cards: Readonly<Record<string, ThreadCard>>): QuietCardKey {
@@ -281,6 +282,7 @@ function quietCardKeyOf(card: ThreadCard, cards: Readonly<Record<string, ThreadC
     engineModel: card.engine.modelSelection.model,
     engineRuntimeMode: card.engine.runtimeMode,
     engineCwd: card.engine.cwd,
+    effectiveCwd: card.effectiveCwd,
   };
 }
 
@@ -328,7 +330,8 @@ function quietKeyEqual(a: QuietCardKey, b: QuietCardKey): boolean {
     a.engineModelInstanceId === b.engineModelInstanceId &&
     a.engineModel === b.engineModel &&
     a.engineRuntimeMode === b.engineRuntimeMode &&
-    a.engineCwd === b.engineCwd
+    a.engineCwd === b.engineCwd &&
+    a.effectiveCwd === b.effectiveCwd
   );
 }
 
@@ -410,7 +413,11 @@ export function useQuietThreadShell(ref: ScopedThreadRef | null): EnvironmentThr
     ) {
       return prev.shell;
     }
-    const shell = cardShell(card, lookupCardsFor(card, cards));
+    const decoded = cardShell(card, lookupCardsFor(card, cards));
+    // The sidebar shell cache ignores host-only fields. Publish a new snapshot when the
+    // effective cwd changes even if the decoded v1 shell itself is otherwise identical.
+    const shell = decoded !== null && prev?.shell === decoded && prev.key?.effectiveCwd !== key.effectiveCwd
+      ? { ...decoded } : decoded;
     cacheRef.current = { client, environmentId, threadId, key, shell };
     return shell;
   };

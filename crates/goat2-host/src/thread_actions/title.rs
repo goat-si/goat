@@ -582,7 +582,7 @@ async fn generate_title(
                     reasoning_effort: reasoning_effort.clone(),
                     prompt: prompt.clone(),
                     output_schema: output_schema(),
-                    cwd: card.engine.cwd.clone().into(),
+                    cwd: card.resolved_cwd().to_owned().into(),
                     // What is left of the job's deadline after the waits.
                     timeout: deadline_at.saturating_duration_since(tokio::time::Instant::now()),
                 },

@@ -134,26 +134,7 @@ fn permit_for(host: &Host, caller: &Caller) -> Result<TerminalPermit, SurfaceRes
         return Err(denied("The calling thread is archived."));
     }
     let root = card
-        .workspace
-        .as_ref()
-        .and_then(|w| w.worktree_path.as_deref())
-        .filter(|p| !p.is_empty())
-        .map(str::to_owned)
-        .or_else(|| {
-            card.workspace
-                .as_ref()
-                .map(|w| w.root.as_str())
-                .filter(|p| !p.is_empty())
-                .map(str::to_owned)
-        })
-        .or_else(|| {
-            let pid = card.project_id.as_ref()?;
-            let projects = host.inner.projects.as_ref().ok()?;
-            projects
-                .get(pid, false)
-                .map(|p| p.workspace_root.as_str().to_owned())
-        })
-        .or_else(|| (!card.engine.cwd.is_empty()).then(|| card.engine.cwd.clone()))
+        .resolved_cwd_option()
         .ok_or_else(|| invalid("The calling thread has no workspace directory."))?;
     let owner = format!("thread:{}", caller.thread_id.as_str());
     let env = workspace_env(card.workspace, &host.inner.opts.data_dir);

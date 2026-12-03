@@ -67,25 +67,22 @@ pub fn map_git_action_error(err: GitRunActionError) -> CommandError {
     mapped
 }
 
-/// Collect all known workspace roots on this host (live user threads, thread workspaces/worktrees,
+/// Collect all known workspace roots on this host (live user threads, live thread worktrees,
 /// and live registered projects; mirrors v1 `KnownWorkspaces` and `core/commands.rs` P3-F).
 pub fn known_workspaces(host: &dyn WsHost) -> Vec<PathBuf> {
     let mut known: Vec<PathBuf> = host
         .store()
         .cards()
         .into_iter()
-        .filter(|card| card.archived_at.is_none())
-        .flat_map(|card| {
-            let person = card.kind == ThreadKind::User;
-            let workspace = card
-                .workspace
-                .map(|w| std::iter::once(w.root).chain(w.worktree_path));
-            person
-                .then_some(card.engine.cwd)
-                .into_iter()
-                .chain(workspace.into_iter().flatten())
+        .filter(|card| {
+            card.archived_at.is_none()
+                && (card.kind == ThreadKind::User || card.workspace.is_some())
         })
-        .filter(|path| !path.is_empty())
+        .filter_map(|card| {
+            crate::worktree::wiring::resolve_existing_thread_cwd(&card)
+                .ok()
+                .filter(|path| !path.trim().is_empty())
+        })
         .map(PathBuf::from)
         .collect();
     if let Ok(projects_rx) = host.watch_projects() {
@@ -99,41 +96,22 @@ pub fn known_workspaces(host: &dyn WsHost) -> Vec<PathBuf> {
 }
 
 /// Resolve the thread's primary workspace path (preferring worktree, then workspace root, then
-/// user thread engine cwd).
+/// user thread engine cwd). Returns `None` when a worktree thread's directory is missing or
+/// unreadable on disk.
 pub(crate) fn thread_cwd_for_card(card: &goat2_contracts::ThreadCard) -> Option<PathBuf> {
-    card.workspace
-        .as_ref()
-        .and_then(|w| w.worktree_path.as_deref())
-        .filter(|p| !p.is_empty())
-        .or_else(|| {
-            card.workspace
-                .as_ref()
-                .map(|w| w.root.as_str())
-                .filter(|p| !p.is_empty())
-        })
-        .or_else(|| {
-            (card.kind == ThreadKind::User && !card.engine.cwd.is_empty())
-                .then_some(card.engine.cwd.as_str())
-        })
+    let has_workspace = card.workspace.as_ref().is_some_and(|w| {
+        w.worktree_path
+            .as_deref()
+            .is_some_and(|p| !p.trim().is_empty())
+            || !w.root.trim().is_empty()
+    });
+    if !(has_workspace || card.kind == ThreadKind::User) {
+        return None;
+    }
+    crate::worktree::wiring::resolve_existing_thread_cwd(card)
+        .ok()
+        .filter(|cwd| !cwd.trim().is_empty())
         .map(PathBuf::from)
-}
-
-fn thread_workspace_roots(card: &goat2_contracts::ThreadCard) -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    if card.kind == ThreadKind::User && !card.engine.cwd.is_empty() {
-        roots.push(PathBuf::from(&card.engine.cwd));
-    }
-    if let Some(ws) = &card.workspace {
-        if !ws.root.is_empty() {
-            roots.push(PathBuf::from(&ws.root));
-        }
-        if let Some(wt) = &ws.worktree_path
-            && !wt.is_empty()
-        {
-            roots.push(PathBuf::from(wt));
-        }
-    }
-    roots
 }
 
 /// Enforce workspace confinement (`known_workspace`) and optional thread workspace binding on
@@ -166,7 +144,15 @@ pub async fn validate_cwd_and_thread(
             if card.archived_at.is_some() {
                 return Err(command_error(Reason::NotAllowed, "thread is archived"));
             }
-            Some(thread_workspace_roots(&card))
+            let resolved = crate::worktree::wiring::resolve_existing_thread_cwd(&card)
+                .map_err(|err| command_error(Reason::NotAvailable, err.to_string()))?;
+            let mut roots = Vec::new();
+            if (card.kind == ThreadKind::User || card.workspace.is_some())
+                && !resolved.trim().is_empty()
+            {
+                roots.push(PathBuf::from(resolved));
+            }
+            Some(roots)
         }
         None => None,
     };

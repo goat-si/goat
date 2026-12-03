@@ -977,10 +977,8 @@ impl Host {
             let root = project.workspace_root.as_str().to_owned();
             known.push(root.clone().into());
             root
-        } else if let Some(workspace) = card.workspace {
-            workspace.worktree_path.unwrap_or(workspace.root)
-        } else if card.kind == ThreadKind::User {
-            card.engine.cwd
+        } else if card.workspace.is_some() || card.kind == ThreadKind::User {
+            card.resolved_cwd().to_owned()
         } else {
             return Err(Box::new(err(
                 ErrorCode::FailedPrecondition,
@@ -2455,10 +2453,18 @@ impl McpHost for Host {
             );
         };
         let root = project.workspace_root.as_str().to_owned();
-        let cwd = match card.workspace.and_then(|w| w.worktree_path) {
-            Some(path) => match std::fs::metadata(&path) {
-                Ok(_) => path,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => root,
+        let has_worktree = card.workspace.as_ref().is_some_and(|w| {
+            w.mode == goat2_contracts::ThreadEnvMode::Worktree
+                || w.worktree_path
+                    .as_deref()
+                    .is_some_and(|p| !p.trim().is_empty())
+        });
+        let cwd = if has_worktree {
+            match crate::worktree::wiring::resolve_existing_thread_cwd(&card) {
+                Ok(path) => path,
+                Err(e @ crate::worktree::wiring::WorktreeCwdError::WorktreeMissing { .. }) => {
+                    return err(ErrorCode::Unavailable, "worktree_missing", e.to_string());
+                }
                 Err(e) => {
                     return err(
                         ErrorCode::Unavailable,
@@ -2466,8 +2472,9 @@ impl McpHost for Host {
                         e.to_string(),
                     );
                 }
-            },
-            None => root,
+            }
+        } else {
+            root
         };
         let request = crate::vcs_refs::ListRefsRequest {
             cwd,
@@ -4073,6 +4080,15 @@ impl McpHost for Host {
             .title
             .clone()
             .unwrap_or_else(|| clamp_chars(args.task.lines().next().unwrap_or("Task").trim(), 80));
+        let child_cwd = match args.cwd.clone() {
+            Some(explicit) => explicit,
+            None => match crate::worktree::wiring::resolve_existing_thread_cwd(&parent) {
+                Ok(cwd) => cwd,
+                Err(e) => {
+                    return err(ErrorCode::Unavailable, "worktree_missing", e.to_string());
+                }
+            },
+        };
         let child = match create_thread(
             self,
             child_id,
@@ -4095,10 +4111,7 @@ impl McpHost for Host {
                         args.runtime_mode.clone(),
                         Some(&parent.engine.runtime_mode),
                     ),
-                    cwd: args
-                        .cwd
-                        .clone()
-                        .unwrap_or_else(|| parent.engine.cwd.clone()),
+                    cwd: child_cwd,
                 },
             },
         ) {
@@ -4412,7 +4425,7 @@ impl McpHost for Host {
             .checkpoints
             .turn_range_patch(
                 &args.thread_id,
-                &card.engine.cwd,
+                card.resolved_cwd(),
                 args.from_turn_count,
                 args.to_turn_count,
                 args.ignore_whitespace.unwrap_or(true),
@@ -5525,7 +5538,7 @@ impl McpHost for Host {
             Some(c) => (
                 Some(c.engine.model_selection.clone()),
                 Some(normalize_runtime_mode(&c.engine.runtime_mode)),
-                Some(c.engine.cwd.clone()),
+                Some(c.resolved_cwd().to_owned()),
             ),
             None => (
                 None,
@@ -10988,6 +11001,7 @@ mod paging_tests {
             status: ThreadStatus::Idle,
             needs_you: None,
             active_run_id: None,
+            effective_cwd: None,
             active_run_started_at: None,
             created_at: None,
             latest_user_message_at: None,

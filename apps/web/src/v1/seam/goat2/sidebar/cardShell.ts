@@ -38,7 +38,13 @@ export interface Goat2SidebarCard {
   readonly botId?: string | null | undefined;
   readonly fenced?: unknown;
   /** P5-W: a failed preparation shows the thread as a failed run. */
-  readonly workspace?: { readonly preparation: string | null; readonly branch?: string | null } | null;
+  readonly workspace?: {
+    readonly preparation: string | null;
+    readonly branch?: string | null;
+    readonly mode?: string | null | undefined;
+    readonly root?: string | null | undefined;
+    readonly worktreePath?: string | null | undefined;
+  } | null;
   readonly projectId: string | null;
   readonly parent: { readonly threadId: string } | null;
   readonly launchedBy?: {
@@ -58,6 +64,7 @@ export interface Goat2SidebarCard {
     readonly seq: number;
     readonly runId: string | null;
   } | null | undefined;
+  readonly effectiveCwd?: string | undefined;
   readonly engine: { readonly providerInstanceId: string; readonly modelSelection: { readonly instanceId: string; readonly model: string }; readonly runtimeMode: string; readonly cwd: string };
   readonly status: string;
   readonly needsYou: { readonly kind: string; readonly summary: string } | null;

@@ -1,3 +1,4 @@
+import { effectiveThreadCwd } from "../host/threadCwd.ts";
 // Renderer wiring for Wave 1 Electron preload bridges (window.goat2Desktop, apps/desktop/src/preload.cts:166-201):
 // - onDeepLink: validates and navigates to goat-thread://v1/<threadId> (bot thread in Bot mode, user thread in Threads mode)
 // - onOpenFile: validates containment and opens a workspace file in the matching non-bot thread's right-panel Files viewer
@@ -160,7 +161,7 @@ export function resolveOpenFileTarget(
     if (card.archivedAt != null || card.machine != null) continue;
     // Bot home does not mount V1FilesSurface; only target regular user threads.
     if (card.kind === "bot" || card.botId != null) continue;
-    const rawCwd = card.engine.cwd?.trim();
+    const rawCwd = effectiveThreadCwd(card);
     if (!rawCwd) continue;
     const normalizedCwd = normalizeContainedAbsolutePath(rawCwd);
     if (normalizedCwd === null) continue;
