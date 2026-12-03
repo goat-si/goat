@@ -30,7 +30,7 @@ use tokio::{
 
 use super::{
     DispatchFence, ExecutionContext, ForgeBackend, ForgeBackendError, ForgeError, ForgeOperation,
-    ForgeRead, PullRequestRef, ScopedForgeBackend,
+    ForgeRead, PullRequestListRef, PullRequestRef, ScopedForgeBackend,
     credentials::{
         CredentialError, CredentialIdentity, CredentialMetadata, CredentialSnapshot,
         CredentialSource,
@@ -391,6 +391,142 @@ impl ForgeBackend for HelperBackend {
 }
 
 impl ScopedForgeBackend for HelperBackend {
+    fn dispatch_list(
+        &self,
+        request: &PullRequestListRef,
+        context: &ExecutionContext,
+        identity: &CredentialIdentity,
+        value: Option<&SecretValue>,
+        fence: DispatchFence,
+    ) -> Result<BoxFuture<'static, Result<ForgeRead, ForgeBackendError>>, ForgeBackendError> {
+        use sha2::{Digest, Sha256};
+        let cwd = request
+            .cwd
+            .to_str()
+            .filter(|s| !s.is_empty())
+            .ok_or(ForgeError::Transport)?;
+        let fingerprint = identity.source_fingerprint();
+        let scope_bytes = serde_json::to_vec(&json!([
+            context.execution,
+            request.host.to_ascii_lowercase(),
+            request.repository.to_ascii_lowercase(),
+            identity.provider(),
+            identity.origin(),
+            identity.account(),
+            fingerprint,
+            identity
+                .configured()
+                .map(|(id, generation)| (id.as_str(), generation))
+        ]))
+        .map_err(|_| ForgeError::Transport)?;
+        let scope_id = format!("{:x}", Sha256::digest(scope_bytes));
+        let scope_hash = format!(
+            "{:x}",
+            Sha256::digest(
+                serde_json::to_vec(&json!([
+                    scope_id,
+                    request.query.as_deref().unwrap_or(""),
+                    request.state,
+                    request.involvement
+                ]))
+                .map_err(|_| ForgeError::Transport)?
+            )
+        );
+        if request
+            .cursor
+            .as_ref()
+            .is_some_and(|cursor| cursor.scope_hash != scope_hash)
+        {
+            return Err(Box::new(ForgeError::BadRequest));
+        }
+        let mut credential = json!({"provider":identity.provider(),"origin":identity.origin(),"account":identity.account(),"sourceFingerprint":identity.source_fingerprint()});
+        if identity.is_gitlab_cli() {
+            return Err(Box::new(ForgeError::Unavailable));
+        }
+        credential["value"] = json!(value.ok_or(ForgeError::Unauthenticated)?.expose());
+        if let Some(kind) = identity.secret_kind() {
+            credential["secretKind"] =
+                serde_json::to_value(kind).map_err(|_| ForgeError::Transport)?;
+        }
+        if let Some((id, generation)) = identity.configured() {
+            if generation > MAX_ID {
+                return Err(Box::new(ForgeError::Unavailable));
+            }
+            credential["credentialId"] = json!(id.as_str());
+            credential["generation"] = json!(generation);
+        }
+        let mut params = json!({"cwd":cwd,"host":request.host,"repository":request.repository,"scopeId":scope_id,"state":request.state,"involvement":request.involvement,"limit":request.limit,"credential":credential});
+        if let Some(query) = &request.query {
+            params["query"] = json!(query);
+        }
+        if let Some(cursor) = &request.cursor {
+            params["cursor"] = json!(cursor);
+        }
+        let id = next_id()?;
+        let frame = PreparedFrame {
+            id,
+            bytes: encode(id, "pr.list", params)?,
+            fence: Some(fence),
+            identity: Some(identity.clone()),
+        };
+        let inner = self.inner.clone();
+        let request = request.clone();
+        let deadline = tokio::time::Instant::now() + inner.config.timeout;
+        Ok(async move {
+            let result = tokio::time::timeout_at(deadline, async {
+                let generation = inner.ready(deadline).await?;
+                let frame = inner.restore_frame(frame)?;
+                let value = generation.call_prepared(frame, false, deadline).await?;
+                let validate = || -> Result<ForgeRead, ForgeError> {
+                    let page: goat2_contracts::PullRequestListResult =
+                        serde_json::from_value(value.clone()).map_err(|_| ForgeError::Transport)?;
+                    if page.scope_id != scope_id
+                        || page.host != request.host
+                        || page.repository != request.repository
+                        || page.items.len() > usize::from(request.limit)
+                        || page.next_cursor.as_ref().is_some_and(|c| {
+                            c.scope_hash != scope_hash
+                                || !goat2_contracts::serde_util::is_rfc3339(&c.updated_before)
+                                || c.seen_at
+                                    .as_ref()
+                                    .is_some_and(|seen| seen.len() > 128 || seen.contains(&0))
+                                || c.resume_after
+                                    .as_ref()
+                                    .is_some_and(|s| s.is_empty() || s.len() > 4096)
+                        })
+                    {
+                        return Err(ForgeError::Transport);
+                    }
+                    for item in value["items"].as_array().ok_or(ForgeError::Transport)? {
+                        let number = item["number"]
+                            .as_u64()
+                            .and_then(|n| u32::try_from(n).ok())
+                            .and_then(std::num::NonZeroU32::new)
+                            .ok_or(ForgeError::Transport)?;
+                        validate_summary(
+                            item.clone(),
+                            &PullRequestRef {
+                                cwd: request.cwd.clone(),
+                                host: request.host.clone(),
+                                repository: request.repository.clone(),
+                                number,
+                            },
+                        )?;
+                    }
+                    Ok(ForgeRead::List(page))
+                };
+                let result = validate();
+                if result.is_err() {
+                    generation.retire(ForgeError::Transport);
+                }
+                result
+            })
+            .await
+            .unwrap_or(Err(ForgeError::Timeout));
+            result.map_err(|error| Box::new(error) as ForgeBackendError)
+        }
+        .boxed())
+    }
     fn dispatch(
         &self,
         _request: &PullRequestRef,
@@ -455,6 +591,7 @@ impl ScopedForgeBackend for HelperBackend {
                 "forge.providers",
                 json!({"cwd":cwd, "credential":credential}),
             ),
+            ForgeOperation::PullRequestList => return Err(Box::new(ForgeError::Unavailable)),
         };
         // This serialization runs synchronously inside CredentialSnapshot::if_current.
         let id = next_id()?;
@@ -487,6 +624,7 @@ impl ScopedForgeBackend for HelperBackend {
                     ForgeOperation::ProviderStatus => {
                         validate_providers(value).map(ForgeRead::Providers)
                     }
+                    ForgeOperation::PullRequestList => Err(ForgeError::Transport),
                 };
                 if result.is_err() {
                     generation.retire(ForgeError::Transport);
@@ -1247,6 +1385,8 @@ fn receive_frame(generation: &Generation, bytes: &[u8]) -> bool {
             Some("cancelled") => Err(ForgeError::Cancelled),
             Some("busy") => Err(ForgeError::Busy),
             Some("rate_limited") => Err(ForgeError::RateLimited { retry_at }),
+            Some("unauthenticated") => Err(ForgeError::Unauthenticated),
+            Some("forbidden") => Err(ForgeError::Forbidden),
             Some("payload_too_large") => Err(ForgeError::PayloadTooLarge),
             Some("origin_viewer_unavailable") => Err(ForgeError::OriginViewerUnavailable),
             Some("transport" | "bad_request") => Err(ForgeError::Transport),

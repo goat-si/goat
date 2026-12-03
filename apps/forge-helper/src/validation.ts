@@ -2,14 +2,26 @@ import type { PullRequestSummary } from "@goat2/contracts-rs";
 
 import {
   ForgeError, hasOnlyKeys, isObject, type CredentialSnapshot, type ForgeProviderRequest,
-  type ForgeProviderStatus, type ForgeRequestContext, type PullRequestActivity, type PullRequestDetail, type PullRequestKey, type Pause,
+  type ForgeProviderStatus, type ForgeRequestContext, type PullRequestActivity, type PullRequestDetail, type PullRequestKey, type PullRequestListKey, type Pause,
 } from "./protocol.ts";
+import { listScopeHash } from "./list-cursor.ts";
 import type { FakeOptions } from "./fake.ts";
 
 const nonempty = (value: unknown): value is string => typeof value === "string" && value.length > 0;
 const u32 = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 4_294_967_295;
 const positiveU32 = (value: unknown): value is number => u32(value) && value > 0;
+const rfc3339 = (value: unknown): value is string => {
+  if (typeof value !== "string") return false;
+  const match = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.\d+)?(?:Z|[+-](\d\d):(\d\d))$/.exec(value);
+  if (!match) return false;
+  const [, y, m, d, h, min, sec, offsetH, offsetM] = match;
+  const year = Number(y), month = Number(m), day = Number(d);
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [0, 31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month] ?? 0;
+  return day >= 1 && day <= days && Number(h) <= 23 && Number(min) <= 59 && Number(sec) <= 60 &&
+    (offsetH === undefined || (Number(offsetH) <= 23 && Number(offsetM) <= 59));
+};
 const string = (value: unknown): value is string => typeof value === "string";
 const nullableString = (value: unknown): boolean => value === null || string(value);
 const boolean = (value: unknown): boolean => typeof value === "boolean";
@@ -171,6 +183,27 @@ export function parsePullRequestRequest(value: unknown): { key: PullRequestKey; 
   if (!Object.hasOwn(value, "credential")) return { key, context: {} };
   const credential = parseCredential(value.credential);
   // The selected token is valid only for its normalized authority, including any non-default port.
+  if (new URL(credential.origin).host !== key.host.toLowerCase()) throw new ForgeError("bad_request");
+  return { key, context: { credential } };
+}
+
+export function parsePullRequestListRequest(value: unknown): { key: PullRequestListKey; context: ForgeRequestContext } {
+  if (!isObject(value) || !hasOnlyKeys(value, ["cwd", "host", "repository", "scopeId", "query", "state", "involvement", "limit", "cursor", "credential", "pauses"]) ||
+      !nonempty(value.cwd) || !metadata(value.host) || !metadata(value.repository) || value.repository.split("/").length !== 2 ||
+      value.repository.split("/").some((part) => !part || part === "." || part === "..") || !metadata(value.scopeId) ||
+      !optional(value, "query", (q) => typeof q === "string" && q === q.trim() && q.length <= 200) ||
+      !["all", "open", "closed", "merged"].includes(value.state as string) ||
+      !["all", "reviewing", "authored"].includes(value.involvement as string) ||
+      !positiveU32(value.limit) || value.limit > 50 || (Object.hasOwn(value, "pauses") && !Object.hasOwn(value, "credential"))) throw new ForgeError("bad_request");
+  if (Object.hasOwn(value, "pauses")) parsePauses(value.pauses);
+  const { cwd, host, repository, scopeId, query, state, involvement, limit, cursor } = value;
+  const key = { cwd, host, repository, scopeId, ...(query === undefined ? {} : { query }), state, involvement, limit,
+    ...(cursor === undefined ? {} : { cursor }) } as PullRequestListKey;
+  if (Object.hasOwn(value, "cursor") && (!isObject(cursor) || !hasOnlyKeys(cursor, ["updatedBefore", "delivered", "seenAt", "resumeAfter", "scopeHash"]) ||
+      !rfc3339(cursor.updatedBefore) || !u32(cursor.delivered) || !optional(cursor, "seenAt", (v) => Array.isArray(v) && v.length <= 128 && v.every(positiveU32)) ||
+      !optional(cursor, "resumeAfter", (v) => nonempty(v) && v.length <= 4096) || cursor.scopeHash !== listScopeHash(key))) throw new ForgeError("bad_request");
+  if (!Object.hasOwn(value, "credential")) return { key, context: {} };
+  const credential = parseCredential(value.credential);
   if (new URL(credential.origin).host !== key.host.toLowerCase()) throw new ForgeError("bad_request");
   return { key, context: { credential } };
 }

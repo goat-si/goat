@@ -40,6 +40,7 @@ import { SplitThreadDialog } from "./bot-home/SplitThreadDialog.tsx";
 import { SplitThreadPane } from "./bot-home/SplitThreadPane.tsx";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
 import { collapseV1CapabilityContextForDraft, connectAppearanceHost, connectSnoozeSettings, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, openThreadPullRequestsList, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1ProjectCloneToastCoordinator, setHostProjectClones, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
+import { pullRequestSearchContext } from "./composer/pullRequestSearchContext.ts";
 import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
 import { resolveContextWindowFallbackMaxTokens, resolveContextWindowModelDisplayName } from "./threads/contextWindowCatalog.ts";
 import { useManualCompaction } from "./threads/useManualCompaction.ts";
@@ -1065,6 +1066,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
     providerEntries?.find((p) => p.instanceId === modelSelection.instanceId)?.driver ?? null;
   const triggers = useV1ComposerTriggers({
     cwd: effectiveThreadCwd(bot.card),
+    ...pullRequestSearchContext(bot.card, null),
     threadId: bot.threadId,
     providers: providerEntries,
     providerDriver: activeProviderDriver,
@@ -1359,6 +1361,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
               value={activeDraft}
               placeholder={dock.placeholder ?? `Message ${bot.name}`}
               ariaLabel={`Message ${bot.name}`}
+              title={bot.card?.machine ? "Pull request search is unavailable for threads on another machine." : undefined}
               disabled={dock.inputDisabled}
               isRunning={running && editing === null && dock.active !== "question"}
               largePastes={editing !== null ? [] : composer.largePastes}

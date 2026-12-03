@@ -1556,6 +1556,63 @@
       ],
       "description": "v1 `ProviderOptionSelectionValue`: a trimmed string or a boolean."
     },
+    "PullRequestInvolvement": {
+      "enum": [
+        "all",
+        "reviewing",
+        "authored"
+      ],
+      "type": "string"
+    },
+    "PullRequestListCursor": {
+      "additionalProperties": false,
+      "properties": {
+        "delivered": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "resumeAfter": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        },
+        "scopeHash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "seenAt": {
+          "items": {
+            "format": "uint32",
+            "maximum": 4294967295,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
+        "updatedBefore": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "updatedBefore",
+        "delivered",
+        "scopeHash"
+      ],
+      "type": "object"
+    },
+    "PullRequestListState": {
+      "enum": [
+        "all",
+        "open",
+        "closed",
+        "merged"
+      ],
+      "type": "string"
+    },
     "PullRequestRef": {
       "additionalProperties": false,
       "description": "Public identity; the host resolves the working directory from an authorized project.",
@@ -5950,6 +6007,69 @@
         "type",
         "reqId",
         "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cursor": {
+          "$ref": "#/$defs/PullRequestListCursor"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "host": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "involvement": {
+          "$ref": "#/$defs/PullRequestInvolvement"
+        },
+        "limit": {
+          "format": "uint8",
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "query": {
+          "pattern": "^\\s*(?:\\S(?:[\\s\\S]{0,198}\\S)?)?\\s*$",
+          "type": "string"
+        },
+        "repository": {
+          "maxLength": 2048,
+          "pattern": "^[^/]+/[^/]+$",
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/PullRequestListState"
+        },
+        "type": {
+          "const": "pull_request_list",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "state",
+        "involvement",
+        "limit"
       ],
       "type": "object"
     },

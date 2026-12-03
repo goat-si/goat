@@ -1072,6 +1072,21 @@ async fn p0_1_workspace_confinement_and_thread_binding() {
 
     let out_cwd = outside.to_string_lossy().into_owned();
     let a_cwd = work_a.to_string_lossy().into_owned();
+    send_json(&mut ws, json!({"type":"pull_request_list","reqId":"no-origin","clientRequestId":"no-origin","cwd":a_cwd,"state":"all","involvement":"all","limit":20})).await;
+    let no_origin = recv_until(&mut ws, |v| v["reqId"] == "no-origin").await;
+    assert_eq!(no_origin["error"]["reason"], "no_repository", "{no_origin}");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, work_a.join("escape")).unwrap();
+    let mut list_paths = vec![out_cwd.clone()];
+    #[cfg(unix)]
+    list_paths.push(work_a.join("escape").to_string_lossy().into_owned());
+    for (index, cwd) in list_paths.into_iter().enumerate() {
+        let id = format!("out-list-{index}");
+        send_json(&mut ws, json!({"type":"pull_request_list","reqId":id,"clientRequestId":id,"cwd":cwd,"state":"all","involvement":"all","limit":20})).await;
+        let result = recv_until(&mut ws, |v| v["reqId"] == id).await;
+        assert_eq!(result["ok"], false, "{result}");
+        assert_eq!(result["error"]["reason"], "not_allowed", "{result}");
+    }
     run_git(&work_a, &["checkout", "-b", "feat/a"]);
     std::fs::write(work_a.join("a.txt"), "hello\n").unwrap();
 
@@ -1438,7 +1453,131 @@ struct MockScopedBackend {
     expected_token: String,
 }
 
+#[tokio::test]
+async fn repository_list_uses_origin_without_project_identity() {
+    let (_root, _bare, work) = init_repo_with_origin();
+    run_git(
+        &work,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "git@github.com:owner/repo.git",
+        ],
+    );
+    let data = tempfile::tempdir().unwrap();
+    let store = CredentialStore::open(data.path().join("forge-credentials")).unwrap();
+    store
+        .create(
+            CredentialMetadata {
+                provider: "github".into(),
+                origin: "https://github.com".into(),
+                account: Some("octocat".into()),
+                secret_kind: None,
+            },
+            CredentialMaterial::Value(SecretValue::new("scoped-test-token-value".to_owned())),
+        )
+        .unwrap();
+    let backend = Arc::new(MockScopedBackend {
+        calls: AtomicUsize::new(0),
+        detail: Mutex::new(sample_detail(PullRequestChecksState::Passing, "success")),
+        expected_token: "scoped-test-token-value".into(),
+    });
+    let (host, mut ws, server) = start_ws_host_with_config(
+        data.path(),
+        Some(ForgeHostConfig {
+            service: Some(ForgeService::with_credentials(backend)),
+            helper: None,
+            pr_driver: Some(MockPrDriver::new()),
+            credential_source: None,
+            poll: ForgePollCadence::default(),
+            git: Default::default(),
+        }),
+    )
+    .await;
+    let _thread = start_thread(&host, &work).await;
+    send_json(&mut ws, json!({"type":"pull_request_list","reqId":"list","clientRequestId":"list","cwd":work.to_string_lossy(),"state":"all","involvement":"all","limit":20})).await;
+    let reply = recv_until(&mut ws, |v| v["reqId"] == "list").await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(
+        reply["value"]["pullRequestList"]["repository"],
+        "owner/repo"
+    );
+    assert_eq!(reply["value"]["pullRequestList"]["scopeId"], "scope");
+    for (index, remote) in [
+        "https://github.com/Owner/Repo.GIT",
+        "ssh://git@github.com/Owner/Repo.git",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        run_git(&work, &["remote", "set-url", "origin", remote]);
+        let id = format!("list-origin-{index}");
+        send_json(&mut ws, json!({"type":"pull_request_list","reqId":id,"clientRequestId":id,"cwd":work.to_string_lossy(),"state":"all","involvement":"all","limit":20})).await;
+        let result = recv_until(&mut ws, |v| v["reqId"] == id).await;
+        assert_eq!(
+            result["value"]["pullRequestList"]["repository"], "owner/repo",
+            "{result}"
+        );
+    }
+    host.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn repository_list_reports_git_spawn_failure_as_transport() {
+    let (_root, _bare, work) = init_repo_with_origin();
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host_with_config(
+        data.path(),
+        Some(ForgeHostConfig {
+            service: Some(ForgeService::new(backend)),
+            helper: None,
+            pr_driver: Some(MockPrDriver::new()),
+            credential_source: None,
+            poll: ForgePollCadence::default(),
+            git: goat2_host::worktree::git::Git::new("/nonexistent/pr-wp1-git"),
+        }),
+    )
+    .await;
+    let _thread = start_thread(&host, &work).await;
+    send_json(&mut ws, json!({"type":"pull_request_list","reqId":"git-error","clientRequestId":"git-error","cwd":work.to_string_lossy(),"state":"all","involvement":"all","limit":20})).await;
+    let result = recv_until(&mut ws, |v| v["reqId"] == "git-error").await;
+    assert_eq!(result["error"]["reason"], "internal", "{result}");
+    host.shutdown().await;
+    server.abort();
+}
+
 impl ScopedForgeBackend for MockScopedBackend {
+    fn dispatch_list(
+        &self,
+        request: &goat2_host::forge::PullRequestListRef,
+        context: &ExecutionContext,
+        _identity: &CredentialIdentity,
+        value: Option<&SecretValue>,
+        fence: DispatchFence,
+    ) -> Result<BoxFuture<'static, Result<ForgeRead, ForgeBackendError>>, ForgeBackendError> {
+        assert_eq!(context.operation, ForgeOperation::PullRequestList);
+        assert_eq!(
+            value.map(SecretValue::expose),
+            Some(self.expected_token.as_str())
+        );
+        let result = goat2_contracts::PullRequestListResult {
+            scope_id: "scope".into(),
+            host: request.host.clone(),
+            repository: request.repository.clone(),
+            items: vec![],
+            truncated: false,
+            continues: false,
+            next_cursor: None,
+        };
+        Ok(Box::pin(async move {
+            fence.run(|| ()).unwrap();
+            Ok(ForgeRead::List(result))
+        }))
+    }
     fn dispatch(
         &self,
         _request: &PullRequestRef,
@@ -1475,6 +1614,9 @@ impl ScopedForgeBackend for MockScopedBackend {
                 ForgeOperation::PullRequestSummary => Ok(ForgeRead::Summary(detail.summary)),
                 ForgeOperation::PullRequestDetail => Ok(ForgeRead::Detail(detail)),
                 ForgeOperation::PullRequestActivity => {
+                    Err(Box::new(goat2_host::forge::ForgeError::Unavailable) as ForgeBackendError)
+                }
+                ForgeOperation::PullRequestList => {
                     Err(Box::new(goat2_host::forge::ForgeError::Unavailable) as ForgeBackendError)
                 }
                 ForgeOperation::ProviderStatus => {

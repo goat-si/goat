@@ -26,6 +26,7 @@ import {
   buildSlashMenuItems,
   buildThreadMentionItems,
   rankWorkspaceEntries,
+  useComposerTriggerSources,
   slashCommandItemsForPromptPosition,
   type ProviderSkillSourceKind,
 } from "./useComposerTriggerSources.ts";

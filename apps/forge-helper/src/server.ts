@@ -3,7 +3,9 @@ import {
   MAX_WRITER_BYTES, MAX_WRITER_FRAMES, PROTOCOL_VERSION, type ErrorCode, type ForgeDriver,
   type CredentialSnapshot, type PullRequestKey,
 } from "./protocol.ts";
-import { isActivity, isDetail, isProviderStatus, isSummary, parsePauses, parseFakeOptions, parseGitLabCliRequest, parseProviderRequest, parsePullRequestRequest } from "./validation.ts";
+import { isActivity, isDetail, isProviderStatus, isSummary, parsePauses, parseFakeOptions, parseGitLabCliRequest, parseProviderRequest, parsePullRequestRequest, parsePullRequestListRequest } from "./validation.ts";
+import { listCursorAt } from "./list-cursor.ts";
+import type { PullRequestListResult } from "@goat2/contracts-rs";
 
 export interface ServerOptions {
   /** Writes a protocol line without LF; done runs after it is flushed or fails. */
@@ -37,7 +39,7 @@ interface WriteItem {
 }
 
 function safeCode(cause: unknown): ErrorCode {
-  if (cause instanceof ForgeError && ["bad_request", "unavailable", "not_found", "transport", "cancelled", "busy", "rate_limited", "payload_too_large", "origin_viewer_unavailable"].includes(cause.code)) return cause.code;
+  if (cause instanceof ForgeError && ["bad_request", "unavailable", "unauthenticated", "forbidden", "not_found", "transport", "cancelled", "busy", "rate_limited", "payload_too_large", "origin_viewer_unavailable"].includes(cause.code)) return cause.code;
   return "transport";
 }
 
@@ -162,7 +164,7 @@ export function createServer(options: ServerOptions) {
     });
   };
 
-  const start = (id: number, method: string, operation: (signal: AbortSignal, hold: (credential: CredentialSnapshot | undefined) => void) => unknown) => {
+  const start = (id: number, method: string, params: unknown, operation: (signal: AbortSignal, hold: (credential: CredentialSnapshot | undefined) => void) => unknown) => {
     const releaseCredentials: Array<() => void> = [];
     let heldCredential: CredentialSnapshot | undefined;
     const hold = (credential: CredentialSnapshot | undefined) => {
@@ -216,10 +218,23 @@ export function createServer(options: ServerOptions) {
         const observed = pauses.map((pause) => (pause as { until: number }).until);
         const retry = retryAt ?? (observed.length ? Math.max(...observed) : undefined);
         const extra = pauses.length ? { pauses } : {};
-        complete(cause !== undefined ? { id, error: errorFrame(code, retry), ...extra }
+        if (cause === undefined && method === "pr.list" && result !== undefined && !credentialFence.contains(result)) {
+          const key = parsePullRequestListRequest(params).key;
+          let page = result as PullRequestListResult;
+          const fits = () => Buffer.byteLength(JSON.stringify({ id, result: page, ...extra }), "utf8") <= MAX_FRAME_LENGTH;
+          if (!fits()) {
+            const items = [...page.items];
+            do {
+              items.pop();
+              if (!items.length) throw new ForgeError("payload_too_large");
+              page = { ...page, items: [...items], truncated: true, continues: true, nextCursor: listCursorAt(key, items, items.length) };
+            } while (!fits());
+          }
+          complete({ id, result: page, ...extra });
+        } else complete(cause !== undefined ? { id, error: errorFrame(code, retry), ...extra }
           : result === undefined || credentialFence.contains(result) ? { id, error: errorFrame("transport"), ...extra }
           : { id, result, ...extra });
-      } catch { complete({ id, error: errorFrame("transport") }); }
+      } catch (error) { complete({ id, error: errorFrame(safeCode(error)), ...(pauses.length ? { pauses } : {}) }); }
     };
     try {
       Promise.resolve(credentialFence.run(() => operation(entry.abort.signal, hold), releaseCredentials)).then(
@@ -251,6 +266,29 @@ export function createServer(options: ServerOptions) {
         if (selected === undefined) throw new ForgeError("unavailable");
         driver = selected;
         return { protocol: PROTOCOL_VERSION, driver: params.driver };
+      }
+      case "pr.list": {
+        const listDriver = driver;
+        if (listDriver === undefined) throw new ForgeError("bad_request");
+        const { key, context } = parsePullRequestListRequest(params);
+        hold(context.credential);
+        const run = () => {
+          const operation = listDriver.listPullRequests?.(key, signal, context);
+          if (!operation) throw new ForgeError("unavailable");
+          return operation;
+        };
+        return (isObject(params) && Object.hasOwn(params, "pauses") ? restore(params, context.credential, signal).then(run) : run()).then((page) => {
+          const result: unknown = structuredClone(page);
+          if (!isObject(result) || !hasOnlyKeys(result, ["scopeId", "host", "repository", "items", "truncated", "continues", "nextCursor"]) ||
+              result.scopeId !== key.scopeId || result.host !== key.host || result.repository !== key.repository ||
+              !Array.isArray(result.items) || !result.items.every((item) => isSummary(item) && item.host === key.host && item.repository === key.repository) ||
+              typeof result.truncated !== "boolean" || typeof result.continues !== "boolean" || containsCredential(result, context.credential)) throw new ForgeError("transport");
+          if (Object.hasOwn(result, "nextCursor")) {
+            try { parsePullRequestListRequest({ ...key, cursor: result.nextCursor }); }
+            catch { throw new ForgeError("transport"); }
+          }
+          return result;
+        });
       }
       case "pr.get":
       case "pr.detail":
@@ -381,7 +419,7 @@ export function createServer(options: ServerOptions) {
         return;
       }
       const target = pending.get(frame.params.targetId);
-      if (target !== undefined && ["pr.get", "pr.detail", "forge.providers", "credential.gitlab_cli"].includes(target.method) && !target.settled) {
+      if (target !== undefined && ["pr.get", "pr.detail", "pr.activity", "pr.list", "forge.providers", "credential.gitlab_cli"].includes(target.method) && !target.settled) {
         // One waiting acknowledgement per target keeps reservations bounded by the
         // admission limit; a repeated cancel is refused instead of queued.
         if (target.cancelAcked) { void sendDirect(id, { id, error: errorFrame("busy") }); return; }
@@ -399,7 +437,7 @@ export function createServer(options: ServerOptions) {
     }
     const occupied = new Set([...pending.keys(), ...late]);
     if (occupied.size >= MAX_PENDING) { void sendDirect(id, { id, error: errorFrame("busy") }); return; }
-    start(id, frame.method, (signal, hold) => dispatch(frame.method as string, frame.params, signal, hold));
+    start(id, frame.method, frame.params, (signal, hold) => dispatch(frame.method as string, frame.params, signal, hold));
   };
 
   return { handleLine, close: () => state === "ended" ? Promise.resolve() : beginClose() };

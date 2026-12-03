@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 197] = [
+pub const ROOTS: [&str; 201] = [
     "OwnerProfile",
     "AccountState",
     "EntitlementSnapshot",
@@ -130,6 +130,10 @@ pub const ROOTS: [&str; 197] = [
     "ProviderUsageSnapshot",
     "UsageLedgerSnapshot",
     "PullRequestDetailTab",
+    "PullRequestListState",
+    "PullRequestInvolvement",
+    "PullRequestListCursor",
+    "PullRequestListResult",
     "PullRequestSummary",
     "PullRequestRef",
     "PullRequestDetail",
@@ -393,6 +397,10 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ProviderUsageSnapshot>(&cfg)?;
         export::<UsageLedgerSnapshot>(&cfg)?;
         export::<PullRequestDetailTab>(&cfg)?;
+        export::<PullRequestListState>(&cfg)?;
+        export::<PullRequestInvolvement>(&cfg)?;
+        export::<PullRequestListCursor>(&cfg)?;
+        export::<PullRequestListResult>(&cfg)?;
         export::<PullRequestSummary>(&cfg)?;
         export::<PullRequestRef>(&cfg)?;
         export::<PullRequestDetail>(&cfg)?;
@@ -825,6 +833,10 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ProviderUsageSnapshot>(&mut files, "ProviderUsageSnapshot");
     schema_file::<UsageLedgerSnapshot>(&mut files, "UsageLedgerSnapshot");
     schema_file::<PullRequestDetailTab>(&mut files, "PullRequestDetailTab");
+    schema_file::<PullRequestListState>(&mut files, "PullRequestListState");
+    schema_file::<PullRequestInvolvement>(&mut files, "PullRequestInvolvement");
+    schema_file::<PullRequestListCursor>(&mut files, "PullRequestListCursor");
+    schema_file::<PullRequestListResult>(&mut files, "PullRequestListResult");
     schema_file::<PullRequestSummary>(&mut files, "PullRequestSummary");
     schema_file::<PullRequestRef>(&mut files, "PullRequestRef");
     schema_file::<PullRequestDetail>(&mut files, "PullRequestDetail");
@@ -1072,6 +1084,10 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "provider_usage_snapshot",
         "usage_ledger_snapshot",
         "pull_request_detail_tab",
+        "pull_request_list_state",
+        "pull_request_involvement",
+        "pull_request_list_cursor",
+        "pull_request_list_result",
         "pull_request_summary",
         "pull_request_ref",
         "pull_request_detail",

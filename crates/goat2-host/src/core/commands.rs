@@ -3205,6 +3205,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::GitCheckoutBranch { .. }
         | Command::GitDeleteBranch { .. }
         | Command::ForgeProviders { .. }
+        | Command::PullRequestList { .. }
         | Command::PullRequestGet { .. }
         | Command::ThreadPullRequest { .. }
         | Command::LinkThreadPullRequest { .. }

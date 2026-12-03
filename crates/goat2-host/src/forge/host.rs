@@ -37,11 +37,11 @@ use super::git_actions::{
 };
 use super::helper::{HelperBackend, HelperConfig};
 use super::{
-    ExecutionContext, ForgeError, ForgeOperation, ForgeRead, ForgeService, PullRequestRef,
-    SurfaceId,
+    ExecutionContext, ForgeError, ForgeOperation, ForgeRead, ForgeService, PullRequestListRef,
+    PullRequestRef, SurfaceId,
 };
 use crate::secrets::ReferenceReader;
-use crate::worktree::git::{Git, GroupGuard};
+use crate::worktree::git::{Git, GitFailureReason, GroupGuard};
 
 /// Default polling intervals for open `subscribe_pull_request` surfaces (v1
 /// `PullRequestService.ts:159-173`).
@@ -55,6 +55,52 @@ const GH_DISCOVER_OPEN_PRS_LIMIT: &str = "20";
 const INVALIDATE_CHANNEL_CAP: usize = 64;
 const THREAD_PRS_FILE: &str = "thread-prs.json";
 const LOCAL_EXECUTION_CONTEXT: &str = "local";
+
+pub(crate) struct PullRequestListInput {
+    pub cwd: PathBuf,
+    pub host: Option<String>,
+    pub repository: Option<String>,
+    pub query: Option<String>,
+    pub state: goat2_contracts::PullRequestListState,
+    pub involvement: goat2_contracts::PullRequestInvolvement,
+    pub limit: u8,
+    pub cursor: Option<goat2_contracts::PullRequestListCursor>,
+}
+
+// Adapted from v1 packages/shared/src/git.ts:157-198 @ 916b5ccc1b2.
+fn parse_origin(remote: &str) -> Option<(String, String)> {
+    let remote = remote.trim();
+    let (host, path) = if remote.contains("://") {
+        let url = url::Url::parse(remote).ok()?;
+        if !matches!(url.scheme(), "https" | "http" | "ssh" | "git") {
+            return None;
+        }
+        (
+            url.host_str()?.to_ascii_lowercase(),
+            url.path().trim_matches('/').to_owned(),
+        )
+    } else {
+        let (authority, path) = remote.split_once(':')?;
+        let host = authority.rsplit('@').next()?.to_ascii_lowercase();
+        if host.is_empty() || host.contains(['/', '\\', ' ']) {
+            return None;
+        }
+        (host, path.trim_matches('/').to_owned())
+    };
+    let lower_path = path.to_ascii_lowercase();
+    let repository = lower_path
+        .strip_suffix(".git")
+        .unwrap_or(&lower_path)
+        .to_owned();
+    if repository.split('/').count() != 2
+        || repository
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return None;
+    }
+    Some((host, repository))
+}
 /// Maximum number of linked pull request detail fetches executed concurrently.
 pub(crate) const THREAD_PR_FETCH_CONCURRENCY: usize = 4;
 /// Default TTL for per-(repo, branch) open-PR discovery cache entries.
@@ -175,6 +221,11 @@ impl From<ForgeError> for ForgeHostError {
         match value {
             ForgeError::NotFound => Self::NotFound(value.to_string()),
             ForgeError::Unavailable => Self::Unavailable(value.to_string()),
+            ForgeError::Unauthenticated | ForgeError::Forbidden => {
+                Self::Unavailable(value.to_string())
+            }
+            ForgeError::BadRequest => Self::InvalidRequest(value.to_string()),
+            ForgeError::NoRepository => Self::Unavailable(value.to_string()),
             ForgeError::Busy => Self::Busy(value.to_string()),
             ForgeError::RateLimited { retry_at } => Self::RateLimited { retry_at },
             ForgeError::Timeout => Self::Timeout(value.to_string()),
@@ -898,6 +949,80 @@ impl ForgeHost {
                 "unexpected forge provider response".to_owned(),
             )),
             Err(err) => Err(err.into()),
+        }
+    }
+
+    pub(crate) async fn pull_request_list(
+        &self,
+        input: PullRequestListInput,
+    ) -> Result<goat2_contracts::PullRequestListResult, ForgeError> {
+        let PullRequestListInput {
+            cwd,
+            host,
+            repository,
+            query,
+            state,
+            involvement,
+            limit,
+            cursor,
+        } = input;
+        let (host, repository) = match (host, repository) {
+            (Some(host), Some(repository)) => (host, repository),
+            (None, None) => {
+                let remote = self
+                    .git
+                    .stdout(
+                        "resolve origin",
+                        &cwd,
+                        &["config", "--local", "--get", "remote.origin.url"],
+                    )
+                    .await
+                    .map_err(|err| {
+                        if err.reason == GitFailureReason::NonZeroExit && err.exit_code == Some(1) {
+                            ForgeError::NoRepository
+                        } else {
+                            ForgeError::Transport
+                        }
+                    })?;
+                parse_origin(&remote).ok_or(ForgeError::NoRepository)?
+            }
+            _ => return Err(ForgeError::BadRequest),
+        };
+        let service = self.service.as_ref().ok_or(ForgeError::Unavailable)?;
+        let source: Arc<dyn CredentialSource> = if let Some(source) = &self.credential_source {
+            source.clone()
+        } else {
+            let store = self.credentials.as_ref().ok_or(ForgeError::Unavailable)?;
+            let origin = format!("https://{}", host.to_ascii_lowercase());
+            let id = store
+                .find_for_origin(&origin)
+                .map_err(|_| ForgeError::Unavailable)?
+                .ok_or(ForgeError::Unauthenticated)?;
+            Arc::new(store.source(id, self.secret_reader.clone()))
+        };
+        let request = PullRequestListRef {
+            cwd,
+            host,
+            repository,
+            query,
+            state,
+            involvement,
+            limit,
+            cursor,
+        };
+        match service
+            .read_list_scoped(
+                request,
+                ExecutionContext {
+                    execution: LOCAL_EXECUTION_CONTEXT.into(),
+                    operation: ForgeOperation::PullRequestList,
+                },
+                source,
+            )
+            .await?
+        {
+            ForgeRead::List(page) => Ok(page),
+            _ => Err(ForgeError::Transport),
         }
     }
 

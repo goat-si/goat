@@ -2223,6 +2223,40 @@ pub enum ClientFrame {
         #[schemars(with = "crate::ProjectText")]
         cwd: Option<crate::ProjectText>,
     },
+    #[serde(deserialize_with = "closed_pull_request_list")]
+    #[schemars(extend("additionalProperties" = false))]
+    PullRequestList {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 512))]
+        host: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "String", length(max = 2048), regex(pattern = r"^[^/]+/[^/]+$"))]
+        repository: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(
+            with = "String",
+            regex(pattern = r"^\s*(?:\S(?:[\s\S]{0,198}\S)?)?\s*$")
+        )]
+        query: Option<String>,
+        state: crate::PullRequestListState,
+        involvement: crate::PullRequestInvolvement,
+        #[schemars(range(min = 1, max = 50))]
+        limit: u8,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::PullRequestListCursor")]
+        cursor: Option<crate::PullRequestListCursor>,
+    },
     /// Read one pull request summary or full detail + checks through the host forge service
     /// (P3-G). Answer: `command_result` with `pullRequest` (and `pullRequestDetail` when
     /// `includeDetail: true`). Read outside the command lock.
@@ -4636,6 +4670,9 @@ impl ClientFrame {
             | Self::ForgeProviders {
                 client_request_id, ..
             }
+            | Self::PullRequestList {
+                client_request_id, ..
+            }
             | Self::PullRequestGet {
                 client_request_id, ..
             }
@@ -5068,6 +5105,14 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "Vec<crate::ForgeProviderStatus>")]
     pub forge_providers: Option<Vec<crate::ForgeProviderStatus>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::PullRequestListResult")]
+    pub pull_request_list: Option<crate::PullRequestListResult>,
     /// Result of `pull_request_get` (P3-G). Absent-only; null is invalid.
     #[serde(
         default,
@@ -7591,6 +7636,89 @@ fn closed_forge_providers<'de, D: serde::Deserializer<'de>>(
     }
     let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
     Ok((r.req_id, r.client_request_id, r.cwd))
+}
+
+type PullRequestListFields = (
+    String,
+    String,
+    crate::ProjectText,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    crate::PullRequestListState,
+    crate::PullRequestInvolvement,
+    u8,
+    Option<crate::PullRequestListCursor>,
+);
+fn closed_pull_request_list<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<PullRequestListFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        host: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        repository: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        query: Option<String>,
+        state: crate::PullRequestListState,
+        involvement: crate::PullRequestInvolvement,
+        limit: u8,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        cursor: Option<crate::PullRequestListCursor>,
+    }
+    let invalid = || serde::de::Error::custom("invalid client frame");
+    let r = Raw::deserialize(d).map_err(|_| invalid())?;
+    let host = r.host.as_deref().unwrap_or("github.com");
+    let repository = r.repository.as_deref().unwrap_or("owner/name");
+    let reference = crate::PullRequestRef {
+        host: host.to_owned(),
+        repository: repository.to_owned(),
+        number: std::num::NonZeroU32::MIN,
+    };
+    if !valid_pr_ref(&reference)
+        || repository.split('/').count() != 2
+        || !(1..=50).contains(&r.limit)
+        || r.query
+            .as_ref()
+            .is_some_and(|q| q.trim().encode_utf16().count() > 200)
+        || r.cursor.as_ref().is_some_and(|cursor| {
+            !crate::serde_util::is_rfc3339(&cursor.updated_before)
+                || cursor.scope_hash.len() != 64
+                || !cursor
+                    .scope_hash
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                || cursor
+                    .seen_at
+                    .as_ref()
+                    .is_some_and(|seen| seen.len() > 128 || seen.contains(&0))
+                || cursor
+                    .resume_after
+                    .as_ref()
+                    .is_some_and(|s| s.is_empty() || s.len() > 4096)
+        })
+    {
+        return Err(invalid());
+    }
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.cwd,
+        r.host,
+        r.repository,
+        r.query.map(|q| q.trim().to_owned()),
+        r.state,
+        r.involvement,
+        r.limit,
+        r.cursor,
+    ))
 }
 
 type PullRequestGetFields = (

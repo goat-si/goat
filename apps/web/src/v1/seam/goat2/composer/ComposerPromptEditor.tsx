@@ -76,6 +76,7 @@ export interface ComposerPromptEditorProps {
   readonly value: string;
   readonly placeholder: string;
   readonly ariaLabel?: string;
+  readonly title?: string | undefined;
   readonly disabled?: boolean;
   /** True when the active thread has a turn running (enables one-shot opposite queue/steer Enter chord). */
   readonly isRunning?: boolean;
@@ -182,6 +183,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       value,
       placeholder,
       ariaLabel = "Message",
+      title,
       disabled = false,
       isRunning = false,
       enableInlineChips = true,
@@ -296,6 +298,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
             "aria-label": ariaLabel,
             "aria-multiline": "true",
             "aria-placeholder": placeholder,
+            ...(title ? { title } : {}),
             ...(disabled ? { "aria-disabled": "true", "aria-readonly": "true" } : {}),
             "data-testid": "composer-editor",
             "data-goat2-composer-editor": "true",
@@ -524,6 +527,8 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
         const dom = editor.view.dom;
         dom.setAttribute("aria-label", ariaLabel);
         dom.setAttribute("aria-placeholder", placeholder);
+        if (title) dom.setAttribute("title", title);
+        else dom.removeAttribute("title");
         if (disabled) {
           dom.setAttribute("aria-disabled", "true");
           dom.setAttribute("aria-readonly", "true");
@@ -535,7 +540,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       syncAttributes();
       editor.on("mount", syncAttributes);
       return () => { editor.off("mount", syncAttributes); };
-    }, [editor, disabled, ariaLabel, placeholder]);
+    }, [editor, disabled, ariaLabel, placeholder, title]);
 
     // Listen for desktop menu "paste-as-text" event (v1 desktopPasteAsText.ts).
     useEffect(() => {

@@ -965,6 +965,7 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::GitCreateBranch { .. }
         | ClientFrame::GitCheckoutBranch { .. }
         | ClientFrame::GitDeleteBranch { .. }
+        | ClientFrame::PullRequestList { .. }
         // Denied: checkpoint file revert/undo (no phone consumer yet; rewrites workspace files)
         | ClientFrame::RevertCheckpoint { .. }
         // Denied: desktop-only scheduled task creation and permanent deletion (paired phones may
@@ -1250,6 +1251,7 @@ mod tests {
         }
 
         let denied_samples = [
+            json!({"type":"pull_request_list","reqId":"pr-list","clientRequestId":"pr-list","cwd":"/repo","state":"all","involvement":"all","limit":20}),
             json!({"type": "subscribe_phones", "subId": "ph1"}),
             json!({"type": "create_phone_invite", "reqId": "r1", "clientRequestId": "c1"}),
             json!({

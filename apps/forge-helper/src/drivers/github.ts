@@ -17,6 +17,7 @@ import { PinnedGitHubCredential } from "../../v1/packages/source-control-github/
 import { normalizeDestination } from "../host/index.ts";
 import { ForgeError, type CredentialSnapshot, type Pause, type PullRequestActivity, type PullRequestKey } from "../protocol.ts";
 import { toDetail, toSummary } from "./mapping.ts";
+import { excludeSeenAtBoundary, listCursorAt } from "../list-cursor.ts";
 import { requestCredential } from "./runtime.ts";
 import type { ProviderAdapter } from "./types.ts";
 import type { ProviderRuntime } from "./runtime.ts";
@@ -142,7 +143,7 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
   if (!pr || !pr.getChangeRequestSummary) throw new ForgeError("unavailable");
   const summary = pr.getChangeRequestSummary;
 
-  async function read<A, E>(effect: Effect.Effect<A, E>, key: PullRequestKey, snapshot: CredentialSnapshot, signal: AbortSignal,
+  async function read<A, E>(effect: Effect.Effect<A, E>, key: Pick<PullRequestKey, "host">, snapshot: CredentialSnapshot, signal: AbortSignal,
     mapFailure: (error: { readonly reason?: string; readonly retryAt?: number }) => ForgeError = fixedFailure): Promise<A> {
     const pinned = bind(snapshot, key.host);
     try {
@@ -247,6 +248,26 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
       const result = await read(summary(key), key, credential, signal);
       verifyUrl(key, result.url);
       return toSummary(key, result, new Date().toISOString());
+    },
+    async listPullRequests(key, credential, signal) {
+      const fail = (error: { readonly reason?: string; readonly retryAt?: number }) =>
+        error.reason === "unauthenticated" ? new ForgeError("unauthenticated") :
+        error.reason === "forbidden" ? new ForgeError("forbidden") : fixedFailure(error);
+      const viewer = await read(pr.getViewer({ cwd: key.cwd, host: key.host }), key, credential, signal, fail);
+      const page = await read(pr.listChangeRequests({ cwd: key.cwd, host: key.host, repository: key.repository,
+        state: key.state, involvement: key.involvement, viewer, limit: key.limit,
+        ...(key.query === undefined ? {} : { query: key.query }),
+        ...(key.cursor === undefined ? {} : { cursor: key.cursor }) }), key, credential, signal, fail);
+      const syncedAt = new Date().toISOString();
+      const fetched = page.items.map((row) => {
+        const identity = { cwd: key.cwd, host: key.host, repository: key.repository, number: row.number };
+        verifyUrl(identity, row.url);
+        return toSummary(identity, row, syncedAt);
+      });
+      const items = excludeSeenAtBoundary(key.cursor, fetched);
+      return { scopeId: key.scopeId, host: key.host, repository: key.repository, items,
+        truncated: page.truncated, continues: page.continues,
+        ...(page.continues && page.truncated && fetched.length ? { nextCursor: listCursorAt(key, fetched, page.cursorAdvance ?? items.length, page.resumeAfter) } : {}) };
     },
     async getPullRequestDetail(key, credential, signal) {
       const result = await read(pr.getChangeRequest(key), key, credential, signal);
