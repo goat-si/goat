@@ -8,15 +8,40 @@ import { useNewThreadDraft } from "../newThreadDraft";
 // - @ Models: live provider entries (enabled && probe.status !== "disabled" && !m.isLegacy, >= 2 query chars)
 // - $ Skills & / Slash commands: shared reactive globalSkillsFeed + composerSkillSlashSources.ts
 // - # Pull requests: pluggable source slot with honest empty state until P3-G WS frames land
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
+import { useWebLocale, webT } from "../../../../i18n/index.ts";
+import { formatUnavailableSummary } from "../palette/SearchStatusFooter.tsx";
 import type {
   GlobalSkillEntry,
-  ProjectSearchEntriesInput,
   ServerProviderEntry,
   ServerProviderModel,
   ThreadCard,
 } from "@goat2/contracts-rs";
+import {
+  createHostWorkspacePathSearchPort,
+  HOST_WORKSPACE_SEARCH_CACHE_TTL_MS,
+  HOST_WORKSPACE_SEARCH_LIMIT,
+  HOST_WORKSPACE_SEARCH_MAX_QUERY_CHARS,
+  hostSearchCacheKey,
+  hostWorkspaceSearchCache,
+  normalizePathSearchQuery,
+  type WorkspacePathEntry,
+  type WorkspacePathSearchPort,
+  type WorkspacePathSearchResult,
+  type WorkspaceSearchEntriesFn,
+} from "./composerPathSearchPort.ts";
+export {
+  createHostWorkspacePathSearchPort,
+  HOST_WORKSPACE_SEARCH_CACHE_TTL_MS,
+  HOST_WORKSPACE_SEARCH_LIMIT,
+  HOST_WORKSPACE_SEARCH_MAX_QUERY_CHARS,
+  normalizePathSearchQuery,
+  type WorkspacePathEntry,
+  type WorkspacePathSearchPort,
+  type WorkspacePathSearchResult,
+  type WorkspaceSearchEntriesFn,
+};
 import { scopedThreadKey } from "@goat/client-runtime/environment";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { threadKeyParts } from "../../../../host/threadIdentity.ts";
@@ -91,25 +116,6 @@ import { normalizeTriggerQuery, scoreTriggerMatch, scoreWeightedFields, slashCom
 export { buildProviderSlashCommandItems, buildSkillTriggerItems, buildSlashCommandItems, buildSlashMenuItems, MESSAGE_INVOCABLE_BUILTIN_SKILLS, scoreTriggerMatch, slashCommandItemsForPromptPosition };
 export type { BuildSkillTriggerItemsInput, ComposerSkillCategory, ComposerSkillHarnessGroupItem, ComposerSlashCommandName, ProviderSkillSourceKind };
 
-export interface WorkspacePathEntry {
-  readonly path: string;
-  readonly kind: "file" | "directory";
-}
-
-export interface WorkspacePathSearchResult {
-  readonly entries: ReadonlyArray<WorkspacePathEntry>;
-  readonly truncated: boolean;
-}
-
-/** Pluggable workspace path search port (defaults to host `workspace_search_entries` RPC). */
-export interface WorkspacePathSearchPort {
-  search(input: {
-    readonly cwd: string;
-    readonly query: string;
-    readonly signal?: AbortSignal;
-  }): Promise<WorkspacePathSearchResult>;
-}
-
 export type { ComposerPullRequestPort, ComposerPullRequestSuggestion } from "./useComposerPullRequestSource.ts";
 
 export type ComposerTriggerItem =
@@ -129,16 +135,9 @@ export type ComposerTriggerItem =
       readonly description: string;
     };
 
-export const HOST_WORKSPACE_SEARCH_LIMIT = 50;
-export const HOST_WORKSPACE_SEARCH_CACHE_TTL_MS = 2_000;
-export const HOST_WORKSPACE_SEARCH_MAX_QUERY_CHARS = 256;
-export function normalizePathSearchQuery(query: string): string {
-  return query.trim().slice(0, HOST_WORKSPACE_SEARCH_MAX_QUERY_CHARS);
-}
 export const WORKSPACE_CACHE_TTL_MS = 30_000;
 export const MIN_MODEL_MENTION_QUERY_LENGTH = 2;
 
-const HOST_WORKSPACE_SEARCH_DEFAULT_MAX_CACHE_ENTRIES = 64;
 const MAX_FILE_RESULTS = 20;
 const MAX_TAB_RESULTS = 6;
 const MAX_THREAD_RESULTS = 6;
@@ -147,18 +146,6 @@ const MAX_MODEL_RESULTS = 8;
 export const PULL_REQUESTS_UNCONNECTED_MESSAGE =
   "Pull request search is unavailable.";
 
-interface CachedHostWorkspaceSearch {
-  readonly entries: ReadonlyArray<WorkspacePathEntry>;
-  readonly truncated: boolean;
-  readonly fetchedAt: number;
-}
-
-const hostWorkspaceSearchCache = new Map<string, CachedHostWorkspaceSearch>();
-
-function hostSearchCacheKey(cwd: string, trimmedQuery: string): string {
-  return `${cwd}\0${trimmedQuery}`;
-}
-
 export function __resetComposerTriggerCachesForTests(): void {
   hostWorkspaceSearchCache.clear();
   __resetGlobalSkillsFeedForTests();
@@ -166,22 +153,6 @@ export function __resetComposerTriggerCachesForTests(): void {
   __resetComputerUseTargetsFeedForTests();
   __resetMentionUsageStoreForTests();
 }
-
-export type WorkspaceSearchEntriesFn = (
-  input: ProjectSearchEntriesInput,
-) => Promise<{
-  readonly ok: boolean;
-  readonly value?: {
-    readonly workspaceSearchEntries?: {
-      readonly entries: ReadonlyArray<{
-        readonly path: string;
-        readonly kind: string;
-        readonly ignored?: boolean;
-      }>;
-      readonly truncated?: boolean;
-    };
-  };
-}>;
 
 export function rankWorkspaceEntries(
   entries: ReadonlyArray<WorkspacePathEntry>,
@@ -228,99 +199,6 @@ export function rankWorkspaceEntries(
   }
   scored.sort((a, b) => a.score - b.score || a.entry.path.localeCompare(b.entry.path));
   return scored.slice(0, limit).map((s) => s.entry);
-}
-
-/**
- * Host-backed workspace path search port over `client.workspaceSearchEntries(input)`.
- * Normalizes and clamps queries to 256 chars, caches successful `(cwd, query)` results in a
- * bounded short-TTL LRU map, and never caches failed, missing-payload, thrown, or aborted calls.
- */
-export function createHostWorkspacePathSearchPort(
-  searchEntries: WorkspaceSearchEntriesFn,
-  options?: {
-    readonly limit?: number;
-    readonly cacheTtlMs?: number;
-    readonly maxCacheEntries?: number;
-    readonly now?: () => number;
-  },
-): WorkspacePathSearchPort {
-  const limit = Math.max(1, options?.limit ?? HOST_WORKSPACE_SEARCH_LIMIT);
-  const cacheTtlMs = Math.max(0, options?.cacheTtlMs ?? HOST_WORKSPACE_SEARCH_CACHE_TTL_MS);
-  const maxCacheEntries = Math.max(
-    1,
-    options?.maxCacheEntries ?? HOST_WORKSPACE_SEARCH_DEFAULT_MAX_CACHE_ENTRIES,
-  );
-  const now = options?.now ?? (() => Date.now());
-
-  return {
-    async search({ cwd, query, signal }): Promise<WorkspacePathSearchResult> {
-      if (!cwd) return { entries: [], truncated: false };
-      if (signal?.aborted) {
-        throw new DOMException("Aborted", "AbortError");
-      }
-
-      const trimmedQuery = query.trim().slice(0, HOST_WORKSPACE_SEARCH_MAX_QUERY_CHARS);
-      const cacheKey = hostSearchCacheKey(cwd, trimmedQuery);
-      const cached = hostWorkspaceSearchCache.get(cacheKey);
-      if (cached && now() - cached.fetchedAt < cacheTtlMs) {
-        return {
-          entries: cached.entries,
-          truncated: cached.truncated,
-        };
-      }
-
-      let res: Awaited<ReturnType<WorkspaceSearchEntriesFn>>;
-      try {
-        res = await searchEntries({ cwd, query: trimmedQuery, limit });
-      } catch {
-        if (signal?.aborted) {
-          throw new DOMException("Aborted", "AbortError");
-        }
-        return { entries: [], truncated: false };
-      }
-
-      if (signal?.aborted) {
-        throw new DOMException("Aborted", "AbortError");
-      }
-
-      const payload = res.ok ? res.value?.workspaceSearchEntries : undefined;
-      if (!payload || !Array.isArray(payload.entries)) {
-        return { entries: [], truncated: false };
-      }
-
-      const entries: WorkspacePathEntry[] = [];
-      const seenPaths = new Set<string>();
-      for (const entry of payload.entries) {
-        if (entry.ignored) continue;
-        const cleanPath = entry.path.replace(/^\/+/, "").replace(/\/+$/, "");
-        if (!cleanPath || seenPaths.has(cleanPath)) continue;
-        seenPaths.add(cleanPath);
-        entries.push({
-          path: cleanPath,
-          kind: entry.kind === "directory" ? "directory" : "file",
-        });
-      }
-
-      const truncated = Boolean(payload.truncated);
-      if (cacheTtlMs > 0) {
-        if (hostWorkspaceSearchCache.has(cacheKey)) {
-          hostWorkspaceSearchCache.delete(cacheKey);
-        }
-        hostWorkspaceSearchCache.set(cacheKey, {
-          entries,
-          truncated,
-          fetchedAt: now(),
-        });
-        while (hostWorkspaceSearchCache.size > maxCacheEntries) {
-          const oldestKey = hostWorkspaceSearchCache.keys().next().value;
-          if (oldestKey === undefined) break;
-          hostWorkspaceSearchCache.delete(oldestKey);
-        }
-      }
-
-      return { entries, truncated };
-    },
-  };
 }
 
 /** Filters and formats `@` model mention suggestions (enabled, non-disabled probe, non-legacy, >= 2 chars). */
@@ -659,6 +537,7 @@ export interface ComposerTriggerSourcesResult {
   readonly isLoading: boolean;
   readonly emptyMessage: string;
   readonly errorText?: string | undefined;
+  readonly onRetrySearch?: (() => void) | undefined;
 }
 
 function defaultEmptyMessage(
@@ -758,16 +637,21 @@ export function useComposerTriggerSources(
   // Default host-backed search port wired to client.workspaceSearchEntries.
   const defaultPort = useMemo<WorkspacePathSearchPort | null>(() => {
     if (!client || typeof client.workspaceSearchEntries !== "function") return null;
-    return createHostWorkspacePathSearchPort((searchInput) =>
-      client.workspaceSearchEntries(searchInput, threadId ? { threadId } : undefined),
+    return createHostWorkspacePathSearchPort(
+      (searchInput) => client.workspaceSearchEntries(searchInput, threadId ? { threadId } : undefined),
+      { throwOnError: true },
     );
   }, [client, threadId]);
 
   const activePort = pathSearchPort ?? defaultPort;
+  const locale = useWebLocale();
 
   // `@` workspace files/folders async search state (debounced + cancellable).
   const [pathResult, setPathResult] = useState<{ entries: ReadonlyArray<WorkspacePathEntry>; target: { cwd: string; query: string } | null }>({ entries: [], target: null });
   const [pathLoading, setPathLoading] = useState(false);
+  const [pathError, setPathError] = useState(false);
+  const [pathRetryNonce, setPathRetryNonce] = useState(0);
+  const pathRetryActiveRef = useRef(false);
 
   const isPathTrigger = trigger?.kind === "path";
   const parsedAtQuery = isPathTrigger ? parseMentionQuery(trigger.query) : null;
@@ -792,17 +676,24 @@ export function useComposerTriggerSources(
     if (!shouldSearchFiles || !cwd || !activePort) {
       setPathResult({ entries: [], target: null });
       setPathLoading(false);
+      setPathError(false);
       return;
     }
 
     const controller = new AbortController();
     const normalizedPathQuery = normalizePathSearchQuery(pathQuery);
+    const isRetry = pathRetryActiveRef.current;
+    pathRetryActiveRef.current = false;
     const cachedEntry = hostWorkspaceSearchCache.get(hostSearchCacheKey(cwd, normalizedPathQuery));
     const hasWarmCache =
+      !isRetry &&
       cachedEntry !== undefined &&
       Date.now() - cachedEntry.fetchedAt < HOST_WORKSPACE_SEARCH_CACHE_TTL_MS;
-    const delayMs = hasWarmCache ? 0 : 80;
+    const delayMs = isRetry || hasWarmCache ? 0 : 80;
     setPathLoading(true);
+    if (!isRetry) {
+      setPathError(false);
+    }
 
     const timer = setTimeout(() => {
       void activePort
@@ -810,11 +701,13 @@ export function useComposerTriggerSources(
         .then((res) => {
           if (controller.signal.aborted) return;
           setPathResult({ entries: res.entries, target: { cwd, query: normalizedPathQuery } });
+          setPathError(false);
           setPathLoading(false);
         })
         .catch(() => {
           if (controller.signal.aborted) return;
           setPathResult({ entries: [], target: null });
+          setPathError(true);
           setPathLoading(false);
         });
     }, delayMs);
@@ -823,7 +716,7 @@ export function useComposerTriggerSources(
       clearTimeout(timer);
       controller.abort();
     };
-  }, [shouldSearchFiles, cwd, pathQuery, activePort]);
+  }, [shouldSearchFiles, cwd, pathQuery, activePort, pathRetryNonce]);
 
   const needsSkills =
     trigger?.kind === "skill" ||
@@ -995,5 +888,74 @@ export function useComposerTriggerSources(
     effectivePullRequests !== null && (pullRequests !== undefined || activePrPort !== null),
     showSkillsInSlashMenu,
   );
-  return { items, isLoading, emptyMessage: prQuery !== null && !pullRequestCwd ? "Open a repository to search pull requests." : emptyMessage, errorText: prQuery !== null ? (pullRequests === undefined ? currentPr.error : undefined) : !machine && threadSearch.failed ? "Couldn't search threads." : undefined };
+  const fileSearchFailed = prQuery === null && !machine && shouldSearchFiles && pathError;
+  const threadSearchFailed = prQuery === null && !machine && threadSearch.failed;
+  const threadSearchPartial =
+    prQuery === null &&
+    !machine &&
+    !threadSearchFailed &&
+    !threadSearch.loading &&
+    threadSearch.unavailableHosts.length > 0;
+  const errorText =
+    prQuery !== null
+      ? pullRequests === undefined
+        ? currentPr.error
+        : undefined
+      : fileSearchFailed
+        ? webT("composer.search.filesFailed", undefined, locale)
+        : threadSearchFailed
+          ? webT("composer.search.threadsFailed", undefined, locale)
+          : threadSearchPartial
+            ? formatUnavailableSummary((key, params) => webT(key, params, locale), threadSearch.unavailableHosts)
+            : undefined;
+
+  const retryContextRef = useRef({
+    fileSearchFailed,
+    threadSearchFailed,
+    threadSearchPartial,
+    cwd,
+    pathQuery,
+    retryThreadSearch: threadSearch.retrySearch,
+    retryFailedThreadPeers: threadSearch.retryFailedPeers,
+  });
+  retryContextRef.current = {
+    fileSearchFailed,
+    threadSearchFailed,
+    threadSearchPartial,
+    cwd,
+    pathQuery,
+    retryThreadSearch: threadSearch.retrySearch,
+    retryFailedThreadPeers: threadSearch.retryFailedPeers,
+  };
+  const retrySearchRef = useRef<() => void>(() => {
+    const ctx = retryContextRef.current;
+    if (ctx.fileSearchFailed) {
+      if (ctx.cwd) {
+        hostWorkspaceSearchCache.delete(
+          hostSearchCacheKey(ctx.cwd, normalizePathSearchQuery(ctx.pathQuery)),
+        );
+      }
+      pathRetryActiveRef.current = true;
+      setPathRetryNonce((n) => n + 1);
+    }
+    if (ctx.threadSearchFailed) {
+      ctx.retryThreadSearch();
+    } else if (ctx.threadSearchPartial) {
+      ctx.retryFailedThreadPeers();
+    }
+  });
+
+  return {
+    items,
+    isLoading: isLoading || threadSearch.retryingHosts,
+    emptyMessage:
+      prQuery !== null && !pullRequestCwd
+        ? "Open a repository to search pull requests."
+        : emptyMessage,
+    errorText,
+    onRetrySearch:
+      fileSearchFailed || threadSearchFailed || threadSearchPartial
+        ? retrySearchRef.current
+        : undefined,
+  };
 }

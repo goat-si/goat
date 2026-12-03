@@ -38,6 +38,7 @@ import {
   type SkillSourceKind,
 } from "../../../../composer/composerCatalogTypes.ts";
 import { v1PortalRoot } from "../../base-ui/portalRoot.ts";
+import { useWebT } from "../../../../i18n/index.ts";
 import { buildNativeAppIconRef, NativeAppLogo } from "../../assets/NativeAppLogo.tsx";
 import type { ComposerTriggerKind } from "./composerTriggerEngine.ts";
 import type {
@@ -53,6 +54,7 @@ export interface ComposerTriggerMenuProps {
   readonly isLoading: boolean;
   readonly emptyMessage: string;
   readonly errorText?: string | undefined;
+  readonly onRetrySearch?: (() => void) | undefined;
   readonly onHighlightIndex: (index: number) => void;
   readonly onSelect: (item: ComposerTriggerItem) => void;
   readonly onDismiss: () => void;
@@ -294,11 +296,13 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
     isLoading,
     emptyMessage,
     errorText,
+    onRetrySearch,
     onHighlightIndex,
     onSelect,
     onDismiss,
     anchorElement,
   } = props;
+  const t = useWebT();
 
   const sentinelRef = useRef<HTMLSpanElement | null>(null);
   const popupRef = useRef<HTMLDivElement | null>(null);
@@ -392,29 +396,29 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
       data-composer-trigger-kind={triggerKind ?? ""}
       className="pointer-events-auto overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-lg"
     >
-      <div
-        role="listbox"
-        aria-label={menuAriaLabel(triggerKind)}
-        className="max-h-64 overflow-y-auto p-1.5"
-      >
-        {errorText ? <div role="status" data-composer-thread-search-error="true" className="px-3 py-2 text-xs text-muted-foreground">{errorText}</div> : null}
-        {items.length === 0 && errorText && !isLoading ? null : items.length === 0 ? (
-          <div
-            role="status"
-            data-composer-trigger-empty="true"
-            className="flex items-center gap-2 px-3 py-2.5 text-xs text-muted-foreground"
-          >
-            {isLoading ? (
-              <>
-                <LoaderCircleIcon className="size-3.5 animate-spin shrink-0" aria-hidden="true" />
-                <span>Searching…</span>
-              </>
-            ) : (
-              <span>{emptyMessage}</span>
-            )}
-          </div>
-        ) : (
-          <>
+      {items.length > 0 || !errorText || isLoading ? (
+        <div
+          role="listbox"
+          aria-label={menuAriaLabel(triggerKind)}
+          className="max-h-64 overflow-y-auto p-1.5"
+        >
+          {items.length === 0 ? (
+            <div
+              role="status"
+              data-composer-trigger-empty="true"
+              className="flex items-center gap-2 px-3 py-2.5 text-xs text-muted-foreground"
+            >
+              {isLoading ? (
+                <>
+                  <LoaderCircleIcon className="size-3.5 animate-spin shrink-0" aria-hidden="true" />
+                  <span>Searching…</span>
+                </>
+              ) : (
+                <span>{emptyMessage}</span>
+              )}
+            </div>
+          ) : (
+            <>
             {groups.map((group, groupIndex) => (
               <div
                 key={group.category}
@@ -603,7 +607,38 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
             ) : null}
           </>
         )}
-      </div>
+        </div>
+      ) : null}
+      {errorText ? (
+        <div
+          role="status"
+          data-composer-search-error="true"
+          data-composer-thread-search-error="true"
+          className={cn(
+            "flex items-center justify-between gap-2 px-3 py-2 text-[12px] leading-4 text-muted-foreground",
+            items.length > 0 && "border-t border-border/60",
+          )}
+        >
+          <span className="truncate">{errorText}</span>
+          {onRetrySearch ? (
+            <button
+              type="button"
+              data-testid="composer-search-retry-button"
+              aria-disabled={isLoading ? "true" : undefined}
+              className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[12px] font-medium text-foreground/80 underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-1 focus-visible:outline-ring aria-disabled:cursor-default aria-disabled:opacity-60"
+              onMouseDown={(event) => {
+                event.preventDefault();
+              }}
+              onClick={() => {
+                if (isLoading) return;
+                onRetrySearch();
+              }}
+            >
+              {isLoading ? t("search.retrying") : t("search.retry")}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 

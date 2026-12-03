@@ -2137,5 +2137,22 @@
   "previewSessions.hide": "Hide agents on screen",
   "previewSessions.show": "Show agents on screen",
   "previewSessions.close": "Close",
-  "previewSessions.noPreview": "No preview"
+  "previewSessions.noPreview": "No preview",
+  "search.resultsCapped": "Showing the top {count} results. Type more to narrow them down.",
+  "search.indexingProgress": "Indexing {indexed} of {total} threads…",
+  "search.partialUnavailableOne": "Couldn't reach {a}. Results may be incomplete.",
+  "search.partialUnavailableTwo": "Couldn't reach {a} and {b}. Results may be incomplete.",
+  "search.partialUnavailableMany": "Couldn't reach {a}, {b}, and {count} more. Results may be incomplete.",
+  "search.partialEmpty": "No matches on the machines that responded.",
+  "search.allHostsFailed": "Search failed. Couldn't reach any machine.",
+  "search.retry": "Retry",
+  "search.retrying": "Retrying…",
+  "search.hostDetailOffline": "{machine}: offline",
+  "search.hostDetailTimedOut": "{machine}: timed out",
+  "search.unreachableDetailsLabel": "Unreachable machines",
+  "search.offlineLocalFallback": "Offline. Showing local matches.",
+  "search.messagesFailed": "Couldn't search thread messages.",
+  "search.messagesFailedLocalFallback": "Couldn't search thread messages. Showing local matches.",
+  "composer.search.filesFailed": "Couldn't search files.",
+  "composer.search.threadsFailed": "Couldn't search threads."
 }

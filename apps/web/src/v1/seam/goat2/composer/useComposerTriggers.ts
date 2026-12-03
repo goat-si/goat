@@ -103,6 +103,7 @@ export interface UseComposerTriggersResult {
   readonly isLoading: boolean;
   readonly emptyMessage: string;
   readonly errorText?: string | undefined;
+  readonly onRetrySearch?: (() => void) | undefined;
   readonly onTriggerEvent: (event: ComposerTriggerEditorEvent) => void;
   readonly onEditorKeyDown: (event: KeyboardEvent) => boolean;
   readonly selectItem: (item: ComposerTriggerItem) => void;
@@ -155,7 +156,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     () => EMPTY_EXPANDED_HARNESSES,
   );
 
-  const { items, isLoading, emptyMessage, errorText } = useComposerTriggerSources({
+  const { items, isLoading, emptyMessage, errorText, onRetrySearch } = useComposerTriggerSources({
     trigger: activeTrigger,
     cwd,
     pullRequestCwd: remoteThread ? null : pullRequestCwd,
@@ -530,6 +531,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     isLoading,
     emptyMessage,
     errorText,
+    onRetrySearch,
     onTriggerEvent,
     onEditorKeyDown,
     selectItem,

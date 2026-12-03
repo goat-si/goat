@@ -779,6 +779,8 @@ export type * from "./TurnItemStatus.ts";
 export type * from "./TurnMemoryEntryKind.ts";
 export type * from "./TurnMemoryReceipt.ts";
 export type * from "./TurnMemoryReceiptEntry.ts";
+export type * from "./UnavailableSearchHost.ts";
+export type * from "./UnavailableSearchHostReason.ts";
 export type * from "./UsageLedgerAggregate.ts";
 export type * from "./UsageLedgerBucket.ts";
 export type * from "./UsageLedgerDailyRow.ts";

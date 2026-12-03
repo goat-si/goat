@@ -1,0 +1,125 @@
+// Sidebar thread search results + Verdict 95/97 footer rows outside role="listbox".
+import { useEffect, useRef, type ReactNode } from "react";
+import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import type {
+  PaletteThreadSearchProgress,
+  PaletteUnavailableSearchHost,
+} from "../palette/search.ts";
+import { SearchStatusFooter } from "../palette/SearchStatusFooter.tsx";
+import {
+  SIDEBAR_VIRTUALIZE_THRESHOLD,
+  ThreadSidebarVirtualSearchList,
+} from "./ThreadSidebarVirtualList.tsx";
+
+const SETSIZE_MARKER = "data-goat2-capped-setsize";
+
+export interface SidebarSearchResultsProps {
+  readonly searchResults: readonly EnvironmentThreadShell[];
+  readonly keyOf: (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => string;
+  readonly highlightedIndex: number;
+  readonly renderResult: (thread: EnvironmentThreadShell, index: number) => ReactNode;
+  readonly extraData: unknown;
+  readonly isPending: boolean;
+  readonly failed: boolean;
+  readonly hasMore: boolean;
+  readonly unavailableHosts: ReadonlyArray<PaletteUnavailableSearchHost>;
+  readonly allHostsFailed: boolean;
+  readonly indexProgress?: PaletteThreadSearchProgress | null | undefined;
+  readonly retryingHosts: boolean;
+  readonly onRetryFailedPeers: () => void;
+  readonly onRetryAll: () => void;
+}
+
+export function SidebarSearchResults(props: SidebarSearchResultsProps) {
+  const {
+    searchResults,
+    keyOf,
+    highlightedIndex,
+    renderResult,
+    extraData,
+    isPending,
+    failed,
+    hasMore,
+    unavailableHosts,
+    allHostsFailed,
+    indexProgress = null,
+    retryingHosts,
+    onRetryFailedPeers,
+    onRetryAll,
+  } = props;
+  const listWrapRef = useRef<HTMLDivElement | null>(null);
+  const searchFailed = failed && !allHostsFailed;
+  const hasIndexingProgress =
+    indexProgress !== null && indexProgress.total > 0 && indexProgress.indexed < indexProgress.total;
+  const capped = !isPending && !allHostsFailed && !searchFailed && hasMore && searchResults.length > 0;
+
+  // ratchet-allow react-effect-hooks -- DOM MutationObserver syncs Verdict 95 aria-setsize=-1 onto sidebar search options while capped
+  useEffect(() => {
+    const root = listWrapRef.current;
+    if (!root) return;
+    const sync = () => {
+      const options = root.querySelectorAll<HTMLElement>('[role="option"]');
+      for (const option of options) {
+        if (capped) {
+          option.setAttribute("aria-setsize", "-1");
+          option.setAttribute(SETSIZE_MARKER, "1");
+        } else if (option.hasAttribute(SETSIZE_MARKER)) {
+          option.removeAttribute("aria-setsize");
+          option.removeAttribute(SETSIZE_MARKER);
+        }
+      }
+    };
+    sync();
+    if (typeof MutationObserver === "undefined") return;
+    const observer = new MutationObserver(sync);
+    observer.observe(root, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [capped, searchResults.length]);
+
+  const showEmptyFallback =
+    searchResults.length === 0 &&
+    (isPending || (!allHostsFailed && !searchFailed && unavailableHosts.length === 0 && !hasIndexingProgress));
+
+  return (
+    <div ref={listWrapRef} className="flex min-h-0 flex-1 flex-col">
+      {searchResults.length > 0 ? (
+        searchResults.length >= SIDEBAR_VIRTUALIZE_THRESHOLD ? (
+          <ThreadSidebarVirtualSearchList
+            results={searchResults}
+            keyOf={keyOf}
+            highlightedIndex={highlightedIndex}
+            renderResult={renderResult}
+            extraData={extraData}
+          />
+        ) : (
+          <ul
+            id="sidebar-thread-search-results"
+            role="listbox"
+            aria-label="Thread search results"
+            className="flex flex-col gap-px"
+          >
+            {searchResults.map(renderResult)}
+          </ul>
+        )
+      ) : showEmptyFallback ? (
+        <p role="status" className="px-2 py-6 text-center text-xs text-sidebar-muted-foreground">
+          {isPending ? "Searching thread messages…" : "No threads found"}
+        </p>
+      ) : null}
+      {/* Keep SearchStatusFooter mounted across pending query transitions so its live region and announcement history persist. */}
+      <SearchStatusFooter
+        visibleCount={searchResults.length}
+        isPending={isPending}
+        hasMore={hasMore}
+        unavailableHosts={unavailableHosts}
+        allHostsFailed={allHostsFailed}
+        searchFailed={searchFailed}
+        indexProgress={indexProgress}
+        retryingHosts={retryingHosts}
+        onRetryFailedPeers={onRetryFailedPeers}
+        onRetryAll={onRetryAll}
+        compact
+      />
+    </div>
+  );
+}

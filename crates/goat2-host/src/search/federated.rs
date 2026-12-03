@@ -16,9 +16,11 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use futures_util::SinkExt;
 use futures_util::stream::{FuturesUnordered, StreamExt};
+use goat2_contracts::limits::CARD_TITLE_MAX_CHARS;
 use goat2_contracts::{
-    MachineRef, ProjectId, THREAD_SEARCH_KINDS_MAX, THREAD_SEARCH_PROJECT_IDS_MAX,
-    THREAD_SEARCH_QUERY_MAX_CHARS, ThreadId, ThreadKind, ThreadSearchSource, ThreadStatus,
+    MachineRef, ProjectId, THREAD_SEARCH_HOSTS_MAX, THREAD_SEARCH_KINDS_MAX,
+    THREAD_SEARCH_PROJECT_IDS_MAX, THREAD_SEARCH_QUERY_MAX_CHARS, ThreadId, ThreadKind,
+    ThreadSearchSource, ThreadStatus, UnavailableSearchHost, UnavailableSearchHostReason,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
@@ -37,6 +39,10 @@ pub const DEFAULT_PEER_SEARCH_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Maximum number of peer hosts queried concurrently during a single federated search.
 pub const MAX_CONCURRENT_PEER_SEARCHES: usize = 8;
+
+/// Maximum number of remote peer hosts queried in a single full federated search
+/// (matches GOAT 1 `ThreadSearchMcpService.ts:318`).
+pub const MAX_FEDERATED_PEERS: usize = 16;
 
 /// Minimum candidate window requested from each host during federated fan-out so global ranking,
 /// deduplication, and total counts remain accurate across machines.
@@ -149,6 +155,7 @@ impl PeerSearchRequest {
             updated_after: self.updated_after,
             updated_before: self.updated_before,
             exclude: self.exclude,
+            hosts: None,
             limit: self.limit.min(MATCH_SCAN_LIMIT),
             offset: 0,
         })
@@ -270,6 +277,7 @@ impl From<PeerSearchResultsPayload> for SearchResults {
                 total: p.total,
             }),
             peer_warnings: Vec::new(),
+            unavailable_hosts: Vec::new(),
         }
     }
 }
@@ -350,6 +358,7 @@ pub struct PeerSearchWarning {
 pub struct FederatedSearchOptions {
     pub peer_timeout: Duration,
     pub max_concurrency: usize,
+    pub max_peers: usize,
 }
 
 impl Default for FederatedSearchOptions {
@@ -357,8 +366,25 @@ impl Default for FederatedSearchOptions {
         Self {
             peer_timeout: DEFAULT_PEER_SEARCH_TIMEOUT,
             max_concurrency: MAX_CONCURRENT_PEER_SEARCHES,
+            max_peers: MAX_FEDERATED_PEERS,
         }
     }
+}
+
+/// Pins a resolved Pen peer strictly to the selected `PeerDescriptor` so a departing peer can
+/// never fall back through `PenLinks::resolve_peer`'s display-name matching to a different machine.
+fn matches_resolved_peer(
+    peer: &PeerDescriptor,
+    resolved_node_id: &str,
+    expect_device: Option<&str>,
+) -> bool {
+    if resolved_node_id != peer.peer_id {
+        return false;
+    }
+    if !peer.device_id.is_empty() && expect_device != Some(peer.device_id.as_str()) {
+        return false;
+    }
+    true
 }
 
 /// Detailed federated search output including non-fatal peer degradation warnings.
@@ -459,6 +485,13 @@ impl PeerSearchClient for PenPeerSearchClient {
             guard
                 .as_ref()
                 .and_then(|links| links.resolve_peer(&peer.peer_id))
+                .filter(|resolved| {
+                    matches_resolved_peer(
+                        peer,
+                        &resolved.target.node_id,
+                        resolved.expect_device.as_deref(),
+                    )
+                })
                 .ok_or_else(|| PeerSearchError::Unavailable("peer is no longer connected".into()))?
         };
 
@@ -607,6 +640,64 @@ pub async fn search_with_peers(
     Ok(outcome.results)
 }
 
+async fn fanout_peers(
+    client: Arc<dyn PeerSearchClient>,
+    peers: Vec<PeerDescriptor>,
+    fanout_req: SearchRequest,
+    options: FederatedSearchOptions,
+) -> Vec<(PeerDescriptor, Result<PeerSearchOutput, PeerSearchError>)> {
+    let max_concurrency = options.max_concurrency.max(1);
+    let semaphore = Arc::new(Semaphore::new(max_concurrency));
+    // Bound total fan-out wall time across queued waves so many slow peers never exhaust the
+    // caller's 15s command deadline before local/healthy results return.
+    let overall_budget = options
+        .peer_timeout
+        .saturating_mul(2)
+        .min(Duration::from_secs(10))
+        .max(options.peer_timeout);
+    let overall_deadline = tokio::time::Instant::now() + overall_budget;
+    let mut peer_tasks = FuturesUnordered::new();
+    for peer in peers {
+        let client = client.clone();
+        let sem = semaphore.clone();
+        let peer_req = fanout_req.clone();
+        let timeout = options.peer_timeout;
+        peer_tasks.push(async move {
+            let Ok(permit_res) =
+                tokio::time::timeout_at(overall_deadline, sem.acquire_owned()).await
+            else {
+                return (peer, Err(PeerSearchError::Timeout));
+            };
+            let Ok(_permit) = permit_res else {
+                return (
+                    peer,
+                    Err(PeerSearchError::Unavailable(
+                        "peer search gate closed".into(),
+                    )),
+                );
+            };
+            let remaining = overall_deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return (peer, Err(PeerSearchError::Timeout));
+            }
+            let effective_timeout = timeout.min(remaining);
+            let res =
+                match tokio::time::timeout(effective_timeout, client.search_peer(&peer, peer_req))
+                    .await
+                {
+                    Ok(inner) => inner,
+                    Err(_) => Err(PeerSearchError::Timeout),
+                };
+            (peer, res)
+        });
+    }
+    let mut collected = Vec::new();
+    while let Some(item) = peer_tasks.next().await {
+        collected.push(item);
+    }
+    collected
+}
+
 /// Runs federated thread search and returns both merged [`SearchResults`] and per-peer warnings.
 pub async fn search_with_peers_options(
     index: Arc<SearchIndex>,
@@ -614,10 +705,87 @@ pub async fn search_with_peers_options(
     req: SearchRequest,
     options: FederatedSearchOptions,
 ) -> SearchResult<FederatedSearchOutcome> {
-    let peers = peer_client
+    let all_peers = peer_client
         .as_ref()
         .map(|client| client.connected_peers())
         .unwrap_or_default();
+
+    // Targeted retry of specific failed remote peers (verdict 97): skip local index and healthy
+    // peers so Retry queries ONLY the requested failed peers without duplicating or shifting
+    // existing results.
+    if let Some(target_hosts) = req.hosts.as_ref() {
+        let mut unique_targets: Vec<String> = Vec::new();
+        for raw in target_hosts {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if !unique_targets.iter().any(|existing| existing == trimmed) {
+                unique_targets.push(trimmed.to_owned());
+            }
+            if unique_targets.len() >= THREAD_SEARCH_HOSTS_MAX {
+                break;
+            }
+        }
+
+        let mut selected_peers: Vec<PeerDescriptor> = Vec::new();
+        let mut offline_results: Vec<(PeerDescriptor, Result<PeerSearchOutput, PeerSearchError>)> =
+            Vec::new();
+        for target in unique_targets {
+            if let Some(peer) = all_peers
+                .iter()
+                .find(|p| p.device_id == target || p.peer_id == target)
+            {
+                if !selected_peers
+                    .iter()
+                    .any(|p| p.device_id == peer.device_id && p.peer_id == peer.peer_id)
+                {
+                    selected_peers.push(peer.clone());
+                }
+            } else {
+                offline_results.push((
+                    PeerDescriptor {
+                        peer_id: target.clone(),
+                        device_id: target.clone(),
+                        name: target,
+                    },
+                    Err(PeerSearchError::Unavailable("peer is offline".into())),
+                ));
+            }
+        }
+
+        let empty_local = SearchResults {
+            matches: Vec::new(),
+            total: 0,
+            truncated: false,
+            next_offset: None,
+            index_complete: true,
+            progress: None,
+            peer_warnings: Vec::new(),
+            unavailable_hosts: Vec::new(),
+        };
+
+        if selected_peers.is_empty() {
+            return Ok(merge_federated_results(&req, empty_local, offline_results));
+        }
+
+        let client = peer_client.expect("selected_peers non-empty implies client is Some");
+        let page_limit = req.limit.max(1);
+        let fetch_limit = req
+            .offset
+            .saturating_add(page_limit)
+            .clamp(FEDERATED_MIN_FETCH, MATCH_SCAN_LIMIT);
+        let mut fanout_req = req.clone();
+        fanout_req.offset = 0;
+        fanout_req.limit = fetch_limit;
+        fanout_req.hosts = None;
+
+        let mut peer_results = offline_results;
+        peer_results.extend(fanout_peers(client, selected_peers, fanout_req, options).await);
+        return Ok(merge_federated_results(&req, empty_local, peer_results));
+    }
+
+    let mut peers = all_peers;
 
     // Fast path: preserve exact single-machine behavior when no peer hosts are connected.
     if peers.is_empty() {
@@ -626,6 +794,22 @@ pub async fn search_with_peers_options(
             results: local,
             warnings: Vec::new(),
         });
+    }
+
+    // Cap total remote peers queried in a single full federated search (matches GOAT 1 cap of 16)
+    // and report any skipped peers as unavailable so callers know results may be incomplete.
+    let max_peers = options.max_peers.max(1);
+    let mut skipped_results: Vec<(PeerDescriptor, Result<PeerSearchOutput, PeerSearchError>)> =
+        Vec::new();
+    if peers.len() > max_peers {
+        for skipped in peers.split_off(max_peers) {
+            skipped_results.push((
+                skipped,
+                Err(PeerSearchError::Unavailable(
+                    "peer skipped: federated search peer cap reached".into(),
+                )),
+            ));
+        }
     }
 
     let client = peer_client.expect("peers non-empty implies client is Some");
@@ -640,43 +824,11 @@ pub async fn search_with_peers_options(
     fanout_req.limit = fetch_limit;
 
     let local_fut = run_search(index, fanout_req.clone());
+    let peers_fut = fanout_peers(client, peers, fanout_req, options);
 
-    let max_concurrency = options.max_concurrency.max(1);
-    let semaphore = Arc::new(Semaphore::new(max_concurrency));
-    let mut peer_tasks = FuturesUnordered::new();
-    for peer in peers {
-        let client = client.clone();
-        let sem = semaphore.clone();
-        let peer_req = fanout_req.clone();
-        let timeout = options.peer_timeout;
-        peer_tasks.push(async move {
-            let Ok(_permit) = sem.acquire_owned().await else {
-                return (
-                    peer,
-                    Err(PeerSearchError::Unavailable(
-                        "peer search gate closed".into(),
-                    )),
-                );
-            };
-            let res = match tokio::time::timeout(timeout, client.search_peer(&peer, peer_req)).await
-            {
-                Ok(inner) => inner,
-                Err(_) => Err(PeerSearchError::Timeout),
-            };
-            (peer, res)
-        });
-    }
-
-    let peers_fut = async move {
-        let mut collected = Vec::new();
-        while let Some(item) = peer_tasks.next().await {
-            collected.push(item);
-        }
-        collected
-    };
-
-    let (local_res, peer_results) = tokio::join!(local_fut, peers_fut);
+    let (local_res, mut peer_results) = tokio::join!(local_fut, peers_fut);
     let local = local_res?;
+    peer_results.extend(skipped_results);
 
     Ok(merge_federated_results(&req, local, peer_results))
 }
@@ -771,6 +923,7 @@ fn merge_federated_results(
     peer_results: Vec<(PeerDescriptor, Result<PeerSearchOutput, PeerSearchError>)>,
 ) -> FederatedSearchOutcome {
     let mut warnings = Vec::new();
+    let mut unavailable_hosts = Vec::new();
     let mut peer_truncated = false;
     let mut index_complete = local.index_complete;
     let mut progress_indexed = 0usize;
@@ -841,6 +994,30 @@ fn merge_federated_results(
                 if err != PeerSearchError::Unsupported {
                     index_complete = false;
                 }
+                let unavailable_reason = match &err {
+                    PeerSearchError::Timeout => Some(UnavailableSearchHostReason::TimedOut),
+                    PeerSearchError::Unavailable(_) | PeerSearchError::IdentityMismatch => {
+                        Some(UnavailableSearchHostReason::Offline)
+                    }
+                    PeerSearchError::Unsupported => None,
+                };
+                if let Some(reason) = unavailable_reason {
+                    let host = if !peer.device_id.is_empty() {
+                        peer.device_id.clone()
+                    } else {
+                        peer.peer_id.clone()
+                    };
+                    let trimmed = peer.name.trim();
+                    let raw_name = if trimmed.is_empty() {
+                        host.as_str()
+                    } else {
+                        trimmed
+                    };
+                    let name: String = raw_name.chars().take(CARD_TITLE_MAX_CHARS).collect();
+                    if !host.trim().is_empty() {
+                        unavailable_hosts.push(UnavailableSearchHost { host, name, reason });
+                    }
+                }
                 warnings.push(PeerSearchWarning {
                     peer_id: peer.peer_id,
                     device_id: peer.device_id,
@@ -850,12 +1027,16 @@ fn merge_federated_results(
         }
     }
 
-    // Keep warnings deterministically ordered by device_id then peer_id.
+    // Keep warnings and unavailable hosts deterministically ordered.
     warnings.sort_by(|a, b| {
         a.device_id
             .cmp(&b.device_id)
             .then_with(|| a.peer_id.cmp(&b.peer_id))
     });
+    unavailable_hosts.sort_by(|a, b| a.host.cmp(&b.host).then_with(|| a.name.cmp(&b.name)));
+    unavailable_hosts.dedup_by(|a, b| a.host == b.host);
+    unavailable_hosts.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.host.cmp(&b.host)));
+    unavailable_hosts.truncate(THREAD_SEARCH_HOSTS_MAX);
     let peer_warnings: Vec<String> = warnings
         .iter()
         .map(|w| format!("{}: {}", w.device_id, w.reason))
@@ -886,6 +1067,7 @@ fn merge_federated_results(
                 index_complete,
                 progress,
                 peer_warnings,
+                unavailable_hosts,
             },
             warnings,
         };
@@ -941,6 +1123,7 @@ fn merge_federated_results(
             index_complete,
             progress,
             peer_warnings,
+            unavailable_hosts,
         },
         warnings,
     }
@@ -1156,6 +1339,7 @@ mod tests {
                         index_complete: true,
                         progress: None,
                         peer_warnings: Vec::new(),
+                        unavailable_hosts: Vec::new(),
                     },
                 },
             ),
@@ -1186,6 +1370,7 @@ mod tests {
                         index_complete: true,
                         progress: None,
                         peer_warnings: Vec::new(),
+                        unavailable_hosts: Vec::new(),
                     },
                 },
             ),
@@ -1347,6 +1532,7 @@ mod tests {
                         index_complete: true,
                         progress: None,
                         peer_warnings: Vec::new(),
+                        unavailable_hosts: Vec::new(),
                     },
                 },
             ),
@@ -1368,6 +1554,7 @@ mod tests {
                         index_complete: true,
                         progress: None,
                         peer_warnings: Vec::new(),
+                        unavailable_hosts: Vec::new(),
                     },
                 },
             ),
@@ -1435,6 +1622,7 @@ mod tests {
                         index_complete: true,
                         progress: None,
                         peer_warnings: Vec::new(),
+                        unavailable_hosts: Vec::new(),
                     },
                 },
             ),
@@ -1456,6 +1644,7 @@ mod tests {
                         index_complete: true,
                         progress: None,
                         peer_warnings: Vec::new(),
+                        unavailable_hosts: Vec::new(),
                     },
                 },
             ),
@@ -1473,6 +1662,7 @@ mod tests {
             FederatedSearchOptions {
                 peer_timeout: Duration::from_millis(120),
                 max_concurrency: 4,
+                max_peers: MAX_FEDERATED_PEERS,
             },
         )
         .await
@@ -1531,6 +1721,7 @@ mod tests {
                         index_complete: true,
                         progress: None,
                         peer_warnings: Vec::new(),
+                        unavailable_hosts: Vec::new(),
                     },
                 },
             ),
@@ -1614,6 +1805,7 @@ mod tests {
                         index_complete: true,
                         progress: None,
                         peer_warnings: Vec::new(),
+                        unavailable_hosts: Vec::new(),
                     },
                 },
             ),
@@ -1650,5 +1842,316 @@ mod tests {
             "exact local newest-first order must be preserved when no peer returns hits"
         );
         assert!(outcome.results.matches.iter().all(|m| m.host.is_none()));
+        assert!(
+            outcome.results.unavailable_hosts.is_empty(),
+            "unsupported older peer should not be reported as offline/timed_out"
+        );
+    }
+
+    #[tokio::test]
+    async fn partial_failure_surfaces_unavailable_hosts_and_targeted_retry_queries_only_failed_peers()
+     {
+        let (_dir, index) =
+            seed_local_index(&[("local-1", "local deploy plan", "2026-12-01T10:00:00Z")]);
+
+        let healthy_peer = PeerDescriptor {
+            peer_id: "peer-healthy".into(),
+            device_id: "dev-healthy".into(),
+            name: "Mac Studio".into(),
+        };
+        let timeout_peer = PeerDescriptor {
+            peer_id: "peer-slow".into(),
+            device_id: "dev-slow".into(),
+            name: "Linux Box".into(),
+        };
+        let offline_peer = PeerDescriptor {
+            peer_id: "peer-off".into(),
+            device_id: "dev-off".into(),
+            name: "Mac Mini".into(),
+        };
+
+        let healthy_calls = Arc::new(AtomicUsize::new(0));
+        let slow_calls = Arc::new(AtomicUsize::new(0));
+
+        struct ScriptedPeerClient {
+            peers: Vec<PeerDescriptor>,
+            healthy_calls: Arc<AtomicUsize>,
+            slow_calls: Arc<AtomicUsize>,
+            slow_recovers_after: usize,
+        }
+
+        #[async_trait]
+        impl PeerSearchClient for ScriptedPeerClient {
+            fn connected_peers(&self) -> Vec<PeerDescriptor> {
+                self.peers.clone()
+            }
+
+            async fn search_peer(
+                &self,
+                peer: &PeerDescriptor,
+                _req: SearchRequest,
+            ) -> Result<PeerSearchOutput, PeerSearchError> {
+                if peer.device_id == "dev-healthy" {
+                    self.healthy_calls.fetch_add(1, Ordering::SeqCst);
+                    return Ok(PeerSearchOutput {
+                        peer_id: peer.peer_id.clone(),
+                        device_id: peer.device_id.clone(),
+                        host_name: Some(peer.name.clone()),
+                        results: SearchResults {
+                            matches: vec![make_hit(
+                                "remote-healthy",
+                                "healthy deploy",
+                                "2026-12-01T12:00:00Z",
+                                ThreadSearchSource::Title,
+                                "healthy deploy",
+                            )],
+                            total: 1,
+                            truncated: false,
+                            next_offset: None,
+                            index_complete: true,
+                            progress: None,
+                            peer_warnings: Vec::new(),
+                            unavailable_hosts: Vec::new(),
+                        },
+                    });
+                }
+                if peer.device_id == "dev-slow" {
+                    let call = self.slow_calls.fetch_add(1, Ordering::SeqCst);
+                    if call < self.slow_recovers_after {
+                        return Err(PeerSearchError::Timeout);
+                    }
+                    return Ok(PeerSearchOutput {
+                        peer_id: peer.peer_id.clone(),
+                        device_id: peer.device_id.clone(),
+                        host_name: Some(peer.name.clone()),
+                        results: SearchResults {
+                            matches: vec![make_hit(
+                                "remote-recovered",
+                                "recovered deploy",
+                                "2026-12-01T13:00:00Z",
+                                ThreadSearchSource::Title,
+                                "recovered deploy",
+                            )],
+                            total: 1,
+                            truncated: false,
+                            next_offset: None,
+                            index_complete: true,
+                            progress: None,
+                            peer_warnings: Vec::new(),
+                            unavailable_hosts: Vec::new(),
+                        },
+                    });
+                }
+                Err(PeerSearchError::Unavailable("socket closed".into()))
+            }
+        }
+
+        let client = Arc::new(ScriptedPeerClient {
+            peers: vec![healthy_peer, timeout_peer, offline_peer],
+            healthy_calls: healthy_calls.clone(),
+            slow_calls: slow_calls.clone(),
+            slow_recovers_after: 1,
+        });
+
+        // 1. Initial federated search returns local + healthy peer hits plus structured unavailable_hosts.
+        let initial = search_with_peers_options(
+            index.clone(),
+            Some(client.clone()),
+            SearchRequest {
+                query: "deploy".into(),
+                limit: 10,
+                ..Default::default()
+            },
+            FederatedSearchOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(healthy_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(slow_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            initial.results.unavailable_hosts,
+            vec![
+                UnavailableSearchHost {
+                    host: "dev-slow".into(),
+                    name: "Linux Box".into(),
+                    reason: UnavailableSearchHostReason::TimedOut,
+                },
+                UnavailableSearchHost {
+                    host: "dev-off".into(),
+                    name: "Mac Mini".into(),
+                    reason: UnavailableSearchHostReason::Offline,
+                },
+            ]
+        );
+        let wire = crate::search::ws::results_wire(initial.results.clone());
+        assert_eq!(
+            wire.unavailable_hosts.as_ref().map(Vec::len),
+            Some(2),
+            "wire response must preserve unavailableHosts"
+        );
+
+        // 2. Targeted retry with `hosts` queries ONLY the failed peers (skips local + healthy peer).
+        let retry = search_with_peers_options(
+            index,
+            Some(client),
+            SearchRequest {
+                query: "deploy".into(),
+                hosts: Some(vec!["dev-slow".into(), "dev-off".into(), "dev-gone".into()]),
+                limit: 10,
+                ..Default::default()
+            },
+            FederatedSearchOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            healthy_calls.load(Ordering::SeqCst),
+            1,
+            "healthy peer must not be re-queried on targeted retry"
+        );
+        assert_eq!(slow_calls.load(Ordering::SeqCst), 2);
+        let retry_ids: Vec<&str> = retry
+            .results
+            .matches
+            .iter()
+            .map(|m| m.thread_id.as_str())
+            .collect();
+        assert_eq!(
+            retry_ids,
+            vec!["remote-recovered"],
+            "targeted retry must return only recovered peer matches and skip local index"
+        );
+        assert_eq!(
+            retry.results.unavailable_hosts,
+            vec![
+                UnavailableSearchHost {
+                    host: "dev-off".into(),
+                    name: "Mac Mini".into(),
+                    reason: UnavailableSearchHostReason::Offline,
+                },
+                UnavailableSearchHost {
+                    host: "dev-gone".into(),
+                    name: "dev-gone".into(),
+                    reason: UnavailableSearchHostReason::Offline,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn resolved_peer_pin_rejects_mismatched_node_or_device() {
+        let peer = PeerDescriptor {
+            peer_id: "pen-node-a".into(),
+            device_id: "dev-a".into(),
+            name: "Mac Studio".into(),
+        };
+        assert!(matches_resolved_peer(&peer, "pen-node-a", Some("dev-a")));
+        // Departing peer whose Pen ID happens to match another peer's display name must be rejected.
+        assert!(!matches_resolved_peer(&peer, "pen-node-b", Some("dev-a")));
+        assert!(!matches_resolved_peer(&peer, "pen-node-a", Some("dev-b")));
+        assert!(!matches_resolved_peer(&peer, "pen-node-a", None));
+
+        // When descriptor has no device_id yet, node_id must still match exactly.
+        let no_dev = PeerDescriptor {
+            peer_id: "pen-node-a".into(),
+            device_id: String::new(),
+            name: "Mac Studio".into(),
+        };
+        assert!(matches_resolved_peer(&no_dev, "pen-node-a", Some("dev-a")));
+        assert!(!matches_resolved_peer(&no_dev, "pen-node-b", Some("dev-a")));
+    }
+
+    #[tokio::test]
+    async fn federated_search_caps_remote_peers_and_reports_skipped_hosts() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = SearchIndex::open(dir.path()).unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let peers: Vec<PeerDescriptor> = (1..=5)
+            .map(|idx| PeerDescriptor {
+                peer_id: format!("peer-{idx}"),
+                device_id: format!("dev-{idx}"),
+                name: format!("Mac {idx}"),
+            })
+            .collect();
+
+        struct CapPeerClient {
+            peers: Vec<PeerDescriptor>,
+            calls: Arc<AtomicUsize>,
+        }
+
+        #[async_trait]
+        impl PeerSearchClient for CapPeerClient {
+            fn connected_peers(&self) -> Vec<PeerDescriptor> {
+                self.peers.clone()
+            }
+
+            async fn search_peer(
+                &self,
+                peer: &PeerDescriptor,
+                _req: SearchRequest,
+            ) -> Result<PeerSearchOutput, PeerSearchError> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                Ok(PeerSearchOutput {
+                    peer_id: peer.peer_id.clone(),
+                    device_id: peer.device_id.clone(),
+                    host_name: Some(peer.name.clone()),
+                    results: SearchResults {
+                        matches: vec![make_hit(
+                            &format!("thr-{}", peer.device_id),
+                            &format!("Deploy {}", peer.name),
+                            "2026-12-03T01:00:00Z",
+                            ThreadSearchSource::Title,
+                            &format!("Deploy {}", peer.name),
+                        )],
+                        total: 1,
+                        truncated: false,
+                        next_offset: None,
+                        index_complete: true,
+                        progress: None,
+                        peer_warnings: Vec::new(),
+                        unavailable_hosts: Vec::new(),
+                    },
+                })
+            }
+        }
+
+        let client = Arc::new(CapPeerClient {
+            peers,
+            calls: calls.clone(),
+        });
+        let outcome = search_with_peers_options(
+            index,
+            Some(client),
+            SearchRequest {
+                query: "deploy".into(),
+                limit: 10,
+                ..Default::default()
+            },
+            FederatedSearchOptions {
+                peer_timeout: Duration::from_secs(2),
+                max_concurrency: 2,
+                max_peers: 3,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert_eq!(outcome.results.matches.len(), 3);
+        assert_eq!(
+            outcome.results.unavailable_hosts,
+            vec![
+                UnavailableSearchHost {
+                    host: "dev-4".into(),
+                    name: "Mac 4".into(),
+                    reason: UnavailableSearchHostReason::Offline,
+                },
+                UnavailableSearchHost {
+                    host: "dev-5".into(),
+                    name: "Mac 5".into(),
+                    reason: UnavailableSearchHostReason::Offline,
+                },
+            ]
+        );
     }
 }

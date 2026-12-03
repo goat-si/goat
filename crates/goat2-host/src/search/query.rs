@@ -43,6 +43,7 @@ impl SearchIndex {
             index_complete,
             progress,
             peer_warnings: Vec::new(),
+            unavailable_hosts: Vec::new(),
         };
         let eligible = Eligibility::new(req);
         let (mut found, order, message_rows_capped) =
@@ -75,6 +76,7 @@ impl SearchIndex {
             index_complete,
             progress,
             peer_warnings: Vec::new(),
+            unavailable_hosts: Vec::new(),
         })
     }
 }

@@ -1943,6 +1943,22 @@ export const client_frame__search_threads = {
   "type": "search_threads"
 } satisfies ClientFrame;
 
+export const client_frame__search_threads_hosts = {
+  "clientRequestId": "cr-hosts-1",
+  "excludeSideChats": true,
+  "hosts": [
+    "dev-mac-studio",
+    "dev-linux-box"
+  ],
+  "kinds": [
+    "user"
+  ],
+  "limit": 20,
+  "query": "deploy",
+  "reqId": "r-hosts-1",
+  "type": "search_threads"
+} satisfies ClientFrame;
+
 export const client_frame__send_input = {
   "clientRequestId": "example",
   "mode": "steer",
@@ -4340,6 +4356,51 @@ export const host_frame__command_result_search_threads = {
       "nextOffset": 2,
       "total": 3,
       "truncated": false
+    }
+  }
+} satisfies HostFrame;
+
+export const host_frame__command_result_search_threads_unavailable_hosts = {
+  "ok": true,
+  "reqId": "r-hosts-1",
+  "type": "command_result",
+  "value": {
+    "searchThreads": {
+      "hasMore": false,
+      "indexComplete": false,
+      "matches": [
+        {
+          "archived": false,
+          "host": "dev-mac-studio",
+          "hostName": "Mac Studio",
+          "kind": "user",
+          "messageCreatedAt": "2026-12-01T01:02:03Z",
+          "messageId": "msg-1",
+          "projectId": "p1",
+          "runId": "run-1",
+          "snippet": "Deploy plan verified",
+          "source": "assistant",
+          "status": "idle",
+          "threadId": "t1",
+          "title": "Deploy plan",
+          "updatedAt": "2026-12-01T01:02:03Z"
+        }
+      ],
+      "nextOffset": null,
+      "total": 1,
+      "truncated": false,
+      "unavailableHosts": [
+        {
+          "host": "dev-linux-box",
+          "name": "Linux Box",
+          "reason": "timed_out"
+        },
+        {
+          "host": "dev-mac-mini",
+          "name": "Mac Mini",
+          "reason": "offline"
+        }
+      ]
     }
   }
 } satisfies HostFrame;

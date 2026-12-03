@@ -9,6 +9,7 @@ import { isConfirmDialogActive } from "../confirmDialog.ts";
 import { getResolvedKeybindings } from "../keybindingsStore.ts";
 import { installPalettePort, type PaletteHostPort } from "./palettePort.ts";
 import { InCommandPalette } from "./inCommandPalette.ts";
+import { PaletteSearchStatusOverlay } from "./PaletteSearchStatusOverlay.tsx";
 
 export type V1CommandPaletteProps = PaletteHostPort;
 
@@ -75,6 +76,7 @@ export function V1CommandPalette(props: V1CommandPaletteProps) {
     <InCommandPalette value={true}>
       <V1Boundary data-command-palette-root="" style={{ display: "contents" }}>
         <CommandPalette>{null}</CommandPalette>
+        <PaletteSearchStatusOverlay />
       </V1Boundary>
     </InCommandPalette>
   );

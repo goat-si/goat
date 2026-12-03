@@ -14521,6 +14521,13 @@
       ],
       "type": "object"
     },
+    "SearchHostIdSchema": {
+      "description": "Schema helper matching [search_hosts] / [unavailable_host_id]: 1..=128 chars with at least one\nnon-whitespace character.",
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
     "SearchSnippet": {
       "maxLength": 240,
       "type": "string"
@@ -16861,6 +16868,14 @@
         "truncated": {
           "description": "The scan stopped at its row cap, so older matches may be missing (v1 `truncated`).",
           "type": "boolean"
+        },
+        "unavailableHosts": {
+          "description": "Remote machines that could not answer this federated search; absent when all hosts answered.",
+          "items": {
+            "$ref": "#/$defs/UnavailableSearchHost"
+          },
+          "maxItems": 32,
+          "type": "array"
         }
       },
       "required": [
@@ -18590,6 +18605,38 @@
         "recordedAt"
       ],
       "type": "object"
+    },
+    "UnavailableSearchHost": {
+      "description": "One remote machine that could not answer a federated thread search.",
+      "properties": {
+        "host": {
+          "$ref": "#/$defs/SearchHostIdSchema",
+          "description": "Stable remote machine identifier (`deviceId`, falling back to `peerId`)."
+        },
+        "name": {
+          "description": "Human-readable machine display name (at most [CARD_TITLE_MAX_CHARS] characters).",
+          "maxLength": 200,
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/UnavailableSearchHostReason",
+          "description": "Why this machine did not answer (`offline` or `timed_out`)."
+        }
+      },
+      "required": [
+        "host",
+        "name",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "UnavailableSearchHostReason": {
+      "description": "Why a remote machine could not answer a federated thread search.",
+      "enum": [
+        "offline",
+        "timed_out"
+      ],
+      "type": "string"
     },
     "UsageLedgerAggregate": {
       "description": "Aggregated token and USD cost totals for a window or group in the Usage Ledger.",

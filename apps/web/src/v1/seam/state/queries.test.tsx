@@ -515,12 +515,15 @@ describe("useThreadSearch seam (queries.ts)", () => {
     expect(searcherA).not.toHaveBeenCalled();
     expect(latest?.matches).toEqual([]);
     expect(latest?.isPending).toBe(false);
+    expect(latest?.allHostsFailed).toBe(true);
+    expect(latest?.failed).toBe(true);
 
     // 2. Reconnect (false -> true): render-1 must immediately enter pending (NOT settled empty!).
     await act(async () => {
       install(true, searcherA);
     });
     expect(latest?.isPending).toBe(true);
+    expect(latest?.allHostsFailed).toBe(false);
     expect(latest?.matches).toEqual([]);
 
     await act(async () => {

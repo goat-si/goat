@@ -1678,7 +1678,7 @@ export class HostClient {
   async searchThreads(input: Omit<CommandBody<"search_threads">, "type">, _signal?: AbortSignal): Promise<SearchThreadsAnswer> {
     // The frame is built from its named fields only: a caller's other keys (the palette's singular projectId) never
     // ride along to the host, which ignores what it does not know (lane G).
-    const { query, projectIds, includeArchived, titlesOnly, kinds, excludeSideChats, limit, offset } = input;
+    const { query, projectIds, includeArchived, titlesOnly, kinds, excludeSideChats, limit, offset, hosts } = input;
     const result = await this.command({
       type: "search_threads",
       query,
@@ -1689,6 +1689,7 @@ export class HostClient {
       ...(excludeSideChats !== undefined ? { excludeSideChats } : {}),
       ...(limit !== undefined ? { limit } : {}),
       ...(offset !== undefined ? { offset } : {}),
+      ...(hosts !== undefined ? { hosts } : {}),
     });
     if (result.ok && result.value?.searchThreads) return { ok: true, value: result.value.searchThreads };
     return { ok: false, error: result.error ?? { code: "internal", reason: "internal", message: "The host answered search_threads without results.", retryable: false } };

@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Project, ThreadCard, ThreadKindKnown } from "@goat2/contracts-rs";
 import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
 import { threadKey } from "../../../../host/threadIdentity.ts";
+import { useWebLocale, webT } from "../../../../i18n/index.ts";
 
 export const DEFAULT_REMOTE_SEARCH_DEBOUNCE_MS = 160;
 const LOCAL_RECENT_LIMIT = 8;
@@ -20,6 +21,8 @@ export interface PaletteThreadSearchRequest {
   /** Legacy singular project filter; normalized onto wire `projectIds` by `resolveHostThreadSearcher`. */
   readonly projectId?: string;
   readonly includeArchived?: boolean;
+  /** Optional targeted peer host ids for verdict-97 Retry (skips local + healthy peers). */
+  readonly hosts?: ReadonlyArray<string>;
   readonly limit?: number;
   readonly offset?: number;
 }
@@ -46,11 +49,21 @@ export interface PaletteThreadSearchProgress {
   readonly total: number;
 }
 
+export type PaletteUnavailableSearchHostReason = "offline" | "timed_out";
+
+export interface PaletteUnavailableSearchHost {
+  readonly host: string;
+  readonly name: string;
+  readonly reason: PaletteUnavailableSearchHostReason;
+}
+
 export interface PaletteThreadSearchResult {
   readonly matches: ReadonlyArray<PaletteThreadSearchMatch>;
   readonly hasMore?: boolean;
   readonly indexComplete?: boolean;
   readonly indexProgress?: PaletteThreadSearchProgress | null;
+  readonly unavailableHosts?: ReadonlyArray<PaletteUnavailableSearchHost>;
+  readonly allHostsFailed?: boolean;
 }
 
 export type HostThreadSearcher = (
@@ -74,12 +87,21 @@ export interface MergedThreadHit {
   readonly score: number;
 }
 
+const NOOP = () => {};
+const EMPTY_UNAVAILABLE_HOSTS: ReadonlyArray<PaletteUnavailableSearchHost> = [];
+
 export interface RemoteThreadSearchState {
   readonly matches: ReadonlyArray<PaletteThreadSearchMatch>;
   /** The trimmed query that produced `matches` (or failed); null until settled. */
   readonly settledQuery: string | null;
   readonly loading: boolean;
   readonly failed: boolean;
+  readonly hasMore: boolean;
+  readonly unavailableHosts: ReadonlyArray<PaletteUnavailableSearchHost>;
+  readonly allHostsFailed: boolean;
+  readonly retryingHosts: boolean;
+  readonly retryFailedPeers: () => void;
+  readonly retrySearch: () => void;
   readonly statusMessage: string | null;
   readonly indexProgress: PaletteThreadSearchProgress | null;
 }
@@ -89,6 +111,12 @@ const EMPTY_REMOTE_STATE: RemoteThreadSearchState = {
   settledQuery: null,
   loading: false,
   failed: false,
+  hasMore: false,
+  unavailableHosts: EMPTY_UNAVAILABLE_HOSTS,
+  allHostsFailed: false,
+  retryingHosts: false,
+  retryFailedPeers: NOOP,
+  retrySearch: NOOP,
   statusMessage: null,
   indexProgress: null,
 };
@@ -399,6 +427,27 @@ const hostSearcherCache = new WeakMap<
  */
 /** Matches `THREAD_SEARCH_PROJECT_IDS_MAX` in `goat2-contracts` (`crates/goat2-host/src/search/ws.rs`). */
 const WIRE_SEARCH_PROJECT_IDS_MAX = 200;
+/** Matches `THREAD_SEARCH_HOSTS_MAX` in `goat2-contracts`. */
+const WIRE_SEARCH_HOSTS_MAX = 32;
+
+function normalizeUnavailableHosts(raw: unknown): ReadonlyArray<PaletteUnavailableSearchHost> | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const out: PaletteUnavailableSearchHost[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const host = typeof obj.host === "string" ? obj.host.trim() : "";
+    if (!host || seen.has(host)) continue;
+    seen.add(host);
+    const nameRaw = typeof obj.name === "string" ? obj.name.trim() : "";
+    const reason: PaletteUnavailableSearchHostReason =
+      obj.reason === "timed_out" ? "timed_out" : "offline";
+    out.push({ host, name: nameRaw || host, reason });
+    if (out.length >= WIRE_SEARCH_HOSTS_MAX) break;
+  }
+  return out.length > 0 ? out : undefined;
+}
 
 export function resolveHostThreadSearcher(client: unknown): HostThreadSearcher | null {
   if (!client || typeof client !== "object") return null;
@@ -410,13 +459,17 @@ export function resolveHostThreadSearcher(client: unknown): HostThreadSearcher |
     if (request.projectIds !== undefined && request.projectIds.length === 0) {
       return { matches: [] };
     }
-    const { projectId, projectIds, ...rest } = request;
+    const { projectId, projectIds, hosts, ...rest } = request;
     const normalizedProjectIds =
       projectIds !== undefined
         ? [...new Set(projectIds)]
         : projectId !== undefined
           ? [projectId]
           : undefined;
+    const normalizedHosts =
+      hosts !== undefined
+        ? [...new Set(hosts.map((h) => h.trim()).filter((h) => h.length > 0))].slice(0, WIRE_SEARCH_HOSTS_MAX)
+        : undefined;
     // Match `ClientFrame::SearchThreads` wire contract (`projectIds?: Array<ProjectId>`, max 200).
     const wireRequest: Record<string, unknown> = {
       ...rest,
@@ -424,6 +477,9 @@ export function resolveHostThreadSearcher(client: unknown): HostThreadSearcher |
       normalizedProjectIds.length > 0 &&
       normalizedProjectIds.length <= WIRE_SEARCH_PROJECT_IDS_MAX
         ? { projectIds: normalizedProjectIds }
+        : {}),
+      ...(normalizedHosts !== undefined && normalizedHosts.length > 0
+        ? { hosts: normalizedHosts }
         : {}),
     };
     const raw = await (candidate as (req: Record<string, unknown>, sig?: AbortSignal) => Promise<unknown>).call(
@@ -443,34 +499,98 @@ export function resolveHostThreadSearcher(client: unknown): HostThreadSearcher |
       }
       const value = (obj.value ?? {}) as Record<string, unknown>;
       const nested = (value.searchThreads ?? value) as PaletteThreadSearchResult;
+      const unavailableHosts = normalizeUnavailableHosts(nested.unavailableHosts);
       return {
         matches: Array.isArray(nested.matches) ? nested.matches : [],
         ...(nested.hasMore !== undefined ? { hasMore: nested.hasMore } : {}),
         ...(nested.indexComplete !== undefined ? { indexComplete: nested.indexComplete } : {}),
         ...(nested.indexProgress !== undefined ? { indexProgress: nested.indexProgress } : {}),
+        ...(unavailableHosts !== undefined ? { unavailableHosts } : {}),
+        ...(nested.allHostsFailed !== undefined ? { allHostsFailed: nested.allHostsFailed } : {}),
       };
     }
     const result = obj as unknown as PaletteThreadSearchResult;
+    const unavailableHosts = normalizeUnavailableHosts(result.unavailableHosts);
     return {
       matches: Array.isArray(result.matches) ? result.matches : [],
       ...(result.hasMore !== undefined ? { hasMore: result.hasMore } : {}),
       ...(result.indexComplete !== undefined ? { indexComplete: result.indexComplete } : {}),
       ...(result.indexProgress !== undefined ? { indexProgress: result.indexProgress } : {}),
+      ...(unavailableHosts !== undefined ? { unavailableHosts } : {}),
+      ...(result.allHostsFailed !== undefined ? { allHostsFailed: result.allHostsFailed } : {}),
     };
   };
   hostSearcherCache.set(client, { fn: candidate, searcher });
   return searcher;
 }
 
-interface InternalRemoteThreadSearchState extends RemoteThreadSearchState {
+function matchIdentityKey(match: PaletteThreadSearchMatch): string {
+  return match.threadId;
+}
+
+function isUnreachableSearchError(err: unknown): boolean {
+  const message =
+    err instanceof Error
+      ? err.message
+      : typeof err === "string"
+        ? err
+        : err && typeof err === "object" && "message" in err && typeof err.message === "string"
+          ? err.message
+          : "";
+  return /\b(?:offline|unreachable|disconnected|timed?\s*out|econnrefused|network)\b/i.test(
+    message,
+  );
+}
+
+function appendUniqueMatches(
+  existing: ReadonlyArray<PaletteThreadSearchMatch>,
+  incoming: ReadonlyArray<PaletteThreadSearchMatch>,
+): ReadonlyArray<PaletteThreadSearchMatch> {
+  if (incoming.length === 0) return existing;
+  const seen = new Set(existing.map(matchIdentityKey));
+  const added: PaletteThreadSearchMatch[] = [];
+  for (const match of incoming) {
+    const key = matchIdentityKey(match);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    added.push(match);
+  }
+  return added.length > 0 ? [...existing, ...added] : existing;
+}
+
+interface InternalRemoteThreadSearchState {
+  readonly matches: ReadonlyArray<PaletteThreadSearchMatch>;
+  readonly settledQuery: string | null;
   readonly settledScopeKey?: string | undefined;
   readonly settledSearcher?: HostThreadSearcher | null | undefined;
+  readonly loading: boolean;
+  readonly failed: boolean;
+  readonly hasMore: boolean;
+  readonly unavailableHosts: ReadonlyArray<PaletteUnavailableSearchHost>;
+  readonly allHostsFailed: boolean;
+  readonly retryingHosts: boolean;
+  readonly indexProgress: PaletteThreadSearchProgress | null;
 }
+
+const EMPTY_INTERNAL_STATE: InternalRemoteThreadSearchState = {
+  matches: [],
+  settledQuery: null,
+  settledScopeKey: undefined,
+  settledSearcher: null,
+  loading: false,
+  failed: false,
+  hasMore: false,
+  unavailableHosts: EMPTY_UNAVAILABLE_HOSTS,
+  allHostsFailed: false,
+  retryingHosts: false,
+  indexProgress: null,
+};
 
 /**
  * Debounced live host thread search hook.
  * - Cancels stale in-flight requests via monotonic request ID + AbortController.
  * - Never caches failures (retyping, reconnecting, or reopening retries cleanly).
+ * - Preserves `hasMore` (verdict 95) and `unavailableHosts` + targeted peer Retry (verdict 97).
  * - Gracefully degrades to local matches when offline, unavailable, or errored.
  */
 export function usePaletteRemoteThreadSearch(input: {
@@ -497,8 +617,12 @@ export function usePaletteRemoteThreadSearch(input: {
     kinds,
     excludeSideChats = false,
   } = input;
-  const [state, setState] = useState<InternalRemoteThreadSearchState>(EMPTY_REMOTE_STATE);
+  const locale = useWebLocale();
+  const [state, setState] = useState<InternalRemoteThreadSearchState>(EMPTY_INTERNAL_STATE);
+  const [retryNonce, setRetryNonce] = useState(0);
+  const retrySearchActiveRef = useRef(false);
   const requestSeqRef = useRef(0);
+  const retryPeerControllerRef = useRef<AbortController | null>(null);
   const trimmed = query.trim();
   const hasEmptyProjectScope = projectIds !== undefined && projectIds.length === 0;
   const projectScopeKey =
@@ -511,25 +635,120 @@ export function usePaletteRemoteThreadSearch(input: {
   const scopeKey = `${projectScopeKey}\u0001${kindsScopeKey}\u0001${excludeSideChats ? "1" : "0"}`;
   const effectiveActive = active && !hasEmptyProjectScope;
 
+  const liveRef = useRef({
+    effectiveActive,
+    connected,
+    trimmed,
+    searcher,
+    titlesOnly,
+    projectScopeKey,
+    kindsScopeKey,
+    excludeSideChats,
+    state,
+  });
+  liveRef.current = {
+    effectiveActive,
+    connected,
+    trimmed,
+    searcher,
+    titlesOnly,
+    projectScopeKey,
+    kindsScopeKey,
+    excludeSideChats,
+    state,
+  };
+
+  const retrySearchRef = useRef<() => void>(() => {
+    retrySearchActiveRef.current = true;
+    setRetryNonce((n) => n + 1);
+  });
+
+  const retryFailedPeersRef = useRef<() => void>(() => {
+    const live = liveRef.current;
+    if (!live.effectiveActive || !live.trimmed || !live.connected || !live.searcher) return;
+    if (live.state.retryingHosts) return;
+    if (live.state.unavailableHosts.length === 0) {
+      if (live.state.failed || live.state.allHostsFailed) {
+        retrySearchRef.current();
+      }
+      return;
+    }
+
+    const seq = requestSeqRef.current;
+    const failedHosts = live.state.unavailableHosts;
+    const hostIds = failedHosts.map((h) => h.host);
+    const nameByHost = new Map(failedHosts.map((h) => [h.host, h.name]));
+    const wireProjectIds = live.projectScopeKey ? live.projectScopeKey.split("\0") : undefined;
+    const wireKinds = live.kindsScopeKey ? (live.kindsScopeKey.split(",") as ThreadKindKnown[]) : undefined;
+
+    retryPeerControllerRef.current?.abort();
+    const retryController = new AbortController();
+    retryPeerControllerRef.current = retryController;
+
+    setState((prev) => ({
+      ...prev,
+      retryingHosts: true,
+    }));
+
+    void live
+      .searcher(
+        {
+          query: live.trimmed,
+          ...(live.titlesOnly ? { titlesOnly: true } : {}),
+          ...(wireKinds !== undefined ? { kinds: wireKinds } : {}),
+          ...(live.excludeSideChats ? { excludeSideChats: true } : {}),
+          ...(wireProjectIds && wireProjectIds.length <= WIRE_SEARCH_PROJECT_IDS_MAX
+            ? { projectIds: wireProjectIds }
+            : {}),
+          hosts: hostIds,
+          limit: 20,
+        },
+        retryController.signal,
+      )
+      .then((result) => {
+        if (requestSeqRef.current !== seq || retryController.signal.aborted) return;
+        const rawUnavailable = normalizeUnavailableHosts(result.unavailableHosts) ?? EMPTY_UNAVAILABLE_HOSTS;
+        const nextUnavailable: ReadonlyArray<PaletteUnavailableSearchHost> =
+          rawUnavailable.length === 0
+            ? EMPTY_UNAVAILABLE_HOSTS
+            : rawUnavailable.map((entry) => ({
+                ...entry,
+                name:
+                  entry.name === entry.host
+                    ? (nameByHost.get(entry.host) ?? entry.name)
+                    : entry.name,
+              }));
+        setState((prev) => ({
+          ...prev,
+          matches: appendUniqueMatches(prev.matches, result.matches),
+          hasMore: prev.hasMore || Boolean(result.hasMore),
+          unavailableHosts: nextUnavailable,
+          allHostsFailed: prev.allHostsFailed && result.matches.length === 0 && nextUnavailable.length > 0,
+          retryingHosts: false,
+        }));
+      })
+      .catch(() => {
+        if (requestSeqRef.current !== seq || retryController.signal.aborted) return;
+        setState((prev) => ({
+          ...prev,
+          retryingHosts: false,
+        }));
+      });
+  });
+
   useEffect(() => {
+    retryPeerControllerRef.current?.abort();
+    retryPeerControllerRef.current = null;
+
     if (!effectiveActive || !trimmed || !searcher) {
       requestSeqRef.current++;
-      setState(EMPTY_REMOTE_STATE);
+      setState(EMPTY_INTERNAL_STATE);
       return;
     }
 
     if (!connected) {
       requestSeqRef.current++;
-      setState({
-        matches: [],
-        settledQuery: null,
-        settledScopeKey: undefined,
-        settledSearcher: null,
-        loading: false,
-        failed: false,
-        statusMessage: "Offline — showing local matches.",
-        indexProgress: null,
-      });
+      setState(EMPTY_INTERNAL_STATE);
       return;
     }
 
@@ -540,6 +759,7 @@ export function usePaletteRemoteThreadSearch(input: {
     setState((prev) => {
       const related =
         !prev.failed &&
+        !prev.allHostsFailed &&
         prev.settledSearcher === searcher &&
         prev.settledScopeKey === scopeKey &&
         isRelatedSearchQuery(prev.settledQuery, trimmed);
@@ -550,11 +770,17 @@ export function usePaletteRemoteThreadSearch(input: {
         settledSearcher: related ? prev.settledSearcher : null,
         loading: true,
         failed: false,
-        statusMessage: null,
+        hasMore: related ? prev.hasMore : false,
+        unavailableHosts: related ? prev.unavailableHosts : EMPTY_UNAVAILABLE_HOSTS,
+        allHostsFailed: false,
+        retryingHosts: false,
         indexProgress: null,
       };
     });
 
+    const isRetry = retrySearchActiveRef.current;
+    retrySearchActiveRef.current = false;
+    const delay = isRetry ? 0 : debounceMs;
     const timer = setTimeout(() => {
       void searcher(
         {
@@ -575,20 +801,24 @@ export function usePaletteRemoteThreadSearch(input: {
             result.indexComplete === false && result.indexProgress
               ? result.indexProgress
               : null;
+          const unavailableHosts =
+            normalizeUnavailableHosts(result.unavailableHosts) ?? EMPTY_UNAVAILABLE_HOSTS;
+          const allHostsFailed = Boolean(result.allHostsFailed);
           setState({
             matches: result.matches,
             settledQuery: trimmed,
             settledScopeKey: scopeKey,
             settledSearcher: searcher,
             loading: false,
-            failed: false,
-            statusMessage: indexProgress
-              ? `Indexing ${indexProgress.indexed} of ${indexProgress.total} threads…`
-              : null,
+            failed: allHostsFailed,
+            hasMore: Boolean(result.hasMore),
+            unavailableHosts,
+            allHostsFailed,
+            retryingHosts: false,
             indexProgress,
           });
         })
-        .catch(() => {
+        .catch((err: unknown) => {
           if (requestSeqRef.current !== seq || controller.signal.aborted) return;
           setState({
             matches: [],
@@ -597,17 +827,25 @@ export function usePaletteRemoteThreadSearch(input: {
             settledSearcher: searcher,
             loading: false,
             failed: true,
-            statusMessage: "Couldn't search thread messages — showing local matches.",
+            hasMore: false,
+            unavailableHosts: EMPTY_UNAVAILABLE_HOSTS,
+            allHostsFailed: isUnreachableSearchError(err),
+            retryingHosts: false,
             indexProgress: null,
           });
         });
-    }, debounceMs);
+    }, delay);
 
     return () => {
       clearTimeout(timer);
       controller.abort();
+      retryPeerControllerRef.current?.abort();
+      retryPeerControllerRef.current = null;
     };
-  }, [effectiveActive, connected, debounceMs, scopeKey, trimmed, searcher, titlesOnly]);
+  }, [effectiveActive, connected, debounceMs, scopeKey, trimmed, searcher, titlesOnly, retryNonce]);
+
+  const retryFailedPeers = retryFailedPeersRef.current;
+  const retrySearch = retrySearchRef.current;
 
   // Synchronous render-1 projection so query transitions never flash stale results,
   // stale errors, or a premature empty state before the debounce effect commits.
@@ -616,12 +854,13 @@ export function usePaletteRemoteThreadSearch(input: {
   }
   if (!connected) {
     return {
-      matches: [],
-      settledQuery: null,
-      loading: false,
-      failed: false,
-      statusMessage: "Offline — showing local matches.",
-      indexProgress: null,
+      ...EMPTY_REMOTE_STATE,
+      settledQuery: trimmed,
+      failed: true,
+      allHostsFailed: true,
+      statusMessage: webT("search.offlineLocalFallback", undefined, locale),
+      retryFailedPeers,
+      retrySearch,
     };
   }
   if (
@@ -630,10 +869,33 @@ export function usePaletteRemoteThreadSearch(input: {
     state.settledSearcher === searcher &&
     !state.loading
   ) {
-    return state;
+    const statusMessage = state.failed
+      ? webT("search.messagesFailedLocalFallback", undefined, locale)
+      : state.indexProgress
+        ? webT(
+            "search.indexingProgress",
+            { indexed: state.indexProgress.indexed, total: state.indexProgress.total },
+            locale,
+          )
+        : null;
+    return {
+      matches: state.matches,
+      settledQuery: state.settledQuery,
+      loading: false,
+      failed: state.failed,
+      hasMore: state.hasMore,
+      unavailableHosts: state.unavailableHosts,
+      allHostsFailed: state.allHostsFailed,
+      retryingHosts: state.retryingHosts,
+      retryFailedPeers,
+      retrySearch,
+      statusMessage,
+      indexProgress: state.indexProgress,
+    };
   }
   const related =
     !state.failed &&
+    !state.allHostsFailed &&
     state.settledSearcher === searcher &&
     state.settledScopeKey === scopeKey &&
     isRelatedSearchQuery(state.settledQuery, trimmed);
@@ -642,6 +904,12 @@ export function usePaletteRemoteThreadSearch(input: {
     settledQuery: related ? state.settledQuery : null,
     loading: true,
     failed: false,
+    hasMore: related ? state.hasMore : false,
+    unavailableHosts: related ? state.unavailableHosts : EMPTY_UNAVAILABLE_HOSTS,
+    allHostsFailed: false,
+    retryingHosts: false,
+    retryFailedPeers,
+    retrySearch,
     statusMessage: null,
     indexProgress: null,
   };

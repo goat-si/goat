@@ -375,7 +375,11 @@ limit?: number,
 /**
  * Matches to skip: a previous answer's `nextOffset`.
  */
-offset?: number, } | { "type": "subscribe_terminal", subId: string, terminalId: string, after?: TerminalCursor, cols: number, rows: number, } | { "type": "terminal_input", terminalId: string, data: string, } | { "type": "terminal_resize", terminalId: string, cols: number, rows: number, } | { "type": "workspace_list_entries", reqId: string, clientRequestId: string, cwd: string, directoryPath: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "browse_directory", reqId: string, clientRequestId: string, partialPath: string, cwd?: string, } | { "type": "workspace_read_file", reqId: string, clientRequestId: string, cwd: string, relativePath: string,
+offset?: number,
+/**
+ * Retry only these remote peer host ids (skipping local and other peers); absent searches local + all connected peers.
+ */
+hosts?: Array<string>, } | { "type": "subscribe_terminal", subId: string, terminalId: string, after?: TerminalCursor, cols: number, rows: number, } | { "type": "terminal_input", terminalId: string, data: string, } | { "type": "terminal_resize", terminalId: string, cols: number, rows: number, } | { "type": "workspace_list_entries", reqId: string, clientRequestId: string, cwd: string, directoryPath: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "browse_directory", reqId: string, clientRequestId: string, partialPath: string, cwd?: string, } | { "type": "workspace_read_file", reqId: string, clientRequestId: string, cwd: string, relativePath: string,
 /**
  * An absent file answers `exists: false` with empty contents instead of a refusal.
  */

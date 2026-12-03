@@ -136,6 +136,8 @@ pub struct SearchRequest {
     pub updated_before: Option<String>,
     /// Threads the caller already lists, left out before the limits.
     pub exclude: Vec<ThreadId>,
+    /// Optional targeted peer host ids to retry (skips local + other peers when `Some`).
+    pub hosts: Option<Vec<String>>,
     /// Page size (v1 default 50, at most 50 over MCP).
     pub limit: usize,
     pub offset: usize,
@@ -189,6 +191,8 @@ pub struct SearchResults {
     pub progress: Option<Progress>,
     /// Non-fatal warnings from remote peers (timeout, unsupported capability, or error).
     pub peer_warnings: Vec<String>,
+    /// Structured remote machines that did not answer (`offline` or `timed_out`).
+    pub unavailable_hosts: Vec<goat2_contracts::UnavailableSearchHost>,
 }
 
 /// What a start-up catch-up did.

@@ -8,8 +8,9 @@ use std::sync::Arc;
 
 use goat2_contracts::limits::CARD_TITLE_MAX_CHARS;
 use goat2_contracts::{
-    ClientFrame, CommandValue, HostFrame, ProjectId, RunId, SearchSnippet, THREAD_SEARCH_LIMIT_MAX,
-    ThreadKind, ThreadSearchHit, ThreadSearchProgress, ThreadSearchResults,
+    ClientFrame, CommandValue, HostFrame, ProjectId, RunId, SearchSnippet, THREAD_SEARCH_HOSTS_MAX,
+    THREAD_SEARCH_LIMIT_MAX, ThreadKind, ThreadSearchHit, ThreadSearchProgress,
+    ThreadSearchResults,
 };
 use serde_json::Value;
 
@@ -51,6 +52,7 @@ pub fn take_frame(frame: ClientFrame) -> Result<Taken, ClientFrame> {
             exclude_side_chats,
             limit,
             offset,
+            hosts,
         } => Ok(Taken {
             req_id,
             key: client_request_id,
@@ -64,6 +66,7 @@ pub fn take_frame(frame: ClientFrame) -> Result<Taken, ClientFrame> {
                 exclude_side_chats,
                 limit,
                 offset,
+                hosts,
             ),
         }),
         other => Err(other),
@@ -80,6 +83,7 @@ fn request(
     exclude_side_chats: Option<bool>,
     limit: Option<u32>,
     offset: Option<u32>,
+    hosts: Option<Vec<String>>,
 ) -> SearchRequest {
     SearchRequest {
         query,
@@ -88,6 +92,7 @@ fn request(
         titles_only: titles_only == Some(true),
         kinds,
         exclude_side_chats: exclude_side_chats == Some(true),
+        hosts,
         limit: limit.unwrap_or(THREAD_SEARCH_LIMIT_MAX) as usize,
         offset: offset.unwrap_or(0) as usize,
         ..SearchRequest::default()
@@ -243,6 +248,13 @@ pub(crate) fn results_wire(results: SearchResults) -> ThreadSearchResults {
         index_progress: results.progress.map(|p| ThreadSearchProgress {
             indexed: count(p.indexed),
             total: count(p.total),
+        }),
+        unavailable_hosts: (!results.unavailable_hosts.is_empty()).then(|| {
+            results
+                .unavailable_hosts
+                .into_iter()
+                .take(THREAD_SEARCH_HOSTS_MAX)
+                .collect()
         }),
     }
 }

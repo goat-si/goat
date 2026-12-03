@@ -2286,6 +2286,13 @@
         }
       ]
     },
+    "SearchHostIdSchema": {
+      "description": "Schema helper matching [search_hosts] / [unavailable_host_id]: 1..=128 chars with at least one\nnon-whitespace character.",
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
     "SearchQuery": {
       "description": "After trimming, Rust enforces 2–200 UTF-16 code units; JSON Schema counts Unicode code points and cannot express that bound exactly.",
       "maxLength": 200,
@@ -6297,6 +6304,15 @@
         "excludeSideChats": {
           "description": "When `true`, exclude side-chat threads in SQL before `limit` (absent = include).",
           "type": "boolean"
+        },
+        "hosts": {
+          "description": "Retry only these remote peer host ids (skipping local and other peers); absent searches local + all connected peers.",
+          "items": {
+            "$ref": "#/$defs/SearchHostIdSchema"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "type": "array"
         },
         "includeArchived": {
           "description": "Archived threads too (default false).",

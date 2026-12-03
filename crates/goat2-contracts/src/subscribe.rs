@@ -2437,6 +2437,18 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "u32")]
         offset: Option<u32>,
+        /// Retry only these remote peer host ids (skipping local and other peers); absent searches local + all connected peers.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::thread_search::search_hosts"
+        )]
+        #[ts(optional)]
+        #[schemars(
+            with = "Vec<crate::thread_search::SearchHostIdSchema>",
+            length(min = 1, max = 32)
+        )]
+        hosts: Option<Vec<String>>,
     },
     /// Stream a terminal's output: the buffer from `after` (the start when absent or from another
     /// attach), then live `terminal_output`. `cols`/`rows` size the terminal if this is the first view.

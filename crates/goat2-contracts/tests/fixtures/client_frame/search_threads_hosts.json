@@ -1,0 +1,10 @@
+{
+  "type": "search_threads",
+  "reqId": "r-hosts-1",
+  "clientRequestId": "cr-hosts-1",
+  "query": "deploy",
+  "kinds": ["user"],
+  "excludeSideChats": true,
+  "hosts": ["dev-mac-studio", "dev-linux-box"],
+  "limit": 20
+}

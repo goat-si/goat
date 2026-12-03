@@ -16,16 +16,23 @@ import type { AsyncResult, Atom } from "effect/reactivity";
 import type { VcsListRefsInput, VcsListRefsResult, VcsRef } from "@goat/contracts";
 import { useFilesystemReadAccess } from "./filesystem";
 import { goat2RefsRevision, listGoat2Refs, subscribeGoat2Refs } from "./vcs";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { HostClient } from "../../../host/client.ts";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
 import { searchWorkspaceEntries } from "../goat2/files/hostFiles";
+import { InCommandPalette } from "../goat2/palette/inCommandPalette";
 import { usePalettePort } from "../goat2/palette/palettePort";
+import {
+  clearPaletteSearchStatus,
+  publishPaletteSearchStatus,
+} from "../goat2/palette/paletteSearchStatus";
 import {
   resolveHostThreadSearcher,
   usePaletteRemoteThreadSearch,
   type HostThreadSearcher,
+  type PaletteThreadSearchProgress,
+  type PaletteUnavailableSearchHost,
 } from "../goat2/palette/search";
 
 // Lane F (new-thread brief, BranchToolbar): v1 usePaginatedBranches (queries.ts:202-282) over the host's list_refs
@@ -303,6 +310,7 @@ export function useProjectPathSearch(
 // Resolves the host client directly via HostProvider (so Sidebar search works even when V1CommandPalette is unmounted)
 // while honoring an explicit palettePort.searcher override in tests.
 const NO_THREAD_SEARCH_MATCHES: ReadonlyArray<EnvironmentThreadSearchMatch> = [];
+const NO_UNAVAILABLE_HOSTS: ReadonlyArray<PaletteUnavailableSearchHost> = [];
 const NO_HOST_SUBSCRIBE = () => () => {};
 const READ_HOST_DISCONNECTED = () => false;
 
@@ -315,7 +323,15 @@ export function useThreadSearch(
   readonly query: string;
   readonly isPending: boolean;
   readonly failed: boolean;
+  readonly hasMore: boolean;
+  readonly unavailableHosts: ReadonlyArray<PaletteUnavailableSearchHost>;
+  readonly allHostsFailed: boolean;
+  readonly indexProgress: PaletteThreadSearchProgress | null;
+  readonly retryingHosts: boolean;
+  readonly retryFailedPeers: () => void;
+  readonly retrySearch: () => void;
 } {
+  const inCommandPalette = useContext(InCommandPalette);
   const port = usePalettePort();
   const client = useOptionalHostClient();
   const clientConnected = useSyncExternalStore(
@@ -340,7 +356,17 @@ export function useThreadSearch(
   // so 1-2 char Latin queries skip remote RPCs while 2-char Korean/CJK tokens do trigger remote search.
   const hasSearchableToken =
     options?.titlesOnly !== true && messageSearchTokens(trimmed).long.length > 0;
-  const active = hasLocalEnv && !hasEmptyProjectScope && hasSearchableToken && searcher !== null;
+  // When disconnected, lifted CommandPaletteThreadItems filters `environmentIds` down to `[]`
+  // (only `connection.phase === "connected"`). Treat an offline searchable query with no connected
+  // environments as an active offline zero-host failure (Verdict 97) so the alert + Retry still render.
+  const offlineFailure =
+    !connected &&
+    (hasLocalEnv || environmentIds.length === 0) &&
+    !hasEmptyProjectScope &&
+    hasSearchableToken &&
+    searcher !== null;
+  const active =
+    offlineFailure || (hasLocalEnv && !hasEmptyProjectScope && hasSearchableToken && searcher !== null);
 
   const remote = usePaletteRemoteThreadSearch({
     query: trimmed,
@@ -386,11 +412,13 @@ export function useThreadSearch(
 
   // Mirror GOAT 1 state/queries.ts:137-151: synchronous pending when the trimmed query
   // has not settled yet, and visibleThreadSearch clears stale results across unrelated queries or scopes.
-  const settledForCurrent = active && connected && remote.settledQuery === trimmed && !remote.loading;
+  // Verdict 97: when disconnected from the host, surface the zero-host alert (allHostsFailed) with Retry.
+  const settledForCurrent =
+    active && (offlineFailure || (connected && remote.settledQuery === trimmed && !remote.loading));
   const isPending = active && connected && (remote.loading || remote.settledQuery !== trimmed);
-  const failed = settledForCurrent && remote.failed;
+  const failed = settledForCurrent && (offlineFailure || remote.failed);
   const ready: SettledThreadSearch | null =
-    settledForCurrent && !remote.failed ? { query: trimmed, matches: convertedMatches } : null;
+    settledForCurrent && !failed ? { query: trimmed, matches: convertedMatches } : null;
 
   const [previous, setPrevious] = useState<{
     readonly scopeKey: string;
@@ -419,10 +447,63 @@ export function useThreadSearch(
     ? visibleThreadSearch(trimmed, ready, scopedPrevious)
     : { query: "", matches: NO_THREAD_SEARCH_MATCHES };
 
+  const hasMore = active && connected && !failed ? remote.hasMore : false;
+  const unavailableHosts =
+    active && connected && !failed ? remote.unavailableHosts : NO_UNAVAILABLE_HOSTS;
+  const allHostsFailed = active && (offlineFailure || (settledForCurrent && remote.allHostsFailed));
+  const searchFailed = failed && !allHostsFailed;
+  const indexProgress = active && connected && !failed ? remote.indexProgress : null;
+  const retryingHosts = active && connected ? remote.retryingHosts : false;
+
+  // ratchet-allow react-effect-hooks -- bridges active CommandPalette search state to external pub/sub store for PaletteSearchStatusOverlay
+  useEffect(() => {
+    if (!inCommandPalette) return;
+    publishPaletteSearchStatus({
+      active,
+      query: trimmed,
+      isPending,
+      resultCount: visible.matches.length,
+      hasMore,
+      unavailableHosts,
+      allHostsFailed,
+      searchFailed,
+      indexProgress,
+      retryingHosts,
+      onRetryFailedPeers: remote.retryFailedPeers,
+      onRetryAll: remote.retrySearch,
+    });
+    return () => {
+      clearPaletteSearchStatus();
+    };
+  }, [
+    inCommandPalette,
+    active,
+    trimmed,
+    isPending,
+    visible.matches.length,
+    hasMore,
+    unavailableHosts,
+    allHostsFailed,
+    searchFailed,
+    indexProgress,
+    retryingHosts,
+    remote.retryFailedPeers,
+    remote.retrySearch,
+  ]);
+
   return {
     matches: visible.matches,
     query: visible.query,
     isPending,
-    failed,
+    // Inside CommandPalette, PaletteSearchStatusOverlay renders failure + Retry outside role="listbox"
+    // so lifted CommandPaletteResults does not inject a duplicate status node inside listbox.
+    failed: inCommandPalette ? false : failed,
+    hasMore,
+    unavailableHosts,
+    allHostsFailed,
+    indexProgress,
+    retryingHosts,
+    retryFailedPeers: remote.retryFailedPeers,
+    retrySearch: remote.retrySearch,
   };
 }

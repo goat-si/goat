@@ -22,6 +22,10 @@ pub const THREAD_SEARCH_LIMIT_MAX: u32 = 50;
 pub const THREAD_SEARCH_PROJECT_IDS_MAX: usize = 200;
 /// At most this many `kinds` in one search.
 pub const THREAD_SEARCH_KINDS_MAX: usize = 10;
+/// At most this many peer `hosts` in one targeted retry search.
+pub const THREAD_SEARCH_HOSTS_MAX: usize = 32;
+/// Maximum character length for a peer host id in `search_threads.hosts` / `unavailableHosts`.
+pub const THREAD_SEARCH_HOST_ID_MAX_CHARS: usize = 128;
 
 /// `search_threads.limit`: 1..=[THREAD_SEARCH_LIMIT_MAX] (null and other values refused).
 pub(crate) fn search_limit<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
@@ -52,6 +56,51 @@ pub(crate) fn search_kinds<'de, D: Deserializer<'de>>(
     let kinds = Vec::<ThreadKindKnown>::deserialize(d)?;
     if kinds.len() <= THREAD_SEARCH_KINDS_MAX {
         Ok(Some(kinds.into_iter().map(ThreadKind::from).collect()))
+    } else {
+        Err(de::Error::custom("invalid input"))
+    }
+}
+
+/// Schema helper matching [search_hosts] / [unavailable_host_id]: 1..=128 chars with at least one
+/// non-whitespace character.
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+pub(crate) struct SearchHostIdSchema(
+    #[schemars(length(min = 1, max = 128), regex(pattern = r"\S"))] String,
+);
+
+/// `search_threads.hosts`: 1..=[THREAD_SEARCH_HOSTS_MAX] non-empty bounded host ids (null refused).
+pub(crate) fn search_hosts<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Vec<String>>, D::Error> {
+    let hosts = Vec::<String>::deserialize(d)?;
+    if hosts.is_empty()
+        || hosts.len() > THREAD_SEARCH_HOSTS_MAX
+        || hosts
+            .iter()
+            .any(|h| h.trim().is_empty() || h.chars().count() > THREAD_SEARCH_HOST_ID_MAX_CHARS)
+    {
+        Err(de::Error::custom("invalid input"))
+    } else {
+        Ok(Some(hosts))
+    }
+}
+
+fn unavailable_host_id<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let id = String::deserialize(d)?;
+    if id.trim().is_empty() || id.chars().count() > THREAD_SEARCH_HOST_ID_MAX_CHARS {
+        Err(de::Error::custom("invalid input"))
+    } else {
+        Ok(id)
+    }
+}
+
+fn unavailable_host_list<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Vec<UnavailableSearchHost>>, D::Error> {
+    let hosts = Vec::<UnavailableSearchHost>::deserialize(d)?;
+    if hosts.len() <= THREAD_SEARCH_HOSTS_MAX {
+        Ok(Some(hosts))
     } else {
         Err(de::Error::custom("invalid input"))
     }
@@ -174,6 +223,30 @@ pub struct ThreadSearchProgress {
     pub total: u32,
 }
 
+/// Why a remote machine could not answer a federated thread search.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UnavailableSearchHostReason {
+    Offline,
+    TimedOut,
+}
+
+/// One remote machine that could not answer a federated thread search.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UnavailableSearchHost {
+    /// Stable remote machine identifier (`deviceId`, falling back to `peerId`).
+    #[serde(deserialize_with = "unavailable_host_id")]
+    #[schemars(with = "SearchHostIdSchema")]
+    pub host: String,
+    /// Human-readable machine display name (at most [CARD_TITLE_MAX_CHARS] characters).
+    #[serde(deserialize_with = "hit_title")]
+    #[schemars(length(max = 200))]
+    pub name: String,
+    /// Why this machine did not answer (`offline` or `timed_out`).
+    pub reason: UnavailableSearchHostReason,
+}
+
 /// `command_result.value.searchThreads`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -202,4 +275,13 @@ pub struct ThreadSearchResults {
     )]
     #[ts(optional)]
     pub index_progress: Option<ThreadSearchProgress>,
+    /// Remote machines that could not answer this federated search; absent when all hosts answered.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "unavailable_host_list"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Vec<UnavailableSearchHost>", length(max = 32))]
+    pub unavailable_hosts: Option<Vec<UnavailableSearchHost>>,
 }

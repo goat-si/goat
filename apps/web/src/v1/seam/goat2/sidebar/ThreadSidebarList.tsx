@@ -58,9 +58,10 @@ import { SidebarThreadHoverPreview } from "../preview/SidebarThreadHoverPreview.
 import { SidebarThreadUndoNotice } from "../../components/sidebar/SidebarThreadUndoNotice.tsx";
 import {
   buildSidebarVirtualItems, providerEntriesOf, SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, ShowMoreRow,
-  SIDEBAR_VIRTUALIZE_THRESHOLD, SidebarSnoozedRow, ThreadSidebarVirtualList, ThreadSidebarVirtualSearchList,
+  SIDEBAR_VIRTUALIZE_THRESHOLD, SidebarSnoozedRow, ThreadSidebarVirtualList,
   topOfPinnedRunOrderKey, windowRows, type Goat2SidebarProvider,
 } from "./ThreadSidebarVirtualList.tsx";
+import { SidebarSearchResults } from "./SidebarSearchResults.tsx";
 export { SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, SIDEBAR_VIRTUALIZE_THRESHOLD, topOfPinnedRunOrderKey, windowRows, type Goat2SidebarProvider };
 import "./sidebar.css";
 
@@ -882,26 +883,22 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     >
       {unreadRules ? <style data-goat2-unread-rows="">{unreadRules}</style> : null}
       {isSearching ? (
-        // v1 Sidebar.tsx:2803-2902: the search results replace the list while the person searches.
-        searchResults.length > 0 ? (
-          searchResults.length >= SIDEBAR_VIRTUALIZE_THRESHOLD ? (
-            <ThreadSidebarVirtualSearchList
-              results={searchResults}
-              keyOf={keyOf}
-              highlightedIndex={searchHighlightedIndex}
-              renderResult={renderSearchResult}
-              extraData={{ searchHighlightedIndex, activeKey, query: search.query, matchQuery: threadSearch.query, searchResultsKey, providerEntries }}
-            />
-          ) : (
-            <ul id="sidebar-thread-search-results" role="listbox" aria-label="Thread search results" className="flex flex-col gap-px">
-              {searchResults.map(renderSearchResult)}
-            </ul>
-          )
-        ) : (
-          <p role="status" className="px-2 py-6 text-center text-xs text-sidebar-muted-foreground">
-            {threadSearch.isPending ? "Searching thread messages…" : threadSearch.failed ? "Couldn't search thread messages." : "No threads found"}
-          </p>
-        )
+        <SidebarSearchResults
+          searchResults={searchResults}
+          keyOf={keyOf}
+          highlightedIndex={searchHighlightedIndex}
+          renderResult={renderSearchResult}
+          extraData={{ searchHighlightedIndex, activeKey, query: search.query, matchQuery: threadSearch.query, searchResultsKey, providerEntries }}
+          isPending={threadSearch.isPending}
+          failed={threadSearch.failed}
+          hasMore={threadSearch.hasMore}
+          unavailableHosts={threadSearch.unavailableHosts}
+          allHostsFailed={threadSearch.allHostsFailed}
+          indexProgress={threadSearch.indexProgress}
+          retryingHosts={threadSearch.retryingHosts}
+          onRetryFailedPeers={threadSearch.retryFailedPeers}
+          onRetryAll={threadSearch.retrySearch}
+        />
       ) : (
       <SortableContext items={pinnedSortable} strategy={verticalListSortingStrategy}>
         {isProjectsView ? (

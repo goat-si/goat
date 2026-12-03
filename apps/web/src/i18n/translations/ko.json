@@ -2137,5 +2137,22 @@
   "previewSessions.hide": "화면의 에이전트 숨기기",
   "previewSessions.show": "화면의 에이전트 보기",
   "previewSessions.close": "닫기",
-  "previewSessions.noPreview": "미리보기가 없어요"
+  "previewSessions.noPreview": "미리보기가 없어요",
+  "search.resultsCapped": "상위 {count}개 결과만 표시합니다. 검색어를 더 입력해 범위를 좁혀 보세요.",
+  "search.indexingProgress": "스레드 {total}개 중 {indexed}개 색인 중…",
+  "search.partialUnavailableOne": "{a}에 연결하지 못했습니다. 결과가 일부만 표시될 수 있습니다.",
+  "search.partialUnavailableTwo": "{a}, {b}에 연결하지 못했습니다. 결과가 일부만 표시될 수 있습니다.",
+  "search.partialUnavailableMany": "{a}, {b} 외 {count}대에 연결하지 못했습니다. 결과가 일부만 표시될 수 있습니다.",
+  "search.partialEmpty": "응답한 기기에서는 일치하는 항목이 없습니다.",
+  "search.allHostsFailed": "검색에 실패했습니다. 연결할 수 있는 기기가 없습니다.",
+  "search.retry": "다시 시도",
+  "search.retrying": "다시 시도 중…",
+  "search.hostDetailOffline": "{machine}: 오프라인",
+  "search.hostDetailTimedOut": "{machine}: 시간 초과",
+  "search.unreachableDetailsLabel": "연결할 수 없는 기기",
+  "search.offlineLocalFallback": "오프라인입니다. 이 기기의 결과만 표시합니다.",
+  "search.messagesFailed": "스레드 메시지를 검색하지 못했습니다.",
+  "search.messagesFailedLocalFallback": "스레드 메시지를 검색하지 못했습니다. 이 기기의 결과만 표시합니다.",
+  "composer.search.filesFailed": "파일을 검색하지 못했습니다.",
+  "composer.search.threadsFailed": "스레드를 검색하지 못했습니다."
 }

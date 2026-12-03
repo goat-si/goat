@@ -64,10 +64,12 @@ export function searchFakeThreads(threads: FakeThread[], frame: SearchFrame): Th
   const needle = frame.query.trim().toLowerCase();
   const projects = frame.projectIds ? new Set<string>(frame.projectIds) : null;
   const kinds = frame.kinds ? new Set<string>(frame.kinds) : null;
+  const hosts = frame.hosts ? new Set<string>(frame.hosts) : null;
   const hits = threads
     .filter((t) => frame.includeArchived === true || !t.card.archivedAt)
     .filter((t) => !kinds || kinds.has(t.card.kind))
     .filter((t) => frame.excludeSideChats !== true || !t.card.sideChatOf)
+    .filter((t) => !hosts || (t.card.machine != null && hosts.has(t.card.machine.nodeId)))
     .filter((t) => !projects || (typeof t.card.projectId === "string" && projects.has(t.card.projectId)))
     .flatMap((t) => {
       const hit = bestHit(t, needle, frame.titlesOnly === true);

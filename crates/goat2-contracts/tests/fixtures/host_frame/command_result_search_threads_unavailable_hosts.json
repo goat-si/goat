@@ -1,0 +1,44 @@
+{
+  "type": "command_result",
+  "reqId": "r-hosts-1",
+  "ok": true,
+  "value": {
+    "searchThreads": {
+      "matches": [
+        {
+          "threadId": "t1",
+          "projectId": "p1",
+          "title": "Deploy plan",
+          "status": "idle",
+          "updatedAt": "2026-12-01T01:02:03Z",
+          "archived": false,
+          "source": "assistant",
+          "snippet": "Deploy plan verified",
+          "messageId": "msg-1",
+          "messageCreatedAt": "2026-12-01T01:02:03Z",
+          "runId": "run-1",
+          "kind": "user",
+          "host": "dev-mac-studio",
+          "hostName": "Mac Studio"
+        }
+      ],
+      "total": 1,
+      "hasMore": false,
+      "nextOffset": null,
+      "truncated": false,
+      "indexComplete": false,
+      "unavailableHosts": [
+        {
+          "host": "dev-linux-box",
+          "name": "Linux Box",
+          "reason": "timed_out"
+        },
+        {
+          "host": "dev-mac-mini",
+          "name": "Mac Mini",
+          "reason": "offline"
+        }
+      ]
+    }
+  }
+}

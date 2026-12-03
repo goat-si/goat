@@ -71,6 +71,12 @@ fn bad_search_frames_and_answers_are_refused_by_serde_and_schema() {
         frame(json!({"kinds": vec!["user"; 11]})),
         frame(json!({"excludeSideChats": null})),
         frame(json!({"offset": null})),
+        frame(json!({"hosts": null})),
+        frame(json!({"hosts": []})),
+        frame(json!({"hosts": [""]})),
+        frame(json!({"hosts": ["   "]})),
+        frame(json!({"hosts": ["x".repeat(129)]})),
+        frame(json!({"hosts": vec!["peer"; 33]})),
         frame(json!({"query": ""})),
         frame(json!({"query": "   "})),
         frame(json!({"query": "x".repeat(201)})),
@@ -95,6 +101,7 @@ fn bad_search_frames_and_answers_are_refused_by_serde_and_schema() {
         frame(json!({"query": "ab", "limit": 1})),
         frame(json!({"query": "ab", "kinds": ["user"], "excludeSideChats": true})),
         frame(json!({"query": "ab", "kinds": [], "excludeSideChats": false})),
+        frame(json!({"query": "ab", "hosts": ["dev-mac-studio", "dev-linux"]})),
         frame(json!({"query": "x".repeat(200), "limit": 50, "projectIds": ids})),
     ] {
         assert!(client.is_valid(&good), "schema refused {good}");
@@ -121,6 +128,36 @@ fn bad_search_frames_and_answers_are_refused_by_serde_and_schema() {
     let edge = answer(vec![hit(&"x".repeat(200), &"x".repeat(240)); 50]);
     assert!(host.is_valid(&edge));
     assert!(serde_json::from_value::<HostFrame>(edge).is_ok());
+
+    // unavailableHosts: absent-only, bounded, round-trips offline & timed_out.
+    let mut with_unavailable = answer(vec![hit("t", "s")]);
+    with_unavailable["value"]["searchThreads"]["unavailableHosts"] = json!([
+        {"host": "dev-1", "name": "Mac Studio", "reason": "offline"},
+        {"host": "dev-2", "name": "Linux Box", "reason": "timed_out"}
+    ]);
+    assert!(host.is_valid(&with_unavailable));
+    let parsed_unavail: HostFrame = serde_json::from_value(with_unavailable.clone()).unwrap();
+    assert_eq!(
+        serde_json::to_value(parsed_unavail).unwrap(),
+        with_unavailable
+    );
+
+    let mut bad_null_unavail = answer(vec![hit("t", "s")]);
+    bad_null_unavail["value"]["searchThreads"]["unavailableHosts"] = Value::Null;
+    assert!(!host.is_valid(&bad_null_unavail));
+    assert!(serde_json::from_value::<HostFrame>(bad_null_unavail).is_err());
+
+    let mut bad_reason_unavail = answer(vec![hit("t", "s")]);
+    bad_reason_unavail["value"]["searchThreads"]["unavailableHosts"] =
+        json!([{"host": "dev-1", "name": "Mac Studio", "reason": "unknown"}]);
+    assert!(!host.is_valid(&bad_reason_unavail));
+    assert!(serde_json::from_value::<HostFrame>(bad_reason_unavail).is_err());
+
+    let mut bad_blank_host_unavail = answer(vec![hit("t", "s")]);
+    bad_blank_host_unavail["value"]["searchThreads"]["unavailableHosts"] =
+        json!([{"host": "   ", "name": "Mac Studio", "reason": "offline"}]);
+    assert!(!host.is_valid(&bad_blank_host_unavail));
+    assert!(serde_json::from_value::<HostFrame>(bad_blank_host_unavail).is_err());
 }
 
 #[test]

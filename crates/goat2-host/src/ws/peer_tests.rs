@@ -1521,6 +1521,7 @@ async fn peer_search_serves_authorized_members_local_only_and_prevents_fanout_lo
                     index_complete: true,
                     progress: None,
                     peer_warnings: Vec::new(),
+                    unavailable_hosts: Vec::new(),
                 },
             })
         }

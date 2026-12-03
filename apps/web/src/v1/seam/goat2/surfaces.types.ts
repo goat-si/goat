@@ -1094,6 +1094,7 @@ export declare const V1ComposerTriggerMenu: ComponentType<{
   readonly isLoading: boolean;
   readonly emptyMessage: string;
   readonly errorText?: string | undefined;
+  readonly onRetrySearch?: (() => void) | undefined;
   readonly onHighlightIndex: (index: number) => void;
   readonly onSelect: (item: V1ComposerTriggerItem) => void;
   readonly onDismiss: () => void;
@@ -1136,6 +1137,7 @@ export declare function useV1ComposerTriggers(input: {
   readonly isLoading: boolean;
   readonly emptyMessage: string;
   readonly errorText?: string | undefined;
+  readonly onRetrySearch?: (() => void) | undefined;
   readonly onTriggerEvent: (event: V1ComposerTriggerEditorEvent) => void;
   readonly onEditorKeyDown: (event: KeyboardEvent) => boolean;
   readonly selectItem: (item: V1ComposerTriggerItem) => void;
