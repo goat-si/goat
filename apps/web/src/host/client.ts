@@ -2410,12 +2410,13 @@ export class HostClient {
     input: FleetUpdateApplyInput,
     clientRequestId = newId(),
   ): Promise<FleetUpdateApplyAnswer> {
+    const body = {
+      type: "fleet_update_apply",
+      serverIds: [...input.serverIds],
+      runtimeIds: [...input.runtimeIds],
+    } satisfies Omit<Extract<ClientFrame, { type: "fleet_update_apply" }>, "reqId" | "clientRequestId">;
     const result = await this.forwardFleetUpdateCommand(
-      {
-        type: "fleet_update_apply",
-        itemIds: input.itemIds,
-        ...(input.targets !== undefined ? { targets: input.targets } : {}),
-      },
+      body,
       120_000,
       clientRequestId,
     );

@@ -387,10 +387,12 @@ describe("HostClient + FakeHost fleet update integration", () => {
     ]);
 
     const applied = await client.fleetUpdateApply({
-      itemIds: [
+      runtimeIds: [
         "runtime:cc-04:opencodex",
         "runtime:local:opencodex",
         "runtime:cc-04:codex",
+      ],
+      serverIds: [
         "server:studio-mac",
         "server:cc-07",
       ],
@@ -469,7 +471,7 @@ describe("HostClient + FakeHost fleet update integration", () => {
 
     const answers = await Promise.all([
       client.fleetUpdateCheck(),
-      client.fleetUpdateApply({ itemIds: ["app:local"] }),
+      client.fleetUpdateApply({ serverIds: ["app:local"], runtimeIds: [] }),
       client.openCodexSync(),
       client.sshHostPrepare({ host: "cc-07" }),
     ]);

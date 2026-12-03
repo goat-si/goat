@@ -66,6 +66,8 @@ export interface FleetUpdateCheckResult {
   readonly checkingMore: boolean;
   readonly appAndServers: ReadonlyArray<FleetAppOrServerUpdateItem>;
   readonly runtimes: ReadonlyArray<FleetRuntimeUpdateItem>;
+  readonly timedOutHosts?: ReadonlyArray<string>;
+  readonly errors?: ReadonlyArray<{ readonly host: string; readonly error: string }>;
 }
 
 export interface FleetUpdateApplyTarget {
@@ -78,8 +80,8 @@ export interface FleetUpdateApplyTarget {
 }
 
 export interface FleetUpdateApplyInput {
-  readonly itemIds: ReadonlyArray<string>;
-  readonly targets?: ReadonlyArray<FleetUpdateApplyTarget>;
+  readonly serverIds: ReadonlyArray<string>;
+  readonly runtimeIds: ReadonlyArray<string>;
 }
 
 export interface FleetUpdateApplyItemResult {
@@ -209,20 +211,22 @@ function defaultRuntimeLabel(runtime: string): string {
 function parseAppOrServerItem(value: unknown): FleetAppOrServerUpdateItem | null {
   if (!isRecord(value)) return null;
   const id = nonEmptyString(value["id"]);
-  const hostId = nonEmptyString(value["hostId"]);
+  const hostId = nonEmptyString(value["hostId"]) ?? nonEmptyString(value["host"]);
   if (!id || !hostId) return null;
-  const hostName = nonEmptyString(value["hostName"]) ?? hostId;
-  const kind = value["kind"] === "app" ? "app" : "server";
+  const hostName = nonEmptyString(value["hostName"]) ?? nonEmptyString(value["machineLabel"]) ?? hostId;
+  const kind = value["kind"] === "app" || value["kind"] === "desktop_app" ? "app" : "server";
   const hostSubtitle = nonEmptyString(value["hostSubtitle"]);
   const transport = parseTransport(value["transport"]);
   const sshHost = nonEmptyString(value["sshHost"]);
   const currentVersion = nullableString(value["currentVersion"]);
-  const targetVersion = nullableString(value["targetVersion"]);
+  const targetVersion = nullableString(value["targetVersion"]) ?? nullableString(value["availableVersion"]);
   const needsPrepare =
     typeof value["needsPrepare"] === "boolean" ? value["needsPrepare"] : undefined;
-  const error = nullableString(value["error"]);
+  const error = nullableString(value["error"]) ?? (value["reason"] === "up_to_date" ? undefined : nullableString(value["reason"]));
   const isHome = typeof value["isHome"] === "boolean" ? value["isHome"] : undefined;
-  const status = parseAppOrServerStatus(value["status"], needsPrepare, error);
+  const status = typeof value["updateAvailable"] === "boolean"
+    ? value["reason"] === "up_to_date" ? "up_to_date" : value["selectable"] === false ? "error" : value["updateAvailable"] ? "update_available" : "up_to_date"
+    : parseAppOrServerStatus(value["status"], needsPrepare, error);
 
   return {
     id,
@@ -244,18 +248,20 @@ function parseAppOrServerItem(value: unknown): FleetAppOrServerUpdateItem | null
 function parseRuntimeItem(value: unknown): FleetRuntimeUpdateItem | null {
   if (!isRecord(value)) return null;
   const id = nonEmptyString(value["id"]);
-  const hostId = nonEmptyString(value["hostId"]);
+  const hostId = nonEmptyString(value["hostId"]) ?? nonEmptyString(value["host"]);
   const runtime = nonEmptyString(value["runtime"]);
   if (!id || !hostId || !runtime) return null;
-  const hostName = nonEmptyString(value["hostName"]) ?? hostId;
+  const hostName = nonEmptyString(value["hostName"]) ?? nonEmptyString(value["machineLabel"]) ?? hostId;
   const hostSubtitle = nonEmptyString(value["hostSubtitle"]);
-  const isHome = typeof value["isHome"] === "boolean" ? value["isHome"] : undefined;
+  const isHome = typeof value["isHome"] === "boolean" ? value["isHome"] : value["openCodexRole"] === "home";
   const runtimeLabel = nonEmptyString(value["runtimeLabel"]) ?? defaultRuntimeLabel(runtime);
   const currentVersion = nullableString(value["currentVersion"]);
-  const targetVersion = nullableString(value["targetVersion"]);
+  const targetVersion = nullableString(value["targetVersion"]) ?? nullableString(value["availableVersion"]);
   const updateCommand = nullableString(value["updateCommand"]);
-  const error = nullableString(value["error"]);
-  const status = parseRuntimeStatus(value["status"], error);
+  const error = nullableString(value["error"]) ?? (value["reason"] === "up_to_date" ? undefined : nullableString(value["reason"]));
+  const status = typeof value["updateAvailable"] === "boolean"
+    ? value["reason"] === "up_to_date" ? "up_to_date" : value["selectable"] === false ? "error" : value["updateAvailable"] ? "update_available" : "up_to_date"
+    : parseRuntimeStatus(value["status"], error);
 
   return {
     id,
@@ -302,12 +308,24 @@ export function parseFleetUpdateCheckResult(value: unknown): FleetUpdateCheckRes
     : [];
   const checkedAt = typeof container["checkedAt"] === "string" ? container["checkedAt"] : "";
   const checkingMore = container["checkingMore"] === true;
+  const timedOutHosts = Array.isArray(container["timedOutHosts"])
+    ? container["timedOutHosts"].filter((host): host is string => typeof host === "string")
+    : [];
+  const errors = Array.isArray(container["errors"])
+    ? container["errors"].flatMap((item: unknown) =>
+        isRecord(item) && typeof item["host"] === "string" && typeof item["error"] === "string"
+          ? [{ host: item["host"], error: item["error"] }]
+          : [],
+      )
+    : [];
 
   return {
     checkedAt,
     checkingMore,
     appAndServers,
     runtimes,
+    timedOutHosts,
+    errors,
   };
 }
 
@@ -318,16 +336,23 @@ function parseApplyItemResult(value: unknown): FleetUpdateApplyItemResult | null
   const hostId = nonEmptyString(value["hostId"]);
   const rawStatus = value["status"];
   const rawOk = typeof value["ok"] === "boolean" ? value["ok"] : undefined;
+  const hostError = nullableString(value["error"]);
   const status: "succeeded" | "failed" | "skipped" =
     rawStatus === "succeeded" || rawStatus === "failed" || rawStatus === "skipped"
-      ? rawStatus
-      : rawOk === true
+      ? rawStatus === "skipped" && hostError && rawOk === undefined
+        ? "failed"
+        : rawStatus
+      : rawStatus === "updated"
         ? "succeeded"
-        : "failed";
-  const ok = rawOk !== undefined ? rawOk : status === "succeeded";
-  const previousVersion = nullableString(value["previousVersion"]);
-  const updatedVersion = nullableString(value["updatedVersion"]);
-  const error = nullableString(value["error"]);
+        : rawStatus === "already_current"
+          ? "skipped"
+          : rawOk === true
+            ? "succeeded"
+            : "failed";
+  const ok = rawOk !== undefined ? rawOk : status !== "failed";
+  const previousVersion = nullableString(value["previousVersion"] ?? value["fromVersion"]);
+  const updatedVersion = nullableString(value["updatedVersion"] ?? value["toVersion"]);
+  const error = hostError;
 
   return {
     id,
@@ -342,7 +367,7 @@ function parseApplyItemResult(value: unknown): FleetUpdateApplyItemResult | null
 
 export function parseFleetUpdateApplyResult(value: unknown): FleetUpdateApplyResult | null {
   if (!isRecord(value)) return null;
-  const container = Array.isArray(value["results"])
+  const container = Array.isArray(value["results"]) || Array.isArray(value["servers"])
     ? value
     : isRecord(value["fleetUpdateApply"])
       ? value["fleetUpdateApply"]
@@ -351,9 +376,16 @@ export function parseFleetUpdateApplyResult(value: unknown): FleetUpdateApplyRes
         : isRecord(value["result"])
           ? value["result"]
           : null;
-  if (!container || !Array.isArray(container["results"])) return null;
+  if (!container) return null;
 
-  const results = (container["results"] as ReadonlyArray<unknown>)
+  const entries = Array.isArray(container["results"])
+    ? container["results"]
+    : Array.isArray(container["servers"]) && Array.isArray(container["runtimes"])
+      ? [...container["servers"], ...container["runtimes"]]
+      : null;
+  if (!entries) return null;
+
+  const results = (entries as ReadonlyArray<unknown>)
     .map(parseApplyItemResult)
     .filter((item): item is FleetUpdateApplyItemResult => item !== null);
   const openCodexOrderEnforced = container["openCodexOrderEnforced"] === true;
@@ -691,14 +723,8 @@ export class FakeFleetUpdateController {
       requestedIds.push(id);
     };
 
-    if (Array.isArray(raw["itemIds"])) {
-      for (const id of raw["itemIds"]) pushId(id);
-    }
-    if (requestedIds.length === 0 && Array.isArray(raw["targets"])) {
-      for (const target of raw["targets"]) {
-        if (isRecord(target)) pushId(target["id"]);
-      }
-    }
+    if (Array.isArray(raw["serverIds"])) for (const id of raw["serverIds"]) pushId(id);
+    if (Array.isArray(raw["runtimeIds"])) for (const id of raw["runtimeIds"]) pushId(id);
 
     const appIndexById = new Map<string, number>();
     for (let i = 0; i < this.appAndServers.length; i += 1) {

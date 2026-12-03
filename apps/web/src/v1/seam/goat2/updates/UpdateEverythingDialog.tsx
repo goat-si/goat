@@ -44,7 +44,7 @@ export interface UpdateEverythingDialogProps {
   ) => void;
   /** Interval in ms for background polling while `checkingMore` is true (default 2500ms). */
   readonly checkingMorePollMs?: number;
-  /** Maximum consecutive silent polls with `checkingMore: true` before stopping (default 20). */
+  /** Optional maximum consecutive silent polls with `checkingMore: true` before stopping. */
   readonly maxCheckingMorePolls?: number;
 }
 
@@ -56,7 +56,7 @@ type OpenCodexSyncState =
 
 const TAB_ORDER: ReadonlyArray<FleetUpdateTab> = ["app_and_servers", "runtimes"];
 const DEFAULT_CHECKING_MORE_POLL_MS = 2_500;
-const DEFAULT_MAX_CHECKING_MORE_POLLS = 20;
+const DEFAULT_MAX_CHECKING_MORE_POLLS = Infinity;
 
 export function UpdateEverythingDialog({
   open,
@@ -108,7 +108,7 @@ export function UpdateEverythingDialog({
     onSnapshotChangeRef.current?.(nextCheck, countFleetUpdateTabs(nextCheck, nextProgress));
   };
 
-  const runCheck = async (opts?: { readonly force?: boolean; readonly silent?: boolean }) => {
+  const runCheck = async (opts?: { readonly force?: boolean; readonly silent?: boolean; readonly hosts?: ReadonlyArray<string> }) => {
     if (!client) return;
     const seq = ++checkSeqRef.current;
     if (!opts?.silent) {
@@ -130,7 +130,7 @@ export function UpdateEverythingDialog({
         setRowProgress(cleaned);
       }
     }
-    const answer = await client.fleetUpdateCheck(opts?.force ? { force: true } : undefined);
+    const answer = await client.fleetUpdateCheck(opts?.force ? { force: true, ...(opts.hosts ? { hosts: opts.hosts } : {}) } : undefined);
     if (seq !== checkSeqRef.current) return;
     setLoadingCheck(false);
 
@@ -156,7 +156,14 @@ export function UpdateEverythingDialog({
     setUnsupported(false);
     setCheckError(null);
     const prevCheck = checkRef.current;
-    const nextCheck = answer.value;
+    const nextCheck = opts?.hosts && prevCheck ? {
+      ...answer.value,
+      appAndServers: [...prevCheck.appAndServers.filter((item) => !opts.hosts?.includes(item.hostId)), ...answer.value.appAndServers],
+      runtimes: [...prevCheck.runtimes.filter((item) => !opts.hosts?.includes(item.hostId)), ...answer.value.runtimes],
+      timedOutHosts: [...(prevCheck.timedOutHosts ?? []).filter((host) => !opts.hosts?.includes(host)), ...(answer.value.timedOutHosts ?? [])],
+      errors: [...(prevCheck.errors ?? []).filter((error) => !opts.hosts?.includes(error.host)), ...(answer.value.errors ?? [])],
+      checkingMore: prevCheck.checkingMore || answer.value.checkingMore,
+    } : answer.value;
     checkRef.current = nextCheck;
     setCheck(nextCheck);
     setSelectedIds((prevSelected) =>
@@ -200,12 +207,12 @@ export function UpdateEverythingDialog({
 
   // ratchet-allow react-effect-hooks -- Poll fleet_update_check while checkingMore is true so streaming host results appear live
   useEffect(() => {
-    if (!open || !client || !check?.checkingMore || pollStopped) return;
+    if (!open || !client || !check?.checkingMore || pollStopped || loadingCheck) return;
     const timer = setTimeout(() => {
       void runCheck({ silent: true });
     }, checkingMorePollMs);
     return () => clearTimeout(timer);
-  }, [open, client, check?.checkingMore, pollTick, pollStopped, checkingMorePollMs]);
+  }, [open, client, check?.checkingMore, pollTick, pollStopped, checkingMorePollMs, loadingCheck]);
 
   const tabCounts = countFleetUpdateTabs(check, rowProgress);
   const selectedCount = countSelectedActionable(check, selectedIds, rowProgress);
@@ -583,6 +590,14 @@ export function UpdateEverythingDialog({
         </DialogHeader>
 
         <DialogPanel className="gap-3 pt-1">
+          {check?.timedOutHosts?.map((host) => (
+            <div key={host} role="alert" data-fleet-timeout={host} className="flex items-center justify-between gap-3 rounded-lg border border-warning/40 bg-warning-surface px-3 py-2 text-xs text-warning-foreground">
+              <span>{check.errors?.find((entry) => entry.host === host)?.error ?? host + ": " + t("fleetUpdates.dialog.checkError")}</span>
+              <Button type="button" size="xs" variant="outline" disabled={loadingCheck} onClick={() => void runCheck({ force: true, hosts: [host] })}>
+                {t("fleetUpdates.dialog.retry")}
+              </Button>
+            </div>
+          ))}
           {unsupported ? (
             <div
               data-fleet-unsupported=""

@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 
 import { CloudAuthProvider } from "./features/cloud/CloudAuthProvider";
 import { AppearancePreferencesProvider } from "./features/settings/appearance/AppearancePreferencesProvider";
+import { InterruptedMemoryUndoNotice } from "./features/settings/InterruptedMemoryUndoNotice";
 import { I18nProvider } from "./i18n/I18nProvider";
 import { appAtomRegistry } from "./state/atom-registry";
 
@@ -12,7 +13,7 @@ export function AppProviders(props: { readonly children: ReactNode }) {
     <RegistryContext.Provider value={appAtomRegistry}>
       <CloudAuthProvider>
         <AppearancePreferencesProvider>
-          <I18nProvider>{props.children}</I18nProvider>
+          <I18nProvider><InterruptedMemoryUndoNotice />{props.children}</I18nProvider>
         </AppearancePreferencesProvider>
       </CloudAuthProvider>
     </RegistryContext.Provider>

@@ -6,11 +6,20 @@ import * as Stream from "effect/Stream";
 import { createNativeMemoryHarness, nativeEnv, renderNative } from "../../testing/memoryNativeHarness";
 import { GOAT2_MEMORY_METHODS } from "@goat/client-runtime/goat2/memory";
 
-const h = createNativeMemoryHarness();
 let view: ReturnType<typeof renderNative> | undefined;
-afterEach(async () => { await view?.unmount(); h.dispose(); });
+let harness: ReturnType<typeof createNativeMemoryHarness> | undefined;
+let appRoot: ReturnType<typeof renderNative> | undefined;
+afterEach(async () => {
+  await view?.unmount(); view = undefined;
+  await appRoot?.unmount(); appRoot = undefined;
+  const { clearQueuedMemoryUndo } = await import("./memoryUndoQueue");
+  await clearQueuedMemoryUndo();
+  harness?.dispose(); vi.useRealTimers();
+});
 
-it("retains disabled undo offline and discards it on a different device", async () => {
+async function setup() {
+  vi.useFakeTimers();
+  const h = harness = createNativeMemoryHarness();
   vi.doUnmock("./MemoryV2Screen");
   vi.doMock("../../components/ui/SegmentedControl", () => ({ SegmentedControl: () => null }));
   vi.doMock("../../components/ui/AppText", async () => ({
@@ -33,7 +42,7 @@ it("retains disabled undo offline and discards it on a different device", async 
   const write = vi.fn(() => Effect.succeed({}));
   const client = (deviceId: string) => ({
     deviceId,
-    [GOAT2_MEMORY_METHODS.readFile]: () => Effect.succeed({ content: "test", revision: "r1", history: [], conflicts: [] }),
+    [GOAT2_MEMORY_METHODS.readFile]: () => Effect.succeed({ content: "private content", revision: "r1", history: [], conflicts: [] }),
     [GOAT2_MEMORY_METHODS.removeFile]: () => Effect.succeed({}),
     [GOAT2_MEMORY_METHODS.writeFile]: write,
   });
@@ -46,15 +55,145 @@ it("retains disabled undo offline and discards it on a different device", async 
   await view.render();
   await view.click("Remove");
   await view.click("Confirm remove");
-  expect(view.container.textContent).toContain("Removed USER.md");
   await act(async () => { h.registry.set(h.prepared(nativeEnv), Option.none()); });
-  expect(view.container.textContent).toContain("Removed USER.md");
-  const undo = [...view.container.querySelectorAll("button")].find((button) => button.textContent === "Undo");
-  expect(undo?.disabled).toBe(true);
-  await act(async () => { undo?.click(); });
-  expect(write).not.toHaveBeenCalled();
+  await view.click("Undo");
+  expect(view.container.textContent).toContain("Will restore USER.md when reconnected");
+  const { MEMORY_UNDO_KEY } = await import("./memoryUndoQueue");
+  expect(JSON.parse(h.secureValues.get(MEMORY_UNDO_KEY)!)).toEqual({ name: "USER.md", machine: "Test hub", deviceId: "device-a" });
+  expect([...h.secureValues.values()].join()).not.toContain("private content");
+  return { h, connect, write, view };
+}
+
+it("queues offline and writes once on reconnect to the same device", async () => {
+  const { connect, write, view } = await setup();
+  await act(async () => { vi.advanceTimersByTime(20_000); });
+  expect(view.container.textContent).toContain("Will restore USER.md when reconnected");
+  await act(async () => { connect("device-a"); });
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(write).toHaveBeenCalledWith({ path: "USER.md", content: "private content", baseRevision: "" });
+  expect(view.container.textContent).not.toContain("Will restore USER.md");
+});
+
+it("restores on reconnect even after leaving Memory settings", async () => {
+  const { connect, write, h } = await setup();
+  const { Alert } = await import("react-native");
+  const alert = vi.spyOn(Alert, "alert").mockImplementation(() => {});
+  const { InterruptedMemoryUndoNotice } = await import("./InterruptedMemoryUndoNotice");
+  appRoot = renderNative(h, <InterruptedMemoryUndoNotice />);
+  await appRoot.render();
+  await view?.unmount(); view = undefined;
+  await act(async () => { connect("device-a"); });
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(alert).toHaveBeenCalledWith("Memory", "Restored USER.md");
+  alert.mockRestore();
+});
+
+it("drops a queued restore when a different device reconnects in the background", async () => {
+  const { connect, write, h } = await setup();
+  const { InterruptedMemoryUndoNotice } = await import("./InterruptedMemoryUndoNotice");
+  appRoot = renderNative(h, <InterruptedMemoryUndoNotice />);
+  await appRoot.render();
+  await view?.unmount(); view = undefined;
   await act(async () => { connect("device-b"); });
-  expect(view.container.textContent).not.toContain("Removed USER.md");
-  expect(view.container.textContent).toContain("Memory · Test hub");
+  const { MEMORY_UNDO_KEY } = await import("./memoryUndoQueue");
   expect(write).not.toHaveBeenCalled();
+  expect(h.secureValues.has(MEMORY_UNDO_KEY)).toBe(false);
+});
+
+it("keeps a background failure for manual retry when Memory reopens", async () => {
+  const { connect, write, h } = await setup();
+  write.mockReturnValueOnce(Effect.fail({ _tag: "Goat2CommandError", reason: "permission_denied", message: "Denied" }) as never);
+  const { Alert } = await import("react-native");
+  const alert = vi.spyOn(Alert, "alert").mockImplementation(() => {});
+  const { InterruptedMemoryUndoNotice } = await import("./InterruptedMemoryUndoNotice");
+  appRoot = renderNative(h, <InterruptedMemoryUndoNotice />);
+  await appRoot.render();
+  await view?.unmount(); view = undefined;
+  await act(async () => { connect("device-a"); });
+  expect(write).toHaveBeenCalledTimes(1);
+  const { SettingsMemoryRouteScreen } = await import("./SettingsMemoryRouteScreen");
+  view = renderNative(h, <SettingsMemoryRouteScreen route={{ params: { environmentId: nativeEnv } }} />);
+  await view.render();
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(view.container.textContent).toContain("Could not restore this file.");
+  await view.click("Try again");
+  expect(write).toHaveBeenCalledTimes(2);
+  expect(view.container.textContent).toContain("Restored USER.md");
+  alert.mockRestore();
+});
+
+it("does not write twice if Memory reopens during a background restore", async () => {
+  const { connect, write, h } = await setup();
+  let resolveWrite!: () => void;
+  write.mockReturnValueOnce(Effect.promise(() => new Promise((resolve) => { resolveWrite = () => resolve({}); })));
+  const { Alert } = await import("react-native");
+  const alert = vi.spyOn(Alert, "alert").mockImplementation(() => {});
+  const { InterruptedMemoryUndoNotice } = await import("./InterruptedMemoryUndoNotice");
+  appRoot = renderNative(h, <InterruptedMemoryUndoNotice />);
+  await appRoot.render();
+  await view?.unmount(); view = undefined;
+  await act(async () => { connect("device-a"); });
+  expect(write).toHaveBeenCalledTimes(1);
+  const { SettingsMemoryRouteScreen } = await import("./SettingsMemoryRouteScreen");
+  view = renderNative(h, <SettingsMemoryRouteScreen route={{ params: { environmentId: nativeEnv } }} />);
+  await view.render();
+  await act(async () => { resolveWrite(); });
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(alert).toHaveBeenCalledWith("Memory", "Restored USER.md");
+  alert.mockRestore();
+});
+
+it("discards a queued restore on a different device", async () => {
+  const { connect, write, view } = await setup();
+  await act(async () => { connect("device-b"); });
+  expect(view.container.textContent).not.toContain("Will restore USER.md");
+  expect(write).not.toHaveBeenCalled();
+});
+
+it("shows a conflict without overwriting", async () => {
+  const { connect, write, view } = await setup();
+  write.mockReturnValueOnce(Effect.fail({ _tag: "Goat2CommandError", reason: "memory_conflict" }) as never);
+  await act(async () => { connect("device-a"); });
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(view.container.textContent).toContain("A file with that name exists again; nothing was overwritten.");
+});
+
+it("offers manual retry after a queued write fails", async () => {
+  const { connect, write, view } = await setup();
+  write.mockReturnValueOnce(Effect.fail({ _tag: "Goat2CommandError", reason: "permission_denied", message: "Denied" }) as never);
+  await act(async () => { connect("device-a"); });
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(view.container.textContent).toContain("Try again");
+  await view.click("Try again");
+  expect(write).toHaveBeenCalledTimes(2);
+  expect(view.container.textContent).toContain("Restored USER.md");
+});
+
+it("cancels a queued restore", async () => {
+  const { connect, write, view } = await setup();
+  await view.click("Cancel");
+  await act(async () => { connect("device-a"); });
+  expect(write).not.toHaveBeenCalled();
+  expect(view.container.textContent).not.toContain("Will restore USER.md");
+});
+
+it("shows the saved notice once after an app restart and clears it", async () => {
+  const { h } = await setup();
+  await view?.unmount(); view = undefined;
+  vi.resetModules(); // A fresh module registry represents a new app process; secure storage survives.
+  const { MEMORY_UNDO_KEY } = await import("./memoryUndoQueue");
+  const { Alert } = await import("react-native");
+  const alert = vi.spyOn(Alert, "alert").mockImplementation(() => {});
+  const { InterruptedMemoryUndoNotice } = await import("./InterruptedMemoryUndoNotice");
+  view = renderNative(h, <InterruptedMemoryUndoNotice />);
+  await view.render();
+  expect(alert).toHaveBeenCalledTimes(1);
+  expect(alert.mock.calls[0]?.[1]).toContain("GOAT closed before the restore of USER.md was confirmed");
+  expect(alert.mock.calls[0]?.[1]).toContain("Test hub");
+  expect(h.secureValues.has(MEMORY_UNDO_KEY)).toBe(false);
+  await view.unmount();
+  view = renderNative(h, <InterruptedMemoryUndoNotice />);
+  await view.render();
+  expect(alert).toHaveBeenCalledTimes(1);
+  alert.mockRestore();
 });

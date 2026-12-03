@@ -26,6 +26,7 @@ fn fleet_update_and_ssh_prepare_client_frames_are_closed_and_roundtrip() {
             "reqId": "r2",
             "clientRequestId": "c2",
             "includeRuntimes": true,
+            "force": true,
             "hosts": ["local", "build-linux-1"]
         }),
         json!({

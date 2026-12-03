@@ -42,6 +42,8 @@ vi.mock("react-native-enriched-markdown", async () => {
       ),
   };
 });
+vi.mock("./persistence/namespaced-secure-store", () => ({ secureStore: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} } }));
+vi.mock("./state/session", () => ({ environmentSession: {} }));
 vi.mock("./features/cloud/CloudAuthProvider", () => ({
   CloudAuthProvider: ({ children }: { children: ReactNode }) => children,
 }));
