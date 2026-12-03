@@ -318,6 +318,11 @@ it.effect(
       assert.equal(retry!.attempt, first!.attempt + 1);
       yield* store.sent(retry!, "successful");
       const current = { ...retry!, run: "successful" };
+      yield* store.fail(stale, "Delayed timeout before the retry finishes");
+      assert.equal(
+        (yield* store.read(project))!.deliveries.find((d) => d.seq === retry!.seq)?.state,
+        "running",
+      );
       const success = { text: "Verified", targets: ["reviewer"] };
       yield* store.finish(current, success, 10, roster);
       yield* store.finish(stale, { text: "Old verification", targets: ["reviewer"] }, 20, roster);
@@ -349,6 +354,14 @@ it.effect(
           ["reviewer", "done", null],
         ],
       );
+      const source = view.messages.find((m) => m.seq === first!.seq)!;
+      const transfer = view.messages.find((m) => m.text === "Verified")!;
+      const result = view.messages.find((m) => m.text === "Approved")!;
+      assert.equal(view.deliveries.find((d) => d.seq === source.seq)?.resultSeq, transfer.seq);
+      const receipt = view.deliveries.find((d) => d.seq === transfer.seq)!;
+      assert.equal(receipt.rootSeq, source.seq);
+      assert.equal(receipt.resultSeq, result.seq);
+      assert.equal(receipt.threadId, review[0]!.thread);
       assert.isEmpty(yield* store.pending);
     }).pipe(Effect.provide(db)),
 );
@@ -389,6 +402,10 @@ it.effect(
           ["reviewer"],
         );
         const job = jobs[0]!;
+        const receipt = (yield* store.read(project))!.deliveries.find((d) => d.seq === job.seq)!;
+        assert.equal(receipt.rootSeq, sent.seq);
+        assert.equal(receipt.cancellableAttempt, job.attempt);
+        assert.isNull(receipt.resultSeq);
         assert.include(yield* store.prepare(job, ["tester", "reviewer"]), "Delivery-42");
         yield* store.sent(job, "review");
         yield* store.finish(
@@ -406,6 +423,13 @@ it.effect(
           room.messages.slice(-2).map((m) => m.text),
           ["Delivery-42", "Received"],
         );
+        const transfer = room.messages.at(-2)!;
+        const result = room.messages.at(-1)!;
+        const oldPage = (yield* store.read(project, result.seq))!;
+        const receipt = oldPage.deliveries.find((d) => d.seq === transfer.seq)!;
+        assert.equal(receipt.rootSeq, sent.seq);
+        assert.equal(receipt.resultSeq, result.seq);
+        assert.isNull(receipt.cancellableAttempt);
         assert.isEmpty(yield* store.pending);
       }).pipe(Effect.provide(database));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
@@ -544,6 +568,55 @@ it.effect("starts a fresh room with the same active roster and restores archived
   }).pipe(Effect.provide(db)),
 );
 
+it.effect("cancels only unclaimed handoffs and fences a stale dispatch", () =>
+  Effect.gen(function* () {
+    const { store } = yield* fixture;
+    const roomId = "cancel";
+    yield* store.change(project, { kind: "create" }, roster, roomId);
+    yield* store.change(project, { kind: "settings", enabled: true, limit: 2 }, roster, roomId);
+    yield* store.change(
+      project,
+      { kind: "post", requestId: "task", text: "@developer plan" },
+      roster,
+      roomId,
+    );
+    const [first] = yield* store.pending;
+    yield* store.sent(first!, "plan");
+    yield* store.finish(
+      { ...first!, run: "plan" },
+      { text: "Review this", targets: ["reviewer", "tester"] },
+      null,
+      roster,
+    );
+    const [reviewer, tester] = yield* store.pending;
+    assert.isDefined(reviewer);
+    assert.isDefined(tester);
+    const cancel = (j: NonNullable<typeof reviewer>) => ({
+      kind: "cancelHandoff" as const,
+      seq: j.seq,
+      attempt: j.attempt,
+      handle: j.handle,
+    });
+    assert.isTrue(
+      yield* Effect.isFailure(store.change(project, cancel(reviewer!), roster, "other")),
+    );
+    yield* store.change(project, cancel(reviewer!), roster, roomId);
+    assert.isFalse(yield* store.allowed(reviewer!));
+    yield* store.sent(reviewer!, "obsolete");
+    yield* store.fail(reviewer!, "late error");
+    yield* store.checked(tester!);
+    assert.isTrue(yield* Effect.isFailure(store.change(project, cancel(tester!), roster, roomId)));
+    assert.isTrue(yield* store.allowed(tester!));
+    const room = (yield* store.read(project, undefined, roomId))!;
+    assert.equal(room.deliveries.find((d) => d.handle === reviewer!.handle)?.state, "stopped");
+    assert.isNull(room.deliveries.find((d) => d.handle === tester!.handle)?.cancellableAttempt);
+    assert.deepEqual(
+      (yield* store.pending).map((j) => j.handle),
+      [tester!.handle],
+    );
+  }).pipe(Effect.provide(db)),
+);
+
 it.effect(
   "matches out-of-order answers to their question across pages and quotes only selected replies",
   () =>
@@ -636,3 +709,82 @@ it("preserves quote order and complete heavily escaped evidence within the allow
     { from: "user", message: "Compare" },
   ]);
 });
+
+it.effect("fences running handoff stops by room, attempt, and run even after publication", () =>
+  Effect.gen(function* () {
+    const { store } = yield* fixture;
+    const roomId = "running-stop";
+    yield* store.change(project, { kind: "create" }, roster, roomId);
+    yield* store.change(
+      project,
+      { kind: "post", requestId: "start", text: "@developer implement" },
+      roster,
+      roomId,
+    );
+    const [start] = yield* store.pending;
+    yield* store.sent(start!, "implementation");
+    yield* store.finish(
+      { ...start!, run: "implementation" },
+      { text: "Ready to review", targets: ["tester", "reviewer"] },
+      null,
+      roster,
+    );
+    const jobs = yield* store.pending;
+    const review = jobs.find((j) => j.handle === "reviewer")!;
+    const test = jobs.find((j) => j.handle === "tester")!;
+    const stop = {
+      kind: "stopHandoff",
+      handle: review.handle,
+      seq: review.seq,
+      attempt: review.attempt,
+    } as const;
+    assert.isTrue(yield* Effect.isFailure(store.runningHandoff(project, stop, roomId)));
+    yield* store.sent(review, "old-review");
+    const old = { ...review, run: "old-review" };
+    assert.isTrue(yield* Effect.isFailure(store.runningHandoff(project, stop, "different-room")));
+    assert.isTrue(
+      yield* Effect.isFailure(
+        store.runningHandoff(project, { ...stop, attempt: stop.attempt + 1 }, roomId),
+      ),
+    );
+    assert.deepEqual(yield* store.runningHandoff(project, stop, roomId), {
+      thread: review.thread,
+      run: old.run,
+    });
+    yield* store.fail(old, "Provider unavailable");
+    yield* store.change(
+      project,
+      { kind: "retry", handle: old.handle, seq: old.seq },
+      roster,
+      roomId,
+    );
+    const retry = (yield* store.pending).find((j) => j.handle === review.handle)!;
+    yield* store.sent(retry, "new-review");
+    const current = { ...retry, run: "new-review" };
+    assert.isTrue(yield* Effect.isFailure(store.runningHandoff(project, stop, roomId)));
+    yield* store.recordInterrupted(old);
+    yield* store.recordInterrupted({ ...current, run: old.run });
+    assert.deepEqual(
+      yield* store.runningHandoff(project, { ...stop, attempt: current.attempt }, roomId),
+      { thread: current.thread, run: current.run },
+    );
+    yield* store.finish(current, { text: "Accepted", targets: [] }, null, roster);
+    yield* store.recordInterrupted(old);
+    yield* store.recordInterrupted(current);
+    yield* store.sent(test, "test");
+    yield* store.recordInterrupted({ ...test, run: "test" });
+    yield* store.finish(
+      { ...test, run: "test" },
+      { text: "Interrupted", targets: [] },
+      null,
+      roster,
+    );
+    const view = (yield* store.read(project, undefined, roomId))!;
+    assert.equal(view.deliveries.find((d) => d.handle === "reviewer")?.state, "done");
+    assert.equal(view.deliveries.find((d) => d.handle === "tester")?.state, "stopped");
+    assert.deepEqual(
+      view.messages.filter((m) => m.parentSeq === review.seq).map((m) => m.text),
+      ["Accepted"],
+    );
+  }).pipe(Effect.provide(db)),
+);

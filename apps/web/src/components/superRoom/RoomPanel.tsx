@@ -40,6 +40,7 @@ import { useProject } from "../../state/entities";
 import ChatMarkdown from "../ChatMarkdown";
 import { MESSAGE_HEADING_LEVEL } from "../chat/TimelineRowParts";
 import { RoomAnswerComparison } from "./RoomAnswerComparison";
+import { RoomHandoffTrail } from "./RoomHandoffTrail";
 import { RoomReplyActions } from "./RoomReplyActions";
 import { RoomMessageRow } from "./RoomMessageRow";
 import { RoomProviderInput } from "./RoomProviderInput";
@@ -492,7 +493,40 @@ export default function RoomPanel({ environmentId, projectId, roomId }: Target) 
                         onReview={startReview}
                       />
                     )}
-                    {deliveries.length > 0 && (
+                    {m.author && deliveries.length > 0 ? (
+                      <RoomHandoffTrail
+                        sender={addresses.name(m.author)}
+                        deliveries={deliveries}
+                        name={addresses.name}
+                        status={status}
+                        environmentId={environmentId}
+                        members={data.members}
+                        disabled={disabled}
+                        onChange={submit}
+                        onJump={jumpTo}
+                        onMention={
+                          data.enabled
+                            ? (handle) => {
+                                if (data.answers) {
+                                  startReview([m.seq], handle, "");
+                                  return;
+                                }
+                                const mention = "@" + addresses.name(handle) + " ";
+                                if (mention.length + text.length > ROOM_MESSAGE_LIMIT) return;
+                                setPages([]);
+                                setMode("auto");
+                                setText((current) =>
+                                  roomMentions(addresses.encode(current), [handle]).length
+                                    ? current
+                                    : mention + current,
+                                );
+                                request.current = null;
+                              }
+                            : undefined
+                        }
+                      />
+                    ) : (
+                      deliveries.length > 0 && (
                         <details className="mt-2 text-xs text-muted-foreground">
                           <summary className="w-fit max-w-full cursor-pointer rounded-sm hover:text-foreground">
                             {[
@@ -585,6 +619,7 @@ export default function RoomPanel({ environmentId, projectId, roomId }: Target) 
                             );
                           })}
                         </details>
+                      )
                     )}
                   </RoomMessageRow>
                 </Fragment>

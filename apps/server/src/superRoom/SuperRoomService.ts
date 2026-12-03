@@ -47,6 +47,7 @@ export class SuperRoomService extends Context.Service<
   }
 >()("goat/superRoom/SuperRoomService") {}
 const decodeModel = Schema.decodeEffect(Schema.fromJsonString(ModelSelection));
+const stopCommandId = (run: string) => CommandId.make("super:interrupt:" + run);
 const isRoomError = Schema.is(SuperRoomError);
 const describe = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const storageError = (e: unknown) =>
@@ -152,6 +153,13 @@ export const layer = Layer.effect(
         return;
       }
       if (!run || ["cancelled", "interrupted", "rolled_back"].includes(run.status)) {
+        if (
+          (run?.status === "cancelled" || run?.status === "interrupted") &&
+          (yield* threads.hasReceipt(stopCommandId(runId)))
+        ) {
+          yield* store.recordInterrupted(j);
+          return;
+        }
         yield* store.fail(j, run?.status ?? "Member run is missing.");
         return;
       }
@@ -252,7 +260,23 @@ export const layer = Layer.effect(
       ),
       change: Effect.fn("SuperRoomService.change")((p, c, roomId) =>
         directory(p).pipe(
-          Effect.flatMap((providers) => store.change(p, c, providers, roomId)),
+          Effect.flatMap((providers) =>
+            c.kind === "stopHandoff"
+              ? store.runningHandoff(p, c, roomId).pipe(
+                  Effect.flatMap(({ thread, run }) =>
+                    threads
+                      .interruptThread({
+                        projectId: p,
+                        threadId: ThreadId.make(thread),
+                        runId: RunId.make(run),
+                        commandId: stopCommandId(run),
+                      })
+                      .pipe(Effect.mapError((e) => new SuperRoomError({ message: describe(e) }))),
+                  ),
+                  Effect.asVoid,
+                )
+              : store.change(p, c, providers, roomId),
+          ),
           Effect.tap(() => SubscriptionRef.update(roomChanges, (version) => version + 1)),
           Effect.tap(() => Queue.offer(wake, undefined)),
           Effect.mapError(storageError),

@@ -88,6 +88,18 @@ export const SuperRoomChange = Schema.Union([
     reference: Schema.optionalKey(RoomReference),
     mode: Schema.optionalKey(Schema.Literals(["auto", "all", "note"])),
   }),
+  Schema.Struct({
+    kind: Schema.Literal("cancelHandoff"),
+    seq: NonNegativeInt,
+    handle: Handle,
+    attempt: NonNegativeInt,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("stopHandoff"),
+    seq: NonNegativeInt,
+    handle: Handle,
+    attempt: NonNegativeInt,
+  }),
   Schema.Struct({ kind: Schema.Literal("retry"), seq: NonNegativeInt, handle: Handle }),
 ]);
 export type SuperRoomChange = typeof SuperRoomChange.Type;
