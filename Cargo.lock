@@ -1501,6 +1501,7 @@ version = "0.0.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "futures-util",
  "goat2-contracts",
  "goat2-engine-acp",
  "goat2-engine-api",
@@ -1508,6 +1509,9 @@ dependencies = [
  "goat2-engine-codex",
  "goat2-engine-sdk",
  "goat2-host-kit",
+ "goat2-host-skills",
+ "goat2-host-store",
+ "goat2-secret-redaction",
  "libc",
  "rusqlite",
  "serde",
