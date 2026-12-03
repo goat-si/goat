@@ -206,7 +206,10 @@ const resolveClearPartitions = async (
   input: DesktopPreviewClearDataInput,
 ): Promise<ReadonlyArray<string> | undefined> => {
   if (input.profileId === undefined && input.incognito !== true) return undefined;
-  const environmentId = input.environmentId!;
+  const environmentId = input.environmentId;
+  if (environmentId === undefined) {
+    throw new Error("environmentId is required for scoped browser data clearing");
+  }
   // Register the session first so unopened profiles on disk still get cleared.
   await sessions.getSession({
     environmentId,
