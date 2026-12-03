@@ -369,4 +369,69 @@ describe("vcs seam branch operations", () => {
     unsub();
     h.client.close();
   });
+
+  it("emits local status immediately for vcsEnvironment.status while includePr lookup is delayed or fails", async () => {
+    vi.useFakeTimers();
+    const h = makeHarness();
+    h.open();
+    setGoat2RefsClient(h.client);
+
+    const atom = vcsEnvironment.status({ environmentId: GOAT2_ENVIRONMENT_ID, input: { cwd: "/local-first-status" } });
+    expect(atom).not.toBeNull();
+    if (!atom) return;
+    const unsub = appAtomRegistry.subscribe(atom, () => {});
+    for (const sub of h.sent.filter((frame) => frame.type === "subscribe_host_status")) {
+      if (sub.type === "subscribe_host_status") {
+        h.emit({ type: "host_status", subId: sub.subId, forge: true } as HostFrame);
+      }
+    }
+
+    // 1. Local status (includePr: false) is sent first and resolves immediately.
+    const localReq = h.sent.find((frame) => frame.type === "git_status");
+    expect(localReq).toMatchObject({ type: "git_status", cwd: "/local-first-status", includePr: false });
+    if (localReq?.type === "git_status") {
+      h.emit({
+        type: "command_result",
+        reqId: localReq.reqId,
+        ok: true,
+        value: { gitStatus: { ...SAMPLE_STATUS, refName: "feat/local-first", pr: null } },
+      } as HostFrame);
+    }
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const afterLocal = appAtomRegistry.get(atom);
+    expect(AsyncResult.isSuccess(afterLocal)).toBe(true);
+    if (AsyncResult.isSuccess(afterLocal)) {
+      expect(afterLocal.value.refName).toBe("feat/local-first");
+      expect(afterLocal.value.pr).toBeNull();
+    }
+
+    // 2. Separate PR lookup (includePr: true) runs in background; 20s delay leaves local result intact.
+    const prReq = h.sent.find((frame) => frame.type === "git_status" && frame.includePr === true);
+    expect(prReq).toMatchObject({ type: "git_status", cwd: "/local-first-status", includePr: true });
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(AsyncResult.isSuccess(appAtomRegistry.get(atom))).toBe(true);
+
+    // 3. When PR lookup fails with non-retryable error, local result stays intact (never fails).
+    if (prReq?.type === "git_status") {
+      h.emit({
+        type: "command_result",
+        reqId: prReq.reqId,
+        ok: false,
+        error: { code: "unavailable", reason: "gh_unavailable", message: "gh not installed", retryable: false },
+      } as HostFrame);
+    }
+    await Promise.resolve();
+    await Promise.resolve();
+    const afterPrFail = appAtomRegistry.get(atom);
+    expect(AsyncResult.isSuccess(afterPrFail)).toBe(true);
+    if (AsyncResult.isSuccess(afterPrFail)) {
+      expect(afterPrFail.value.refName).toBe("feat/local-first");
+      expect(afterPrFail.value.pr).toBeNull();
+    }
+
+    unsub();
+    h.client.close();
+  });
 });

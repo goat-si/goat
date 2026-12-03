@@ -28,6 +28,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import type { HostClient } from "../../../host/client.ts";
 import {
   ForgeReadError,
+  getForgePort,
   isRetryableForgeReadError,
   subscribeWorkspaceMutation,
   toForgeReadError,
@@ -142,6 +143,10 @@ async function readGoat2GitStatus(
   client: HostClient,
   input: { readonly cwd: string; readonly includePr: boolean },
 ): Promise<GitStatusResult> {
+  const port = getForgePort(client);
+  if (port.isEnabled()) {
+    return port.getGitStatus(input);
+  }
   const answer = await client.gitStatus(input);
   if (!answer.ok) {
     throw toForgeReadError(answer.error, "Could not load Git status.");
@@ -172,6 +177,9 @@ function createGitStatusAtom<A>(
     let generation = 0;
     let forgeEnabled = false;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let prRetryTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastKnownBranch: string | null = null;
+    let lastKnownPr: GitStatusResult["pr"] = null;
     let stopCapWatch: (() => void) | null = null;
     let stopWorkspaceWatch: (() => void) | null = null;
     let stopRefsWatch: (() => void) | null = null;
@@ -180,6 +188,12 @@ function createGitStatusAtom<A>(
       if (retryTimer !== null) {
         clearTimeout(retryTimer);
         retryTimer = null;
+      }
+    };
+    const clearPrRetryTimer = () => {
+      if (prRetryTimer !== null) {
+        clearTimeout(prRetryTimer);
+        prRetryTimer = null;
       }
     };
 
@@ -192,6 +206,7 @@ function createGitStatusAtom<A>(
       live = false;
       generation += 1;
       clearRetryTimer();
+      clearPrRetryTimer();
       vcsClientListeners.delete(onClientChange);
       stopCapWatch?.();
       stopCapWatch = null;
@@ -209,15 +224,55 @@ function createGitStatusAtom<A>(
       return AsyncResult.initial(false);
     }
 
+    const fetchPrStatus = (localStatus: GitStatusResult, currentGen: number, prAttempt = 0) => {
+      if (!live || !forgeEnabled || currentGen !== generation) return;
+      clearPrRetryTimer();
+      void readGoat2GitStatus(client, { cwd, includePr: true }).then(
+        (prStatus) => {
+          if (!live || currentGen !== generation) return;
+          clearPrRetryTimer();
+          lastKnownBranch = localStatus.refName;
+          lastKnownPr = prStatus.pr;
+          get.setSelf(AsyncResult.success(map({ ...localStatus, pr: prStatus.pr })));
+        },
+        (error: unknown) => {
+          if (!live || currentGen !== generation) return;
+          if (isRetryableForgeReadError(error) && prAttempt < VCS_STATUS_RETRY_DELAYS_MS.length) {
+            const delayMs = VCS_STATUS_RETRY_DELAYS_MS[prAttempt] ?? 6_000;
+            prRetryTimer = setTimeout(() => {
+              prRetryTimer = null;
+              if (live && currentGen === generation) fetchPrStatus(localStatus, currentGen, prAttempt + 1);
+            }, delayMs);
+          }
+          // PR lookup failure never blanks or fails the local status result.
+        },
+      );
+    };
+
     const fetchStatus = (attempt = 0) => {
       if (!live || !forgeEnabled) return;
       clearRetryTimer();
+      clearPrRetryTimer();
       const currentGen = ++generation;
-      void readGoat2GitStatus(client, { cwd, includePr }).then(
+      // Local-first (v1 GitManager readLocalStatus + readRemoteStatus): always fetch local git status
+      // with includePr: false first so branch and diff counts render immediately without waiting on GitHub.
+      void readGoat2GitStatus(client, { cwd, includePr: false }).then(
         (status) => {
           if (!live || currentGen !== generation) return;
           clearRetryTimer();
-          get.setSelf(AsyncResult.success(map(status)));
+          const preservedPr =
+            status.isRepo && status.refName !== null && status.refName === lastKnownBranch
+              ? lastKnownPr
+              : null;
+          if (status.refName !== lastKnownBranch) {
+            lastKnownBranch = status.refName;
+            lastKnownPr = null;
+          }
+          const initial = status.pr !== null ? status : { ...status, pr: preservedPr };
+          get.setSelf(AsyncResult.success(map(initial)));
+          if (includePr && status.isRepo && status.refName !== null && status.hasUpstream && status.pr === null) {
+            fetchPrStatus(status, currentGen, 0);
+          }
         },
         (error: unknown) => {
           if (!live || currentGen !== generation) return;

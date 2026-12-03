@@ -210,6 +210,7 @@ fn is_non_repository_stderr(stderr: &str) -> bool {
     let lower = stderr.to_ascii_lowercase();
     lower.contains("not a git repository")
         || lower.contains("gitfile does not point to a valid repository")
+        || lower.contains("must be run in a work tree")
 }
 
 fn is_unborn_head_stderr(stderr: &str) -> bool {
@@ -532,6 +533,10 @@ async fn resolve_primary_remote(git: &Git, cwd: &Path) -> Result<Option<String>,
     Ok(remotes.into_iter().next())
 }
 
+/// Maximum number of tracked paths passed as literal pathspecs to `git diff-index`.
+/// Above this threshold we fall back to an unscoped `diff-index HEAD --` to avoid `ARG_MAX` limits.
+const MAX_SCOPED_DIFF_INDEX_PATHS: usize = 256;
+
 /// Read local Git status (v1 `GitVcsDriverCore.statusDetails`, `:2040-2235`).
 pub async fn read_git_status(git: &Git, cwd: &Path) -> Result<GitStatusResult, GitActionError> {
     if !cwd.is_absolute() {
@@ -545,12 +550,12 @@ pub async fn read_git_status(git: &Git, cwd: &Path) -> Result<GitStatusResult, G
         ));
     }
 
-    // Index lock check (v1 GitVcsDriverCore.ts:2049-2084).
-    let index_out = git
+    // Index lock check + repository root in one spawn (v1 GitVcsDriverCore.ts:1490-1497,2049-2084).
+    let rev_out = git
         .run(
             "git_actions.status.index_path",
             cwd,
-            &["rev-parse", "--git-path", "index"],
+            &["rev-parse", "--git-path", "index", "--show-toplevel"],
             GitOptions {
                 allow_non_zero_exit: true,
                 env: non_interactive_env(),
@@ -560,13 +565,21 @@ pub async fn read_git_status(git: &Git, cwd: &Path) -> Result<GitStatusResult, G
         )
         .await
         .map_err(map_git_error)?;
-    if !index_out.success() {
-        if is_non_repository_stderr(&index_out.stderr) {
+    if !rev_out.success() {
+        if is_non_repository_stderr(&rev_out.stderr) {
             return Ok(non_repo_status());
         }
         return Err(GitActionError::GitFailed("Git status failed.".to_owned()));
     }
-    let index_rel = index_out.stdout.trim_end_matches(['\r', '\n']);
+    let mut rev_lines = rev_out.stdout.lines();
+    let index_rel = rev_lines
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(['\r', '\n']);
+    let root_path = rev_lines
+        .next()
+        .map(|s| s.trim_end_matches(['\r', '\n']).to_owned())
+        .filter(|s| !s.is_empty());
     if !index_rel.is_empty() {
         let index_path = if Path::new(index_rel).is_absolute() {
             PathBuf::from(index_rel)
@@ -583,20 +596,31 @@ pub async fn read_git_status(git: &Git, cwd: &Path) -> Result<GitStatusResult, G
         }
     }
 
-    let status_out = git
-        .run(
+    // Run independent local reads concurrently (v1 GitVcsDriverCore.ts:1535-1580).
+    // Pass `--untracked-files=normal` explicitly so user gitconfig (`status.showUntrackedFiles=all`)
+    // never forces recursive crawls through large untracked directories.
+    let (status_res, remotes_res, default_branch) = tokio::join!(
+        git.run(
             "git_actions.status.porcelain",
             cwd,
-            &["status", "--porcelain=2", "--branch", "-z"],
+            &[
+                "status",
+                "--porcelain=2",
+                "--branch",
+                "-z",
+                "--untracked-files=normal",
+            ],
             GitOptions {
                 allow_non_zero_exit: true,
                 env: non_interactive_env(),
                 timeout: Some(QUICK_TIMEOUT),
                 ..Default::default()
             },
-        )
-        .await
-        .map_err(map_git_error)?;
+        ),
+        list_remotes(git, cwd),
+        resolve_default_branch(git, cwd),
+    );
+    let status_out = status_res.map_err(map_git_error)?;
     if !status_out.success() {
         if is_non_repository_stderr(&status_out.stderr) {
             return Ok(non_repo_status());
@@ -604,30 +628,13 @@ pub async fn read_git_status(git: &Git, cwd: &Path) -> Result<GitStatusResult, G
         return Err(GitActionError::GitFailed("Git status failed.".to_owned()));
     }
 
-    let root_path = git
-        .run(
-            "git_actions.status.toplevel",
-            cwd,
-            &["rev-parse", "--show-toplevel"],
-            GitOptions {
-                allow_non_zero_exit: true,
-                env: non_interactive_env(),
-                timeout: Some(QUICK_TIMEOUT),
-                ..Default::default()
-            },
-        )
-        .await
-        .ok()
-        .filter(|o| o.success())
-        .map(|o| o.stdout.trim_end_matches(['\r', '\n']).to_owned())
-        .filter(|s| !s.is_empty());
-
     let mut ref_name: Option<String> = None;
     let mut upstream_ref: Option<String> = None;
     let mut ahead_count: u32 = 0;
     let mut behind_count: u32 = 0;
     let mut has_working_tree_changes = false;
     let mut status_paths: BTreeSet<String> = BTreeSet::new();
+    let mut tracked_paths: BTreeSet<String> = BTreeSet::new();
 
     let records: Vec<&str> = status_out.stdout.split('\0').collect();
     let mut idx = 0;
@@ -653,8 +660,12 @@ pub async fn read_git_status(git: &Git, cwd: &Path) -> Result<GitStatusResult, G
         }
         if !line.is_empty() && !line.starts_with('#') {
             has_working_tree_changes = true;
+            let is_tracked = !line.starts_with("? ");
             if let Some(path) = parse_porcelain_path(line) {
                 status_paths.insert(path.to_owned());
+                if is_tracked {
+                    tracked_paths.insert(path.to_owned());
+                }
             }
             if line.starts_with("2 ")
                 && let Some(orig) = records.get(idx).copied()
@@ -662,53 +673,87 @@ pub async fn read_git_status(git: &Git, cwd: &Path) -> Result<GitStatusResult, G
                 idx += 1;
                 if !orig.is_empty() {
                     status_paths.insert(orig.to_owned());
+                    tracked_paths.insert(orig.to_owned());
                 }
             }
         }
     }
 
     // Numstat against HEAD, with unborn-HEAD fallback (v1 GitVcsDriverCore.ts:2108-2137).
+    // Skip `diff-index` entirely when porcelain reported zero tracked changes, and scope it to
+    // the changed tracked paths (from repo root with `--literal-pathspecs`) when small so large
+    // repositories with stale stat caches never re-hash unchanged files twice.
     let mut numstat = BTreeMap::new();
-    let diff_out = git
-        .run(
-            "git_actions.status.numstat",
-            cwd,
-            &["diff-index", "-M", "--numstat", "-z", "HEAD", "--"],
-            GitOptions {
-                allow_non_zero_exit: true,
-                env: non_interactive_env(),
-                timeout: Some(QUICK_TIMEOUT),
-                ..Default::default()
-            },
-        )
-        .await
-        .map_err(map_git_error)?;
-    if diff_out.success() {
-        numstat = parse_numstat_z(&diff_out.stdout);
-    } else if is_unborn_head_stderr(&diff_out.stderr) {
-        for args in [
-            &["diff", "--cached", "--numstat", "-z"][..],
-            &["diff-files", "--numstat", "-z"][..],
-        ] {
-            if let Ok(out) = git
-                .run(
-                    "git_actions.status.numstat_unborn",
-                    cwd,
-                    args,
-                    GitOptions {
-                        allow_non_zero_exit: true,
-                        env: non_interactive_env(),
-                        timeout: Some(QUICK_TIMEOUT),
-                        ..Default::default()
-                    },
-                )
-                .await
-                && out.success()
-            {
-                for (path, (add, del)) in parse_numstat_z(&out.stdout) {
-                    let entry = numstat.entry(path).or_insert((0, 0));
-                    entry.0 = entry.0.saturating_add(add);
-                    entry.1 = entry.1.saturating_add(del);
+    if !tracked_paths.is_empty() {
+        let diff_out = if tracked_paths.len() <= MAX_SCOPED_DIFF_INDEX_PATHS
+            && let Some(root) = root_path.as_deref()
+        {
+            let mut args: Vec<&str> = Vec::with_capacity(7 + tracked_paths.len());
+            args.extend([
+                "--literal-pathspecs",
+                "diff-index",
+                "-M",
+                "--numstat",
+                "-z",
+                "HEAD",
+                "--",
+            ]);
+            args.extend(tracked_paths.iter().map(String::as_str));
+            git.run(
+                "git_actions.status.numstat",
+                Path::new(root),
+                &args,
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    env: non_interactive_env(),
+                    timeout: Some(QUICK_TIMEOUT),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(map_git_error)?
+        } else {
+            git.run(
+                "git_actions.status.numstat",
+                cwd,
+                &["diff-index", "-M", "--numstat", "-z", "HEAD", "--"],
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    env: non_interactive_env(),
+                    timeout: Some(QUICK_TIMEOUT),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(map_git_error)?
+        };
+        if diff_out.success() {
+            numstat = parse_numstat_z(&diff_out.stdout);
+        } else if is_unborn_head_stderr(&diff_out.stderr) {
+            for args in [
+                &["diff", "--cached", "--numstat", "-z"][..],
+                &["diff-files", "--numstat", "-z"][..],
+            ] {
+                if let Ok(out) = git
+                    .run(
+                        "git_actions.status.numstat_unborn",
+                        cwd,
+                        args,
+                        GitOptions {
+                            allow_non_zero_exit: true,
+                            env: non_interactive_env(),
+                            timeout: Some(QUICK_TIMEOUT),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    && out.success()
+                {
+                    for (path, (add, del)) in parse_numstat_z(&out.stdout) {
+                        let entry = numstat.entry(path).or_insert((0, 0));
+                        entry.0 = entry.0.saturating_add(add);
+                        entry.1 = entry.1.saturating_add(del);
+                    }
                 }
             }
         }
@@ -732,9 +777,8 @@ pub async fn read_git_status(git: &Git, cwd: &Path) -> Result<GitStatusResult, G
         })
         .collect();
 
-    let remotes = list_remotes(git, cwd).await?;
+    let remotes = remotes_res?;
     let has_primary_remote = !remotes.is_empty();
-    let default_branch = resolve_default_branch(git, cwd).await;
     let is_default_ref = ref_name.is_some() && default_branch == ref_name;
 
     let ahead_of_default_count = if let (Some(branch), Some(default_name)) =
