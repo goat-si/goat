@@ -6,7 +6,7 @@
 //! - `loopback` / `loopback_only`: fail-closed OS sandbox with [`NetworkPolicy::LoopbackOnly`].
 //! - Any other value fails closed with [`HostSandboxError::InvalidMode`].
 //!
-//! On Unix, sandboxed commands execute through `goat2-sandbox-exec --policy-fd 3 -- <program> <args...>`
+//! On Unix, sandboxed commands execute through `goat2-sandbox-exec --policy-fd <n> -- <program> <args...>`
 //! with the serialized [`SandboxPolicy`] delivered via an unlinked anonymous file descriptor
 //! (never via environment variables or world-readable temp paths).
 
@@ -58,10 +58,6 @@ pub const DEFAULT_SANDBOX_ENV_ALLOW_KEYS: &[&str] = &[
     "T3CODE_PROJECT_ROOT",
     "T3CODE_WORKTREE_PATH",
 ];
-
-/// Descriptor number on which `goat2-sandbox-exec` reads the serialized policy JSON.
-#[cfg(unix)]
-const POLICY_FD: i32 = 3;
 
 /// Host command sandbox enforcement mode.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -665,33 +661,10 @@ fn create_unlinked_policy_file(payload: &[u8]) -> Result<std::fs::File, HostSand
     Ok(file)
 }
 
-#[cfg(unix)]
-fn configure_unix_policy_fd(cmd: &mut std::process::Command, src_fd: i32) {
-    use std::os::unix::process::CommandExt;
-
-    // SAFETY: `pre_exec` invokes only async-signal-safe `dup2` and `fcntl` to place the
-    // read-only policy descriptor at `POLICY_FD` (3) with `FD_CLOEXEC` cleared.
-    unsafe {
-        cmd.pre_exec(move || {
-            if src_fd != POLICY_FD && libc::dup2(src_fd, POLICY_FD) < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            let flags = libc::fcntl(POLICY_FD, libc::F_GETFD);
-            if flags < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            if libc::fcntl(POLICY_FD, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-}
-
 /// Prepare a sandboxed [`std::process::Command`] executing `program` with `args` under `policy`.
 ///
 /// The returned [`PreparedSandboxedCommand`] MUST be kept alive until after `.command_mut().spawn()`
-/// returns so the policy file descriptor stays valid across `fork`/`exec`.
+/// returns so the policy file descriptor stays valid across the spawn, and dropped right after it.
 pub fn prepare_sandboxed_std_command<S, I>(
     program: &Path,
     args: I,
@@ -708,17 +681,22 @@ where
 
     #[cfg(unix)]
     {
-        use std::os::fd::AsRawFd;
+        use std::os::fd::{AsFd, AsRawFd};
 
         let launcher = resolve_launcher_binary(launcher_bin)?;
         let payload = serde_json::to_vec(policy)
             .map_err(|err| HostSandboxError::SerializePolicy(err.to_string()))?;
-        let policy_file = create_unlinked_policy_file(&payload)?;
-        let src_fd = policy_file.as_raw_fd();
+        // Passed by its own number, no pre_exec dup2 onto 3 (std would fork on macOS). A host child
+        // started meanwhile on another thread also inherits this copy: it is an unsandboxed process
+        // of the same user, so it gains nothing, and goat2-sandbox-exec closes every descriptor >= 3
+        // but its own policy before running a program, so no sandboxed program ever holds one.
+        let policy_file = std::fs::File::from(goat2_engine_api::process::inheritable_copy(
+            create_unlinked_policy_file(&payload)?.as_fd(),
+        )?);
 
         let mut cmd = std::process::Command::new(launcher);
         cmd.arg("--policy-fd")
-            .arg(POLICY_FD.to_string())
+            .arg(policy_file.as_raw_fd().to_string())
             .arg("--")
             .arg(program)
             .args(args)
@@ -728,7 +706,6 @@ where
                 cmd.env(k, v);
             }
         }
-        configure_unix_policy_fd(&mut cmd, src_fd);
 
         Ok(PreparedSandboxedCommand {
             command: cmd,
@@ -1180,7 +1157,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn prepare_sandboxed_command_delivers_policy_on_fd_3_and_scrubs_dangerous_env() {
+    fn prepare_sandboxed_command_delivers_policy_on_the_named_fd_and_scrubs_dangerous_env() {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().unwrap();
@@ -1206,7 +1183,7 @@ mod tests {
             Err(HostSandboxError::LauncherNotFound(_))
         ));
 
-        // Fake launcher script inspects args, reads policy JSON from fd 3, and checks scrubbed env.
+        // Fake launcher inspects args, reads the policy from the fd `--policy-fd` names, checks env.
         let fake_launcher = dir.path().join("fake-sandbox-exec");
         std::fs::write(
             &fake_launcher,
@@ -1215,7 +1192,7 @@ mod tests {
              printf 'ARGS=%s\\n' \"$*\"\n\
              printf 'SAFE=%s\\n' \"${SAFE_TEST_VAR:-}\"\n\
              printf 'DANGEROUS=%s\\n' \"${LD_PRELOAD:-}\"\n\
-             cat <&3\n",
+             cat \"/dev/fd/$2\"\n",
         )
         .unwrap();
         std::fs::set_permissions(&fake_launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1244,10 +1221,13 @@ mod tests {
         );
         let stdout = String::from_utf8(output.stdout).unwrap();
         let mut lines = stdout.lines();
-        assert_eq!(
-            lines.next().unwrap(),
-            "ARGS=--policy-fd 3 -- /bin/echo hello-sandbox"
-        );
+        let args = lines
+            .next()
+            .unwrap()
+            .strip_prefix("ARGS=--policy-fd ")
+            .unwrap();
+        let (fd, rest) = args.split_once(' ').unwrap();
+        assert!(fd.parse::<i32>().unwrap() >= 3 && rest == "-- /bin/echo hello-sandbox");
         assert_eq!(lines.next().unwrap(), "SAFE=allowed-value");
         assert_eq!(lines.next().unwrap(), "DANGEROUS=");
         let policy_json: String = lines.collect::<Vec<_>>().join("\n");
@@ -1265,7 +1245,7 @@ mod tests {
         std::fs::create_dir(&workspace).unwrap();
 
         let fake_launcher = dir.path().join("fake-sandbox-exec-async");
-        std::fs::write(&fake_launcher, "#!/bin/sh\ncat <&3\n").unwrap();
+        std::fs::write(&fake_launcher, "#!/bin/sh\ncat \"/dev/fd/$2\"\n").unwrap();
         std::fs::set_permissions(&fake_launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let cfg = HostSandboxConfig {

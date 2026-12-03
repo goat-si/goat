@@ -435,11 +435,19 @@ final class OverlayChannel: SessionOverlay {
   }
 }
 
-/// Runs the overlay when the host opened fd 3 for it, and never returns then: AppKit needs the
-/// main run loop, which also serves the main dispatch queue. Returns when there is no channel,
-/// so the caller keeps its plain dispatchMain().
+/// Runs the overlay when the host opened a channel for it, and never returns then: AppKit needs
+/// the main run loop, which also serves the main dispatch queue. Returns when there is no channel,
+/// so the caller keeps its plain dispatchMain(). The host names the descriptor with
+/// `--overlay-fd <n>` (it passes its own number, no pre_exec dup2); a host older than that flag
+/// placed it on fd 3.
 func runOverlayIfConnected(native: McpNativeSession) {
-  let channel: Int32 = 3
+  var channel: Int32 = 3
+  let arguments = CommandLine.arguments
+  if let flag = arguments.firstIndex(of: "--overlay-fd") {
+    guard flag + 1 < arguments.count, let named = Int32(arguments[flag + 1]), named >= 3
+    else { return }
+    channel = named
+  }
   var info = stat()
   guard fstat(channel, &info) == 0, (info.st_mode & S_IFMT) == S_IFSOCK else { return }
   // Initialize AppKit before creating the NSPanel inside OverlayChannel so window-server

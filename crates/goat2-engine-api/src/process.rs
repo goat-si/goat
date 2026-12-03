@@ -207,6 +207,25 @@ unsafe fn errno_location() -> *mut libc::c_int {
     unsafe { libc::__error() }
 }
 
+/// A copy of `fd` that children inherit, numbered 3 or above, to hand to a child of ours by
+/// number (`--policy-fd <n>`, `--overlay-fd <n>`) instead of moving it with dup2 in a
+/// `pre_exec` hook (see [lower_spawned_priority] for why there is none).
+///
+/// The copy is created without `FD_CLOEXEC`, so every child the host starts on any thread while
+/// it is open inherits it as well: keep it only until the spawn returns, then drop it. Each caller
+/// says why such a stray copy is harmless for its descriptor.
+#[cfg(unix)]
+pub fn inheritable_copy(fd: std::os::fd::BorrowedFd<'_>) -> std::io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    // SAFETY: F_DUPFD duplicates a live descriptor into a new one that only this function owns.
+    let copy = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD, 3) };
+    if copy < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `copy` is a fresh descriptor owned by nobody else.
+    Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(copy) })
+}
+
 #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
 unsafe fn errno_location() -> *mut libc::c_int {
     unsafe { libc::__errno_location() }

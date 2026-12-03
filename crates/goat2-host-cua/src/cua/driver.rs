@@ -539,28 +539,28 @@ impl Drop for ActiveHelperGuard {
 /// `cua-driver` so the host/helper can discard driver-generated events defense-in-depth.
 pub const DRIVER_EVENT_USER_DATA_TAG: i64 = 0x474F_4154_4355_4131;
 
-/// Callback invoked immediately when the helper's fd 3 safety channel emits `{"personStop": ...}`.
+/// Callback invoked immediately when the helper's overlay safety channel emits `{"personStop": ...}`.
 pub type EmergencyStopCallback = std::sync::Arc<dyn Fn(String) + Send + Sync>;
 
-/// Callback invoked when the helper's fd 3 safety channel emits `{"humanInput": ...}`.
+/// Callback invoked when the helper's overlay safety channel emits `{"humanInput": ...}`.
 pub type HumanInputCallback =
     std::sync::Arc<dyn Fn(i64, Option<super::input_log::InputKind>) + Send + Sync>;
 
-/// Callbacks wired to the helper's fd 3 safety/overlay channel.
+/// Callbacks wired to the helper's overlay/safety channel.
 #[derive(Default, Clone)]
 pub struct DriverCallbacks {
     pub on_emergency_stop: Option<EmergencyStopCallback>,
     pub on_human_input: Option<HumanInputCallback>,
 }
 
-/// Overlay command acknowledgement sent back over fd 3 (`{"ack": <seq>, "ok"?: <bool>, "reason"?: <str>}`).
+/// Overlay command acknowledgement sent back over the overlay channel (`{"ack": <seq>, "ok"?: <bool>, "reason"?: <str>}`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverlayAck {
     pub ok: bool,
     pub reason: Option<String>,
 }
 
-/// Result of sending an overlay command and waiting for its matching fd 3 `ack`.
+/// Result of sending an overlay command and waiting for its matching overlay `ack`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OverlayHideOutcome {
     NoChannel,
@@ -679,7 +679,7 @@ fn is_driver_tagged_user_data(val: Option<&Value>) -> bool {
     }
 }
 
-/// Parses an fd 3 `{"humanInput": ...}` frame into `(at_ms, kind)`, discarding driver-tagged
+/// Parses an overlay `{"humanInput": ...}` frame into `(at_ms, kind)`, discarding driver-tagged
 /// `GOATCUA1` events and malformed/negative/non-finite ages.
 fn parse_human_input_event(
     msg: &Value,
@@ -750,7 +750,7 @@ impl Drop for OverlayTaskGuard {
 
 impl DriverKillHandle {
     /// Queues an overlay command JSON line (`{"seq":0,"command":<command>}\n`) on the helper's
-    /// fd 3 channel without taking/closing the sender, so non-blocking callbacks and drop guards
+    /// overlay channel without taking/closing the sender, so non-blocking callbacks and drop guards
     /// can hide or transition the overlay without holding the engine mutex.
     pub fn send_overlay_command(&self, command: Value) {
         if let Some(tx) = self.overlay_tx.as_ref() {
@@ -906,7 +906,7 @@ impl CuaDriver {
     }
 
     /// Start the driver with an optional immediate emergency-stop callback wired to the helper's
-    /// fd 3 overlay/safety channel (`{"personStop": ...}`).
+    /// overlay/safety channel (`{"personStop": ...}`).
     pub async fn start_with_callbacks(
         launch: &DriverLaunch,
         manifest_text: &str,
@@ -943,7 +943,7 @@ impl CuaDriver {
         .await
     }
 
-    /// Start the driver with fd 3 overlay/safety callbacks (`personStop`, `humanInput`, and
+    /// Start the driver with overlay/safety callbacks (`personStop`, `humanInput`, and
     /// overlay command `ack` tracking).
     pub async fn start_with_driver_callbacks(
         launch: &DriverLaunch,
@@ -953,7 +953,7 @@ impl CuaDriver {
         Self::start_with_driver_callbacks_and_options(launch, manifest_text, callbacks, &[]).await
     }
 
-    /// Start the driver with fd 3 overlay/safety callbacks and allowlisted display-mask
+    /// Start the driver with overlay/safety callbacks and allowlisted display-mask
     /// environment entries (`CUA_DRIVER_ALLOWED_PIDS`, `CUA_DRIVER_EXCLUDED_BUNDLES`).
     pub async fn start_with_driver_callbacks_and_options(
         launch: &DriverLaunch,
@@ -985,7 +985,7 @@ impl CuaDriver {
         #[cfg(unix)]
         let mut overlay_pair: Option<(
             std::os::unix::net::UnixStream,
-            std::os::unix::net::UnixStream,
+            std::os::fd::OwnedFd,
         )> = None;
         #[cfg(unix)]
         if launch.helper.is_some() {
@@ -995,25 +995,19 @@ impl CuaDriver {
             host_stream
                 .set_nonblocking(true)
                 .map_err(|e| CuaError::Start(format!("overlay channel nonblocking: {e}")))?;
-            let child_fd = std::os::unix::io::AsRawFd::as_raw_fd(&child_stream);
-            // SAFETY: pre_exec runs in the forked child before exec; only async-signal-safe
-            // libc functions (dup2, fcntl) are invoked to bind the child socket end onto fd 3.
-            unsafe {
-                command.pre_exec(move || {
-                    if child_fd != 3 && libc::dup2(child_fd, 3) < 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    let flags = libc::fcntl(3, libc::F_GETFD);
-                    if flags < 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    if libc::fcntl(3, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
-            overlay_pair = Some((host_stream, child_stream));
+            // The helper's end goes by its own number (`--overlay-fd <n>`, Overlay.swift), never
+            // dup2'd onto 3 in a pre_exec hook (std would fork on macOS). Until it is dropped right
+            // after the spawn, a host child started on another thread inherits it too; such a child
+            // runs as the same user, so writing overlay lines or holding the end open (a later EOF
+            // when the helper exits) gives it nothing it could not do by signalling the helper.
+            let child_end = goat2_engine_api::process::inheritable_copy(std::os::fd::AsFd::as_fd(
+                &child_stream,
+            ))
+            .map_err(|e| CuaError::Start(format!("overlay channel descriptor: {e}")))?;
+            command
+                .arg("--overlay-fd")
+                .arg(std::os::fd::AsRawFd::as_raw_fd(&child_end).to_string());
+            overlay_pair = Some((host_stream, child_end));
         }
 
         let _active_helper = launch.helper.is_some().then(ActiveHelperGuard::acquire);
@@ -1026,10 +1020,10 @@ impl CuaDriver {
         let mut overlay_tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
         let overlay_acks: PendingOverlayAcks = Default::default();
         #[cfg(unix)]
-        if let Some((host_stream, child_stream)) = overlay_pair {
+        if let Some((host_stream, child_end)) = overlay_pair {
             // Close the child socket end in the parent immediately after spawn so EOF fires
             // cleanly when the helper exits.
-            drop(child_stream);
+            drop(child_end);
             if let Ok(tokio_stream) = tokio::net::UnixStream::from_std(host_stream) {
                 let (read_half, mut write_half) = tokio_stream.into_split();
                 let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -1176,7 +1170,7 @@ impl CuaDriver {
     }
 
     /// Sends a native overlay command JSON line (`{"seq": N, "command": <command>}\n`) to the
-    /// helper over fd 3. Returns `true` when queued on an active overlay channel.
+    /// helper over the overlay channel. Returns `true` when queued on an active overlay channel.
     pub fn send_overlay(&self, command: Value) -> bool {
         let Some(tx) = self.overlay_tx.as_ref() else {
             return false;
@@ -1193,7 +1187,7 @@ impl CuaDriver {
     }
 
     /// Sends a native overlay command JSON line (`{"seq": N, "command": <command>}\n`) to the
-    /// helper over fd 3 and waits up to `timeout` for the matching `{"ack": N, ...}` reply.
+    /// helper over overlay fd and waits up to `timeout` for the matching `{"ack": N, ...}` reply.
     pub async fn send_overlay_and_wait(
         &self,
         command: Value,
@@ -2383,9 +2377,11 @@ import json, os, sys, threading
 
 sys.stderr.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}}}) + "\n")
 sys.stderr.flush()
+# The host names the overlay socket's descriptor (never a fixed 3).
+CH = int(sys.argv[sys.argv.index("--overlay-fd") + 1])
 
 def fd3_loop():
-    fd = os.dup(3)
+    fd = os.dup(CH)
     f_in = os.fdopen(fd, "r", buffering=1)
     with open({ready_file:?}, "w") as rf:
         rf.write("ready\n")
@@ -2396,16 +2392,16 @@ def fd3_loop():
         cmd = msg.get("command", {{}})
         mode = cmd.get("mode")
         if mode == "ok":
-            os.write(3, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+            os.write(CH, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
         elif mode == "fail":
-            os.write(3, (json.dumps({{"ack": seq, "ok": False, "reason": "panel_failed"}}) + "\n").encode())
+            os.write(CH, (json.dumps({{"ack": seq, "ok": False, "reason": "panel_failed"}}) + "\n").encode())
         elif mode == "emit_human":
             # Send GOATCUA1-tagged event (must be filtered) then real keyboard event.
-            os.write(3, (json.dumps({{"humanInput": {{"source": "pointer", "ageMs": 5, "userData": {tag}}}}}) + "\n").encode())
-            os.write(3, (json.dumps({{"humanInput": {{"source": "keyboard", "ageMs": 15}}}}) + "\n").encode())
-            os.write(3, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+            os.write(CH, (json.dumps({{"humanInput": {{"source": "pointer", "ageMs": 5, "userData": {tag}}}}}) + "\n").encode())
+            os.write(CH, (json.dumps({{"humanInput": {{"source": "keyboard", "ageMs": 15}}}}) + "\n").encode())
+            os.write(CH, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
         elif mode == "close":
-            os.close(3)
+            os.close(CH)
             f_in.close()
             return
         # mode == "silent": intentionally do not ack
